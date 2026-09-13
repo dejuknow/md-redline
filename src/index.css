@@ -1637,6 +1637,10 @@ body {
   line-height: 1.625;
   overflow: visible;
 }
+/* CodeMirror wraps with break-spaces and overflow-wrap: anywhere, which keeps
+   a trailing space on the line and wraps a word earlier than the rendered
+   prose. Match the prose so the same words land on the same lines. */
+.mdr-live-editor .cm-content.cm-lineWrapping { white-space: pre-wrap; overflow-wrap: normal; word-break: normal; }
 .mdr-live-editor .cm-content {
   padding: 0;
   caret-color: var(--theme-accent);
@@ -1771,7 +1775,7 @@ body {
 .mdr-live-editor .cm-line.cm-md-marker-line { line-height: 0; height: 0; padding: 0; overflow: hidden; }
 /* Ordered-list numbers hang in the bullet gutter, right-aligned like the
    rendered counter. */
-.mdr-live-editor .cm-md-num { display: inline-block; width: 2em; padding-right: 0.5em; box-sizing: border-box; text-align: right; text-indent: 0; color: var(--tw-prose-counters); }
+.mdr-live-editor .cm-md-num { display: inline-block; width: 2em; padding-right: 0.5em; box-sizing: border-box; text-align: right; text-indent: 0; white-space: nowrap; overflow: hidden; color: var(--tw-prose-counters); }
 .mdr-live-editor .cm-md-block > :first-child { margin-top: 0; }
 .mdr-live-editor .cm-md-block > :last-child { margin-bottom: 0; }
 /* Code tokens inside fences stay plain so the slab reads like the rendered

@@ -255,7 +255,8 @@ export function buildRichDecorations(view: EditorView): DecorationSet {
           } else if (/\d/.test(text)) {
             // The number stays editable text but sits in the same gutter the
             // rendered view's counter uses.
-            decos.push(Decoration.mark({ class: 'cm-md-num' }).range(n.from, n.to));
+            const end = state.sliceDoc(n.to, n.to + 1) === ' ' ? n.to + 1 : n.to;
+            decos.push(Decoration.mark({ class: 'cm-md-num' }).range(n.from, end));
           }
         } else if (name === 'TaskMarker') {
           if (hidden) {

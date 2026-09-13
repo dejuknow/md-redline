@@ -10,6 +10,13 @@ export interface ScrollAnchor {
   cleanPos: number;
   /** Pixels from the scroll container's top edge to that block's top. */
   offset: number;
+  /** The container's scrollTop in the view that captured the anchor. With
+   *  both views laid out to the same rhythm it is a near-exact first guess
+   *  for the other view, which spares the reader a visible correction. */
+  scrollTop: number;
+  /** Height of the captured view's content, so the other view can reserve
+   *  that much room before it has measured itself. */
+  contentHeight: number;
 }
 
 /** The rendered block straddling the container's top edge, or the first one
@@ -33,7 +40,13 @@ export function captureRenderedAnchor(
     }
   }
   const pick = straddling ?? below;
-  return pick ? { cleanPos: pick.start, offset: pick.top - top } : null;
+  if (!pick) return null;
+  return {
+    cleanPos: pick.start,
+    offset: pick.top - top,
+    scrollTop: scrollEl.scrollTop,
+    contentHeight: proseEl.getBoundingClientRect().height,
+  };
 }
 
 export function applyRenderedAnchor(

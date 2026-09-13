@@ -664,15 +664,21 @@ export default function App() {
     },
     [activeFilePath, updateTab, flushEditorSave],
   );
+  // Entering edit mode: the editor applies the anchor itself on mount (it
+  // has to happen inside its own mount effect so React's dev-mode second
+  // mount is positioned too), so the ref is only cleared here, after the
+  // commit. Leaving edit mode: the rendered DOM is static, apply directly.
   useLayoutEffect(() => {
+    if (editMode) return;
     const anchor = scrollAnchorRef.current;
     if (!anchor) return;
     scrollAnchorRef.current = null;
     const scrollEl = containerRef.current;
     const prose = proseRef.current;
-    if (!scrollEl || !prose) return;
-    if (editMode) liveEditorRef.current?.scrollToCleanPos(scrollEl, anchor);
-    else applyRenderedAnchor(scrollEl, prose, anchor);
+    if (scrollEl && prose) applyRenderedAnchor(scrollEl, prose, anchor);
+  }, [editMode]);
+  useEffect(() => {
+    if (editMode) scrollAnchorRef.current = null;
   }, [editMode]);
   const diffShowing = Boolean(diffEnabled && currentSnapshot);
   const canEdit = viewMode === 'rendered' && !diffShowing && !isLoading && !error;
@@ -3460,6 +3466,8 @@ export default function App() {
                                   <LiveEditor
                                     key={activeFilePath ?? ''}
                                     ref={liveEditorRef}
+                                    scrollContainerRef={containerRef}
+                                    initialAnchor={scrollAnchorRef.current}
                                     rawMarkdown={rawMarkdown}
                                     filePath={activeFilePath ?? undefined}
                                     onChange={handleEditorChange}
