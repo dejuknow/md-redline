@@ -41,6 +41,7 @@ import { FileOpener } from './components/FileOpener';
 import { AccessRequest } from './components/AccessRequest';
 import { DragHandles } from './components/DragHandles';
 import { RawView, type RawViewHandle } from './components/RawView';
+import { LiveEditor } from './editor/LiveEditor';
 import { RenderedDiffView, type RenderedDiffViewHandle } from './components/RenderedDiffView';
 import { useDiffLines } from './hooks/useDiffLines';
 import { PanelToolbar } from './components/PanelToolbar';
@@ -613,6 +614,24 @@ export default function App() {
   useLayoutEffect(() => {
     rawMarkdownRef.current = rawMarkdown;
   }, [rawMarkdown]);
+
+  // Spike: whole-document live editing. The editor buffer is the source of
+  // truth while typing; the ref is updated at once (comment insertion reads it)
+  // and the React state plus the save are trailed by a short debounce.
+  const [liveEdit, setLiveEdit] = useState(false);
+  const liveSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const handleLiveChange = useCallback(
+    (next: string) => {
+      rawMarkdownRef.current = next;
+      if (liveSaveTimer.current) clearTimeout(liveSaveTimer.current);
+      liveSaveTimer.current = setTimeout(() => {
+        liveSaveTimer.current = null;
+        setRawMarkdown(next);
+        saveFile(next);
+      }, 300);
+    },
+    [setRawMarkdown, saveFile],
+  );
 
   // Diff snapshot state
   const {
@@ -3174,6 +3193,8 @@ export default function App() {
               <div className="h-full flex flex-col">
                 <PanelToolbar
                   viewMode={viewMode}
+                  liveEdit={liveEdit}
+                  onLiveEditToggle={() => setLiveEdit((v) => !v)}
                   onViewModeChange={(mode) => {
                     setViewMode(mode);
                     if (mode === 'raw') {
@@ -3316,6 +3337,22 @@ export default function App() {
                                 hiddenCommentPrefixes={enabledHiddenCommentPrefixes}
                               />
                             ) : (
+                              liveEdit ? (
+                                <div
+                                  className="prose max-w-none prose-code:before:content-none prose-code:after:content-none prose-table:text-sm prose-th:font-semibold prose-code:rounded prose-code:px-1 prose-code:py-0.5 prose-code:text-sm prose-code:font-normal"
+                                  data-testid="live-editor-host"
+                                >
+                                  <LiveEditor
+                                    rawMarkdown={rawMarkdown}
+                                    filePath={activeFilePath ?? undefined}
+                                    onChange={handleLiveChange}
+                                    activeCommentId={activeCommentId}
+                                    onHighlightClick={handleHighlightClickWithPopover}
+                                    mermaidSvgMap={mermaidSvgMap}
+                                    onHighlightsPainted={handleHighlightsPainted}
+                                  />
+                                </div>
+                              ) : (
                               <>
                                 {viewerNeedsTheme ? (
                                   <ThemedMarkdownViewer
@@ -3370,6 +3407,7 @@ export default function App() {
                                   onPointerDown={onHandlePointerDown}
                                 />
                               </>
+                              )
                             )}
                           </div>
                           {railShown && (

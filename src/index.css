@@ -1623,3 +1623,139 @@ body {
   background: var(--theme-bg-inset);
   color: var(--theme-text-muted);
 }
+
+/* ========== Live editor (spike) ========== */
+/* The whole document as one CodeMirror buffer drawn as prose. Lives inside a
+   `.prose` wrapper so type, color and the --tw-prose-* tokens carry over. */
+.mdr-live-editor .cm-editor {
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+.mdr-live-editor .cm-scroller {
+  font-family: inherit;
+  line-height: 1.625;
+  overflow: visible;
+}
+.mdr-live-editor .cm-content {
+  padding: 0;
+  caret-color: var(--theme-accent);
+}
+.mdr-live-editor .cm-line {
+  padding: 0;
+}
+.mdr-live-editor .cm-cursor {
+  border-left-color: var(--theme-accent);
+  border-left-width: 2px;
+}
+.mdr-live-editor .cm-selectionBackground,
+.mdr-live-editor .cm-editor.cm-focused .cm-selectionBackground {
+  background: color-mix(in srgb, var(--theme-accent) 22%, transparent) !important;
+}
+/* Headings match the rendered view's overrides (text-2xl / xl / lg), not the
+   typography plugin's defaults. */
+.mdr-live-editor .cm-md-h1 { font-size: 1.5rem; font-weight: 700; line-height: 1.33; margin-top: 0; margin-bottom: 0.5em; letter-spacing: -0.025em; }
+.mdr-live-editor .cm-md-h2 { font-size: 1.25rem; font-weight: 600; line-height: 1.4; margin-top: 1.6em; margin-bottom: 0.4em; letter-spacing: -0.025em; }
+.mdr-live-editor .cm-md-h3 { font-size: 1.125rem; font-weight: 500; line-height: 1.5; margin-top: 1.2em; margin-bottom: 0.3em; letter-spacing: -0.025em; }
+.mdr-live-editor .cm-md-h4,
+.mdr-live-editor .cm-md-h5,
+.mdr-live-editor .cm-md-h6 { font-weight: 600; margin-top: 1em; }
+/* Revealed syntax on the active line is drawn quiet. */
+.mdr-live-editor .cm-activeLine { background: transparent; }
+.mdr-live-editor .cm-md-strong { font-weight: var(--theme-prose-bold-weight, 600); color: var(--tw-prose-bold); }
+.mdr-live-editor .cm-md-em { font-style: italic; }
+.mdr-live-editor .cm-md-strike { text-decoration: line-through; }
+.mdr-live-editor .cm-md-inline-code {
+  font-family: var(--font-mono);
+  font-size: 0.875em;
+  background: var(--theme-bg-inset);
+  border-radius: 0.25rem;
+  padding: 0.1em 0.3em;
+}
+.mdr-live-editor .cm-md-link {
+  font-weight: 500;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--theme-accent) 45%, transparent);
+  text-underline-offset: 2px;
+}
+.mdr-live-editor .cm-md-quote {
+  border-left: 0.25rem solid var(--tw-prose-quote-borders);
+  padding-left: 1em;
+  font-style: italic;
+  color: var(--tw-prose-quotes);
+}
+.mdr-live-editor .cm-md-li { padding-left: 0.25em; }
+.mdr-live-editor .cm-md-bullet {
+  display: inline-block;
+  width: 1.5em;
+  color: var(--tw-prose-bullets);
+  text-align: center;
+}
+.mdr-live-editor .cm-md-checkbox {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  margin-right: 0.5em;
+  vertical-align: -0.15em;
+  border: 1.5px solid var(--theme-text-secondary);
+  border-radius: 0.2em;
+}
+.mdr-live-editor .cm-md-checkbox.is-checked {
+  background: var(--theme-accent);
+  border-color: var(--theme-accent);
+}
+.mdr-live-editor .cm-md-hr {
+  border-top: 1px solid var(--tw-prose-hr);
+  margin: 1.5em 0;
+}
+/* Fenced code keeps its source; the lines share one inset slab. */
+.mdr-live-editor .cm-md-code {
+  font-family: var(--font-mono);
+  font-size: 0.875em;
+  line-height: 1.7;
+  background: var(--theme-bg-inset);
+  color: var(--theme-code-text, var(--theme-text));
+  padding: 0 1em;
+}
+.mdr-live-editor .cm-md-fence { color: var(--theme-text-muted); }
+.mdr-live-editor .cm-md-fence:first-of-type { border-radius: 0.375rem 0.375rem 0 0; padding-top: 0.5em; }
+.mdr-live-editor .cm-md-source {
+  font-family: var(--font-mono);
+  font-size: 0.875em;
+  background: var(--theme-bg-inset);
+  padding: 0 0.75em;
+}
+/* Blocks drawn through the app's markdown pipeline (tables, images, mermaid). */
+.mdr-live-editor .cm-md-block { cursor: text; margin: 0.5em 0; }
+.mdr-live-editor .cm-md-block-mermaid svg { max-width: 100%; height: auto; }
+.mdr-live-editor .cm-md-block > :first-child { margin-top: 0; }
+.mdr-live-editor .cm-md-block > :last-child { margin-bottom: 0; }
+/* Code tokens inside fences. */
+.mdr-live-editor .cm-tok-keyword { color: var(--theme-accent-text, #a626a4); }
+.mdr-live-editor .cm-tok-string { color: var(--theme-text-secondary); }
+.mdr-live-editor .cm-tok-comment { color: var(--theme-text-muted); font-style: italic; }
+.mdr-live-editor .cm-tok-number { color: var(--theme-text-secondary); }
+.mdr-live-editor .cm-tok-function { font-weight: 600; }
+.mdr-live-editor .cm-tok-type { font-weight: 600; }
+/* Comment anchors reuse the rendered view's highlight look. */
+.mdr-live-editor .cm-comment-anchor {
+  background-color: var(--theme-comment-bg);
+  text-decoration: underline 3px var(--theme-comment-underline);
+  text-underline-offset: 2px;
+  border-radius: 3px;
+  cursor: pointer;
+}
+.mdr-live-editor .cm-comment-anchor.comment-highlight-active {
+  outline: 2px solid var(--theme-accent);
+  outline-offset: 1px;
+}
+/* The typography plugin gives every img a 2em margin; CodeMirror's zero-width
+   widget buffers are imgs, so they inflated each decorated line. */
+.mdr-live-editor img.cm-widgetBuffer { margin: 0; display: inline; }
+/* An empty source line is a paragraph gap, not a full line of text. */
+.mdr-live-editor .cm-line:has(> br:only-child) { line-height: 1.25; }
+/* cm-content is pre-wrap; pipeline HTML carries newlines that must collapse. */
+.mdr-live-editor .cm-md-block { white-space: normal; }
+/* Wrapped list items hang under their text, not under the bullet. */
+.mdr-live-editor .cm-md-li { padding-left: 1.5em; text-indent: -1.5em; }
+.mdr-live-editor .cm-md-li .cm-md-bullet { text-indent: 0; }
