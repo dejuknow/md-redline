@@ -87,16 +87,24 @@ function buildAnchorDecos(
 }
 
 function build(state: EditorState, prev?: Layer, docChanged = true): Layer {
-  const text = state.doc.toString();
-  const markers = docChanged || !prev ? markerRanges(text) : prev.markers;
-  const anchors = docChanged || !prev ? commentAnchorRanges(text) : prev.anchors;
-  const markerDecos =
-    docChanged || !prev
-      ? Decoration.set(
-          markers.map((m) => Decoration.replace({}).range(m.from, m.to)),
-          true,
-        )
-      : prev.markerDecos;
+  let markers: Span[];
+  let anchors: Map<string, Span>;
+  let markerDecos: DecorationSet;
+  // A facet-only rebuild (active/sent id changed) only needs anchorDecos
+  // below, so the whole-document toString() and its two scans are skipped.
+  if (docChanged || !prev) {
+    const text = state.doc.toString();
+    markers = markerRanges(text);
+    anchors = commentAnchorRanges(text);
+    markerDecos = Decoration.set(
+      markers.map((m) => Decoration.replace({}).range(m.from, m.to)),
+      true,
+    );
+  } else {
+    markers = prev.markers;
+    anchors = prev.anchors;
+    markerDecos = prev.markerDecos;
+  }
   return {
     markers,
     anchors,

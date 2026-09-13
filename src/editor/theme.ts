@@ -1,12 +1,14 @@
 import { EditorView } from '@codemirror/view';
 
 /**
- * Minimal CM6 theme: the editor inherits the surrounding rendered-prose
- * typography and colors so an open block reads like the rest of the document.
- * Detailed per-construct styling (heading sizes, bold weight) is layered via the
- * app stylesheet targeting `.mdr-block-editor`.
+ * Minimal CM6 theme for LiveEditor, the whole-document editor: it inherits
+ * the surrounding rendered-prose typography and colors so the buffer reads
+ * like the rest of the document instead of a code editor. Detailed
+ * per-construct styling (heading sizes, bold weight, fence backgrounds) is
+ * layered via the app stylesheet targeting `.mdr-live-editor`, including the
+ * caret color, which this theme leaves alone.
  */
-export const blockEditorTheme = EditorView.theme({
+export const liveEditorTheme = EditorView.theme({
   '&': {
     backgroundColor: 'transparent',
     color: 'inherit',
@@ -17,7 +19,6 @@ export const blockEditorTheme = EditorView.theme({
   '.cm-content': {
     padding: '0',
     fontFamily: 'inherit',
-    caretColor: 'currentColor',
   },
   '.cm-line': { padding: '0' },
 });

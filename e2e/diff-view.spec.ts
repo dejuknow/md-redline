@@ -44,7 +44,7 @@ async function switchToRaw(page: Page) {
 
 /** Locate a toolbar toggle by its title attribute. */
 function toggleBtn(page: Page, titlePattern: string): Locator {
-  return page.locator(`.raw-toolbar button[title*="${titlePattern}"]`);
+  return page.locator(`.raw-toolbar [data-testid="diff-toggle"][title*="${titlePattern}"]`);
 }
 
 /** Locate a toolbar text button by its label. */

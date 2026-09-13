@@ -116,9 +116,12 @@ test('Backspace next to a marker leaves the marker intact', async ({ page }) => 
   await page.keyboard.press('Home');
   await page.keyboard.press('Backspace');
   await page.keyboard.press('Backspace');
-  await page.waitForTimeout(500);
-  const disk = readFileSync(FIXTURE, 'utf-8');
-  expect((disk.match(/@comment\{/g) ?? []).length).toBe(2);
+  // The change filter refuses the Backspaces (they only nibble the marker's
+  // edge), so no save should even fire; poll instead of a fixed sleep, since
+  // waiting on a save that never happens would otherwise just be a race.
+  await expect
+    .poll(() => (readFileSync(FIXTURE, 'utf-8').match(/@comment\{/g) ?? []).length)
+    .toBe(2);
 });
 
 test('search count matches the reading view', async ({ page }) => {

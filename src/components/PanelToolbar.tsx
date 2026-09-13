@@ -164,6 +164,7 @@ export function PanelToolbar({
         <Tooltip text={diffLabel}>
           <button
             type="button"
+            data-testid="diff-toggle"
             disabled={!hasDiffSnapshot}
             className={`${toggleClass(diffEnabled && diffChunkCount > 0)} flex items-center gap-1 relative disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent`}
             onClick={onDiffToggle}

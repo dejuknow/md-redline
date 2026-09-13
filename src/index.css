@@ -1624,7 +1624,7 @@ body {
   color: var(--theme-text-muted);
 }
 
-/* ========== Live editor (spike) ========== */
+/* ========== Live editor ========== */
 /* The whole document as one CodeMirror buffer drawn as prose. Lives inside a
    `.prose` wrapper so type, color and the --tw-prose-* tokens carry over. */
 .mdr-live-editor .cm-editor {
@@ -1685,7 +1685,8 @@ body {
   font-style: italic;
   color: var(--tw-prose-quotes);
 }
-.mdr-live-editor .cm-md-li { padding-left: 0.25em; }
+/* Wrapped list items hang under their text, not under the bullet. */
+.mdr-live-editor .cm-md-li { padding-left: 1.5em; text-indent: -1.5em; }
 .mdr-live-editor .cm-md-bullet {
   display: inline-block;
   width: 1.5em;
@@ -1719,20 +1720,22 @@ body {
   padding: 0 1em;
 }
 .mdr-live-editor .cm-md-fence { color: var(--theme-text-muted); }
-.mdr-live-editor .cm-md-fence:first-of-type { border-radius: 0.375rem 0.375rem 0 0; padding-top: 0.5em; }
+.mdr-live-editor .cm-md-fence-open { border-radius: 0.375rem 0.375rem 0 0; padding-top: 0.5em; }
 .mdr-live-editor .cm-md-source {
   font-family: var(--font-mono);
   font-size: 0.875em;
   background: var(--theme-bg-inset);
   padding: 0 0.75em;
 }
-/* Blocks drawn through the app's markdown pipeline (tables, images, mermaid). */
-.mdr-live-editor .cm-md-block { cursor: text; padding: 0.5em 0; }
+/* Blocks drawn through the app's markdown pipeline (tables, images, mermaid).
+   white-space: normal because cm-content is pre-wrap; pipeline HTML carries
+   newlines that must collapse. */
+.mdr-live-editor .cm-md-block { cursor: text; padding: 0.5em 0; white-space: normal; }
 .mdr-live-editor .cm-md-block-mermaid svg { max-width: 100%; height: auto; }
 .mdr-live-editor .cm-md-block > :first-child { margin-top: 0; }
 .mdr-live-editor .cm-md-block > :last-child { margin-bottom: 0; }
 /* Code tokens inside fences. */
-.mdr-live-editor .cm-tok-keyword { color: var(--theme-accent-text, #a626a4); }
+.mdr-live-editor .cm-tok-keyword { color: var(--theme-accent-text); }
 .mdr-live-editor .cm-tok-string { color: var(--theme-text-secondary); }
 .mdr-live-editor .cm-tok-comment { color: var(--theme-text-muted); font-style: italic; }
 .mdr-live-editor .cm-tok-number { color: var(--theme-text-secondary); }
@@ -1755,10 +1758,6 @@ body {
 .mdr-live-editor img.cm-widgetBuffer { margin: 0; display: inline; }
 /* An empty source line is a paragraph gap, not a full line of text. */
 .mdr-live-editor .cm-line:has(> br:only-child) { line-height: 1.25; }
-/* cm-content is pre-wrap; pipeline HTML carries newlines that must collapse. */
-.mdr-live-editor .cm-md-block { white-space: normal; }
-/* Wrapped list items hang under their text, not under the bullet. */
-.mdr-live-editor .cm-md-li { padding-left: 1.5em; text-indent: -1.5em; }
 .mdr-live-editor .cm-md-li .cm-md-bullet { text-indent: 0; }
 .mdr-live-editor .cm-md-frontmatter {
   font-family: var(--font-mono);

@@ -2365,8 +2365,10 @@ export default function App() {
       if (isInput || activeModal === 'commandPalette') return;
 
       // E : Toggle edit mode (rendered view, diff off). While the editor is
-      // focused, isInput is true and E types a letter.
-      if (e.key === 'e' && !mod && !e.shiftKey && !e.altKey) {
+      // focused, isInput is true and E types a letter. When edit mode isn't
+      // available (diff showing, loading, error), fall through instead of
+      // swallowing the key.
+      if (e.key === 'e' && !mod && !e.shiftKey && !e.altKey && canEdit) {
         e.preventDefault();
         toggleEditMode();
         return;
@@ -2471,6 +2473,7 @@ export default function App() {
     toggleCommentsSurface,
     toggleFocusMode,
     toggleEditMode,
+    canEdit,
   ]);
 
   useEffect(() => {
@@ -2967,6 +2970,10 @@ export default function App() {
     if (optimisticSentIds.length === 0) return serverIds;
     return [...new Set([...serverIds, ...optimisticSentIds])];
   }, [reviewSessions, optimisticSentIds]);
+  // LiveEditor takes a Set (its sent-comment compartment reconfigures on
+  // identity change), so build it once per sentCommentIds change rather than
+  // handing the editor a fresh Set every render.
+  const sentCommentIdSet = useMemo(() => new Set(sentCommentIds), [sentCommentIds]);
 
   // Clear optimistic IDs when the review session ends
   useEffect(() => {
@@ -3425,13 +3432,19 @@ export default function App() {
                             ) : (
                               editMode ? (
                                 <div className={PROSE_CLASS} data-testid="live-editor-host">
+                                  {/* key on activeFilePath forces a remount when the user
+                                      switches files, so undo history, scroll position, and
+                                      the painted selection all belong to the document on
+                                      screen instead of leaking from the previous tab. */}
                                   <LiveEditor
+                                    key={activeFilePath ?? ''}
                                     ref={liveEditorRef}
                                     rawMarkdown={rawMarkdown}
                                     filePath={activeFilePath ?? undefined}
                                     onChange={handleEditorChange}
                                     activeCommentId={activeCommentId}
                                     onHighlightClick={handleHighlightClickWithPopover}
+                                    sentCommentIds={sentCommentIdSet}
                                     mermaidSvgMap={mermaidSvgMap}
                                     onHighlightsPainted={handleHighlightsPainted}
                                     onOpenMermaidFullscreen={handleOpenMermaidFullscreen}

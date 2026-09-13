@@ -219,12 +219,13 @@ function buildBlockWidgets(state: EditorState): DecorationSet {
           img.to === n.to &&
           !shouldReveal(state, n.from, n.to)
         ) {
+          const [a, b] = lineSpan(n.from, n.to);
           const src = state.sliceDoc(n.from, n.to);
           decos.push(
             Decoration.replace({
               widget: new HtmlBlockWidget(src, ctx.filePath, 'image', ctx.keepLineBreaks),
               block: true,
-            }).range(n.from, n.to),
+            }).range(a, b),
           );
         }
         return false;
@@ -255,5 +256,9 @@ export const blockWidgetsField = StateField.define<DecorationSet>({
 });
 
 export function blockWidgets(): Extension {
-  return blockWidgetsField;
+  // buildBlockWidgets reads focusField (via shouldReveal); include it here so
+  // blockWidgets() works stand-alone, without richMarkdown() also installed.
+  // CodeMirror dedupes a StateField by identity, so when both extensions are
+  // present (the normal case, in LiveEditor.tsx) this is a no-op.
+  return [focusField, blockWidgetsField];
 }

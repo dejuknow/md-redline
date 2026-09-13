@@ -2,6 +2,7 @@ import {
   type EditorState,
   type Extension,
   type Range,
+  type Text,
 } from '@codemirror/state';
 import {
   Decoration,
@@ -105,13 +106,16 @@ class HrWidget extends WidgetType {
 /**
  * Frontmatter is not a lang-markdown node. A document that opens with `---`
  * and closes it on a later line gets those lines drawn as a source block.
- * Returns 1-based line numbers, inclusive, or null.
+ * Takes the `Text` doc directly (never `doc.toString()`, which would copy
+ * the whole buffer on every decoration rebuild) and reads it line by line,
+ * giving up after 200 lines so a document with no closing fence doesn't scan
+ * to the end. Returns 1-based line numbers, inclusive, or null.
  */
-export function frontmatterLines(text: string): { from: number; to: number } | null {
-  if (!text.startsWith('---\n') && text !== '---') return null;
-  const lines = text.split('\n');
-  for (let i = 1; i < lines.length; i++) {
-    if (lines[i] === '---') return { from: 1, to: i + 1 };
+export function frontmatterLines(doc: Text): { from: number; to: number } | null {
+  if (doc.line(1).text !== '---') return null;
+  const limit = Math.min(doc.lines, 200);
+  for (let n = 2; n <= limit; n++) {
+    if (doc.line(n).text === '---') return { from: 1, to: n };
   }
   return null;
 }
@@ -152,7 +156,7 @@ export function buildRichDecorations(view: EditorView): DecorationSet {
     }
   };
 
-  const fm = frontmatterLines(state.doc.toString());
+  const fm = frontmatterLines(state.doc);
   const fmRange = fm ? { from: state.doc.line(fm.from).from, to: state.doc.line(fm.to).to } : null;
   if (fm) for (let n = fm.from; n <= fm.to; n++) addLineClass(state.doc.line(n).from, 'cm-md-frontmatter');
 
@@ -174,6 +178,7 @@ export function buildRichDecorations(view: EditorView): DecorationSet {
         if (name === 'FencedCode') {
           addLineClassRange(n.from, n.to, 'cm-md-code');
           addLineClass(n.from, 'cm-md-fence');
+          addLineClass(n.from, 'cm-md-fence-open');
           addLineClass(n.to, 'cm-md-fence');
           return true;
         }

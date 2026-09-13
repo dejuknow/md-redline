@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect } from 'vitest';
-import { EditorState } from '@codemirror/state';
+import { EditorState, Text } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { richMarkdown, setFocus, frontmatterLines } from './richMarkdown';
@@ -35,8 +35,9 @@ describe('richMarkdown', () => {
     v.destroy();
   });
   it('classes frontmatter lines', () => {
-    expect(frontmatterLines('---\na: 1\n---\n# H')).toEqual({ from: 1, to: 3 });
-    expect(frontmatterLines('# H\n---\n')).toBeNull();
-    expect(frontmatterLines('---\nnever closed')).toBeNull();
+    const doc = (str: string) => Text.of(str.split('\n'));
+    expect(frontmatterLines(doc('---\na: 1\n---\n# H'))).toEqual({ from: 1, to: 3 });
+    expect(frontmatterLines(doc('# H\n---\n'))).toBeNull();
+    expect(frontmatterLines(doc('---\nnever closed'))).toBeNull();
   });
 });

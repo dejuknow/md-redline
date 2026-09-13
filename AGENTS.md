@@ -1915,14 +1915,20 @@ the app's own markdown pipeline; the selection entering the block's source
 range, while focused or while an active search hit lands there, opens it as
 plain text (`cm-md-source` marks a table's source lines) and clicking a
 widget moves the cursor into it. Find-in-document and the outline/breadcrumb
-both work in edit mode, reading through the same `LiveEditorHandle`. Diff and
-the right-click context menu do not: diff is a reading-mode surface, and the
-editor shows the browser's native context menu instead of the app's own.
+both work in edit mode, reading through the same `LiveEditorHandle`. The
+editor searches the markdown **source**, though, so the count can differ from
+reading mode for text that exists only in syntax (a link URL, an image path,
+a heading's hashes); marker bodies are excluded from both so comment JSON
+never matches either count. Diff and the right-click context menu do not work
+in edit mode: diff is a reading-mode surface, and the editor shows the
+browser's native context menu instead of the app's own.
 
 Saves are debounced 300ms (`useEditMode.ts`) after every buffer change, and
-flushed early on toggle-off, on diff turning on, on switching tabs, on
-unmount, and on `beforeunload`, so a reload or a tab switch never loses the
-last stretch of typing. External changes (a comment inserted while editing,
+flushed early on toggle-off, on diff turning on, on switching tabs, and when
+the App unmounts or the page unloads (the editor unmounting on its own, e.g.
+the remount-per-tab in `App.tsx`, leaves the 300ms timer to fire on its own
+schedule), so a reload or a tab switch never loses the last stretch of
+typing. External changes (a comment inserted while editing,
 an agent rewrite landing on disk) apply as the smallest single-range replace
 that turns the buffer into the new text (`sync.ts`), tagged to bypass the
 marker filter and excluded from undo history, so the cursor stays put and

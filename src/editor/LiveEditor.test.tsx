@@ -68,6 +68,10 @@ describe('LiveEditor', () => {
     rerender(
       <LiveEditor rawMarkdown={withMarker} onChange={onChange} activeCommentId={null} onHighlightClick={() => {}} />,
     );
+    // The rerender's prop-driven sync must not itself report through onChange
+    // (it would let a tab switch clobber another tab's just-synced save), so
+    // the typed "!" is still the only call.
+    expect(onChange).toHaveBeenCalledTimes(1);
     expect(view.state.doc.toString()).toContain('@comment');
     // The cursor stays after the exclamation mark.
     expect(view.state.selection.main.head).toBe(view.state.doc.length);

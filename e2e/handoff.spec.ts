@@ -407,7 +407,7 @@ test.describe('Handoff + snapshot', () => {
     // Switch to raw view and verify diff toggle is visible (snapshot was created)
     await page.locator('button[title="View raw markdown"]').click();
     await expect(page.locator('.raw-view')).toBeVisible({ timeout: 5_000 });
-    await expect(page.locator('button[title*="diff"]')).toBeVisible();
+    await expect(page.locator('[data-testid="diff-toggle"]')).toBeVisible();
   });
 
   test('multi-file handoff creates snapshots for all selected files', async ({ page, context }) => {
@@ -439,7 +439,7 @@ test.describe('Handoff + snapshot', () => {
     // File 2 (active tab) should have a snapshot → switch to raw view and verify diff toggle visible
     await page.locator('button[title="View raw markdown"]').click();
     await expect(page.locator('.raw-view')).toBeVisible({ timeout: 5_000 });
-    await expect(page.locator('button[title*="diff"]')).toBeVisible();
+    await expect(page.locator('[data-testid="diff-toggle"]')).toBeVisible();
 
     // Note: Both files' references are verified by the "tracking changes" toast during handoff
   });

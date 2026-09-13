@@ -19,7 +19,7 @@ import {
 } from './comments';
 import { searchExtension, searchConfig, searchField } from './search';
 import { externalSync, minimalReplace } from './sync';
-import { blockEditorTheme } from './theme';
+import { liveEditorTheme } from './theme';
 import { extractHeadings, activeHeadingAt, type EditorHeading } from './headings';
 import { SELECTION_MARK_CLASS } from '../lib/selection-mark';
 import type { MermaidResult } from '../hooks/useMermaidRenderer';
@@ -208,7 +208,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
           commentLayer(),
           paintedSelectionField,
           searchExtension(),
-          blockEditorTheme,
+          liveEditorTheme,
           EditorView.lineWrapping,
           EditorView.updateListener.of((u) => {
             if (u.focusChanged) {
@@ -216,7 +216,11 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
               const focused = u.view.hasFocus;
               queueMicrotask(() => u.view.dispatch({ effects: setFocus.of(focused) }));
             }
-            if (u.docChanged) onChangeRef.current(u.state.doc.toString());
+            // External syncs (a comment inserted, an agent rewrite, a prop-driven
+            // reload) carry externalSync and must not be reported as a user edit,
+            // or a tab switch could re-save another tab's just-synced text.
+            if (u.docChanged && !u.transactions.some((tr) => tr.annotation(externalSync)))
+              onChangeRef.current(u.state.doc.toString());
             // Anchor positions can shift from a doc edit, a scroll bringing
             // new lines into (or out of) the viewport, a resize, or the
             // selection moving the cursor's syntax-reveal window; anything
