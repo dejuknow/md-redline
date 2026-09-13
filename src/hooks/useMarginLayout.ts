@@ -40,6 +40,7 @@ export function useMarginLayout(
   activeCommentId: string | null,
   active: boolean,
   paintTick: number,
+  measureAnchors?: () => Map<string, number>,
 ): MarginLayout {
   const [anchorTops, setAnchorTops] = useState<Map<string, number>>(new Map());
   const [heights, setHeights] = useState<Map<string, number>>(new Map());
@@ -49,15 +50,17 @@ export function useMarginLayout(
   const lastProseHeightRef = useRef<number | null>(null);
   const lastProseWidthRef = useRef<number | null>(null);
 
-  // Anchor measurement: one pass over painted marks per trigger (paint tick,
-  // comment set change, or a late-reflow remeasure tick). Measured against
-  // the page, which scrolls together with the marks, so no scrollTop term
-  // is needed.
+  // Anchor positions come from painted highlight marks, or from
+  // `measureAnchors` when the mounted view knows its anchor positions
+  // without DOM (the live editor, whose off-screen lines are never
+  // rendered). One pass per trigger (paint tick, comment set change, or a
+  // late-reflow remeasure tick). Measured against the page, which scrolls
+  // together with the marks, so no scrollTop term is needed.
   useEffect(() => {
     if (!active) return;
     const page = pageRef.current;
     if (!page) return;
-    const next = measureAnchorTopsWithin(page);
+    const next = measureAnchors ? measureAnchors() : measureAnchorTopsWithin(page);
     setAnchorTops((prev) => {
       if (prev.size === next.size) {
         let same = true;
@@ -71,7 +74,7 @@ export function useMarginLayout(
       }
       return next;
     });
-  }, [active, pageRef, comments, paintTick, remeasureTick]);
+  }, [active, pageRef, comments, paintTick, remeasureTick, measureAnchors]);
 
   // Mermaid stabilization and image loads can shift prose height after the
   // paint signal already fired. Watch the prose column itself and bump a

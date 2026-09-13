@@ -31,6 +31,7 @@ import { renderMarkdown } from '../markdown/pipeline';
 import { DEFAULT_HIDDEN_COMMENT_PREFIXES } from '../lib/settings';
 import type { MarkdownViewerHandle } from '../components/MarkdownViewer';
 import type { RawViewHandle } from '../components/RawView';
+import type { LiveEditorHandle } from '../editor/LiveEditor';
 import { buildAddressCommentsPrompt } from '../lib/agent-prompts';
 import type { ShowToast } from './useToast';
 
@@ -70,6 +71,10 @@ export interface UseCommentsParams {
   activeFilePath: string | null;
   viewerRef: RefObject<MarkdownViewerHandle | null>;
   rawViewRef: RefObject<RawViewHandle | null>;
+  /** The live editor's handle when edit mode is on; scrolling a comment into
+   * view goes through it instead of the rendered/raw viewers in that mode. */
+  liveEditorRef: RefObject<LiveEditorHandle | null>;
+  editMode: boolean;
   showToast: ShowToast;
   clearSelection: () => void;
   setAutoExpandForm: Dispatch<SetStateAction<boolean>>;
@@ -91,6 +96,8 @@ export function useComments(params: UseCommentsParams) {
     activeFilePath,
     viewerRef,
     rawViewRef,
+    liveEditorRef,
+    editMode,
     showToast,
     clearSelection,
     setAutoExpandForm,
@@ -359,10 +366,14 @@ export function useComments(params: UseCommentsParams) {
   const handleSidebarActivate = useCallback(
     (commentId: string) => {
       setActiveCommentId(commentId);
-      viewerRef.current?.scrollToComment(commentId);
-      rawViewRef.current?.scrollToComment(commentId);
+      if (editMode) {
+        liveEditorRef.current?.scrollToComment(commentId);
+      } else {
+        viewerRef.current?.scrollToComment(commentId);
+        rawViewRef.current?.scrollToComment(commentId);
+      }
     },
-    [viewerRef, rawViewRef],
+    [viewerRef, rawViewRef, liveEditorRef, editMode],
   );
 
   const handleAnchorChange = useCallback(
@@ -402,9 +413,13 @@ export function useComments(params: UseCommentsParams) {
     const nextIdx = (currentIdx + 1) % navigable.length;
     const next = navigable[nextIdx];
     setActiveCommentId(next.id);
-    viewerRef.current?.scrollToComment(next.id);
-    rawViewRef.current?.scrollToComment(next.id);
-  }, [orderedComments, activeCommentId, enableResolve, viewerRef, rawViewRef]);
+    if (editMode) {
+      liveEditorRef.current?.scrollToComment(next.id);
+    } else {
+      viewerRef.current?.scrollToComment(next.id);
+      rawViewRef.current?.scrollToComment(next.id);
+    }
+  }, [orderedComments, activeCommentId, enableResolve, viewerRef, rawViewRef, liveEditorRef, editMode]);
 
   const handleJumpToPrev = useCallback(() => {
     const navigable = enableResolve
@@ -416,9 +431,13 @@ export function useComments(params: UseCommentsParams) {
     const prevIdx = currentIdx <= 0 ? navigable.length - 1 : currentIdx - 1;
     const prev = navigable[prevIdx];
     setActiveCommentId(prev.id);
-    viewerRef.current?.scrollToComment(prev.id);
-    rawViewRef.current?.scrollToComment(prev.id);
-  }, [orderedComments, activeCommentId, enableResolve, viewerRef, rawViewRef]);
+    if (editMode) {
+      liveEditorRef.current?.scrollToComment(prev.id);
+    } else {
+      viewerRef.current?.scrollToComment(prev.id);
+      rawViewRef.current?.scrollToComment(prev.id);
+    }
+  }, [orderedComments, activeCommentId, enableResolve, viewerRef, rawViewRef, liveEditorRef, editMode]);
 
   return {
     activeCommentId,

@@ -42,7 +42,7 @@ import { FileOpener } from './components/FileOpener';
 import { AccessRequest } from './components/AccessRequest';
 import { DragHandles } from './components/DragHandles';
 import { RawView, type RawViewHandle } from './components/RawView';
-import { LiveEditor } from './editor/LiveEditor';
+import { LiveEditor, type LiveEditorHandle } from './editor/LiveEditor';
 import { RenderedDiffView, type RenderedDiffViewHandle } from './components/RenderedDiffView';
 import { useDiffLines } from './hooks/useDiffLines';
 import { PanelToolbar } from './components/PanelToolbar';
@@ -600,6 +600,7 @@ export default function App() {
 
   const viewerRef = useRef<MarkdownViewerHandle>(null);
   const rawViewRef = useRef<RawViewHandle>(null);
+  const liveEditorRef = useRef<LiveEditorHandle>(null);
   const renderedDiffRef = useRef<RenderedDiffViewHandle>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   // Selection is scoped to the prose column, NOT to containerRef. containerRef
@@ -886,6 +887,8 @@ export default function App() {
     activeFilePath,
     viewerRef,
     rawViewRef,
+    liveEditorRef,
+    editMode,
     showToast,
     clearSelection,
     setAutoExpandForm,
@@ -1252,6 +1255,21 @@ export default function App() {
     },
     [handleSidebarActivate, revealCommentThread],
   );
+  // CodeMirror renders only its viewport, so a comment anchored off-screen
+  // has no painted mark for the DOM measurer to find; the editor itself
+  // knows every anchor's position from its line blocks, rendered or not.
+  const measureEditorAnchors = useMemo(
+    () =>
+      editMode
+        ? () => {
+            const page = pageRef.current;
+            return page && liveEditorRef.current
+              ? liveEditorRef.current.anchorTops(page)
+              : new Map<string, number>();
+          }
+        : undefined,
+    [editMode],
+  );
   const marginLayout = useMarginLayout(
     containerRef as RefObject<HTMLElement | null>,
     pageRef as RefObject<HTMLElement | null>,
@@ -1259,6 +1277,7 @@ export default function App() {
     activeCommentId,
     railShown,
     highlightPaintTick,
+    measureEditorAnchors,
   );
 
   const densityEnabled = railCapable;
@@ -2176,6 +2195,8 @@ export default function App() {
     triggerEdit,
     triggerReply,
     viewerRef,
+    liveEditorRef,
+    editMode,
     handleExplorerOpenFile,
     openTabInBackground,
     addRecentFile,
@@ -3382,6 +3403,7 @@ export default function App() {
                                   data-testid="live-editor-host"
                                 >
                                   <LiveEditor
+                                    ref={liveEditorRef}
                                     rawMarkdown={rawMarkdown}
                                     filePath={activeFilePath ?? undefined}
                                     onChange={handleEditorChange}

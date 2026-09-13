@@ -1,6 +1,7 @@
 import { useState, useCallback, type RefObject, type Dispatch, type SetStateAction } from 'react';
 import type { ContextMenuEntry } from '../components/ContextMenu';
 import type { ViewerContextMenuInfo, MarkdownViewerHandle } from '../components/MarkdownViewer';
+import type { LiveEditorHandle } from '../editor/LiveEditor';
 import type { ExplorerContextMenuInfo } from '../components/FileExplorer';
 import type { TabContextMenuInfo } from '../components/TabBar';
 import type { SidebarContextMenuInfo } from '../components/CommentListSurface';
@@ -38,6 +39,10 @@ export interface UseContextMenuItemsParams {
   triggerEdit: (id: string) => void;
   triggerReply: (id: string) => void;
   viewerRef: RefObject<MarkdownViewerHandle | null>;
+  /** The live editor's handle when edit mode is on; "Scroll to Highlight" on
+   * a sidebar card goes through it instead of the rendered viewer then. */
+  liveEditorRef: RefObject<LiveEditorHandle | null>;
+  editMode: boolean;
   handleExplorerOpenFile: (path: string) => void;
   openTabInBackground: (path: string) => void;
   addRecentFile: (path: string) => void;
@@ -95,6 +100,8 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
     triggerEdit,
     triggerReply,
     viewerRef,
+    liveEditorRef,
+    editMode,
     handleExplorerOpenFile,
     openTabInBackground,
     addRecentFile,
@@ -416,7 +423,11 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
           label: 'Scroll to Highlight',
           onClick: () => {
             setActiveCommentId(info.commentId);
-            viewerRef.current?.scrollToComment(info.commentId);
+            if (editMode) {
+              liveEditorRef.current?.scrollToComment(info.commentId);
+            } else {
+              viewerRef.current?.scrollToComment(info.commentId);
+            }
           },
         },
       ];
@@ -431,6 +442,8 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
       handleDelete,
       setActiveCommentId,
       viewerRef,
+      liveEditorRef,
+      editMode,
       viewerCtxMenu,
       explorerCtxMenu,
       tabCtxMenu,

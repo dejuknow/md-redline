@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef } from 'react';
 import { Compartment, EditorState, Transaction } from '@codemirror/state';
 import { EditorView, keymap, drawSelection } from '@codemirror/view';
 import { history, historyKeymap, defaultKeymap, indentWithTab } from '@codemirror/commands';
@@ -8,7 +8,13 @@ import { syntaxHighlighting, HighlightStyle } from '@codemirror/language';
 import { tags as t } from '@lezer/highlight';
 import { richMarkdown, setFocus } from './richMarkdown';
 import { blockWidgets, richContext, type RichContext } from './blockWidgets';
-import { commentLayer, activeCommentFacet, sentCommentsFacet, anchorRange } from './comments';
+import {
+  commentLayer,
+  activeCommentFacet,
+  sentCommentsFacet,
+  anchorRange,
+  commentAnchorRanges,
+} from './comments';
 import { externalSync, minimalReplace } from './sync';
 import { blockEditorTheme } from './theme';
 import type { MermaidResult } from '../hooks/useMermaidRenderer';
@@ -31,6 +37,12 @@ interface Props {
   onOpenMermaidFullscreen?: (source: string, blockIndex: number) => void;
 }
 
+export interface LiveEditorHandle {
+  /** Page-relative top of every located anchor, rendered or not. */
+  anchorTops: (pageEl: HTMLElement) => Map<string, number>;
+  scrollToComment: (id: string) => void;
+}
+
 // Code inside fences: a handful of token classes mapped onto theme tokens.
 const codeHighlight = HighlightStyle.define([
   { tag: [t.keyword, t.controlKeyword, t.operatorKeyword], class: 'cm-tok-keyword' },
@@ -48,18 +60,21 @@ const codeHighlight = HighlightStyle.define([
  * elsewhere, comment markers are hidden atomic ranges, and their anchors are
  * painted like the rendered view's highlights.
  */
-export function LiveEditor({
-  rawMarkdown,
-  filePath,
-  onChange,
-  activeCommentId,
-  onHighlightClick,
-  sentCommentIds,
-  mermaidSvgMap,
-  onHighlightsPainted,
-  keepLineBreaks,
-  onOpenMermaidFullscreen,
-}: Props) {
+export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEditor(
+  {
+    rawMarkdown,
+    filePath,
+    onChange,
+    activeCommentId,
+    onHighlightClick,
+    sentCommentIds,
+    mermaidSvgMap,
+    onHighlightsPainted,
+    keepLineBreaks,
+    onOpenMermaidFullscreen,
+  }: Props,
+  ref,
+) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const contextCompartment = useRef(new Compartment());
@@ -116,8 +131,15 @@ export function LiveEditor({
               queueMicrotask(() => u.view.dispatch({ effects: setFocus.of(focused) }));
             }
             if (u.docChanged) onChangeRef.current(u.state.doc.toString());
-            cancelAnimationFrame(paintRaf);
-            paintRaf = requestAnimationFrame(() => paintedRef.current?.());
+            // Anchor positions can shift from a doc edit, a scroll bringing
+            // new lines into (or out of) the viewport, a resize, or the
+            // selection moving the cursor's syntax-reveal window; anything
+            // else (e.g. a bare focus change) has nothing for the rail to
+            // re-measure.
+            if (u.docChanged || u.viewportChanged || u.geometryChanged || u.selectionSet) {
+              cancelAnimationFrame(paintRaf);
+              paintRaf = requestAnimationFrame(() => paintedRef.current?.());
+            }
           }),
           EditorView.domEventHandlers({
             click: (e) => {
@@ -182,5 +204,28 @@ export function LiveEditor({
     });
   }, [activeCommentId]);
 
+  useImperativeHandle(ref, () => ({
+    anchorTops: (pageEl) => {
+      const view = viewRef.current;
+      const out = new Map<string, number>();
+      if (!view) return out;
+      const pageTop = pageEl.getBoundingClientRect().top;
+      for (const [id, { from }] of commentAnchorRanges(view.state.doc.toString())) {
+        // coordsAtPos is exact for rendered text (a wrapped line's second
+        // row measures its own row); lineBlockAt covers the unrendered rest.
+        const coords = view.coordsAtPos(from);
+        const top = coords ? coords.top : view.documentTop + view.lineBlockAt(from).top;
+        out.set(id, top - pageTop);
+      }
+      return out;
+    },
+    scrollToComment: (id) => {
+      const view = viewRef.current;
+      if (!view) return;
+      const r = anchorRange(view.state.doc.toString(), id);
+      if (r) view.dispatch({ effects: EditorView.scrollIntoView(r.from, { y: 'center' }) });
+    },
+  }));
+
   return <div ref={hostRef} className="mdr-live-editor" data-live-editor />;
-}
+});

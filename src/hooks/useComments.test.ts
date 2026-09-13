@@ -47,6 +47,10 @@ function defaultParams(overrides: Partial<UseCommentsParams> = {}): UseCommentsP
     rawViewRef: {
       current: { scrollToComment: vi.fn() },
     } as unknown as UseCommentsParams['rawViewRef'],
+    liveEditorRef: {
+      current: { scrollToComment: vi.fn(), anchorTops: vi.fn() },
+    } as unknown as UseCommentsParams['liveEditorRef'],
+    editMode: false,
     showToast: vi.fn(),
     clearSelection: vi.fn(),
     setAutoExpandForm: vi.fn(),
