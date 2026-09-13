@@ -1,0 +1,42 @@
+// @vitest-environment jsdom
+import { describe, it, expect } from 'vitest';
+import { EditorState } from '@codemirror/state';
+import { EditorView } from '@codemirror/view';
+import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
+import { richMarkdown, setFocus, frontmatterLines } from './richMarkdown';
+import { blockWidgets } from './blockWidgets';
+import { commentLayer } from './comments';
+
+function make(doc: string) {
+  return new EditorView({
+    state: EditorState.create({
+      doc,
+      extensions: [markdown({ base: markdownLanguage }), commentLayer(), blockWidgets(), richMarkdown()],
+    }),
+    parent: document.body,
+  });
+}
+
+describe('richMarkdown', () => {
+  it('hides heading hashes when unfocused', () => {
+    const v = make('# Title\n\ntext');
+    expect(v.contentDOM.textContent).not.toContain('#');
+    v.destroy();
+  });
+  it('reveals hashes on the focused cursor line', () => {
+    const v = make('# Title\n\ntext');
+    v.dispatch({ effects: setFocus.of(true), selection: { anchor: 3 } });
+    expect(v.contentDOM.textContent).toContain('# Title');
+    v.destroy();
+  });
+  it('never hides inside a fence', () => {
+    const v = make('```\n# not a heading\n```');
+    expect(v.contentDOM.textContent).toContain('# not a heading');
+    v.destroy();
+  });
+  it('classes frontmatter lines', () => {
+    expect(frontmatterLines('---\na: 1\n---\n# H')).toEqual({ from: 1, to: 3 });
+    expect(frontmatterLines('# H\n---\n')).toBeNull();
+    expect(frontmatterLines('---\nnever closed')).toBeNull();
+  });
+});

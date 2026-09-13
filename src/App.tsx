@@ -3389,6 +3389,8 @@ export default function App() {
                                     onHighlightClick={handleHighlightClickWithPopover}
                                     mermaidSvgMap={mermaidSvgMap}
                                     onHighlightsPainted={handleHighlightsPainted}
+                                    onOpenMermaidFullscreen={handleOpenMermaidFullscreen}
+                                    keepLineBreaks={settings.keepLineBreaks}
                                   />
                                 </div>
                               ) : (

@@ -1759,3 +1759,10 @@ body {
 /* Wrapped list items hang under their text, not under the bullet. */
 .mdr-live-editor .cm-md-li { padding-left: 1.5em; text-indent: -1.5em; }
 .mdr-live-editor .cm-md-li .cm-md-bullet { text-indent: 0; }
+.mdr-live-editor .cm-md-frontmatter {
+  font-family: var(--font-mono);
+  font-size: 0.8125em;
+  color: var(--theme-text-muted);
+  background: var(--theme-bg-inset);
+  padding: 0 0.75em;
+}

@@ -6,7 +6,8 @@ import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { languages } from '@codemirror/language-data';
 import { syntaxHighlighting, HighlightStyle } from '@codemirror/language';
 import { tags as t } from '@lezer/highlight';
-import { richMarkdown, richContext, setFocus, type RichContext } from './richMarkdown';
+import { richMarkdown, setFocus } from './richMarkdown';
+import { blockWidgets, richContext, type RichContext } from './blockWidgets';
 import { commentLayer, activeCommentFacet, sentCommentsFacet, anchorRange } from './comments';
 import { externalSync, minimalReplace } from './sync';
 import { blockEditorTheme } from './theme';
@@ -25,6 +26,9 @@ interface Props {
   mermaidSvgMap?: Map<string, MermaidResult>;
   /** Bumped after decorations land so the comments rail can re-measure. */
   onHighlightsPainted?: () => void;
+  /** Line-break handling for the rendered pipeline (tables, images). */
+  keepLineBreaks?: boolean;
+  onOpenMermaidFullscreen?: (source: string, blockIndex: number) => void;
 }
 
 // Code inside fences: a handful of token classes mapped onto theme tokens.
@@ -53,6 +57,8 @@ export function LiveEditor({
   sentCommentIds,
   mermaidSvgMap,
   onHighlightsPainted,
+  keepLineBreaks,
+  onOpenMermaidFullscreen,
 }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
@@ -66,11 +72,24 @@ export function LiveEditor({
   paintedRef.current = onHighlightsPainted;
   const clickRef = useRef(onHighlightClick);
   clickRef.current = onHighlightClick;
+  // A new function identity every render must not rebuild the block-widget
+  // decorations, so the compartment gets one stable wrapper (created once)
+  // and the actual callback is read out of a ref.
+  const expandRef = useRef(onOpenMermaidFullscreen);
+  expandRef.current = onOpenMermaidFullscreen;
+  const stableExpand = useRef((source: string, blockIndex: number) => {
+    expandRef.current?.(source, blockIndex);
+  }).current;
 
   useLayoutEffect(() => {
     const host = hostRef.current;
     if (!host) return;
-    const ctx: RichContext = { filePath, mermaidSvgMap };
+    const ctx: RichContext = {
+      filePath,
+      mermaidSvgMap,
+      keepLineBreaks,
+      onOpenMermaidFullscreen: stableExpand,
+    };
     let paintRaf = 0;
     const view = new EditorView({
       parent: host,
@@ -86,6 +105,7 @@ export function LiveEditor({
           activeCompartment.current.of(activeCommentFacet.of(activeCommentId)),
           sentCompartment.current.of(sentCommentsFacet.of(sentCommentIds ?? new Set())),
           richMarkdown(),
+          blockWidgets(),
           commentLayer(),
           blockEditorTheme,
           EditorView.lineWrapping,
@@ -138,9 +158,11 @@ export function LiveEditor({
 
   useEffect(() => {
     viewRef.current?.dispatch({
-      effects: contextCompartment.current.reconfigure(richContext.of({ filePath, mermaidSvgMap })),
+      effects: contextCompartment.current.reconfigure(
+        richContext.of({ filePath, mermaidSvgMap, keepLineBreaks, onOpenMermaidFullscreen: stableExpand }),
+      ),
     });
-  }, [filePath, mermaidSvgMap]);
+  }, [filePath, mermaidSvgMap, keepLineBreaks, stableExpand]);
 
   useEffect(() => {
     viewRef.current?.dispatch({

@@ -1,10 +1,7 @@
 import {
   type EditorState,
-  Facet,
   type Extension,
   type Range,
-  StateEffect,
-  StateField,
 } from '@codemirror/state';
 import {
   Decoration,
@@ -14,28 +11,22 @@ import {
   type ViewUpdate,
   WidgetType,
 } from '@codemirror/view';
-import { syntaxTree, ensureSyntaxTree } from '@codemirror/language';
+import { syntaxTree } from '@codemirror/language';
 import type { SyntaxNode } from '@lezer/common';
-import { renderMarkdown } from '../markdown/pipeline';
-import type { MermaidResult } from '../hooks/useMermaidRenderer';
+import { setFocus, focusField } from './focus';
+import { blockWidgetsField, richContext } from './blockWidgets';
+
+export { setFocus, focusField };
 
 /**
  * Obsidian-style live preview for the whole document. Everything below is a
  * decoration over the raw markdown buffer: the source bytes are never touched,
  * only how they are drawn. A construct reads as rendered prose until the
- * cursor lands on its line (inline syntax) or inside its range (tables and
- * Mermaid diagrams), at which point the source shows so it can be edited.
+ * cursor lands on its line, at which point the source shows so it can be
+ * edited. Block-level constructs (tables, Mermaid diagrams, lone images) are
+ * decorated by their own state field in blockWidgets.ts; this file only
+ * handles inline syntax, frontmatter, and focus tracking.
  */
-
-/** Rendering context the block widgets need: local-image rewriting and SVGs. */
-export interface RichContext {
-  filePath?: string;
-  mermaidSvgMap?: Map<string, MermaidResult>;
-}
-
-export const richContext = Facet.define<RichContext, RichContext>({
-  combine: (values) => values[0] ?? {},
-});
 
 // Inline syntax hidden off the active line.
 const HIDDEN_INLINE_MARKS = new Set([
@@ -66,10 +57,6 @@ function selectionLines(state: EditorState): Set<number> {
     for (let n = a; n <= b; n++) lines.add(n);
   }
   return lines;
-}
-
-function selectionTouches(state: EditorState, from: number, to: number): boolean {
-  return state.selection.ranges.some((r) => r.from <= to && r.to >= from);
 }
 
 class BulletWidget extends WidgetType {
@@ -116,164 +103,18 @@ class HrWidget extends WidgetType {
 }
 
 /**
- * A block rendered through the app's own markdown pipeline (tables, images),
- * so it looks exactly like the rendered view. Clicking it moves the cursor into
- * the block, which reveals the source.
+ * Frontmatter is not a lang-markdown node. A document that opens with `---`
+ * and closes it on a later line gets those lines drawn as a source block.
+ * Returns 1-based line numbers, inclusive, or null.
  */
-class HtmlBlockWidget extends WidgetType {
-  readonly source: string;
-  readonly from: number;
-  readonly filePath: string | undefined;
-  readonly kind: string;
-  constructor(source: string, from: number, filePath: string | undefined, kind: string) {
-    super();
-    this.source = source;
-    this.from = from;
-    this.filePath = filePath;
-    this.kind = kind;
+export function frontmatterLines(text: string): { from: number; to: number } | null {
+  if (!text.startsWith('---\n') && text !== '---') return null;
+  const lines = text.split('\n');
+  for (let i = 1; i < lines.length; i++) {
+    if (lines[i] === '---') return { from: 1, to: i + 1 };
   }
-  toDOM(view: EditorView) {
-    const d = document.createElement('div');
-    d.className = `cm-md-block cm-md-block-${this.kind} prose max-w-none`;
-    d.innerHTML = renderMarkdown(this.source, this.filePath, { allowFrontmatter: false });
-    d.addEventListener('mousedown', (e) => {
-      e.preventDefault();
-      view.dispatch({ selection: { anchor: this.from } });
-      view.focus();
-    });
-    return d;
-  }
-  eq(other: HtmlBlockWidget) {
-    return other.source === this.source && other.filePath === this.filePath;
-  }
-  ignoreEvent() {
-    return true;
-  }
+  return null;
 }
-
-class MermaidWidget extends WidgetType {
-  readonly svg: string;
-  readonly from: number;
-  constructor(svg: string, from: number) {
-    super();
-    this.svg = svg;
-    this.from = from;
-  }
-  toDOM(view: EditorView) {
-    const d = document.createElement('div');
-    d.className = 'cm-md-block cm-md-block-mermaid';
-    d.innerHTML = this.svg;
-    d.addEventListener('mousedown', (e) => {
-      e.preventDefault();
-      view.dispatch({ selection: { anchor: this.from } });
-      view.focus();
-    });
-    return d;
-  }
-  eq(other: MermaidWidget) {
-    return other.svg === this.svg;
-  }
-  ignoreEvent() {
-    return true;
-  }
-}
-
-
-// CodeMirror only accepts block decorations from state fields, and a field
-// cannot see DOM focus, so focus is mirrored into state by the host.
-export const setFocus = StateEffect.define<boolean>();
-export const focusField = StateField.define<boolean>({
-  create: () => false,
-  update(value, tr) {
-    for (const e of tr.effects) if (e.is(setFocus)) return e.value;
-    return value;
-  },
-});
-
-function touchesFocused(state: EditorState, from: number, to: number): boolean {
-  return state.field(focusField) && selectionTouches(state, from, to);
-}
-
-/**
- * Block widgets: a table, a Mermaid diagram, or a lone image is drawn as its
- * rendered form until the (focused) selection enters its source range.
- */
-function buildBlockWidgets(state: EditorState): DecorationSet {
-  const ctx = state.facet(richContext);
-  const tree = ensureSyntaxTree(state, state.doc.length, 200) ?? syntaxTree(state);
-  const decos: Range<Decoration>[] = [];
-  const lineSpan = (from: number, to: number) =>
-    [state.doc.lineAt(from).from, state.doc.lineAt(to).to] as const;
-  tree.iterate({
-    enter: (n) => {
-      if (n.name === 'Table') {
-        if (touchesFocused(state, n.from, n.to)) return false;
-        const [a, b] = lineSpan(n.from, n.to);
-        const src = state.sliceDoc(n.from, n.to);
-        decos.push(
-          Decoration.replace({
-            widget: new HtmlBlockWidget(src, n.from, ctx.filePath, 'table'),
-            block: true,
-          }).range(a, b),
-        );
-        return false;
-      }
-      if (n.name === 'FencedCode') {
-        const info = n.node.getChild('CodeInfo');
-        const lang = info ? state.sliceDoc(info.from, info.to).trim() : '';
-        if (lang !== 'mermaid' || touchesFocused(state, n.from, n.to)) return false;
-        const text = n.node.getChild('CodeText');
-        const src = text ? state.sliceDoc(text.from, text.to).trim() : '';
-        const svg = ctx.mermaidSvgMap?.get(src)?.svg;
-        if (!svg) return false;
-        const [a, b] = lineSpan(n.from, n.to);
-        decos.push(
-          Decoration.replace({ widget: new MermaidWidget(svg, n.from), block: true }).range(a, b),
-        );
-        return false;
-      }
-      if (n.name === 'Paragraph') {
-        const img = n.node.firstChild;
-        if (
-          img &&
-          img.name === 'Image' &&
-          img.from === n.from &&
-          img.to === n.to &&
-          !touchesFocused(state, n.from, n.to)
-        ) {
-          const src = state.sliceDoc(n.from, n.to);
-          decos.push(
-            Decoration.replace({
-              widget: new HtmlBlockWidget(src, n.from, ctx.filePath, 'image'),
-              block: true,
-            }).range(n.from, n.to),
-          );
-        }
-        return false;
-      }
-      return true;
-    },
-  });
-  return Decoration.set(decos, true);
-}
-
-export const blockWidgetsField = StateField.define<DecorationSet>({
-  create: buildBlockWidgets,
-  update(value, tr) {
-    const focusChanged = tr.effects.some((e) => e.is(setFocus));
-    if (
-      tr.docChanged ||
-      tr.selection ||
-      focusChanged ||
-      tr.startState.facet(richContext) !== tr.state.facet(richContext) ||
-      syntaxTree(tr.startState) !== syntaxTree(tr.state)
-    ) {
-      return buildBlockWidgets(tr.state);
-    }
-    return value;
-  },
-  provide: (f) => EditorView.decorations.from(f),
-});
 
 function lineClass(cls: string) {
   return Decoration.line({ class: cls });
@@ -311,6 +152,10 @@ export function buildRichDecorations(view: EditorView): DecorationSet {
     }
   };
 
+  const fm = frontmatterLines(state.doc.toString());
+  const fmRange = fm ? { from: state.doc.line(fm.from).from, to: state.doc.line(fm.to).to } : null;
+  if (fm) for (let n = fm.from; n <= fm.to; n++) addLineClass(state.doc.line(n).from, 'cm-md-frontmatter');
+
   for (const { from, to } of view.visibleRanges) {
     tree.iterate({
       from,
@@ -319,6 +164,7 @@ export function buildRichDecorations(view: EditorView): DecorationSet {
         const node = n.node;
         const name = n.name;
 
+        if (fmRange && n.from >= fmRange.from && n.from < fmRange.to) return false;
         if (inReplaced(n.from)) return false;
 
         if (name === 'Table') {
@@ -399,7 +245,7 @@ export function buildRichDecorations(view: EditorView): DecorationSet {
 }
 
 export function richMarkdown(): Extension {
-  return [focusField, blockWidgetsField, richPlugin];
+  return [focusField, richPlugin];
 }
 
 const richPlugin = ViewPlugin.fromClass(

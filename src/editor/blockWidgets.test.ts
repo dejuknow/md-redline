@@ -1,0 +1,81 @@
+// @vitest-environment jsdom
+import { describe, it, expect } from 'vitest';
+import { EditorState } from '@codemirror/state';
+import { EditorView } from '@codemirror/view';
+import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
+import { blockWidgets, blockWidgetsField, richContext } from './blockWidgets';
+import { focusField, setFocus } from './richMarkdown';
+import { commentLayer } from './comments';
+
+const TABLE = '| a | b |\n|---|---|\n| 1 | 2 |';
+const MERMAID = '```mermaid\ngraph TD; A-->B\n```';
+
+function make(doc: string, ctx = {}) {
+  const view = new EditorView({
+    state: EditorState.create({
+      doc,
+      extensions: [markdown({ base: markdownLanguage }), focusField, commentLayer(), blockWidgets(), richContext.of(ctx)],
+    }),
+    parent: document.body,
+  });
+  return view;
+}
+
+function replacedSpans(view: EditorView) {
+  const out: Array<[number, number]> = [];
+  view.state.field(blockWidgetsField).between(0, view.state.doc.length, (f, t) => {
+    out.push([f, t]);
+  });
+  return out;
+}
+
+describe('blockWidgets', () => {
+  it('replaces a table when the selection is elsewhere', () => {
+    const v = make(`intro\n\n${TABLE}\n\nafter`);
+    expect(replacedSpans(v)).toHaveLength(1);
+    v.destroy();
+  });
+  it('reveals the table when a focused selection enters it', () => {
+    const v = make(`intro\n\n${TABLE}\n\nafter`);
+    v.dispatch({ effects: setFocus.of(true), selection: { anchor: 10 } });
+    expect(replacedSpans(v)).toHaveLength(0);
+    v.destroy();
+  });
+  it('keeps the table as a widget when unfocused even if the selection is inside', () => {
+    const v = make(`intro\n\n${TABLE}\n\nafter`);
+    v.dispatch({ selection: { anchor: 10 } });
+    expect(replacedSpans(v)).toHaveLength(1);
+    v.destroy();
+  });
+  it('replaces a mermaid fence only when the map has its svg', () => {
+    const none = make(MERMAID);
+    expect(replacedSpans(none)).toHaveLength(0);
+    none.destroy();
+    const map = new Map([['graph TD; A-->B', { svg: '<svg></svg>' }]]);
+    const some = make(MERMAID, { mermaidSvgMap: map });
+    expect(replacedSpans(some)).toHaveLength(1);
+    some.destroy();
+  });
+  it('replaces a lone image paragraph', () => {
+    const v = make('![alt](https://x/y.png)');
+    expect(replacedSpans(v)).toHaveLength(1);
+    v.destroy();
+  });
+  it('does not emit overlapping replaces for a table that contains a marker', () => {
+    const marker = '<!-- @comment{"id":"c","anchor":"1","text":"t","author":"A","timestamp":"2026-01-01T00:00:00.000Z"} -->';
+    const v = make(`| a | b |\n|---|---|\n| ${marker}1 | 2 |`);
+    // Rendering must not throw (CodeMirror raises on nested block replaces).
+    expect(() => v.requestMeasure()).not.toThrow();
+    expect(replacedSpans(v)).toHaveLength(1);
+    v.destroy();
+  });
+  it('renders the mermaid expand button with source and index', () => {
+    const map = new Map([['graph TD; A-->B', { svg: '<svg></svg>' }]]);
+    const v = make(`${MERMAID}\n\n${MERMAID}`, { mermaidSvgMap: map });
+    const btns = v.dom.querySelectorAll('.mermaid-block-expand');
+    expect(btns).toHaveLength(2);
+    expect((btns[1] as HTMLElement).dataset.mermaidBlockIndex).toBe('1');
+    expect((btns[1] as HTMLElement).dataset.mermaidSource).toBe('graph TD; A-->B');
+    v.destroy();
+  });
+});
