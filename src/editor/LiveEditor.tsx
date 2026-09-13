@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
-import { Compartment, EditorState } from '@codemirror/state';
+import { Compartment, EditorState, Transaction } from '@codemirror/state';
 import { EditorView, keymap, drawSelection } from '@codemirror/view';
 import { history, historyKeymap, defaultKeymap, indentWithTab } from '@codemirror/commands';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
@@ -7,8 +7,8 @@ import { languages } from '@codemirror/language-data';
 import { syntaxHighlighting, HighlightStyle } from '@codemirror/language';
 import { tags as t } from '@lezer/highlight';
 import { richMarkdown, richContext, setFocus, type RichContext } from './richMarkdown';
-import { markerChipField } from './markerChips';
-import { commentAnchors, activeCommentFacet, anchorRange } from './commentAnchors';
+import { commentLayer, activeCommentFacet, sentCommentsFacet, anchorRange } from './comments';
+import { externalSync, minimalReplace } from './sync';
 import { blockEditorTheme } from './theme';
 import type { MermaidResult } from '../hooks/useMermaidRenderer';
 
@@ -20,6 +20,8 @@ interface Props {
   onChange: (next: string) => void;
   activeCommentId: string | null;
   onHighlightClick?: (id: string) => void;
+  /** Comments already sent to an agent; painted with the sent treatment. */
+  sentCommentIds?: ReadonlySet<string>;
   mermaidSvgMap?: Map<string, MermaidResult>;
   /** Bumped after decorations land so the comments rail can re-measure. */
   onHighlightsPainted?: () => void;
@@ -48,6 +50,7 @@ export function LiveEditor({
   onChange,
   activeCommentId,
   onHighlightClick,
+  sentCommentIds,
   mermaidSvgMap,
   onHighlightsPainted,
 }: Props) {
@@ -55,6 +58,7 @@ export function LiveEditor({
   const viewRef = useRef<EditorView | null>(null);
   const contextCompartment = useRef(new Compartment());
   const activeCompartment = useRef(new Compartment());
+  const sentCompartment = useRef(new Compartment());
 
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
@@ -80,10 +84,9 @@ export function LiveEditor({
           syntaxHighlighting(codeHighlight),
           contextCompartment.current.of(richContext.of(ctx)),
           activeCompartment.current.of(activeCommentFacet.of(activeCommentId)),
+          sentCompartment.current.of(sentCommentsFacet.of(sentCommentIds ?? new Set())),
           richMarkdown(),
-          markerChipField,
-          EditorView.atomicRanges.of((v) => v.state.field(markerChipField)),
-          commentAnchors(),
+          commentLayer(),
           blockEditorTheme,
           EditorView.lineWrapping,
           EditorView.updateListener.of((u) => {
@@ -108,8 +111,6 @@ export function LiveEditor({
       }),
     });
     viewRef.current = view;
-    // Spike-only debug handle so browser automation can reach the view.
-    (host as HTMLDivElement & { cmView?: EditorView }).cmView = view;
     return () => {
       cancelAnimationFrame(paintRaf);
       view.destroy();
@@ -121,22 +122,17 @@ export function LiveEditor({
 
   // External text changes (a comment inserted, a reload) land as the smallest
   // replace that turns the buffer into the new text, so the cursor stays put.
+  // The change carries externalSync (lets it touch a marker the change filter
+  // would otherwise protect) and is excluded from history, so Undo never
+  // walks back an agent rewrite or a comment insertion.
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
-    const cur = view.state.doc.toString();
-    if (cur === rawMarkdown) return;
-    let start = 0;
-    const max = Math.min(cur.length, rawMarkdown.length);
-    while (start < max && cur[start] === rawMarkdown[start]) start++;
-    let endCur = cur.length;
-    let endNew = rawMarkdown.length;
-    while (endCur > start && endNew > start && cur[endCur - 1] === rawMarkdown[endNew - 1]) {
-      endCur--;
-      endNew--;
-    }
+    const change = minimalReplace(view.state.doc.toString(), rawMarkdown);
+    if (!change) return;
     view.dispatch({
-      changes: { from: start, to: endCur, insert: rawMarkdown.slice(start, endNew) },
+      changes: change,
+      annotations: [externalSync.of(true), Transaction.addToHistory.of(false)],
     });
   }, [rawMarkdown]);
 
@@ -145,6 +141,14 @@ export function LiveEditor({
       effects: contextCompartment.current.reconfigure(richContext.of({ filePath, mermaidSvgMap })),
     });
   }, [filePath, mermaidSvgMap]);
+
+  useEffect(() => {
+    viewRef.current?.dispatch({
+      effects: sentCompartment.current.reconfigure(
+        sentCommentsFacet.of(sentCommentIds ?? new Set()),
+      ),
+    });
+  }, [sentCommentIds]);
 
   useEffect(() => {
     const view = viewRef.current;
