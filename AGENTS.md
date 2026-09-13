@@ -1893,12 +1893,15 @@ preserves full commenting parity (read, create, reply, resolve).
 A per-tab toggle (pencil `data-testid="live-edit-toggle"`, `E`, palette "Edit
 document" / "Stop editing") swaps the rendered view for one CodeMirror 6
 editor drawn over the raw markdown; the buffer IS the file's raw text, byte
-for byte. Available only in the rendered view with no diff showing (`canEdit`
-in `App.tsx`): the pencil disables and reads "Turn off diff to edit" once a
-diff is on, and turning a diff on while editing exits edit mode first so the
-pending save lands before the snapshot compares. Edit mode is a property of
-the tab (`TabState.editMode`), so each open document remembers its own state
-across tab switches.
+for byte. The pencil is always in the toolbar (`PanelToolbar.tsx` keeps it
+mounted in both views so the layout never reflows on a view switch) and is
+disabled in the raw view and while the diff overlay shows (`canEdit` in
+`App.tsx`), with the tooltip naming the reason: "Switch to the rendered view
+to edit" in raw view, "Turn off diff to edit" once a diff is on. Turning a
+diff on while editing exits edit mode first so the pending save lands before
+the snapshot compares. Edit mode is a property of the tab
+(`TabState.editMode`), so each open document remembers its own state across
+tab switches.
 
 Markdown syntax (heading marks, emphasis marks, list marks, and the rest) is
 revealed only on the line holding the cursor and hidden everywhere else.

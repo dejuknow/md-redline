@@ -36,9 +36,11 @@ interface Props {
   breadcrumb?: React.ReactNode;
   /** Rail controls (density toggle + open count), shown while the rail is. */
   railControls?: React.ReactNode;
-  /** Live-edit mode toggle (rendered view only). */
+  /** Live-edit mode toggle. Only meaningful (and pressed) in the rendered view. */
   liveEdit?: boolean;
-  /** Present when the pencil should render at all (rendered view). */
+  /** Present when the pencil should render at all. It stays mounted in both
+   *  views and is disabled (with a reason) in the raw view so the toolbar
+   *  never reflows on a view switch. */
   onLiveEditToggle?: () => void;
   /** Reason the pencil is disabled, or undefined when it is enabled. */
   liveEditDisabledReason?: string;
@@ -94,6 +96,11 @@ export function PanelToolbar({
 }: Props) {
   const modLabel = getPrimaryModifierLabel();
   const isRaw = viewMode === 'raw';
+  const liveEditPressed = liveEdit && !isRaw;
+  // The raw view always wins over an upstream disabled reason (e.g. "hand
+  // off first") so the tooltip explains the one thing the user can act on:
+  // switch views.
+  const liveEditReason = isRaw ? 'Switch to the rendered view to edit' : liveEditDisabledReason;
 
   // Centralize tooltip strings so each one is declared once and shared
   // between the Tooltip wrapper, the native `title` (kept for accessibility
@@ -111,21 +118,19 @@ export function PanelToolbar({
     <div className="raw-toolbar" data-testid="panel-toolbar">
       {/* LEFT: display state — view mode → diff toggle → prev/next → clear */}
       <div className="raw-toolbar-left">
-        {onLiveEditToggle && !isRaw && (
+        {onLiveEditToggle && (
           <Tooltip
-            text={
-              liveEditDisabledReason ?? (liveEdit ? 'Stop editing (E)' : 'Edit document (E)')
-            }
+            text={liveEditReason ?? (liveEdit ? 'Stop editing (E)' : 'Edit document (E)')}
           >
             <button
               type="button"
               data-testid="live-edit-toggle"
-              className={`${toggleClass(liveEdit)} disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent`}
+              className={`${toggleClass(liveEditPressed)} disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent`}
               onClick={onLiveEditToggle}
-              disabled={Boolean(liveEditDisabledReason)}
-              aria-pressed={liveEdit}
+              disabled={Boolean(liveEditReason)}
+              aria-pressed={liveEditPressed}
               aria-label={liveEdit ? 'Stop editing' : 'Edit document'}
-              title={liveEditDisabledReason ?? (liveEdit ? 'Stop editing' : 'Edit document')}
+              title={liveEditReason ?? (liveEdit ? 'Stop editing' : 'Edit document')}
             >
               <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                 <path strokeLinecap="round" strokeLinejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L10.582 16.07a4.5 4.5 0 01-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 011.13-1.897l8.932-8.931zm0 0L19.5 7.125M18 14v4.75A2.25 2.25 0 0115.75 21H5.25A2.25 2.25 0 013 18.75V8.25A2.25 2.25 0 015.25 6H10" />
