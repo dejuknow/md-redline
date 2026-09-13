@@ -5,6 +5,7 @@ import { render, act, cleanup } from '@testing-library/react';
 import { EditorView } from '@codemirror/view';
 import { undo } from '@codemirror/commands';
 import { LiveEditor, type LiveEditorHandle } from './LiveEditor';
+import { searchField } from './search';
 
 // jsdom's Range doesn't implement getClientRects/getBoundingClientRect, which
 // CodeMirror's own line-wrap measurement calls on every long or wrapped
@@ -80,5 +81,94 @@ describe('LiveEditor', () => {
     );
     const tops = ref.current!.anchorTops(container);
     expect(tops.get('far')).toBeGreaterThan(0);
+  });
+
+  it('re-scrolls to a search hit only when the query or active index changes, not on every keystroke', async () => {
+    const scrollSpy = vi.spyOn(EditorView, 'scrollIntoView');
+    const { container, rerender } = render(
+      <LiveEditor
+        rawMarkdown="alpha beta\n\nalpha"
+        onChange={() => {}}
+        activeCommentId={null}
+        onHighlightClick={() => {}}
+        searchQuery="alpha"
+        searchActiveIndex={0}
+      />,
+    );
+    const view = viewOf(container);
+    // Mounting itself reconfigures the search compartment once (the
+    // useEffect that pushes props into it also fires on the first render),
+    // which scrolls to the initial hit. Let that settle before measuring.
+    await act(async () => {
+      await Promise.resolve();
+    });
+    scrollSpy.mockClear();
+
+    // A keystroke shifts match positions (the field rebuilds on docChanged)
+    // but must not re-center the viewport.
+    act(() => {
+      view.dispatch({ changes: { from: 0, insert: 'x' } });
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(scrollSpy).not.toHaveBeenCalled();
+
+    // Cycling to the next hit (an active-index change) must scroll.
+    rerender(
+      <LiveEditor
+        rawMarkdown="xalpha beta\n\nalpha"
+        onChange={() => {}}
+        activeCommentId={null}
+        onHighlightClick={() => {}}
+        searchQuery="alpha"
+        searchActiveIndex={1}
+      />,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(scrollSpy).toHaveBeenCalledTimes(1);
+    scrollSpy.mockRestore();
+  });
+
+  it('moves the cursor into a collapsed table so an active hit inside it opens to source', async () => {
+    const tableDoc = 'intro\n\n| a | b |\n|---|---|\n| alpha | 2 |';
+    const { container } = render(
+      <LiveEditor
+        rawMarkdown={tableDoc}
+        onChange={() => {}}
+        activeCommentId={null}
+        onHighlightClick={() => {}}
+        searchQuery="alpha"
+        searchActiveIndex={0}
+      />,
+    );
+    const view = viewOf(container);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const matches = view.state.field(searchField).matches;
+    expect(matches).toHaveLength(1);
+    expect(view.state.selection.main.head).toBe(matches[0].from);
+  });
+
+  it('does not move the cursor for an active hit outside any collapsed block', async () => {
+    const { container } = render(
+      <LiveEditor
+        rawMarkdown="alpha\n\nbeta"
+        onChange={() => {}}
+        activeCommentId={null}
+        onHighlightClick={() => {}}
+        searchQuery="alpha"
+        searchActiveIndex={0}
+      />,
+    );
+    const view = viewOf(container);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(view.state.selection.main.head).toBe(0);
+    expect(view.hasFocus).toBe(false);
   });
 });

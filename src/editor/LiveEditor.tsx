@@ -7,7 +7,7 @@ import { languages } from '@codemirror/language-data';
 import { syntaxHighlighting, HighlightStyle } from '@codemirror/language';
 import { tags as t } from '@lezer/highlight';
 import { richMarkdown, setFocus } from './richMarkdown';
-import { blockWidgets, richContext, type RichContext } from './blockWidgets';
+import { blockWidgets, blockWidgetsField, richContext, type RichContext } from './blockWidgets';
 import {
   commentLayer,
   activeCommentFacet,
@@ -162,11 +162,25 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
                 lastCountRef.current = s.matches.length;
                 searchCountRef.current?.(s.matches.length);
               }
+            }
+            // Scrolling (and, inside a collapsed block, moving the cursor to
+            // reveal it) only happens when the query or active index itself
+            // changes, not on every keystroke that shifts match positions
+            // while search stays open, or it would re-center the viewport on
+            // every character typed.
+            if (u.startState.facet(searchConfig) !== u.state.facet(searchConfig)) {
               const active = u.state.facet(searchConfig).activeIndex;
               const hit = s.matches[active];
               if (hit) {
+                let inWidget = false;
+                u.state.field(blockWidgetsField).between(hit.from, hit.from, (from, to) => {
+                  if (hit.from >= from && hit.from < to) inWidget = true;
+                });
                 queueMicrotask(() =>
-                  u.view.dispatch({ effects: EditorView.scrollIntoView(hit.from, { y: 'center' }) }),
+                  u.view.dispatch({
+                    effects: EditorView.scrollIntoView(hit.from, { y: 'center' }),
+                    ...(inWidget ? { selection: { anchor: hit.from } } : {}),
+                  }),
                 );
               }
             }
