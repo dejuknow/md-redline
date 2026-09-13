@@ -6,6 +6,7 @@ import { EditorView } from '@codemirror/view';
 import { undo } from '@codemirror/commands';
 import { LiveEditor, type LiveEditorHandle } from './LiveEditor';
 import { searchField } from './search';
+import { blockWidgetsField } from './blockWidgets';
 
 // jsdom's Range doesn't implement getClientRects/getBoundingClientRect, which
 // CodeMirror's own line-wrap measurement calls on every long or wrapped
@@ -151,6 +152,16 @@ describe('LiveEditor', () => {
     const matches = view.state.field(searchField).matches;
     expect(matches).toHaveLength(1);
     expect(view.state.selection.main.head).toBe(matches[0].from);
+    // The cursor moving into the table's source range is what reveals it
+    // (blockWidgets.ts treats an active search as focus-equivalent): no
+    // collapsed-widget decoration should still cover the hit, even though
+    // the search box, not the editor, holds real DOM focus.
+    let stillCollapsed = false;
+    view.state.field(blockWidgetsField).between(matches[0].from, matches[0].from, () => {
+      stillCollapsed = true;
+    });
+    expect(stillCollapsed).toBe(false);
+    expect(view.hasFocus).toBe(false);
   });
 
   it('does not move the cursor for an active hit outside any collapsed block', async () => {

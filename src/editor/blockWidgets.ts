@@ -10,14 +10,16 @@ import { syntaxTree, ensureSyntaxTree } from '@codemirror/language';
 import { renderMarkdown } from '../markdown/pipeline';
 import type { MermaidResult } from '../hooks/useMermaidRenderer';
 import { focusField, setFocus } from './focus';
+import { searchConfig } from './search';
 
 /**
  * Block-level widgets: a table, a Mermaid diagram, or a lone image is drawn
  * as its rendered form (through the app's own markdown pipeline) until the
- * focused selection enters its source range. These live in their own state
- * field, separate from richMarkdown.ts's inline decorations, because
- * CodeMirror only accepts block replacements from a StateField and never
- * lets one nest inside another.
+ * selection enters its source range while the editor is focused, or while
+ * an active search has landed a hit there (see shouldReveal below). These
+ * live in their own state field, separate from richMarkdown.ts's inline
+ * decorations, because CodeMirror only accepts block replacements from a
+ * StateField and never lets one nest inside another.
  */
 
 /** Rendering context the block widgets need: local-image rewriting and SVGs. */
@@ -36,8 +38,18 @@ function selectionTouches(state: EditorState, from: number, to: number): boolean
   return state.selection.ranges.some((r) => r.from <= to && r.to >= from);
 }
 
-function touchesFocused(state: EditorState, from: number, to: number): boolean {
-  return state.field(focusField) && selectionTouches(state, from, to);
+/**
+ * True when the source at [from, to) should stay revealed instead of
+ * collapsing into a widget: the selection touches the range, and either the
+ * editor is focused or a search is active. The search box, not the editor,
+ * holds DOM focus while the user types a query and cycles hits with Enter,
+ * so `focusField` alone would never see a search-driven selection as
+ * focused; treating a non-empty query as focus-equivalent lets a hit inside
+ * a table or diagram still open to source when the active hit lands there.
+ */
+function shouldReveal(state: EditorState, from: number, to: number): boolean {
+  if (!selectionTouches(state, from, to)) return false;
+  return state.field(focusField) || state.facet(searchConfig).query !== '';
 }
 
 /**
@@ -153,7 +165,8 @@ class MermaidWidget extends WidgetType {
 
 /**
  * Block widgets: a table, a Mermaid diagram, or a lone image is drawn as its
- * rendered form until the (focused) selection enters its source range.
+ * rendered form until the selection enters its source range and shouldReveal
+ * says so (focused, or an active search).
  */
 function buildBlockWidgets(state: EditorState): DecorationSet {
   const ctx = state.facet(richContext);
@@ -167,7 +180,7 @@ function buildBlockWidgets(state: EditorState): DecorationSet {
   tree.iterate({
     enter: (n) => {
       if (n.name === 'Table') {
-        if (touchesFocused(state, n.from, n.to)) return false;
+        if (shouldReveal(state, n.from, n.to)) return false;
         const [a, b] = lineSpan(n.from, n.to);
         const src = state.sliceDoc(n.from, n.to);
         decos.push(
@@ -183,7 +196,7 @@ function buildBlockWidgets(state: EditorState): DecorationSet {
         const lang = info ? state.sliceDoc(info.from, info.to).trim() : '';
         if (lang !== 'mermaid') return false;
         const blockIndex = mermaidIndex++;
-        if (touchesFocused(state, n.from, n.to)) return false;
+        if (shouldReveal(state, n.from, n.to)) return false;
         const text = n.node.getChild('CodeText');
         const src = text ? state.sliceDoc(text.from, text.to).trim() : '';
         const svg = ctx.mermaidSvgMap?.get(src)?.svg;
@@ -204,7 +217,7 @@ function buildBlockWidgets(state: EditorState): DecorationSet {
           img.name === 'Image' &&
           img.from === n.from &&
           img.to === n.to &&
-          !touchesFocused(state, n.from, n.to)
+          !shouldReveal(state, n.from, n.to)
         ) {
           const src = state.sliceDoc(n.from, n.to);
           decos.push(
@@ -231,6 +244,7 @@ export const blockWidgetsField = StateField.define<DecorationSet>({
       tr.selection ||
       focusChanged ||
       tr.startState.facet(richContext) !== tr.state.facet(richContext) ||
+      tr.startState.facet(searchConfig) !== tr.state.facet(searchConfig) ||
       syntaxTree(tr.startState) !== syntaxTree(tr.state)
     ) {
       return buildBlockWidgets(tr.state);

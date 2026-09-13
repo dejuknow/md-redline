@@ -1,20 +1,28 @@
 // @vitest-environment jsdom
 import { describe, it, expect } from 'vitest';
-import { EditorState } from '@codemirror/state';
+import { type Extension, EditorState } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { blockWidgets, blockWidgetsField, richContext } from './blockWidgets';
 import { focusField, setFocus } from './richMarkdown';
 import { commentLayer } from './comments';
+import { searchConfig } from './search';
 
 const TABLE = '| a | b |\n|---|---|\n| 1 | 2 |';
 const MERMAID = '```mermaid\ngraph TD; A-->B\n```';
 
-function make(doc: string, ctx = {}) {
+function make(doc: string, ctx = {}, extra: Extension[] = []) {
   const view = new EditorView({
     state: EditorState.create({
       doc,
-      extensions: [markdown({ base: markdownLanguage }), focusField, commentLayer(), blockWidgets(), richContext.of(ctx)],
+      extensions: [
+        markdown({ base: markdownLanguage }),
+        focusField,
+        commentLayer(),
+        blockWidgets(),
+        richContext.of(ctx),
+        ...extra,
+      ],
     }),
     parent: document.body,
   });
@@ -45,6 +53,14 @@ describe('blockWidgets', () => {
     const v = make(`intro\n\n${TABLE}\n\nafter`);
     v.dispatch({ selection: { anchor: 10 } });
     expect(replacedSpans(v)).toHaveLength(1);
+    v.destroy();
+  });
+  // Control for the next test: same doc and selection, no search config and
+  // no focus effect, is exactly the "unfocused" case just above.
+  it('reveals the table when a search is active and the selection is inside it, with no focus effect', () => {
+    const v = make(`intro\n\n${TABLE}\n\nafter`, {}, [searchConfig.of({ query: 'a', activeIndex: 0 })]);
+    v.dispatch({ selection: { anchor: 10 } });
+    expect(replacedSpans(v)).toHaveLength(0);
     v.destroy();
   });
   it('replaces a mermaid fence only when the map has its svg', () => {
