@@ -214,4 +214,40 @@ describe('LiveEditor', () => {
     ref.current!.getHeadings();
     expect(extractHeadings).toHaveBeenCalledTimes(2);
   });
+
+  it('paints the committed selection while selectionText is set', () => {
+    const { container, rerender } = render(
+      <LiveEditor rawMarkdown="one two three" onChange={() => {}} activeCommentId={null} onHighlightClick={() => {}} selectionText={null} selectionOffset={null} />,
+    );
+    const view = viewOf(container);
+    act(() => view.dispatch({ selection: { anchor: 4, head: 7 } }));
+    // CodeMirror's domEventHandlers facet binds to view.contentDOM, not
+    // document (unlike useSelection's own listener), so the mouseup has to
+    // target that element to be seen at all.
+    act(() => { view.contentDOM.dispatchEvent(new MouseEvent('mouseup', { bubbles: true })); });
+    rerender(
+      <LiveEditor rawMarkdown="one two three" onChange={() => {}} activeCommentId={null} onHighlightClick={() => {}} selectionText="two" selectionOffset={4} />,
+    );
+    const mark = container.querySelector('mark.selection-highlight');
+    expect(mark?.textContent).toBe('two');
+    rerender(
+      <LiveEditor rawMarkdown="one two three" onChange={() => {}} activeCommentId={null} onHighlightClick={() => {}} selectionText={null} selectionOffset={null} />,
+    );
+    expect(container.querySelector('mark.selection-highlight')).toBeNull();
+  });
+
+  it('does not paint when selectionText does not match the mouse-recorded range', () => {
+    // A selectionText from somewhere the editor never saw (e.g. a Mermaid
+    // SVG label) must not paint over whatever the mouse last selected here.
+    const { container, rerender } = render(
+      <LiveEditor rawMarkdown="one two three" onChange={() => {}} activeCommentId={null} onHighlightClick={() => {}} selectionText={null} selectionOffset={null} />,
+    );
+    const view = viewOf(container);
+    act(() => view.dispatch({ selection: { anchor: 4, head: 7 } }));
+    act(() => { view.contentDOM.dispatchEvent(new MouseEvent('mouseup', { bubbles: true })); });
+    rerender(
+      <LiveEditor rawMarkdown="one two three" onChange={() => {}} activeCommentId={null} onHighlightClick={() => {}} selectionText="three" selectionOffset={8} />,
+    );
+    expect(container.querySelector('mark.selection-highlight')).toBeNull();
+  });
 });

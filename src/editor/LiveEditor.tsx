@@ -1,6 +1,6 @@
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef } from 'react';
-import { Compartment, EditorState, Transaction, type Text } from '@codemirror/state';
-import { EditorView, keymap, drawSelection } from '@codemirror/view';
+import { Compartment, EditorState, StateEffect, StateField, Transaction, type Text } from '@codemirror/state';
+import { Decoration, type DecorationSet, EditorView, keymap, drawSelection } from '@codemirror/view';
 import { history, historyKeymap, defaultKeymap, indentWithTab } from '@codemirror/commands';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { languages } from '@codemirror/language-data';
@@ -14,11 +14,14 @@ import {
   sentCommentsFacet,
   anchorRange,
   commentAnchorRanges,
+  markerRanges,
+  type Span,
 } from './comments';
 import { searchExtension, searchConfig, searchField } from './search';
 import { externalSync, minimalReplace } from './sync';
 import { blockEditorTheme } from './theme';
 import { extractHeadings, activeHeadingAt, type EditorHeading } from './headings';
+import { SELECTION_MARK_CLASS } from '../lib/selection-mark';
 import type { MermaidResult } from '../hooks/useMermaidRenderer';
 import type { TocHeading } from '../components/MarkdownViewer';
 
@@ -42,6 +45,11 @@ interface Props {
   searchQuery?: string;
   searchActiveIndex?: number;
   onSearchCount?: (count: number) => void;
+  /** The App-level committed selection (rendered/plain text). Painting the
+   * editor's own selection while it holds this text is what keeps the
+   * highlight visible once focus moves into the comment form. */
+  selectionText?: string | null;
+  selectionOffset?: number | null;
 }
 
 export interface LiveEditorHandle {
@@ -51,6 +59,43 @@ export interface LiveEditorHandle {
   getHeadings: () => TocHeading[];
   activeHeadingId: (scrollEl: HTMLElement) => string | null;
   scrollToHeading: (id: string) => void;
+}
+
+// Paints the mouse selection the App-level comment form is anchored to, so it
+// stays visible once real focus (and CodeMirror's own selection layer) moves
+// into the form. Null clears it.
+const paintedSelection = StateEffect.define<Span | null>();
+const paintedSelectionField = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(value, tr) {
+    for (const e of tr.effects) {
+      if (e.is(paintedSelection)) {
+        return e.value
+          ? Decoration.set([
+              Decoration.mark({ tagName: 'mark', class: SELECTION_MARK_CLASS }).range(e.value.from, e.value.to),
+            ])
+          : Decoration.none;
+      }
+    }
+    return tr.docChanged ? value.map(tr.changes) : value;
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
+
+/**
+ * `span`'s raw text with any comment-marker bytes removed, so it can be
+ * compared against `selectionText`: the App-level selection is read from
+ * rendered text, where marker bytes never appear.
+ */
+function visibleText(doc: string, span: Span): string {
+  let out = '';
+  let pos = span.from;
+  for (const marker of markerRanges(doc)) {
+    if (marker.to <= pos || marker.from >= span.to) continue;
+    out += doc.slice(pos, Math.max(marker.from, pos));
+    pos = Math.min(Math.max(marker.to, pos), span.to);
+  }
+  return out + doc.slice(pos, span.to);
 }
 
 // Code inside fences: a handful of token classes mapped onto theme tokens.
@@ -85,11 +130,17 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
     searchQuery,
     searchActiveIndex,
     onSearchCount,
+    selectionText,
+    selectionOffset,
   }: Props,
   ref,
 ) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
+  // The document range under the pointer at the last mouseup inside the
+  // editor. Recorded there (not on every selection change) because it must
+  // reflect what the mouse selected, not wherever the cursor later ends up.
+  const lastMouseSelection = useRef<Span | null>(null);
   // extractHeadings walks the whole syntax tree; the scroll spy calls
   // activeHeadingId every frame, so cache the result per document and only
   // recompute when the doc actually changed.
@@ -155,6 +206,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
           richMarkdown(),
           blockWidgets(),
           commentLayer(),
+          paintedSelectionField,
           searchExtension(),
           blockEditorTheme,
           EditorView.lineWrapping,
@@ -208,6 +260,11 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
               const el = (e.target as HTMLElement).closest<HTMLElement>('[data-comment-ids]');
               const id = el?.dataset.commentIds?.split(',')[0];
               if (id) clickRef.current?.(id);
+              return false;
+            },
+            mouseup: (_e, view) => {
+              const r = view.state.selection.main;
+              lastMouseSelection.current = r.empty ? null : { from: r.from, to: r.to };
               return false;
             },
           }),
@@ -267,6 +324,24 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
       ),
     });
   }, [searchQuery, searchActiveIndex]);
+
+  // Paints the last mouse selection while the App-level comment form holds
+  // its text, so the highlight survives focus moving off the editor. The
+  // recorded range is checked against selectionText (after stripping marker
+  // bytes, which the rendered text never has): a mismatch means the App
+  // selection came from elsewhere (e.g. a Mermaid SVG), so nothing is painted.
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    let span: Span | null = null;
+    if (selectionText) {
+      const candidate = lastMouseSelection.current;
+      if (candidate && visibleText(view.state.doc.toString(), candidate) === selectionText) {
+        span = candidate;
+      }
+    }
+    view.dispatch({ effects: paintedSelection.of(span) });
+  }, [selectionText, selectionOffset]);
 
   useEffect(() => {
     const view = viewRef.current;

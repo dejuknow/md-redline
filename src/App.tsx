@@ -43,6 +43,7 @@ import { AccessRequest } from './components/AccessRequest';
 import { DragHandles } from './components/DragHandles';
 import { RawView, type RawViewHandle } from './components/RawView';
 import { LiveEditor, type LiveEditorHandle } from './editor/LiveEditor';
+import { PROSE_CLASS } from './editor/proseClass';
 import { RenderedDiffView, type RenderedDiffViewHandle } from './components/RenderedDiffView';
 import { useDiffLines } from './hooks/useDiffLines';
 import { PanelToolbar } from './components/PanelToolbar';
@@ -3423,10 +3424,7 @@ export default function App() {
                               />
                             ) : (
                               editMode ? (
-                                <div
-                                  className="prose max-w-none prose-code:before:content-none prose-code:after:content-none prose-table:text-sm prose-th:font-semibold prose-code:rounded prose-code:px-1 prose-code:py-0.5 prose-code:text-sm prose-code:font-normal"
-                                  data-testid="live-editor-host"
-                                >
+                                <div className={PROSE_CLASS} data-testid="live-editor-host">
                                   <LiveEditor
                                     ref={liveEditorRef}
                                     rawMarkdown={rawMarkdown}
@@ -3441,6 +3439,8 @@ export default function App() {
                                     searchQuery={showSearch ? searchQuery : undefined}
                                     searchActiveIndex={activeSearchIndex}
                                     onSearchCount={handleSearchCount}
+                                    selectionText={selection?.text ?? null}
+                                    selectionOffset={selection?.offset ?? null}
                                   />
                                 </div>
                               ) : (

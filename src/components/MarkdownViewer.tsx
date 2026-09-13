@@ -27,6 +27,7 @@ import {
 } from '../lib/mermaid-highlights';
 import { SELECTION_MARK_CLASS, SELECTION_MARK_SELECTOR } from '../lib/selection-mark';
 import { isSecondaryClick } from '../lib/platform';
+import { PROSE_CLASS } from '../editor/proseClass';
 
 export interface ViewerContextMenuInfo {
   /** 'selection' when user right-clicks on selected text; 'highlight' when on a comment mark */
@@ -773,14 +774,7 @@ export const MarkdownViewer = memo(
     return (
       <div
         ref={containerRef}
-        className="prose max-w-none prose-headings:scroll-mt-4 prose-headings:tracking-tight
-          prose-h1:text-2xl prose-h1:font-bold
-          prose-h2:text-xl prose-h2:font-semibold prose-h2:mt-8
-          prose-h3:text-lg prose-h3:font-medium
-          prose-p:leading-relaxed
-          prose-table:text-sm
-          prose-th:font-semibold
-          prose-code:rounded prose-code:px-1 prose-code:py-0.5 prose-code:text-sm prose-code:font-normal prose-code:before:content-none prose-code:after:content-none"
+        className={PROSE_CLASS}
         onClick={handleClick}
         onContextMenu={handleContextMenu}
       />
