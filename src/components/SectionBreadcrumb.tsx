@@ -7,6 +7,10 @@ interface Props {
   onJump: (id: string) => void;
   /** Test hook: start visible without scrolling (jsdom cannot scroll). */
   initialVisible?: boolean;
+  /** Elements to treat as headings; defaults to h1..h6. */
+  headingSelector?: string;
+  /** With a virtualized document, no heading element in the DOM means it scrolled out of the rendered window. */
+  absentMeansScrolled?: boolean;
 }
 
 /**
@@ -15,7 +19,14 @@ interface Props {
  * comes from headingChain; this component only owns the scrolled visibility
  * check and rendering.
  */
-export function SectionBreadcrumb({ chain, containerRef, onJump, initialVisible = false }: Props) {
+export function SectionBreadcrumb({
+  chain,
+  containerRef,
+  onJump,
+  initialVisible = false,
+  headingSelector,
+  absentMeansScrolled,
+}: Props) {
   const [scrolled, setScrolled] = useState(initialVisible);
 
   useEffect(() => {
@@ -25,9 +36,9 @@ export function SectionBreadcrumb({ chain, containerRef, onJump, initialVisible 
     const onScroll = () => {
       cancelAnimationFrame(raf);
       raf = requestAnimationFrame(() => {
-        const first = el.querySelector('h1, h2, h3, h4, h5, h6');
+        const first = el.querySelector(headingSelector ?? 'h1, h2, h3, h4, h5, h6');
         if (!first) {
-          setScrolled(false);
+          setScrolled(Boolean(absentMeansScrolled));
           return;
         }
         const containerTop = el.getBoundingClientRect().top;
@@ -41,7 +52,7 @@ export function SectionBreadcrumb({ chain, containerRef, onJump, initialVisible 
       el.removeEventListener('scroll', onScroll);
       cancelAnimationFrame(raf);
     };
-  }, [containerRef]);
+  }, [containerRef, headingSelector, absentMeansScrolled]);
 
   if (!scrolled || chain.length === 0) return null;
 

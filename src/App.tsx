@@ -81,7 +81,7 @@ import { useDiffSnapshot, type DiffReference } from './hooks/useDiffSnapshot';
 import { useAgentBaselines } from './hooks/useAgentBaselines';
 import { shouldAdvanceFrontier, formatReferenceLabel } from './lib/review-frontier';
 import { useComments, type CommentFocusOrigin } from './hooks/useComments';
-import { useHeadingTracking } from './hooks/useHeadingTracking';
+import { useHeadingTracking, type HeadingSource } from './hooks/useHeadingTracking';
 import { useContextMenuItems } from './hooks/useContextMenuItems';
 import { getCopySelectionFallbackText } from './lib/copy-selection';
 import { buildNativeCopyFlavors } from './lib/copy-selection-html';
@@ -1612,9 +1612,14 @@ export default function App() {
     showToast,
   ]);
 
-  // Heading tracking / table of contents
+  // Heading tracking / table of contents. The ref is assigned during render,
+  // ahead of the editor mounting; useHeadingTracking's extraction effect only
+  // runs after commit (when sourceKey changes), by which point
+  // liveEditorRef.current is set (useImperativeHandle runs in the same commit).
+  const headingSourceRef = useRef<HeadingSource | null>(null);
+  headingSourceRef.current = editMode ? liveEditorRef.current : viewerRef.current;
   const { tocHeadings, activeHeadingId, setActiveHeadingId, spyDisabledRef, scrollSpyRafRef } =
-    useHeadingTracking(containerRef, viewerRef, html);
+    useHeadingTracking(containerRef, headingSourceRef, html, editMode ? 'editor' : 'viewer');
 
   const handleHeadingNavigate = useCallback(
     (id: string) => {
@@ -1627,10 +1632,15 @@ export default function App() {
         return;
       }
 
+      if (editMode) {
+        liveEditorRef.current?.scrollToHeading(id);
+        return;
+      }
+
       const el = containerRef.current?.querySelector(`#${CSS.escape(id)}`);
       el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     },
-    [setActiveHeadingId, viewMode, scrollSpyRafRef, spyDisabledRef],
+    [setActiveHeadingId, viewMode, editMode, scrollSpyRafRef, spyDisabledRef],
   );
 
   const breadcrumbChain = useMemo(
@@ -3304,6 +3314,12 @@ export default function App() {
                         chain={breadcrumbChain}
                         containerRef={containerRef}
                         onJump={handleHeadingNavigate}
+                        headingSelector={
+                          editMode
+                            ? '.cm-md-h1, .cm-md-h2, .cm-md-h3, .cm-md-h4, .cm-md-h5, .cm-md-h6'
+                            : undefined
+                        }
+                        absentMeansScrolled={editMode}
                       />
                     ) : undefined
                   }

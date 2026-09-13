@@ -18,7 +18,9 @@ import {
 import { searchExtension, searchConfig, searchField } from './search';
 import { externalSync, minimalReplace } from './sync';
 import { blockEditorTheme } from './theme';
+import { extractHeadings, activeHeadingAt } from './headings';
 import type { MermaidResult } from '../hooks/useMermaidRenderer';
+import type { TocHeading } from '../components/MarkdownViewer';
 
 interface Props {
   /** Full raw markdown, markers included. The editor buffer IS this text. */
@@ -46,6 +48,9 @@ export interface LiveEditorHandle {
   /** Page-relative top of every located anchor, rendered or not. */
   anchorTops: (pageEl: HTMLElement) => Map<string, number>;
   scrollToComment: (id: string) => void;
+  getHeadings: () => TocHeading[];
+  activeHeadingId: (scrollEl: HTMLElement) => string | null;
+  scrollToHeading: (id: string) => void;
 }
 
 // Code inside fences: a handful of token classes mapped onto theme tokens.
@@ -280,6 +285,17 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
       if (!view) return;
       const r = anchorRange(view.state.doc.toString(), id);
       if (r) view.dispatch({ effects: EditorView.scrollIntoView(r.from, { y: 'center' }) });
+    },
+    getHeadings: () => (viewRef.current ? extractHeadings(viewRef.current.state) : []),
+    activeHeadingId: (scrollEl) =>
+      viewRef.current
+        ? activeHeadingAt(viewRef.current, extractHeadings(viewRef.current.state), scrollEl)
+        : null,
+    scrollToHeading: (id) => {
+      const view = viewRef.current;
+      if (!view) return;
+      const h = extractHeadings(view.state).find((x) => x.id === id);
+      if (h) view.dispatch({ effects: EditorView.scrollIntoView(h.pos, { y: 'start' }) });
     },
   }));
 
