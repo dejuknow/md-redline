@@ -3413,6 +3413,9 @@ export default function App() {
                                     onHighlightsPainted={handleHighlightsPainted}
                                     onOpenMermaidFullscreen={handleOpenMermaidFullscreen}
                                     keepLineBreaks={settings.keepLineBreaks}
+                                    searchQuery={showSearch ? searchQuery : undefined}
+                                    searchActiveIndex={activeSearchIndex}
+                                    onSearchCount={handleSearchCount}
                                   />
                                 </div>
                               ) : (

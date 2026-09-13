@@ -15,6 +15,7 @@ import {
   anchorRange,
   commentAnchorRanges,
 } from './comments';
+import { searchExtension, searchConfig, searchField } from './search';
 import { externalSync, minimalReplace } from './sync';
 import { blockEditorTheme } from './theme';
 import type { MermaidResult } from '../hooks/useMermaidRenderer';
@@ -35,6 +36,10 @@ interface Props {
   /** Line-break handling for the rendered pipeline (tables, images). */
   keepLineBreaks?: boolean;
   onOpenMermaidFullscreen?: (source: string, blockIndex: number) => void;
+  /** Live find-in-document query; unset (rather than empty) hides highlights entirely. */
+  searchQuery?: string;
+  searchActiveIndex?: number;
+  onSearchCount?: (count: number) => void;
 }
 
 export interface LiveEditorHandle {
@@ -72,6 +77,9 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
     onHighlightsPainted,
     keepLineBreaks,
     onOpenMermaidFullscreen,
+    searchQuery,
+    searchActiveIndex,
+    onSearchCount,
   }: Props,
   ref,
 ) {
@@ -80,6 +88,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
   const contextCompartment = useRef(new Compartment());
   const activeCompartment = useRef(new Compartment());
   const sentCompartment = useRef(new Compartment());
+  const searchCompartment = useRef(new Compartment());
 
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
@@ -87,6 +96,9 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
   paintedRef.current = onHighlightsPainted;
   const clickRef = useRef(onHighlightClick);
   clickRef.current = onHighlightClick;
+  const searchCountRef = useRef(onSearchCount);
+  searchCountRef.current = onSearchCount;
+  const lastCountRef = useRef(-1);
   // A new function identity every render must not rebuild the block-widget
   // decorations, so the compartment gets one stable wrapper (created once)
   // and the actual callback is read out of a ref.
@@ -119,9 +131,13 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
           contextCompartment.current.of(richContext.of(ctx)),
           activeCompartment.current.of(activeCommentFacet.of(activeCommentId)),
           sentCompartment.current.of(sentCommentsFacet.of(sentCommentIds ?? new Set())),
+          searchCompartment.current.of(
+            searchConfig.of({ query: searchQuery ?? '', activeIndex: searchActiveIndex ?? -1 }),
+          ),
           richMarkdown(),
           blockWidgets(),
           commentLayer(),
+          searchExtension(),
           blockEditorTheme,
           EditorView.lineWrapping,
           EditorView.updateListener.of((u) => {
@@ -139,6 +155,20 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
             if (u.docChanged || u.viewportChanged || u.geometryChanged || u.selectionSet) {
               cancelAnimationFrame(paintRaf);
               paintRaf = requestAnimationFrame(() => paintedRef.current?.());
+            }
+            const s = u.state.field(searchField);
+            if (s !== u.startState.field(searchField)) {
+              if (s.matches.length !== lastCountRef.current) {
+                lastCountRef.current = s.matches.length;
+                searchCountRef.current?.(s.matches.length);
+              }
+              const active = u.state.facet(searchConfig).activeIndex;
+              const hit = s.matches[active];
+              if (hit) {
+                queueMicrotask(() =>
+                  u.view.dispatch({ effects: EditorView.scrollIntoView(hit.from, { y: 'center' }) }),
+                );
+              }
             }
           }),
           EditorView.domEventHandlers({
@@ -193,6 +223,18 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
       ),
     });
   }, [sentCommentIds]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    // Reopening search after a close must re-report even an unchanged count.
+    if (searchQuery === undefined) lastCountRef.current = -1;
+    view.dispatch({
+      effects: searchCompartment.current.reconfigure(
+        searchConfig.of({ query: searchQuery ?? '', activeIndex: searchActiveIndex ?? -1 }),
+      ),
+    });
+  }, [searchQuery, searchActiveIndex]);
 
   useEffect(() => {
     const view = viewRef.current;
