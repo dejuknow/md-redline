@@ -10,6 +10,7 @@ import {
   type RefObject,
 } from 'react';
 import { useTabs } from './hooks/useTabs';
+import { useEditMode } from './hooks/useEditMode';
 import { useSelection } from './hooks/useSelection';
 import { useRecentFiles } from './hooks/useRecentFiles';
 import { useFileWatcher } from './hooks/useFileWatcher';
@@ -162,6 +163,7 @@ export default function App() {
   );
   const {
     tabs,
+    activeTab,
     activeFilePath,
     rawMarkdown,
     setRawMarkdown,
@@ -178,6 +180,7 @@ export default function App() {
     closeTabsToRight: closeTabsToRightDirect,
     switchTab,
     saveFile,
+    saveFileAt,
     getTabSnapshot,
     reloadFile,
     retryAllAccessDenied,
@@ -615,24 +618,6 @@ export default function App() {
     rawMarkdownRef.current = rawMarkdown;
   }, [rawMarkdown]);
 
-  // Spike: whole-document live editing. The editor buffer is the source of
-  // truth while typing; the ref is updated at once (comment insertion reads it)
-  // and the React state plus the save are trailed by a short debounce.
-  const [liveEdit, setLiveEdit] = useState(false);
-  const liveSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const handleLiveChange = useCallback(
-    (next: string) => {
-      rawMarkdownRef.current = next;
-      if (liveSaveTimer.current) clearTimeout(liveSaveTimer.current);
-      liveSaveTimer.current = setTimeout(() => {
-        liveSaveTimer.current = null;
-        setRawMarkdown(next);
-        saveFile(next);
-      }, 300);
-    },
-    [setRawMarkdown, saveFile],
-  );
-
   // Diff snapshot state
   const {
     currentSnapshot,
@@ -648,6 +633,30 @@ export default function App() {
   useLayoutEffect(() => {
     currentSnapshotRef.current = currentSnapshot;
   }, [currentSnapshot]);
+
+  // Edit mode is a property of the tab, so switching tabs shows each
+  // document the way it was left; see TabState.editMode.
+  const editMode = Boolean(activeTab?.editMode);
+  const { handleEditorChange, flush: flushEditorSave } = useEditMode({
+    activeFilePath,
+    updateTab,
+    saveFileAt,
+    rawMarkdownRef,
+  });
+  const setEditMode = useCallback(
+    (on: boolean) => {
+      if (!activeFilePath) return;
+      if (!on) flushEditorSave();
+      updateTab(activeFilePath, { editMode: on });
+    },
+    [activeFilePath, updateTab, flushEditorSave],
+  );
+  const diffShowing = Boolean(diffEnabled && currentSnapshot);
+  const canEdit = viewMode === 'rendered' && !diffShowing && !isLoading && !error;
+  const toggleEditMode = useCallback(() => {
+    if (!canEdit) return;
+    setEditMode(!editMode);
+  }, [canEdit, editMode, setEditMode]);
 
   // Track whether the diff has unseen external changes (badge indicator on diff button)
   const [diffPending, setDiffPending] = useState(false);
@@ -1472,12 +1481,15 @@ export default function App() {
 
   const handleDiffToggle = useCallback(() => {
     if (!diffEnabled) {
+      // The diff overlay is a reading-mode surface: leave edit mode first so
+      // the pending save lands before the snapshot comparison renders.
+      if (editMode) setEditMode(false);
       setDiffEnabled(true);
       setDiffPending(false);
     } else {
       setDiffEnabled(false);
     }
-  }, [diffEnabled, setDiffEnabled]);
+  }, [diffEnabled, setDiffEnabled, editMode, setEditMode]);
 
   const handleMarkReviewed = useCallback(() => {
     const prevRef = captureReference('review');
@@ -1611,6 +1623,7 @@ export default function App() {
   const prevFilePathRef = useRef(activeFilePath);
   useEffect(() => {
     if (prevFilePathRef.current !== activeFilePath) {
+      flushEditorSave();
       prevFilePathRef.current = activeFilePath;
       setActiveCommentId(null);
       setDiffEnabled(false);
@@ -1620,7 +1633,14 @@ export default function App() {
       // left. Its items would anchor into the one arriving.
       closeViewerMenu();
     }
-  }, [activeFilePath, setDiffEnabled, clearSelection, setActiveCommentId, closeViewerMenu]);
+  }, [
+    activeFilePath,
+    setDiffEnabled,
+    clearSelection,
+    setActiveCommentId,
+    closeViewerMenu,
+    flushEditorSave,
+  ]);
 
   // IDs of the replies present in newContent but not in oldContent. Kept
   // separate from the two things done with them (marking unread, stamping a
@@ -2303,6 +2323,14 @@ export default function App() {
       // closed. (The Mermaid fullscreen modal already short-circuited above.)
       if (isInput || activeModal === 'commandPalette') return;
 
+      // E : Toggle edit mode (rendered view, diff off). While the editor is
+      // focused, isInput is true and E types a letter.
+      if (e.key === 'e' && !mod && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        toggleEditMode();
+        return;
+      }
+
       // ? : Toggle keyboard shortcuts help
       if (e.key === '?') {
         e.preventDefault();
@@ -2401,6 +2429,7 @@ export default function App() {
     toggleExplorerPane,
     toggleCommentsSurface,
     toggleFocusMode,
+    toggleEditMode,
   ]);
 
   useEffect(() => {
@@ -2559,6 +2588,13 @@ export default function App() {
         onExecute: () => updateKeepLineBreaks(!settings.keepLineBreaks),
       },
       {
+        id: 'toggle-edit-mode',
+        label: editMode ? 'Stop editing' : 'Edit document',
+        shortcut: 'E',
+        section: 'View',
+        onExecute: () => toggleEditMode(),
+      },
+      {
         id: 'view-raw',
         label: 'Switch to raw markdown',
         section: 'View',
@@ -2638,6 +2674,8 @@ export default function App() {
     toggleFocusMode,
     toggleExplorerPane,
     toggleCommentsSurface,
+    editMode,
+    toggleEditMode,
   ]);
 
   const fileCommands = useMemo((): Command[] => {
@@ -3193,8 +3231,9 @@ export default function App() {
               <div className="h-full flex flex-col">
                 <PanelToolbar
                   viewMode={viewMode}
-                  liveEdit={liveEdit}
-                  onLiveEditToggle={() => setLiveEdit((v) => !v)}
+                  liveEdit={editMode}
+                  onLiveEditToggle={toggleEditMode}
+                  liveEditDisabledReason={diffShowing ? 'Turn off diff to edit' : undefined}
                   onViewModeChange={(mode) => {
                     setViewMode(mode);
                     if (mode === 'raw') {
@@ -3337,7 +3376,7 @@ export default function App() {
                                 hiddenCommentPrefixes={enabledHiddenCommentPrefixes}
                               />
                             ) : (
-                              liveEdit ? (
+                              editMode ? (
                                 <div
                                   className="prose max-w-none prose-code:before:content-none prose-code:after:content-none prose-table:text-sm prose-th:font-semibold prose-code:rounded prose-code:px-1 prose-code:py-0.5 prose-code:text-sm prose-code:font-normal"
                                   data-testid="live-editor-host"
@@ -3345,7 +3384,7 @@ export default function App() {
                                   <LiveEditor
                                     rawMarkdown={rawMarkdown}
                                     filePath={activeFilePath ?? undefined}
-                                    onChange={handleLiveChange}
+                                    onChange={handleEditorChange}
                                     activeCommentId={activeCommentId}
                                     onHighlightClick={handleHighlightClickWithPopover}
                                     mermaidSvgMap={mermaidSvgMap}

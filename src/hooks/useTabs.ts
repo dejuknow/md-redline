@@ -12,6 +12,11 @@ export interface TabState {
   mtime?: number;
   /** True when local content has not yet been successfully saved to disk */
   dirty?: boolean;
+  /**
+   * The document is open in the live editor. Transient, like the diff
+   * overlay: never persisted, and a fresh tab starts in reading mode.
+   */
+  editMode?: boolean;
 }
 
 interface PendingTabUpdate {
