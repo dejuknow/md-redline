@@ -1612,12 +1612,21 @@ export default function App() {
     showToast,
   ]);
 
-  // Heading tracking / table of contents. The ref is assigned during render,
-  // ahead of the editor mounting; useHeadingTracking's extraction effect only
-  // runs after commit (when sourceKey changes), by which point
-  // liveEditorRef.current is set (useImperativeHandle runs in the same commit).
-  const headingSourceRef = useRef<HeadingSource | null>(null);
-  headingSourceRef.current = editMode ? liveEditorRef.current : viewerRef.current;
+  // Heading tracking / table of contents.
+  const editModeRef = useRef(editMode);
+  editModeRef.current = editMode;
+  // Resolved on read, not during render: the view that owns the headings is
+  // mounted in the same commit that flips editMode, so a value captured here
+  // would still be the previous view's null handle when the extraction effect
+  // runs.
+  const headingSourceRef = useMemo<RefObject<HeadingSource | null>>(
+    () => ({
+      get current() {
+        return editModeRef.current ? liveEditorRef.current : viewerRef.current;
+      },
+    }),
+    [],
+  );
   const { tocHeadings, activeHeadingId, setActiveHeadingId, spyDisabledRef, scrollSpyRafRef } =
     useHeadingTracking(containerRef, headingSourceRef, html, editMode ? 'editor' : 'viewer');
 

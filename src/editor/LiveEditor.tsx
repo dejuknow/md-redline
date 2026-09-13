@@ -1,5 +1,5 @@
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef } from 'react';
-import { Compartment, EditorState, Transaction } from '@codemirror/state';
+import { Compartment, EditorState, Transaction, type Text } from '@codemirror/state';
 import { EditorView, keymap, drawSelection } from '@codemirror/view';
 import { history, historyKeymap, defaultKeymap, indentWithTab } from '@codemirror/commands';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
@@ -18,7 +18,7 @@ import {
 import { searchExtension, searchConfig, searchField } from './search';
 import { externalSync, minimalReplace } from './sync';
 import { blockEditorTheme } from './theme';
-import { extractHeadings, activeHeadingAt } from './headings';
+import { extractHeadings, activeHeadingAt, type EditorHeading } from './headings';
 import type { MermaidResult } from '../hooks/useMermaidRenderer';
 import type { TocHeading } from '../components/MarkdownViewer';
 
@@ -90,6 +90,19 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
 ) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
+  // extractHeadings walks the whole syntax tree; the scroll spy calls
+  // activeHeadingId every frame, so cache the result per document and only
+  // recompute when the doc actually changed.
+  const headingsCache = useRef<{ doc: Text | null; headings: EditorHeading[] }>({
+    doc: null,
+    headings: [],
+  });
+  const headingsFor = (state: EditorState): EditorHeading[] => {
+    if (headingsCache.current.doc === state.doc) return headingsCache.current.headings;
+    const headings = extractHeadings(state);
+    headingsCache.current = { doc: state.doc, headings };
+    return headings;
+  };
   const contextCompartment = useRef(new Compartment());
   const activeCompartment = useRef(new Compartment());
   const sentCompartment = useRef(new Compartment());
@@ -286,15 +299,13 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
       const r = anchorRange(view.state.doc.toString(), id);
       if (r) view.dispatch({ effects: EditorView.scrollIntoView(r.from, { y: 'center' }) });
     },
-    getHeadings: () => (viewRef.current ? extractHeadings(viewRef.current.state) : []),
+    getHeadings: () => (viewRef.current ? headingsFor(viewRef.current.state) : []),
     activeHeadingId: (scrollEl) =>
-      viewRef.current
-        ? activeHeadingAt(viewRef.current, extractHeadings(viewRef.current.state), scrollEl)
-        : null,
+      viewRef.current ? activeHeadingAt(viewRef.current, headingsFor(viewRef.current.state), scrollEl) : null,
     scrollToHeading: (id) => {
       const view = viewRef.current;
       if (!view) return;
-      const h = extractHeadings(view.state).find((x) => x.id === id);
+      const h = headingsFor(view.state).find((x) => x.id === id);
       if (h) view.dispatch({ effects: EditorView.scrollIntoView(h.pos, { y: 'start' }) });
     },
   }));

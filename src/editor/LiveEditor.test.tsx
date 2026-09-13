@@ -7,6 +7,12 @@ import { undo } from '@codemirror/commands';
 import { LiveEditor, type LiveEditorHandle } from './LiveEditor';
 import { searchField } from './search';
 import { blockWidgetsField } from './blockWidgets';
+import { extractHeadings } from './headings';
+
+vi.mock('./headings', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./headings')>();
+  return { ...actual, extractHeadings: vi.fn(actual.extractHeadings) };
+});
 
 // jsdom's Range doesn't implement getClientRects/getBoundingClientRect, which
 // CodeMirror's own line-wrap measurement calls on every long or wrapped
@@ -181,5 +187,31 @@ describe('LiveEditor', () => {
     });
     expect(view.state.selection.main.head).toBe(0);
     expect(view.hasFocus).toBe(false);
+  });
+
+  it('caches extracted headings per document instead of re-walking the syntax tree every call', () => {
+    const ref = React.createRef<LiveEditorHandle>();
+    const { container } = render(
+      <LiveEditor
+        ref={ref}
+        rawMarkdown="# One\n\ntext\n\n## Two"
+        onChange={() => {}}
+        activeCommentId={null}
+        onHighlightClick={() => {}}
+      />,
+    );
+    const view = viewOf(container);
+    vi.mocked(extractHeadings).mockClear();
+
+    ref.current!.getHeadings();
+    ref.current!.getHeadings();
+    ref.current!.activeHeadingId(container);
+    expect(extractHeadings).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      view.dispatch({ changes: { from: 0, insert: 'x' } });
+    });
+    ref.current!.getHeadings();
+    expect(extractHeadings).toHaveBeenCalledTimes(2);
   });
 });
