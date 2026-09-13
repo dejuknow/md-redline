@@ -128,8 +128,13 @@ class MermaidWidget extends WidgetType {
   }
   toDOM(view: EditorView) {
     const d = document.createElement('div');
+    // Same markup as MarkdownViewer's mermaid pass, so the panel, padding
+    // and expand button style identically in both modes.
     d.className = 'cm-md-block cm-md-block-mermaid mermaid-block';
-    d.innerHTML = this.svg;
+    const svgDiv = document.createElement('div');
+    svgDiv.className = 'mermaid-svg';
+    svgDiv.innerHTML = this.svg;
+    d.appendChild(svgDiv);
     d.addEventListener('mousedown', (e) => {
       e.preventDefault();
       // Same reuse hazard as HtmlBlockWidget: resolve the position live.

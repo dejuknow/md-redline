@@ -1659,8 +1659,8 @@ body {
    blocks already contributes one line (1.25em of body), so a heading's own
    padding is the rendered margin minus that line. */
 .mdr-live-editor .cm-md-h1 { font-size: 1.5rem; font-weight: 700; line-height: 1.33; padding-top: 0; padding-bottom: 0; letter-spacing: -0.025em; }
-.mdr-live-editor .cm-md-h2 { font-size: 1.25rem; font-weight: 600; line-height: 1.4; padding-top: 0.45em; padding-bottom: 0; letter-spacing: -0.025em; }
-.mdr-live-editor .cm-md-h3 { font-size: 1.125rem; font-weight: 500; line-height: 1.5; padding-top: 0.33em; padding-bottom: 0; letter-spacing: -0.025em; }
+.mdr-live-editor .cm-md-h2 { font-size: 1.25rem; font-weight: 600; line-height: 1.4; padding-top: 0.475em; padding-bottom: 0; letter-spacing: -0.025em; }
+.mdr-live-editor .cm-md-h3 { font-size: 1.125rem; font-weight: 500; line-height: 1.5; padding-top: 0.36em; padding-bottom: 0; letter-spacing: -0.025em; }
 .mdr-live-editor .cm-md-h4,
 .mdr-live-editor .cm-md-h5,
 .mdr-live-editor .cm-md-h6 { font-weight: 600; padding-top: 0.25em; }
@@ -1671,10 +1671,10 @@ body {
 .mdr-live-editor .cm-md-strike { text-decoration: line-through; }
 .mdr-live-editor .cm-md-inline-code {
   font-family: var(--font-mono);
-  font-size: 0.875em;
+  font-size: 0.875rem;
   background: var(--theme-bg-inset);
   border-radius: 0.25rem;
-  padding: 0.1em 0.3em;
+  padding: 0.125rem 0.25rem;
 }
 .mdr-live-editor .cm-md-link {
   font-weight: 500;
@@ -1682,6 +1682,14 @@ body {
   text-decoration-color: color-mix(in srgb, var(--theme-accent) 45%, transparent);
   text-underline-offset: 2px;
 }
+/* The rendered blockquote carries 1.6em margins; the blank source line on
+   either side covers 1.25em, so the quote's first and last lines add the rest. */
+.mdr-live-editor .cm-line:not(.cm-md-quote) + .cm-md-quote { padding-top: 0.35em; }
+.mdr-live-editor :is(.cm-md-h1, .cm-md-h2, .cm-md-h3) + .cm-line:has(> br:only-child) + .cm-md-quote { padding-top: 0; }
+.mdr-live-editor .cm-md-quote:has(+ .cm-line:not(.cm-md-quote)) { padding-bottom: 0.35em; }
+/* The typography plugin wraps a quote in curly quotes. */
+.mdr-live-editor .cm-line:not(.cm-md-quote) + .cm-md-quote::before { content: open-quote; }
+.mdr-live-editor .cm-md-quote:has(+ .cm-line:not(.cm-md-quote))::after { content: close-quote; }
 .mdr-live-editor .cm-md-quote {
   border-left: 0.25rem solid var(--tw-prose-quote-borders);
   padding-left: 1em;
@@ -1699,34 +1707,48 @@ body {
      without touching the line box. */
   transform: scale(1.4);
 }
+/* Sized and coloured like the rendered view's disabled checkbox. */
 .mdr-live-editor .cm-md-checkbox {
   display: inline-block;
-  width: 1em;
-  height: 1em;
-  margin-right: 0.5em;
-  vertical-align: -0.15em;
-  border: 1.5px solid var(--theme-text-secondary);
-  border-radius: 0.2em;
+  width: 0.72em;
+  height: 0.72em;
+  margin-right: 0.45em;
+  vertical-align: -0.02em;
+  border: 1px solid var(--theme-text-faint);
+  border-radius: 0.15em;
+  background: var(--theme-bg-secondary);
 }
 .mdr-live-editor .cm-md-checkbox.is-checked {
-  background: var(--theme-accent);
-  border-color: var(--theme-accent);
+  background: var(--theme-text-faint);
+  border-color: var(--theme-text-faint);
 }
+.mdr-live-editor .cm-md-indent { display: inline-block; text-indent: 0; }
+/* The rendered rule carries 3em margins; the blank source lines on each side
+   cover 1.25em, and the rule's own line pads the rest. */
 .mdr-live-editor .cm-md-hr {
   border-top: 1px solid var(--tw-prose-hr);
-  padding: 1.5em 0;
+  padding: 0;
 }
+.mdr-live-editor .cm-line:has(> .cm-md-hr) { padding: 1.96875rem 0; line-height: 0; font-size: 0; }
+.mdr-live-editor .cm-line:has(> .cm-md-hr) .cm-md-hr { font-size: 1rem; }
 /* Fenced code keeps its source; the lines share one inset slab. */
 .mdr-live-editor .cm-md-code {
   font-family: var(--font-mono);
   font-size: 0.875em;
-  line-height: 1.7;
+  line-height: 1.714;
   background: var(--theme-bg-inset);
   color: var(--theme-code-text, var(--theme-text));
-  padding: 0 1em;
+  padding: 0 1.143em;
 }
 .mdr-live-editor .cm-md-fence { color: var(--theme-text-muted); }
-.mdr-live-editor .cm-md-fence-open { border-radius: 0.375rem 0.375rem 0 0; padding-top: 0.5em; }
+.mdr-live-editor .cm-md-fence-open { border-radius: 0.375rem 0.375rem 0 0; }
+.mdr-live-editor .cm-md-fence-close { border-radius: 0 0 0.375rem 0.375rem; }
+/* Off-cursor, a fence line is only the slab's vertical padding (the rendered
+   pre has 0.857em of its 0.875em text), plus a transparent border standing in
+   for the pre's 1.714em margin beyond the blank source line's 1.25em. */
+.mdr-live-editor .cm-md-fence-hidden { font-size: 0; line-height: 0; height: 1.125rem; overflow: hidden; background-clip: padding-box; }
+.mdr-live-editor .cm-md-fence-hidden.cm-md-fence-open { border-top: 0.28125rem solid transparent; }
+.mdr-live-editor .cm-md-fence-hidden.cm-md-fence-close { border-bottom: 0.28125rem solid transparent; }
 .mdr-live-editor .cm-md-source {
   font-family: var(--font-mono);
   font-size: 0.875em;
@@ -1736,17 +1758,26 @@ body {
 /* Blocks drawn through the app's markdown pipeline (tables, images, mermaid).
    white-space: normal because cm-content is pre-wrap; pipeline HTML carries
    newlines that must collapse. */
-.mdr-live-editor .cm-md-block { cursor: text; padding: 0.5em 0; white-space: normal; }
+.mdr-live-editor .cm-md-block { cursor: text; padding: 0; white-space: normal; }
+/* Widgets carry the rendered view's own vertical margins as padding (margins
+   would break CodeMirror's click mapping): tables 2em of the table's 0.875em
+   text, the mermaid panel 1rem. The blank source line on each side is
+   already one paragraph gap, so only the excess is added. */
+.mdr-live-editor .cm-md-block-table { padding: 0.15em 0; }
+.mdr-live-editor .cm-md-block-mermaid { padding: 0; }
+.mdr-live-editor .cm-md-block-mermaid.mermaid-block { margin: 0; }
 .mdr-live-editor .cm-md-block-mermaid svg { max-width: 100%; height: auto; }
+/* A line that is nothing but a hidden comment marker takes no room. */
+.mdr-live-editor .cm-line.cm-md-marker-line { line-height: 0; height: 0; padding: 0; overflow: hidden; }
+/* Ordered-list numbers hang in the bullet gutter, right-aligned like the
+   rendered counter. */
+.mdr-live-editor .cm-md-num { display: inline-block; width: 2em; padding-right: 0.5em; box-sizing: border-box; text-align: right; text-indent: 0; color: var(--tw-prose-counters); }
 .mdr-live-editor .cm-md-block > :first-child { margin-top: 0; }
 .mdr-live-editor .cm-md-block > :last-child { margin-bottom: 0; }
-/* Code tokens inside fences. */
-.mdr-live-editor .cm-tok-keyword { color: var(--theme-accent-text); }
-.mdr-live-editor .cm-tok-string { color: var(--theme-text-secondary); }
+/* Code tokens inside fences stay plain so the slab reads like the rendered
+   pre (issue #40 tracks highlighting there); the classes remain for a theme
+   to colour later. */
 .mdr-live-editor .cm-tok-comment { color: var(--theme-text-muted); font-style: italic; }
-.mdr-live-editor .cm-tok-number { color: var(--theme-text-secondary); }
-.mdr-live-editor .cm-tok-function { font-weight: 600; }
-.mdr-live-editor .cm-tok-type { font-weight: 600; }
 /* Comment anchors reuse the rendered view's highlight look. */
 .mdr-live-editor .cm-comment-anchor {
   background-color: var(--theme-comment-bg);
@@ -1771,13 +1802,20 @@ body {
    padding, mirroring the typography plugin's `h2 + *` rule. */
 .mdr-live-editor .cm-md-h2 + .cm-line:has(> br:only-child) { line-height: 1.11; }
 .mdr-live-editor .cm-md-h3 + .cm-line:has(> br:only-child) { line-height: 0.6; }
+/* A block widget after an h3 sits 1rem below it (the mermaid panel's margin
+   beats the heading's 0.6em). */
+.mdr-live-editor .cm-md-h3 + .cm-line:has(> br:only-child):has(+ .cm-md-block-mermaid) { line-height: 0.9; }
+.mdr-live-editor :is(.cm-md-h2, .cm-md-h3) + .cm-line:has(> br:only-child):has(+ .cm-md-block-table) { line-height: 1.2; }
 .mdr-live-editor .cm-md-h2 + .cm-line:has(> br:only-child) + .cm-md-h3 { padding-top: 0; }
 /* List items keep the plugin's 1.75 line height and 0.5em between items; the
    first and last item drop the outer half so the list's gap to its
    neighbours stays one blank line. */
 .mdr-live-editor .cm-md-li { line-height: 1.75; }
-.mdr-live-editor .cm-line:not(.cm-md-li) + .cm-md-li { padding-top: 0; }
-.mdr-live-editor .cm-md-li:has(+ .cm-line:not(.cm-md-li)) { padding-bottom: 0; }
+.mdr-live-editor .cm-line:not(.cm-md-li, .cm-md-marker-line) + .cm-md-li { padding-top: 0; }
+.mdr-live-editor .cm-md-li:has(+ .cm-line:not(.cm-md-li, .cm-md-marker-line)) { padding-bottom: 0; }
+/* A nested list carries 0.75em margins inside its parent item. */
+.mdr-live-editor .cm-md-li:not(.cm-md-indent-1, .cm-md-indent-2, .cm-md-indent-3) + .cm-md-li:is(.cm-md-indent-1, .cm-md-indent-2, .cm-md-indent-3) { padding-top: 0.5em; }
+.mdr-live-editor .cm-md-li:is(.cm-md-indent-1, .cm-md-indent-2, .cm-md-indent-3):has(+ .cm-md-li:not(.cm-md-indent-1, .cm-md-indent-2, .cm-md-indent-3)) { padding-bottom: 0.5em; }
 .mdr-live-editor .cm-md-li .cm-md-bullet { text-indent: 0; }
 .mdr-live-editor .cm-md-frontmatter {
   font-family: var(--font-mono);

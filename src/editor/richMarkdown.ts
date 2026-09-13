@@ -92,6 +92,23 @@ class CheckboxWidget extends WidgetType {
   }
 }
 
+class IndentWidget extends WidgetType {
+  readonly depth: number;
+  constructor(depth: number) {
+    super();
+    this.depth = depth;
+  }
+  toDOM() {
+    const s = document.createElement('span');
+    s.className = 'cm-md-indent';
+    s.style.width = `${this.depth * 1.625}em`;
+    return s;
+  }
+  eq(other: IndentWidget) {
+    return other.depth === this.depth;
+  }
+}
+
 class HrWidget extends WidgetType {
   toDOM() {
     const d = document.createElement('div');
@@ -180,6 +197,14 @@ export function buildRichDecorations(view: EditorView): DecorationSet {
           addLineClass(n.from, 'cm-md-fence');
           addLineClass(n.from, 'cm-md-fence-open');
           addLineClass(n.to, 'cm-md-fence');
+          addLineClass(n.to, 'cm-md-fence-close');
+          // The rendered view never shows the fences. They collapse to the
+          // code slab's padding until the cursor is inside the block.
+          const inside = state.selection.ranges.some((r) => r.from <= n.to && r.to >= n.from);
+          if (!(state.field(focusField) && inside)) {
+            addLineClass(n.from, 'cm-md-fence-hidden');
+            addLineClass(n.to, 'cm-md-fence-hidden');
+          }
           return true;
         }
 
@@ -191,8 +216,19 @@ export function buildRichDecorations(view: EditorView): DecorationSet {
           addLineClass(n.from, 'cm-md-li');
           const mark = node.getChild('ListMark');
           if (mark) {
-            const spaces = mark.from - state.doc.lineAt(mark.from).from;
-            addLineClass(n.from, `cm-md-indent-${Math.min(Math.floor(spaces / 2), 6)}`);
+            // Nesting depth is structural (ListItem ancestors), not the
+            // number of spaces, which is what the rendered view indents by.
+            let depth = 0;
+            for (let p = node.parent; p; p = p.parent) if (p.name === 'ListItem') depth++;
+            addLineClass(n.from, `cm-md-indent-${Math.min(depth, 6)}`);
+            const lineStart = state.doc.lineAt(mark.from).from;
+            if (depth > 0 && mark.from > lineStart && !onActiveLine(n.from)) {
+              // The leading spaces become one spacer the width of the rendered
+              // view's nested-list padding, whatever the source indentation.
+              decos.push(
+                Decoration.replace({ widget: new IndentWidget(depth) }).range(lineStart, mark.from),
+              );
+            }
           }
         }
         if (name === 'HorizontalRule') {
@@ -216,6 +252,10 @@ export function buildRichDecorations(view: EditorView): DecorationSet {
             // Bullet plus the following space become one glyph.
             const end = state.sliceDoc(n.to, n.to + 1) === ' ' ? n.to + 1 : n.to;
             decos.push(Decoration.replace({ widget: new BulletWidget() }).range(n.from, end));
+          } else if (/\d/.test(text)) {
+            // The number stays editable text but sits in the same gutter the
+            // rendered view's counter uses.
+            decos.push(Decoration.mark({ class: 'cm-md-num' }).range(n.from, n.to));
           }
         } else if (name === 'TaskMarker') {
           if (hidden) {

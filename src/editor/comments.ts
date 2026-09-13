@@ -96,10 +96,17 @@ function build(state: EditorState, prev?: Layer, docChanged = true): Layer {
     const text = state.doc.toString();
     markers = markerRanges(text);
     anchors = commentAnchorRanges(text);
-    markerDecos = Decoration.set(
-      markers.map((m) => Decoration.replace({}).range(m.from, m.to)),
-      true,
-    );
+    // A marker that owns its whole line (the parser's placement for a bullet
+    // or a fence) would otherwise draw as an empty line the rendered view
+    // never shows; the line class lets the stylesheet collapse it.
+    const decos = markers.map((m) => Decoration.replace({}).range(m.from, m.to));
+    for (const m of markers) {
+      const line = state.doc.lineAt(m.from);
+      if (line.from === m.from && line.to === m.to) {
+        decos.push(Decoration.line({ class: 'cm-md-marker-line' }).range(line.from));
+      }
+    }
+    markerDecos = Decoration.set(decos, true);
   } else {
     markers = prev.markers;
     anchors = prev.anchors;
