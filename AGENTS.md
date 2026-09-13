@@ -1963,10 +1963,14 @@ Architecture, all under `src/editor/`:
 Toggling keeps the reader's place: `setEditMode` captures the block at the top
 of the viewport (rendered blocks carry `data-src-start`, clean-markdown offsets;
 the editor maps its top line through `rawToCleanOffset`) and, once the other
-view mounts, restores it via `applyRenderedAnchor` (`src/lib/scroll-anchor.ts`)
-or `LiveEditorHandle.scrollToCleanPos`. The editor side converges over a few
-frames because CodeMirror only measures lines as it renders them, and it stops
-the moment anything else scrolls the container.
+view mounts, restores it: `applyRenderedAnchor` (`src/lib/scroll-anchor.ts`)
+for the rendered view, and the editor's own mount effect (`initialAnchor` prop)
+for edit mode. The editor seeds the reading view's scroll offset and height,
+runs CodeMirror's synchronous layout pass until the line sits where asked, and
+only then lets the first frame paint; a short follow-up loop absorbs residual
+measurement and yields the moment anything else scrolls the container. It has
+to live in the editor's mount effect because React's dev-mode second mount
+would otherwise discard the positioned view.
 
 ### Left sidebar (full height)
 The sidebar owns the window's full left edge, top to bottom; the chrome row
