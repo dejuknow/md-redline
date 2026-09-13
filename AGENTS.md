@@ -1960,6 +1960,14 @@ Architecture, all under `src/editor/`:
 - `proseClass.ts`: the shared Tailwind typography classes both the rendered
   view and the editor apply, so switching modes doesn't change type sizes.
 
+Toggling keeps the reader's place: `setEditMode` captures the block at the top
+of the viewport (rendered blocks carry `data-src-start`, clean-markdown offsets;
+the editor maps its top line through `rawToCleanOffset`) and, once the other
+view mounts, restores it via `applyRenderedAnchor` (`src/lib/scroll-anchor.ts`)
+or `LiveEditorHandle.scrollToCleanPos`. The editor side converges over a few
+frames because CodeMirror only measures lines as it renders them, and it stops
+the moment anything else scrolls the container.
+
 ### Left sidebar (full height)
 The sidebar owns the window's full left edge, top to bottom; the chrome row
 (tabs, author, comments toggle) starts to its right. Two states:

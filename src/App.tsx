@@ -43,6 +43,7 @@ import { AccessRequest } from './components/AccessRequest';
 import { DragHandles } from './components/DragHandles';
 import { RawView, type RawViewHandle } from './components/RawView';
 import { LiveEditor, type LiveEditorHandle } from './editor/LiveEditor';
+import { captureRenderedAnchor, applyRenderedAnchor, type ScrollAnchor } from './lib/scroll-anchor';
 import { PROSE_CLASS } from './editor/proseClass';
 import { RenderedDiffView, type RenderedDiffViewHandle } from './components/RenderedDiffView';
 import { useDiffLines } from './hooks/useDiffLines';
@@ -645,14 +646,34 @@ export default function App() {
     saveFileAt,
     rawMarkdownRef,
   });
+  // The block at the top of the viewport, captured just before a toggle and
+  // restored in the other view once it has mounted.
+  const scrollAnchorRef = useRef<ScrollAnchor | null>(null);
   const setEditMode = useCallback(
     (on: boolean) => {
       if (!activeFilePath) return;
       if (!on) flushEditorSave();
+      const scrollEl = containerRef.current;
+      const prose = proseRef.current;
+      if (scrollEl && prose) {
+        scrollAnchorRef.current = on
+          ? captureRenderedAnchor(scrollEl, prose)
+          : (liveEditorRef.current?.viewportAnchor(scrollEl) ?? null);
+      }
       updateTab(activeFilePath, { editMode: on });
     },
     [activeFilePath, updateTab, flushEditorSave],
   );
+  useLayoutEffect(() => {
+    const anchor = scrollAnchorRef.current;
+    if (!anchor) return;
+    scrollAnchorRef.current = null;
+    const scrollEl = containerRef.current;
+    const prose = proseRef.current;
+    if (!scrollEl || !prose) return;
+    if (editMode) liveEditorRef.current?.scrollToCleanPos(scrollEl, anchor);
+    else applyRenderedAnchor(scrollEl, prose, anchor);
+  }, [editMode]);
   const diffShowing = Boolean(diffEnabled && currentSnapshot);
   const canEdit = viewMode === 'rendered' && !diffShowing && !isLoading && !error;
   const toggleEditMode = useCallback(() => {

@@ -337,6 +337,12 @@ export const MarkdownViewer = memo(
           // Heroicons "arrows-pointing-out" — matches the rest of the app's icon style.
           expandBtn.innerHTML = `<svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M3.75 3.75v4.5m0-4.5h4.5m-4.5 0L9 9M3.75 20.25v-4.5m0 4.5h4.5m-4.5 0L9 15M20.25 3.75h-4.5m4.5 0v4.5m0-4.5L15 9m5.25 11.25h-4.5m4.5 0v-4.5m0 4.5L15 15"/></svg>`;
           wrapper.appendChild(expandBtn);
+          // The source span travels with the block so the edit-mode toggle
+          // can keep a diagram at the top of the viewport in place.
+          for (const attr of ['data-src-start', 'data-src-end']) {
+            const v = pre.getAttribute(attr);
+            if (v !== null) wrapper.setAttribute(attr, v);
+          }
           pre.replaceWith(wrapper);
         } else if (result?.error) {
           const errDiv = document.createElement('div');

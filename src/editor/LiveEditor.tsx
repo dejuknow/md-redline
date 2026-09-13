@@ -15,6 +15,7 @@ import {
   anchorRange,
   commentAnchorRanges,
   markerRanges,
+  rawToCleanOffset,
   type Span,
 } from './comments';
 import { searchExtension, searchConfig, searchField } from './search';
@@ -23,6 +24,8 @@ import { liveEditorTheme } from './theme';
 import { extractHeadings, activeHeadingAt, type EditorHeading } from './headings';
 import { SELECTION_MARK_CLASS } from '../lib/selection-mark';
 import type { MermaidResult } from '../hooks/useMermaidRenderer';
+import { parseComments } from '../lib/comment-parser';
+import type { ScrollAnchor } from '../lib/scroll-anchor';
 import type { TocHeading } from '../components/MarkdownViewer';
 
 interface Props {
@@ -53,6 +56,12 @@ interface Props {
 }
 
 export interface LiveEditorHandle {
+  /** The line at the top of the scroll container, as a clean-markdown offset
+   *  plus its pixel offset from the container's top edge. */
+  viewportAnchor: (scrollEl: HTMLElement) => ScrollAnchor | null;
+  /** Scroll so the line holding the anchor's offset sits at its pixel offset
+   *  below the container's top edge. Re-applied as CodeMirror measures. */
+  scrollToCleanPos: (scrollEl: HTMLElement, anchor: ScrollAnchor) => void;
   /** Page-relative top of every located anchor, rendered or not. */
   anchorTops: (pageEl: HTMLElement) => Map<string, number>;
   scrollToComment: (id: string) => void;
@@ -108,6 +117,21 @@ const codeHighlight = HighlightStyle.define([
   { tag: [t.typeName, t.className], class: 'cm-tok-type' },
   { tag: [t.propertyName, t.attributeName], class: 'cm-tok-property' },
 ]);
+
+/**
+ * Screen y of the text on the line holding `pos`: the line block's top plus
+ * the line's own top padding once it is rendered (headings and the first item
+ * of a nested list pad above their text, and the rendered view measures the
+ * text, not the padding).
+ */
+function lineTextTop(view: EditorView, pos: number): number {
+  const block = view.lineBlockAt(pos);
+  let pad = 0;
+  const at = view.domAtPos(block.from).node;
+  const lineEl = (at instanceof Element ? at : at.parentElement)?.closest('.cm-line');
+  if (lineEl) pad = parseFloat(getComputedStyle(lineEl).paddingTop) || 0;
+  return view.documentTop + block.top + pad;
+}
 
 /**
  * The whole document as one CodeMirror 6 editor drawn as rendered prose. The
@@ -358,6 +382,63 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
   }, [activeCommentId]);
 
   useImperativeHandle(ref, () => ({
+    viewportAnchor: (scrollEl) => {
+      const view = viewRef.current;
+      if (!view) return null;
+      const top = scrollEl.getBoundingClientRect().top;
+      let block = view.lineBlockAtHeight(top - view.documentTop);
+      // A blank line straddling the edge has no counterpart in the rendered
+      // view; anchor on the first line below it that does.
+      while (block.to < view.state.doc.length && view.state.doc.lineAt(block.from).text.trim() === '') {
+        block = view.lineBlockAt(block.to + 1);
+      }
+      const markers = markerRanges(view.state.doc.toString());
+      return { cleanPos: rawToCleanOffset(block.from, markers), offset: lineTextTop(view, block.from) - top };
+    },
+    scrollToCleanPos: (scrollEl, anchor) => {
+      const view = viewRef.current;
+      if (!view) return;
+      const { cleanToRawOffset } = parseComments(view.state.doc.toString());
+      const raw = Math.min(cleanToRawOffset(anchor.cleanPos), view.state.doc.length);
+      // Line heights above the target are estimates until CodeMirror has
+      // rendered them, and the container clamps scrollTop to the estimated
+      // document height, so a single scroll cannot land this. Each pass
+      // scrolls to the current estimate, which makes CodeMirror render and
+      // measure the lines there, and the next pass corrects; it converges in
+      // a few frames.
+      const prev = scrollEl.style.scrollBehavior;
+      scrollEl.style.scrollBehavior = 'auto';
+      let passes = 0;
+      let settled = 0;
+      let lastHeight = -1;
+      let expected = scrollEl.scrollTop;
+      // Read the view fresh each pass: React's dev-mode double mount swaps
+      // the instance underneath a closure that captured the first one. A
+      // pass that finds nothing to correct is not the end: CodeMirror may
+      // still be measuring lines above the target, so the loop waits for a
+      // run of quiet frames with a stable document height.
+      const step = () => {
+        const v = viewRef.current;
+        if (!v || !scrollEl.isConnected) return;
+        // Anything else moving the container (the outline, a search hit,
+        // the wheel) wins; the toggle's restore must never fight the user.
+        if (Math.abs(scrollEl.scrollTop - expected) > 1) {
+          scrollEl.style.scrollBehavior = prev;
+          return;
+        }
+        const pos = Math.min(raw, v.state.doc.length);
+        const delta = lineTextTop(v, pos) - scrollEl.getBoundingClientRect().top - anchor.offset;
+        if (Math.abs(delta) > 1) scrollEl.scrollTop += delta;
+        expected = scrollEl.scrollTop;
+        const height = scrollEl.scrollHeight;
+        settled = Math.abs(delta) <= 1 && height === lastHeight ? settled + 1 : 0;
+        lastHeight = height;
+        passes += 1;
+        if (settled < 8 && passes < 60) requestAnimationFrame(step);
+        else scrollEl.style.scrollBehavior = prev;
+      };
+      step();
+    },
     anchorTops: (pageEl) => {
       const view = viewRef.current;
       const out = new Map<string, number>();

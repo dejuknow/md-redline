@@ -54,6 +54,18 @@ export function commentAnchorRanges(text: string): Map<string, Span> {
   return out;
 }
 
+/** Clean-markdown offset for a raw position: the raw offset minus every
+ *  marker byte before it (a position inside a marker maps to its start). */
+export function rawToCleanOffset(raw: number, markers: Span[]): number {
+  let out = raw;
+  for (const m of markers) {
+    if (m.to <= raw) out -= m.to - m.from;
+    else if (m.from < raw) out -= raw - m.from;
+    else break;
+  }
+  return out;
+}
+
 export function anchorRange(text: string, id: string): Span | null {
   return commentAnchorRanges(text).get(id) ?? null;
 }
