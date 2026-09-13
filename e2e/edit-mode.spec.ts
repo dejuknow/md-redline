@@ -1,0 +1,194 @@
+import { test, expect, type Page } from '@playwright/test';
+import { readFileSync, writeFileSync } from 'fs';
+import { resolve, dirname } from 'path';
+import { fileURLToPath } from 'url';
+import { addComment } from './helpers/comments';
+import { EDIT_MODE_DOC_BASELINE } from './helpers/fixture-baselines';
+import { resetTestAppState } from './helpers/test-state';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const FIXTURE = resolve(__dirname, 'fixtures/edit-mode-doc.md');
+const SECOND = resolve(__dirname, 'fixtures/test-doc.md');
+
+test.beforeEach(async ({ page }) => {
+  writeFileSync(FIXTURE, EDIT_MODE_DOC_BASELINE);
+  await resetTestAppState(page);
+});
+test.afterAll(() => writeFileSync(FIXTURE, EDIT_MODE_DOC_BASELINE));
+
+async function openFixture(page: Page) {
+  await page.goto(`/?file=${FIXTURE}`);
+  await expect(page.getByRole('heading', { name: /Product Specification/ })).toBeVisible({
+    timeout: 10_000,
+  });
+}
+
+const pencil = (page: Page) => page.getByTestId('live-edit-toggle');
+const editor = (page: Page) => page.locator('[data-live-editor] .cm-content');
+
+/**
+ * Same technique as diff-view.spec.ts's takeSnapshotViaHandoff: add a comment
+ * and hand off, which is what creates the diff snapshot the pencil's
+ * disabled-while-diff-shows state depends on. Reimplemented locally with an
+ * anchor that exists in this spec's own fixture.
+ */
+async function takeSnapshotViaHandoff(
+  page: Page,
+  context: { grantPermissions: (p: string[]) => Promise<void> },
+) {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await addComment(page, 'OAuth 2.0', 'placeholder');
+  await expect(page.getByTestId('handoff-button')).toBeVisible({ timeout: 10_000 });
+  await page.getByTestId('handoff-button').click();
+  await expect(page.getByText(/tracking changes/i)).toBeVisible({ timeout: 5_000 });
+}
+
+test('pencil and E toggle edit mode', async ({ page }) => {
+  await openFixture(page);
+  await pencil(page).click();
+  await expect(editor(page)).toBeVisible();
+  await expect(pencil(page)).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('Escape');
+  await page.locator('body').click({ position: { x: 5, y: 5 } });
+  await page.keyboard.press('e');
+  await expect(editor(page)).not.toBeVisible();
+});
+
+test('diff showing disables the pencil and exits edit mode', async ({ page, context }) => {
+  await openFixture(page);
+  await takeSnapshotViaHandoff(page, context);
+  await pencil(page).click();
+  await expect(editor(page)).toBeVisible();
+
+  await page.locator('button[title="Show diff"], button[title="Hide diff"]').first().click();
+  await expect(editor(page)).not.toBeVisible();
+  await expect(pencil(page)).toBeDisabled();
+  await expect(pencil(page)).toHaveAttribute('title', 'Turn off diff to edit');
+});
+
+test('typing saves byte-exactly', async ({ page }) => {
+  await openFixture(page);
+  await pencil(page).click();
+  const line = editor(page).locator('.cm-line', { hasText: 'Overview' }).first();
+  await line.click();
+  await page.keyboard.press('End');
+  await page.keyboard.type(' (edited)');
+  await expect
+    .poll(() => readFileSync(FIXTURE, 'utf-8'))
+    .toBe(EDIT_MODE_DOC_BASELINE.replace('## Overview', '## Overview (edited)'));
+});
+
+test('a comment added in edit mode lands on disk with an aligned card', async ({ page }) => {
+  await openFixture(page);
+  await pencil(page).click();
+  await addComment(page, 'verification email', 'From the editor');
+  await expect
+    .poll(() => readFileSync(FIXTURE, 'utf-8'))
+    .toContain('"text":"From the editor"');
+  const mark = page.locator('[data-live-editor] mark[data-comment-ids]', {
+    hasText: 'verification email',
+  });
+  await expect(mark).toBeVisible();
+  const card = page.locator('.group.rounded-lg', { hasText: 'From the editor' });
+  await expect(card).toBeVisible();
+  // The rail re-aligns the card to the mark's anchorTop asynchronously (an
+  // onHighlightsPainted -> requestAnimationFrame chain in LiveEditor/App), so
+  // poll for the gap to settle rather than reading both boxes on the first
+  // frame they're merely attached.
+  await expect
+    .poll(async () => {
+      const markBox = (await mark.boundingBox())!;
+      const cardBox = (await card.boundingBox())!;
+      return Math.abs(markBox.y - cardBox.y);
+    })
+    .toBeLessThan(24);
+});
+
+test('Backspace next to a marker leaves the marker intact', async ({ page }) => {
+  await openFixture(page);
+  await pencil(page).click();
+  await page.locator('button[title="Document outline"]').click();
+  await page
+    .locator('[data-toc-panel] button[title="US-003: Magic Link Authentication"]')
+    .click();
+  const line = editor(page).locator('.cm-line', { hasText: 'Each link can only be used once' });
+  await line.click();
+  await page.keyboard.press('Home');
+  await page.keyboard.press('Backspace');
+  await page.keyboard.press('Backspace');
+  await page.waitForTimeout(500);
+  const disk = readFileSync(FIXTURE, 'utf-8');
+  expect((disk.match(/@comment\{/g) ?? []).length).toBe(2);
+});
+
+test('search count matches the reading view', async ({ page }) => {
+  await openFixture(page);
+  await page.keyboard.press('Meta+f');
+  await page.getByPlaceholder(/find/i).fill('token');
+  const readingCount = await page.getByTestId('search-match-count').textContent();
+  await page.keyboard.press('Escape');
+
+  await pencil(page).click();
+  await page.keyboard.press('Meta+f');
+  await page.getByPlaceholder(/find/i).fill('token');
+  await expect(page.getByTestId('search-match-count')).toHaveText(readingCount!);
+});
+
+test('outline follows the cursor in edit mode', async ({ page }) => {
+  await openFixture(page);
+  await pencil(page).click();
+  await page.locator('button[title="Document outline"]').click();
+  await page.locator('[data-toc-panel] button[title="Open Questions"]').click();
+  await expect(page.locator('[data-toc-panel] button[title="Open Questions"]')).toHaveClass(
+    /bg-primary-bg/,
+  );
+});
+
+// CodeMirror only builds DOM for lines near its current viewport, so a block
+// deep in a long document has no `.cm-line`/widget node to find until the
+// editor has scrolled there. The outline's scrollToHeading uses CodeMirror's
+// own EditorView.scrollIntoView effect (not pixel math), so jumping to the
+// nearest heading is a reliable way to bring a target into the render window.
+async function jumpToHeading(page: Page, heading: string) {
+  await page.locator('button[title="Document outline"]').click();
+  await page.locator(`[data-toc-panel] button[title="${heading}"]`).click();
+}
+
+test('tables and diagrams render as widgets and reveal source on click', async ({ page }) => {
+  await openFixture(page);
+  await pencil(page).click();
+
+  await jumpToHeading(page, 'Database Schema');
+  const table = page.locator('[data-live-editor] .cm-md-block-table').first();
+  await expect(table.locator('table')).toBeVisible();
+  await table.click();
+  await expect(page.locator('[data-live-editor] .cm-md-source').first()).toBeVisible();
+
+  await jumpToHeading(page, 'Authentication Flow');
+  const mermaid = page.locator('[data-live-editor] .cm-md-block-mermaid');
+  // .first(): the block also carries the fullscreen-expand button's own
+  // (tiny) icon svg, appended after the diagram's svg in the DOM.
+  await expect(mermaid.locator('svg').first()).toBeVisible();
+});
+
+test('edit mode is per tab', async ({ page }) => {
+  await openFixture(page);
+  await pencil(page).click();
+  await expect(editor(page)).toBeVisible();
+
+  // Open a second file as a new tab through the app's own file opener rather
+  // than page.goto: a hard navigation reboots the SPA and restores tabs from
+  // the session-persistence localStorage write, which is debounced 500ms
+  // (useSessionPersistence.ts) and may not have landed yet, dropping the
+  // first tab from the restored session.
+  await page.locator('button[title="Open file"]').click();
+  await page.getByPlaceholder('File path or name...').fill(SECOND);
+  await page.getByPlaceholder('File path or name...').press('Enter');
+  await expect(page.getByRole('heading', { name: 'Test Document' })).toBeVisible({
+    timeout: 10_000,
+  });
+  await expect(editor(page)).not.toBeVisible();
+
+  await page.locator('.h-11 button', { hasText: 'edit-mode-doc.md' }).click();
+  await expect(editor(page)).toBeVisible();
+});

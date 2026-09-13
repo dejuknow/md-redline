@@ -1654,12 +1654,13 @@ body {
 }
 /* Headings match the rendered view's overrides (text-2xl / xl / lg), not the
    typography plugin's defaults. */
-.mdr-live-editor .cm-md-h1 { font-size: 1.5rem; font-weight: 700; line-height: 1.33; margin-top: 0; margin-bottom: 0.5em; letter-spacing: -0.025em; }
-.mdr-live-editor .cm-md-h2 { font-size: 1.25rem; font-weight: 600; line-height: 1.4; margin-top: 1.6em; margin-bottom: 0.4em; letter-spacing: -0.025em; }
-.mdr-live-editor .cm-md-h3 { font-size: 1.125rem; font-weight: 500; line-height: 1.5; margin-top: 1.2em; margin-bottom: 0.3em; letter-spacing: -0.025em; }
+/* Padding, not margin: CodeMirror maps clicks through line-block heights, which exclude margins. */
+.mdr-live-editor .cm-md-h1 { font-size: 1.5rem; font-weight: 700; line-height: 1.33; padding-top: 0; padding-bottom: 0.5em; letter-spacing: -0.025em; }
+.mdr-live-editor .cm-md-h2 { font-size: 1.25rem; font-weight: 600; line-height: 1.4; padding-top: 1.6em; padding-bottom: 0.4em; letter-spacing: -0.025em; }
+.mdr-live-editor .cm-md-h3 { font-size: 1.125rem; font-weight: 500; line-height: 1.5; padding-top: 1.2em; padding-bottom: 0.3em; letter-spacing: -0.025em; }
 .mdr-live-editor .cm-md-h4,
 .mdr-live-editor .cm-md-h5,
-.mdr-live-editor .cm-md-h6 { font-weight: 600; margin-top: 1em; }
+.mdr-live-editor .cm-md-h6 { font-weight: 600; padding-top: 1em; }
 /* Revealed syntax on the active line is drawn quiet. */
 .mdr-live-editor .cm-activeLine { background: transparent; }
 .mdr-live-editor .cm-md-strong { font-weight: var(--theme-prose-bold-weight, 600); color: var(--tw-prose-bold); }
@@ -1706,7 +1707,7 @@ body {
 }
 .mdr-live-editor .cm-md-hr {
   border-top: 1px solid var(--tw-prose-hr);
-  margin: 1.5em 0;
+  padding: 1.5em 0;
 }
 /* Fenced code keeps its source; the lines share one inset slab. */
 .mdr-live-editor .cm-md-code {
@@ -1726,7 +1727,7 @@ body {
   padding: 0 0.75em;
 }
 /* Blocks drawn through the app's markdown pipeline (tables, images, mermaid). */
-.mdr-live-editor .cm-md-block { cursor: text; margin: 0.5em 0; }
+.mdr-live-editor .cm-md-block { cursor: text; padding: 0.5em 0; }
 .mdr-live-editor .cm-md-block-mermaid svg { max-width: 100%; height: auto; }
 .mdr-live-editor .cm-md-block > :first-child { margin-top: 0; }
 .mdr-live-editor .cm-md-block > :last-child { margin-bottom: 0; }

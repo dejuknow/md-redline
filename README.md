@@ -220,6 +220,7 @@ This makes feedback:
 
 ### Navigation and editing
 
+- Edit mode: press E or the pencil to edit the document in place. The file is saved byte-for-byte as typed; comments stay attached.
 - Multi-tab editing with session persistence and tab context menus
 - File explorer, recent files, and native OS file picker
 - Find in document (`Cmd+F`) with match navigation

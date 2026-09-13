@@ -78,6 +78,8 @@ An optional MCP stdio server lets AI agents request human review and wait for fe
 - `src/components/RenderedDiffView.tsx`: rendered prose view of the diff overlay
 - `src/components/ReviewBanner.tsx`: review session banner (send batch, finish, cancel)
 - `src/components/PanelToolbar.tsx`: shared per-panel toolbar (search, view-mode, copy, handoff, diff controls)
+- `src/editor/LiveEditor.tsx`: the whole-document CodeMirror 6 editor edit mode swaps in for the rendered view
+- `src/editor/comments.ts`: hides comment markers as atomic ranges and protects them from a single-character nibble
 - `src/components/AccessRequest.tsx`: the folder-permission ask shown when a path is outside the allowed roots
 - `src/components/Tooltip.tsx`: portal-based tooltip with snappy delay + scrubbing grace period
 - `src/hooks/useComments.ts`: comment actions, handoff prompt generation, workflow logic
@@ -1887,43 +1889,67 @@ Click the expand button (top-right of any Mermaid diagram on hover) to open the
 diagram in a fullscreen modal with pan/zoom and a docked comment panel. The modal
 preserves full commenting parity (read, create, reply, resolve).
 
-### Inline editing
-A per-document Edit toggle on the content-area toolbar (`E`, or the pencil
-button, rendered view only; default off). When on, clicking a block opens it in
-place in a CodeMirror 6 live-preview editor: markdown syntax is hidden off the
-active line, `<!-- @comment -->` markers render as atomic read-only chips, and
-the rest of the document stays rendered. Commit on blur or `Cmd+Enter`, cancel
-with `Esc`. Commit splices the edited source slice back into the raw markdown and
-autosaves via `PUT /api/file` with optimistic concurrency, so comment anchors
-re-match (or surface in "Needs re-anchoring") exactly as after an agent rewrite.
+### Edit mode
+A per-tab toggle (pencil `data-testid="live-edit-toggle"`, `E`, palette "Edit
+document" / "Stop editing") swaps the rendered view for one CodeMirror 6
+editor drawn over the raw markdown; the buffer IS the file's raw text, byte
+for byte. Available only in the rendered view with no diff showing (`canEdit`
+in `App.tsx`): the pencil disables and reads "Turn off diff to edit" once a
+diff is on, and turning a diff on while editing exits edit mode first so the
+pending save lands before the snapshot compares. Edit mode is a property of
+the tab (`TabState.editMode`), so each open document remembers its own state
+across tab switches.
 
-Architecture: `src/markdown/stampSourcePositions.ts` stamps `data-src-start`/
-`data-src-end` (clean-markdown offsets) on block elements; `parseComments` exposes
-`cleanToRawOffset` / `rawToCleanOffset` to bridge clean and raw space;
-`src/editor/blockSlice.ts` maps a clicked block's clean range to its raw slice and
-splices commits back; `src/editor/BlockEditor.tsx` hosts the CM6 view (live-preview
-in `livePreview.ts`, marker chips in `markerChips.ts`). `MarkdownViewer` suspends
-its imperative DOM rebuild while a block is open and portals the editor into an
-in-flow host beside the hidden block(s). Code fences, tables, and Mermaid
-diagrams edit as source text (the rendered Mermaid block carries the source
-offsets, so clicking the diagram opens its ```mermaid``` source; the fullscreen
-button still works in edit mode). Frontmatter renders (see Frontmatter above) but is not an
-inline edit target; edit it via the raw view.
+Markdown syntax (heading marks, emphasis marks, list marks, and the rest) is
+revealed only on the line holding the cursor and hidden everywhere else.
+`<!-- @comment -->` markers are hidden, atomic ranges a change filter
+protects: a Backspace or Delete that would just nibble a marker's edge does
+nothing, and only a deletion that extends past the marker on at least one
+side removes it, whole. Each comment's anchor text paints as
+`mark.comment-highlight[data-comment-ids]`, the same class and attribute the
+rendered view uses, with `comment-highlight-active` / `comment-highlight-sent`
+added for the active and already-handed-off states. A table, a Mermaid
+diagram, or a paragraph that is only an image renders as a block widget
+(`cm-md-block-table` / `cm-md-block-mermaid` / `cm-md-block-image`) through
+the app's own markdown pipeline; the selection entering the block's source
+range, while focused or while an active search hit lands there, opens it as
+plain text (`cm-md-source` marks a table's source lines) and clicking a
+widget moves the cursor into it. Find-in-document and the outline/breadcrumb
+both work in edit mode, reading through the same `LiveEditorHandle`. Diff and
+the right-click context menu do not: diff is a reading-mode surface, and the
+editor shows the browser's native context menu instead of the app's own.
 
-Cross-block editing: the editable unit is a source range that can grow. Backspace
-at the block start merges the previous block (Delete at the end merges the next):
-the neighbor's source joins the live editor content with the separator dropped,
-and the editor remounts (a bumped `editorKey`) with the cursor at the join.
-Drag-selecting across two or more blocks opens the editor over their union. The
-host effect hides every outermost stamped block in the range, so a multi-block
-range collapses to one editor. Clicking places the cursor where you click
-(`sliceOffsetForClick` maps the rendered caret through plain -> clean -> raw).
+Saves are debounced 300ms (`useEditMode.ts`) after every buffer change, and
+flushed early on toggle-off, on diff turning on, on switching tabs, on
+unmount, and on `beforeunload`, so a reload or a tab switch never loses the
+last stretch of typing. External changes (a comment inserted while editing,
+an agent rewrite landing on disk) apply as the smallest single-range replace
+that turns the buffer into the new text (`sync.ts`), tagged to bypass the
+marker filter and excluded from undo history, so the cursor stays put and
+Undo never walks back someone else's edit.
 
-External changes while a block is open are held (not reloaded under the cursor):
-`MarkdownViewer` reports open/closed via `onEditingChange`, and `onExternalChange`
-stashes the change and shows a "changed on disk" banner with a Reload action
-instead of reloading. The pending edit's save keeps the un-bumped mtime, so a real
-conflict still 409s; Reload discards the open edit and loads the disk content.
+Architecture, all under `src/editor/`:
+- `LiveEditor.tsx`: hosts the CodeMirror 6 `EditorView`, wires every
+  extension below together, and exposes `LiveEditorHandle` (anchor positions
+  for the rail, heading queries, scroll-to helpers) to `App.tsx`.
+- `comments.ts`: hides comment markers as atomic ranges, paints anchors, and
+  the change filter that protects a marker from a single-character nibble.
+- `richMarkdown.ts`: reveals syntax on the cursor's line only and assigns
+  per-construct line classes (`cm-md-h1`, `cm-md-quote`, `cm-md-source`, ...).
+- `blockWidgets.ts`: renders tables, Mermaid fences, and lone images as block
+  widgets until the selection (or an active search hit) opens them to source.
+- `search.ts`: case-insensitive match highlighting for find-in-document,
+  skipping hits that start inside a hidden marker.
+- `headings.ts`: extracts headings from the syntax tree with the same ids the
+  rendered view produces, plus the active-heading rule the outline uses.
+- `sync.ts`: the minimal-replace helper external changes apply through,
+  outside undo history.
+- `focus.ts`: mirrors DOM focus into editor state, since a state field can't
+  read focus directly and block widgets need it to decide whether to reveal.
+- `theme.ts`: the minimal CM6 theme that makes the editor inherit the
+  surrounding rendered-prose typography and colors.
+- `proseClass.ts`: the shared Tailwind typography classes both the rendered
+  view and the editor apply, so switching modes doesn't change type sizes.
 
 ### Left sidebar (full height)
 The sidebar owns the window's full left edge, top to bottom; the chrome row
@@ -2000,7 +2026,7 @@ with no focus chip present to explain why or restore them. Toggle the explorer
 
 | Keys | Action |
 |------|--------|
-| `E` | Toggle inline edit mode (rendered view) |
+| `E` | Toggle edit mode (rendered view, diff off) |
 | `N` / `J` | Next comment |
 | `P` / `K` | Previous comment |
 | `Cmd+Enter` | Start commenting on selection (or commit the open block when editing) |
@@ -2151,7 +2177,7 @@ share a 140ms fade/scale enter motion via the `.overlay-backdrop-enter` and
 
 `Cmd+K` opens the palette. Commands include: navigation (next/prev comment, find),
 tabs (prev/next), view toggles (comments rail, file explorer, outline, raw/rendered, diff,
-inline edit mode),
+edit document / stop editing),
 file ops (reload, open, mark reviewed), settings, keyboard help, all themes,
 comment bulk ops (resolve all, clear resolved, delete all, hand off to agent),
 active comment ops
