@@ -69,6 +69,18 @@ describe('blockWidgets', () => {
     expect(replacedSpans(v)).toHaveLength(1);
     v.destroy();
   });
+  it('resolves the click position from the DOM after an edit shifts the block', () => {
+    const v = make(`intro\n\n${TABLE}\n\nafter`);
+    // Insert before the table; the table's own source text is unchanged, so
+    // CodeMirror's eq() says the widget is unchanged and reuses the existing
+    // DOM node (and whatever position the mousedown closure captured).
+    v.dispatch({ changes: { from: 0, insert: 'xx' } });
+    const el = v.dom.querySelector('.cm-md-block-table') as HTMLElement;
+    expect(el).toBeTruthy();
+    el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    expect(v.state.selection.main.head).toBe('xxintro\n\n'.length);
+    v.destroy();
+  });
   it('renders the mermaid expand button with source and index', () => {
     const map = new Map([['graph TD; A-->B', { svg: '<svg></svg>' }]]);
     const v = make(`${MERMAID}\n\n${MERMAID}`, { mermaidSvgMap: map });

@@ -47,20 +47,17 @@ function touchesFocused(state: EditorState, from: number, to: number): boolean {
  */
 class HtmlBlockWidget extends WidgetType {
   readonly source: string;
-  readonly from: number;
   readonly filePath: string | undefined;
   readonly kind: string;
   readonly keepLineBreaks: boolean | undefined;
   constructor(
     source: string,
-    from: number,
     filePath: string | undefined,
     kind: string,
     keepLineBreaks: boolean | undefined,
   ) {
     super();
     this.source = source;
-    this.from = from;
     this.filePath = filePath;
     this.kind = kind;
     this.keepLineBreaks = keepLineBreaks;
@@ -74,7 +71,11 @@ class HtmlBlockWidget extends WidgetType {
     });
     d.addEventListener('mousedown', (e) => {
       e.preventDefault();
-      view.dispatch({ selection: { anchor: this.from } });
+      // CodeMirror reuses this DOM node (and this closure) across edits when
+      // eq() says the widget is unchanged, so the block's position must be
+      // resolved fresh from the DOM rather than captured at construction.
+      const pos = view.posAtDOM(d);
+      view.dispatch({ selection: { anchor: pos } });
       view.focus();
     });
     return d;
@@ -98,20 +99,17 @@ class HtmlBlockWidget extends WidgetType {
  */
 class MermaidWidget extends WidgetType {
   readonly svg: string;
-  readonly from: number;
   readonly source: string;
   readonly blockIndex: number;
   readonly onExpand: ((source: string, blockIndex: number) => void) | undefined;
   constructor(
     svg: string,
-    from: number,
     source: string,
     blockIndex: number,
     onExpand: ((source: string, blockIndex: number) => void) | undefined,
   ) {
     super();
     this.svg = svg;
-    this.from = from;
     this.source = source;
     this.blockIndex = blockIndex;
     this.onExpand = onExpand;
@@ -122,7 +120,9 @@ class MermaidWidget extends WidgetType {
     d.innerHTML = this.svg;
     d.addEventListener('mousedown', (e) => {
       e.preventDefault();
-      view.dispatch({ selection: { anchor: this.from } });
+      // Same reuse hazard as HtmlBlockWidget: resolve the position live.
+      const pos = view.posAtDOM(d);
+      view.dispatch({ selection: { anchor: pos } });
       view.focus();
     });
     const expandBtn = document.createElement('button');
@@ -172,7 +172,7 @@ function buildBlockWidgets(state: EditorState): DecorationSet {
         const src = state.sliceDoc(n.from, n.to);
         decos.push(
           Decoration.replace({
-            widget: new HtmlBlockWidget(src, n.from, ctx.filePath, 'table', ctx.keepLineBreaks),
+            widget: new HtmlBlockWidget(src, ctx.filePath, 'table', ctx.keepLineBreaks),
             block: true,
           }).range(a, b),
         );
@@ -191,7 +191,7 @@ function buildBlockWidgets(state: EditorState): DecorationSet {
         const [a, b] = lineSpan(n.from, n.to);
         decos.push(
           Decoration.replace({
-            widget: new MermaidWidget(svg, n.from, src, blockIndex, ctx.onOpenMermaidFullscreen),
+            widget: new MermaidWidget(svg, src, blockIndex, ctx.onOpenMermaidFullscreen),
             block: true,
           }).range(a, b),
         );
@@ -209,7 +209,7 @@ function buildBlockWidgets(state: EditorState): DecorationSet {
           const src = state.sliceDoc(n.from, n.to);
           decos.push(
             Decoration.replace({
-              widget: new HtmlBlockWidget(src, n.from, ctx.filePath, 'image', ctx.keepLineBreaks),
+              widget: new HtmlBlockWidget(src, ctx.filePath, 'image', ctx.keepLineBreaks),
               block: true,
             }).range(n.from, n.to),
           );
