@@ -1655,12 +1655,15 @@ body {
 /* Headings match the rendered view's overrides (text-2xl / xl / lg), not the
    typography plugin's defaults. */
 /* Padding, not margin: CodeMirror maps clicks through line-block heights, which exclude margins. */
-.mdr-live-editor .cm-md-h1 { font-size: 1.5rem; font-weight: 700; line-height: 1.33; padding-top: 0; padding-bottom: 0.5em; letter-spacing: -0.025em; }
-.mdr-live-editor .cm-md-h2 { font-size: 1.25rem; font-weight: 600; line-height: 1.4; padding-top: 1.6em; padding-bottom: 0.4em; letter-spacing: -0.025em; }
-.mdr-live-editor .cm-md-h3 { font-size: 1.125rem; font-weight: 500; line-height: 1.5; padding-top: 1.2em; padding-bottom: 0.3em; letter-spacing: -0.025em; }
+/* Spacing targets the rendered view's rhythm. The blank source line between
+   blocks already contributes one line (1.25em of body), so a heading's own
+   padding is the rendered margin minus that line. */
+.mdr-live-editor .cm-md-h1 { font-size: 1.5rem; font-weight: 700; line-height: 1.33; padding-top: 0; padding-bottom: 0; letter-spacing: -0.025em; }
+.mdr-live-editor .cm-md-h2 { font-size: 1.25rem; font-weight: 600; line-height: 1.4; padding-top: 0.45em; padding-bottom: 0; letter-spacing: -0.025em; }
+.mdr-live-editor .cm-md-h3 { font-size: 1.125rem; font-weight: 500; line-height: 1.5; padding-top: 0.33em; padding-bottom: 0; letter-spacing: -0.025em; }
 .mdr-live-editor .cm-md-h4,
 .mdr-live-editor .cm-md-h5,
-.mdr-live-editor .cm-md-h6 { font-weight: 600; padding-top: 1em; }
+.mdr-live-editor .cm-md-h6 { font-weight: 600; padding-top: 0.25em; }
 /* Revealed syntax on the active line is drawn quiet. */
 .mdr-live-editor .cm-activeLine { background: transparent; }
 .mdr-live-editor .cm-md-strong { font-weight: var(--theme-prose-bold-weight, 600); color: var(--tw-prose-bold); }
@@ -1686,12 +1689,15 @@ body {
   color: var(--tw-prose-quotes);
 }
 /* Wrapped list items hang under their text, not under the bullet. */
-.mdr-live-editor .cm-md-li { padding-left: 1.5em; text-indent: -1.5em; }
+.mdr-live-editor .cm-md-li { padding: 0.25em 0 0.25em 2em; text-indent: -2em; }
 .mdr-live-editor .cm-md-bullet {
   display: inline-block;
-  width: 1.5em;
+  width: 2em;
   color: var(--tw-prose-bullets);
   text-align: center;
+  /* The glyph is smaller than the rendered view's disc marker; scale it
+     without touching the line box. */
+  transform: scale(1.4);
 }
 .mdr-live-editor .cm-md-checkbox {
   display: inline-block;
@@ -1758,6 +1764,20 @@ body {
 .mdr-live-editor img.cm-widgetBuffer { margin: 0; display: inline; }
 /* An empty source line is a paragraph gap, not a full line of text. */
 .mdr-live-editor .cm-line:has(> br:only-child) { line-height: 1.25; }
+/* The rendered view's gap after a heading is the heading's own bottom margin
+   (h2 1.11em, h3 0.6em of body), not a paragraph gap, so the blank line that
+   follows one shrinks to match; an h1's 1.18em is close enough to the plain
+   blank line. An h3 right after an h2 (blank line between) gets no top
+   padding, mirroring the typography plugin's `h2 + *` rule. */
+.mdr-live-editor .cm-md-h2 + .cm-line:has(> br:only-child) { line-height: 1.11; }
+.mdr-live-editor .cm-md-h3 + .cm-line:has(> br:only-child) { line-height: 0.6; }
+.mdr-live-editor .cm-md-h2 + .cm-line:has(> br:only-child) + .cm-md-h3 { padding-top: 0; }
+/* List items keep the plugin's 1.75 line height and 0.5em between items; the
+   first and last item drop the outer half so the list's gap to its
+   neighbours stays one blank line. */
+.mdr-live-editor .cm-md-li { line-height: 1.75; }
+.mdr-live-editor .cm-line:not(.cm-md-li) + .cm-md-li { padding-top: 0; }
+.mdr-live-editor .cm-md-li:has(+ .cm-line:not(.cm-md-li)) { padding-bottom: 0; }
 .mdr-live-editor .cm-md-li .cm-md-bullet { text-indent: 0; }
 .mdr-live-editor .cm-md-frontmatter {
   font-family: var(--font-mono);
