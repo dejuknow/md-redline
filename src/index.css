@@ -1775,29 +1775,6 @@ body {
 }
 .mdr-live-editor .cm-md-mark-margin:hover,
 .mdr-live-editor .cm-md-bullet-source:hover { color: var(--theme-accent); }
-/* The chevron beside a revealed marker opens the block picker: the mouse
-   path for a caret with no selection. Below the hashes on a heading (the
-   line's bottom gap is free), in the margin slot on lists and quotes. */
-.mdr-live-editor .cm-md-mark-menu {
-  position: absolute;
-  right: calc(100% + 0.55em);
-  font-size: 0.6em;
-  line-height: 1;
-  color: var(--theme-text-muted);
-  cursor: pointer;
-  user-select: none;
-  padding: 0.15em 0.25em;
-  border-radius: 3px;
-  transition: color 120ms, background-color 120ms;
-}
-.mdr-live-editor .cm-md-mark-menu:hover {
-  color: var(--theme-accent);
-  background-color: color-mix(in srgb, var(--theme-accent) 12%, transparent);
-}
-.mdr-live-editor .cm-md-mark-menu-heading { top: calc(100% - 0.35em); }
-.mdr-live-editor .cm-md-mark-menu-bullet,
-.mdr-live-editor .cm-md-mark-menu-ordered,
-.mdr-live-editor .cm-md-mark-menu-quote { top: 50%; transform: translateY(-50%); }
 /* The hashes must fit inside the sheet's own padding (3rem): the sheet clips
    to its rounded corners and, flush against a panel, so does the scroller.
    Five hashes fit at full size; six are set tighter. The run stays on one
@@ -1918,15 +1895,50 @@ body {
    the suffix appears only then. */
 .edit-comment-suffix { display: none; }
 [data-edit-mode] .edit-comment-suffix { display: inline; }
-/* Edit mode's persistent signal: a red rule under the toolbar, across the
-   document pane, outside the paper. Drawn as an inset shadow so the toolbar
-   keeps its height and the page does not move on the switch. */
-[data-edit-mode] .raw-toolbar {
-  box-shadow: inset 0 -2px 0 0 var(--theme-accent);
+/* Edit mode's persistent signal: the desk changes, the paper does not. The
+   canvas around the sheet takes a faint cast of the pen's red and the
+   sheet's border warms with it; nothing on the page moves or recolours. */
+[data-edit-mode] div:has(> .doc-sheet) {
+  background-color: color-mix(in srgb, var(--theme-accent) 7%, var(--theme-bg-secondary));
+}
+[data-edit-mode] .doc-sheet {
+  border-color: color-mix(in srgb, var(--theme-accent) 30%, var(--theme-border));
 }
 @media (prefers-reduced-motion: no-preference) {
-  .raw-toolbar { transition: box-shadow 200ms ease-out; }
+  div:has(> .doc-sheet) { transition: background-color 200ms ease-out; }
+  .doc-sheet { transition: border-color 200ms ease-out; }
 }
+/* The line handle: a small grip in the sheet's left padding, at the same x
+   on every line, shown for the line under the pointer and for the caret's
+   line. It opens the block picker for that line. Sits at the padding's
+   outer edge so a heading's hashes (right-anchored beside the text) clear
+   it up to h3; it hides on deeper headings, whose run would reach it. */
+.mdr-live-editor { position: relative; }
+.mdr-line-handle {
+  position: absolute;
+  left: -2.55rem;
+  width: 14px;
+  height: 18px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background-color: transparent;
+  background-image: radial-gradient(circle, currentColor 1.1px, transparent 1.4px);
+  background-size: 6px 6px;
+  background-position: 1px 0;
+  color: var(--theme-text-muted);
+  opacity: 0.55;
+  cursor: pointer;
+  transition: opacity 120ms, color 120ms, background-color 120ms;
+}
+.mdr-line-handle:hover,
+.mdr-line-handle[data-open] {
+  opacity: 1;
+  color: var(--theme-accent);
+  background-color: color-mix(in srgb, var(--theme-accent) 12%, transparent);
+}
+.mdr-line-handle[hidden] { display: none; }
 /* While a comment is being composed on a selection in the editor, the
    conversation owns the keyboard: the selection reads in the comment ink,
    not the pen's red, so one surface at a time looks like where typing goes. */

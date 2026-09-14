@@ -12,6 +12,7 @@ import {
   StateEffect,
   StateField,
   Transaction,
+  type Line,
   type Text,
 } from '@codemirror/state';
 import {
@@ -86,9 +87,12 @@ interface Props {
    * highlight visible once focus moves into the comment form. */
   selectionText?: string | null;
   selectionOffset?: number | null;
-  /** The chevron beside a revealed block marker was pressed: open the block
-   *  picker at that screen rect. The editor keeps focus and its caret. */
+  /** The line handle in the margin was pressed: open the block picker at
+   *  that screen rect for the caret's line. The editor keeps focus. */
   onBlockMenu?: (rect: DOMRect) => void;
+  /** What is on at the caret, whenever the selection or document changes;
+   *  the toolbar's edit cluster reflects it. */
+  onFormatStateChange?: (state: FormatState) => void;
 }
 
 export interface LiveEditorHandle {
@@ -177,6 +181,112 @@ function lineTextTop(view: EditorView, pos: number): number {
   const lineEl = (at instanceof Element ? at : at.parentElement)?.closest('.cm-line');
   if (lineEl) pad = parseFloat(getComputedStyle(lineEl).paddingTop) || 0;
   return view.documentTop + block.top + pad;
+}
+
+// A line's leading block syntax, so the caret lands on the content when the
+// handle moves it to another line.
+const BLOCK_LEAD = /^(\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?|#{1,6}\s+|>\s?)?/;
+
+/**
+ * The line handle: one small grip in the sheet's left margin, at the same x
+ * on every line, shown for the line under the pointer (else the caret's
+ * line while the editor has focus). Pressing it puts the caret on that line
+ * if it is not there already and asks the host to open the block picker at
+ * the handle's rect. Blank lines, marker-only lines, lines a block widget
+ * covers and h4 to h6 (whose hash run reaches the handle's x) show none.
+ */
+function installLineHandle(
+  view: EditorView,
+  host: HTMLElement,
+  onOpen: (rect: DOMRect) => void,
+): { refresh: () => void; destroy: () => void } {
+  const handle = document.createElement('button');
+  handle.type = 'button';
+  handle.className = 'mdr-line-handle';
+  handle.setAttribute('data-line-handle', '');
+  handle.setAttribute('aria-label', 'Block type');
+  handle.title = 'Block type';
+  handle.tabIndex = -1;
+  handle.hidden = true;
+  host.appendChild(handle);
+  let hovered: number | null = null;
+  let raf = 0;
+  const eligible = (line: Line) => {
+    if (line.text.trim() === '' || MARKER_ONLY_LINE.test(line.text)) return false;
+    if (/^\s*#{4,6}\s/.test(line.text)) return false;
+    let covered = false;
+    view.state.field(blockWidgetsField).between(line.from, line.to, () => {
+      covered = true;
+    });
+    return !covered;
+  };
+  const place = () => {
+    raf = 0;
+    const { doc } = view.state;
+    let line: Line | null = null;
+    if (hovered !== null && hovered <= doc.length) line = doc.lineAt(hovered);
+    else if (view.hasFocus) line = doc.lineAt(view.state.selection.main.head);
+    if (!line || !eligible(line)) {
+      handle.hidden = true;
+      return;
+    }
+    const hostTop = host.getBoundingClientRect().top;
+    const coords = view.coordsAtPos(line.from);
+    const top = coords
+      ? (coords.top + coords.bottom) / 2 - hostTop - 9
+      : lineTextTop(view, line.from) - hostTop;
+    handle.style.top = `${Math.round(top)}px`;
+    handle.dataset.line = String(line.from);
+    handle.hidden = false;
+  };
+  const refresh = () => {
+    if (!raf) raf = requestAnimationFrame(place);
+  };
+  const sheet = (host.closest('[data-doc-page]') as HTMLElement | null) ?? host;
+  const onMove = (e: MouseEvent) => {
+    if (e.target instanceof Element && e.target.closest('[data-line-handle]')) return;
+    let next: number | null = null;
+    const hostRect = host.getBoundingClientRect();
+    const sheetRect = sheet.getBoundingClientRect();
+    if (e.clientX >= sheetRect.left && e.clientX <= hostRect.right) {
+      const block = view.lineBlockAtHeight(e.clientY - view.documentTop);
+      const top = view.documentTop + block.top;
+      if (e.clientY >= top && e.clientY <= top + block.height) next = block.from;
+    }
+    if (next !== hovered) {
+      hovered = next;
+      refresh();
+    }
+  };
+  const onLeave = () => {
+    if (hovered !== null) {
+      hovered = null;
+      refresh();
+    }
+  };
+  const onDown = (e: MouseEvent) => {
+    e.preventDefault();
+    const line = view.state.doc.lineAt(Number(handle.dataset.line ?? 0));
+    const caretLine = view.state.doc.lineAt(view.state.selection.main.head);
+    if (caretLine.number !== line.number) {
+      const lead = BLOCK_LEAD.exec(line.text)?.[0].length ?? 0;
+      view.dispatch({ selection: { anchor: line.from + lead } });
+    }
+    view.focus();
+    onOpen(handle.getBoundingClientRect());
+  };
+  sheet.addEventListener('mousemove', onMove);
+  sheet.addEventListener('mouseleave', onLeave);
+  handle.addEventListener('mousedown', onDown);
+  return {
+    refresh,
+    destroy: () => {
+      cancelAnimationFrame(raf);
+      sheet.removeEventListener('mousemove', onMove);
+      sheet.removeEventListener('mouseleave', onLeave);
+      handle.remove();
+    },
+  };
 }
 
 /**
@@ -363,12 +473,16 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
     selectionText,
     selectionOffset,
     onBlockMenu,
+    onFormatStateChange,
   }: Props,
   ref,
 ) {
   const hostRef = useRef<HTMLDivElement>(null);
   const onBlockMenuRef = useRef(onBlockMenu);
   onBlockMenuRef.current = onBlockMenu;
+  const onFormatStateRef = useRef(onFormatStateChange);
+  onFormatStateRef.current = onFormatStateChange;
+  const lineHandleRef = useRef<{ refresh: () => void; destroy: () => void } | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   // The document range under the pointer at the last mouseup inside the
   // editor. Recorded there (not on every selection change) because it must
@@ -438,17 +552,6 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
           ),
           richMarkdown(),
           blockCommands(),
-          EditorView.domEventHandlers({
-            mousedown: (e) => {
-              const chevron = (e.target as HTMLElement | null)?.closest?.('.cm-md-mark-menu');
-              if (!chevron) return false;
-              // Not a caret placement: the picker opens for the line the
-              // caret is already on, and the editor keeps focus.
-              e.preventDefault();
-              onBlockMenuRef.current?.(chevron.getBoundingClientRect());
-              return true;
-            },
-          }),
           blockWidgets(),
           commentLayer(),
           paintedSelectionField,
@@ -466,6 +569,10 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
             // or a tab switch could re-save another tab's just-synced text.
             if (u.docChanged && !u.transactions.some((tr) => tr.annotation(externalSync)))
               onChangeRef.current(u.state.doc.toString());
+            if (u.selectionSet || u.docChanged || u.focusChanged) {
+              onFormatStateRef.current?.(formatStateAt(u.state));
+              lineHandleRef.current?.refresh();
+            }
             // Anchor positions can shift from a doc edit, a scroll bringing
             // new lines into (or out of) the viewport, a resize, or the
             // selection moving the cursor's syntax-reveal window; anything
@@ -521,6 +628,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
       }),
     });
     viewRef.current = view;
+    lineHandleRef.current = installLineHandle(view, host, (rect) => onBlockMenuRef.current?.(rect));
     // Runs for every mount of this instance, including React's dev-mode
     // second mount, so whichever view survives is the one positioned.
     const scrollEl = scrollContainerRef?.current;
@@ -539,6 +647,8 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
     if (!inField) view.focus();
     return () => {
       cancelAnimationFrame(paintRaf);
+      lineHandleRef.current?.destroy();
+      lineHandleRef.current = null;
       view.destroy();
       viewRef.current = null;
     };

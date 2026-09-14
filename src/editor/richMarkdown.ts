@@ -99,36 +99,6 @@ export interface BlockMark {
   kind: 'heading' | 'quote' | 'bullet' | 'ordered';
 }
 
-/**
- * The chevron beside a revealed block marker: the mouse path to the block
- * picker for a caret with no selection. Drawn in the margin by CSS; the
- * editor's mousedown handler opens the picker and keeps the caret put.
- */
-class MarkMenuWidget extends WidgetType {
-  readonly kind: BlockMark['kind'];
-  constructor(kind: BlockMark['kind']) {
-    super();
-    this.kind = kind;
-  }
-  toDOM() {
-    const s = document.createElement('span');
-    s.className = `cm-md-mark-menu cm-md-mark-menu-${this.kind}`;
-    s.setAttribute('title', 'Block type');
-    s.setAttribute('role', 'button');
-    s.textContent = '▾';
-    return s;
-  }
-  eq(other: MarkMenuWidget) {
-    return other.kind === this.kind;
-  }
-  // The editor's own mousedown handler (LiveEditor) opens the picker and
-  // stops CodeMirror from moving the caret; a widget that ignored the event
-  // would keep that handler from running at all.
-  ignoreEvent() {
-    return false;
-  }
-}
-
 class CheckboxWidget extends WidgetType {
   readonly checked: boolean;
   constructor(checked: boolean) {
@@ -233,10 +203,7 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
   const decos: Range<Decoration>[] = [];
   const atomic: Range<Decoration>[] = [];
   const blockMarks: BlockMark[] = [];
-  const addBlockMark = (mark: BlockMark) => {
-    blockMarks.push(mark);
-    decos.push(Decoration.widget({ widget: new MarkMenuWidget(mark.kind), side: 1 }).range(mark.to));
-  };
+  const addBlockMark = (mark: BlockMark) => blockMarks.push(mark);
   // The single space after a block marker is the gutter's job: hidden, and
   // atomic so the caret steps from the content straight onto the marker.
   const hideMarkerSpace = (at: number): number => {

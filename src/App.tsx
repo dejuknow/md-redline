@@ -35,7 +35,7 @@ import { TableOfContents } from './components/TableOfContents';
 import { CommentPopover } from './components/CommentPopover';
 import { computeAnsweredCommentIds } from './lib/answered-comments';
 import { CommentForm, type EditTools } from './components/CommentForm';
-import { EMPTY_FORMAT_STATE, type BlockKind } from './editor/blockCommands';
+import { EMPTY_FORMAT_STATE, type BlockKind, type FormatState } from './editor/blockCommands';
 import { BlockPickerMenu } from './components/BlockPickerMenu';
 import { Toolbar } from './components/Toolbar';
 import { TabBar } from './components/TabBar';
@@ -616,7 +616,23 @@ export default function App() {
     }),
     [],
   );
-  // The block picker opened from a margin marker's chevron (caret, no
+  // What is on at the caret, for the toolbar's edit cluster. Updated only
+  // when it differs, so a caret moving through one paragraph re-renders
+  // nothing.
+  const [editorFormat, setEditorFormat] = useState<FormatState>(EMPTY_FORMAT_STATE);
+  const handleFormatState = useCallback((next: FormatState) => {
+    setEditorFormat((prev) =>
+      prev.block === next.block &&
+      prev.bold === next.bold &&
+      prev.italic === next.italic &&
+      prev.strike === next.strike &&
+      prev.code === next.code &&
+      prev.link === next.link
+        ? prev
+        : next,
+    );
+  }, []);
+  // The block picker opened from the margin's line handle (caret, no
   // selection). Closes on a pick, Escape, or a press anywhere else.
   const [blockMenu, setBlockMenu] = useState<{ rect: DOMRect; current: BlockKind } | null>(null);
   const openBlockMenu = useCallback(
@@ -3432,7 +3448,8 @@ export default function App() {
                   liveEdit={editMode}
                   onLiveEditToggle={toggleEditMode}
                   liveEditDisabledReason={diffShowing ? 'Turn off diff to edit' : undefined}
-                  saveState={editMode ? (editorSaving ? 'saving' : savedFlash ? 'saved' : null) : null}
+                  editFormat={editMode ? editorFormat : null}
+                  onEditFormat={editTools.run}
                   onViewModeChange={(mode) => {
                     setViewMode(mode);
                     if (mode === 'raw') {
@@ -3608,6 +3625,7 @@ export default function App() {
                                     selectionText={selection?.text ?? null}
                                     selectionOffset={selection?.offset ?? null}
                                     onBlockMenu={openBlockMenu}
+                                    onFormatStateChange={handleFormatState}
                                   />
                                 </div>
                               ) : (
@@ -3979,6 +3997,17 @@ export default function App() {
             </kbd>{' '}
             Commands
           </span>
+          {editMode && (
+            <span data-testid="editing-status" className="flex items-center gap-1.5 text-primary-text font-medium">
+              <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-primary" />
+              Editing
+              {(editorSaving || savedFlash) && (
+                <span data-testid="save-state" aria-live="polite" className="font-normal text-content-secondary">
+                  {editorSaving ? '· Saving…' : '· Saved'}
+                </span>
+              )}
+            </span>
+          )}
           {focusMode && (
             <button
               type="button"

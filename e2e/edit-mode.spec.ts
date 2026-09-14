@@ -199,7 +199,8 @@ test('the selection pill formats the selection while editing', async ({ page }) 
   // A mouse selection on the heading's word brings up the pill with the
   // formatting cluster; Bold wraps the word and the file records it.
   await line.dblclick({ position: { x: 30, y: 10 } });
-  const bold = page.getByRole('button', { name: 'Bold' });
+  // The toolbar's edit cluster carries a Bold too; this is the pill's.
+  const bold = page.locator('[data-comment-form]').getByRole('button', { name: 'Bold' });
   await expect(bold).toBeVisible();
   await bold.click();
   await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toContain('## **Overview**');
@@ -209,14 +210,29 @@ test('the selection pill formats the selection while editing', async ({ page }) 
   await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toContain('### **Overview**');
 });
 
-test('a marker chevron opens the block picker for the caret line', async ({ page }) => {
+test('the line handle opens the block picker for the caret line', async ({ page }) => {
   await openFixture(page);
   await pencil(page).click();
   const line = editor(page).locator('.cm-line', { hasText: 'Overview' }).first();
   await line.click();
   await page.keyboard.press('End');
-  await editor(page).locator('.cm-md-mark-menu').click();
+  // The caret's line shows the handle without hover.
+  const handle = page.locator('[data-live-editor] [data-line-handle]');
+  await expect(handle).toBeVisible();
+  await handle.click();
   await page.getByRole('menuitemradio', { name: /Heading 3/ }).click();
   await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toContain('### Overview');
   await expect(editor(page)).toBeFocused();
+});
+
+test('the toolbar edit cluster follows the caret and formats from it', async ({ page }) => {
+  await openFixture(page);
+  await pencil(page).click();
+  const line = editor(page).locator('.cm-line', { hasText: 'Overview' }).first();
+  await line.click();
+  await expect(page.getByTestId('toolbar-block-picker')).toContainText('Heading 2');
+  await page.keyboard.press('End');
+  await page.getByTestId('edit-cluster').getByRole('button', { name: 'Bold' }).click();
+  await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toContain('## **Overview**');
+  await expect(page.getByTestId('editing-status')).toContainText('Editing');
 });

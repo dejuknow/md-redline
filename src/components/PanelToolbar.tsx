@@ -1,6 +1,9 @@
 import { HandOffButton } from './HandOffButton';
 import { Tooltip } from './Tooltip';
 import { getPrimaryModifierLabel } from '../lib/platform';
+import type { FormatCommand, FormatState } from '../editor/blockCommands';
+import { BLOCK_LABEL, BlockPickerMenu } from './BlockPickerMenu';
+import { useState } from 'react';
 import type { ViewMode } from './Toolbar';
 
 interface Props {
@@ -44,9 +47,10 @@ interface Props {
   onLiveEditToggle?: () => void;
   /** Reason the pencil is disabled, or undefined when it is enabled. */
   liveEditDisabledReason?: string;
-  /** Edit mode's save note: 'saving' while a keystroke's save is pending,
-   *  'saved' briefly after it lands, null at rest. */
-  saveState?: 'saving' | 'saved' | null;
+  /** While editing: what is on at the caret, for the toolbar's edit cluster
+   *  (block dropdown and inline buttons). Null hides the cluster. */
+  editFormat?: FormatState | null;
+  onEditFormat?: (cmd: FormatCommand) => void;
 }
 
 const toggleClass = (active: boolean) =>
@@ -107,7 +111,8 @@ export function PanelToolbar({
   liveEdit = false,
   onLiveEditToggle,
   liveEditDisabledReason,
-  saveState = null,
+  editFormat = null,
+  onEditFormat,
 }: Props) {
   const modLabel = getPrimaryModifierLabel();
   const isRaw = viewMode === 'raw';
@@ -169,14 +174,8 @@ export function PanelToolbar({
             </div>
           </Tooltip>
         )}
-        {saveState && (
-          <span
-            data-testid="save-state"
-            aria-live="polite"
-            className="text-[11px] text-content-muted select-none whitespace-nowrap"
-          >
-            {saveState === 'saving' ? 'Saving…' : 'Saved'}
-          </span>
+        {liveEdit && editFormat && onEditFormat && (
+          <EditCluster format={editFormat} run={onEditFormat} modLabel={modLabel} />
         )}
         {/* View mode toggle */}
         <Tooltip text={viewModeLabel}>
@@ -399,6 +398,73 @@ export function PanelToolbar({
           </>
         )}
       </div>
+    </div>
+  );
+}
+
+/**
+ * The toolbar's edit cluster: a block dropdown live to the caret's line and
+ * the inline buttons. Same commands as the selection pill; here they are
+ * always in one place and work from a caret with no selection (inline
+ * commands then wrap the word at the caret). Every control prevents
+ * mousedown focus so the editor keeps its caret and selection.
+ */
+function EditCluster({
+  format,
+  run,
+  modLabel,
+}: {
+  format: FormatState;
+  run: (cmd: FormatCommand) => void;
+  modLabel: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const keep = (e: React.SyntheticEvent) => e.preventDefault();
+  const tool = (on: boolean) =>
+    `px-1.5 py-0.5 rounded text-xs transition-colors ${
+      on ? 'bg-primary-bg text-primary-text' : 'text-content-secondary hover:text-content hover:bg-tint'
+    }`;
+  const fire = (cmd: FormatCommand) => {
+    setOpen(false);
+    run(cmd);
+  };
+  return (
+    <div className="flex items-center gap-0.5 pl-2 ml-1 border-l border-border-subtle" data-testid="edit-cluster">
+      <div className="relative">
+        <button
+          type="button"
+          data-testid="toolbar-block-picker"
+          onMouseDown={keep}
+          onClick={() => setOpen((v) => !v)}
+          onBlur={() => setOpen(false)}
+          aria-haspopup="menu"
+          aria-expanded={open}
+          title="Block type"
+          className={`${tool(false)} font-medium whitespace-nowrap`}
+        >
+          {BLOCK_LABEL[format.block]} <span className="text-[9px] text-content-muted">&#9660;</span>
+        </button>
+        {open && (
+          <BlockPickerMenu current={format.block} onPick={fire} className="absolute left-0 top-full mt-1" />
+        )}
+      </div>
+      <button type="button" onMouseDown={keep} onClick={() => fire('bold')} aria-label="Bold" aria-pressed={format.bold} title={`Bold (${modLabel}+B)`} className={`${tool(format.bold)} font-bold`}>
+        B
+      </button>
+      <button type="button" onMouseDown={keep} onClick={() => fire('italic')} aria-label="Italic" aria-pressed={format.italic} title={`Italic (${modLabel}+I)`} className={`${tool(format.italic)} italic font-serif`}>
+        I
+      </button>
+      <button type="button" onMouseDown={keep} onClick={() => fire('strike')} aria-label="Strikethrough" aria-pressed={format.strike} title={`Strikethrough (${modLabel}+Shift+X)`} className={`${tool(format.strike)} line-through`}>
+        S
+      </button>
+      <button type="button" onMouseDown={keep} onClick={() => fire('code')} aria-label="Code" aria-pressed={format.code} title={`Code (${modLabel}+E)`} className={`${tool(format.code)} font-mono text-[11px]`}>
+        &lt;/&gt;
+      </button>
+      <button type="button" onMouseDown={keep} onClick={() => fire('link')} aria-label={format.link ? 'Edit link' : 'Link'} aria-pressed={format.link} title={`Link (${modLabel}+Shift+K)`} className={tool(format.link)}>
+        <svg className="w-3.5 h-3.5" aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+          <path strokeLinecap="round" strokeLinejoin="round" d="M10 13a5 5 0 007.5.5l3-3a5 5 0 00-7-7l-1.7 1.7M14 11a5 5 0 00-7.5-.5l-3 3a5 5 0 007 7l1.7-1.7" />
+        </svg>
+      </button>
     </div>
   );
 }
