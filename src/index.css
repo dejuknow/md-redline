@@ -1741,10 +1741,15 @@ body {
 /* On the caret's line the source markers show beside the text, never in it,
    so a line keeps its place while it is being edited: the bullet gutter shows
    the source character, a heading's hashes and a quote's chevron sit in the
-   margin. Lines are positioned so those margin marks can hang off them. */
+   margin. They are the document's own text (editable, and the caret walks
+   into them), only drawn out of the line's flow. Lines are positioned so the
+   margin marks can hang off them. */
 .mdr-live-editor .cm-line { position: relative; }
-.mdr-live-editor .cm-md-bullet-source { padding-left: 0.5em; }
-.mdr-live-editor .cm-md-bullet-glyph {
+/* The dash is smaller than the text, so the gutter is sized in its own em:
+   2.5em at 0.8em is the line's 2em. */
+.mdr-live-editor .cm-md-bullet-source {
+  width: 2.5em;
+  padding-left: 0.625em;
   font-family: var(--font-mono);
   font-size: 0.8em;
   color: var(--theme-text-muted);
@@ -1756,7 +1761,6 @@ body {
   font-size: 0.75em;
   line-height: inherit;
   color: var(--theme-text-muted);
-  pointer-events: none;
   white-space: nowrap;
 }
 .mdr-live-editor .cm-md-mark-heading { right: calc(100% + 0.6em); }

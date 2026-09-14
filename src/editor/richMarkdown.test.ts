@@ -11,7 +11,12 @@ function make(doc: string) {
   return new EditorView({
     state: EditorState.create({
       doc,
-      extensions: [markdown({ base: markdownLanguage }), commentLayer(), blockWidgets(), richMarkdown()],
+      extensions: [
+        markdown({ base: markdownLanguage }),
+        commentLayer(),
+        blockWidgets(),
+        richMarkdown(),
+      ],
     }),
     parent: document.body,
   });
@@ -42,5 +47,47 @@ describe('richMarkdown', () => {
     expect(frontmatterLines(doc('---\na: 1\n---\n# H'))).toEqual({ from: 1, to: 3 });
     expect(frontmatterLines(doc('# H\n---\n'))).toBeNull();
     expect(frontmatterLines(doc('---\nnever closed'))).toBeNull();
+  });
+});
+
+describe('editing block markers', () => {
+  const press = (v: EditorView, key: string) =>
+    v.contentDOM.dispatchEvent(
+      new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }),
+    );
+  it('Backspace at a heading text start peels one level, then removes the marker', () => {
+    const v = make('## Title');
+    v.dispatch({ effects: setFocus.of(true), selection: { anchor: 3 } });
+    press(v, 'Backspace');
+    expect(v.state.doc.toString()).toBe('# Title');
+    press(v, 'Backspace');
+    expect(v.state.doc.toString()).toBe('Title');
+    v.destroy();
+  });
+  it('a hash typed at the heading text start deepens the heading', () => {
+    const v = make('# Title');
+    v.dispatch({ effects: setFocus.of(true), selection: { anchor: 2 } });
+    const handled = v.state
+      .facet(EditorView.inputHandler)
+      .some((h) => h(v, 2, 2, '#', () => v.state.update({})));
+    expect(handled).toBe(true);
+    expect(v.state.doc.toString()).toBe('## Title');
+    expect(v.state.selection.main.head).toBe(3);
+    v.destroy();
+  });
+  it('the hashes are editable text placed in the margin', () => {
+    const v = make('## Title');
+    v.dispatch({ effects: setFocus.of(true), selection: { anchor: 3 } });
+    expect(v.contentDOM.querySelector('.cm-md-mark-margin')?.textContent).toBe('##');
+    v.dispatch({ changes: { from: 1, to: 2 } });
+    expect(v.contentDOM.querySelector('.cm-md-mark-margin')?.textContent).toBe('#');
+    v.destroy();
+  });
+  it('Backspace at a bullet text start removes the dash and its space', () => {
+    const v = make('- item');
+    v.dispatch({ effects: setFocus.of(true), selection: { anchor: 2 } });
+    press(v, 'Backspace');
+    expect(v.state.doc.toString()).toBe('item');
+    v.destroy();
   });
 });

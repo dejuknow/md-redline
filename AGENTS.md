@@ -1914,8 +1914,8 @@ fully inside the viewport (skipping blank lines, marker-only lines and lines
 a block widget covers), unless a text field such as the search box already
 holds focus. The page does not move.
 
-Block structure is changed by command, not by typing markers (the markers
-are atomic widgets beside the line, below): `blockCommands.ts` binds
+Block structure can be changed by command as well as by editing the markers
+themselves (below): `blockCommands.ts` binds
 `Cmd+Shift+1`..`6` to set the heading level of every selected line,
 `Cmd+Shift+0` to make them paragraphs, `Cmd+Shift+7` / `Cmd+Shift+8` to
 toggle a numbered / bulleted list (lines already in that kind of list go
@@ -1950,12 +1950,20 @@ takes focus back with its caret where it was.
 Markdown syntax (emphasis marks, link brackets, and the rest) is revealed
 only on the line holding the cursor and hidden everywhere else. Block markers
 reveal beside the line, not in it, so the line keeps its place while it is
-edited: the bullet gutter shows the source character, a heading's hashes and a
-quote's chevron sit in the margin (`cm-md-mark-margin`). Those marker widgets,
-the nested-list spacer and the task checkbox are atomic; Backspace right after
-one (or Delete right before it) removes it whole (`markerKeymap`, at highest
-precedence so lang-markdown's own Backspace, which pads list markup with
-spaces, does not run first), and the checkbox toggles on click.
+edited: the bullet gutter shows the source dash, a heading's hashes and a
+quote's chevron sit in the margin (`cm-md-mark-margin`). They are the
+document's own text, only drawn out of the line's flow by CSS, so they can be
+edited directly: the caret walks into them (Left from the content's start),
+clicking them places it, and typing or deleting a hash changes the heading.
+The one space after a marker is hidden and atomic. `deleteMarker`
+(`markerKeymap`, at highest precedence so lang-markdown's own Backspace,
+which pads list markup with spaces, does not run first) makes Backspace at
+the content's start peel a heading one level (`## ` to `# `) and otherwise
+remove the marker whole (`# `, `- `, `1. `, `> `), never leaving `-text`;
+Delete from inside a marker removes it whole; a `#` typed at a heading's
+content start deepens it (`hashInput`). The nested-list spacer and the task
+checkbox are atomic widgets; Backspace right after one removes it whole, and
+the checkbox toggles on click.
 `<!-- @comment -->` markers are hidden, atomic ranges a change filter
 protects: a Backspace or Delete that would just nibble a marker's edge does
 nothing, and only a deletion that extends past the marker on at least one
