@@ -1922,11 +1922,16 @@ themselves (below): `blockCommands.ts` binds
 that kind of list go plain), each replacing whatever leading syntax the line
 had (a list marker with its task box, hashes, or a quote chevron;
 indentation is kept). A selection that ends at the start of a line does not
-include that line. `Cmd+Shift+X` strikes through. Quote and Code block have
-no shortcut and live in the pill's block picker: Code block fences the
+include that line. `Cmd+Shift+X` strikes through, `Cmd+E` wraps in
+backticks, `Cmd+Shift+K` makes a link (`Cmd+K` is the palette).
+`Cmd+Shift+'` (the `"` key) toggles a quote and `Cmd+Alt+C` a code block
+(`Cmd+Shift+.` reaches the app as `Cmd+.` on macOS, which is focus mode,
+anything with `Q` sits too close to `Cmd+Q`, and `Cmd+Shift+C` opens the
+browser's inspector): Code block fences the
 selected lines (verbatim) or, inside a fenced block, drops its fences, and
 any other block kind picked inside a fenced block lifts the lines out first
-(`toggleCodeBlock`, `runFormat`).
+(`toggleCodeBlock`, `runFormat`). The pill's block picker lists the kinds
+in shortcut order, numbered before bulleted, with the chord beside each.
 `Cmd+B` / `Cmd+I` wrap the selection or the word at the caret in `**` / `_`,
 or unwrap it when the marks are already there, inside or just outside the
 selection, or when the selection sits anywhere inside a bold or italic span
@@ -2183,7 +2188,9 @@ with no focus chip present to explain why or restore them. Toggle the explorer
 | `Cmd+Shift+E` | Toggle edit mode (rendered view, diff off; works from inside the editor) |
 | `Cmd+Shift+1`..`6` / `Cmd+Shift+0` | Edit mode: heading level / paragraph for the selected lines |
 | `Cmd+Shift+7` / `Cmd+Shift+8` / `Cmd+Shift+9` | Edit mode: toggle numbered / bulleted / task list |
-| `Cmd+B` / `Cmd+I` / `Cmd+Shift+X` | Edit mode, editor focused: bold / italic / strikethrough (elsewhere `Cmd+B` toggles the file explorer) |
+| `Cmd+Shift+'` / `Cmd+Alt+C` | Edit mode: toggle quote / code block |
+| `Cmd+B` / `Cmd+I` / `Cmd+Shift+X` / `Cmd+E` | Edit mode, editor focused: bold / italic / strikethrough / code (elsewhere `Cmd+B` toggles the file explorer) |
+| `Cmd+Shift+K` | Edit mode, editor focused: link the selection (`Cmd+K` stays the palette) |
 | `N` / `J` | Next comment |
 | `P` / `K` | Previous comment |
 | `Cmd+Enter` | Start commenting on selection (or commit the open block when editing) |

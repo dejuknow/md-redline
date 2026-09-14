@@ -66,18 +66,22 @@ const BLOCK_LABEL: Record<BlockKind, string> = {
   quote: 'Quote',
   codeblock: 'Code block',
 };
-const BLOCK_SHORTCUT: Partial<Record<BlockKind, string>> = {
-  text: '0',
-  h1: '1',
-  h2: '2',
-  h3: '3',
-  h4: '4',
-  h5: '5',
-  h6: '6',
-  ordered: '7',
-  bullet: '8',
-  task: '9',
+// The chord after the primary modifier.
+const BLOCK_SHORTCUT: Record<BlockKind, string> = {
+  text: 'Shift+0',
+  h1: 'Shift+1',
+  h2: 'Shift+2',
+  h3: 'Shift+3',
+  h4: 'Shift+4',
+  h5: 'Shift+5',
+  h6: 'Shift+6',
+  ordered: 'Shift+7',
+  bullet: 'Shift+8',
+  task: 'Shift+9',
+  quote: "Shift+'",
+  codeblock: 'Alt+C',
 };
+// In shortcut order, so the menu reads 0 to 9 and on.
 const BLOCK_MENU: BlockKind[] = [
   'text',
   'h1',
@@ -86,8 +90,8 @@ const BLOCK_MENU: BlockKind[] = [
   'h4',
   'h5',
   'h6',
-  'bullet',
   'ordered',
+  'bullet',
   'task',
   'quote',
   'codeblock',
@@ -463,11 +467,9 @@ export function CommentForm({
                 }`}
               >
                 {BLOCK_LABEL[kind]}
-                {BLOCK_SHORTCUT[kind] && (
-                  <span className="text-[10px] font-mono text-content-muted">
-                    {modLabel}+Shift+{BLOCK_SHORTCUT[kind]}
-                  </span>
-                )}
+                <span className="text-[10px] font-mono text-content-muted">
+                  {modLabel}+{BLOCK_SHORTCUT[kind]}
+                </span>
               </button>
             ))}
           </div>
@@ -603,7 +605,7 @@ export function CommentForm({
                 onClick={() => runFormat('code')}
                 aria-label="Code"
                 aria-pressed={fmt.code}
-                title="Code"
+                title={`Code (${modLabel}+E)`}
                 className={`${toolClass(fmt.code)} font-mono text-[11px]`}
               >
                 &lt;/&gt;
@@ -613,7 +615,9 @@ export function CommentForm({
                 onClick={() => runFormat('link')}
                 aria-label={fmt.link ? 'Edit link' : 'Link'}
                 aria-pressed={fmt.link}
-                title={fmt.link ? 'Edit link URL' : 'Link'}
+                title={
+                  fmt.link ? `Edit link URL (${modLabel}+Shift+K)` : `Link (${modLabel}+Shift+K)`
+                }
                 className={toolClass(fmt.link)}
               >
                 <svg

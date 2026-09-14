@@ -9,8 +9,12 @@ import type { SyntaxNode } from '@lezer/common';
  * quicker way to change a heading's level or turn a paragraph into a list,
  * on the Google Docs bindings: Mod-Shift-1..6 heading, Mod-Shift-0
  * paragraph, Mod-Shift-7 numbered list, Mod-Shift-8 bulleted list,
- * Mod-Shift-9 task list, plus Mod-b, Mod-i and Mod-Shift-x for the inline
- * marks. The same commands back the formatting controls on the selection
+ * Mod-Shift-9 task list, Mod-Shift-' quote (the " key; Mod-Shift-. would
+ * reach the app as Mod-. on macOS, which is focus mode, and anything with q
+ * sits too close to Mod-q) and Mod-Alt-c code block (Mod-Shift-c opens the
+ * browser's inspector), plus Mod-b,
+ * Mod-i, Mod-Shift-x and Mod-e for the inline marks and Mod-Shift-k for a
+ * link (Mod-k is the app's command palette). The same commands back the formatting controls on the selection
  * pill, which also read the state of the selection (formatStateAt) to show
  * what is already on.
  */
@@ -353,9 +357,13 @@ export function blockCommands(): Extension {
       { key: 'Mod-Shift-7', run: toggleList('ordered') },
       { key: 'Mod-Shift-8', run: toggleList('bullet') },
       { key: 'Mod-Shift-9', run: toggleList('task') },
+      { key: "Mod-Shift-'", run: toggleQuote },
+      { key: 'Mod-Alt-c', run: toggleCodeBlock },
       { key: 'Mod-b', run: toggleInline('bold') },
       { key: 'Mod-i', run: toggleInline('italic') },
       { key: 'Mod-Shift-x', run: toggleInline('strike') },
+      { key: 'Mod-e', run: toggleInline('code') },
+      { key: 'Mod-Shift-k', run: insertLink },
     ]),
   );
 }
