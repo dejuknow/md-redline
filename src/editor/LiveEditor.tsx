@@ -136,6 +136,28 @@ function lineTextTop(view: EditorView, pos: number): number {
 }
 
 /**
+ * Where each comment anchor's text sits within its line block, measured
+ * whenever the anchor is rendered. CodeMirror only has coordinates for lines
+ * in its window; for the rest, anchorTops adds this to the block's top so an
+ * off-screen anchor reports the same point the rendered view measures (the
+ * text's top, not the line's padding edge), and the rail tick stays put.
+ */
+const anchorTextOffsets = new WeakMap<EditorView, Map<string, number>>();
+
+function recordAnchorOffsets(view: EditorView, anchors: Map<string, Span>): Map<string, number> {
+  let offsets = anchorTextOffsets.get(view);
+  if (!offsets) {
+    offsets = new Map();
+    anchorTextOffsets.set(view, offsets);
+  }
+  for (const [id, { from }] of anchors) {
+    const coords = view.coordsAtPos(from);
+    if (coords) offsets.set(id, coords.top - (view.documentTop + view.lineBlockAt(from).top));
+  }
+  return offsets;
+}
+
+/**
  * Scroll so the line holding the anchor sits at its captured offset.
  *
  * Line heights above the target are estimates until CodeMirror has rendered
@@ -172,10 +194,17 @@ function restoreAnchor(
   // every line above it: both views then share one geometry and the rendered
   // view's own scroll offset puts the line exactly in place. Bounded so a
   // very long document costs at most a few dozen passes before its first paint.
+  // The walk covers the whole document, not only the part above the target:
+  // the rest then has real heights too (an exact scrollbar and rail from the
+  // first frame), and every comment anchor is drawn once, which records its
+  // text offset for anchorTops to use while it is out of the window.
   const windowStep = Math.max(scrollEl.clientHeight, 200);
-  for (let y = 0, passes = 0; y < anchor.scrollTop && passes < 40; y += windowStep, passes += 1) {
+  const anchors = commentAnchorRanges(view.state.doc.toString());
+  for (let y = 0, passes = 0; passes < 40; y += windowStep, passes += 1) {
     scrollEl.scrollTop = y;
     measure();
+    recordAnchorOffsets(view, anchors);
+    if (y >= scrollEl.scrollHeight - scrollEl.clientHeight) break;
   }
   scrollEl.scrollTop = anchor.scrollTop;
   measure();
@@ -507,11 +536,16 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
       const out = new Map<string, number>();
       if (!view) return out;
       const pageTop = pageEl.getBoundingClientRect().top;
-      for (const [id, { from }] of commentAnchorRanges(view.state.doc.toString())) {
+      const anchors = commentAnchorRanges(view.state.doc.toString());
+      const offsets = recordAnchorOffsets(view, anchors);
+      for (const [id, { from }] of anchors) {
         // coordsAtPos is exact for rendered text (a wrapped line's second
-        // row measures its own row); lineBlockAt covers the unrendered rest.
+        // row measures its own row); lineBlockAt plus the offset recorded
+        // the last time the anchor was drawn covers the unrendered rest.
         const coords = view.coordsAtPos(from);
-        const top = coords ? coords.top : view.documentTop + view.lineBlockAt(from).top;
+        const top = coords
+          ? coords.top
+          : view.documentTop + view.lineBlockAt(from).top + (offsets.get(id) ?? 0);
         out.set(id, top - pageTop);
       }
       return out;

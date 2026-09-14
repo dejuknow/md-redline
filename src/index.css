@@ -1731,18 +1731,17 @@ body {
   width: 2em;
   color: var(--tw-prose-bullets);
   text-align: left;
+  vertical-align: baseline;
 }
-/* The rendered disc marker, measured: a 0.333em dot whose left edge sits
-   1.444em before the text and whose bottom rests 0.167em above the baseline. */
+/* A real list marker rather than a drawn circle: Blink then paints the same
+   pixel-snapped disc, from the same font metrics, as the rendered li's
+   ::marker. An inside marker sits at the pseudo-element's content edge, so
+   the margin places it where the rendered outside marker lands. */
 .mdr-live-editor .cm-md-bullet::before {
   content: '';
-  display: inline-block;
-  width: 0.3333em;
-  height: 0.3333em;
+  display: list-item;
+  list-style: disc inside;
   margin-left: 0.5556em;
-  border-radius: 50%;
-  background: currentColor;
-  vertical-align: 0.1667em;
 }
 /* The rendered view's task checkbox is a disabled native input on the
    baseline with no margin (the source's own space follows it); same here. */

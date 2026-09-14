@@ -1973,14 +1973,16 @@ the editor maps its top line through `rawToCleanOffset`) and, once the other
 view mounts, restores it: `applyRenderedAnchor` (`src/lib/scroll-anchor.ts`)
 for the rendered view, and the editor's own mount effect (`initialAnchor` prop)
 for edit mode. The editor reserves the reading view's height, walks the
-scroller down to the target one window at a time running CodeMirror's
-synchronous layout pass at each stop (so every line above the target has a
-measured height rather than CodeMirror's estimate, and the reading view's own
-scroll offset lands the line exactly), and only then lets the first frame
-paint; a short follow-up loop absorbs residual measurement and yields the
-moment anything else scrolls the container. It has to live in the editor's
-mount effect because React's dev-mode second mount would otherwise discard
-the positioned view.
+scroller through the whole document one window at a time running
+CodeMirror's synchronous layout pass at each stop (so every line has a
+measured height rather than CodeMirror's estimate, the reading view's own
+scroll offset lands the target line exactly, and each comment anchor's text
+offset within its line is recorded for `anchorTops` to use while the anchor
+is outside the rendered window), and only then lets the first frame paint; a
+short follow-up loop absorbs residual measurement and yields the moment
+anything else scrolls the container. It has to live in the editor's mount
+effect because React's dev-mode second mount would otherwise discard the
+positioned view.
 
 Both views end at the same height: the rendered view appends an empty
 `[data-prose-end]` sentinel so the typography plugin's `.prose > :last-child`
