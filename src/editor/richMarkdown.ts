@@ -419,7 +419,9 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
           // so the heading or quote keeps its place. A closing `#` run is
           // left as it is: only the marker that opens the line moves out.
           const kind = name === 'HeaderMark' ? 'heading' : 'quote';
-          decos.push(Decoration.mark({ class: `cm-md-mark-margin cm-md-mark-${kind}` }).range(n.from, n.to));
+          // The count class lets the stylesheet tighten a long hash run.
+          const cls = `cm-md-mark-margin cm-md-mark-${kind} cm-md-mark-n${n.to - n.from}`;
+          decos.push(Decoration.mark({ class: cls }).range(n.from, n.to));
           blockMarks.push({ from: n.from, to: n.to, end: hideMarkerSpace(n.to), kind });
         } else if (hidden && HIDDEN_INLINE_MARKS.has(name)) {
           if (n.from === n.to) return;
@@ -613,12 +615,19 @@ const markerKeymap = Prec.highest(
 /**
  * A `#` typed at the start of a heading's content deepens the heading (`## `
  * becomes `### `) rather than starting the text with a hash: the marker's
- * hashes sit in the margin, so this is where a typed one belongs.
+ * hashes sit in the margin, so this is where a typed one belongs. A heading
+ * stops at six: a seventh hash, typed there or in the margin run itself,
+ * would turn the line into a paragraph that starts with `#######`, which is
+ * never what deepening meant, so it is swallowed.
  */
 const hashInput = EditorView.inputHandler.of((view, from, to, text) => {
   if (text !== '#' || from !== to) return false;
-  const mark = view.plugin(richPlugin)?.blockMarks.find((m) => m.kind === 'heading' && m.end === from);
-  if (!mark || mark.to - mark.from >= 6) return false;
+  const mark = view
+    .plugin(richPlugin)
+    ?.blockMarks.find((m) => m.kind === 'heading' && from >= m.from && from <= m.end);
+  if (!mark) return false;
+  if (mark.to - mark.from >= 6) return true;
+  if (from !== mark.end) return false;
   view.dispatch({
     changes: { from: mark.to, insert: '#' },
     selection: { anchor: from + 1 },

@@ -75,6 +75,15 @@ describe('editing block markers', () => {
     expect(v.state.selection.main.head).toBe(3);
     v.destroy();
   });
+  it('a seventh hash is swallowed, at the text start and inside the run', () => {
+    const v = make('###### Title');
+    v.dispatch({ effects: setFocus.of(true), selection: { anchor: 7 } });
+    const handlers = v.state.facet(EditorView.inputHandler);
+    expect(handlers.some((h) => h(v, 7, 7, '#', () => v.state.update({})))).toBe(true);
+    expect(handlers.some((h) => h(v, 3, 3, '#', () => v.state.update({})))).toBe(true);
+    expect(v.state.doc.toString()).toBe('###### Title');
+    v.destroy();
+  });
   it('the hashes are editable text placed in the margin', () => {
     const v = make('## Title');
     v.dispatch({ effects: setFocus.of(true), selection: { anchor: 3 } });

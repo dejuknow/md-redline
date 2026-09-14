@@ -1961,7 +1961,14 @@ which pads list markup with spaces, does not run first) makes Backspace at
 the content's start peel a heading one level (`## ` to `# `) and otherwise
 remove the marker whole (`# `, `- `, `1. `, `> `), never leaving `-text`;
 Delete from inside a marker removes it whole; a `#` typed at a heading's
-content start deepens it (`hashInput`). The nested-list spacer and the task
+content start deepens it, and a seventh hash is swallowed wherever it is
+typed, since a heading stops at six (`hashInput`). The hash run has to fit
+inside the sheet's own 3rem padding (the sheet clips to its corners, and
+flush against a panel so does the scroller): five hashes fit at full size
+and six are set with tighter letter-spacing (`cm-md-mark-n5` / `-n6`). The
+run stays on one line at the line's own line-height, which is what keeps it
+on the text's baseline; a different line-height or a wrapped box floats it.
+The nested-list spacer and the task
 checkbox are atomic widgets; Backspace right after one removes it whole, and
 the checkbox toggles on click.
 `<!-- @comment -->` markers are hidden, atomic ranges a change filter

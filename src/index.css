@@ -1763,7 +1763,14 @@ body {
   color: var(--theme-text-muted);
   white-space: nowrap;
 }
-.mdr-live-editor .cm-md-mark-heading { right: calc(100% + 0.6em); }
+/* The hashes must fit inside the sheet's own padding (3rem): the sheet clips
+   to its rounded corners and, flush against a panel, so does the scroller.
+   Five hashes fit at full size; six are set tighter. The run stays on one
+   line at the line's own line-height, which is what keeps it on the text's
+   baseline: a different line-height or a wrapped box floats it. */
+.mdr-live-editor .cm-md-mark-heading { right: calc(100% + 0.5em); }
+.mdr-live-editor .cm-md-mark-n5 { letter-spacing: -0.05em; }
+.mdr-live-editor .cm-md-mark-n6 { letter-spacing: -0.14em; }
 .mdr-live-editor .cm-md-mark-quote { left: 0.45em; }
 /* A real list marker rather than a drawn circle: Blink then paints the same
    pixel-snapped disc, from the same font metrics, as the rendered li's
