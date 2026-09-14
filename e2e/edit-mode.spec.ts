@@ -214,9 +214,8 @@ test('the line handle opens the block picker for the caret line', async ({ page 
   await openFixture(page);
   await pencil(page).click();
   const line = editor(page).locator('.cm-line', { hasText: 'Overview' }).first();
-  await line.click();
-  await page.keyboard.press('End');
-  // The caret's line shows the handle without hover.
+  // Pointing at a line shows its handle; the caret is elsewhere.
+  await line.hover();
   const handle = page.locator('[data-live-editor] [data-line-handle]');
   await expect(handle).toBeVisible();
   await handle.click();

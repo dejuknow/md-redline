@@ -1909,34 +1909,32 @@ body {
   .doc-sheet { transition: border-color 200ms ease-out; }
 }
 /* The line handle: a small grip in the sheet's left padding, at the same x
-   on every line, shown for the line under the pointer and for the caret's
-   line. It opens the block picker for that line. Sits at the padding's
-   outer edge so a heading's hashes (right-anchored beside the text) clear
-   it up to h3; it hides on deeper headings, whose run would reach it. */
+   on every line, shown for the line under the pointer. It opens the block
+   picker for that line. Painted on the sheet's colour, so on a heading it
+   covers the start of the hash run only while that line is pointed at. */
 .mdr-live-editor { position: relative; }
 .mdr-line-handle {
   position: absolute;
-  left: -2.55rem;
-  width: 14px;
+  left: -2.85rem;
+  width: 12px;
   height: 18px;
   margin: 0;
   padding: 0;
   border: 0;
   border-radius: 4px;
-  background-color: transparent;
+  background-color: var(--theme-bg);
   background-image: radial-gradient(circle, currentColor 1.1px, transparent 1.4px);
   background-size: 6px 6px;
-  background-position: 1px 0;
+  background-position: 0 0;
   color: var(--theme-text-muted);
-  opacity: 0.55;
+  opacity: 0.7;
   cursor: pointer;
   transition: opacity 120ms, color 120ms, background-color 120ms;
 }
-.mdr-line-handle:hover,
-.mdr-line-handle[data-open] {
+.mdr-line-handle:hover {
   opacity: 1;
   color: var(--theme-accent);
-  background-color: color-mix(in srgb, var(--theme-accent) 12%, transparent);
+  background-color: color-mix(in srgb, var(--theme-accent) 12%, var(--theme-bg));
 }
 .mdr-line-handle[hidden] { display: none; }
 /* While a comment is being composed on a selection in the editor, the

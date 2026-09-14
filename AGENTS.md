@@ -2005,10 +2005,16 @@ line handle (`installLineHandle` in `LiveEditor.tsx`, a button
 `[data-line-handle]` appended to the editor host): one small grip in the
 sheet's left padding at the same x on every line, shown for the line under
 the pointer (the sheet's mousemove, within the sheet's left edge and the
-editor's right) and otherwise for the caret's line while the editor has
-focus. Blank lines, marker-only lines, lines a block widget covers and h4
-to h6 (whose hash run would reach the handle's x; h1 to h3 clear it) show
-none. It is centred on the line's first row from the line's own geometry
+editor's right). It paints on the sheet's colour, so on a heading it covers
+the start of the hash run only while that line is pointed at; every other
+line kind clears it. Once pressed it stays pinned to its line while the
+picker is open (until a pick changes the document, or a press elsewhere or
+Escape closes it), so it marks the line the picker applies to. Blank lines, marker-only lines, frontmatter,
+lines a block widget covers and lines inside a table, a code fence (a
+Mermaid diagram is one), an HTML or comment block show none: a block
+command there would break the block (`VERBATIM_BLOCKS`, read from the
+syntax tree, so a revealed table or fence still shows none). It is centred
+on the line's first row from the line's own geometry
 (text top plus half the line-height), not from a glyph's coordinates: off
 the active line the first character may be a hidden mark whose coordinates
 land above the row. Pressing it puts the caret on that line's content if
