@@ -2,7 +2,8 @@
 import { describe, it, expect } from 'vitest';
 import { EditorState } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
-import { setHeading, toggleList, toggleInline } from './blockCommands';
+import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
+import { setHeading, toggleList, toggleInline, formatStateAt, runFormat } from './blockCommands';
 
 function view(doc: string, cursor = 0) {
   return new EditorView({ state: EditorState.create({ doc, selection: { anchor: cursor } }) });
@@ -58,5 +59,68 @@ describe('toggleInline', () => {
     v.dispatch({ selection: { anchor: 2, head: 5 } });
     toggleInline('_')(v);
     expect(v.state.doc.toString()).toBe('a b c');
+  });
+});
+
+describe('formatStateAt', () => {
+  const stateOf = (doc: string, anchor: number, head = anchor) =>
+    EditorState.create({
+      doc,
+      selection: { anchor, head },
+      extensions: [markdown({ base: markdownLanguage })],
+    });
+  it('reads the block kind of the line under the head', () => {
+    expect(formatStateAt(stateOf('## Title', 3)).block).toBe('h2');
+    expect(formatStateOf('- item', 2).block).toBe('bullet');
+    expect(formatStateOf('1. item', 3).block).toBe('ordered');
+    expect(formatStateOf('> quote', 2).block).toBe('quote');
+    expect(formatStateOf('plain', 2).block).toBe('text');
+  });
+  it('reads the inline spans around the selection', () => {
+    const s = stateOf('a **bold** and _it_ and `c` and [l](u)', 4, 6);
+    expect(formatStateAt(s).bold).toBe(true);
+    expect(formatStateAt(stateOf('a **bold** and _it_', 16)).italic).toBe(true);
+    expect(formatStateAt(stateOf('a `c` b', 3)).code).toBe(true);
+    expect(formatStateAt(stateOf('see [l](u) now', 5)).link).toBe(true);
+    expect(formatStateAt(stateOf('plain', 2)).bold).toBe(false);
+  });
+  function formatStateOf(doc: string, at: number) {
+    return formatStateAt(stateOf(doc, at));
+  }
+});
+
+describe('runFormat', () => {
+  const viewOf = (doc: string, anchor: number, head = anchor) =>
+    new EditorView({
+      state: EditorState.create({
+        doc,
+        selection: { anchor, head },
+        extensions: [markdown({ base: markdownLanguage })],
+      }),
+    });
+  it('unwraps a bold span from a selection inside it', () => {
+    const v = viewOf('a **bold word** b', 6, 8);
+    runFormat(v, 'bold');
+    expect(v.state.doc.toString()).toBe('a bold word b');
+  });
+  it('makes a link and leaves the caret between the parentheses', () => {
+    const v = viewOf('see docs now', 4, 8);
+    runFormat(v, 'link');
+    expect(v.state.doc.toString()).toBe('see [docs]() now');
+    expect(v.state.selection.main.head).toBe(11);
+  });
+  it('selects the URL of a link the selection is in', () => {
+    const v = viewOf('see [docs](http://x) now', 6);
+    runFormat(v, 'link');
+    expect(v.state.sliceDoc(v.state.selection.main.from, v.state.selection.main.to)).toBe(
+      'http://x',
+    );
+  });
+  it('toggles a quote on the selected lines', () => {
+    const v = viewOf('a\nb', 0, 3);
+    runFormat(v, 'quote');
+    expect(v.state.doc.toString()).toBe('> a\n> b');
+    runFormat(v, 'quote');
+    expect(v.state.doc.toString()).toBe('a\nb');
   });
 });

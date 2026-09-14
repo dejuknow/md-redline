@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect, useLayoutEffect } from 'react';
 import type { SelectionInfo } from '../types';
+import type { BlockKind, FormatCommand, FormatState } from '../editor/blockCommands';
 import { useAutoResize } from '../hooks/useAutoResize';
 import { useSettings } from '../contexts/SettingsContext';
 import { getPrimaryModifierLabel } from '../lib/platform';
@@ -37,7 +38,55 @@ interface Props {
   ) => void;
   onCancel: () => void;
   onLock: () => void;
+  /**
+   * Formatting controls for the pill, present only while the document is
+   * being edited: the editor's own commands and the state of its selection.
+   * `getState` is read on every render so a control reflects the selection
+   * after each command, without the form tracking the editor itself.
+   */
+  editTools?: EditTools;
 }
+
+export interface EditTools {
+  getState: () => FormatState;
+  run: (cmd: FormatCommand) => void;
+}
+
+const BLOCK_LABEL: Record<BlockKind, string> = {
+  text: 'Text',
+  h1: 'Heading 1',
+  h2: 'Heading 2',
+  h3: 'Heading 3',
+  h4: 'Heading 4',
+  h5: 'Heading 5',
+  h6: 'Heading 6',
+  bullet: 'Bulleted list',
+  ordered: 'Numbered list',
+  quote: 'Quote',
+};
+const BLOCK_SHORTCUT: Partial<Record<BlockKind, string>> = {
+  text: '0',
+  h1: '1',
+  h2: '2',
+  h3: '3',
+  h4: '4',
+  h5: '5',
+  h6: '6',
+  ordered: '7',
+  bullet: '8',
+};
+const BLOCK_MENU: BlockKind[] = [
+  'text',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'bullet',
+  'ordered',
+  'quote',
+];
 
 export function CommentForm({
   selection,
@@ -48,12 +97,23 @@ export function CommentForm({
   onSubmit,
   onCancel,
   onLock,
+  editTools,
 }: Props) {
   const { settings } = useSettings();
   const TEMPLATES = settings.templates;
   const COMMENT_MAX_LENGTH = settings.commentMaxLength;
   const modLabel = getPrimaryModifierLabel();
   const [isExpanded, setIsExpanded] = useState(!!settings.quickComment && !isPending);
+  const [showBlockMenu, setShowBlockMenu] = useState(false);
+  // Bumped after each formatting command so the controls re-read the
+  // editor's state even when the selection's text did not change.
+  const [formatTick, setFormatTick] = useState(0);
+  const runFormat = (cmd: FormatCommand) => {
+    editTools?.run(cmd);
+    setShowBlockMenu(false);
+    setFormatTick((t) => t + 1);
+  };
+  void formatTick;
   const [text, setText] = useState('');
   // True while a template prefill sits untouched; Escape then clears the
   // prefill instead of closing the form.
@@ -145,6 +205,7 @@ export function CommentForm({
       setPrefillPristine(false);
       setShowTemplates(settings.quickComment ? settings.showTemplatesByDefault : false);
       setShowPillMenu(false);
+      setShowBlockMenu(false);
       setLiveRect(null);
       scrollBaselineRef.current = getDocScroller()?.scrollTop ?? null;
       setFormSize(null);
@@ -342,6 +403,7 @@ export function CommentForm({
   };
 
   const handlePillOverflow = () => {
+    setShowBlockMenu(false);
     // Deliberately does NOT lock. onLock commits a pending touch selection, so
     // peeking at the overflow menu used to freeze handle adjustment for good.
     // The selection is safe without it: mouseup inside [data-comment-form]
@@ -362,10 +424,49 @@ export function CommentForm({
     : style;
 
   if (!isExpanded) {
-    const pillTemplates = TEMPLATES.slice(0, 2);
-    const menuTemplates = TEMPLATES.slice(2);
+    // With the formatting cluster on the pill, every template folds into the
+    // overflow so the pill stays short.
+    const pillTemplates = editTools ? [] : TEMPLATES.slice(0, 2);
+    const menuTemplates = editTools ? TEMPLATES : TEMPLATES.slice(2);
+    const fmt = editTools?.getState();
+    const menuClass = `absolute z-10 py-1 bg-surface-raised border border-border rounded-lg shadow-lg ${
+      showAbove ? 'bottom-full mb-1.5' : 'top-full mt-1.5'
+    }`;
+    const toolClass = (on: boolean) =>
+      `px-2 py-1 rounded-full text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-ring ${
+        on
+          ? 'bg-tint-primary text-primary-text'
+          : 'text-content-secondary hover:bg-tint hover:text-content'
+      }`;
+    // Pill controls never take focus: the editor keeps it, and its selection.
+    const keepFocus = (e: React.SyntheticEvent) => e.preventDefault();
     return (
       <div ref={formRef} style={surfaceStyle} aria-hidden={hidden || undefined} data-comment-form>
+        {showBlockMenu && editTools && (
+          <div data-block-menu className={`${menuClass} right-0 min-w-44`} role="menu">
+            {BLOCK_MENU.map((kind) => (
+              <button
+                key={kind}
+                role="menuitemradio"
+                aria-checked={fmt?.block === kind}
+                onMouseDown={keepFocus}
+                onClick={() => runFormat(kind)}
+                className={`flex w-full items-center justify-between gap-4 px-3 py-1.5 text-xs transition-colors ${
+                  fmt?.block === kind
+                    ? 'bg-tint-primary text-primary-text font-medium'
+                    : 'text-content-secondary hover:bg-tint hover:text-content'
+                }`}
+              >
+                {BLOCK_LABEL[kind]}
+                {BLOCK_SHORTCUT[kind] && (
+                  <span className="text-[10px] font-mono text-content-muted">
+                    {modLabel}+Shift+{BLOCK_SHORTCUT[kind]}
+                  </span>
+                )}
+              </button>
+            ))}
+          </div>
+        )}
         {showPillMenu && menuTemplates.length > 0 && (
           <div
             data-pill-template-menu
@@ -440,7 +541,7 @@ export function CommentForm({
               {t.label}
             </button>
           ))}
-          {TEMPLATES.length > 2 && (
+          {menuTemplates.length > 0 && (
             <button
               onMouseDown={(e) => e.preventDefault()}
               onTouchEnd={(e) => {
@@ -458,6 +559,80 @@ export function CommentForm({
             >
               &#8943;
             </button>
+          )}
+          {editTools && fmt && (
+            <>
+              <span className="w-px self-stretch my-1 bg-border" />
+              <button
+                onMouseDown={keepFocus}
+                onClick={() => runFormat('bold')}
+                aria-label="Bold"
+                aria-pressed={fmt.bold}
+                title={`Bold (${modLabel}+B)`}
+                className={`${toolClass(fmt.bold)} font-bold`}
+              >
+                B
+              </button>
+              <button
+                onMouseDown={keepFocus}
+                onClick={() => runFormat('italic')}
+                aria-label="Italic"
+                aria-pressed={fmt.italic}
+                title={`Italic (${modLabel}+I)`}
+                className={`${toolClass(fmt.italic)} italic font-serif`}
+              >
+                I
+              </button>
+              <button
+                onMouseDown={keepFocus}
+                onClick={() => runFormat('code')}
+                aria-label="Code"
+                aria-pressed={fmt.code}
+                title="Code"
+                className={`${toolClass(fmt.code)} font-mono text-[11px]`}
+              >
+                &lt;/&gt;
+              </button>
+              <button
+                onMouseDown={keepFocus}
+                onClick={() => runFormat('link')}
+                aria-label={fmt.link ? 'Edit link' : 'Link'}
+                aria-pressed={fmt.link}
+                title={fmt.link ? 'Edit link URL' : 'Link'}
+                className={toolClass(fmt.link)}
+              >
+                <svg
+                  className="w-3.5 h-3.5"
+                  aria-hidden="true"
+                  fill="none"
+                  viewBox="0 0 24 24"
+                  stroke="currentColor"
+                  strokeWidth={2}
+                >
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    d="M10 13a5 5 0 007.5.5l3-3a5 5 0 00-7-7l-1.7 1.7M14 11a5 5 0 00-7.5-.5l-3 3a5 5 0 007 7l1.7-1.7"
+                  />
+                </svg>
+              </button>
+              <span className="w-px self-stretch my-1 bg-border" />
+              <button
+                data-testid="block-picker"
+                onMouseDown={keepFocus}
+                onClick={() => {
+                  setShowPillMenu(false);
+                  setShowBlockMenu((v) => !v);
+                }}
+                aria-haspopup="menu"
+                aria-expanded={showBlockMenu}
+                title="Block type"
+                className={`${toolClass(fmt.block !== 'text')} font-medium whitespace-nowrap`}
+              >
+                {BLOCK_LABEL[fmt.block]}{' '}
+                <span className="text-[9px] text-content-muted">&#9660;</span>
+              </button>
+            </>
           )}
         </div>
       </div>

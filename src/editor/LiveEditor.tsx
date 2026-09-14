@@ -7,7 +7,7 @@ import { languages } from '@codemirror/language-data';
 import { syntaxHighlighting, HighlightStyle } from '@codemirror/language';
 import { tags as t } from '@lezer/highlight';
 import { MARKER_ONLY_LINE, richMarkdown, setFocus } from './richMarkdown';
-import { blockCommands } from './blockCommands';
+import { blockCommands, formatStateAt, runFormat, type FormatCommand, type FormatState } from './blockCommands';
 import { blockWidgets, blockWidgetsField, richContext, type RichContext } from './blockWidgets';
 import {
   commentLayer,
@@ -74,6 +74,10 @@ export interface LiveEditorHandle {
   selectSentence: () => boolean;
   /** Give the editor keyboard focus without scrolling. */
   focus: () => void;
+  /** Apply a formatting command to the selection (the pill's controls). */
+  format: (cmd: FormatCommand) => void;
+  /** What is already on at the selection, for the pill's control states. */
+  formatState: () => FormatState;
   getHeadings: () => TocHeading[];
   activeHeadingId: (scrollEl: HTMLElement) => string | null;
   scrollToHeading: (id: string) => void;
@@ -653,6 +657,17 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
       return true;
     },
     focus: () => viewRef.current?.focus(),
+    format: (cmd) => {
+      const view = viewRef.current;
+      if (!view) return;
+      // The control was clicked with mousedown prevented, so the editor still
+      // holds focus and its selection; the command acts on that selection.
+      runFormat(view, cmd);
+    },
+    formatState: () =>
+      viewRef.current
+        ? formatStateAt(viewRef.current.state)
+        : { block: 'text', bold: false, italic: false, code: false, link: false },
     getHeadings: () => (viewRef.current ? headingsFor(viewRef.current.state) : []),
     activeHeadingId: (scrollEl) =>
       viewRef.current ? activeHeadingAt(viewRef.current, headingsFor(viewRef.current.state), scrollEl) : null,

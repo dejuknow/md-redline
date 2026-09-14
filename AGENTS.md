@@ -1923,7 +1923,22 @@ plain), each replacing whatever leading syntax the line had (a list marker
 with its task box, hashes, or a quote chevron; indentation is kept).
 `Cmd+B` / `Cmd+I` wrap the selection or the word at the caret in `**` / `_`,
 or unwrap it when the marks are already there, inside or just outside the
-selection.
+selection, or when the selection sits anywhere inside a bold or italic span
+(the span's mark nodes are removed). The same commands back the formatting
+controls on the selection pill while editing: `CommentForm` takes
+`editTools` (`getState` / `run`, wired in `App.tsx` to
+`LiveEditorHandle.format` / `formatState`) and, when given, draws after the
+Comment action and overflow a divider, Bold, Italic, Code and Link buttons
+(`aria-pressed` from `formatStateAt`, which reads the syntax tree around the
+selection) and a block picker (`data-testid="block-picker"`) naming the
+block kind under the selection and opening a menu of Text, Heading 1 to 6,
+the two lists and Quote with their shortcuts. Every control prevents
+mousedown focus, so the editor keeps focus and its selection and the pill
+stays up for the next action; the state is re-read after each command. With
+the cluster present the template chips fold into the overflow. Link wraps
+the selection as `[text]()` with the caret between the parentheses, or, on
+a selection already inside a link, selects its URL. The reading view's pill
+is unchanged.
 
 Commenting is a deliberate gesture while editing. A mouse selection in the
 reading view opens the comment form at once (that is the reviewer's primary

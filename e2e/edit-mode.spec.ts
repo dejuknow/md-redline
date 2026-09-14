@@ -195,3 +195,20 @@ test('edit mode is per tab', async ({ page }) => {
   await page.locator('.h-11 button', { hasText: 'edit-mode-doc.md' }).click();
   await expect(editor(page)).toBeVisible();
 });
+
+test('the selection pill formats the selection while editing', async ({ page }) => {
+  await openFixture(page);
+  await pencil(page).click();
+  const line = editor(page).locator('.cm-line', { hasText: 'Overview' }).first();
+  // A mouse selection on the heading's word brings up the pill with the
+  // formatting cluster; Bold wraps the word and the file records it.
+  await line.dblclick({ position: { x: 30, y: 10 } });
+  const bold = page.getByRole('button', { name: 'Bold' });
+  await expect(bold).toBeVisible();
+  await bold.click();
+  await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toContain('## **Overview**');
+  await expect(bold).toHaveAttribute('aria-pressed', 'true');
+  await page.getByTestId('block-picker').click();
+  await page.getByRole('menuitemradio', { name: /Heading 3/ }).click();
+  await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toContain('### **Overview**');
+});

@@ -34,7 +34,7 @@ import {
 import { TableOfContents } from './components/TableOfContents';
 import { CommentPopover } from './components/CommentPopover';
 import { computeAnsweredCommentIds } from './lib/answered-comments';
-import { CommentForm } from './components/CommentForm';
+import { CommentForm, type EditTools } from './components/CommentForm';
 import { Toolbar } from './components/Toolbar';
 import { TabBar } from './components/TabBar';
 import { FileExplorer } from './components/FileExplorer';
@@ -604,6 +604,22 @@ export default function App() {
   const viewerRef = useRef<MarkdownViewerHandle>(null);
   const rawViewRef = useRef<RawViewHandle>(null);
   const liveEditorRef = useRef<LiveEditorHandle>(null);
+  // The selection pill's formatting controls, backed by the editor's own
+  // commands. Stable across renders; the pill reads the state on demand.
+  const editTools = useMemo<EditTools>(
+    () => ({
+      getState: () =>
+        liveEditorRef.current?.formatState() ?? {
+          block: 'text',
+          bold: false,
+          italic: false,
+          code: false,
+          link: false,
+        },
+      run: (cmd) => liveEditorRef.current?.format(cmd),
+    }),
+    [],
+  );
   const renderedDiffRef = useRef<RenderedDiffViewHandle>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   // Selection is scoped to the prose column, NOT to containerRef. containerRef
@@ -3699,6 +3715,7 @@ export default function App() {
                 setAutoExpandForm(false);
               }}
               onLock={lockSelection}
+              editTools={editMode ? editTools : undefined}
             />
           )}
         </>
