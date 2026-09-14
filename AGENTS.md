@@ -1983,6 +1983,10 @@ flush against a panel so does the scroller): five hashes fit at full size
 and six are set with tighter letter-spacing (`cm-md-mark-n5` / `-n6`). The
 run stays on one line at the line's own line-height, which is what keeps it
 on the text's baseline; a different line-height or a wrapped box floats it.
+For that inheritance to work the line's line-height must be a length: h1 to
+h3 use rem values, and h4 to h6 and quote lines set `1.625em` (the same
+height as the scroller's unitless 1.625, which a mark would otherwise
+re-resolve against its own smaller font and float above the text).
 The nested-list spacer and the task
 checkbox are atomic widgets; Backspace right after one removes it whole, and
 the checkbox toggles on click.

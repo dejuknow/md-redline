@@ -1670,9 +1670,13 @@ body {
 .mdr-live-editor .cm-md-h1 { font-size: 1.5rem; font-weight: 700; line-height: 2rem; padding-top: 0; padding-bottom: 0; letter-spacing: -0.025em; }
 .mdr-live-editor .cm-md-h2 { font-size: 1.25rem; font-weight: 600; line-height: 1.75rem; padding-top: 0.475em; padding-bottom: 0; letter-spacing: -0.025em; }
 .mdr-live-editor .cm-md-h3 { font-size: 1.125rem; font-weight: 500; line-height: 1.75rem; padding-top: 0.35em; padding-bottom: 0; letter-spacing: -0.025em; }
+/* line-height as a length, not the scroller's unitless 1.625, on purpose:
+   the margin mark inherits it. A unitless value would re-resolve against the
+   mark's smaller font and float the hashes above the text (h1 to h3 already
+   carry lengths). 1.625em is the same height the line had. */
 .mdr-live-editor .cm-md-h4,
 .mdr-live-editor .cm-md-h5,
-.mdr-live-editor .cm-md-h6 { font-weight: 600; padding-top: 0.25em; }
+.mdr-live-editor .cm-md-h6 { font-weight: 600; padding-top: 0.25em; line-height: 1.625em; }
 /* Revealed syntax on the active line is drawn quiet. */
 .mdr-live-editor .cm-activeLine { background: transparent; }
 .mdr-live-editor .cm-md-strong { font-weight: var(--theme-prose-bold-weight, 600); color: var(--tw-prose-bold); }
@@ -1725,6 +1729,8 @@ body {
 .mdr-live-editor .cm-md-quote {
   position: relative;
   padding-left: calc(1em + 0.25rem);
+  /* A length, for the margin chevron to inherit (see the h4 rule). */
+  line-height: 1.625em;
   font-style: italic;
   font-weight: 500;
   color: var(--tw-prose-quotes);
