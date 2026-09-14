@@ -2182,11 +2182,21 @@ Architecture, all under `src/editor/`:
   tuned at one size drifts at the others; `e2e/edit-mode.spec.ts` measures
   every block of the fixture in both views at all three sizes ("switching
   modes moves nothing on the page", helpers in `e2e/helpers/layout-parity.ts`)
-  and fails on a shift over half a pixel. The plugin decorates the visible ranges, the
-  lines holding the selection (which CodeMirror keeps rendered off-screen) and
-  two lines of context on each side, and asks `ensureSyntaxTree` to cover
-  that span first: the idle parse worker may not have reached it yet, and an
-  undecorated line measures at a plain line's height.
+  and fails on a shift over half a pixel; a second test does the switch at
+  a normal window height, at several scroll offsets, and compares
+  screenshots of the column pixel by pixel ("the switch is pixel-identical
+  at a normal window height"), since a line height CodeMirror re-estimates
+  off-screen never shows at a viewport tall enough to draw everything. The
+  plugin decorates the whole document, not a window around the viewport:
+  CodeMirror drops a line's measured height when the decorations on it
+  change, and a window that follows the viewport changed them on every
+  scroll, so lines leaving it went back to estimates and the page above the
+  reader changed length. It asks `ensureSyntaxTree` to cover the document
+  first (the idle parse worker may not have reached the end, and an
+  undecorated line measures at a plain line's height) and rebuilds only when
+  the text, the parse, the context, the block widgets or the selection change
+  (a scroll on its own is none of those). A 2,200-line document rebuilds in a
+  few milliseconds.
 - `blockWidgets.ts`: renders tables, Mermaid fences, and lone images as block
   widgets until the selection (or an active search hit) opens them to source.
 - `diffOverlay.ts`: the diff overlay's line marks and removed-line widgets,
@@ -2203,6 +2213,22 @@ Architecture, all under `src/editor/`:
   surrounding rendered-prose typography and colors.
 - `proseClass.ts`: the shared Tailwind typography classes both the rendered
   view and the editor apply, so switching modes doesn't change type sizes.
+
+CodeMirror sizes the lines it is not drawing from a default line height it
+samples from a short plain line in the viewport, and when that sample moves by
+more than a fraction of a pixel it drops every height it is not looking at and
+re-estimates from the new one. Line heights here vary by construct (a short
+code line is 27px, a short paragraph 29.25px at the large size), so the sample
+changed with the scroll position and undid the measurements the restore walk
+had made. `pinLineHeightSample` (`LiveEditor.tsx`) makes CodeMirror take its
+own fallback probe (a plain `cm-line` it appends when no line in view is
+measurable) every time, so the sample is constant. It reaches into
+CodeMirror's internals (`docView.measureTextSize`, the tile walk) and is
+guarded to do nothing if their shape changes. The line CodeMirror sampled
+from in practice was a whitespace-only line (one space between two blocks,
+a common leftover), which is a measurable text line at the blank line's
+height; the edit-mode fixture carries one so the pixel test fails without
+the pin.
 
 Toggling keeps the reader's place: `setEditMode` captures the block at the top
 of the viewport (rendered blocks carry `data-src-start`, clean-markdown offsets;

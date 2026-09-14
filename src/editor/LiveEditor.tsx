@@ -515,6 +515,42 @@ function restoreAnchor(
 }
 
 /**
+ * CodeMirror sizes the lines it is not drawing from a default line height
+ * it samples from a short plain line in the viewport, and when that sample
+ * moves by more than a fraction of a pixel it drops every height it is not
+ * looking at and re-estimates from the new sample. Here line heights vary by
+ * construct (a short code line is 27px, a short paragraph 29.25px), so the
+ * sample changed with every scroll, and the page above the reader changed
+ * length after the restore walk had measured it exactly: a shift on the
+ * mode switch, rail marks drifting. The sample is pinned to a plain
+ * paragraph line by always taking CodeMirror's own fallback probe (a
+ * `cm-line` it appends when no line in view is measurable) instead of a
+ * line from the viewport. Internal API, guarded: an unexpected shape leaves
+ * the editor as it was.
+ */
+function pinLineHeightSample(view: EditorView) {
+  const docView = (view as unknown as { docView?: DocViewLike }).docView;
+  if (!docView || typeof docView.measureTextSize !== 'function' || !docView.tile) return;
+  const original = docView.measureTextSize;
+  docView.measureTextSize = function (this: DocViewLike) {
+    const tile = this.tile;
+    if (!tile || typeof tile.blockTiles !== 'function') return original.call(this);
+    // An own property shadows the prototype's walk and reports no line, so
+    // the probe runs; deleting it afterwards restores the walk.
+    tile.blockTiles = () => undefined;
+    try {
+      return original.call(this);
+    } finally {
+      delete tile.blockTiles;
+    }
+  };
+}
+interface DocViewLike {
+  measureTextSize: () => unknown;
+  tile?: { blockTiles?: (f: (t: unknown) => unknown) => unknown };
+}
+
+/**
  * The whole document as one CodeMirror 6 editor drawn as rendered prose. The
  * buffer is the raw markdown; syntax shows on the cursor's line and hides
  * elsewhere, comment markers are hidden atomic ranges, and their anchors are
@@ -770,6 +806,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
       }),
     });
     viewRef.current = view;
+    pinLineHeightSample(view);
     // The active-comment effect must treat this view's first pass as the
     // mount (no reveal). The ref outlives the view under React's dev-mode
     // double mount, so it is reset here, with the view, not on first render.

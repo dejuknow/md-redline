@@ -246,36 +246,21 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
   const fmRange = fm ? { from: state.doc.line(fm.from).from, to: state.doc.line(fm.to).to } : null;
   if (fm) for (let n = fm.from; n <= fm.to; n++) addLineClass(state.doc.line(n).from, 'cm-md-frontmatter');
 
-  // CodeMirror keeps the line under each selection range rendered even when
-  // it has scrolled far out of the viewport, but visibleRanges never
-  // includes it. Left undecorated, a heading there drops to a plain line's
-  // height and every line below it shifts by the difference.
-  const ranges = view.visibleRanges.map((r) => ({ from: r.from, to: r.to }));
-  for (const r of state.selection.ranges) {
-    ranges.push({ from: state.doc.lineAt(r.from).from, to: state.doc.lineAt(r.to).to });
-  }
-  // Two lines of context on each side: the neighbour classes below look two
-  // lines back (heading, blank, quote) and one line ahead.
-  const contextLines = 2;
-  ranges.sort((a, b) => a.from - b.from);
-  const merged: { from: number; to: number }[] = [];
-  for (const r of ranges) {
-    const fromLine = state.doc.lineAt(r.from).number;
-    const toLine = state.doc.lineAt(r.to).number;
-    const from = state.doc.line(Math.max(1, fromLine - contextLines)).from;
-    const to = state.doc.line(Math.min(state.doc.lines, toLine + contextLines)).to;
-    const last = merged[merged.length - 1];
-    if (last && from <= last.to + 1) last.to = Math.max(last.to, to);
-    else merged.push({ from, to });
-  }
+  // The whole document, not the viewport. CodeMirror drops a line's measured
+  // height when the decorations on it change, and a window that follows
+  // the viewport changes them on every scroll: a line leaving the window
+  // loses its hidden syntax, goes back to an estimate, and the page above
+  // the reader quietly changes length (a shift on the mode switch, the rail
+  // marks drifting). Decorating everything keeps every height stable; the
+  // plugin below skips rebuilds that would produce the same set.
+  const merged = [{ from: 0, to: state.doc.length }];
 
   // The parse only advances in idle time, so right after mount the tree can
   // stop partway through the document; a line past that point would draw as
-  // plain text (and be measured at a plain line's height, which is what the
-  // mount-time restore walk records). Ask the parser to cover what is being
-  // decorated; the work is incremental, so later calls cost nothing.
-  const upto = merged.length ? merged[merged.length - 1].to : 0;
-  const tree = ensureSyntaxTree(state, upto, 100) ?? syntaxTree(state);
+  // plain text (and be measured at a plain line's height). Ask the parser
+  // to cover the document; the work is incremental, and when it runs out of
+  // time the plugin rebuilds as the tree grows.
+  const tree = ensureSyntaxTree(state, state.doc.length, 100) ?? syntaxTree(state);
 
   for (const { from, to } of merged) {
     tree.iterate({
@@ -657,26 +642,39 @@ export function richMarkdown(): Extension {
   ];
 }
 
+/** What the decorations depend on besides the text and the parse: the
+ *  selection (which lines and spans are revealed) and focus. */
+function richKey(state: EditorState): string {
+  if (!state.field(focusField)) return '';
+  return state.selection.ranges.map((r) => `${r.from}-${r.to}`).join(',');
+}
+
 const richPlugin = ViewPlugin.fromClass(
     class {
       decorations: DecorationSet;
       atomic: DecorationSet;
       blockMarks: BlockMark[];
+      key: string;
       constructor(view: EditorView) {
         ({ decorations: this.decorations, atomic: this.atomic, blockMarks: this.blockMarks } =
           buildRichDecorations(view));
+        this.key = richKey(view.state);
       }
       update(u: ViewUpdate) {
+        // The set covers the whole document, so a rebuild is only needed when
+        // its inputs change: the text, the parse, the context, or the lines
+        // whose syntax is revealed. A scroll on its own is none of those.
+        const key = richKey(u.state);
         if (
           u.docChanged ||
-          u.selectionSet ||
-          u.transactions.some((t) => t.effects.some((e) => e.is(setFocus))) ||
-          u.viewportChanged ||
+          key !== this.key ||
           u.startState.facet(richContext) !== u.state.facet(richContext) ||
+          u.startState.field(blockWidgetsField) !== u.state.field(blockWidgetsField) ||
           syntaxTree(u.startState) !== syntaxTree(u.state)
         ) {
           ({ decorations: this.decorations, atomic: this.atomic, blockMarks: this.blockMarks } =
             buildRichDecorations(u.view));
+          this.key = key;
         }
       }
     },

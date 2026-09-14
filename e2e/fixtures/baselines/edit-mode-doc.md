@@ -3,7 +3,7 @@
 ## Overview
 
 This document outlines the authentication system for the application. The system supports email/password login, OAuth 2.0 with Google and GitHub providers, and magic link authentication.
-
+ 
 ## User Stories
 
 ### US-001: Email Registration

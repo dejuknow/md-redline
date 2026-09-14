@@ -4,7 +4,12 @@ import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { addComment } from './helpers/comments';
 import { EDIT_MODE_DOC_BASELINE } from './helpers/fixture-baselines';
-import { compareBlocks, measureEditorBlocks, measureReadingBlocks } from './helpers/layout-parity';
+import {
+  compareBlocks,
+  differingRows,
+  measureEditorBlocks,
+  measureReadingBlocks,
+} from './helpers/layout-parity';
 import { resetTestAppState } from './helpers/test-state';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -98,7 +103,9 @@ test('the diff overlay draws on the editor lines and follows the typing', async 
 
   // Mark reviewed clears every row; the editor keeps editing.
   await page.locator('button[title="Mark reviewed"]').click();
-  await expect(editor(page).locator('.cm-diff-modified, .cm-diff-added, .cm-diff-removed')).toHaveCount(0);
+  await expect(
+    editor(page).locator('.cm-diff-modified, .cm-diff-added, .cm-diff-removed'),
+  ).toHaveCount(0);
   await expect(editor(page)).toBeVisible();
 });
 
@@ -371,9 +378,140 @@ for (const proseSize of ['default', 'large', 'small'] as const) {
     const report = compareBlocks(reading, editing, 0.5);
     // Every reading block has a counterpart at the same place. The list is
     // printed whole on failure, so a regression names the block that moved.
-    expect(report.matched, `unmatched blocks: ${report.missing.join(' | ')}`).toBe(
-      reading.length,
-    );
+    expect(report.matched, `unmatched blocks: ${report.missing.join(' | ')}`).toBe(reading.length);
     expect(report.shifted, JSON.stringify(report.shifted, null, 1)).toEqual([]);
+  });
+}
+
+// At a window height a person actually uses, so CodeMirror draws only a
+// window of lines and sizes the rest from measurements it keeps or from
+// estimates. The tall-viewport test above cannot see that: a line height
+// re-estimated off-screen moves everything below it and the rail marks. The
+// switch is screenshotted both ways at several scroll offsets and the two
+// images compared pixel by pixel; only the caret's line may differ (it shows
+// its source).
+// Two configurations: the default one, and a large prose size in a wide
+// column at a bigger window, where the lines that fall at the top of each
+// scroll position differ (which is what once made CodeMirror re-sample its
+// line height and re-estimate the rest).
+for (const [proseSize, docWidth, width, height] of [
+  ['default', 'default', 1440, 900],
+  ['large', 'wide', 1680, 1050],
+] as const) {
+  test(`the switch is pixel-identical at a normal window height (${proseSize} prose, ${docWidth} column)`, async ({
+    page,
+  }) => {
+    await resetTestAppState(page, { proseSize, docWidth });
+    await page.setViewportSize({ width, height });
+    await openFixture(page);
+    await expect(page.locator('.mermaid-block .mermaid-svg svg').first()).toBeVisible({
+      timeout: 15_000,
+    });
+    await page.evaluate(() => document.fonts.ready);
+    const scroller = page.locator('[data-doc-page]').locator('..');
+    // The prose column, below the sheet's top border (the border and the desk
+    // around the sheet change colour with the mode by design).
+    const clip = () =>
+      page.evaluate(() => {
+        const s = document.querySelector('[data-doc-page]')!.parentElement!.getBoundingClientRect();
+        const sheet = document.querySelector('[data-doc-page]')!.getBoundingClientRect();
+        const c = document.querySelector('[data-prose-column]')!.getBoundingClientRect();
+        const top = Math.max(Math.round(s.top), Math.round(sheet.top) + 2);
+        return {
+          x: Math.round(c.left) - 2,
+          y: top,
+          width: Math.round(c.width) + 4,
+          height: Math.round(s.bottom) - top,
+        };
+      });
+    const shot = async () => page.screenshot({ clip: await clip(), scale: 'device' });
+    const caretRows = () =>
+      page.evaluate(() => {
+        const n = getSelection()?.anchorNode;
+        const line = (n instanceof Element ? n : n?.parentElement)?.closest('.cm-line');
+        if (!line) return null;
+        const s = document.querySelector('[data-doc-page]')!.parentElement!.getBoundingClientRect();
+        const sheet = document.querySelector('[data-doc-page]')!.getBoundingClientRect();
+        const top = Math.max(Math.round(s.top), Math.round(sheet.top) + 2);
+        const r = line.getBoundingClientRect();
+        return [r.top - top, r.bottom - top, line.textContent?.slice(0, 30) ?? ''] as [
+          number,
+          number,
+          string,
+        ];
+      });
+    for (const scrollTop of [0, 600, 1400, 2600]) {
+      await scroller.evaluate((el, v) => {
+        el.style.scrollBehavior = 'auto';
+        el.scrollTop = v;
+      }, scrollTop);
+      await page.mouse.move(2, 2);
+      await page.waitForTimeout(300);
+      const readTop = await scroller.evaluate((el) => el.scrollTop);
+      const readHeight = await scroller.evaluate((el) => el.scrollHeight);
+      // A block cut by the top edge rasterises a shade differently between the
+      // two views (same place, different anti-aliasing), so the comparison
+      // starts at the first block that is whole.
+      const firstWhole = await page.evaluate(() => {
+        const s = document.querySelector('[data-doc-page]')!.parentElement!.getBoundingClientRect();
+        const sheet = document.querySelector('[data-doc-page]')!.getBoundingClientRect();
+        const top = Math.max(Math.round(s.top), Math.round(sheet.top) + 2);
+        let first = Infinity;
+        for (const el of document.querySelectorAll(
+          '[data-prose-column] p, [data-prose-column] li, [data-prose-column] h1, [data-prose-column] h2, [data-prose-column] h3, [data-prose-column] pre, [data-prose-column] .table-scroll, [data-prose-column] .mermaid-block',
+        )) {
+          const r = el.getBoundingClientRect();
+          if (r.top >= top && r.top - top < first) first = r.top - top;
+        }
+        return first === Infinity ? 0 : first;
+      });
+      const reading = await shot();
+      await pencil(page).click();
+      // Off the control, or its tooltip reaches into the column.
+      await page.mouse.move(2, 2);
+      await expect(editor(page)).toBeVisible();
+      await page.waitForTimeout(700);
+      expect(await scroller.evaluate((el) => el.scrollTop), `scrollTop at ${scrollTop}`).toBe(
+        readTop,
+      );
+      expect(await scroller.evaluate((el) => el.scrollHeight), `page height at ${scrollTop}`).toBe(
+        readHeight,
+      );
+      // Scrolling through the document must not change its height: a line
+      // CodeMirror re-estimates once it is out of view would.
+      for (const fraction of [0, 0.5, 1, 0.25]) {
+        await scroller.evaluate((el, f) => {
+          el.scrollTop = (el.scrollHeight - el.clientHeight) * f;
+        }, fraction);
+        await page.waitForTimeout(150);
+        expect(
+          await scroller.evaluate((el) => el.scrollHeight),
+          `page height after scrolling to ${fraction * 100}% while editing (from ${scrollTop})`,
+        ).toBe(readHeight);
+      }
+      await scroller.evaluate((el, v) => {
+        el.scrollTop = v;
+      }, readTop);
+      await page.waitForTimeout(300);
+      const editing = await shot();
+      const caret = await caretRows();
+      const moved = (await differingRows(page, reading, editing, (await clip()).width)).filter(
+        ({ top, bottom }) =>
+          bottom >= firstWhole && !(caret && bottom >= caret[0] - 2 && top <= caret[1] + 2),
+      );
+      expect(
+        moved,
+        `rows that differ at scrollTop ${scrollTop} (outside the caret line ${JSON.stringify(caret)}, first whole block at ${firstWhole}, focus on ${await page.evaluate(() => document.activeElement?.className.slice(0, 40))})`,
+      ).toEqual([]);
+      await page.getByTestId('read-mode-segment').click();
+      await page.mouse.move(2, 2);
+      await expect(page.locator('[data-doc-page] h1')).toBeVisible();
+      await page.waitForTimeout(500);
+      const back = await shot();
+      const movedBack = (await differingRows(page, reading, back, (await clip()).width)).filter(
+        ({ bottom }) => bottom >= firstWhole,
+      );
+      expect(movedBack, `rows that differ after switching back at ${scrollTop}`).toEqual([]);
+    }
   });
 }

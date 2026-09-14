@@ -171,3 +171,87 @@ export function compareBlocks(
   shifted.sort((a, b) => Math.abs(b.d) - Math.abs(a.d));
   return { matched, missing, shifted };
 }
+
+/**
+ * Bands of the prose column that differ between two screenshots of it, in
+ * CSS pixels from the clip's top-left. A row counts when more than a few of
+ * its pixels change colour by more than a small amount, so anti-aliasing
+ * noise is ignored and a line of text that moved is not; the band also
+ * records how far left and right the differences reach, which tells a
+ * moved line (the whole width) from a changed glyph.
+ */
+export interface DiffBand {
+  top: number;
+  bottom: number;
+  left: number;
+  right: number;
+}
+
+export async function differingRows(
+  page: Page,
+  before: Buffer,
+  after: Buffer,
+  clipWidth: number,
+): Promise<DiffBand[]> {
+  const { rows, scale } = await page.evaluate(
+    async ([a, b, clipWidth]) => {
+      const load = (s: string) =>
+        new Promise<HTMLImageElement>((res) => {
+          const i = new Image();
+          i.onload = () => res(i);
+          i.src = 'data:image/png;base64,' + s;
+        });
+      const [ia, ib] = await Promise.all([load(a), load(b)]);
+      const w = Math.min(ia.width, ib.width);
+      const h = Math.min(ia.height, ib.height);
+      const pixels = (img: HTMLImageElement) => {
+        const c = document.createElement('canvas');
+        c.width = w;
+        c.height = h;
+        const g = c.getContext('2d')!;
+        g.drawImage(img, 0, 0);
+        return g.getImageData(0, 0, w, h).data;
+      };
+      const da = pixels(ia);
+      const db = pixels(ib);
+      const out: { y: number; left: number; right: number }[] = [];
+      for (let y = 0; y < h; y++) {
+        let diff = 0;
+        let left = Infinity;
+        let right = -1;
+        for (let x = 0; x < w; x++) {
+          const i = (y * w + x) * 4;
+          const d =
+            Math.abs(da[i] - db[i]) +
+            Math.abs(da[i + 1] - db[i + 1]) +
+            Math.abs(da[i + 2] - db[i + 2]);
+          if (d > 40) {
+            diff++;
+            if (x < left) left = x;
+            if (x > right) right = x;
+          }
+        }
+        if (diff > 3) out.push({ y, left, right });
+      }
+      // Device pixels per CSS pixel, from the image itself: the screenshot
+      // is taken at the device scale, which the test cannot choose.
+      return { rows: out, scale: w / clipWidth };
+    },
+    [before.toString('base64'), after.toString('base64'), clipWidth] as const,
+  );
+  const bands: { top: number; bottom: number; left: number; right: number }[] = [];
+  for (const r of rows) {
+    const last = bands[bands.length - 1];
+    if (last && r.y - last.bottom <= 2) {
+      last.bottom = r.y;
+      last.left = Math.min(last.left, r.left);
+      last.right = Math.max(last.right, r.right);
+    } else bands.push({ top: r.y, bottom: r.y, left: r.left, right: r.right });
+  }
+  return bands.map((b) => ({
+    top: Math.floor(b.top / scale),
+    bottom: Math.ceil(b.bottom / scale),
+    left: Math.floor(b.left / scale),
+    right: Math.ceil(b.right / scale),
+  }));
+}
