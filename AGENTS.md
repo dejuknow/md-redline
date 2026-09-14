@@ -1912,26 +1912,18 @@ said rather than shown: the Edit segment fills in the pen's red while editing
 does not (the canvas around the sheet takes a faint cast of the pen's red
 and the sheet's border warms with it: `[data-edit-mode] div:has(> .doc-sheet)`
 and `[data-edit-mode] .doc-sheet`, nothing on the page moves or recolours),
-an edit cluster joins the toolbar next to the mode control, the status bar
-at the bottom reads "Editing" in red (`data-testid="editing-status"`), and
-there is a caret. Entering edit mode focuses the editor and puts the caret
+the status bar at the bottom reads "Editing" in red on its left
+(`data-testid="editing-status"`; the static Commands and Shortcuts hints
+sit on the right, so the left is only ever state), and there is a caret. Entering edit mode focuses the editor and puts the caret
 at the start of the first line fully inside the viewport (skipping blank
 lines, marker-only lines and lines a block widget covers), unless a text
 field such as the search box already holds focus. The page does not move.
 The save note sits beside "Editing" in the status bar
 (`data-testid="save-state"`): "Saving…" from a keystroke until its debounced
 save is handed to the file layer (`useEditMode` exposes `saving`), then
-"Saved" for two seconds, then nothing.
-
-The toolbar's edit cluster (`PanelToolbar`'s `EditCluster`,
-`data-testid="edit-cluster"`) is a block dropdown live to the caret's line
-(`data-testid="toolbar-block-picker"`, opening `BlockPickerMenu`) and the
-Bold, Italic, Strikethrough, Code and Link buttons, always in one place and
-working from a caret with no selection (inline commands then wrap the word
-at the caret). `LiveEditor` reports `onFormatStateChange` whenever the
-selection, document or focus changes and `App.tsx` keeps it in state only
-when it differs, so a caret moving through one paragraph re-renders nothing.
-Every control prevents mousedown focus so the editor keeps its caret.
+"Saved" for two seconds, then nothing. (A toolbar edit cluster next to the
+mode control was tried and dropped as cluttered and redundant with the
+pill; the toolbar carries no formatting controls.)
 
 Block structure can be changed by command as well as by editing the markers
 themselves (below): `blockCommands.ts` binds
@@ -2016,8 +2008,12 @@ the pointer (the sheet's mousemove, within the sheet's left edge and the
 editor's right) and otherwise for the caret's line while the editor has
 focus. Blank lines, marker-only lines, lines a block widget covers and h4
 to h6 (whose hash run would reach the handle's x; h1 to h3 clear it) show
-none. Pressing it puts the caret on that line's content if it is not there
-already and calls `onBlockMenu` with the handle's rect; `App.tsx` opens
+none. It is centred on the line's first row from the line's own geometry
+(text top plus half the line-height), not from a glyph's coordinates: off
+the active line the first character may be a hidden mark whose coordinates
+land above the row. Pressing it puts the caret on that line's content if
+it is not there already and calls `onBlockMenu` with the handle's rect;
+`App.tsx` opens
 `BlockPickerMenu` there, which closes on a pick, Escape or a press
 elsewhere and returns focus to the editor.
 The one space after a marker is hidden and atomic. `deleteMarker`

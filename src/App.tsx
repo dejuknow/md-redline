@@ -35,7 +35,7 @@ import { TableOfContents } from './components/TableOfContents';
 import { CommentPopover } from './components/CommentPopover';
 import { computeAnsweredCommentIds } from './lib/answered-comments';
 import { CommentForm, type EditTools } from './components/CommentForm';
-import { EMPTY_FORMAT_STATE, type BlockKind, type FormatState } from './editor/blockCommands';
+import { EMPTY_FORMAT_STATE, type BlockKind } from './editor/blockCommands';
 import { BlockPickerMenu } from './components/BlockPickerMenu';
 import { Toolbar } from './components/Toolbar';
 import { TabBar } from './components/TabBar';
@@ -616,22 +616,6 @@ export default function App() {
     }),
     [],
   );
-  // What is on at the caret, for the toolbar's edit cluster. Updated only
-  // when it differs, so a caret moving through one paragraph re-renders
-  // nothing.
-  const [editorFormat, setEditorFormat] = useState<FormatState>(EMPTY_FORMAT_STATE);
-  const handleFormatState = useCallback((next: FormatState) => {
-    setEditorFormat((prev) =>
-      prev.block === next.block &&
-      prev.bold === next.bold &&
-      prev.italic === next.italic &&
-      prev.strike === next.strike &&
-      prev.code === next.code &&
-      prev.link === next.link
-        ? prev
-        : next,
-    );
-  }, []);
   // The block picker opened from the margin's line handle (caret, no
   // selection). Closes on a pick, Escape, or a press anywhere else.
   const [blockMenu, setBlockMenu] = useState<{ rect: DOMRect; current: BlockKind } | null>(null);
@@ -3448,8 +3432,6 @@ export default function App() {
                   liveEdit={editMode}
                   onLiveEditToggle={toggleEditMode}
                   liveEditDisabledReason={diffShowing ? 'Turn off diff to edit' : undefined}
-                  editFormat={editMode ? editorFormat : null}
-                  onEditFormat={editTools.run}
                   onViewModeChange={(mode) => {
                     setViewMode(mode);
                     if (mode === 'raw') {
@@ -3625,7 +3607,6 @@ export default function App() {
                                     selectionText={selection?.text ?? null}
                                     selectionOffset={selection?.offset ?? null}
                                     onBlockMenu={openBlockMenu}
-                                    onFormatStateChange={handleFormatState}
                                   />
                                 </div>
                               ) : (
@@ -3990,13 +3971,8 @@ export default function App() {
         />
 
         {/* Keyboard shortcuts hint */}
+        {/* Left: state (editing, focus). Right: the static hints. */}
         <div className="h-6 bg-surface-secondary border-t border-border flex items-center px-4 gap-4 text-[10px] text-content-secondary shrink-0">
-          <span>
-            <kbd className="px-1 py-0.5 bg-surface rounded border border-border-subtle text-content-secondary font-mono">
-              {modKey}+K
-            </kbd>{' '}
-            Commands
-          </span>
           {editMode && (
             <span data-testid="editing-status" className="flex items-center gap-1.5 text-primary-text font-medium">
               <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-primary" />
@@ -4020,6 +3996,12 @@ export default function App() {
             </button>
           )}
           <span className="ml-auto">
+            <kbd className="px-1 py-0.5 bg-surface rounded border border-border-subtle text-content-secondary font-mono">
+              {modKey}+K
+            </kbd>{' '}
+            Commands
+          </span>
+          <span>
             <kbd className="px-1 py-0.5 bg-surface rounded border border-border-subtle text-content-secondary font-mono">
               ?
             </kbd>{' '}

@@ -223,16 +223,5 @@ test('the line handle opens the block picker for the caret line', async ({ page 
   await page.getByRole('menuitemradio', { name: /Heading 3/ }).click();
   await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toContain('### Overview');
   await expect(editor(page)).toBeFocused();
-});
-
-test('the toolbar edit cluster follows the caret and formats from it', async ({ page }) => {
-  await openFixture(page);
-  await pencil(page).click();
-  const line = editor(page).locator('.cm-line', { hasText: 'Overview' }).first();
-  await line.click();
-  await expect(page.getByTestId('toolbar-block-picker')).toContainText('Heading 2');
-  await page.keyboard.press('End');
-  await page.getByTestId('edit-cluster').getByRole('button', { name: 'Bold' }).click();
-  await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toContain('## **Overview**');
   await expect(page.getByTestId('editing-status')).toContainText('Editing');
 });

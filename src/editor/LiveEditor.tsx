@@ -90,9 +90,6 @@ interface Props {
   /** The line handle in the margin was pressed: open the block picker at
    *  that screen rect for the caret's line. The editor keeps focus. */
   onBlockMenu?: (rect: DOMRect) => void;
-  /** What is on at the caret, whenever the selection or document changes;
-   *  the toolbar's edit cluster reflects it. */
-  onFormatStateChange?: (state: FormatState) => void;
 }
 
 export interface LiveEditorHandle {
@@ -230,11 +227,16 @@ function installLineHandle(
       handle.hidden = true;
       return;
     }
+    // Centre on the line's first row, from the line's own geometry rather
+    // than a glyph's coordinates: off the active line the first character
+    // may be a hidden mark (a heading's hashes, an emphasis star), whose
+    // coordinates land above the row.
     const hostTop = host.getBoundingClientRect().top;
-    const coords = view.coordsAtPos(line.from);
-    const top = coords
-      ? (coords.top + coords.bottom) / 2 - hostTop - 9
-      : lineTextTop(view, line.from) - hostTop;
+    const at = view.domAtPos(line.from).node;
+    const lineEl = (at instanceof Element ? at : at.parentElement)?.closest('.cm-line');
+    const style = lineEl ? getComputedStyle(lineEl) : null;
+    const row = style ? parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.625 : 24;
+    const top = lineTextTop(view, line.from) + row / 2 - hostTop - 9;
     handle.style.top = `${Math.round(top)}px`;
     handle.dataset.line = String(line.from);
     handle.hidden = false;
@@ -473,15 +475,12 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
     selectionText,
     selectionOffset,
     onBlockMenu,
-    onFormatStateChange,
   }: Props,
   ref,
 ) {
   const hostRef = useRef<HTMLDivElement>(null);
   const onBlockMenuRef = useRef(onBlockMenu);
   onBlockMenuRef.current = onBlockMenu;
-  const onFormatStateRef = useRef(onFormatStateChange);
-  onFormatStateRef.current = onFormatStateChange;
   const lineHandleRef = useRef<{ refresh: () => void; destroy: () => void } | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   // The document range under the pointer at the last mouseup inside the
@@ -569,10 +568,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
             // or a tab switch could re-save another tab's just-synced text.
             if (u.docChanged && !u.transactions.some((tr) => tr.annotation(externalSync)))
               onChangeRef.current(u.state.doc.toString());
-            if (u.selectionSet || u.docChanged || u.focusChanged) {
-              onFormatStateRef.current?.(formatStateAt(u.state));
-              lineHandleRef.current?.refresh();
-            }
+            if (u.selectionSet || u.docChanged || u.focusChanged) lineHandleRef.current?.refresh();
             // Anchor positions can shift from a doc edit, a scroll bringing
             // new lines into (or out of) the viewport, a resize, or the
             // selection moving the cursor's syntax-reveal window; anything
