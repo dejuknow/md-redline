@@ -1,4 +1,5 @@
-import type { BlockKind } from '../editor/blockCommands';
+import type { BlockKind, FormatCommand } from '../editor/blockCommands';
+import type { TableCommand } from '../editor/tableCommands';
 import { getPrimaryModifierLabel } from '../lib/platform';
 
 export const BLOCK_LABEL: Record<BlockKind, string> = {
@@ -41,9 +42,28 @@ const GROUPS: BlockKind[][] = [
   ['quote', 'codeblock'],
 ];
 
+const TABLE_LABEL: Record<TableCommand, string> = {
+  'table-row-above': 'Row above',
+  'table-row-below': 'Row below',
+  'table-col-left': 'Column left',
+  'table-col-right': 'Column right',
+  'table-row-delete': 'Delete row',
+  'table-col-delete': 'Delete column',
+  'table-align-left': 'Align left',
+  'table-align-center': 'Align center',
+  'table-align-right': 'Align right',
+};
+const TABLE_GROUPS: TableCommand[][] = [
+  ['table-row-above', 'table-row-below', 'table-col-left', 'table-col-right'],
+  ['table-row-delete', 'table-col-delete'],
+  ['table-align-left', 'table-align-center', 'table-align-right'],
+];
+
 interface Props {
   current: BlockKind;
-  onPick: (kind: BlockKind) => void;
+  onPick: (cmd: FormatCommand) => void;
+  /** The caret is in a table: offer its commands instead of block kinds. */
+  table?: boolean;
   /** Extra classes for placement; the menu itself is a raised panel. */
   className?: string;
 }
@@ -53,8 +73,37 @@ interface Props {
  * chevron. Buttons prevent mousedown focus so the editor keeps its
  * selection while the menu is used.
  */
-export function BlockPickerMenu({ current, onPick, className = '' }: Props) {
+export function BlockPickerMenu({ current, onPick, table = false, className = '' }: Props) {
   const modLabel = getPrimaryModifierLabel();
+  if (table) {
+    return (
+      <div
+        data-block-menu
+        data-table-menu
+        role="menu"
+        className={`z-10 py-1 min-w-44 bg-surface-raised border border-border rounded-lg shadow-lg ${className}`}
+      >
+        {TABLE_GROUPS.map((group, gi) => (
+          <div key={gi} className={gi > 0 ? 'mt-1 pt-1 border-t border-border-subtle' : ''}>
+            {group.map((cmd) => (
+              <button
+                key={cmd}
+                role="menuitem"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => onPick(cmd)}
+                className="flex w-full items-center px-3 py-1.5 text-xs text-content hover:bg-tint transition-colors"
+              >
+                {TABLE_LABEL[cmd]}
+              </button>
+            ))}
+          </div>
+        ))}
+        <div className="mt-1 pt-1.5 px-3 pb-1 border-t border-border-subtle text-[10px] text-content-muted">
+          Tab moves between cells, Enter to the row below
+        </div>
+      </div>
+    );
+  }
   return (
     <div
       data-block-menu

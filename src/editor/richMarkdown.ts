@@ -46,7 +46,9 @@ const HIDDEN_INLINE_MARKS = new Set([
 // link, an escape backslash).
 const HIDDEN_INLINE_NODES = new Set(['URL', 'LinkTitle']);
 
-const VERBATIM_PARENTS = new Set(['FencedCode', 'CodeBlock', 'HTMLBlock', 'CommentBlock']);
+// A revealed table shows its source verbatim too: hiding a cell's inline
+// marks would throw its columns out of line.
+const VERBATIM_PARENTS = new Set(['FencedCode', 'CodeBlock', 'HTMLBlock', 'CommentBlock', 'Table']);
 
 function hasAncestor(node: SyntaxNode, names: Set<string>): boolean {
   for (let p = node.parent; p; p = p.parent) if (names.has(p.name)) return true;

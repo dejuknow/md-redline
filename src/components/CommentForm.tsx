@@ -408,6 +408,7 @@ export function CommentForm({
         {showBlockMenu && editTools && fmt && (
           <BlockPickerMenu
             current={fmt.block}
+            table={fmt.table}
             onPick={runFormat}
             className={`absolute right-0 ${showAbove ? 'bottom-full mb-1.5' : 'top-full mt-1.5'}`}
           />
@@ -584,9 +585,9 @@ export function CommentForm({
                 aria-haspopup="menu"
                 aria-expanded={showBlockMenu}
                 title="Block type"
-                className={`${toolClass(fmt.block !== 'text')} font-medium whitespace-nowrap`}
+                className={`${toolClass(fmt.table || fmt.block !== 'text')} font-medium whitespace-nowrap`}
               >
-                {BLOCK_LABEL[fmt.block]}{' '}
+                {fmt.table ? 'Table' : BLOCK_LABEL[fmt.block]}{' '}
                 <span className="text-[9px] text-content-muted">&#9660;</span>
               </button>
             </>

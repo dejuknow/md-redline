@@ -618,9 +618,16 @@ export default function App() {
   );
   // The block picker opened from the margin's line handle (caret, no
   // selection). Closes on a pick, Escape, or a press anywhere else.
-  const [blockMenu, setBlockMenu] = useState<{ rect: DOMRect; current: BlockKind } | null>(null);
+  const [blockMenu, setBlockMenu] = useState<{
+    rect: DOMRect;
+    current: BlockKind;
+    table: boolean;
+  } | null>(null);
   const openBlockMenu = useCallback(
-    (rect: DOMRect) => setBlockMenu({ rect, current: editTools.getState().block }),
+    (rect: DOMRect) => {
+      const state = editTools.getState();
+      setBlockMenu({ rect, current: state.block, table: state.table });
+    },
     [editTools],
   );
   useEffect(() => {
@@ -3776,6 +3783,7 @@ export default function App() {
             >
               <BlockPickerMenu
                 current={blockMenu.current}
+                table={blockMenu.table}
                 onPick={(kind) => {
                   editTools.run(kind);
                   setBlockMenu(null);

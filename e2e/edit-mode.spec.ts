@@ -224,3 +224,32 @@ test('the line handle opens the block picker for the caret line', async ({ page 
   await expect(editor(page)).toBeFocused();
   await expect(page.getByTestId('editing-status')).toContainText('Editing');
 });
+
+test('a table edits as a table: Tab walks cells and the picker adds rows', async ({ page }) => {
+  await openFixture(page);
+  await pencil(page).click();
+  await jumpToHeading(page, 'Database Schema');
+  const table = page.locator('[data-live-editor] .cm-md-block-table').first();
+  await table.locator('td').first().click();
+  const source = editor(page).locator('.cm-line.cm-md-source');
+  await expect(source.first()).toBeVisible();
+  const rowsBefore = await source.count();
+  await page.keyboard.press('Tab');
+  // Tab selects the next cell's text, so typing replaces it.
+  await expect
+    .poll(() => page.evaluate(() => getSelection()!.toString().length))
+    .toBeGreaterThan(0);
+  await source.nth(2).hover();
+  await page.locator('[data-live-editor] [data-line-handle]').click();
+  await page.getByRole('menuitem', { name: 'Row below' }).click();
+  await expect(source).toHaveCount(rowsBefore + 1);
+  // The file holds a re-aligned table: every row the same width.
+  await expect
+    .poll(() => {
+      const lines = readFileSync(FIXTURE, 'utf-8')
+        .split('\n')
+        .filter((l) => l.startsWith('| Table') || l.startsWith('|      '));
+      return lines.length > 1 && new Set(lines.map((l) => l.length)).size === 1;
+    })
+    .toBe(true);
+});

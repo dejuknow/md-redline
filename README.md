@@ -220,7 +220,7 @@ This makes feedback:
 
 ### Navigation and editing
 
-- Edit mode: switch the Read | Edit control (or press Cmd+Shift+E) to edit the document in place. The file is saved byte-for-byte as typed; comments stay attached and follow the text they are on. Cmd+Shift+1 to 6 set a heading level, Cmd+Shift+0 a paragraph, Cmd+Shift+7 and 8 toggle numbered and bulleted lists, Cmd+B and Cmd+I bold and italic. Selecting text while editing brings up the comment pill with Bold, Italic, Strikethrough, Code, Link and a block-type picker (headings, lists, task list, quote, code block) beside the Comment action; Cmd+Shift+M comments on the selection from the keyboard.
+- Edit mode: switch the Read | Edit control (or press Cmd+Shift+E) to edit the document in place. The file is saved byte-for-byte as typed; comments stay attached and follow the text they are on. Cmd+Shift+1 to 6 set a heading level, Cmd+Shift+0 a paragraph, Cmd+Shift+7 and 8 toggle numbered and bulleted lists, Cmd+B and Cmd+I bold and italic. Tables edit as tables: Tab and Enter move between cells, and the block picker adds or removes rows and columns and sets alignment, re-aligning the pipes each time. Selecting text while editing brings up the comment pill with Bold, Italic, Strikethrough, Code, Link and a block-type picker (headings, lists, task list, quote, code block) beside the Comment action; Cmd+Shift+M comments on the selection from the keyboard.
 - Multi-tab editing with session persistence and tab context menus
 - File explorer, recent files, and native OS file picker
 - Find in document (`Cmd+F`) with match navigation

@@ -1943,6 +1943,26 @@ selected lines (verbatim) or, inside a fenced block, drops its fences, and
 any other block kind picked inside a fenced block lifts the lines out first
 (`toggleCodeBlock`, `runFormat`). The pill's block picker lists the kinds
 in shortcut order, numbered before bulleted, with the chord beside each.
+
+Tables edit as tables, on the source (`tableCommands.ts`). Clicking a
+rendered table reveals its pipe rows; while the caret is in one,
+`tableAt` reads the table from the syntax tree (rows of trimmed cell text
+plus a column alignment, split on the row's `TableDelimiter` pipes, so an
+escaped pipe stays in its cell) and every command changes that model and
+writes the whole table back with its pipes re-aligned (`serializeTable`:
+padded cells, a delimiter row that carries the alignment), leaving the
+caret in a target cell with its text selected so typing replaces it. Tab
+and Shift+Tab step between cells (Tab past the last cell adds a row),
+Enter moves to the cell below (adding a row at the bottom); both fall
+through to their defaults outside a table (`tableKeymap`, high
+precedence). The block picker, from the line handle or the pill, offers
+the table's commands instead of block kinds while the caret is in one
+(`FormatState.table`, `BlockPickerMenu` `table`): Row above (never above
+the header: that is the first body row), Row below, Column left, Column
+right, Delete row (never the header), Delete column, Align left / center /
+right (picking a column's current alignment clears it). The pill's picker
+button reads "Table". Mermaid and other fences keep plain source editing
+on purpose.
 `Cmd+B` / `Cmd+I` wrap the selection or the word at the caret in `**` / `_`,
 or unwrap it when the marks are already there, inside or just outside the
 selection, or when the selection sits anywhere inside a bold or italic span

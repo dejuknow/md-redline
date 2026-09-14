@@ -1,0 +1,304 @@
+import { EditorSelection, EditorState, Prec, type Extension } from '@codemirror/state';
+import { type Command, EditorView, keymap } from '@codemirror/view';
+import { syntaxTree } from '@codemirror/language';
+import type { SyntaxNode } from '@lezer/common';
+
+/**
+ * Table editing on the source. A table under the caret is read from the
+ * syntax tree into rows of cell text plus a column alignment, changed as a
+ * model, and written back whole with its pipes re-aligned, so the source
+ * stays readable and a row or column can be added or removed without
+ * counting pipes. Tab and Shift+Tab step between cells (Tab past the last
+ * cell adds a row), Enter moves to the cell below (adding a row at the
+ * bottom), and the block picker offers the row, column and alignment
+ * commands while the caret is in a table.
+ */
+
+export type Align = 'left' | 'center' | 'right' | 'none';
+
+export interface TableAt {
+  from: number;
+  to: number;
+  /** Header row first, then body rows; the delimiter row is not a row. */
+  rows: string[][];
+  aligns: Align[];
+  /** The cell holding the caret (a caret on the delimiter row counts as
+   *  the header row). */
+  row: number;
+  col: number;
+}
+
+export type TableCommand =
+  | 'table-row-above'
+  | 'table-row-below'
+  | 'table-col-left'
+  | 'table-col-right'
+  | 'table-row-delete'
+  | 'table-col-delete'
+  | 'table-align-left'
+  | 'table-align-center'
+  | 'table-align-right';
+
+export const TABLE_COMMANDS: ReadonlySet<string> = new Set<TableCommand>([
+  'table-row-above',
+  'table-row-below',
+  'table-col-left',
+  'table-col-right',
+  'table-row-delete',
+  'table-col-delete',
+  'table-align-left',
+  'table-align-center',
+  'table-align-right',
+]);
+
+function tableNode(state: EditorState, pos: number): SyntaxNode | null {
+  const tree = syntaxTree(state);
+  for (const side of [-1, 1] as const) {
+    for (let n: SyntaxNode | null = tree.resolveInner(pos, side); n; n = n.parent) {
+      if (n.name === 'Table') return n;
+    }
+  }
+  return null;
+}
+
+/** A row's cells as source ranges, split on its pipe delimiters. */
+function rowCells(row: SyntaxNode): { from: number; to: number }[] {
+  const pipes: number[] = [];
+  for (let c = row.firstChild; c; c = c.nextSibling)
+    if (c.name === 'TableDelimiter') pipes.push(c.from);
+  const cells: { from: number; to: number }[] = [];
+  let start = row.from;
+  for (const p of pipes) {
+    cells.push({ from: start, to: p });
+    start = p + 1;
+  }
+  cells.push({ from: start, to: row.to });
+  // A leading or trailing pipe leaves an empty segment at that end.
+  if (cells.length > 1 && pipes[0] === row.from) cells.shift();
+  if (cells.length > 1 && pipes[pipes.length - 1] === row.to - 1) cells.pop();
+  return cells;
+}
+
+function parseAligns(text: string): Align[] {
+  return text
+    .trim()
+    .replace(/^\|/, '')
+    .replace(/\|$/, '')
+    .split('|')
+    .map((seg) => {
+      const s = seg.trim();
+      if (s.startsWith(':') && s.endsWith(':')) return 'center';
+      if (s.endsWith(':')) return 'right';
+      if (s.startsWith(':')) return 'left';
+      return 'none';
+    });
+}
+
+/** The table holding `pos`, as a model, or null. */
+export function tableAt(state: EditorState, pos = state.selection.main.head): TableAt | null {
+  const table = tableNode(state, pos);
+  if (!table) return null;
+  const rows: string[][] = [];
+  let aligns: Align[] = [];
+  let row = 0;
+  let col = 0;
+  let rowIndex = 0;
+  for (let child = table.firstChild; child; child = child.nextSibling) {
+    if (child.name === 'TableDelimiter') {
+      aligns = parseAligns(state.sliceDoc(child.from, child.to));
+      // The caret on the delimiter line acts on the header row.
+      if (pos >= child.from && pos <= child.to) row = 0;
+      continue;
+    }
+    if (child.name !== 'TableHeader' && child.name !== 'TableRow') continue;
+    const cells = rowCells(child);
+    if (pos >= child.from && pos <= child.to) {
+      row = rowIndex;
+      col = Math.max(
+        0,
+        cells.findIndex((c) => pos <= c.to),
+      );
+      if (col === -1) col = cells.length - 1;
+    }
+    rows.push(cells.map((c) => state.sliceDoc(c.from, c.to).trim()));
+    rowIndex++;
+  }
+  if (rows.length === 0) return null;
+  const cols = Math.max(...rows.map((r) => r.length), aligns.length);
+  for (const r of rows) while (r.length < cols) r.push('');
+  while (aligns.length < cols) aligns.push('none');
+  return { from: table.from, to: table.to, rows, aligns: aligns.slice(0, cols), row, col };
+}
+
+const DELIM_WIDTH = 3;
+
+/** The table as aligned source, plus where each cell's text starts. */
+export function serializeTable(
+  rows: string[][],
+  aligns: Align[],
+): { text: string; cellStart: number[][] } {
+  const cols = aligns.length;
+  const widths = aligns.map((_, c) =>
+    Math.max(DELIM_WIDTH, ...rows.map((r) => (r[c] ?? '').length)),
+  );
+  const lines: string[] = [];
+  const cellStart: number[][] = [];
+  let offset = 0;
+  const pushRow = (cells: string[]) => {
+    const starts: number[] = [];
+    let line = '|';
+    for (let c = 0; c < cols; c++) {
+      line += ' ';
+      starts.push(offset + line.length);
+      line += (cells[c] ?? '').padEnd(widths[c]) + ' |';
+    }
+    cellStart.push(starts);
+    lines.push(line);
+    offset += line.length + 1;
+  };
+  pushRow(rows[0] ?? []);
+  const delim =
+    '|' +
+    aligns
+      .map((a, c) => {
+        const w = widths[c];
+        if (a === 'left') return ' :' + '-'.repeat(w - 1) + ' |';
+        if (a === 'right') return ' ' + '-'.repeat(w - 1) + ': |';
+        if (a === 'center') return ' :' + '-'.repeat(w - 2) + ': |';
+        return ' ' + '-'.repeat(w) + ' |';
+      })
+      .join('');
+  lines.push(delim);
+  offset += delim.length + 1;
+  for (let r = 1; r < rows.length; r++) pushRow(rows[r]);
+  return { text: lines.join('\n'), cellStart };
+}
+
+/**
+ * Write `rows`/`aligns` back over the table and put the caret in the cell
+ * `target`: selecting its text (so typing replaces it) or, with `select`
+ * false, at its end.
+ */
+function commit(
+  view: EditorView,
+  table: TableAt,
+  rows: string[][],
+  aligns: Align[],
+  target: { row: number; col: number },
+  select = true,
+): boolean {
+  const { text, cellStart } = serializeTable(rows, aligns);
+  const r = Math.min(target.row, rows.length - 1);
+  const c = Math.min(target.col, aligns.length - 1);
+  const start = table.from + cellStart[r][c];
+  const end = start + (rows[r][c] ?? '').length;
+  view.dispatch({
+    changes: { from: table.from, to: table.to, insert: text },
+    selection: select ? EditorSelection.range(start, end) : { anchor: end },
+    userEvent: 'input.format',
+  });
+  return true;
+}
+
+const clone = (rows: string[][]) => rows.map((r) => [...r]);
+
+/** Re-align the table's pipes, keeping the caret in its cell. */
+export const formatTable: Command = (view) => {
+  const t = tableAt(view.state);
+  if (!t) return false;
+  return commit(view, t, t.rows, t.aligns, { row: t.row, col: t.col }, false);
+};
+
+export function runTableCommand(view: EditorView, cmd: TableCommand): boolean {
+  const t = tableAt(view.state);
+  if (!t) return false;
+  const rows = clone(t.rows);
+  const aligns = [...t.aligns];
+  const empty = () => aligns.map(() => '');
+  switch (cmd) {
+    case 'table-row-above': {
+      // Nothing goes above the header; a new row there is the first body row.
+      const at = Math.max(1, t.row);
+      rows.splice(at, 0, empty());
+      return commit(view, t, rows, aligns, { row: at, col: t.col });
+    }
+    case 'table-row-below':
+      rows.splice(t.row + 1, 0, empty());
+      return commit(view, t, rows, aligns, { row: t.row + 1, col: t.col });
+    case 'table-col-left':
+    case 'table-col-right': {
+      const at = cmd === 'table-col-left' ? t.col : t.col + 1;
+      for (const r of rows) r.splice(at, 0, '');
+      aligns.splice(at, 0, 'none');
+      return commit(view, t, rows, aligns, { row: t.row, col: at });
+    }
+    case 'table-row-delete':
+      // The header stays: a table without one is not a table.
+      if (t.row === 0 || rows.length < 2) return false;
+      rows.splice(t.row, 1);
+      return commit(view, t, rows, aligns, { row: Math.min(t.row, rows.length - 1), col: t.col });
+    case 'table-col-delete':
+      if (aligns.length < 2) return false;
+      for (const r of rows) r.splice(t.col, 1);
+      aligns.splice(t.col, 1);
+      return commit(view, t, rows, aligns, { row: t.row, col: Math.min(t.col, aligns.length - 1) });
+    case 'table-align-left':
+    case 'table-align-center':
+    case 'table-align-right': {
+      const next = cmd.slice('table-align-'.length) as Align;
+      // Picking the alignment a column already has clears it.
+      aligns[t.col] = aligns[t.col] === next ? 'none' : next;
+      return commit(view, t, rows, aligns, { row: t.row, col: t.col });
+    }
+  }
+}
+
+/** Tab: the next cell, and a new row past the last one. */
+export const tableNextCell: Command = (view) => {
+  const t = tableAt(view.state);
+  if (!t) return false;
+  const rows = clone(t.rows);
+  let { row, col } = t;
+  if (col + 1 < t.aligns.length) col++;
+  else if (row + 1 < rows.length) {
+    row++;
+    col = 0;
+  } else {
+    rows.push(t.aligns.map(() => ''));
+    row++;
+    col = 0;
+  }
+  return commit(view, t, rows, t.aligns, { row, col });
+};
+
+/** Shift+Tab: the previous cell; stays put in the first. */
+export const tablePrevCell: Command = (view) => {
+  const t = tableAt(view.state);
+  if (!t) return false;
+  let { row, col } = t;
+  if (col > 0) col--;
+  else if (row > 0) {
+    row--;
+    col = t.aligns.length - 1;
+  }
+  return commit(view, t, t.rows, t.aligns, { row, col });
+};
+
+/** Enter: the cell below, adding a row at the bottom. */
+export const tableNextRow: Command = (view) => {
+  const t = tableAt(view.state);
+  if (!t) return false;
+  const rows = clone(t.rows);
+  if (t.row + 1 >= rows.length) rows.push(t.aligns.map(() => ''));
+  return commit(view, t, rows, t.aligns, { row: t.row + 1, col: t.col });
+};
+
+export function tableKeymap(): Extension {
+  return Prec.high(
+    keymap.of([
+      { key: 'Tab', run: tableNextCell },
+      { key: 'Shift-Tab', run: tablePrevCell },
+      { key: 'Enter', run: tableNextRow },
+    ]),
+  );
+}

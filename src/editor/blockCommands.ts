@@ -2,6 +2,7 @@ import { EditorSelection, EditorState, Prec, type Extension } from '@codemirror/
 import { type Command, EditorView, keymap } from '@codemirror/view';
 import { syntaxTree } from '@codemirror/language';
 import type { SyntaxNode } from '@lezer/common';
+import { TABLE_COMMANDS, runTableCommand, tableAt, type TableCommand } from './tableCommands';
 
 /**
  * Block and inline formatting as commands. The markers themselves are
@@ -33,7 +34,7 @@ export type BlockKind =
   | 'quote'
   | 'codeblock';
 export type InlineKind = 'bold' | 'italic' | 'strike' | 'code';
-export type FormatCommand = BlockKind | InlineKind | 'link';
+export type FormatCommand = BlockKind | InlineKind | 'link' | TableCommand;
 
 export interface FormatState {
   block: BlockKind;
@@ -43,6 +44,9 @@ export interface FormatState {
   code: boolean;
   /** The selection sits inside a link; the link command then edits its URL. */
   link: boolean;
+  /** The caret is inside a table: the picker offers its row, column and
+   *  alignment commands instead of block kinds, which would break it. */
+  table: boolean;
 }
 
 export const EMPTY_FORMAT_STATE: FormatState = {
@@ -52,6 +56,7 @@ export const EMPTY_FORMAT_STATE: FormatState = {
   strike: false,
   code: false,
   link: false,
+  table: false,
 };
 
 // A line's leading block syntax: indentation, then a list marker (with an
@@ -207,6 +212,7 @@ export function formatStateAt(state: EditorState): FormatState {
     strike: enclosing(state, 'Strikethrough') !== null,
     code: enclosing(state, 'InlineCode') !== null,
     link: enclosing(state, 'Link') !== null,
+    table: tableAt(state) !== null,
   };
 }
 
@@ -315,6 +321,7 @@ const HEADING_LEVEL: Record<string, number> = { text: 0, h1: 1, h2: 2, h3: 3, h4
 
 /** Run one formatting command, the same one its shortcut runs. */
 export function runFormat(view: EditorView, cmd: FormatCommand): boolean {
+  if (TABLE_COMMANDS.has(cmd)) return runTableCommand(view, cmd as TableCommand);
   switch (cmd) {
     case 'bold':
     case 'italic':

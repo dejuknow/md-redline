@@ -39,6 +39,7 @@ import {
   type FormatState,
 } from './blockCommands';
 import { blockWidgets, blockWidgetsField, richContext, type RichContext } from './blockWidgets';
+import { tableKeymap } from './tableCommands';
 import {
   commentLayer,
   activeCommentFacet,
@@ -187,7 +188,8 @@ function lineTextTop(view: EditorView, pos: number): number {
 const BLOCK_LEAD = /^(\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?|#{1,6}\s+|>\s?)?/;
 
 // Blocks whose lines a block command would break: the handle shows none.
-const VERBATIM_BLOCKS = new Set(['Table', 'FencedCode', 'CodeBlock', 'HTMLBlock', 'CommentBlock']);
+// A table is not one: its lines get the table commands instead.
+const VERBATIM_BLOCKS = new Set(['FencedCode', 'CodeBlock', 'HTMLBlock', 'CommentBlock']);
 
 /**
  * The line handle: one small grip in the sheet's left margin, at the same x
@@ -199,9 +201,10 @@ const VERBATIM_BLOCKS = new Set(['Table', 'FencedCode', 'CodeBlock', 'HTMLBlock'
  * and the handle stays pinned to that line while the picker is open (until
  * a pick changes the document, or a press elsewhere or Escape closes it).
  * Blank lines, marker-only lines,
- * frontmatter and lines inside a table, a code fence (a Mermaid diagram is
- * one), an HTML or comment block show none: a block command there would
- * break the block.
+ * frontmatter and lines inside a code fence (a Mermaid diagram is one), an
+ * HTML or comment block show none: a block command there would break the
+ * block. A table's lines show it, and the picker then offers the table's
+ * own commands.
  */
 function installLineHandle(
   view: EditorView,
@@ -588,6 +591,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
           ),
           richMarkdown(),
           blockCommands(),
+          tableKeymap(),
           blockWidgets(),
           commentLayer(),
           paintedSelectionField,
