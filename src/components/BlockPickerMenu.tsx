@@ -61,9 +61,16 @@ const TABLE_GROUPS: TableCommand[][] = [
   ['table-format'],
 ];
 
+/** The menu's entries in order, for keyboard navigation from the host. */
+export function menuOrder(table: boolean): FormatCommand[] {
+  return table ? TABLE_GROUPS.flat() : GROUPS.flat();
+}
+
 interface Props {
   current: BlockKind;
   onPick: (cmd: FormatCommand) => void;
+  /** The entry the keyboard has moved to; drawn like a hovered row. */
+  highlighted?: FormatCommand | null;
   /** The caret is in a table: offer its commands instead of block kinds. */
   table?: boolean;
   /** Extra classes for placement; the menu itself is a raised panel. */
@@ -75,7 +82,13 @@ interface Props {
  * chevron. Buttons prevent mousedown focus so the editor keeps its
  * selection while the menu is used.
  */
-export function BlockPickerMenu({ current, onPick, table = false, className = '' }: Props) {
+export function BlockPickerMenu({
+  current,
+  onPick,
+  table = false,
+  highlighted = null,
+  className = '',
+}: Props) {
   const modLabel = getPrimaryModifierLabel();
   if (table) {
     return (
@@ -93,7 +106,9 @@ export function BlockPickerMenu({ current, onPick, table = false, className = ''
                 role="menuitem"
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => onPick(cmd)}
-                className="flex w-full items-center px-3 py-1.5 text-xs text-content hover:bg-tint transition-colors"
+                className={`flex w-full items-center px-3 py-1.5 text-xs text-content hover:bg-tint transition-colors ${
+                  highlighted === cmd ? 'bg-tint' : ''
+                }`}
               >
                 {TABLE_LABEL[cmd]}
               </button>
@@ -124,7 +139,11 @@ export function BlockPickerMenu({ current, onPick, table = false, className = ''
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => onPick(kind)}
                 className={`flex w-full items-center justify-between gap-4 px-3 py-1.5 text-xs transition-colors ${
-                  on ? 'bg-primary text-on-primary font-medium' : 'text-content hover:bg-tint'
+                  on
+                    ? 'bg-primary text-on-primary font-medium'
+                    : highlighted === kind
+                      ? 'bg-tint text-content'
+                      : 'text-content hover:bg-tint'
                 }`}
               >
                 <span className={kind.startsWith('h') ? 'font-semibold' : ''}>

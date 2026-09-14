@@ -1918,6 +1918,9 @@ sit on the right, so the left is only ever state), and there is a caret. Enterin
 at the start of the first line fully inside the viewport (skipping blank
 lines, marker-only lines and lines a block widget covers), unless a text
 field such as the search box already holds focus. The page does not move.
+For a moment after entry the Edit segment and the status bar's Editing send
+out one ring in the pen's red (`data-edit-cue` on the app root for 1.4s;
+`[data-edit-segment]`, `[data-editing-status]`), the cue at the switch.
 The save note sits beside "Editing" in the status bar
 (`data-testid="save-state"`): "Saving…" from a keystroke until its debounced
 save is handed to the file layer (`useEditMode` exposes `saving`), then
@@ -2003,6 +2006,18 @@ the selection as `[text]()` with the caret between the parentheses, or, on
 a selection already inside a link, selects its URL. The reading view's pill
 is unchanged.
 
+Right-click in the editor opens the same context menu as the reading
+view (`LiveEditor` `onContextMenu`, the app's `handleViewerContextMenu`):
+on a comment anchor the comment's menu, otherwise the selection menu
+(Comment, Copy, Copy as Markdown), and with nothing selected the word under
+the pointer is selected first. In both views a right-click on a bare word
+now selects it (`selectWordAtPoint`) rather than falling through to the
+browser's menu, `useSelection` spares that live range from the mouseup
+that would clear it, and the menu resolves the live selection itself
+(`resolveLiveSelection`) since the app's capture trails by a debounce.
+Copy as Markdown while editing copies the editor's selected source with
+the comment-marker bytes removed (`LiveEditorHandle.selectedMarkdown`).
+
 Commenting is a deliberate gesture while editing. A mouse selection in the
 reading view opens the comment form at once (that is the reviewer's primary
 gesture); in edit mode `useSelection` is given `mousePending`, which routes
@@ -2038,7 +2053,14 @@ quote's chevron sit in the margin (`cm-md-mark-margin`). They are the
 document's own text, only drawn out of the line's flow by CSS, so they can be
 edited directly: the caret walks into them (Left from the content's start),
 clicking them places it, and typing or deleting a hash changes the heading.
-The mouse path to the block picker for a caret with no selection is the
+A slash typed on an empty line (outside a fence, an HTML block or a table)
+opens the block picker at the caret and is swallowed (`LiveEditor`'s
+inputHandler calls `onBlockMenu` with the caret's rect); the picker takes
+the keyboard while open: arrows move a highlight (`BlockPickerMenu`
+`highlighted`, the entries in `menuOrder`), Enter picks, Escape closes,
+and any typing closes it. A block command on a single empty line inserts
+the marker with the caret after it (`setBlock`). The other mouse path to
+the block picker for a caret with no selection is the
 line handle (`installLineHandle` in `LiveEditor.tsx`, a button
 `[data-line-handle]` appended to the editor host): one small grip in the
 sheet's left padding at the same x on every line, shown for the line under
@@ -2269,6 +2291,7 @@ with no focus chip present to explain why or restore them. Toggle the explorer
 | `Cmd+Shift+'` / `Cmd+Alt+C` | Edit mode: toggle quote / code block |
 | `Cmd+B` / `Cmd+I` / `Cmd+Shift+X` / `Cmd+E` | Edit mode, editor focused: bold / italic / strikethrough / code (elsewhere `Cmd+B` toggles the file explorer) |
 | `Cmd+Shift+K` | Edit mode, editor focused: link the selection (`Cmd+K` stays the palette) |
+| `/` | Edit mode, on an empty line: block picker (arrows, Enter, Escape) |
 | `N` / `J` | Next comment |
 | `P` / `K` | Previous comment |
 | `Cmd+Enter` | Start commenting on selection (or commit the open block when editing) |

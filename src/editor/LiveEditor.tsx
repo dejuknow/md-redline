@@ -58,7 +58,8 @@ import { SELECTION_MARK_CLASS } from '../lib/selection-mark';
 import type { MermaidResult } from '../hooks/useMermaidRenderer';
 import { parseComments } from '../lib/comment-parser';
 import { pageHeightOf, type ScrollAnchor } from '../lib/scroll-anchor';
-import type { TocHeading } from '../components/MarkdownViewer';
+import type { TocHeading, ViewerContextMenuInfo } from '../components/MarkdownViewer';
+import { isSecondaryClick } from '../lib/platform';
 
 interface Props {
   /** Full raw markdown, markers included. The editor buffer IS this text. */
@@ -90,9 +91,13 @@ interface Props {
    * highlight visible once focus moves into the comment form. */
   selectionText?: string | null;
   selectionOffset?: number | null;
-  /** The line handle in the margin was pressed: open the block picker at
-   *  that screen rect for the caret's line. The editor keeps focus. */
+  /** The line handle in the margin was pressed, or a slash typed on an
+   *  empty line: open the block picker at that screen rect for the caret's
+   *  line. The editor keeps focus. */
   onBlockMenu?: (rect: DOMRect) => void;
+  /** A right-click in the editor: on a comment anchor, on the selection,
+   *  or on a bare word (selected first). Returns true when a menu opened. */
+  onContextMenu?: (info: ViewerContextMenuInfo) => boolean;
 }
 
 export interface LiveEditorHandle {
@@ -108,6 +113,9 @@ export interface LiveEditorHandle {
   selectSentence: () => boolean;
   /** Give the editor keyboard focus without scrolling. */
   focus: () => void;
+  /** The selected source with comment-marker bytes removed: the selection
+   *  as markdown. Null with no selection. */
+  selectedMarkdown: () => string | null;
   /** Apply a formatting command to the selection (the pill's controls). */
   format: (cmd: FormatCommand) => void;
   /** What is already on at the selection, for the pill's control states. */
@@ -513,12 +521,15 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
     selectionText,
     selectionOffset,
     onBlockMenu,
+    onContextMenu,
   }: Props,
   ref,
 ) {
   const hostRef = useRef<HTMLDivElement>(null);
   const onBlockMenuRef = useRef(onBlockMenu);
   onBlockMenuRef.current = onBlockMenu;
+  const onContextMenuRef = useRef(onContextMenu);
+  onContextMenuRef.current = onContextMenu;
   const lineHandleRef = useRef<{ refresh: (docChanged?: boolean) => void; destroy: () => void } | null>(
     null,
   );
@@ -650,12 +661,70 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
               }
             }
           }),
+          // A slash on an empty line opens the block picker at the caret,
+          // the way Notion and Slack do; the slash itself is swallowed. Not
+          // inside a fence, an HTML block or a table, where it is text.
+          EditorView.inputHandler.of((view, from, to, text) => {
+            if (text !== '/' || from !== to) return false;
+            if (view.state.doc.lineAt(from).text !== '') return false;
+            for (let n: SyntaxNode | null = syntaxTree(view.state).resolveInner(from, -1); n; n = n.parent) {
+              if (VERBATIM_BLOCKS.has(n.name) || n.name === 'Table') return false;
+            }
+            if (!onBlockMenuRef.current) return false;
+            // Returning true with no transaction is what makes CodeMirror put
+            // the DOM back (it resets the view when the state did not change);
+            // dispatching anything here, even an empty transaction, would
+            // leave the typed slash on screen.
+            // The DOM is mid-reconciliation while an input handler runs, so
+            // the caret's coordinates are read once the change has settled.
+            requestAnimationFrame(() => {
+              const c = view.coordsAtPos(view.state.selection.main.head);
+              if (c) onBlockMenuRef.current?.(new DOMRect(c.left, c.top, 0, c.bottom - c.top));
+            });
+            return true;
+          }),
           EditorView.domEventHandlers({
             click: (e) => {
               const el = (e.target as HTMLElement).closest<HTMLElement>('[data-comment-ids]');
               const id = el?.dataset.commentIds?.split(',')[0];
               if (id) clickRef.current?.(id);
               return false;
+            },
+            contextmenu: (e, view) => {
+              const handler = onContextMenuRef.current;
+              if (!handler) return false;
+              // Shift plus the secondary click asks for the browser's own menu.
+              if (e.shiftKey && isSecondaryClick(e)) return false;
+              const target = e.target as HTMLElement;
+              const mark = target.closest?.<HTMLElement>('mark[data-comment-ids]');
+              if (mark?.dataset.commentIds) {
+                const ok = handler({
+                  type: 'highlight',
+                  commentIds: mark.dataset.commentIds.split(','),
+                  x: e.clientX,
+                  y: e.clientY,
+                });
+                if (ok) e.preventDefault();
+                return ok;
+              }
+              // No selection: the word under the pointer becomes one, as a
+              // native right-click does on macOS.
+              let sel = view.state.selection.main;
+              if (sel.empty) {
+                const pos = view.posAtCoords({ x: e.clientX, y: e.clientY });
+                const word = pos == null ? null : view.state.wordAt(pos);
+                if (!word) return false;
+                view.dispatch({ selection: { anchor: word.from, head: word.to } });
+                sel = view.state.selection.main;
+              }
+              const liveText = visibleText(view.state.doc.toString(), {
+                from: sel.from,
+                to: sel.to,
+              }).trim();
+              if (!liveText) return false;
+              const ok = handler({ type: 'selection', liveText, x: e.clientX, y: e.clientY });
+              if (ok) e.preventDefault();
+              return ok;
             },
             mouseup: (_e, view) => {
               const r = view.state.selection.main;
@@ -879,6 +948,13 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
       return true;
     },
     focus: () => viewRef.current?.focus(),
+    selectedMarkdown: () => {
+      const view = viewRef.current;
+      if (!view) return null;
+      const r = view.state.selection.main;
+      if (r.empty) return null;
+      return visibleText(view.state.doc.toString(), { from: r.from, to: r.to });
+    },
     formatState: () =>
       viewRef.current ? formatStateAt(viewRef.current.state) : EMPTY_FORMAT_STATE,
     getHeadings: () => (viewRef.current ? headingsFor(viewRef.current.state) : []),

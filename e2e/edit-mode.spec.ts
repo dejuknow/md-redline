@@ -253,3 +253,42 @@ test('a table edits as a table: Tab walks cells and the picker adds rows', async
     })
     .toBe(true);
 });
+
+test('a right-click on a bare word opens the app menu in both views', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await openFixture(page);
+  const para = page.locator('[data-doc-page] p').first();
+  await para.click({ button: 'right', position: { x: 40, y: 8 } });
+  await expect(page.getByText('Copy as Markdown')).toBeVisible();
+  // The word stays selected under the menu.
+  await expect
+    .poll(() => page.evaluate(() => getSelection()!.toString().trim().length))
+    .toBeGreaterThan(0);
+  await page.keyboard.press('Escape');
+  await page.locator('body').click({ position: { x: 5, y: 5 } });
+
+  await pencil(page).click();
+  const line = editor(page).locator('.cm-line', { hasText: 'Overview' }).first();
+  await line.click({ button: 'right', position: { x: 30, y: 10 } });
+  await expect(page.getByText('Copy as Markdown')).toBeVisible();
+  await page.getByText('Copy as Markdown').click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('Overview');
+});
+
+test('a slash on an empty line opens the block picker for the keyboard', async ({ page }) => {
+  await openFixture(page);
+  await pencil(page).click();
+  const line = editor(page).locator('.cm-line', { hasText: 'Overview' }).first();
+  await line.click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('/');
+  await expect(page.locator('[data-block-menu]')).toBeVisible();
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('[data-block-menu]')).toHaveCount(0);
+  await page.keyboard.type('Scope');
+  await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toContain('## Overview\n\n## Scope');
+});

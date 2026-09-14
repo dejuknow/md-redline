@@ -27,6 +27,7 @@ import {
 } from '../lib/mermaid-highlights';
 import { SELECTION_MARK_CLASS, SELECTION_MARK_SELECTOR } from '../lib/selection-mark';
 import { isSecondaryClick } from '../lib/platform';
+import { selectWordAtPoint } from '../lib/word-at-point';
 import { PROSE_CLASS } from '../editor/proseClass';
 
 export interface ViewerContextMenuInfo {
@@ -121,6 +122,58 @@ const COMMENT_MARK_SELECTOR =
  * reachable from the rail. Traces that merely start or end inside another
  * anchor keep the part of themselves that sticks out.
  */
+/** Text offsets of the live native selection within `container`, or null. */
+function liveSelectionOffsets(container: HTMLElement): { start: number; end: number } | null {
+  const sel = window.getSelection();
+  if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null;
+  const range = sel.getRangeAt(0);
+  if (!container.contains(range.startContainer) || !container.contains(range.endContainer))
+    return null;
+  const offsetOf = (node: Node, offset: number) => {
+    const probe = document.createRange();
+    probe.setStart(container, 0);
+    probe.setEnd(node, offset);
+    return probe.toString().length;
+  };
+  const start = offsetOf(range.startContainer, range.startOffset);
+  const end = offsetOf(range.endContainer, range.endOffset);
+  return end > start ? { start, end } : null;
+}
+
+/** Re-select the text at `offsets` after the container's subtree was rebuilt. */
+function restoreSelectionOffsets(
+  container: HTMLElement,
+  offsets: { start: number; end: number },
+): void {
+  const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+  let seen = 0;
+  let startNode: Node | null = null;
+  let startOffset = 0;
+  let endNode: Node | null = null;
+  let endOffset = 0;
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const len = node.textContent?.length ?? 0;
+    if (!startNode && seen + len >= offsets.start) {
+      startNode = node;
+      startOffset = offsets.start - seen;
+    }
+    if (seen + len >= offsets.end) {
+      endNode = node;
+      endOffset = offsets.end - seen;
+      break;
+    }
+    seen += len;
+  }
+  if (!startNode || !endNode) return;
+  const range = document.createRange();
+  range.setStart(startNode, startOffset);
+  range.setEnd(endNode, endOffset);
+  const sel = window.getSelection();
+  if (!sel) return;
+  sel.removeAllRanges();
+  sel.addRange(range);
+}
+
 function markToAct(target: HTMLElement): HTMLElement | null {
   const mark = target.closest(COMMENT_MARK_SELECTOR) as HTMLElement | null;
   if (!mark?.classList.contains('comment-highlight-resolved')) return mark;
@@ -228,7 +281,8 @@ export const MarkdownViewer = memo(
           const markRect = (mark as HTMLElement).getBoundingClientRect();
           const scRect = scroller.getBoundingClientRect();
           const margin = 96;
-          if (markRect.top >= scRect.top + margin && markRect.bottom <= scRect.bottom - margin) return;
+          if (markRect.top >= scRect.top + margin && markRect.bottom <= scRect.bottom - margin)
+            return;
           const top =
             markRect.top < scRect.top + margin
               ? scroller.scrollTop + markRect.top - scRect.top - margin
@@ -288,6 +342,10 @@ export const MarkdownViewer = memo(
       // column snaps back to the left the moment they type into search.
       // Captured with a content-identity key (not DOM position) so the restore
       // below survives edits/agent rewrites that add or reorder tables.
+      // A live native selection inside the container (a word a right-click
+      // just selected, a drag not yet committed) dies with the subtree the
+      // rebuild replaces; its text offsets are kept so it can be put back.
+      const priorSelection = liveSelectionOffsets(container);
       const priorTableScroll = Array.from(
         container.querySelectorAll<HTMLElement>('.table-scroll__viewport'),
         (vp) => ({ key: tableScrollKey(vp), scrollLeft: vp.scrollLeft }),
@@ -676,6 +734,8 @@ export const MarkdownViewer = memo(
         });
       }
 
+      if (priorSelection) restoreSelectionOffsets(container, priorSelection);
+
       return () => {
         cleanupMermaidLayout?.();
         for (const fn of tableCleanups) fn();
@@ -787,6 +847,18 @@ export const MarkdownViewer = memo(
       if (sel && liveText.length > 0 && containerRef.current?.contains(sel.anchorNode)) {
         const liveOffset = resolveSelection(containerRef.current)?.offset;
         if (onCtxMenu({ type: 'selection', liveText, liveOffset, x: e.clientX, y: e.clientY })) {
+          e.preventDefault();
+        }
+        return;
+      }
+      // Nothing selected: select the word under the pointer, as a native
+      // right-click does on macOS, so a bare word gets this menu rather than
+      // the browser's. The consumer resolves the live selection it finds.
+      const word = containerRef.current
+        ? selectWordAtPoint(e.clientX, e.clientY, containerRef.current)
+        : null;
+      if (word) {
+        if (onCtxMenu({ type: 'selection', liveText: word, x: e.clientX, y: e.clientY })) {
           e.preventDefault();
         }
         return;

@@ -34,7 +34,11 @@ export interface UseContextMenuItemsParams {
   /** Commit and lock a selection the menu captured when it opened. */
   adoptSelection: (info: SelectionInfo) => void;
   /** Put the selection on the clipboard as the document's markdown. */
-  copySelectionAsMarkdown: () => void;
+  copySelectionAsMarkdown: (sel?: SelectionInfo) => void;
+  /** The live native selection, resolved now: a right-click selects a bare
+   *  word (or a word in the editor) before the app's own capture, which
+   *  trails the selection by a debounce, has run. */
+  resolveLiveSelection: () => SelectionInfo | null;
   setAutoExpandForm: Dispatch<SetStateAction<boolean>>;
   triggerEdit: (id: string) => void;
   triggerReply: (id: string) => void;
@@ -96,6 +100,7 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
     selectionRef,
     adoptSelection,
     copySelectionAsMarkdown,
+    resolveLiveSelection,
     setAutoExpandForm,
     triggerEdit,
     triggerReply,
@@ -212,26 +217,30 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
         viewerCtxMenu.open(info.x, info.y);
         return true;
       } else if (info.type === 'selection') {
-        const sel = selectionRef.current;
-        if (!sel) return false;
+        let sel = selectionRef.current;
         // When the viewer resolved this from a live range rather than the
         // painted mark, that range has to BE the committed selection. While a
         // selection is locked a fresh drag never reaches the app, so the two
         // hold different text and every item here would act on the wrong one.
         // Text is not enough: two copies of the same words match (#87), so a
         // drag over a second occurrence would open a menu bound to the first.
-        if (info.liveText && info.liveText !== sel.text) return false;
-        if (info.liveOffset !== undefined && info.liveOffset !== sel.offset) return false;
+        if (sel && info.liveText && info.liveText.trim() !== sel.text.trim()) return false;
+        if (sel && info.liveOffset !== undefined && info.liveOffset !== sel.offset) return false;
+        // Nothing captured yet (a word the right-click just selected): read
+        // the live selection now rather than wait for the capture.
+        if (!sel) sel = resolveLiveSelection();
+        if (!sel) return false;
+        const captured = sel;
 
         const items: ContextMenuEntry[] = [
           {
             label: 'Comment',
             onClick: () => {
               // The captured selection, not live state: the other items in this
-              // menu already act on `sel`, and locking whatever happens to be
-              // selected at click time is how a cleared selection wedged the
+              // menu already act on `captured`, and locking whatever happens to
+              // be selected at click time is how a cleared selection wedged the
               // lock and made the document unselectable.
-              adoptSelection(sel);
+              adoptSelection(captured);
               setAutoExpandForm(true);
             },
           },
@@ -239,12 +248,12 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
           {
             label: 'Copy',
             onClick: () => {
-              copySelectionToClipboard(sel);
+              copySelectionToClipboard(captured);
             },
           },
           {
             label: 'Copy as Markdown',
-            onClick: copySelectionAsMarkdown,
+            onClick: () => copySelectionAsMarkdown(captured),
           },
         ];
 
@@ -262,6 +271,7 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
       handleDelete,
       adoptSelection,
       copySelectionAsMarkdown,
+      resolveLiveSelection,
       ensureCommentSurface,
       triggerEdit,
       triggerReply,

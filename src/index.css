@@ -1908,6 +1908,19 @@ body {
    the suffix appears only then. */
 .edit-comment-suffix { display: none; }
 [data-edit-mode] .edit-comment-suffix { display: inline; }
+/* The cue at the switch: for a moment after entering edit mode the Edit
+   segment and the status bar's Editing send out one ring in the pen's red,
+   so the state registers before the first keystroke. */
+@media (prefers-reduced-motion: no-preference) {
+  [data-edit-cue] [data-edit-segment],
+  [data-edit-cue] [data-editing-status] {
+    animation: edit-cue 1.2s ease-out 1;
+  }
+}
+@keyframes edit-cue {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--theme-accent) 55%, transparent); }
+  100% { box-shadow: 0 0 0 10px color-mix(in srgb, var(--theme-accent) 0%, transparent); }
+}
 /* Edit mode's persistent signal: the desk changes, the paper does not. The
    canvas around the sheet takes a faint cast of the pen's red and the
    sheet's border warms with it; nothing on the page moves or recolours. */

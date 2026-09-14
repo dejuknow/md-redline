@@ -629,6 +629,8 @@ const hashInput = EditorView.inputHandler.of((view, from, to, text) => {
     .plugin(richPlugin)
     ?.blockMarks.find((m) => m.kind === 'heading' && from >= m.from && from <= m.end);
   if (!mark) return false;
+  // Swallowed: with no transaction dispatched, CodeMirror resets the DOM
+  // itself, so the typed hash never shows.
   if (mark.to - mark.from >= 6) return true;
   if (from !== mark.end) return false;
   view.dispatch({

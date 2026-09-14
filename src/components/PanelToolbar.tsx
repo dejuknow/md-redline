@@ -153,6 +153,7 @@ export function PanelToolbar({
               <button
                 type="button"
                 data-testid="live-edit-toggle"
+                data-edit-segment
                 className={segmentClass(liveEditPressed, true)}
                 onClick={onLiveEditToggle}
                 disabled={Boolean(liveEditReason)}

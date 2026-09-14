@@ -54,6 +54,27 @@ const sections: Section[] = [
     ],
   },
   {
+    title: 'Editing',
+    shortcuts: [
+      { keys: `${mod}${shift}E`, label: 'Edit or read the document' },
+      { keys: `${mod}${shift}0`, label: 'Text (in the editor)' },
+      { keys: `${mod}${shift}1-6`, label: 'Heading 1 to 6' },
+      { keys: `${mod}${shift}7`, label: 'Numbered list' },
+      { keys: `${mod}${shift}8`, label: 'Bulleted list' },
+      { keys: `${mod}${shift}9`, label: 'Task list' },
+      { keys: `${mod}${shift}'`, label: 'Quote' },
+      { keys: isApplePlatform() ? '\u2325\u2318C' : 'Ctrl+Alt+C', label: 'Code block' },
+      { keys: `${mod}B`, label: 'Bold (editor focused)' },
+      { keys: `${mod}I`, label: 'Italic' },
+      { keys: `${mod}${shift}X`, label: 'Strikethrough' },
+      { keys: `${mod}E`, label: 'Code' },
+      { keys: `${mod}${shift}K`, label: 'Link' },
+      { keys: `${mod}${shift}M`, label: 'Comment on the selection or sentence' },
+      { keys: 'Tab / Enter', label: 'Next cell / row below (in a table)' },
+      { keys: '/', label: 'Block picker (on an empty line)' },
+    ],
+  },
+  {
     title: 'File',
     shortcuts: [
       { keys: `${mod}O`, label: 'Open file' },

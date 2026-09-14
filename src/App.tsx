@@ -35,8 +35,8 @@ import { TableOfContents } from './components/TableOfContents';
 import { CommentPopover } from './components/CommentPopover';
 import { computeAnsweredCommentIds } from './lib/answered-comments';
 import { CommentForm, type EditTools } from './components/CommentForm';
-import { EMPTY_FORMAT_STATE, type BlockKind } from './editor/blockCommands';
-import { BlockPickerMenu } from './components/BlockPickerMenu';
+import { EMPTY_FORMAT_STATE, type BlockKind, type FormatCommand } from './editor/blockCommands';
+import { BlockPickerMenu, menuOrder } from './components/BlockPickerMenu';
 import { Toolbar } from './components/Toolbar';
 import { TabBar } from './components/TabBar';
 import { FileExplorer } from './components/FileExplorer';
@@ -617,7 +617,9 @@ export default function App() {
     [],
   );
   // The block picker opened from the margin's line handle (caret, no
-  // selection). Closes on a pick, Escape, or a press anywhere else.
+  // selection) or by a slash on an empty line. Closes on a pick, Escape, or
+  // a press anywhere else; arrows move the highlight and Enter picks it.
+  const [menuHighlight, setMenuHighlight] = useState<FormatCommand | null>(null);
   const [blockMenu, setBlockMenu] = useState<{
     rect: DOMRect;
     current: BlockKind;
@@ -632,8 +634,11 @@ export default function App() {
   );
   useEffect(() => {
     if (!blockMenu) return;
+    const order = menuOrder(blockMenu.table);
+    setMenuHighlight(blockMenu.table ? order[0] : blockMenu.current);
     const close = () => {
       setBlockMenu(null);
+      setMenuHighlight(null);
       liveEditorRef.current?.focus();
     };
     const onDown = (e: MouseEvent) => {
@@ -643,7 +648,32 @@ export default function App() {
       if (e.key === 'Escape') {
         e.stopPropagation();
         close();
+        return;
       }
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        e.stopPropagation();
+        setMenuHighlight((cur) => {
+          const i = cur ? order.indexOf(cur) : -1;
+          const next = e.key === 'ArrowDown' ? i + 1 : i - 1;
+          return order[(next + order.length) % order.length];
+        });
+        return;
+      }
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        e.stopPropagation();
+        setMenuHighlight((cur) => {
+          const pick = cur ?? order[0];
+          editTools.run(pick);
+          setBlockMenu(null);
+          liveEditorRef.current?.focus();
+          return null;
+        });
+        return;
+      }
+      // Any other key is typing: the menu gets out of the way.
+      if (e.key.length === 1 || e.key === 'Backspace' || e.key === 'Tab') close();
     };
     document.addEventListener('mousedown', onDown, true);
     document.addEventListener('keydown', onKey, true);
@@ -651,7 +681,7 @@ export default function App() {
       document.removeEventListener('mousedown', onDown, true);
       document.removeEventListener('keydown', onKey, true);
     };
-  }, [blockMenu]);
+  }, [blockMenu, editTools]);
   const renderedDiffRef = useRef<RenderedDiffViewHandle>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   // Selection is scoped to the prose column, NOT to containerRef. containerRef
@@ -689,6 +719,16 @@ export default function App() {
   // Edit mode is a property of the tab, so switching tabs shows each
   // document the way it was left; see TabState.editMode.
   const editMode = Boolean(activeTab?.editMode);
+  // A brief cue at the switch into edit mode: for a moment after entry the
+  // Edit segment and the status bar's Editing pulse, so the state is learned
+  // before the first keystroke teaches it.
+  const [editCue, setEditCue] = useState(false);
+  useEffect(() => {
+    if (!editMode) return;
+    setEditCue(true);
+    const t = setTimeout(() => setEditCue(false), 1400);
+    return () => clearTimeout(t);
+  }, [editMode]);
   const {
     handleEditorChange,
     flush: flushEditorSave,
@@ -952,14 +992,32 @@ export default function App() {
   // not. The scope is exact either way, so what lands on the clipboard is what
   // was highlighted and nothing more.
   const copySelectionAsMarkdown = useCallback(() => {
+    // While editing the selection IS markdown: the editor's slice, with any
+    // comment-marker bytes removed.
+    if (editMode) {
+      const md = liveEditorRef.current?.selectedMarkdown();
+      if (md) void navigator.clipboard.writeText(md).catch(() => {});
+      return;
+    }
     const container = proseRef.current;
     if (!container) return;
-    const range = rangeFromPaintedSelection(container);
+    // The painted (committed) selection, or the live range a right-click on
+    // a bare word just made, which nothing has painted yet.
+    const live = window.getSelection();
+    const range =
+      rangeFromPaintedSelection(container) ??
+      (live && live.rangeCount > 0 && !live.isCollapsed && container.contains(live.anchorNode)
+        ? live.getRangeAt(0)
+        : null);
     if (!range) return;
     const resolved = resolveSelectionMarkdown(range, container, cleanMarkdownRef.current);
     if (!resolved) return;
     void navigator.clipboard.writeText(resolved.markdown).catch(() => {});
-  }, []);
+  }, [editMode]);
+  const resolveLiveSelection = useCallback(
+    () => (proseRef.current ? resolveSelection(proseRef.current) : null),
+    [],
+  );
   const requestCommentFocus = useCallback(
     (commentId: string, origin: CommentFocusOrigin = 'jump') =>
       setRequestedCommentFocus({ commentId, token: Date.now(), origin }),
@@ -2342,6 +2400,7 @@ export default function App() {
     selectionRef: commentableSelectionRef,
     adoptSelection,
     copySelectionAsMarkdown,
+    resolveLiveSelection,
     setAutoExpandForm,
     triggerEdit,
     triggerReply,
@@ -3149,6 +3208,7 @@ export default function App() {
     <div
       className="h-screen flex bg-surface-secondary"
       data-edit-mode={editMode || undefined}
+      data-edit-cue={editCue || undefined}
       data-composing={(editMode && selection && !isPending) || undefined}
     >
       {/* Full-height left sidebar: expanded panel or slim icon rail. It owns
@@ -3614,6 +3674,7 @@ export default function App() {
                                     selectionText={selection?.text ?? null}
                                     selectionOffset={selection?.offset ?? null}
                                     onBlockMenu={openBlockMenu}
+                                    onContextMenu={handleViewerContextMenu}
                                   />
                                 </div>
                               ) : (
@@ -3784,6 +3845,7 @@ export default function App() {
               <BlockPickerMenu
                 current={blockMenu.current}
                 table={blockMenu.table}
+                highlighted={menuHighlight}
                 onPick={(kind) => {
                   editTools.run(kind);
                   setBlockMenu(null);
@@ -3982,7 +4044,11 @@ export default function App() {
         {/* Left: state (editing, focus). Right: the static hints. */}
         <div className="h-6 bg-surface-secondary border-t border-border flex items-center px-4 gap-4 text-[10px] text-content-secondary shrink-0">
           {editMode && (
-            <span data-testid="editing-status" className="flex items-center gap-1.5 text-primary-text font-medium">
+            <span
+              data-testid="editing-status"
+              data-editing-status
+              className="flex items-center gap-1.5 text-primary-text font-medium rounded-full px-1.5 -mx-1.5"
+            >
               <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-primary" />
               Editing
               {(editorSaving || savedFlash) && (

@@ -80,18 +80,32 @@ function selectedLines(state: EditorState) {
   return [...lines.values()];
 }
 
-/** Replace each selected line's leading syntax with `marker(index)`. */
+/**
+ * Replace each selected line's leading syntax with `marker(index)`. Blank
+ * lines in a multi-line selection are left alone; a caret on a single empty
+ * line gets the marker (the slash menu's case), with the caret after it.
+ */
 function setBlock(view: EditorView, marker: (index: number, indent: string) => string): boolean {
   const changes: { from: number; to: number; insert: string }[] = [];
-  selectedLines(view.state).forEach((line, i) => {
+  const lines = selectedLines(view.state);
+  let caret: number | null = null;
+  lines.forEach((line, i) => {
     const m = LEAD.exec(line.text);
     const lead = m ? m[0].length : 0;
     const indent = m ? m[1] : '';
-    if (line.text.trim() === '') return;
-    changes.push({ from: line.from, to: line.from + lead, insert: indent + marker(i, indent) });
+    if (line.text.trim() === '' && lines.length > 1) return;
+    const insert = indent + marker(i, indent);
+    changes.push({ from: line.from, to: line.from + lead, insert });
+    if (lines.length === 1 && view.state.selection.main.empty && line.text.trim() === '') {
+      caret = line.from + insert.length;
+    }
   });
   if (changes.length === 0) return false;
-  view.dispatch({ changes, userEvent: 'input.format' });
+  view.dispatch({
+    changes,
+    ...(caret !== null ? { selection: { anchor: caret } } : {}),
+    userEvent: 'input.format',
+  });
   return true;
 }
 

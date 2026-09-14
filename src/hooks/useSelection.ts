@@ -159,6 +159,14 @@ export function useSelection(
       if (isSecondaryClick(e) && (e.target as HTMLElement)?.closest?.(SELECTION_MARK_SELECTOR)) {
         return;
       }
+      // A secondary press with a live native range under it is spared too:
+      // that range is the word the right-click just selected for its menu,
+      // nothing is committed, and clearing it would blank the selection the
+      // open menu is about.
+      if (isSecondaryClick(e)) {
+        const live = window.getSelection();
+        if (live && !live.isCollapsed && containerRef.current?.contains(live.anchorNode)) return;
+      }
       // A locked selection ignores mouseups, except the next press of the
       // multi-click that committed it. A triple-click arrives as three presses:
       // the second commits a word, which quick comment locks as its composer
