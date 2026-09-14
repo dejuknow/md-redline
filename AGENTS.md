@@ -1918,9 +1918,6 @@ sit on the right, so the left is only ever state), and there is a caret. Enterin
 at the start of the first line fully inside the viewport (skipping blank
 lines, marker-only lines and lines a block widget covers), unless a text
 field such as the search box already holds focus. The page does not move.
-For a moment after entry the Edit segment and the status bar's Editing send
-out one ring in the pen's red (`data-edit-cue` on the app root for 1.4s;
-`[data-edit-segment]`, `[data-editing-status]`), the cue at the switch.
 The save note sits beside "Editing" in the status bar
 (`data-testid="save-state"`): "Saving…" from a keystroke until its debounced
 save is handed to the file layer (`useEditMode` exposes `saving`), then
@@ -2157,7 +2154,16 @@ Architecture, all under `src/editor/`:
   for the blank line after an h2, `cm-md-li-first`, `cm-md-quote-last`, ...).
   Those are computed from the document, never from CSS sibling selectors:
   CodeMirror renders a window of lines and the first line in that window has
-  no previous sibling in the DOM. The plugin decorates the visible ranges, the
+  no previous sibling in the DOM. The spacing itself is derived from the
+  rendered view's: headings and tables carry rem margins there and
+  paragraphs, lists, quotes and code em margins, so an editor rule that
+  stands in for a rem margin minus a blank source line (1.25em of prose)
+  is written as `calc(2rem - 1.25 * var(--mdr-prose))`, with `--mdr-prose`
+  the prose size as a length (`[data-prose-size]` sets it). A constant
+  tuned at one size drifts at the others; `e2e/edit-mode.spec.ts` measures
+  every block of the fixture in both views at all three sizes ("switching
+  modes moves nothing on the page", helpers in `e2e/helpers/layout-parity.ts`)
+  and fails on a shift over half a pixel. The plugin decorates the visible ranges, the
   lines holding the selection (which CodeMirror keeps rendered off-screen) and
   two lines of context on each side, and asks `ensureSyntaxTree` to cover
   that span first: the idle parse worker may not have reached it yet, and an
@@ -2296,6 +2302,7 @@ with no focus chip present to explain why or restore them. Toggle the explorer
 | `P` / `K` | Previous comment |
 | `Cmd+Enter` | Start commenting on selection (or commit the open block when editing) |
 | `Cmd+Shift+M` | Lock selection for commenting |
+| `Esc` | Deselect the active comment (reading view, with no menu or modal open) |
 | `D` | Delete active comment |
 | `A` / `X` | Resolve active comment |
 | `U` | Reopen active comment |
@@ -2579,6 +2586,7 @@ test files.
 
 Key E2E specs in `e2e/`:
 - `orphan-comments.spec.ts` — orphan detection surface + Re-anchor to selection recovery flow
+- `edit-mode.spec.ts` — edit mode, including the layout-parity regression test (every block at the same place in both views, at each prose size)
 
 To exercise the diff/handoff workflow without spinning up a real agent,
 run the local simulator against any markdown file:

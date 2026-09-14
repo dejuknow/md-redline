@@ -719,16 +719,6 @@ export default function App() {
   // Edit mode is a property of the tab, so switching tabs shows each
   // document the way it was left; see TabState.editMode.
   const editMode = Boolean(activeTab?.editMode);
-  // A brief cue at the switch into edit mode: for a moment after entry the
-  // Edit segment and the status bar's Editing pulse, so the state is learned
-  // before the first keystroke teaches it.
-  const [editCue, setEditCue] = useState(false);
-  useEffect(() => {
-    if (!editMode) return;
-    setEditCue(true);
-    const t = setTimeout(() => setEditCue(false), 1400);
-    return () => clearTimeout(t);
-  }, [editMode]);
   const {
     handleEditorChange,
     flush: flushEditorSave,
@@ -2584,6 +2574,15 @@ export default function App() {
       // closed. (The Mermaid fullscreen modal already short-circuited above.)
       if (isInput || activeModal === 'commandPalette') return;
 
+      // Escape : Deselect the active comment. Surfaces with their own Escape
+      // (menus, the comment form, search) handle it before this runs, from
+      // inside an input or with the event stopped, so this only fires on a
+      // bare press with nothing else open.
+      if (e.key === 'Escape' && activeCommentId && !viewerCtxMenu.isOpen && !activeModal) {
+        setActiveCommentId(null);
+        return;
+      }
+
       // ? : Toggle keyboard shortcuts help
       if (e.key === '?') {
         e.preventDefault();
@@ -2686,6 +2685,8 @@ export default function App() {
     toggleFocusMode,
     toggleEditMode,
     canEdit,
+    setActiveCommentId,
+    viewerCtxMenu.isOpen,
   ]);
 
   useEffect(() => {
@@ -3208,7 +3209,6 @@ export default function App() {
     <div
       className="h-screen flex bg-surface-secondary"
       data-edit-mode={editMode || undefined}
-      data-edit-cue={editCue || undefined}
       data-composing={(editMode && selection && !isPending) || undefined}
     >
       {/* Full-height left sidebar: expanded panel or slim icon rail. It owns
@@ -4046,8 +4046,7 @@ export default function App() {
           {editMode && (
             <span
               data-testid="editing-status"
-              data-editing-status
-              className="flex items-center gap-1.5 text-primary-text font-medium rounded-full px-1.5 -mx-1.5"
+              className="flex items-center gap-1.5 text-primary-text font-medium"
             >
               <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-primary" />
               Editing

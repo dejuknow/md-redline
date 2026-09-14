@@ -379,7 +379,11 @@ function caretForViewport(view: EditorView, scrollEl: HTMLElement): number {
   });
   for (;;) {
     const widget = covered.find((r) => line.from >= r.from && line.from < r.to);
-    const skip = widget || line.text.trim() === '' || MARKER_ONLY_LINE.test(line.text);
+    // A line holding inline HTML or an image draws taller or shorter once its
+    // source is revealed; landing the caret there would move the page.
+    const reflows = /<[a-zA-Z!]|!\[/.test(line.text);
+    const skip =
+      widget || reflows || line.text.trim() === '' || MARKER_ONLY_LINE.test(line.text);
     if (!skip || line.number >= doc.lines) break;
     line = widget ? doc.lineAt(Math.min(widget.to + 1, doc.length)) : doc.line(line.number + 1);
   }
@@ -736,6 +740,10 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
       }),
     });
     viewRef.current = view;
+    // The active-comment effect must treat this view's first pass as the
+    // mount (no reveal). The ref outlives the view under React's dev-mode
+    // double mount, so it is reset here, with the view, not on first render.
+    activeAppliedRef.current = false;
     lineHandleRef.current = installLineHandle(view, host, (rect) => onBlockMenuRef.current?.(rect));
     // Runs for every mount of this instance, including React's dev-mode
     // second mount, so whichever view survives is the one positioned.

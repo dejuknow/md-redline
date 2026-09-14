@@ -99,6 +99,12 @@ body {
 [data-prose-size='large'] .prose {
   font-size: 1.125rem;
 }
+/* The prose size as a length the editor can reach from inside a heading or
+   a rule line, whose own font-size differs: a blank source line is 1.25 of
+   it, and a heading's padding is the rendered margin minus that line. */
+:root { --mdr-prose: 1rem; }
+[data-prose-size='small'] { --mdr-prose: 0.875rem; }
+[data-prose-size='large'] { --mdr-prose: 1.125rem; }
 
 /* ========== Light Theme (default) ========== */
 :root, [data-theme="light"] {
@@ -1668,8 +1674,8 @@ body {
    blocks already contributes one line (1.25em of body), so a heading's own
    padding is the rendered margin minus that line. */
 .mdr-live-editor .cm-md-h1 { font-size: 1.5rem; font-weight: 700; line-height: 2rem; padding-top: 0; padding-bottom: 0; letter-spacing: -0.025em; }
-.mdr-live-editor .cm-md-h2 { font-size: 1.25rem; font-weight: 600; line-height: 1.75rem; padding-top: 0.475em; padding-bottom: 0; letter-spacing: -0.025em; }
-.mdr-live-editor .cm-md-h3 { font-size: 1.125rem; font-weight: 500; line-height: 1.75rem; padding-top: 0.35em; padding-bottom: 0; letter-spacing: -0.025em; }
+.mdr-live-editor .cm-md-h2 { font-size: 1.25rem; font-weight: 600; line-height: 1.75rem; padding-top: calc(2rem - 1.25 * var(--mdr-prose)); padding-bottom: 0; letter-spacing: -0.025em; }
+.mdr-live-editor .cm-md-h3 { font-size: 1.125rem; font-weight: 500; line-height: 1.75rem; padding-top: calc(1.8rem - 1.25 * var(--mdr-prose)); padding-bottom: 0; letter-spacing: -0.025em; }
 /* line-height as a length, not the scroller's unitless 1.625, on purpose:
    the margin mark inherits it. A unitless value would re-resolve against the
    mark's smaller font and float the hashes above the text (h1 to h3 already
@@ -1703,7 +1709,10 @@ body {
 /* The rendered blockquote carries 1.6em margins; the blank source line on
    either side covers 1.25em, so the quote's first and last lines add the rest. */
 .mdr-live-editor .cm-md-quote-first { padding-top: 0.35em; }
-.mdr-live-editor .cm-md-quote-first.cm-md-quote-after-heading { padding-top: 0.1389em; }
+/* After a heading the quote's own margin gives way to the heading's (the
+   plugin's h2 + * rule), and the gap-h2 blank line already covers that; what
+   is left is the paragraph gap's excess over it, if any. */
+.mdr-live-editor .cm-md-quote-first.cm-md-quote-after-heading { padding-top: max(0px, calc(1.25em - 1.25rem)); }
 .mdr-live-editor .cm-md-quote-last { padding-bottom: 0.35em; }
 .mdr-live-editor .cm-md-quote::before {
   content: '';
@@ -1715,7 +1724,7 @@ body {
   background: var(--tw-prose-quote-borders);
 }
 .mdr-live-editor .cm-md-quote-first::before { top: 0.35em; }
-.mdr-live-editor .cm-md-quote-first.cm-md-quote-after-heading::before { top: 0.1389em; }
+.mdr-live-editor .cm-md-quote-first.cm-md-quote-after-heading::before { top: max(0px, calc(1.25em - 1.25rem)); }
 .mdr-live-editor .cm-md-quote-last::before { bottom: 0.35em; }
 /* The typography plugin wraps a quote in curly quotes. They sit on the text
    spans richMarkdown.ts marks, not the lines, so the glyph kerns with the
@@ -1810,7 +1819,7 @@ body {
   border-top: 1px solid var(--tw-prose-hr);
   padding: 0;
 }
-.mdr-live-editor .cm-line:has(> .cm-md-hr) { padding: 1.96875rem 0; line-height: 0; font-size: 0; }
+.mdr-live-editor .cm-line:has(> .cm-md-hr) { padding: calc(1.75 * var(--mdr-prose)) 0; line-height: 0; font-size: 0; }
 .mdr-live-editor .cm-line:has(> .cm-md-hr) .cm-md-hr { font-size: 1rem; }
 /* Fenced code keeps its source; the lines share one inset slab. */
 .mdr-live-editor .cm-md-code {
@@ -1847,9 +1856,9 @@ body {
 /* Off-cursor, a fence line is only the slab's vertical padding (the rendered
    pre has 0.857em of its 0.875em text), plus a transparent border standing in
    for the pre's 1.714em margin beyond the blank source line's 1.25em. */
-.mdr-live-editor .cm-md-fence-hidden { font-size: 0; line-height: 0; height: 1.125rem; overflow: hidden; }
-.mdr-live-editor .cm-md-fence-hidden.cm-md-fence-open { border-top: 0.28125rem solid transparent; }
-.mdr-live-editor .cm-md-fence-hidden.cm-md-fence-close { border-bottom: 0.28125rem solid transparent; }
+.mdr-live-editor .cm-md-fence-hidden { font-size: 0; line-height: 0; height: var(--mdr-prose); overflow: hidden; }
+.mdr-live-editor .cm-md-fence-hidden.cm-md-fence-open { border-top: calc(0.25 * var(--mdr-prose)) solid transparent; }
+.mdr-live-editor .cm-md-fence-hidden.cm-md-fence-close { border-bottom: calc(0.25 * var(--mdr-prose)) solid transparent; }
 .mdr-live-editor .cm-md-source {
   font-family: var(--font-mono);
   font-size: 0.875em;
@@ -1864,11 +1873,10 @@ body {
    text, the mermaid panel 1rem. The blank source line on each side is
    already one paragraph gap, so only the excess is added. */
 /* The rendered table wrapper carries 24px margins, which beat a paragraph's
-   22.5px gap by 1.5px on each side. The widget pads the top; the blank line
-   after it stretches to 24px unless a heading follows (a heading's own top
-   margin already wins). */
-.mdr-live-editor .cm-md-block-table { padding: 1.5px 0 0; }
-.mdr-live-editor .cm-md-gap-table { line-height: 1.3333; }
+   22.5px gap by 1.5px on each side. The widget carries no padding of its own
+   (a fractional pad puts the table on a half pixel); the blank lines on both
+   sides stretch to 24px instead (cm-md-gap-table, below). */
+.mdr-live-editor .cm-md-block-table { padding: 0; }
 .mdr-live-editor .cm-md-block-mermaid { padding: 0; }
 .mdr-live-editor .cm-md-block-mermaid.mermaid-block { margin: 0; }
 .mdr-live-editor .cm-md-block-mermaid svg { max-width: 100%; height: auto; }
@@ -1908,19 +1916,6 @@ body {
    the suffix appears only then. */
 .edit-comment-suffix { display: none; }
 [data-edit-mode] .edit-comment-suffix { display: inline; }
-/* The cue at the switch: for a moment after entering edit mode the Edit
-   segment and the status bar's Editing send out one ring in the pen's red,
-   so the state registers before the first keystroke. */
-@media (prefers-reduced-motion: no-preference) {
-  [data-edit-cue] [data-edit-segment],
-  [data-edit-cue] [data-editing-status] {
-    animation: edit-cue 1.2s ease-out 1;
-  }
-}
-@keyframes edit-cue {
-  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--theme-accent) 55%, transparent); }
-  100% { box-shadow: 0 0 0 10px color-mix(in srgb, var(--theme-accent) 0%, transparent); }
-}
 /* Edit mode's persistent signal: the desk changes, the paper does not. The
    canvas around the sheet takes a faint cast of the pen's red and the
    sheet's border warms with it; nothing on the page moves or recolours. */
@@ -1981,14 +1976,20 @@ body {
    follows one shrinks to match; an h1's 1.18em is close enough to the plain
    blank line. An h3 right after an h2 (blank line between) gets no top
    padding, mirroring the typography plugin's `h2 + *` rule. */
-/* 1.1112, not 1.1111: Chrome floors the used line height to 1/64px, and the
-   exact ratio lands a hair under 20px, which shifts every later line. */
-.mdr-live-editor .cm-md-gap-h2 { line-height: 1.1112; }
-.mdr-live-editor .cm-md-gap-h3 { line-height: 0.6; }
+/* Lengths in rem, as the headings' own margins are (their sizes are rem):
+   the gap does not scale with the prose size. */
+.mdr-live-editor .cm-md-gap-h2 { line-height: 1.25rem; }
+.mdr-live-editor .cm-md-gap-h3 { line-height: 0.675rem; }
+/* After an h1 the blank line is the larger of the h1's margin and the next
+   paragraph's own. */
+.mdr-live-editor .cm-md-gap-h1 { line-height: max(1.3334rem, 1.25em); }
 /* A block widget after an h3 sits 1rem below it (the mermaid panel's margin
-   beats the heading's 0.6em). A table after a heading keeps the plain blank
-   line: its 24px margin is that plus the widget's own top padding. */
-.mdr-live-editor .cm-md-gap-h3-mermaid { line-height: 0.8889; }
+   beats the heading's 0.6em). A table after a heading takes the table gap
+   below, since its 24px margin beats the heading's as well. */
+.mdr-live-editor .cm-md-gap-h3-mermaid { line-height: 1rem; }
+/* The blank line on either side of a table widget is the table's 24px
+   margin. Declared after cm-md-blank so it wins at equal specificity. */
+.mdr-live-editor .cm-md-gap-table { line-height: 1.5rem; }
 .mdr-live-editor .cm-md-h3-flush { padding-top: 0; }
 /* List items keep the plugin's 1.75 line height and 0.5em between items; the
    first and last item drop the outer half so the list's gap to its

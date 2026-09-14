@@ -1,0 +1,173 @@
+import type { Page } from '@playwright/test';
+
+/**
+ * Measures where every block of the document sits, in the reading view and
+ * in the editor, so a spec can assert that the two share one geometry. The
+ * editor promises that switching modes moves nothing on the page: every
+ * heading, paragraph, list item, quote, code block, table and diagram keeps
+ * its top edge, and the page keeps its height. A regression of a fraction of
+ * a pixel is visible as a flicker on the switch, so the tolerance is tight.
+ *
+ * Blocks are keyed by kind plus their first 40 characters of text; a widget
+ * (table, diagram, rule) is keyed by kind plus its order in the document.
+ * Positions are the top of the text, relative to the page: for the reading
+ * view the element's box, for the editor the line box plus its top padding
+ * (the editor carries headings' margins as padding on the line).
+ */
+export interface BlockPosition {
+  key: string;
+  top: number;
+  height: number;
+}
+
+function dedupe(list: BlockPosition[]): BlockPosition[] {
+  const seen = new Map<string, number>();
+  for (const o of list) {
+    const n = (seen.get(o.key) ?? 0) + 1;
+    seen.set(o.key, n);
+    if (n > 1) o.key += '#' + n;
+  }
+  return list;
+}
+
+export async function measureReadingBlocks(page: Page): Promise<BlockPosition[]> {
+  const list = await page.evaluate(() => {
+    const norm = (s: string) => s.replace(/\s+/g, ' ').trim().slice(0, 40);
+    const root = document.querySelector('.prose');
+    const page = document.querySelector('[data-doc-page]');
+    if (!root || !page) return [];
+    const top0 = page.getBoundingClientRect().top;
+    const out: { key: string; top: number; height: number }[] = [];
+    let mermaid = 0;
+    let hr = 0;
+    const sel = 'h1,h2,h3,h4,h5,h6,p,li,blockquote,pre,.table-scroll,.mermaid-block,hr';
+    for (const el of root.querySelectorAll<HTMLElement>(sel)) {
+      if (el.closest('.mermaid-block') && !el.classList.contains('mermaid-block')) continue;
+      if (el.closest('table')) continue;
+      const parent = el.parentElement?.tagName;
+      if (el.tagName === 'P' && (parent === 'LI' || parent === 'BLOCKQUOTE')) continue;
+      const r = el.getBoundingClientRect();
+      let key: string;
+      if (el.classList.contains('mermaid-block')) key = 'MERMAID' + mermaid++;
+      else if (el.classList.contains('table-scroll'))
+        key = 'TABLE:' + norm(el.querySelector('th,td')?.textContent ?? '');
+      else if (el.tagName === 'HR') key = 'HR' + hr++;
+      else if (el.tagName === 'PRE') key = 'PRE:' + norm(el.textContent?.split('\n')[0] ?? '');
+      else if (el.tagName === 'BLOCKQUOTE') key = 'blockquote:' + norm(el.textContent ?? '');
+      else if (el.tagName === 'LI')
+        key =
+          'li:' +
+          norm(
+            [...el.childNodes]
+              .filter((n) => !/^(UL|OL)$/.test(n.nodeName))
+              .map((n) => n.textContent)
+              .join(''),
+          );
+      else key = el.tagName.toLowerCase() + ':' + norm(el.textContent ?? '');
+      // A heading's text starts below the margin the editor carries as
+      // padding, and a code block's below its own padding.
+      const pt = el.tagName === 'PRE' ? parseFloat(getComputedStyle(el).paddingTop) : 0;
+      out.push({ key, top: r.top - top0 + pt, height: r.height });
+    }
+    return out;
+  });
+  return dedupe(list);
+}
+
+export async function measureEditorBlocks(page: Page): Promise<BlockPosition[]> {
+  const list = await page.evaluate(() => {
+    const norm = (s: string) => s.replace(/\s+/g, ' ').trim().slice(0, 40);
+    const root = document.querySelector('[data-live-editor] .cm-content');
+    const page = document.querySelector('[data-doc-page]');
+    if (!root || !page) return [];
+    const top0 = page.getBoundingClientRect().top;
+    const out: { key: string; top: number; height: number; y: number }[] = [];
+    let prevClass: string | null = null;
+    let prevBlank = true;
+    for (const el of [...root.children] as HTMLElement[]) {
+      const r = el.getBoundingClientRect();
+      const pt = el.classList.contains('cm-line') ? parseFloat(getComputedStyle(el).paddingTop) : 0;
+      const rec = (key: string) =>
+        out.push({ key, top: r.top - top0 + pt, height: r.height, y: r.top - top0 });
+      if (!el.classList.contains('cm-line')) {
+        if (el.classList.contains('cm-md-block-mermaid')) rec('MERMAID?');
+        else if (el.classList.contains('cm-md-block-table'))
+          rec('TABLE:' + norm(el.querySelector('th,td')?.textContent ?? ''));
+        prevBlank = true;
+        prevClass = 'widget';
+        continue;
+      }
+      const text = (el.textContent ?? '').replace(/^\s*•\s?/, '').replace(/^\s*\d+\.\s*/, '');
+      const blank = el.textContent === '';
+      const cls =
+        [...el.classList].find((c) =>
+          /^cm-md-(h\d|li|quote|code|fence|fence-open|frontmatter|source)$/.test(c),
+        ) ?? 'p';
+      if (el.querySelector('.cm-md-hr')) {
+        rec('HR?');
+        prevBlank = true;
+        continue;
+      }
+      if (blank || el.classList.contains('cm-md-marker-line')) {
+        prevBlank = true;
+        prevClass = null;
+        continue;
+      }
+      const m = /^cm-md-h(\d)$/.exec(cls);
+      // The caret's own heading shows its hashes as text; the others carry
+      // them in the margin.
+      if (m) rec('h' + m[1] + ':' + norm(text.replace(/^#+\s*/, '')));
+      else if (cls === 'cm-md-li') rec('li:' + norm(text));
+      else if (cls === 'cm-md-quote') {
+        if (prevClass !== 'cm-md-quote') rec('blockquote:' + norm(text.replace(/^>\s?/, '')));
+      } else if (el.classList.contains('cm-md-fence-open')) {
+        /* the fence line itself has no reading-view counterpart */
+      } else if (cls === 'cm-md-code') {
+        if (prevClass === 'cm-md-fence-open') rec('PRE:' + norm(text));
+      } else if (cls === 'p' && (prevBlank || prevClass !== 'p')) rec('p:' + norm(text));
+      prevBlank = false;
+      prevClass = el.classList.contains('cm-md-fence-open') ? 'cm-md-fence-open' : cls;
+    }
+    return out;
+  });
+  let mi = 0;
+  let hi = 0;
+  const ordered = [...list]
+    .sort((a, b) => a.y - b.y)
+    .map(({ key, top, height }) => ({
+      key: key === 'MERMAID?' ? 'MERMAID' + mi++ : key === 'HR?' ? 'HR' + hi++ : key,
+      top,
+      height,
+    }));
+  return dedupe(ordered);
+}
+
+export interface ParityReport {
+  matched: number;
+  missing: string[];
+  /** Blocks whose top moved by more than `tolerance`, worst first. */
+  shifted: { key: string; read: number; edit: number; d: number }[];
+}
+
+export function compareBlocks(
+  reading: BlockPosition[],
+  editing: BlockPosition[],
+  tolerance: number,
+): ParityReport {
+  const byKey = new Map(editing.map((e) => [e.key, e]));
+  const missing: string[] = [];
+  const shifted: ParityReport['shifted'] = [];
+  let matched = 0;
+  for (const r of reading) {
+    const e = byKey.get(r.key);
+    if (!e) {
+      missing.push(r.key);
+      continue;
+    }
+    matched += 1;
+    const d = Math.round((e.top - r.top) * 100) / 100;
+    if (Math.abs(d) > tolerance) shifted.push({ key: r.key, read: r.top, edit: e.top, d });
+  }
+  shifted.sort((a, b) => Math.abs(b.d) - Math.abs(a.d));
+  return { matched, missing, shifted };
+}

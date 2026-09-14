@@ -18,9 +18,10 @@ const prefsFile = resolve(e2eHomeDir, '.md-redline.json');
  */
 const E2E_BASELINE_PREFS = { settings: { enableResolve: false } };
 
-export async function resetTestAppState(page: Page) {
+export async function resetTestAppState(page: Page, settings: Record<string, unknown> = {}) {
   mkdirSync(e2eHomeDir, { recursive: true });
-  writeFileSync(prefsFile, JSON.stringify(E2E_BASELINE_PREFS), 'utf8');
+  const prefs = { settings: { ...E2E_BASELINE_PREFS.settings, ...settings } };
+  writeFileSync(prefsFile, JSON.stringify(prefs), 'utf8');
   await page.goto('/');
 }
 

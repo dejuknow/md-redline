@@ -434,7 +434,10 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
             end += 1;
           decos.push(Decoration.replace({}).range(n.from, end));
         } else if (hidden && HIDDEN_INLINE_NODES.has(name)) {
-          if (n.from < n.to) decos.push(Decoration.replace({}).range(n.from, n.to));
+          // Only the URL half of a `[text](url)` link hides; a bare URL on its
+          // own (an autolink) is the whole line's content.
+          if (n.from < n.to && (name !== 'URL' || node.parent?.name === 'Link'))
+            decos.push(Decoration.replace({}).range(n.from, n.to));
         } else if (hidden && name === 'Escape') {
           decos.push(Decoration.replace({}).range(n.from, n.from + 1));
         }
@@ -524,11 +527,14 @@ function addContextClasses(
         addLineClass(line.from, 'cm-md-blank');
         const prev = step(n, -1).kind;
         const next = step(n, 1).kind;
-        if (isHeading(prev, 2)) {
-          if (next.t !== 'table') addLineClass(line.from, 'cm-md-gap-h2');
-        } else if (isHeading(prev, 3)) {
+        // The rendered table's 1.5rem margin wins over whatever precedes
+        // it, so the blank line before a table is that gap, on both sides.
+        if (next.t === 'table') addLineClass(line.from, 'cm-md-gap-table');
+        else if (isHeading(prev, 2)) addLineClass(line.from, 'cm-md-gap-h2');
+        else if (isHeading(prev, 1) && !isHeading(next)) addLineClass(line.from, 'cm-md-gap-h1');
+        else if (isHeading(prev, 3)) {
           if (next.t === 'mermaid') addLineClass(line.from, 'cm-md-gap-h3-mermaid');
-          else if (next.t !== 'table') addLineClass(line.from, 'cm-md-gap-h3');
+          else addLineClass(line.from, 'cm-md-gap-h3');
         } else if (prev.t === 'table' && !isHeading(next)) {
           addLineClass(line.from, 'cm-md-gap-table');
         }

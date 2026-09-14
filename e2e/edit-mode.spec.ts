@@ -4,6 +4,7 @@ import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { addComment } from './helpers/comments';
 import { EDIT_MODE_DOC_BASELINE } from './helpers/fixture-baselines';
+import { compareBlocks, measureEditorBlocks, measureReadingBlocks } from './helpers/layout-parity';
 import { resetTestAppState } from './helpers/test-state';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -292,3 +293,52 @@ test('a slash on an empty line opens the block picker for the keyboard', async (
   await page.keyboard.type('Scope');
   await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toContain('## Overview\n\n## Scope');
 });
+
+// Once per prose size: the editor's spacing is derived from the rendered
+// view's, which mixes rem (headings, tables) and em (paragraphs, lists), and
+// a constant tuned for one size drifts at the others.
+for (const proseSize of ['default', 'large', 'small'] as const) {
+  test(`switching modes moves nothing on the page (${proseSize} prose)`, async ({ page }) => {
+    await resetTestAppState(page, { proseSize });
+    // Tall enough that CodeMirror draws every line, so one pass measures the
+    // whole document with settled heights instead of estimates.
+    await page.setViewportSize({ width: 1440, height: 9000 });
+    await openFixture(page);
+    await expect(page.locator('.mermaid-block .mermaid-svg svg').first()).toBeVisible({
+      timeout: 15_000,
+    });
+    const scroller = page.locator('[data-doc-page]').locator('..');
+    // Measure once the typefaces are in and the page has stopped reflowing.
+    await page.evaluate(() => document.fonts.ready);
+    const settledHeight = async () => {
+      let last = -1;
+      await expect
+        .poll(async () => {
+          const h = await scroller.evaluate((el) => el.scrollHeight);
+          const same = h === last;
+          last = h;
+          return same;
+        })
+        .toBe(true);
+      return last;
+    };
+    const readingHeight = await settledHeight();
+    const reading = await measureReadingBlocks(page);
+    expect(reading.length).toBeGreaterThan(40);
+
+    await pencil(page).click();
+    await expect(editor(page)).toBeVisible();
+    await expect(editor(page).locator('.cm-md-block-mermaid svg').first()).toBeVisible({
+      timeout: 15_000,
+    });
+    expect(await settledHeight(), 'page height').toBe(readingHeight);
+    const editing = await measureEditorBlocks(page);
+    const report = compareBlocks(reading, editing, 0.5);
+    // Every reading block has a counterpart at the same place. The list is
+    // printed whole on failure, so a regression names the block that moved.
+    expect(report.matched, `unmatched blocks: ${report.missing.join(' | ')}`).toBe(
+      reading.length,
+    );
+    expect(report.shifted, JSON.stringify(report.shifted, null, 1)).toEqual([]);
+  });
+}
