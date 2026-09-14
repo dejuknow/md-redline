@@ -13,7 +13,7 @@ import {
   type ViewUpdate,
   WidgetType,
 } from '@codemirror/view';
-import { syntaxTree } from '@codemirror/language';
+import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
 import type { SyntaxNode } from '@lezer/common';
 import { setFocus, focusField } from './focus';
 import { blockWidgetsField, richContext } from './blockWidgets';
@@ -154,7 +154,6 @@ function lineClass(cls: string) {
 
 export function buildRichDecorations(view: EditorView): DecorationSet {
   const { state } = view;
-  const tree = syntaxTree(state);
   // Syntax is revealed at the cursor only while the editor is focused; an
   // unfocused document reads as pure prose.
   const active = state.field(focusField) ? selectionLines(state) : new Set<number>();
@@ -212,6 +211,14 @@ export function buildRichDecorations(view: EditorView): DecorationSet {
     if (last && from <= last.to + 1) last.to = Math.max(last.to, to);
     else merged.push({ from, to });
   }
+
+  // The parse only advances in idle time, so right after mount the tree can
+  // stop partway through the document; a line past that point would draw as
+  // plain text (and be measured at a plain line's height, which is what the
+  // mount-time restore walk records). Ask the parser to cover what is being
+  // decorated; the work is incremental, so later calls cost nothing.
+  const upto = merged.length ? merged[merged.length - 1].to : 0;
+  const tree = ensureSyntaxTree(state, upto, 100) ?? syntaxTree(state);
 
   for (const { from, to } of merged) {
     tree.iterate({

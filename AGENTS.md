@@ -1951,7 +1951,9 @@ Architecture, all under `src/editor/`:
   CodeMirror renders a window of lines and the first line in that window has
   no previous sibling in the DOM. The plugin decorates the visible ranges, the
   lines holding the selection (which CodeMirror keeps rendered off-screen) and
-  two lines of context on each side.
+  two lines of context on each side, and asks `ensureSyntaxTree` to cover
+  that span first: the idle parse worker may not have reached it yet, and an
+  undecorated line measures at a plain line's height.
 - `blockWidgets.ts`: renders tables, Mermaid fences, and lone images as block
   widgets until the selection (or an active search hit) opens them to source.
 - `search.ts`: case-insensitive match highlighting for find-in-document,
