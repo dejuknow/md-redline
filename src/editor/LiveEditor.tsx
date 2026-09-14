@@ -25,7 +25,7 @@ import { extractHeadings, activeHeadingAt, type EditorHeading } from './headings
 import { SELECTION_MARK_CLASS } from '../lib/selection-mark';
 import type { MermaidResult } from '../hooks/useMermaidRenderer';
 import { parseComments } from '../lib/comment-parser';
-import type { ScrollAnchor } from '../lib/scroll-anchor';
+import { pageHeightOf, type ScrollAnchor } from '../lib/scroll-anchor';
 import type { TocHeading } from '../components/MarkdownViewer';
 
 interface Props {
@@ -206,24 +206,34 @@ function restoreAnchor(
     recordAnchorOffsets(view, anchors);
     if (y >= scrollEl.scrollHeight - scrollEl.clientHeight) break;
   }
+  // With every line measured, the page comes out the height the reading
+  // view had, and its scroll offset is then exact by construction (see
+  // ScrollAnchor.pageHeight). Only a document past the walk's cap needs the
+  // block-based correction below.
+  const exact = Math.abs(pageHeightOf(scrollEl) - anchor.pageHeight) < 0.5;
   scrollEl.scrollTop = anchor.scrollTop;
   measure();
-  for (let i = 0; i < 6; i++) {
-    const pos = Math.min(raw, view.state.doc.length);
-    const d = lineTextTop(view, pos) - scrollEl.getBoundingClientRect().top - anchor.offset;
-    // Sub-pixel: the container rounds scrollTop to device pixels, so a
-    // residual smaller than that cannot be corrected and the loop stops.
-    if (Math.abs(d) < 0.25) break;
-    scrollEl.scrollTop += d;
-    measure();
+  if (!exact) {
+    for (let i = 0; i < 6; i++) {
+      const pos = Math.min(raw, view.state.doc.length);
+      const d = lineTextTop(view, pos) - scrollEl.getBoundingClientRect().top - anchor.offset;
+      // Sub-pixel: the container rounds scrollTop to device pixels, so a
+      // residual smaller than that cannot be corrected and the loop stops.
+      if (Math.abs(d) < 0.25) break;
+      scrollEl.scrollTop += d;
+      measure();
+    }
+    // Hand CodeMirror the target as a scroll request so the line becomes its
+    // scroll anchor and later passes keep it in place. The request can only
+    // put a line at or below the viewport top, so a block straddling the top
+    // edge (a negative offset) is left to the loop above.
+    if (anchor.offset >= 0) {
+      view.dispatch({
+        effects: EditorView.scrollIntoView(raw, { y: 'start', yMargin: anchor.offset }),
+      });
+      measure();
+    }
   }
-  // With the geometry settled, hand CodeMirror the same target as a scroll
-  // request so the line becomes its scroll anchor; its own later passes then
-  // keep that line in place instead of drifting back to the document start.
-  view.dispatch({
-    effects: EditorView.scrollIntoView(raw, { y: 'start', yMargin: Math.max(0, anchor.offset) }),
-  });
-  measure();
   let passes = 0;
   let settled = 0;
   let lastHeight = -1;
@@ -244,7 +254,7 @@ function restoreAnchor(
     }
     const pos = Math.min(raw, v.state.doc.length);
     const delta = lineTextTop(v, pos) - scrollEl.getBoundingClientRect().top - anchor.offset;
-    if (Math.abs(delta) > 1) scrollEl.scrollTop += delta;
+    if (!exact && Math.abs(delta) > 1) scrollEl.scrollTop += delta;
     expected = scrollEl.scrollTop;
     const height = scrollEl.scrollHeight;
     settled = Math.abs(delta) <= 1 && height === lastHeight ? settled + 1 : 0;
@@ -529,6 +539,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
         offset: lineTextTop(view, block.from) - top,
         scrollTop: scrollEl.scrollTop,
         contentHeight: view.contentDOM.getBoundingClientRect().height,
+        pageHeight: pageHeightOf(scrollEl),
       };
     },
     anchorTops: (pageEl) => {

@@ -1971,10 +1971,17 @@ Architecture, all under `src/editor/`:
 
 Toggling keeps the reader's place: `setEditMode` captures the block at the top
 of the viewport (rendered blocks carry `data-src-start`, clean-markdown offsets;
-the editor maps its top line through `rawToCleanOffset`) and, once the other
+the editor maps its top line through `rawToCleanOffset`) together with the
+container's scroll offset and the document page's height, and, once the other
 view mounts, restores it: `applyRenderedAnchor` (`src/lib/scroll-anchor.ts`)
 for the rendered view, and the editor's own mount effect (`initialAnchor` prop)
-for edit mode. The editor reserves the reading view's height, walks the
+for edit mode. Both first compare page heights: the two views lay the
+document out identically, so when the heights match the captured scroll
+offset is exact by construction and is applied as is. The block-based
+correction only runs when they differ (a document past the edit-mode walk's
+cap), because a block's measured top can differ by a fraction between a
+rendered wrapper and an editor widget, and correcting for that would move
+the reader off the offset they had. The editor reserves the reading view's height, walks the
 scroller through the whole document one window at a time running
 CodeMirror's synchronous layout pass at each stop (so every line has a
 measured height rather than CodeMirror's estimate, the reading view's own

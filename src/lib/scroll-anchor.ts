@@ -17,6 +17,19 @@ export interface ScrollAnchor {
   /** Height of the captured view's content, so the other view can reserve
    *  that much room before it has measured itself. */
   contentHeight: number;
+  /** Height of the document page (`[data-doc-page]`) in the captured view.
+   *  The two views lay the document out identically, so when the other
+   *  view's page comes out the same height, `scrollTop` is exact by
+   *  construction and beats any block-based correction: a block's measured
+   *  top can differ by a fraction between a rendered wrapper and an editor
+   *  widget, and correcting for that would move the reader off the offset
+   *  they had. */
+  pageHeight: number;
+}
+
+/** Height of the document page inside the scroll container. */
+export function pageHeightOf(scrollEl: HTMLElement): number {
+  return scrollEl.querySelector<HTMLElement>('[data-doc-page]')?.getBoundingClientRect().height ?? 0;
 }
 
 /** The rendered block straddling the container's top edge, or the first one
@@ -46,6 +59,7 @@ export function captureRenderedAnchor(
     offset: pick.top - top,
     scrollTop: scrollEl.scrollTop,
     contentHeight: proseEl.getBoundingClientRect().height,
+    pageHeight: pageHeightOf(scrollEl),
   };
 }
 
@@ -54,6 +68,13 @@ export function applyRenderedAnchor(
   proseEl: HTMLElement,
   anchor: ScrollAnchor,
 ): void {
+  if (Math.abs(pageHeightOf(scrollEl) - anchor.pageHeight) < 0.5) {
+    const prev = scrollEl.style.scrollBehavior;
+    scrollEl.style.scrollBehavior = 'auto';
+    scrollEl.scrollTop = anchor.scrollTop;
+    scrollEl.style.scrollBehavior = prev;
+    return;
+  }
   let best: HTMLElement | null = null;
   let bestSpan = Infinity;
   let fallback: HTMLElement | null = null;
