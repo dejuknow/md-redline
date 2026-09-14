@@ -62,7 +62,9 @@ const BLOCK_LABEL: Record<BlockKind, string> = {
   h6: 'Heading 6',
   bullet: 'Bulleted list',
   ordered: 'Numbered list',
+  task: 'Task list',
   quote: 'Quote',
+  codeblock: 'Code block',
 };
 const BLOCK_SHORTCUT: Partial<Record<BlockKind, string>> = {
   text: '0',
@@ -74,6 +76,7 @@ const BLOCK_SHORTCUT: Partial<Record<BlockKind, string>> = {
   h6: '6',
   ordered: '7',
   bullet: '8',
+  task: '9',
 };
 const BLOCK_MENU: BlockKind[] = [
   'text',
@@ -85,7 +88,9 @@ const BLOCK_MENU: BlockKind[] = [
   'h6',
   'bullet',
   'ordered',
+  'task',
   'quote',
+  'codeblock',
 ];
 
 export function CommentForm({
@@ -582,6 +587,16 @@ export function CommentForm({
                 className={`${toolClass(fmt.italic)} italic font-serif`}
               >
                 I
+              </button>
+              <button
+                onMouseDown={keepFocus}
+                onClick={() => runFormat('strike')}
+                aria-label="Strikethrough"
+                aria-pressed={fmt.strike}
+                title={`Strikethrough (${modLabel}+Shift+X)`}
+                className={`${toolClass(fmt.strike)} line-through`}
+              >
+                S
               </button>
               <button
                 onMouseDown={keepFocus}

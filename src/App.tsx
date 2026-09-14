@@ -35,6 +35,7 @@ import { TableOfContents } from './components/TableOfContents';
 import { CommentPopover } from './components/CommentPopover';
 import { computeAnsweredCommentIds } from './lib/answered-comments';
 import { CommentForm, type EditTools } from './components/CommentForm';
+import { EMPTY_FORMAT_STATE } from './editor/blockCommands';
 import { Toolbar } from './components/Toolbar';
 import { TabBar } from './components/TabBar';
 import { FileExplorer } from './components/FileExplorer';
@@ -609,13 +610,7 @@ export default function App() {
   const editTools = useMemo<EditTools>(
     () => ({
       getState: () =>
-        liveEditorRef.current?.formatState() ?? {
-          block: 'text',
-          bold: false,
-          italic: false,
-          code: false,
-          link: false,
-        },
+        liveEditorRef.current?.formatState() ?? EMPTY_FORMAT_STATE,
       run: (cmd) => liveEditorRef.current?.format(cmd),
     }),
     [],

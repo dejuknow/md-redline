@@ -8,10 +8,11 @@ import type { SyntaxNode } from '@lezer/common';
  * editable in the margin (richMarkdown.ts), but a command on the line is the
  * quicker way to change a heading's level or turn a paragraph into a list,
  * on the Google Docs bindings: Mod-Shift-1..6 heading, Mod-Shift-0
- * paragraph, Mod-Shift-7 numbered list, Mod-Shift-8 bulleted list, plus
- * Mod-b and Mod-i for the inline marks. The same commands back the
- * formatting controls on the selection pill, which also read the state of
- * the selection (blockKindAt, inlineStateAt) to show what is already on.
+ * paragraph, Mod-Shift-7 numbered list, Mod-Shift-8 bulleted list,
+ * Mod-Shift-9 task list, plus Mod-b, Mod-i and Mod-Shift-x for the inline
+ * marks. The same commands back the formatting controls on the selection
+ * pill, which also read the state of the selection (formatStateAt) to show
+ * what is already on.
  */
 
 export type BlockKind =
@@ -24,32 +25,47 @@ export type BlockKind =
   | 'h6'
   | 'bullet'
   | 'ordered'
-  | 'quote';
-export type InlineKind = 'bold' | 'italic' | 'code';
+  | 'task'
+  | 'quote'
+  | 'codeblock';
+export type InlineKind = 'bold' | 'italic' | 'strike' | 'code';
 export type FormatCommand = BlockKind | InlineKind | 'link';
 
 export interface FormatState {
   block: BlockKind;
   bold: boolean;
   italic: boolean;
+  strike: boolean;
   code: boolean;
   /** The selection sits inside a link; the link command then edits its URL. */
   link: boolean;
 }
 
+export const EMPTY_FORMAT_STATE: FormatState = {
+  block: 'text',
+  bold: false,
+  italic: false,
+  strike: false,
+  code: false,
+  link: false,
+};
+
 // A line's leading block syntax: indentation, then a list marker (with an
 // optional task box) or a heading's hashes or a quote chevron.
-const LEAD = /^(\s*)(?:([-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?|(#{1,6})\s+|(>)\s?)?/;
+const LEAD = /^(\s*)(?:([-*+]|\d+[.)])\s+(\[[ xX]\]\s+)?|(#{1,6})\s+|(>)\s?)?/;
 
 function selectedLines(state: EditorState) {
   const { doc } = state;
-  const lines = new Map<number, { from: number; text: string }>();
+  const lines = new Map<number, { from: number; to: number; text: string }>();
   for (const r of state.selection.ranges) {
     const a = doc.lineAt(r.from).number;
-    const b = doc.lineAt(r.to).number;
+    // A selection that ends at the start of a line does not include that
+    // line: the drag stopped at the previous line's end.
+    const end = r.to > r.from && doc.lineAt(r.to).from === r.to ? r.to - 1 : r.to;
+    const b = doc.lineAt(end).number;
     for (let n = a; n <= b; n++) {
       const line = doc.line(n);
-      lines.set(line.from, { from: line.from, text: line.text });
+      lines.set(line.from, { from: line.from, to: line.to, text: line.text });
     }
   }
   return [...lines.values()];
@@ -80,17 +96,25 @@ function allLinesHave(state: EditorState, test: (m: RegExpExecArray | null) => b
   return lines.length > 0 && lines.every((l) => test(LEAD.exec(l.text)));
 }
 
-const isBullet = (m: RegExpExecArray | null) => Boolean(m?.[2] && /^[-*+]$/.test(m[2]));
+const isTask = (m: RegExpExecArray | null) => Boolean(m?.[3]);
+const isBullet = (m: RegExpExecArray | null) =>
+  Boolean(m?.[2] && /^[-*+]$/.test(m[2]) && !isTask(m));
 const isOrdered = (m: RegExpExecArray | null) => Boolean(m?.[2] && /^\d+[.)]$/.test(m[2]));
-const isQuote = (m: RegExpExecArray | null) => Boolean(m?.[4]);
+const isQuote = (m: RegExpExecArray | null) => Boolean(m?.[5]);
 
 /** A list toggle: lines already in that kind of list become plain. */
 export const toggleList =
-  (kind: 'bullet' | 'ordered'): Command =>
+  (kind: 'bullet' | 'ordered' | 'task'): Command =>
   (view) => {
-    if (allLinesHave(view.state, kind === 'bullet' ? isBullet : isOrdered))
-      return setBlock(view, () => '');
-    return setBlock(view, (i) => (kind === 'bullet' ? '- ' : `${i + 1}. `));
+    const test = kind === 'bullet' ? isBullet : kind === 'ordered' ? isOrdered : isTask;
+    if (allLinesHave(view.state, test)) return setBlock(view, () => '');
+    const marker =
+      kind === 'bullet'
+        ? () => '- '
+        : kind === 'task'
+          ? () => '- [ ] '
+          : (i: number) => `${i + 1}. `;
+    return setBlock(view, marker);
   };
 
 export const toggleQuote: Command = (view) => {
@@ -98,11 +122,59 @@ export const toggleQuote: Command = (view) => {
   return setBlock(view, () => '> ');
 };
 
+const CODE_BLOCKS = new Set(['FencedCode', 'CodeBlock']);
+
+/** The innermost node named in `names` that covers the whole selection. */
+function enclosing(state: EditorState, names: string | Set<string>): SyntaxNode | null {
+  const test = typeof names === 'string' ? (n: string) => n === names : (n: string) => names.has(n);
+  const { from, to } = state.selection.main;
+  for (let n: SyntaxNode | null = syntaxTree(state).resolveInner(from, 1); n; n = n.parent) {
+    if (test(n.name) && n.from <= from && n.to >= to) return n;
+  }
+  return null;
+}
+
+/**
+ * Fence the selected lines as a code block, or, inside a fenced block, drop
+ * its fences. The lines' text is kept as it is: code is verbatim.
+ */
+export const toggleCodeBlock: Command = (view) => {
+  const { state } = view;
+  const block = enclosing(state, CODE_BLOCKS);
+  if (block) {
+    if (block.name !== 'FencedCode') return false;
+    const open = state.doc.lineAt(block.from);
+    const close = state.doc.lineAt(block.to);
+    if (open.number === close.number) return false;
+    view.dispatch({
+      changes: [
+        { from: open.from, to: Math.min(open.to + 1, state.doc.length), insert: '' },
+        { from: Math.max(close.from - 1, 0), to: close.to, insert: '' },
+      ],
+      userEvent: 'input.format',
+    });
+    return true;
+  }
+  const lines = selectedLines(state);
+  const first = lines[0];
+  const last = lines[lines.length - 1];
+  view.dispatch({
+    changes: [
+      { from: first.from, insert: '```\n' },
+      { from: last.to, insert: '\n```' },
+    ],
+    userEvent: 'input.format',
+  });
+  return true;
+};
+
 /** What the line under the selection's head is, for the block picker. */
 export function blockKindAt(state: EditorState): BlockKind {
+  if (enclosing(state, CODE_BLOCKS)) return 'codeblock';
   const m = LEAD.exec(state.doc.lineAt(state.selection.main.head).text);
   if (!m) return 'text';
-  if (m[3]) return `h${m[3].length}` as BlockKind;
+  if (m[4]) return `h${m[4].length}` as BlockKind;
+  if (isTask(m)) return 'task';
   if (isBullet(m)) return 'bullet';
   if (isOrdered(m)) return 'ordered';
   if (isQuote(m)) return 'quote';
@@ -112,43 +184,39 @@ export function blockKindAt(state: EditorState): BlockKind {
 const INLINE_NODE: Record<InlineKind, string> = {
   bold: 'StrongEmphasis',
   italic: 'Emphasis',
+  strike: 'Strikethrough',
   code: 'InlineCode',
 };
-const MARK_NODES = new Set(['EmphasisMark', 'CodeMark']);
+const INLINE_MARK: Record<InlineKind, string> = {
+  bold: '**',
+  italic: '_',
+  strike: '~~',
+  code: '`',
+};
+const MARK_NODES = new Set(['EmphasisMark', 'StrikethroughMark', 'CodeMark']);
 
-/** The innermost node named `name` that covers the whole selection. */
-function enclosing(state: EditorState, name: string): SyntaxNode | null {
-  const { from, to } = state.selection.main;
-  for (let n: SyntaxNode | null = syntaxTree(state).resolveInner(from, 1); n; n = n.parent) {
-    if (n.name === name && n.from <= from && n.to >= to) return n;
-  }
-  return null;
-}
-
-export function inlineStateAt(state: EditorState): Omit<FormatState, 'block'> {
+export function formatStateAt(state: EditorState): FormatState {
   return {
+    block: blockKindAt(state),
     bold: enclosing(state, 'StrongEmphasis') !== null,
     italic: enclosing(state, 'Emphasis') !== null,
+    strike: enclosing(state, 'Strikethrough') !== null,
     code: enclosing(state, 'InlineCode') !== null,
     link: enclosing(state, 'Link') !== null,
   };
 }
 
-export function formatStateAt(state: EditorState): FormatState {
-  return { block: blockKindAt(state), ...inlineStateAt(state) };
-}
-
 /**
- * Wrap the selection (or the word at the caret) in `mark`, or unwrap when it
- * already is: a selection inside a bold, italic or code span drops that
- * span's marks wherever they are, and one that carries the marks itself
- * (inside or just outside its edges) drops those.
+ * Wrap the selection (or the word at the caret) in the kind's mark, or
+ * unwrap when it already is: a selection inside a bold, italic, struck or
+ * code span drops that span's marks wherever they are, and one that carries
+ * the marks itself (inside or just outside its edges) drops those.
  */
 export const toggleInline =
-  (mark: string): Command =>
+  (kind: InlineKind): Command =>
   (view) => {
     const { state } = view;
-    const kind: InlineKind = mark === '**' ? 'bold' : mark === '`' ? 'code' : 'italic';
+    const mark = INLINE_MARK[kind];
     const span = enclosing(state, INLINE_NODE[kind]);
     if (span) {
       const marks: { from: number; to: number }[] = [];
@@ -245,18 +313,28 @@ const HEADING_LEVEL: Record<string, number> = { text: 0, h1: 1, h2: 2, h3: 3, h4
 export function runFormat(view: EditorView, cmd: FormatCommand): boolean {
   switch (cmd) {
     case 'bold':
-      return toggleInline('**')(view);
     case 'italic':
-      return toggleInline('_')(view);
+    case 'strike':
     case 'code':
-      return toggleInline('`')(view);
+      return toggleInline(cmd)(view);
     case 'link':
       return insertLink(view);
+  }
+  // A block command picked from inside a code block first lifts the lines
+  // out of the fence; the syntax it adds would otherwise be code.
+  if (blockKindAt(view.state) === 'codeblock') {
+    toggleCodeBlock(view);
+    if (cmd === 'codeblock') return true;
+  }
+  switch (cmd) {
     case 'bullet':
     case 'ordered':
+    case 'task':
       return toggleList(cmd)(view);
     case 'quote':
       return toggleQuote(view);
+    case 'codeblock':
+      return toggleCodeBlock(view);
     default:
       return setHeading(HEADING_LEVEL[cmd] ?? 0)(view);
   }
@@ -274,8 +352,10 @@ export function blockCommands(): Extension {
       { key: 'Mod-Shift-6', run: setHeading(6) },
       { key: 'Mod-Shift-7', run: toggleList('ordered') },
       { key: 'Mod-Shift-8', run: toggleList('bullet') },
-      { key: 'Mod-b', run: toggleInline('**') },
-      { key: 'Mod-i', run: toggleInline('_') },
+      { key: 'Mod-Shift-9', run: toggleList('task') },
+      { key: 'Mod-b', run: toggleInline('bold') },
+      { key: 'Mod-i', run: toggleInline('italic') },
+      { key: 'Mod-Shift-x', run: toggleInline('strike') },
     ]),
   );
 }

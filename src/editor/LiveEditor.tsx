@@ -1,13 +1,40 @@
-import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, type RefObject } from 'react';
-import { Compartment, EditorState, StateEffect, StateField, Transaction, type Text } from '@codemirror/state';
-import { Decoration, type DecorationSet, EditorView, keymap, drawSelection } from '@codemirror/view';
+import {
+  forwardRef,
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  type RefObject,
+} from 'react';
+import {
+  Compartment,
+  EditorState,
+  StateEffect,
+  StateField,
+  Transaction,
+  type Text,
+} from '@codemirror/state';
+import {
+  Decoration,
+  type DecorationSet,
+  EditorView,
+  keymap,
+  drawSelection,
+} from '@codemirror/view';
 import { history, historyKeymap, defaultKeymap, indentWithTab } from '@codemirror/commands';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { languages } from '@codemirror/language-data';
 import { syntaxHighlighting, HighlightStyle } from '@codemirror/language';
 import { tags as t } from '@lezer/highlight';
 import { MARKER_ONLY_LINE, richMarkdown, setFocus } from './richMarkdown';
-import { blockCommands, formatStateAt, runFormat, type FormatCommand, type FormatState } from './blockCommands';
+import {
+  blockCommands,
+  EMPTY_FORMAT_STATE,
+  formatStateAt,
+  runFormat,
+  type FormatCommand,
+  type FormatState,
+} from './blockCommands';
 import { blockWidgets, blockWidgetsField, richContext, type RichContext } from './blockWidgets';
 import {
   commentLayer,
@@ -94,7 +121,10 @@ const paintedSelectionField = StateField.define<DecorationSet>({
       if (e.is(paintedSelection)) {
         return e.value
           ? Decoration.set([
-              Decoration.mark({ tagName: 'mark', class: SELECTION_MARK_CLASS }).range(e.value.from, e.value.to),
+              Decoration.mark({ tagName: 'mark', class: SELECTION_MARK_CLASS }).range(
+                e.value.from,
+                e.value.to,
+              ),
             ])
           : Decoration.none;
       }
@@ -180,7 +210,8 @@ function caretForViewport(view: EditorView, scrollEl: HTMLElement): number {
   const top = scrollEl.getBoundingClientRect().top;
   const first = view.lineBlockAtHeight(top - view.documentTop);
   let line = doc.lineAt(first.from);
-  if (view.documentTop + first.top < top - 1 && line.number < doc.lines) line = doc.line(line.number + 1);
+  if (view.documentTop + first.top < top - 1 && line.number < doc.lines)
+    line = doc.line(line.number + 1);
   const covered: Array<{ from: number; to: number }> = [];
   view.state.field(blockWidgetsField).between(0, doc.length, (from, to) => {
     covered.push({ from, to });
@@ -319,8 +350,8 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
     sentCommentIds,
     mermaidSvgMap,
     onHighlightsPainted,
-  scrollContainerRef,
-  initialAnchor,
+    scrollContainerRef,
+    initialAnchor,
     keepLineBreaks,
     onOpenMermaidFullscreen,
     searchQuery,
@@ -517,7 +548,12 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
   useEffect(() => {
     viewRef.current?.dispatch({
       effects: contextCompartment.current.reconfigure(
-        richContext.of({ filePath, mermaidSvgMap, keepLineBreaks, onOpenMermaidFullscreen: stableExpand }),
+        richContext.of({
+          filePath,
+          mermaidSvgMap,
+          keepLineBreaks,
+          onOpenMermaidFullscreen: stableExpand,
+        }),
       ),
     });
   }, [filePath, mermaidSvgMap, keepLineBreaks, stableExpand]);
@@ -588,7 +624,10 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
       let block = view.lineBlockAtHeight(top - view.documentTop);
       // A blank line straddling the edge has no counterpart in the rendered
       // view; anchor on the first line below it that does.
-      while (block.to < view.state.doc.length && view.state.doc.lineAt(block.from).text.trim() === '') {
+      while (
+        block.to < view.state.doc.length &&
+        view.state.doc.lineAt(block.from).text.trim() === ''
+      ) {
         block = view.lineBlockAt(block.to + 1);
       }
       const markers = markerRanges(view.state.doc.toString());
@@ -626,7 +665,10 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
       // Reveal, do not relocate: an anchor already on screen stays where it
       // is (and so does the caret); one off screen comes in by the nearest
       // edge with a margin, the same rule the rendered view applies.
-      if (r) view.dispatch({ effects: EditorView.scrollIntoView(r.from, { y: 'nearest', yMargin: 96 }) });
+      if (r)
+        view.dispatch({
+          effects: EditorView.scrollIntoView(r.from, { y: 'nearest', yMargin: 96 }),
+        });
     },
     selectSentence: () => {
       const view = viewRef.current;
@@ -635,7 +677,9 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
       if (!main.empty) return true;
       const line = view.state.doc.lineAt(main.head);
       // Skip the block's own syntax so the selection is prose, not markup.
-      const lead = /^(\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?|#{1,6}\s+|>\s?)?/.exec(line.text)?.[0].length ?? 0;
+      const lead =
+        /^(\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?|#{1,6}\s+|>\s?)?/.exec(line.text)?.[0].length ??
+        0;
       const text = line.text.slice(lead);
       const at = Math.max(0, main.head - line.from - lead);
       let start = 0;
@@ -653,7 +697,9 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
       while (start < end && /\s/.test(text[start])) start++;
       while (end > start && /\s/.test(text[end - 1])) end--;
       if (end <= start) return false;
-      view.dispatch({ selection: { anchor: line.from + lead + start, head: line.from + lead + end } });
+      view.dispatch({
+        selection: { anchor: line.from + lead + start, head: line.from + lead + end },
+      });
       return true;
     },
     focus: () => viewRef.current?.focus(),
@@ -665,12 +711,12 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
       runFormat(view, cmd);
     },
     formatState: () =>
-      viewRef.current
-        ? formatStateAt(viewRef.current.state)
-        : { block: 'text', bold: false, italic: false, code: false, link: false },
+      viewRef.current ? formatStateAt(viewRef.current.state) : EMPTY_FORMAT_STATE,
     getHeadings: () => (viewRef.current ? headingsFor(viewRef.current.state) : []),
     activeHeadingId: (scrollEl) =>
-      viewRef.current ? activeHeadingAt(viewRef.current, headingsFor(viewRef.current.state), scrollEl) : null,
+      viewRef.current
+        ? activeHeadingAt(viewRef.current, headingsFor(viewRef.current.state), scrollEl)
+        : null,
     scrollToHeading: (id) => {
       const view = viewRef.current;
       if (!view) return;

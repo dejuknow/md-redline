@@ -1917,10 +1917,16 @@ holds focus. The page does not move.
 Block structure can be changed by command as well as by editing the markers
 themselves (below): `blockCommands.ts` binds
 `Cmd+Shift+1`..`6` to set the heading level of every selected line,
-`Cmd+Shift+0` to make them paragraphs, `Cmd+Shift+7` / `Cmd+Shift+8` to
-toggle a numbered / bulleted list (lines already in that kind of list go
-plain), each replacing whatever leading syntax the line had (a list marker
-with its task box, hashes, or a quote chevron; indentation is kept).
+`Cmd+Shift+0` to make them paragraphs, `Cmd+Shift+7` / `Cmd+Shift+8` /
+`Cmd+Shift+9` to toggle a numbered / bulleted / task list (lines already in
+that kind of list go plain), each replacing whatever leading syntax the line
+had (a list marker with its task box, hashes, or a quote chevron;
+indentation is kept). A selection that ends at the start of a line does not
+include that line. `Cmd+Shift+X` strikes through. Quote and Code block have
+no shortcut and live in the pill's block picker: Code block fences the
+selected lines (verbatim) or, inside a fenced block, drops its fences, and
+any other block kind picked inside a fenced block lifts the lines out first
+(`toggleCodeBlock`, `runFormat`).
 `Cmd+B` / `Cmd+I` wrap the selection or the word at the caret in `**` / `_`,
 or unwrap it when the marks are already there, inside or just outside the
 selection, or when the selection sits anywhere inside a bold or italic span
@@ -1928,11 +1934,12 @@ selection, or when the selection sits anywhere inside a bold or italic span
 controls on the selection pill while editing: `CommentForm` takes
 `editTools` (`getState` / `run`, wired in `App.tsx` to
 `LiveEditorHandle.format` / `formatState`) and, when given, draws after the
-Comment action and overflow a divider, Bold, Italic, Code and Link buttons
-(`aria-pressed` from `formatStateAt`, which reads the syntax tree around the
-selection) and a block picker (`data-testid="block-picker"`) naming the
-block kind under the selection and opening a menu of Text, Heading 1 to 6,
-the two lists and Quote with their shortcuts. Every control prevents
+Comment action and overflow a divider, Bold, Italic, Strikethrough, Code
+and Link buttons (`aria-pressed` from `formatStateAt`, which reads the
+syntax tree around the selection) and a block picker
+(`data-testid="block-picker"`) naming the block kind under the selection
+and opening a menu of Text, Heading 1 to 6, Bulleted, Numbered and Task
+list, Quote and Code block with their shortcuts. Every control prevents
 mousedown focus, so the editor keeps focus and its selection and the pill
 stays up for the next action; the state is re-read after each command. With
 the cluster present the template chips fold into the overflow. Link wraps
@@ -2175,8 +2182,8 @@ with no focus chip present to explain why or restore them. Toggle the explorer
 |------|--------|
 | `Cmd+Shift+E` | Toggle edit mode (rendered view, diff off; works from inside the editor) |
 | `Cmd+Shift+1`..`6` / `Cmd+Shift+0` | Edit mode: heading level / paragraph for the selected lines |
-| `Cmd+Shift+7` / `Cmd+Shift+8` | Edit mode: toggle numbered / bulleted list |
-| `Cmd+B` / `Cmd+I` | Edit mode, editor focused: bold / italic (elsewhere `Cmd+B` toggles the file explorer) |
+| `Cmd+Shift+7` / `Cmd+Shift+8` / `Cmd+Shift+9` | Edit mode: toggle numbered / bulleted / task list |
+| `Cmd+B` / `Cmd+I` / `Cmd+Shift+X` | Edit mode, editor focused: bold / italic / strikethrough (elsewhere `Cmd+B` toggles the file explorer) |
 | `N` / `J` | Next comment |
 | `P` / `K` | Previous comment |
 | `Cmd+Enter` | Start commenting on selection (or commit the open block when editing) |
