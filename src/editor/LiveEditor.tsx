@@ -159,17 +159,32 @@ function restoreAnchor(
   const prev = scrollEl.style.scrollBehavior;
   scrollEl.style.scrollBehavior = 'auto';
   if (host) host.style.minHeight = `${anchor.contentHeight}px`;
-  scrollEl.scrollTop = anchor.scrollTop;
   // `measure` is CodeMirror's synchronous layout pass: not in the public
   // typings, but it is what requestMeasure schedules. Each pass renders the
   // lines at the current estimate and replaces their estimates, so a few
   // passes converge before anything is painted.
   const measure = () => (view as unknown as { measure?: () => void }).measure?.();
+  // CodeMirror guesses the height of every line it has never drawn, so the
+  // document above the target is only an estimate, and correcting for it
+  // leaves the target up to a pixel off where the rendered view had it (a
+  // visible half-pixel flip on a retina screen). Walking the scroller down to
+  // the target a window at a time, with a layout pass at each stop, measures
+  // every line above it: both views then share one geometry and the rendered
+  // view's own scroll offset puts the line exactly in place. Bounded so a
+  // very long document costs at most a few dozen passes before its first paint.
+  const windowStep = Math.max(scrollEl.clientHeight, 200);
+  for (let y = 0, passes = 0; y < anchor.scrollTop && passes < 40; y += windowStep, passes += 1) {
+    scrollEl.scrollTop = y;
+    measure();
+  }
+  scrollEl.scrollTop = anchor.scrollTop;
   measure();
   for (let i = 0; i < 6; i++) {
     const pos = Math.min(raw, view.state.doc.length);
     const d = lineTextTop(view, pos) - scrollEl.getBoundingClientRect().top - anchor.offset;
-    if (Math.abs(d) <= 1) break;
+    // Sub-pixel: the container rounds scrollTop to device pixels, so a
+    // residual smaller than that cannot be corrected and the loop stops.
+    if (Math.abs(d) < 0.25) break;
     scrollEl.scrollTop += d;
     measure();
   }

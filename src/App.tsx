@@ -1309,7 +1309,14 @@ export default function App() {
   );
 
   const densityEnabled = railCapable;
-  const commentTicks = useCommentTicks(containerRef, comments, densityEnabled, highlightPaintTick);
+  const commentTicks = useCommentTicks(
+    containerRef,
+    comments,
+    densityEnabled,
+    highlightPaintTick,
+    measureEditorAnchors,
+    pageRef as RefObject<HTMLElement | null>,
+  );
 
   // Toast when an agent rewrite (or any edit) orphans comments. Debounce so
   // rapid successive edits collapse into one notification. Use refs — not

@@ -292,6 +292,16 @@ export const MarkdownViewer = memo(
       // DOMPurify provides a second layer in case of a remark/rehype bypass.
       container.innerHTML = sanitizeRenderedMarkdown(html);
 
+      // The typography plugin zeroes the last block's bottom margin
+      // (`.prose > :last-child`). Edit mode ends with the file's trailing
+      // newline drawn as one blank source line, so an empty sentinel keeps
+      // the last block's own margin here and both modes end at the same
+      // height: same maximum scroll, same sticky rail position at the bottom.
+      const end = document.createElement('div');
+      end.setAttribute('data-prose-end', '');
+      end.setAttribute('aria-hidden', 'true');
+      container.appendChild(end);
+
       // --- Heading IDs ---
       assignHeadingIds(container);
 
