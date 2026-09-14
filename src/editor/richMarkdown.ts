@@ -1,6 +1,7 @@
 import {
   type EditorState,
   type Extension,
+  type Line,
   type Range,
   type Text,
 } from '@codemirror/state';
@@ -62,9 +63,11 @@ function selectionLines(state: EditorState): Set<number> {
 
 class BulletWidget extends WidgetType {
   toDOM() {
+    // The disc is drawn by CSS (::before) so it can be sized and placed like
+    // the rendered view's list marker rather than a text glyph.
     const s = document.createElement('span');
     s.className = 'cm-md-bullet';
-    s.textContent = '•';
+    s.setAttribute('aria-hidden', 'true');
     return s;
   }
   eq() {
@@ -82,10 +85,16 @@ class CheckboxWidget extends WidgetType {
     this.checked = checked;
   }
   toDOM() {
-    const s = document.createElement('span');
-    s.className = `cm-md-checkbox${this.checked ? ' is-checked' : ''}`;
-    s.setAttribute('aria-hidden', 'true');
-    return s;
+    // The same disabled native checkbox the rendered view draws, so the two
+    // modes share the platform's exact box, tick and colours.
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.disabled = true;
+    input.checked = this.checked;
+    input.className = 'cm-md-checkbox';
+    input.setAttribute('aria-hidden', 'true');
+    input.tabIndex = -1;
+    return input;
   }
   eq(other: CheckboxWidget) {
     return other.checked === this.checked;
@@ -101,7 +110,9 @@ class IndentWidget extends WidgetType {
   toDOM() {
     const s = document.createElement('span');
     s.className = 'cm-md-indent';
-    s.style.width = `${this.depth * 1.625}em`;
+    // Each rendered level is the nested list's 1.625em padding plus the
+    // item's own 0.375em.
+    s.style.width = `${this.depth * 2}em`;
     return s;
   }
   eq(other: IndentWidget) {
@@ -149,9 +160,11 @@ export function buildRichDecorations(view: EditorView): DecorationSet {
   const active = state.field(focusField) ? selectionLines(state) : new Set<number>();
   const decos: Range<Decoration>[] = [];
   // Ranges swallowed by a block widget; nothing inside them gets decorated.
-  const replaced: Array<{ from: number; to: number }> = [];
-  state.field(blockWidgetsField).between(0, state.doc.length, (from, to) => {
-    replaced.push({ from, to });
+  // The widget's kind still matters to the lines around it (see kindOf).
+  const replaced: Array<{ from: number; to: number; kind: string }> = [];
+  state.field(blockWidgetsField).between(0, state.doc.length, (from, to, value) => {
+    const widget = value.spec.widget as { kind?: string } | undefined;
+    replaced.push({ from, to, kind: widget?.kind ?? 'block' });
   });
   const inReplaced = (pos: number) => replaced.some((r) => pos >= r.from && pos < r.to);
   const onActiveLine = (pos: number) => active.has(state.doc.lineAt(pos).number);
@@ -177,7 +190,30 @@ export function buildRichDecorations(view: EditorView): DecorationSet {
   const fmRange = fm ? { from: state.doc.line(fm.from).from, to: state.doc.line(fm.to).to } : null;
   if (fm) for (let n = fm.from; n <= fm.to; n++) addLineClass(state.doc.line(n).from, 'cm-md-frontmatter');
 
-  for (const { from, to } of view.visibleRanges) {
+  // CodeMirror keeps the line under each selection range rendered even when
+  // it has scrolled far out of the viewport, but visibleRanges never
+  // includes it. Left undecorated, a heading there drops to a plain line's
+  // height and every line below it shifts by the difference.
+  const ranges = view.visibleRanges.map((r) => ({ from: r.from, to: r.to }));
+  for (const r of state.selection.ranges) {
+    ranges.push({ from: state.doc.lineAt(r.from).from, to: state.doc.lineAt(r.to).to });
+  }
+  // Two lines of context on each side: the neighbour classes below look two
+  // lines back (heading, blank, quote) and one line ahead.
+  const contextLines = 2;
+  ranges.sort((a, b) => a.from - b.from);
+  const merged: { from: number; to: number }[] = [];
+  for (const r of ranges) {
+    const fromLine = state.doc.lineAt(r.from).number;
+    const toLine = state.doc.lineAt(r.to).number;
+    const from = state.doc.line(Math.max(1, fromLine - contextLines)).from;
+    const to = state.doc.line(Math.min(state.doc.lines, toLine + contextLines)).to;
+    const last = merged[merged.length - 1];
+    if (last && from <= last.to + 1) last.to = Math.max(last.to, to);
+    else merged.push({ from, to });
+  }
+
+  for (const { from, to } of merged) {
     tree.iterate({
       from,
       to,
@@ -194,6 +230,24 @@ export function buildRichDecorations(view: EditorView): DecorationSet {
         }
         if (name === 'FencedCode') {
           addLineClassRange(n.from, n.to, 'cm-md-code');
+          const info = node.getChild('CodeInfo');
+          if (info && state.sliceDoc(info.from, info.to).trim() === 'mermaid') {
+            addLineClassRange(n.from, n.to, 'cm-md-mermaid');
+          }
+          // The rendered pre sets its strut at 0.875em but the code inside
+          // at text-sm (0.875rem, 1.25rem line height). The line carries the
+          // strut; this mark gives the text the code element's own metrics.
+          const codeText = node.getChild('CodeText');
+          if (codeText) {
+            for (let pos = codeText.from; pos <= codeText.to; ) {
+              const line = state.doc.lineAt(pos);
+              const from = Math.max(line.from, codeText.from);
+              const to = Math.min(line.to, codeText.to);
+              if (to > from) decos.push(Decoration.mark({ class: 'cm-md-code-text' }).range(from, to));
+              if (line.to >= codeText.to) break;
+              pos = line.to + 1;
+            }
+          }
           addLineClass(n.from, 'cm-md-fence');
           addLineClass(n.from, 'cm-md-fence-open');
           addLineClass(n.to, 'cm-md-fence');
@@ -211,7 +265,23 @@ export function buildRichDecorations(view: EditorView): DecorationSet {
         // ---- Line-level classes ----
         const h = /^ATXHeading(\d)$/.exec(name) ?? /^SetextHeading(\d)$/.exec(name);
         if (h) addLineClass(n.from, `cm-md-h${h[1]}`);
-        if (name === 'Blockquote') addLineClassRange(n.from, n.to, 'cm-md-quote');
+        if (name === 'Blockquote') {
+          addLineClassRange(n.from, n.to, 'cm-md-quote');
+          // The rendered quote opens and closes with curly quotes. Marking
+          // the first and last lines' text (not the lines) puts the CSS
+          // glyph in the same text run, so it kerns like the rendered one.
+          const textFrom = (line: Line) => {
+            const m = /^\s*>\s?/.exec(line.text);
+            return line.from + (m ? m[0].length : 0);
+          };
+          const first = state.doc.lineAt(n.from);
+          let last = state.doc.lineAt(n.to);
+          if (last.number > first.number && !/^\s*>/.test(last.text)) last = state.doc.line(last.number - 1);
+          const a = textFrom(first);
+          if (a < first.to) decos.push(Decoration.mark({ class: 'cm-md-quote-open' }).range(a, first.to));
+          const b = textFrom(last);
+          if (b < last.to) decos.push(Decoration.mark({ class: 'cm-md-quote-close' }).range(b, last.to));
+        }
         if (name === 'ListItem') {
           addLineClass(n.from, 'cm-md-li');
           const mark = node.getChild('ListMark');
@@ -255,8 +325,10 @@ export function buildRichDecorations(view: EditorView): DecorationSet {
           } else if (/\d/.test(text)) {
             // The number stays editable text but sits in the same gutter the
             // rendered view's counter uses.
-            const end = state.sliceDoc(n.to, n.to + 1) === ' ' ? n.to + 1 : n.to;
-            decos.push(Decoration.mark({ class: 'cm-md-num' }).range(n.from, end));
+            decos.push(Decoration.mark({ class: 'cm-md-num' }).range(n.from, n.to));
+            // The space after the number is the gutter's job; hide it so the
+            // text starts at the gutter edge like the rendered counter's.
+            if (state.sliceDoc(n.to, n.to + 1) === ' ') decos.push(Decoration.replace({}).range(n.to, n.to + 1));
           }
         } else if (name === 'TaskMarker') {
           if (hidden) {
@@ -282,12 +354,119 @@ export function buildRichDecorations(view: EditorView): DecorationSet {
     });
   }
 
+  addContextClasses(state, merged, replaced, lineDecos, addLineClass);
+
   for (const [pos, classes] of lineDecos) {
     if (inReplaced(pos)) continue;
     decos.push(lineClass(classes.join(' ')).range(pos));
   }
 
   return Decoration.set(decos, true);
+}
+
+/** What a line is, as far as the spacing between blocks is concerned. */
+type LineKind =
+  | { t: 'edge' }
+  | { t: 'h'; level: number }
+  | { t: 'li'; depth: number }
+  | { t: 'quote' | 'code' | 'mermaid' | 'table' | 'image' | 'block' | 'blank' | 'marker' | 'frontmatter' | 'text' };
+
+const MARKER_ONLY_LINE = /^\s*<!-- @comment\{.*\} -->\s*$/;
+
+/**
+ * Spacing between blocks in the rendered view comes from collapsing margins,
+ * so a line's padding here depends on what precedes and follows it: the blank
+ * line after an h2 is the heading's margin, not a paragraph gap; a list's
+ * first item carries no top padding; a quote's last line pads the bottom.
+ * These are read from the document rather than from CSS sibling selectors
+ * because CodeMirror renders only a window of lines, and the first line in
+ * that window has no previous sibling in the DOM. A line that is only a
+ * comment marker (drawn at zero height) is transparent to its neighbours.
+ */
+function addContextClasses(
+  state: EditorState,
+  ranges: readonly { from: number; to: number }[],
+  replaced: readonly { from: number; to: number; kind: string }[],
+  lineDecos: ReadonlyMap<number, string[]>,
+  addLineClass: (pos: number, cls: string) => void,
+) {
+  const { doc } = state;
+  const kinds = new Map<number, LineKind>();
+  const kindOf = (n: number): LineKind => {
+    if (n < 1 || n > doc.lines) return { t: 'edge' };
+    const cached = kinds.get(n);
+    if (cached) return cached;
+    const line = doc.line(n);
+    let kind: LineKind = { t: 'text' };
+    const rep = replaced.find((r) => line.from >= r.from && line.from < r.to);
+    const classes = lineDecos.get(line.from) ?? [];
+    const heading = classes.map((c) => /^cm-md-h(\d)$/.exec(c)).find(Boolean);
+    if (rep) kind = { t: rep.kind as 'table' | 'image' | 'mermaid' | 'block' };
+    else if (heading) kind = { t: 'h', level: Number(heading[1]) };
+    else if (classes.includes('cm-md-li')) {
+      const indent = classes.map((c) => /^cm-md-indent-(\d)$/.exec(c)).find(Boolean);
+      kind = { t: 'li', depth: indent ? Number(indent[1]) : 0 };
+    } else if (classes.includes('cm-md-quote')) kind = { t: 'quote' };
+    else if (classes.includes('cm-md-mermaid')) kind = { t: 'mermaid' };
+    else if (classes.includes('cm-md-code')) kind = { t: 'code' };
+    else if (classes.includes('cm-md-source')) kind = { t: 'table' };
+    else if (classes.includes('cm-md-frontmatter')) kind = { t: 'frontmatter' };
+    else if (MARKER_ONLY_LINE.test(line.text)) kind = { t: 'marker' };
+    else if (line.text.trim() === '') kind = { t: 'blank' };
+    kinds.set(n, kind);
+    return kind;
+  };
+  // Nearest non-marker neighbour in either direction, with its line number.
+  const step = (n: number, dir: 1 | -1): { n: number; kind: LineKind } => {
+    let m = n + dir;
+    while (m >= 1 && m <= doc.lines && kindOf(m).t === 'marker') m += dir;
+    return { n: m, kind: kindOf(m) };
+  };
+  const isHeading = (k: LineKind, level?: number) => k.t === 'h' && (level === undefined || k.level === level);
+
+  for (const { from, to } of ranges) {
+    const first = doc.lineAt(from).number;
+    const last = doc.lineAt(to).number;
+    for (let n = first; n <= last; n++) {
+      const line = doc.line(n);
+      const k = kindOf(n);
+      if (k.t === 'blank') {
+        addLineClass(line.from, 'cm-md-blank');
+        const prev = step(n, -1).kind;
+        const next = step(n, 1).kind;
+        if (isHeading(prev, 2)) {
+          if (next.t !== 'table') addLineClass(line.from, 'cm-md-gap-h2');
+        } else if (isHeading(prev, 3)) {
+          if (next.t === 'mermaid') addLineClass(line.from, 'cm-md-gap-h3-mermaid');
+          else if (next.t !== 'table') addLineClass(line.from, 'cm-md-gap-h3');
+        } else if (prev.t === 'table' && !isHeading(next)) {
+          addLineClass(line.from, 'cm-md-gap-table');
+        }
+      } else if (isHeading(k, 3)) {
+        // The typography plugin's `h2 + *` rule: no top margin right after an h2.
+        const prev = step(n, -1);
+        if (prev.kind.t === 'blank' && isHeading(step(prev.n, -1).kind, 2)) addLineClass(line.from, 'cm-md-h3-flush');
+      } else if (k.t === 'quote') {
+        const prev = step(n, -1);
+        const next = step(n, 1).kind;
+        if (prev.kind.t !== 'quote') {
+          addLineClass(line.from, 'cm-md-quote-first');
+          const before = step(prev.n, -1).kind;
+          if (prev.kind.t === 'blank' && before.t === 'h' && before.level <= 3) {
+            addLineClass(line.from, 'cm-md-quote-after-heading');
+          }
+        }
+        if (next.t !== 'quote') addLineClass(line.from, 'cm-md-quote-last');
+      } else if (k.t === 'li') {
+        const prev = step(n, -1).kind;
+        const next = step(n, 1).kind;
+        if (prev.t !== 'li') addLineClass(line.from, 'cm-md-li-first');
+        if (next.t !== 'li') addLineClass(line.from, 'cm-md-li-last');
+        if (k.depth > 0 && prev.t === 'li' && prev.depth === 0) addLineClass(line.from, 'cm-md-li-nest-in');
+        if (k.depth > 0 && next.t === 'li' && next.depth === 0) addLineClass(line.from, 'cm-md-li-nest-out');
+      }
+    }
+  }
 }
 
 export function richMarkdown(): Extension {

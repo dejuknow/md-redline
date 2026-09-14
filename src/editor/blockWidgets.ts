@@ -110,6 +110,8 @@ class HtmlBlockWidget extends WidgetType {
  * source-order index so the host can look the diagram back up.
  */
 class MermaidWidget extends WidgetType {
+  /** Same discriminator HtmlBlockWidget carries; richMarkdown.ts reads it. */
+  readonly kind = 'mermaid';
   readonly svg: string;
   readonly source: string;
   readonly blockIndex: number;
