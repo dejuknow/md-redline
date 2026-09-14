@@ -52,11 +52,13 @@ const TABLE_LABEL: Record<TableCommand, string> = {
   'table-align-left': 'Align left',
   'table-align-center': 'Align center',
   'table-align-right': 'Align right',
+  'table-format': 'Format table',
 };
 const TABLE_GROUPS: TableCommand[][] = [
   ['table-row-above', 'table-row-below', 'table-col-left', 'table-col-right'],
   ['table-row-delete', 'table-col-delete'],
   ['table-align-left', 'table-align-center', 'table-align-right'],
+  ['table-format'],
 ];
 
 interface Props {

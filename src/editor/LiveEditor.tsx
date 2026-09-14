@@ -39,7 +39,7 @@ import {
   type FormatState,
 } from './blockCommands';
 import { blockWidgets, blockWidgetsField, richContext, type RichContext } from './blockWidgets';
-import { tableKeymap } from './tableCommands';
+import { flushTableFormat, tableAutoFormat, tableKeymap } from './tableCommands';
 import {
   commentLayer,
   activeCommentFacet,
@@ -592,6 +592,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
           richMarkdown(),
           blockCommands(),
           tableKeymap(),
+          tableAutoFormat,
           blockWidgets(),
           commentLayer(),
           paintedSelectionField,
@@ -687,6 +688,9 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
       cancelAnimationFrame(paintRaf);
       lineHandleRef.current?.destroy();
       lineHandleRef.current = null;
+      // An edited table is aligned before the view goes: the change reaches
+      // onChange and the save that follows the switch to the reading view.
+      flushTableFormat(view);
       view.destroy();
       viewRef.current = null;
     };

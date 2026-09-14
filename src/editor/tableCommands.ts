@@ -1,7 +1,8 @@
 import { EditorSelection, EditorState, Prec, type Extension } from '@codemirror/state';
-import { type Command, EditorView, keymap } from '@codemirror/view';
+import { type Command, EditorView, keymap, ViewPlugin, type ViewUpdate } from '@codemirror/view';
 import { syntaxTree } from '@codemirror/language';
 import type { SyntaxNode } from '@lezer/common';
+import { externalSync } from './sync';
 
 /**
  * Table editing on the source. A table under the caret is read from the
@@ -37,7 +38,8 @@ export type TableCommand =
   | 'table-col-delete'
   | 'table-align-left'
   | 'table-align-center'
-  | 'table-align-right';
+  | 'table-align-right'
+  | 'table-format';
 
 export const TABLE_COMMANDS: ReadonlySet<string> = new Set<TableCommand>([
   'table-row-above',
@@ -49,6 +51,7 @@ export const TABLE_COMMANDS: ReadonlySet<string> = new Set<TableCommand>([
   'table-align-left',
   'table-align-center',
   'table-align-right',
+  'table-format',
 ]);
 
 function tableNode(state: EditorState, pos: number): SyntaxNode | null {
@@ -92,6 +95,35 @@ function parseAligns(text: string): Align[] {
       if (s.startsWith(':')) return 'left';
       return 'none';
     });
+}
+
+/**
+ * The source range of one cell's text (trimmed) in the table holding
+ * `pos`, by row (header first) and column, or null. Lets a click on a
+ * rendered cell land the caret in that cell's source.
+ */
+export function tableCellRange(
+  state: EditorState,
+  pos: number,
+  row: number,
+  col: number,
+): { from: number; to: number } | null {
+  const table = tableNode(state, pos);
+  if (!table) return null;
+  let index = 0;
+  for (let child = table.firstChild; child; child = child.nextSibling) {
+    if (child.name !== 'TableHeader' && child.name !== 'TableRow') continue;
+    if (index === row) {
+      const cell = rowCells(child)[col];
+      if (!cell) return null;
+      const raw = state.sliceDoc(cell.from, cell.to);
+      const lead = raw.length - raw.trimStart().length;
+      const trail = raw.length - raw.trimEnd().length;
+      return { from: cell.from + lead, to: cell.to - trail };
+    }
+    index++;
+  }
+  return null;
 }
 
 /** The table holding `pos`, as a model, or null. */
@@ -216,6 +248,8 @@ export function runTableCommand(view: EditorView, cmd: TableCommand): boolean {
   const aligns = [...t.aligns];
   const empty = () => aligns.map(() => '');
   switch (cmd) {
+    case 'table-format':
+      return formatTable(view);
     case 'table-row-above': {
       // Nothing goes above the header; a new row there is the first body row.
       const at = Math.max(1, t.row);
@@ -292,6 +326,73 @@ export const tableNextRow: Command = (view) => {
   if (t.row + 1 >= rows.length) rows.push(t.aligns.map(() => ''));
   return commit(view, t, rows, t.aligns, { row: t.row + 1, col: t.col });
 };
+
+/**
+ * Re-aligns a table once the caret leaves it (or the editor loses focus),
+ * and only a table that was edited while the caret was inside: typing in a
+ * cell throws the columns out of line, and rewriting on every keystroke
+ * would move the caret and the columns under the reader's eyes. A table the
+ * caret merely passed through is never rewritten, so the file changes only
+ * where the person changed it. An edit that left the block no longer a
+ * table rewrites nothing. The unmount path (switching to the reading view)
+ * flushes it explicitly, since a destroyed view cannot dispatch.
+ */
+class TableAutoFormat {
+  private dirty: { from: number; to: number } | null = null;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private readonly view: EditorView;
+  constructor(view: EditorView) {
+    this.view = view;
+  }
+  update(u: ViewUpdate) {
+    if (this.dirty && u.docChanged) {
+      this.dirty = {
+        from: u.changes.mapPos(this.dirty.from, -1),
+        to: u.changes.mapPos(this.dirty.to, 1),
+      };
+    }
+    const head = u.state.selection.main.head;
+    if (u.docChanged && !u.transactions.some((tr) => tr.annotation(externalSync))) {
+      const t = tableAt(u.state, head);
+      if (t) this.dirty = { from: t.from, to: t.to };
+    }
+    if (!this.dirty) return;
+    const left = head < this.dirty.from || head > this.dirty.to;
+    const blurred = u.focusChanged && !u.view.hasFocus;
+    // Dispatching inside an update is not allowed; the flush is deferred.
+    if ((left || blurred) && this.timer === null) {
+      this.timer = setTimeout(() => {
+        this.timer = null;
+        this.flush();
+      }, 0);
+    }
+  }
+  /** Write the edited table back aligned, if it is still a table and is
+   *  not aligned already. Safe to call at any time outside an update. */
+  flush() {
+    const d = this.dirty;
+    this.dirty = null;
+    if (!d) return;
+    const t = tableAt(this.view.state, Math.min(d.from, this.view.state.doc.length));
+    if (!t || t.to < d.from || t.from > d.to) return;
+    const { text } = serializeTable(t.rows, t.aligns);
+    if (text === this.view.state.sliceDoc(t.from, t.to)) return;
+    this.view.dispatch({
+      changes: { from: t.from, to: t.to, insert: text },
+      userEvent: 'input.format',
+    });
+  }
+  destroy() {
+    if (this.timer !== null) clearTimeout(this.timer);
+  }
+}
+
+export const tableAutoFormat = ViewPlugin.fromClass(TableAutoFormat);
+
+/** Align an edited table now, before the view goes away. */
+export function flushTableFormat(view: EditorView) {
+  view.plugin(tableAutoFormat)?.flush();
+}
 
 export function tableKeymap(): Extension {
   return Prec.high(

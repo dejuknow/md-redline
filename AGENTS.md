@@ -1952,7 +1952,9 @@ block. The scroller is a stacking context (`z-index: 0`), so -3 sits under
 the selection layer and above the sheet.
 
 Tables edit as tables, on the source (`tableCommands.ts`). Clicking a
-rendered table reveals its pipe rows; while the caret is in one,
+rendered table reveals its pipe rows with the caret at the end of the
+clicked cell's source (`HtmlBlockWidget` maps the `td`/`th` to its row and
+column, `tableCellRange` to the range); while the caret is in one,
 `tableAt` reads the table from the syntax tree (rows of trimmed cell text
 plus a column alignment, split on the row's `TableDelimiter` pipes, so an
 escaped pipe stays in its cell) and every command changes that model and
@@ -1967,9 +1969,18 @@ the table's commands instead of block kinds while the caret is in one
 (`FormatState.table`, `BlockPickerMenu` `table`): Row above (never above
 the header: that is the first body row), Row below, Column left, Column
 right, Delete row (never the header), Delete column, Align left / center /
-right (picking a column's current alignment clears it). The pill's picker
-button reads "Table". Mermaid and other fences keep plain source editing
-on purpose.
+right (picking a column's current alignment clears it), and Format table.
+The pill's picker button reads "Table". Typing in a cell does not re-align
+(that would move the caret and the columns under the reader's eyes);
+instead `tableAutoFormat`, a view plugin, remembers a table edited while
+the caret was inside it and writes it back aligned once the caret leaves
+the table or the editor loses focus, deferred out of the update. A table
+the caret only passed through is never rewritten, an edit that left the
+block no longer a table rewrites nothing, and an aligned table is not
+rewritten (no transaction). `LiveEditor` calls `flushTableFormat` before
+destroying the view, so a switch to the reading view aligns the table
+first and the save that follows carries it. Mermaid and other fences keep
+plain source editing on purpose.
 `Cmd+B` / `Cmd+I` wrap the selection or the word at the caret in `**` / `_`,
 or unwrap it when the marks are already there, inside or just outside the
 selection, or when the selection sits anywhere inside a bold or italic span

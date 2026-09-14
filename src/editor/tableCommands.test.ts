@@ -10,6 +10,9 @@ import {
   tableNextCell,
   tablePrevCell,
   tableNextRow,
+  tableAutoFormat,
+  flushTableFormat,
+  tableCellRange,
 } from './tableCommands';
 
 const DOC = 'before\n\n| Name | Age |\n|:---|---:|\n| Ann | 3 |\n| Bob | 4 |\n\nafter';
@@ -107,5 +110,74 @@ describe('table commands', () => {
   });
   it('leaves Tab alone outside a table', () => {
     expect(tableNextCell(viewOf(DOC, 2))).toBe(false);
+  });
+});
+
+describe('tableAutoFormat', () => {
+  const doc = 'intro\n\n| Name | Age |\n|---|---|\n| Ann | 3 |\n\noutro';
+  function viewWith(anchor: number) {
+    return new EditorView({
+      state: EditorState.create({
+        doc,
+        selection: { anchor },
+        extensions: [markdown({ base: markdownLanguage }), tableAutoFormat],
+      }),
+      parent: document.body,
+    });
+  }
+  const tick = () => new Promise((r) => setTimeout(r, 5));
+  it('re-aligns an edited table once the caret leaves it', async () => {
+    const v = viewWith(doc.indexOf('Ann') + 3);
+    v.dispatch({
+      changes: { from: doc.indexOf('Ann') + 3, insert: 'abelle' },
+      selection: { anchor: doc.indexOf('Ann') + 9 },
+    });
+    await tick();
+    expect(v.state.doc.toString()).toContain('| Annabelle | 3 |');
+    v.dispatch({ selection: { anchor: 2 } });
+    await tick();
+    expect(v.state.doc.toString()).toContain(
+      '| Name      | Age |\n| --------- | --- |\n| Annabelle | 3   |',
+    );
+    expect(v.state.selection.main.head).toBe(2);
+    v.destroy();
+  });
+  it('leaves a table alone that the caret only passed through', async () => {
+    const v = viewWith(doc.indexOf('Ann'));
+    v.dispatch({ selection: { anchor: 2 } });
+    await tick();
+    expect(v.state.doc.toString()).toBe(doc);
+    v.destroy();
+  });
+  it('flushes on demand before the view goes', async () => {
+    const at = doc.indexOf('Ann') + 3;
+    const v = viewWith(at);
+    v.dispatch({ changes: { from: at, insert: 'x' } });
+    flushTableFormat(v);
+    expect(v.state.doc.toString()).toContain('| Annx | 3   |');
+    v.destroy();
+  });
+  it('rewrites nothing when the edit broke the table', async () => {
+    const v = viewWith(doc.indexOf('|---'));
+    const from = doc.indexOf('|---');
+    v.dispatch({ changes: { from, to: from + 9, insert: 'broken' } });
+    v.dispatch({ selection: { anchor: 2 } });
+    await tick();
+    expect(v.state.doc.toString()).toContain('| Name | Age |\nbroken\n| Ann | 3 |');
+    v.destroy();
+  });
+});
+
+describe('tableCellRange', () => {
+  it('maps a row and column to the cell text in the source', () => {
+    const state = EditorState.create({
+      doc: DOC,
+      extensions: [markdown({ base: markdownLanguage })],
+    });
+    const r = tableCellRange(state, DOC.indexOf('| Name'), 2, 1)!;
+    expect(state.sliceDoc(r.from, r.to)).toBe('4');
+    const h = tableCellRange(state, DOC.indexOf('| Name'), 0, 0)!;
+    expect(state.sliceDoc(h.from, h.to)).toBe('Name');
+    expect(tableCellRange(state, DOC.indexOf('| Name'), 9, 0)).toBeNull();
   });
 });

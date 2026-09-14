@@ -1,12 +1,7 @@
-import {
-  type EditorState,
-  Facet,
-  type Extension,
-  type Range,
-  StateField,
-} from '@codemirror/state';
+import { type EditorState, Facet, type Extension, type Range, StateField } from '@codemirror/state';
 import { Decoration, type DecorationSet, EditorView, WidgetType } from '@codemirror/view';
 import { syntaxTree, ensureSyntaxTree } from '@codemirror/language';
+import { tableCellRange } from './tableCommands';
 import { renderMarkdown } from '../markdown/pipeline';
 import type { MermaidResult } from '../hooks/useMermaidRenderer';
 import { focusField, setFocus } from './focus';
@@ -87,6 +82,21 @@ class HtmlBlockWidget extends WidgetType {
       // eq() says the widget is unchanged, so the block's position must be
       // resolved fresh from the DOM rather than captured at construction.
       const pos = view.posAtDOM(d);
+      // A click on a table cell lands the caret at the end of that cell's
+      // source, so the source opens where the reader is looking.
+      const cell = (e.target as HTMLElement | null)?.closest?.('td,th');
+      const tr = cell?.closest('tr');
+      if (cell && tr && this.kind === 'table') {
+        const col = Array.from(tr.children).indexOf(cell);
+        const body = tr.parentElement;
+        const row = cell.tagName === 'TH' || !body ? 0 : Array.from(body.children).indexOf(tr) + 1;
+        const range = tableCellRange(view.state, pos, row, col);
+        if (range) {
+          view.dispatch({ selection: { anchor: range.to } });
+          view.focus();
+          return;
+        }
+      }
       view.dispatch({ selection: { anchor: pos } });
       view.focus();
     });
@@ -163,7 +173,9 @@ class MermaidWidget extends WidgetType {
     return d;
   }
   eq(other: MermaidWidget) {
-    return other.svg === this.svg && other.blockIndex === this.blockIndex && other.source === this.source;
+    return (
+      other.svg === this.svg && other.blockIndex === this.blockIndex && other.source === this.source
+    );
   }
   ignoreEvent() {
     return true;
