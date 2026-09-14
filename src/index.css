@@ -1820,9 +1820,23 @@ body {
      prose size, where 1.714 falls a hair short and Chrome floors the
      half-leading, dropping the text a pixel. */
   line-height: 1.7142857;
-  background: var(--theme-bg-inset);
   color: var(--theme-code-text, var(--theme-text));
   padding: 0 1.143em;
+}
+/* The slab is a pseudo-element behind the line, not the line's own
+   background: CodeMirror paints the selection on a layer at z-index -2
+   under the content, so a background on the line would hide a selection
+   inside the block. The scroller is a stacking context (z-index 0), so -3
+   lands under the selection layer and above the sheet. inset: 0 covers the
+   padding box, the same box background-clip: padding-box gave. */
+.mdr-live-editor .cm-md-code::before,
+.mdr-live-editor .cm-md-source::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -3;
+  background: var(--theme-bg-inset);
+  border-radius: inherit;
 }
 /* The code element inside the rendered pre is text-sm; the line above keeps
    the pre's 0.875em strut so the line boxes still match. */
@@ -1833,13 +1847,12 @@ body {
 /* Off-cursor, a fence line is only the slab's vertical padding (the rendered
    pre has 0.857em of its 0.875em text), plus a transparent border standing in
    for the pre's 1.714em margin beyond the blank source line's 1.25em. */
-.mdr-live-editor .cm-md-fence-hidden { font-size: 0; line-height: 0; height: 1.125rem; overflow: hidden; background-clip: padding-box; }
+.mdr-live-editor .cm-md-fence-hidden { font-size: 0; line-height: 0; height: 1.125rem; overflow: hidden; }
 .mdr-live-editor .cm-md-fence-hidden.cm-md-fence-open { border-top: 0.28125rem solid transparent; }
 .mdr-live-editor .cm-md-fence-hidden.cm-md-fence-close { border-bottom: 0.28125rem solid transparent; }
 .mdr-live-editor .cm-md-source {
   font-family: var(--font-mono);
   font-size: 0.875em;
-  background: var(--theme-bg-inset);
   padding: 0 0.75em;
 }
 /* Blocks drawn through the app's markdown pipeline (tables, images, mermaid).

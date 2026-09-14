@@ -1944,6 +1944,13 @@ any other block kind picked inside a fenced block lifts the lines out first
 (`toggleCodeBlock`, `runFormat`). The pill's block picker lists the kinds
 in shortcut order, numbered before bulleted, with the chord beside each.
 
+The code and revealed-table slabs (`cm-md-code`, `cm-md-source`) paint their
+background on a `::before` pseudo-element at `z-index: -3`, not on the line:
+CodeMirror draws the selection on a layer at `z-index: -2` under the
+content, so a background on the line itself hides any selection inside the
+block. The scroller is a stacking context (`z-index: 0`), so -3 sits under
+the selection layer and above the sheet.
+
 Tables edit as tables, on the source (`tableCommands.ts`). Clicking a
 rendered table reveals its pipe rows; while the caret is in one,
 `tableAt` reads the table from the syntax tree (rows of trimmed cell text
