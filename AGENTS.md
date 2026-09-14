@@ -1908,11 +1908,19 @@ inputs such as the search box or a comment box keep the chord.
 
 The editor draws the document exactly like the rendered view, so the mode is
 said rather than shown: the Edit segment fills in the pen's red while editing
-(Read fills neutral in the reading view), and there is a caret. Entering edit
-mode focuses the editor and puts the caret at the start of the first line
-fully inside the viewport (skipping blank lines, marker-only lines and lines
-a block widget covers), unless a text field such as the search box already
-holds focus. The page does not move.
+(Read fills neutral in the reading view), a red rule runs under the toolbar
+across the document pane (`[data-edit-mode] .raw-toolbar`, an inset shadow
+so the toolbar keeps its height and the page does not move), and there is a
+caret. The rule is the persistent signal: it survives a hidden caret and a
+scrolled page, and it stays outside the paper so the document itself never
+changes. Entering edit mode focuses the editor and puts the caret at the
+start of the first line fully inside the viewport (skipping blank lines,
+marker-only lines and lines a block widget covers), unless a text field such
+as the search box already holds focus. The page does not move. A save note
+sits beside the mode control while editing (`data-testid="save-state"`):
+"Saving…" from a keystroke until its debounced save is handed to the file
+layer (`useEditMode` exposes `saving`), then "Saved" for two seconds, then
+nothing.
 
 Block structure can be changed by command as well as by editing the markers
 themselves (below): `blockCommands.ts` binds
@@ -1939,15 +1947,17 @@ selection, or when the selection sits anywhere inside a bold or italic span
 controls on the selection pill while editing: `CommentForm` takes
 `editTools` (`getState` / `run`, wired in `App.tsx` to
 `LiveEditorHandle.format` / `formatState`) and, when given, draws after the
-Comment action and overflow a divider, Bold, Italic, Strikethrough, Code
-and Link buttons (`aria-pressed` from `formatStateAt`, which reads the
-syntax tree around the selection) and a block picker
-(`data-testid="block-picker"`) naming the block kind under the selection
-and opening a menu of Text, Heading 1 to 6, Bulleted, Numbered and Task
-list, Quote and Code block with their shortcuts. Every control prevents
-mousedown focus, so the editor keeps focus and its selection and the pill
-stays up for the next action; the state is re-read after each command. With
-the cluster present the template chips fold into the overflow. Link wraps
+Comment action a divider, Bold, Italic, Strikethrough, Code and Link
+buttons (`aria-pressed` from `formatStateAt`, which reads the syntax tree
+around the selection) and a block picker (`data-testid="block-picker"`)
+naming the block kind under the selection and opening `BlockPickerMenu`:
+Text; Heading 1 to 6; Numbered, Bulleted and Task list; Quote and Code
+block, grouped with separators, in shortcut order, the chord beside each
+and the current kind filled red. Every control prevents mousedown focus, so
+the editor keeps focus and its selection and the pill stays up for the next
+action; the state is re-read after each command. The editing pill carries
+no template chips and no overflow: the templates show once Comment opens
+the form. Link wraps
 the selection as `[text]()` with the caret between the parentheses, or, on
 a selection already inside a link, selects its URL. The reading view's pill
 is unchanged.
@@ -1961,9 +1971,13 @@ the pill follows the native selection so it goes away when that collapses.
 `Cmd+Shift+M` opens the form on the selection; with no selection it first
 selects the sentence at the caret (`LiveEditorHandle.selectSentence`). Two
 accents keep the two surfaces apart: red is the pen (the editor's caret,
-selection and the Edit segment), amber is the conversation, so the comment
-form, the rail's textareas, the popover, the active card and the active
-anchor in the editor all focus and ring in the comment ink, and the card's
+selection, the Edit segment and the rule), amber is the conversation, so the
+comment form, the rail's textareas, the popover, the active card and the
+active anchor in the editor all focus and ring in the comment ink, and the
+selection painted in the editor turns amber too once a comment is being
+composed on it (`data-composing` on the app root while editing with a
+committed selection), so one surface at a time looks like where typing
+goes. The card's
 Edit action reads "Edit comment" while the document is editable
 (`[data-edit-mode]` on the app root shows the suffix). Clicking a card
 reveals its anchor rather than relocating the page: an anchor already on
@@ -1982,6 +1996,13 @@ quote's chevron sit in the margin (`cm-md-mark-margin`). They are the
 document's own text, only drawn out of the line's flow by CSS, so they can be
 edited directly: the caret walks into them (Left from the content's start),
 clicking them places it, and typing or deleting a hash changes the heading.
+Each revealed marker also carries a small chevron (`cm-md-mark-menu`, a
+widget after the marker; under the hashes on a heading, in the margin slot
+on lists and quotes): the mouse path to the block picker for a caret with
+no selection. The editor's mousedown handler catches it, keeps the caret
+where it is and calls `onBlockMenu` with the chevron's rect; `App.tsx`
+opens `BlockPickerMenu` there, which closes on a pick, Escape or a press
+elsewhere and returns focus to the editor.
 The one space after a marker is hidden and atomic. `deleteMarker`
 (`markerKeymap`, at highest precedence so lang-markdown's own Backspace,
 which pads list markup with spaces, does not run first) makes Backspace at

@@ -35,7 +35,8 @@ import { TableOfContents } from './components/TableOfContents';
 import { CommentPopover } from './components/CommentPopover';
 import { computeAnsweredCommentIds } from './lib/answered-comments';
 import { CommentForm, type EditTools } from './components/CommentForm';
-import { EMPTY_FORMAT_STATE } from './editor/blockCommands';
+import { EMPTY_FORMAT_STATE, type BlockKind } from './editor/blockCommands';
+import { BlockPickerMenu } from './components/BlockPickerMenu';
 import { Toolbar } from './components/Toolbar';
 import { TabBar } from './components/TabBar';
 import { FileExplorer } from './components/FileExplorer';
@@ -615,6 +616,35 @@ export default function App() {
     }),
     [],
   );
+  // The block picker opened from a margin marker's chevron (caret, no
+  // selection). Closes on a pick, Escape, or a press anywhere else.
+  const [blockMenu, setBlockMenu] = useState<{ rect: DOMRect; current: BlockKind } | null>(null);
+  const openBlockMenu = useCallback(
+    (rect: DOMRect) => setBlockMenu({ rect, current: editTools.getState().block }),
+    [editTools],
+  );
+  useEffect(() => {
+    if (!blockMenu) return;
+    const close = () => {
+      setBlockMenu(null);
+      liveEditorRef.current?.focus();
+    };
+    const onDown = (e: MouseEvent) => {
+      if (!(e.target as HTMLElement | null)?.closest?.('[data-block-menu]')) close();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        close();
+      }
+    };
+    document.addEventListener('mousedown', onDown, true);
+    document.addEventListener('keydown', onKey, true);
+    return () => {
+      document.removeEventListener('mousedown', onDown, true);
+      document.removeEventListener('keydown', onKey, true);
+    };
+  }, [blockMenu]);
   const renderedDiffRef = useRef<RenderedDiffViewHandle>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   // Selection is scoped to the prose column, NOT to containerRef. containerRef
@@ -652,12 +682,28 @@ export default function App() {
   // Edit mode is a property of the tab, so switching tabs shows each
   // document the way it was left; see TabState.editMode.
   const editMode = Boolean(activeTab?.editMode);
-  const { handleEditorChange, flush: flushEditorSave } = useEditMode({
+  const {
+    handleEditorChange,
+    flush: flushEditorSave,
+    saving: editorSaving,
+  } = useEditMode({
     activeFilePath,
     updateTab,
     saveFileAt,
     rawMarkdownRef,
   });
+  // "Saved" shows for a moment after a pending save lands, then goes quiet.
+  const [savedFlash, setSavedFlash] = useState(false);
+  const wasSavingRef = useRef(false);
+  useEffect(() => {
+    if (wasSavingRef.current && !editorSaving) {
+      setSavedFlash(true);
+      const t = setTimeout(() => setSavedFlash(false), 2000);
+      wasSavingRef.current = false;
+      return () => clearTimeout(t);
+    }
+    wasSavingRef.current = editorSaving;
+  }, [editorSaving]);
   // The block at the top of the viewport, captured just before a toggle and
   // restored in the other view once it has mounted.
   const scrollAnchorRef = useRef<ScrollAnchor | null>(null);
@@ -3093,7 +3139,11 @@ export default function App() {
   }, [commentCounts, agentCommentCounts]);
 
   return (
-    <div className="h-screen flex bg-surface-secondary" data-edit-mode={editMode || undefined}>
+    <div
+      className="h-screen flex bg-surface-secondary"
+      data-edit-mode={editMode || undefined}
+      data-composing={(editMode && selection && !isPending) || undefined}
+    >
       {/* Full-height left sidebar: expanded panel or slim icon rail. It owns
           the window's left edge top to bottom (the chrome row starts to its
           right). Hidden entirely in focus mode. */}
@@ -3382,6 +3432,7 @@ export default function App() {
                   liveEdit={editMode}
                   onLiveEditToggle={toggleEditMode}
                   liveEditDisabledReason={diffShowing ? 'Turn off diff to edit' : undefined}
+                  saveState={editMode ? (editorSaving ? 'saving' : savedFlash ? 'saved' : null) : null}
                   onViewModeChange={(mode) => {
                     setViewMode(mode);
                     if (mode === 'raw') {
@@ -3556,6 +3607,7 @@ export default function App() {
                                     onSearchCount={handleSearchCount}
                                     selectionText={selection?.text ?? null}
                                     selectionOffset={selection?.offset ?? null}
+                                    onBlockMenu={openBlockMenu}
                                   />
                                 </div>
                               ) : (
@@ -3712,6 +3764,26 @@ export default function App() {
               onLock={lockSelection}
               editTools={editMode ? editTools : undefined}
             />
+          )}
+          {blockMenu && editMode && (
+            <div
+              data-preserve-selection
+              style={{
+                position: 'fixed',
+                left: blockMenu.rect.left,
+                top: blockMenu.rect.bottom + 4,
+                zIndex: 50,
+              }}
+            >
+              <BlockPickerMenu
+                current={blockMenu.current}
+                onPick={(kind) => {
+                  editTools.run(kind);
+                  setBlockMenu(null);
+                  liveEditorRef.current?.focus();
+                }}
+              />
+            </div>
           )}
         </>
 

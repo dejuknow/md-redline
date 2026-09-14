@@ -86,6 +86,9 @@ interface Props {
    * highlight visible once focus moves into the comment form. */
   selectionText?: string | null;
   selectionOffset?: number | null;
+  /** The chevron beside a revealed block marker was pressed: open the block
+   *  picker at that screen rect. The editor keeps focus and its caret. */
+  onBlockMenu?: (rect: DOMRect) => void;
 }
 
 export interface LiveEditorHandle {
@@ -359,10 +362,13 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
     onSearchCount,
     selectionText,
     selectionOffset,
+    onBlockMenu,
   }: Props,
   ref,
 ) {
   const hostRef = useRef<HTMLDivElement>(null);
+  const onBlockMenuRef = useRef(onBlockMenu);
+  onBlockMenuRef.current = onBlockMenu;
   const viewRef = useRef<EditorView | null>(null);
   // The document range under the pointer at the last mouseup inside the
   // editor. Recorded there (not on every selection change) because it must
@@ -432,6 +438,17 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
           ),
           richMarkdown(),
           blockCommands(),
+          EditorView.domEventHandlers({
+            mousedown: (e) => {
+              const chevron = (e.target as HTMLElement | null)?.closest?.('.cm-md-mark-menu');
+              if (!chevron) return false;
+              // Not a caret placement: the picker opens for the line the
+              // caret is already on, and the editor keeps focus.
+              e.preventDefault();
+              onBlockMenuRef.current?.(chevron.getBoundingClientRect());
+              return true;
+            },
+          }),
           blockWidgets(),
           commentLayer(),
           paintedSelectionField,
@@ -617,6 +634,13 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
   }, [activeCommentId]);
 
   useImperativeHandle(ref, () => ({
+    format: (cmd) => {
+      const view = viewRef.current;
+      if (!view) return;
+      // The control was clicked with mousedown prevented, so the editor still
+      // holds focus and its selection; the command acts on that selection.
+      runFormat(view, cmd);
+    },
     viewportAnchor: (scrollEl) => {
       const view = viewRef.current;
       if (!view) return null;
@@ -703,13 +727,6 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
       return true;
     },
     focus: () => viewRef.current?.focus(),
-    format: (cmd) => {
-      const view = viewRef.current;
-      if (!view) return;
-      // The control was clicked with mousedown prevented, so the editor still
-      // holds focus and its selection; the command acts on that selection.
-      runFormat(view, cmd);
-    },
     formatState: () =>
       viewRef.current ? formatStateAt(viewRef.current.state) : EMPTY_FORMAT_STATE,
     getHeadings: () => (viewRef.current ? headingsFor(viewRef.current.state) : []),

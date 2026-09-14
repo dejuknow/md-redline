@@ -44,6 +44,9 @@ interface Props {
   onLiveEditToggle?: () => void;
   /** Reason the pencil is disabled, or undefined when it is enabled. */
   liveEditDisabledReason?: string;
+  /** Edit mode's save note: 'saving' while a keystroke's save is pending,
+   *  'saved' briefly after it lands, null at rest. */
+  saveState?: 'saving' | 'saved' | null;
 }
 
 const toggleClass = (active: boolean) =>
@@ -56,7 +59,7 @@ const toggleClass = (active: boolean) =>
 // The Read | Edit control. The Edit segment fills in the pen's red when it
 // is on, so the mode reads at a glance; Read fills neutral.
 const segmentClass = (active: boolean, isEdit: boolean) =>
-  `text-[11px] font-medium px-2 py-0.5 transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+  `text-xs font-medium px-2.5 py-1 transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
     active
       ? isEdit
         ? 'bg-primary text-on-primary'
@@ -104,6 +107,7 @@ export function PanelToolbar({
   liveEdit = false,
   onLiveEditToggle,
   liveEditDisabledReason,
+  saveState = null,
 }: Props) {
   const modLabel = getPrimaryModifierLabel();
   const isRaw = viewMode === 'raw';
@@ -164,6 +168,15 @@ export function PanelToolbar({
               </button>
             </div>
           </Tooltip>
+        )}
+        {saveState && (
+          <span
+            data-testid="save-state"
+            aria-live="polite"
+            className="text-[11px] text-content-muted select-none whitespace-nowrap"
+          >
+            {saveState === 'saving' ? 'Saving…' : 'Saved'}
+          </span>
         )}
         {/* View mode toggle */}
         <Tooltip text={viewModeLabel}>

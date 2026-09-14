@@ -82,9 +82,7 @@ test('a comment added in edit mode lands on disk with an aligned card', async ({
   await openFixture(page);
   await pencil(page).click();
   await addComment(page, 'verification email', 'From the editor');
-  await expect
-    .poll(() => readFileSync(FIXTURE, 'utf-8'))
-    .toContain('"text":"From the editor"');
+  await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toContain('"text":"From the editor"');
   const mark = page.locator('[data-live-editor] mark[data-comment-ids]', {
     hasText: 'verification email',
   });
@@ -108,9 +106,7 @@ test('Backspace next to a marker leaves the marker intact', async ({ page }) => 
   await openFixture(page);
   await pencil(page).click();
   await page.locator('button[title="Document outline"]').click();
-  await page
-    .locator('[data-toc-panel] button[title="US-003: Magic Link Authentication"]')
-    .click();
+  await page.locator('[data-toc-panel] button[title="US-003: Magic Link Authentication"]').click();
   const line = editor(page).locator('.cm-line', { hasText: 'Each link can only be used once' });
   await line.click();
   await page.keyboard.press('Home');
@@ -211,4 +207,16 @@ test('the selection pill formats the selection while editing', async ({ page }) 
   await page.getByTestId('block-picker').click();
   await page.getByRole('menuitemradio', { name: /Heading 3/ }).click();
   await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toContain('### **Overview**');
+});
+
+test('a marker chevron opens the block picker for the caret line', async ({ page }) => {
+  await openFixture(page);
+  await pencil(page).click();
+  const line = editor(page).locator('.cm-line', { hasText: 'Overview' }).first();
+  await line.click();
+  await page.keyboard.press('End');
+  await editor(page).locator('.cm-md-mark-menu').click();
+  await page.getByRole('menuitemradio', { name: /Heading 3/ }).click();
+  await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toContain('### Overview');
+  await expect(editor(page)).toBeFocused();
 });

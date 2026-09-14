@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect, useLayoutEffect } from 'react';
 import type { SelectionInfo } from '../types';
-import type { BlockKind, FormatCommand, FormatState } from '../editor/blockCommands';
+import type { FormatCommand, FormatState } from '../editor/blockCommands';
+import { BLOCK_LABEL, BlockPickerMenu } from './BlockPickerMenu';
 import { useAutoResize } from '../hooks/useAutoResize';
 import { useSettings } from '../contexts/SettingsContext';
 import { getPrimaryModifierLabel } from '../lib/platform';
@@ -51,51 +52,6 @@ export interface EditTools {
   getState: () => FormatState;
   run: (cmd: FormatCommand) => void;
 }
-
-const BLOCK_LABEL: Record<BlockKind, string> = {
-  text: 'Text',
-  h1: 'Heading 1',
-  h2: 'Heading 2',
-  h3: 'Heading 3',
-  h4: 'Heading 4',
-  h5: 'Heading 5',
-  h6: 'Heading 6',
-  bullet: 'Bulleted list',
-  ordered: 'Numbered list',
-  task: 'Task list',
-  quote: 'Quote',
-  codeblock: 'Code block',
-};
-// The chord after the primary modifier.
-const BLOCK_SHORTCUT: Record<BlockKind, string> = {
-  text: 'Shift+0',
-  h1: 'Shift+1',
-  h2: 'Shift+2',
-  h3: 'Shift+3',
-  h4: 'Shift+4',
-  h5: 'Shift+5',
-  h6: 'Shift+6',
-  ordered: 'Shift+7',
-  bullet: 'Shift+8',
-  task: 'Shift+9',
-  quote: "Shift+'",
-  codeblock: 'Alt+C',
-};
-// In shortcut order, so the menu reads 0 to 9 and on.
-const BLOCK_MENU: BlockKind[] = [
-  'text',
-  'h1',
-  'h2',
-  'h3',
-  'h4',
-  'h5',
-  'h6',
-  'ordered',
-  'bullet',
-  'task',
-  'quote',
-  'codeblock',
-];
 
 export function CommentForm({
   selection,
@@ -433,14 +389,12 @@ export function CommentForm({
     : style;
 
   if (!isExpanded) {
-    // With the formatting cluster on the pill, every template folds into the
-    // overflow so the pill stays short.
+    // The editing pill carries the formatting cluster instead of template
+    // chips and their overflow: the templates show again once Comment opens
+    // the form, and the pill stays short.
     const pillTemplates = editTools ? [] : TEMPLATES.slice(0, 2);
-    const menuTemplates = editTools ? TEMPLATES : TEMPLATES.slice(2);
+    const menuTemplates = editTools ? [] : TEMPLATES.slice(2);
     const fmt = editTools?.getState();
-    const menuClass = `absolute z-10 py-1 bg-surface-raised border border-border rounded-lg shadow-lg ${
-      showAbove ? 'bottom-full mb-1.5' : 'top-full mt-1.5'
-    }`;
     const toolClass = (on: boolean) =>
       `px-2 py-1 rounded-full text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-ring ${
         on
@@ -451,28 +405,12 @@ export function CommentForm({
     const keepFocus = (e: React.SyntheticEvent) => e.preventDefault();
     return (
       <div ref={formRef} style={surfaceStyle} aria-hidden={hidden || undefined} data-comment-form>
-        {showBlockMenu && editTools && (
-          <div data-block-menu className={`${menuClass} right-0 min-w-44`} role="menu">
-            {BLOCK_MENU.map((kind) => (
-              <button
-                key={kind}
-                role="menuitemradio"
-                aria-checked={fmt?.block === kind}
-                onMouseDown={keepFocus}
-                onClick={() => runFormat(kind)}
-                className={`flex w-full items-center justify-between gap-4 px-3 py-1.5 text-xs transition-colors ${
-                  fmt?.block === kind
-                    ? 'bg-tint-primary text-primary-text font-medium'
-                    : 'text-content-secondary hover:bg-tint hover:text-content'
-                }`}
-              >
-                {BLOCK_LABEL[kind]}
-                <span className="text-[10px] font-mono text-content-muted">
-                  {modLabel}+{BLOCK_SHORTCUT[kind]}
-                </span>
-              </button>
-            ))}
-          </div>
+        {showBlockMenu && editTools && fmt && (
+          <BlockPickerMenu
+            current={fmt.block}
+            onPick={runFormat}
+            className={`absolute right-0 ${showAbove ? 'bottom-full mb-1.5' : 'top-full mt-1.5'}`}
+          />
         )}
         {showPillMenu && menuTemplates.length > 0 && (
           <div

@@ -30,6 +30,15 @@ describe('useEditMode', () => {
     expect(saveFileAt).toHaveBeenCalledWith('/doc.md', 'a');
   });
 
+  it('reports saving from a keystroke until the save is handed off', () => {
+    const { hook } = setup();
+    expect(hook.result.current.saving).toBe(false);
+    act(() => hook.result.current.handleEditorChange('a'));
+    expect(hook.result.current.saving).toBe(true);
+    act(() => vi.advanceTimersByTime(300));
+    expect(hook.result.current.saving).toBe(false);
+  });
+
   it('coalesces a burst into one save of the last value', () => {
     const { hook, saveFileAt } = setup();
     act(() => {

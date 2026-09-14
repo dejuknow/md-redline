@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, type MutableRefObject } from 'react';
+import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
 import type { TabState } from './useTabs';
 
 const SAVE_DEBOUNCE_MS = 300;
@@ -24,6 +24,9 @@ interface Args {
 export function useEditMode({ activeFilePath, updateTab, saveFileAt, rawMarkdownRef }: Args) {
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pending = useRef<{ path: string; content: string } | null>(null);
+  // True from a keystroke until its save is handed to the file layer, for
+  // the toolbar's Saving / Saved note.
+  const [saving, setSaving] = useState(false);
 
   const flush = useCallback(() => {
     if (timer.current) {
@@ -35,6 +38,7 @@ export function useEditMode({ activeFilePath, updateTab, saveFileAt, rawMarkdown
     pending.current = null;
     updateTab(p.path, { rawMarkdown: p.content, dirty: true });
     saveFileAt(p.path, p.content);
+    setSaving(false);
   }, [updateTab, saveFileAt]);
 
   const handleEditorChange = useCallback(
@@ -42,6 +46,7 @@ export function useEditMode({ activeFilePath, updateTab, saveFileAt, rawMarkdown
       if (!activeFilePath) return;
       rawMarkdownRef.current = next;
       pending.current = { path: activeFilePath, content: next };
+      setSaving(true);
       if (timer.current) clearTimeout(timer.current);
       timer.current = setTimeout(flush, SAVE_DEBOUNCE_MS);
     },
@@ -58,5 +63,5 @@ export function useEditMode({ activeFilePath, updateTab, saveFileAt, rawMarkdown
     };
   }, [flush]);
 
-  return { handleEditorChange, flush };
+  return { handleEditorChange, flush, saving };
 }
