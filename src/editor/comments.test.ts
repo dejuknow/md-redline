@@ -86,3 +86,48 @@ describe('decorations', () => {
     }
   });
 });
+
+describe('anchorSync', () => {
+  const anchorOf = (s: EditorState) => {
+    const r = commentAnchorRanges(s.doc.toString()).get('c1');
+    return r ? s.sliceDoc(r.from, r.to) : null;
+  };
+  it('rewrites the marker so the comment follows text typed inside its anchor', () => {
+    const s = state();
+    const a = commentAnchorRanges(DOC).get('c1')!;
+    const next = s.update({ changes: { from: a.from + 4, insert: 'ZZ' } }).state;
+    expect(next.doc.toString()).toContain('"anchor":"usedZZ once"');
+    expect(anchorOf(next)).toBe('usedZZ once');
+  });
+  it('rewrites the contexts when the marker carries them', () => {
+    const marker = MARKER.replace(
+      '"text"',
+      '"contextBefore":"only be ","contextAfter":"\\n\\n## Next","text"',
+    );
+    const s = state(DOC.replace(MARKER, marker));
+    const a = commentAnchorRanges(s.doc.toString()).get('c1')!;
+    const next = s
+      .update({ changes: { from: a.to, to: a.to, insert: '' }, selection: { anchor: a.from } })
+      .state.update({ changes: { from: a.from, to: a.from + 4, insert: 'read' } }).state;
+    expect(next.doc.toString()).toContain(
+      '"contextBefore":"cking the link\\n\\n- Each link can only be ","contextAfter":"\\n\\n## Next"',
+    );
+    expect(anchorOf(next)).toBe('read once');
+  });
+  it('leaves an insertion at the anchor edge outside it', () => {
+    const s = state();
+    const a = commentAnchorRanges(DOC).get('c1')!;
+    const next = s.update({ changes: { from: a.to, insert: ' more' } }).state;
+    expect(next.doc.toString()).toContain('"anchor":"used once"');
+    expect(anchorOf(next)).toBe('used once');
+  });
+  it('does not touch the marker for an external sync', () => {
+    const s = state();
+    const a = commentAnchorRanges(DOC).get('c1')!;
+    const next = s.update({
+      changes: { from: a.from + 4, insert: 'ZZ' },
+      annotations: externalSync.of(true),
+    }).state;
+    expect(next.doc.toString()).toContain('"anchor":"used once"');
+  });
+});

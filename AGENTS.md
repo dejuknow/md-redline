@@ -1890,10 +1890,11 @@ diagram in a fullscreen modal with pan/zoom and a docked comment panel. The moda
 preserves full commenting parity (read, create, reply, resolve).
 
 ### Edit mode
-A per-tab toggle (pencil `data-testid="live-edit-toggle"`, `E`, palette "Edit
+A per-tab toggle (the Read | Edit control on the toolbar's left, its Edit
+segment `data-testid="live-edit-toggle"`; `Cmd+Shift+E`; palette "Edit
 document" / "Stop editing") swaps the rendered view for one CodeMirror 6
 editor drawn over the raw markdown; the buffer IS the file's raw text, byte
-for byte. The pencil is always in the toolbar (`PanelToolbar.tsx` keeps it
+for byte. The control is always in the toolbar (`PanelToolbar.tsx` keeps it
 mounted in both views so the layout never reflows on a view switch) and is
 disabled in the raw view and while the diff overlay shows (`canEdit` in
 `App.tsx`), with the tooltip naming the reason: "Switch to the rendered view
@@ -1901,15 +1902,28 @@ to edit" in raw view, "Turn off diff to edit" once a diff is on. Turning a
 diff on while editing exits edit mode first so the pending save lands before
 the snapshot compares. Edit mode is a property of the tab
 (`TabState.editMode`), so each open document remembers its own state across
-tab switches.
+tab switches. The shortcut is a modifier chord because the editor is itself
+an input: it works from inside the text (plain `E` would type), while other
+inputs such as the search box or a comment box keep the chord.
 
 The editor draws the document exactly like the rendered view, so the mode is
-said rather than shown: an Editing chip beside the breadcrumb
-(`data-testid="editing-chip"`, in the pen's red) and a caret. Entering edit
+said rather than shown: the Edit segment fills in the pen's red while editing
+(Read fills neutral in the reading view), and there is a caret. Entering edit
 mode focuses the editor and puts the caret at the start of the first line
 fully inside the viewport (skipping blank lines, marker-only lines and lines
 a block widget covers), unless a text field such as the search box already
 holds focus. The page does not move.
+
+Block structure is changed by command, not by typing markers (the markers
+are atomic widgets beside the line, below): `blockCommands.ts` binds
+`Cmd+Shift+1`..`6` to set the heading level of every selected line,
+`Cmd+Shift+0` to make them paragraphs, `Cmd+Shift+7` / `Cmd+Shift+8` to
+toggle a numbered / bulleted list (lines already in that kind of list go
+plain), each replacing whatever leading syntax the line had (a list marker
+with its task box, hashes, or a quote chevron; indentation is kept).
+`Cmd+B` / `Cmd+I` wrap the selection or the word at the caret in `**` / `_`,
+or unwrap it when the marks are already there, inside or just outside the
+selection.
 
 Commenting is a deliberate gesture while editing. A mouse selection in the
 reading view opens the comment form at once (that is the reviewer's primary
@@ -1920,7 +1934,7 @@ the pill follows the native selection so it goes away when that collapses.
 `Cmd+Shift+M` opens the form on the selection; with no selection it first
 selects the sentence at the caret (`LiveEditorHandle.selectSentence`). Two
 accents keep the two surfaces apart: red is the pen (the editor's caret,
-selection and the Editing chip), amber is the conversation, so the comment
+selection and the Edit segment), amber is the conversation, so the comment
 form, the rail's textareas, the popover, the active card and the active
 anchor in the editor all focus and ring in the comment ink, and the card's
 Edit action reads "Edit comment" while the document is editable
@@ -1945,7 +1959,16 @@ spaces, does not run first), and the checkbox toggles on click.
 `<!-- @comment -->` markers are hidden, atomic ranges a change filter
 protects: a Backspace or Delete that would just nibble a marker's edge does
 nothing, and only a deletion that extends past the marker on at least one
-side removes it, whole. Each comment's anchor text paints as
+side removes it, whole. A comment follows the text it is on: when a user
+edit lands inside an anchored range, a transaction filter (`anchorSync`)
+appends a rewrite of that comment's marker to the same transaction, with the
+anchor's new visible text and fresh forty-character contexts, so the parser
+finds the anchor exactly and the highlight stays put rather than the comment
+detaching or being recovered. The rewrite carries the `anchorRewrite`
+annotation, which the change filter lets through; it is otherwise a normal
+change, saved and undone together with the edit. Insertions exactly at an
+anchor's edge stay outside it, and an anchor deleted entirely is left to the
+parser's recovery. Each comment's anchor text paints as
 `mark.comment-highlight[data-comment-ids]`, the same class and attribute the
 rendered view uses, with `comment-highlight-active` / `comment-highlight-sent`
 added for the active and already-handed-off states. A table, a Mermaid
@@ -2116,7 +2139,10 @@ with no focus chip present to explain why or restore them. Toggle the explorer
 
 | Keys | Action |
 |------|--------|
-| `E` | Toggle edit mode (rendered view, diff off) |
+| `Cmd+Shift+E` | Toggle edit mode (rendered view, diff off; works from inside the editor) |
+| `Cmd+Shift+1`..`6` / `Cmd+Shift+0` | Edit mode: heading level / paragraph for the selected lines |
+| `Cmd+Shift+7` / `Cmd+Shift+8` | Edit mode: toggle numbered / bulleted list |
+| `Cmd+B` / `Cmd+I` | Edit mode, editor focused: bold / italic (elsewhere `Cmd+B` toggles the file explorer) |
 | `N` / `J` | Next comment |
 | `P` / `K` | Previous comment |
 | `Cmd+Enter` | Start commenting on selection (or commit the open block when editing) |

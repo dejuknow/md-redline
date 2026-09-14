@@ -7,6 +7,7 @@ import { languages } from '@codemirror/language-data';
 import { syntaxHighlighting, HighlightStyle } from '@codemirror/language';
 import { tags as t } from '@lezer/highlight';
 import { MARKER_ONLY_LINE, richMarkdown, setFocus } from './richMarkdown';
+import { blockCommands } from './blockCommands';
 import { blockWidgets, blockWidgetsField, richContext, type RichContext } from './blockWidgets';
 import {
   commentLayer,
@@ -395,6 +396,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
             searchConfig.of({ query: searchQuery ?? '', activeIndex: searchActiveIndex ?? -1 }),
           ),
           richMarkdown(),
+          blockCommands(),
           blockWidgets(),
           commentLayer(),
           paintedSelectionField,

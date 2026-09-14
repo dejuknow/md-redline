@@ -43,14 +43,14 @@ async function takeSnapshotViaHandoff(
   await expect(page.getByText(/tracking changes/i)).toBeVisible({ timeout: 5_000 });
 }
 
-test('pencil and E toggle edit mode', async ({ page }) => {
+test('the Edit segment and Cmd+Shift+E toggle edit mode', async ({ page }) => {
   await openFixture(page);
   await pencil(page).click();
   await expect(editor(page)).toBeVisible();
   await expect(pencil(page)).toHaveAttribute('aria-pressed', 'true');
   await page.keyboard.press('Escape');
   await page.locator('body').click({ position: { x: 5, y: 5 } });
-  await page.keyboard.press('e');
+  await page.keyboard.press('ControlOrMeta+Shift+e');
   await expect(editor(page)).not.toBeVisible();
 });
 

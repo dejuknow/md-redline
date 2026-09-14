@@ -53,6 +53,17 @@ const toggleClass = (active: boolean) =>
       : 'text-content-muted hover:text-content-secondary hover:bg-tint'
   }`;
 
+// The Read | Edit control. The Edit segment fills in the pen's red when it
+// is on, so the mode reads at a glance; Read fills neutral.
+const segmentClass = (active: boolean, isEdit: boolean) =>
+  `text-[11px] font-medium px-2 py-0.5 transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+    active
+      ? isEdit
+        ? 'bg-primary text-on-primary'
+        : 'bg-tint text-content'
+      : 'text-content-muted hover:text-content-secondary hover:bg-tint'
+  }`;
+
 const actionClass =
   'text-[11px] rounded px-2 py-0.5 transition-colors text-content-secondary hover:text-content hover:bg-tint';
 
@@ -119,23 +130,39 @@ export function PanelToolbar({
       {/* LEFT: display state — view mode → diff toggle → prev/next → clear */}
       <div className="raw-toolbar-left">
         {onLiveEditToggle && (
-          <Tooltip
-            text={liveEditReason ?? (liveEdit ? 'Stop editing (E)' : 'Edit document (E)')}
-          >
-            <button
-              type="button"
-              data-testid="live-edit-toggle"
-              className={`${toggleClass(liveEditPressed)} disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent`}
-              onClick={onLiveEditToggle}
-              disabled={Boolean(liveEditReason)}
-              aria-pressed={liveEditPressed}
-              aria-label={liveEdit ? 'Stop editing' : 'Edit document'}
-              title={liveEditReason ?? (liveEdit ? 'Stop editing' : 'Edit document')}
+          <Tooltip text={liveEditReason ?? `${liveEdit ? 'Stop editing' : 'Edit document'} (${modLabel}+Shift+E)`}>
+            {/* A labelled two-state control rather than an icon: the editor
+                draws the document exactly like the rendered view, so the
+                control is what says which mode is on. The Edit segment is
+                the toggle in both states (clicking it while editing stops). */}
+            <div
+              className="inline-flex rounded-md border border-border-subtle overflow-hidden"
+              role="group"
+              aria-label="Document mode"
             >
-              <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L10.582 16.07a4.5 4.5 0 01-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 011.13-1.897l8.932-8.931zm0 0L19.5 7.125M18 14v4.75A2.25 2.25 0 0115.75 21H5.25A2.25 2.25 0 013 18.75V8.25A2.25 2.25 0 015.25 6H10" />
-              </svg>
-            </button>
+              <button
+                type="button"
+                data-testid="read-mode-segment"
+                className={segmentClass(!liveEditPressed, false)}
+                onClick={() => liveEditPressed && onLiveEditToggle()}
+                disabled={Boolean(liveEditReason)}
+                aria-pressed={!liveEditPressed}
+              >
+                Read
+              </button>
+              <button
+                type="button"
+                data-testid="live-edit-toggle"
+                className={segmentClass(liveEditPressed, true)}
+                onClick={onLiveEditToggle}
+                disabled={Boolean(liveEditReason)}
+                aria-pressed={liveEditPressed}
+                aria-label={liveEdit ? 'Stop editing' : 'Edit document'}
+                title={liveEditReason ?? (liveEdit ? 'Stop editing' : 'Edit document')}
+              >
+                Edit
+              </button>
+            </div>
           </Tooltip>
         )}
         {/* View mode toggle */}
@@ -274,20 +301,7 @@ export function PanelToolbar({
       </div>
 
       {/* MIDDLE: section breadcrumb, centered in the otherwise dead space */}
-      <div className="flex-1 min-w-0 flex items-center justify-center gap-3 px-3 overflow-hidden">
-        {/* The editor draws the document exactly like the rendered view, so
-            the mode has to be said rather than shown: a state chip, in the
-            pen's colour, that is not a button. */}
-        {liveEdit && !liveEditReason && (
-          <span
-            data-testid="editing-chip"
-            className="shrink-0 px-2 py-0.5 rounded-full text-[11px] font-semibold uppercase tracking-wider text-primary-text bg-primary-bg"
-          >
-            Editing
-          </span>
-        )}
-        {breadcrumb}
-      </div>
+      <div className="flex-1 min-w-0 flex justify-center px-3 overflow-hidden">{breadcrumb}</div>
 
       {/* RIGHT: actions — rail controls → search → copy → handoff (primary CTA, far right) */}
       <div className="raw-toolbar-right">

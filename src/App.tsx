@@ -2326,6 +2326,10 @@ export default function App() {
       // subsequent shortcuts.
       if (activeModal === 'mermaidFullscreen') return;
 
+      // A key the editor already handled (Cmd+B is bold there, not the
+      // explorer) is not a shortcut for the app as well.
+      if (e.defaultPrevented && target.closest?.('[data-live-editor]')) return;
+
       // Cmd+K : Open command palette (works even in inputs)
       if (mod && e.key === 'k') {
         e.preventDefault();
@@ -2438,19 +2442,24 @@ export default function App() {
         }
       }
 
+      // Cmd+Shift+E : Toggle edit mode (rendered view, diff off). A modifier
+      // chord, not a plain letter, because the editor is an input: it has to
+      // work from inside the text, where E would just type. Other inputs
+      // (search, a comment box) keep the chord to themselves. When edit mode
+      // isn't available (diff showing, loading, error), fall through instead
+      // of swallowing the key.
+      if (mod && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'e' && canEdit && activeModal !== 'commandPalette') {
+        const inEditor = Boolean((e.target as HTMLElement | null)?.closest?.('[data-live-editor]'));
+        if (!isInput || inEditor) {
+          e.preventDefault();
+          toggleEditMode();
+          return;
+        }
+      }
+
       // Keys below only work outside inputs and when the command palette is
       // closed. (The Mermaid fullscreen modal already short-circuited above.)
       if (isInput || activeModal === 'commandPalette') return;
-
-      // E : Toggle edit mode (rendered view, diff off). While the editor is
-      // focused, isInput is true and E types a letter. When edit mode isn't
-      // available (diff showing, loading, error), fall through instead of
-      // swallowing the key.
-      if (e.key === 'e' && !mod && !e.shiftKey && !e.altKey && canEdit) {
-        e.preventDefault();
-        toggleEditMode();
-        return;
-      }
 
       // ? : Toggle keyboard shortcuts help
       if (e.key === '?') {
@@ -2714,7 +2723,7 @@ export default function App() {
       {
         id: 'toggle-edit-mode',
         label: editMode ? 'Stop editing' : 'Edit document',
-        shortcut: 'E',
+        shortcut: `${modKey}+Shift+E`,
         section: 'View',
         onExecute: () => toggleEditMode(),
       },

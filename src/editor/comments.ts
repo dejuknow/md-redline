@@ -1,4 +1,4 @@
-import { EditorState, Facet, StateField, type Extension } from '@codemirror/state';
+import { Annotation, EditorState, Facet, StateField, type Extension } from '@codemirror/state';
 import { Decoration, type DecorationSet, EditorView } from '@codemirror/view';
 import { createCommentMarkerRegex, parseComments } from '../lib/comment-parser';
 import { externalSync } from './sync';
@@ -161,7 +161,7 @@ const layerField = StateField.define<Layer>({
  * nudging its edge does nothing. Host-originated syncs bypass it.
  */
 const markerFilter = EditorState.changeFilter.of((tr) => {
-  if (tr.annotation(externalSync)) return true;
+  if (tr.annotation(externalSync) || tr.annotation(anchorRewrite)) return true;
   const markers = tr.startState.field(layerField).markers;
   if (markers.length === 0) return true;
   let ok = true;
@@ -178,6 +178,87 @@ const markerFilter = EditorState.changeFilter.of((tr) => {
   return ok;
 });
 
+/** Marks the marker rewrite anchorSync appends to a user edit. It bypasses
+ *  the marker filter (it edits inside a marker on purpose) but is a normal
+ *  change otherwise: saved, and undone together with the edit it followed. */
+export const anchorRewrite = Annotation.define<boolean>();
+
+const MARKER_HEAD = '<!-- @comment';
+const MARKER_TAIL = ' -->';
+const CONTEXT_CHARS = 40;
+
+/** The marker's JSON object, or null when it does not parse. */
+function markerData(text: string, m: Span): Record<string, unknown> | null {
+  try {
+    const parsed: unknown = JSON.parse(
+      text.slice(m.from + MARKER_HEAD.length, m.to - MARKER_TAIL.length),
+    );
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Same escaping serializeComment applies, so the marker can never close itself. */
+function markerText(data: Record<string, unknown>): string {
+  const json = JSON.stringify(data).replace(/-->/g, '--\\u003e').replace(/--!>/g, '--!\\u003e');
+  return `${MARKER_HEAD}${json}${MARKER_TAIL}`;
+}
+
+/**
+ * A comment follows the text it is on. When a user edit lands inside an
+ * anchored range, the anchor's new visible text (and the forty characters of
+ * context on each side, as at creation) are written back into the comment's
+ * marker in the same transaction, so the parser finds the anchor exactly and
+ * the highlight stays put instead of the comment detaching or recovering.
+ * Insertions exactly at either edge stay outside the anchor: continuing a
+ * sentence after a commented phrase does not grow the comment. An anchor
+ * deleted entirely is left alone for the parser's recovery to handle.
+ */
+const anchorSync = EditorState.transactionFilter.of((tr) => {
+  if (!tr.docChanged || tr.annotation(externalSync) || tr.annotation(anchorRewrite)) return tr;
+  const layer = tr.startState.field(layerField, false);
+  if (!layer || layer.anchors.size === 0) return tr;
+  const touched: Array<[string, Span]> = [];
+  for (const [id, span] of layer.anchors) {
+    let hit = false;
+    tr.changes.iterChangedRanges((fromA, toA) => {
+      if (fromA <= span.to && toA >= span.from) hit = true;
+    });
+    if (hit) touched.push([id, span]);
+  }
+  if (touched.length === 0) return tr;
+  const newText = tr.newDoc.toString();
+  const markers = markerRanges(newText);
+  // Anchor and contexts are read from the clean document, the text the
+  // parser matches against, so a slice never starts or ends inside a marker.
+  const cleanDoc = newText.replace(createCommentMarkerRegex(), '');
+  const changes: { from: number; to: number; insert: string }[] = [];
+  for (const [id, span] of touched) {
+    const from = tr.changes.mapPos(span.from, 1);
+    const to = tr.changes.mapPos(span.to, -1);
+    if (to <= from) continue;
+    const marker = markers.find((m) => markerData(newText, m)?.id === id);
+    if (!marker) continue;
+    const data = markerData(newText, marker);
+    if (!data) continue;
+    const cleanFrom = rawToCleanOffset(from, markers);
+    const cleanTo = rawToCleanOffset(to, markers);
+    const anchor = cleanDoc.slice(cleanFrom, cleanTo);
+    if (anchor === data.anchor) continue;
+    const next: Record<string, unknown> = { ...data, anchor };
+    if (typeof data.contextBefore === 'string') {
+      next.contextBefore = cleanDoc.slice(Math.max(0, cleanFrom - CONTEXT_CHARS), cleanFrom);
+    }
+    if (typeof data.contextAfter === 'string') {
+      next.contextAfter = cleanDoc.slice(cleanTo, cleanTo + CONTEXT_CHARS);
+    }
+    changes.push({ from: marker.from, to: marker.to, insert: markerText(next) });
+  }
+  if (changes.length === 0) return tr;
+  return [tr, { changes, sequential: true, annotations: anchorRewrite.of(true) }];
+});
+
 export function commentLayer(): Extension {
-  return [layerField, markerFilter];
+  return [layerField, markerFilter, anchorSync];
 }

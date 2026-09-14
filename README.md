@@ -220,7 +220,7 @@ This makes feedback:
 
 ### Navigation and editing
 
-- Edit mode: press E or the pencil to edit the document in place. The file is saved byte-for-byte as typed; comments stay attached.
+- Edit mode: switch the Read | Edit control (or press Cmd+Shift+E) to edit the document in place. The file is saved byte-for-byte as typed; comments stay attached and follow the text they are on. Cmd+Shift+1 to 6 set a heading level, Cmd+Shift+0 a paragraph, Cmd+Shift+7 and 8 toggle numbered and bulleted lists, Cmd+B and Cmd+I bold and italic; select text and press Cmd+Shift+M to comment on it.
 - Multi-tab editing with session persistence and tab context menus
 - File explorer, recent files, and native OS file picker
 - Find in document (`Cmd+F`) with match navigation
