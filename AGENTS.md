@@ -1896,11 +1896,8 @@ document" / "Stop editing") swaps the rendered view for one CodeMirror 6
 editor drawn over the raw markdown; the buffer IS the file's raw text, byte
 for byte. The control is always in the toolbar (`PanelToolbar.tsx` keeps it
 mounted in both views so the layout never reflows on a view switch) and is
-disabled in the raw view and while the diff overlay shows (`canEdit` in
-`App.tsx`), with the tooltip naming the reason: "Switch to the rendered view
-to edit" in raw view, "Turn off diff to edit" once a diff is on. Turning a
-diff on while editing exits edit mode first so the pending save lands before
-the snapshot compares. Edit mode is a property of the tab
+disabled in the raw view (`canEdit` in `App.tsx`), with the tooltip naming
+the reason: "Switch to the rendered view to edit". Edit mode is a property of the tab
 (`TabState.editMode`), so each open document remembers its own state across
 tab switches. The shortcut is a modifier chord because the editor is itself
 an input: it works from inside the text (plain `E` would type), while other
@@ -2125,14 +2122,12 @@ both work in edit mode, reading through the same `LiveEditorHandle`. The
 editor searches the markdown **source**, though, so the count can differ from
 reading mode for text that exists only in syntax (a link URL, an image path,
 a heading's hashes); marker bodies are excluded from both so comment JSON
-never matches either count. Diff and the right-click context menu do not work
-in edit mode: diff is a reading-mode surface, and the editor shows the
-browser's native context menu instead of the app's own. Card clicks in both
+never matches either count. Card clicks in both
 views go through `handleSidebarActivate` (`useComments.ts`), which calls the
 active view's `scrollToComment`.
 
 Saves are debounced 300ms (`useEditMode.ts`) after every buffer change, and
-flushed early on toggle-off, on diff turning on, on switching tabs, and when
+flushed early on toggle-off, on switching tabs, and when
 the App unmounts or the page unloads (the editor unmounting on its own, e.g.
 the remount-per-tab in `App.tsx`, leaves the 300ms timer to fire on its own
 schedule), so a reload or a tab switch never loses the last stretch of
@@ -2141,6 +2136,30 @@ an agent rewrite landing on disk) apply as the smallest single-range replace
 that turns the buffer into the new text (`sync.ts`), tagged to bypass the
 marker filter and excluded from undo history, so the cursor stays put and
 Undo never walks back someone else's edit.
+
+**Diff overlay while editing.** The diff toggle works in edit mode and does
+not leave it. The reading view redraws the document as removed and added
+segments (`RenderedDiffView`); the editor's lines are the text being typed
+into, so the change set is drawn on them instead (`src/editor/diffOverlay.ts`,
+fed the same `diffLines` and `newCleanToRawLine` from `useDiffLines`): a new
+line carries `cm-diff-added` (a bar and tint in the added colour), a line that
+replaced one carries `cm-diff-modified` (a colour between the two, the old
+text as its `title`), and removed lines with nothing in their place are a
+read-only block widget (`cm-diff-removed`, styled by the reading view's
+`rendered-diff-removed` rule) where they were. Lines are paired within a run
+of changes (the k-th added line replaces the k-th removed), so typing on a
+line only ever marks it and never moves it; the rows follow every keystroke
+through the same `useDiffLines` recompute. Chunks are numbered as
+`useDiffLines` counts them, so the toolbar count, prev/next (`diffNext` /
+`diffPrev` on `LiveEditorHandle`) and Mark reviewed work unchanged. The
+comments rail stays while editing with the diff on (the editor paints its
+anchors; the reading overlay has none, so it hides there). Switching modes
+with the diff on keeps the reader's place: `RenderedDiffView` shifts each
+segment's `data-src-start` / `data-src-end` to document offsets (removed
+segments lose them) and skips its first-change scroll when mounted by a
+switch (`keepScrollPosition`); the editor takes the diff rows into its first
+layout and compares page heights without the reserved height, since the two
+views differ in height once removed text is drawn.
 
 Architecture, all under `src/editor/`:
 - `LiveEditor.tsx`: hosts the CodeMirror 6 `EditorView`, wires every
@@ -2170,6 +2189,8 @@ Architecture, all under `src/editor/`:
   undecorated line measures at a plain line's height.
 - `blockWidgets.ts`: renders tables, Mermaid fences, and lone images as block
   widgets until the selection (or an active search hit) opens them to source.
+- `diffOverlay.ts`: the diff overlay's line marks and removed-line widgets,
+  plus the chunk positions the toolbar's prev/next step through.
 - `search.ts`: case-insensitive match highlighting for find-in-document,
   skipping hits that start inside a hidden marker.
 - `headings.ts`: extracts headings from the syntax tree with the same ids the
@@ -2291,7 +2312,7 @@ with no focus chip present to explain why or restore them. Toggle the explorer
 
 | Keys | Action |
 |------|--------|
-| `Cmd+Shift+E` | Toggle edit mode (rendered view, diff off; works from inside the editor) |
+| `Cmd+Shift+E` | Toggle edit mode (rendered view; works from inside the editor) |
 | `Cmd+Shift+1`..`6` / `Cmd+Shift+0` | Edit mode: heading level / paragraph for the selected lines |
 | `Cmd+Shift+7` / `Cmd+Shift+8` / `Cmd+Shift+9` | Edit mode: toggle numbered / bulleted / task list |
 | `Cmd+Shift+'` / `Cmd+Alt+C` | Edit mode: toggle quote / code block |

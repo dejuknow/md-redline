@@ -51,6 +51,8 @@ import {
   type Span,
 } from './comments';
 import { searchExtension, searchConfig, searchField } from './search';
+import { diffChunkPositions, diffConfig, diffOverlay } from './diffOverlay';
+import type { DiffLine } from '../lib/diff';
 import { externalSync, minimalReplace } from './sync';
 import { liveEditorTheme } from './theme';
 import { extractHeadings, activeHeadingAt, type EditorHeading } from './headings';
@@ -98,6 +100,11 @@ interface Props {
   /** A right-click in the editor: on a comment anchor, on the selection,
    *  or on a bare word (selected first). Returns true when a menu opened. */
   onContextMenu?: (info: ViewerContextMenuInfo) => boolean;
+  /** The change set since the diff reference, drawn on the lines while the
+   *  diff overlay is on (see diffOverlay.ts); null or undefined draws none. */
+  diffLines?: DiffLine[] | null;
+  /** `useDiffLines`'s clean-to-raw line map, for placing the diff rows. */
+  newCleanToRawLine?: number[];
 }
 
 export interface LiveEditorHandle {
@@ -123,6 +130,9 @@ export interface LiveEditorHandle {
   getHeadings: () => TocHeading[];
   activeHeadingId: (scrollEl: HTMLElement) => string | null;
   scrollToHeading: (id: string) => void;
+  /** Step through the diff overlay's chunks (the toolbar's prev/next). */
+  diffNext: () => void;
+  diffPrev: () => void;
 }
 
 // Paints the mouse selection the App-level comment form is anchored to, so it
@@ -443,6 +453,11 @@ function restoreAnchor(
   // view had, and its scroll offset is then exact by construction (see
   // ScrollAnchor.pageHeight). Only a document past the walk's cap needs the
   // block-based correction below.
+  // The reservation would make the page measure the other view's height
+  // whatever the editor's own is; every line is measured now, so it goes
+  // before the comparison (the two differ when the reading view was the
+  // diff overlay, which draws removed text the editor draws elsewhere).
+  if (host) host.style.minHeight = '';
   const exact = Math.abs(pageHeightOf(scrollEl) - anchor.pageHeight) < 0.5;
   scrollEl.scrollTop = anchor.scrollTop;
   measure();
@@ -526,6 +541,8 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
     selectionOffset,
     onBlockMenu,
     onContextMenu,
+    diffLines,
+    newCleanToRawLine,
   }: Props,
   ref,
 ) {
@@ -559,6 +576,9 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
   const activeCompartment = useRef(new Compartment());
   const sentCompartment = useRef(new Compartment());
   const searchCompartment = useRef(new Compartment());
+  const diffCompartment = useRef(new Compartment());
+  // The chunk the toolbar's prev/next last went to; reset when the diff changes.
+  const diffChunkRef = useRef(-1);
 
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
@@ -604,6 +624,16 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
           searchCompartment.current.of(
             searchConfig.of({ query: searchQuery ?? '', activeIndex: searchActiveIndex ?? -1 }),
           ),
+          // Part of the first layout, so the restore below measures the
+          // document with its diff rows in place.
+          diffCompartment.current.of(
+            diffConfig.of(
+              diffLines && newCleanToRawLine
+                ? { lines: diffLines, newCleanToRawLine, filePath, keepLineBreaks }
+                : null,
+            ),
+          ),
+          diffOverlay(),
           richMarkdown(),
           blockCommands(),
           tableKeymap(),
@@ -824,6 +854,21 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
     });
   }, [searchQuery, searchActiveIndex]);
 
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    diffChunkRef.current = -1;
+    view.dispatch({
+      effects: diffCompartment.current.reconfigure(
+        diffConfig.of(
+          diffLines && newCleanToRawLine
+            ? { lines: diffLines, newCleanToRawLine, filePath, keepLineBreaks }
+            : null,
+        ),
+      ),
+    });
+  }, [diffLines, newCleanToRawLine, filePath, keepLineBreaks]);
+
   // Paints the last mouse selection while the App-level comment form holds
   // its text, so the highlight survives focus moving off the editor. The
   // recorded range is checked against selectionText (after stripping marker
@@ -976,7 +1021,19 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
       const h = headingsFor(view.state).find((x) => x.id === id);
       if (h) view.dispatch({ effects: EditorView.scrollIntoView(h.pos, { y: 'start' }) });
     },
+    diffNext: () => stepDiffChunk(1),
+    diffPrev: () => stepDiffChunk(-1),
   }));
+
+  function stepDiffChunk(dir: 1 | -1) {
+    const view = viewRef.current;
+    if (!view) return;
+    const positions = diffChunkPositions(view.state);
+    if (positions.length === 0) return;
+    const n = (diffChunkRef.current + dir + positions.length) % positions.length;
+    diffChunkRef.current = n;
+    view.dispatch({ effects: EditorView.scrollIntoView(positions[n], { y: 'start', yMargin: 40 }) });
+  }
 
   return <div ref={hostRef} className="mdr-live-editor" data-live-editor />;
 });

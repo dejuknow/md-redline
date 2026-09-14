@@ -55,16 +55,51 @@ test('the Edit segment and Cmd+Shift+E toggle edit mode', async ({ page }) => {
   await expect(editor(page)).not.toBeVisible();
 });
 
-test('diff showing disables the pencil and exits edit mode', async ({ page, context }) => {
+test('the diff overlay draws on the editor lines and follows the typing', async ({
+  page,
+  context,
+}) => {
   await openFixture(page);
   await takeSnapshotViaHandoff(page, context);
   await pencil(page).click();
   await expect(editor(page)).toBeVisible();
+  const line = editor(page).locator('.cm-line', { hasText: 'Overview' }).first();
+  await line.click();
+  await page.keyboard.press('End');
+  await page.keyboard.type(' (edited)');
 
-  await page.locator('button[title="Show diff"], button[title="Hide diff"]').first().click();
-  await expect(editor(page)).not.toBeVisible();
-  await expect(pencil(page)).toBeDisabled();
-  await expect(pencil(page)).toHaveAttribute('title', 'Turn off diff to edit');
+  await page.locator('button[title="Show diff"]').click();
+  // Edit mode stays on; the edited line is marked in place and keeps its
+  // old text as its title.
+  await expect(editor(page)).toBeVisible();
+  await expect(pencil(page)).toBeEnabled();
+  await expect(line).toHaveClass(/cm-diff-modified/);
+  await expect(line).toHaveAttribute('title', 'Was: ## Overview');
+  await expect(page.getByTestId('diff-toggle')).toContainText('1');
+
+  // A new line is an added row; deleting one leaves a removed block. (The
+  // toggle took focus, so the editor is clicked back into first.)
+  await line.click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('New line');
+  await expect(editor(page).locator('.cm-diff-added')).toHaveCount(1);
+  const gone = editor(page).locator('.cm-line', { hasText: 'Clicking the link authenticates' });
+  await page.locator('button[title="Document outline"]').click();
+  await page.locator('[data-toc-panel] button[title="US-003: Magic Link Authentication"]').click();
+  await gone.click();
+  await page.keyboard.press('Home');
+  await page.keyboard.press('Shift+End');
+  await page.keyboard.press('Backspace');
+  await page.keyboard.press('Backspace');
+  await expect(editor(page).locator('.cm-diff-removed')).toContainText(
+    'Clicking the link authenticates',
+  );
+
+  // Mark reviewed clears every row; the editor keeps editing.
+  await page.locator('button[title="Mark reviewed"]').click();
+  await expect(editor(page).locator('.cm-diff-modified, .cm-diff-added, .cm-diff-removed')).toHaveCount(0);
+  await expect(editor(page)).toBeVisible();
 });
 
 test('typing saves byte-exactly', async ({ page }) => {

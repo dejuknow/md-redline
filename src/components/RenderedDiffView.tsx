@@ -289,6 +289,18 @@ interface Props {
   /** The same comment settings as the main rendered view. */
   renderHtmlComments?: boolean;
   hiddenCommentPrefixes?: string[];
+  /** Mounted by a switch from the editor, which puts the reader back where
+   *  they were: the first-change scroll on mount would undo that. */
+  keepScrollPosition?: boolean;
+}
+
+/** Add `by` to every data-src-start / data-src-end the pipeline wrote. */
+function shiftSourceOffsets(html: string, by: number): string {
+  if (by === 0) return html;
+  return html.replace(
+    /( data-src-(?:start|end)=")(\d+)(")/g,
+    (_m, head: string, n: string, tail: string) => `${head}${Number(n) + by}${tail}`,
+  );
 }
 
 function escapeHtmlAttr(s: string): string {
@@ -303,6 +315,7 @@ export const RenderedDiffView = forwardRef<RenderedDiffViewHandle, Props>(functi
     keepLineBreaks,
     renderHtmlComments = true,
     hiddenCommentPrefixes = DEFAULT_HIDDEN_COMMENT_PREFIXES,
+    keepScrollPosition,
   },
   ref,
 ) {
@@ -327,13 +340,25 @@ export const RenderedDiffView = forwardRef<RenderedDiffViewHandle, Props>(functi
 
   const html = useMemo(() => {
     const parts: string[] = [];
+    // Each segment renders on its own, so the pipeline's source offsets
+    // (data-src-start / data-src-end) count from the segment's start. The
+    // scroll anchor that carries the reader's place to the editor reads
+    // them as offsets into the whole clean document, so same and added
+    // segments are shifted by where they begin in it; removed segments
+    // have no place in the current document and lose the attributes.
+    let offset = 0;
     for (const [segIndex, seg] of segments.entries()) {
-      const inner = renderMarkdown(seg.text, undefined, {
+      const rendered = renderMarkdown(seg.text, undefined, {
         allowFrontmatter: segmentIsDocumentStart(segments, segIndex),
         keepLineBreaks,
         renderHtmlComments,
         hiddenCommentPrefixes,
       });
+      const inner =
+        seg.type === 'removed'
+          ? rendered.replace(/ data-src-(?:start|end)="\d+"/g, '')
+          : shiftSourceOffsets(rendered, offset);
+      if (seg.type !== 'removed') offset += seg.text.length + 1;
       if (seg.type === 'same') {
         parts.push(inner);
       } else {
@@ -394,7 +419,7 @@ export const RenderedDiffView = forwardRef<RenderedDiffViewHandle, Props>(functi
   // mode). Declared after scrollToChunk so the closure isn't reading a
   // forward reference.
   useEffect(() => {
-    if (chunkCount === 0) return;
+    if (chunkCount === 0 || keepScrollPosition) return;
     const id = requestAnimationFrame(() => scrollToChunk(0));
     return () => cancelAnimationFrame(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps

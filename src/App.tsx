@@ -806,7 +806,7 @@ export default function App() {
     };
   }, [editMode]);
   const diffShowing = Boolean(diffEnabled && currentSnapshot);
-  const canEdit = viewMode === 'rendered' && !diffShowing && !isLoading && !error;
+  const canEdit = viewMode === 'rendered' && !isLoading && !error;
   const toggleEditMode = useCallback(() => {
     if (!canEdit) return;
     setEditMode(!editMode);
@@ -1129,7 +1129,11 @@ export default function App() {
   // (railAllowed, the surface toggles, the focus-routing effects, the density
   // strip, the margin layer render) cannot silently diverge when rail
   // eligibility changes.
-  const railCapable = viewMode === 'rendered' && !(diffEnabled && currentSnapshot != null);
+  // The editor paints its anchors with the diff drawn on its lines, so the
+  // rail stays while editing; the reading view's diff redraws the document
+  // as segments and has none.
+  const railCapable =
+    viewMode === 'rendered' && (editMode || !(diffEnabled && currentSnapshot != null));
   const railAllowed = railCapable && sidebarVisible && !focusMode;
   // Resolved comments still paint a faint trace on their anchor, but they get
   // no margin card: one would read as an orphan, and the whole point of
@@ -1680,15 +1684,12 @@ export default function App() {
 
   const handleDiffToggle = useCallback(() => {
     if (!diffEnabled) {
-      // The diff overlay is a reading-mode surface: leave edit mode first so
-      // the pending save lands before the snapshot comparison renders.
-      if (editMode) setEditMode(false);
       setDiffEnabled(true);
       setDiffPending(false);
     } else {
       setDiffEnabled(false);
     }
-  }, [diffEnabled, setDiffEnabled, editMode, setEditMode]);
+  }, [diffEnabled, setDiffEnabled]);
 
   const handleMarkReviewed = useCallback(() => {
     const prevRef = captureReference('review');
@@ -1706,7 +1707,9 @@ export default function App() {
   const persistedTheme = usePersistedTheme();
   const mermaidFullscreen = useMermaidFullscreen();
   const openMermaidFullscreenState = mermaidFullscreen.open;
-  const renderedDiffVisible = Boolean(diffEnabled && currentSnapshot != null && diffLines);
+  const renderedDiffVisible = Boolean(
+    diffEnabled && currentSnapshot != null && diffLines && !editMode,
+  );
   // Whether MarkdownViewer's own highlight pass is the thing currently
   // painting the document: raw view and the diff overlay (RenderedDiffView)
   // both replace it with a component that never calls onHighlightsPainted, so
@@ -3498,7 +3501,6 @@ export default function App() {
                   viewMode={viewMode}
                   liveEdit={editMode}
                   onLiveEditToggle={toggleEditMode}
-                  liveEditDisabledReason={diffShowing ? 'Turn off diff to edit' : undefined}
                   onViewModeChange={(mode) => {
                     setViewMode(mode);
                     if (mode === 'raw') {
@@ -3533,10 +3535,12 @@ export default function App() {
                   onDiffToggle={handleDiffToggle}
                   onDiffPrev={() => {
                     if (viewMode === 'raw') rawViewRef.current?.diffPrev();
+                    else if (editMode) liveEditorRef.current?.diffPrev();
                     else renderedDiffRef.current?.prev();
                   }}
                   onDiffNext={() => {
                     if (viewMode === 'raw') rawViewRef.current?.diffNext();
+                    else if (editMode) liveEditorRef.current?.diffNext();
                     else renderedDiffRef.current?.next();
                   }}
                   onMarkReviewed={handleMarkReviewed}
@@ -3630,7 +3634,7 @@ export default function App() {
                             className="motion-safe:transition-[width] motion-safe:duration-150"
                             style={{ marginLeft: PAD_L, width: geometry.colWidth }}
                           >
-                            {diffEnabled && currentSnapshot != null && diffLines ? (
+                            {renderedDiffVisible && currentSnapshot != null && diffLines ? (
                               // key on activeFilePath forces a remount when the user
                               // switches files while the diff overlay is on, so the
                               // mount-time auto-scroll-to-first-chunk fires for each
@@ -3645,6 +3649,7 @@ export default function App() {
                                 keepLineBreaks={settings.keepLineBreaks}
                                 renderHtmlComments={settings.renderHtmlComments}
                                 hiddenCommentPrefixes={enabledHiddenCommentPrefixes}
+                                keepScrollPosition={scrollAnchorRef.current != null}
                               />
                             ) : (
                               editMode ? (
@@ -3675,6 +3680,8 @@ export default function App() {
                                     selectionOffset={selection?.offset ?? null}
                                     onBlockMenu={openBlockMenu}
                                     onContextMenu={handleViewerContextMenu}
+                                    diffLines={diffShowing ? diffLines : null}
+                                    newCleanToRawLine={newCleanToRawLine}
                                   />
                                 </div>
                               ) : (

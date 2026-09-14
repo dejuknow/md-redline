@@ -1878,6 +1878,35 @@ body {
    sides stretch to 24px instead (cm-md-gap-table, below). */
 .mdr-live-editor .cm-md-block-table { padding: 0; }
 .mdr-live-editor .cm-md-block-mermaid { padding: 0; }
+/* The diff overlay while editing (diffOverlay.ts). A changed line keeps its
+   place and gets a bar and tint behind it; the tint is a pseudo-element at
+   z-index -3 (under CodeMirror's selection layer, like the code slab) so a
+   selection stays visible on it. A line that replaced one takes a colour
+   between the two. Removed lines with nothing in their place are a block
+   widget styled by the reading view's own rendered-diff-removed rule. */
+.mdr-live-editor .cm-diff-added::after,
+.mdr-live-editor .cm-diff-modified::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -0.75rem;
+  right: -0.75rem;
+  z-index: -3;
+  border-left: 3px solid var(--color-diff-added-text);
+  border-radius: 2px;
+  background: var(--color-diff-added-bg);
+  pointer-events: none;
+}
+.mdr-live-editor .cm-diff-modified::after {
+  border-left-color: color-mix(in srgb, var(--color-diff-added-text) 40%, var(--color-diff-removed-text));
+  background: color-mix(in srgb, var(--color-diff-added-bg) 50%, var(--color-diff-removed-bg));
+}
+.mdr-live-editor .cm-diff-removed {
+  white-space: normal;
+  cursor: default;
+  user-select: none;
+}
 .mdr-live-editor .cm-md-block-mermaid.mermaid-block { margin: 0; }
 .mdr-live-editor .cm-md-block-mermaid svg { max-width: 100%; height: auto; }
 /* A line that is nothing but a hidden comment marker takes no room. */

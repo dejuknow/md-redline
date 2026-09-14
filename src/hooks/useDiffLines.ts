@@ -27,25 +27,28 @@ export interface DiffState {
 }
 
 /**
- * Walk both raw and clean line lists and emit, for each clean line, the
- * index of the corresponding raw line. parseComments strips markers
- * verbatim so we can match by exact string equality and skip raw lines
- * that don't survive into the clean text.
+ * For each clean line, the index of the raw line it starts on. Read off the
+ * parser's own offset map rather than matched by text: a marker inside a
+ * line (the parser's placement for a comment on a phrase in a paragraph)
+ * leaves that clean line different from every raw line, and a text walk
+ * would run off the end and pin every later line to the last row.
  */
-function buildCleanToRawLineMap(rawText: string, cleanText: string): number[] {
-  const rawLines = rawText.split('\n');
-  const cleanLines = cleanText.split('\n');
+function buildCleanToRawLineMap(
+  rawText: string,
+  cleanText: string,
+  cleanToRawOffset: (cleanOffset: number) => number,
+): number[] {
   const map: number[] = [];
-  let r = 0;
-  for (let c = 0; c < cleanLines.length; c++) {
-    while (r < rawLines.length && rawLines[r] !== cleanLines[c]) r++;
-    // Defensive clamp: parseComments only ever drops raw lines, so every
-    // clean line MUST appear in raw and the walker should always find a
-    // match. If invariants ever break (e.g. a future parser change emits a
-    // synthesized clean line) we'd rather pin to the last raw row than
-    // throw at render time and crash the panel.
-    map.push(r < rawLines.length ? r : rawLines.length - 1);
-    r++;
+  let rawLine = 0;
+  let rawScanned = 0;
+  let cleanOffset = 0;
+  for (const line of cleanText.split('\n')) {
+    const rawOffset = Math.min(cleanToRawOffset(cleanOffset), rawText.length);
+    for (; rawScanned < rawOffset; rawScanned++) {
+      if (rawText.charCodeAt(rawScanned) === 10) rawLine++;
+    }
+    map.push(rawLine);
+    cleanOffset += line.length + 1;
   }
   return map;
 }
@@ -61,8 +64,8 @@ export function useDiffLines(rawMarkdown: string, diffSnapshot: string | null): 
         newCleanToRawLine: [],
       };
     }
-    const { cleanMarkdown: oldClean } = parseComments(diffSnapshot);
-    const { cleanMarkdown: newClean } = parseComments(rawMarkdown);
+    const { cleanMarkdown: oldClean, cleanToRawOffset: oldCleanToRaw } = parseComments(diffSnapshot);
+    const { cleanMarkdown: newClean, cleanToRawOffset: newCleanToRaw } = parseComments(rawMarkdown);
     const diffLines = computeDiff(oldClean, newClean);
     let chunks = 0;
     let inChunk = false;
@@ -79,8 +82,8 @@ export function useDiffLines(rawMarkdown: string, diffSnapshot: string | null): 
       diffLines,
       chunkCount: chunks,
       hasSnapshot: true,
-      oldCleanToRawLine: buildCleanToRawLineMap(diffSnapshot, oldClean),
-      newCleanToRawLine: buildCleanToRawLineMap(rawMarkdown, newClean),
+      oldCleanToRawLine: buildCleanToRawLineMap(diffSnapshot, oldClean, oldCleanToRaw),
+      newCleanToRawLine: buildCleanToRawLineMap(rawMarkdown, newClean, newCleanToRaw),
     };
   }, [rawMarkdown, diffSnapshot]);
 }
