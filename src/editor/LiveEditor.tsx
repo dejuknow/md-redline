@@ -6,7 +6,7 @@ import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { languages } from '@codemirror/language-data';
 import { syntaxHighlighting, HighlightStyle } from '@codemirror/language';
 import { tags as t } from '@lezer/highlight';
-import { richMarkdown, setFocus } from './richMarkdown';
+import { MARKER_ONLY_LINE, richMarkdown, setFocus } from './richMarkdown';
 import { blockWidgets, blockWidgetsField, richContext, type RichContext } from './blockWidgets';
 import {
   commentLayer,
@@ -67,6 +67,12 @@ export interface LiveEditorHandle {
   /** Page-relative top of every located anchor, rendered or not. */
   anchorTops: (pageEl: HTMLElement) => Map<string, number>;
   scrollToComment: (id: string) => void;
+  /** Select the sentence at the caret (or the line's text when the line has
+   *  no sentence break), so a comment can be asked for without a drag.
+   *  Returns false when there is nothing to select. */
+  selectSentence: () => boolean;
+  /** Give the editor keyboard focus without scrolling. */
+  focus: () => void;
   getHeadings: () => TocHeading[];
   activeHeadingId: (scrollEl: HTMLElement) => string | null;
   scrollToHeading: (id: string) => void;
@@ -155,6 +161,32 @@ function recordAnchorOffsets(view: EditorView, anchors: Map<string, Span>): Map<
     if (coords) offsets.set(id, coords.top - (view.documentTop + view.lineBlockAt(from).top));
   }
   return offsets;
+}
+
+/**
+ * Where the caret goes when edit mode opens: the start of the first line of
+ * text that is fully inside the viewport, skipping blank lines, marker-only
+ * lines and anything a block widget covers (a caret inside a table's source
+ * would open the table). A blinking caret is what makes the mode visible,
+ * since the page itself draws exactly like the rendered view.
+ */
+function caretForViewport(view: EditorView, scrollEl: HTMLElement): number {
+  const { doc } = view.state;
+  const top = scrollEl.getBoundingClientRect().top;
+  const first = view.lineBlockAtHeight(top - view.documentTop);
+  let line = doc.lineAt(first.from);
+  if (view.documentTop + first.top < top - 1 && line.number < doc.lines) line = doc.line(line.number + 1);
+  const covered: Array<{ from: number; to: number }> = [];
+  view.state.field(blockWidgetsField).between(0, doc.length, (from, to) => {
+    covered.push({ from, to });
+  });
+  for (;;) {
+    const widget = covered.find((r) => line.from >= r.from && line.from < r.to);
+    const skip = widget || line.text.trim() === '' || MARKER_ONLY_LINE.test(line.text);
+    if (!skip || line.number >= doc.lines) break;
+    line = widget ? doc.lineAt(Math.min(widget.to + 1, doc.length)) : doc.line(line.number + 1);
+  }
+  return line.from;
 }
 
 /**
@@ -441,6 +473,16 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
     if (initialAnchor && scrollEl) {
       restoreAnchor(view, host, scrollEl, initialAnchor, () => viewRef.current);
     }
+    // Entering edit mode is what mounts this, so the caret goes to the first
+    // visible line and the editor takes focus: the mode is legible from the
+    // first frame without the page moving. focus() does not scroll. A text
+    // field that already has focus (the search box, a comment form) keeps it.
+    view.dispatch({ selection: { anchor: scrollEl ? caretForViewport(view, scrollEl) : 0 } });
+    const active = document.activeElement;
+    const inField =
+      active instanceof HTMLElement &&
+      (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable);
+    if (!inField) view.focus();
     return () => {
       cancelAnimationFrame(paintRaf);
       view.destroy();
@@ -512,13 +554,23 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
     view.dispatch({ effects: paintedSelection.of(span) });
   }, [selectionText, selectionOffset]);
 
+  // The active comment's anchor is painted on every change; the page moves
+  // to it only when the comment changes after mount, and then only as far as
+  // needed (see scrollToComment). On mount the restore has already put the
+  // reader where they were, and a comment left active from the other view
+  // must not pull the page away from that.
+  const activeAppliedRef = useRef(false);
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
     const effects = [activeCompartment.current.reconfigure(activeCommentFacet.of(activeCommentId))];
     const range = activeCommentId ? anchorRange(view.state.doc.toString(), activeCommentId) : null;
+    const reveal = range && activeAppliedRef.current;
+    activeAppliedRef.current = true;
     view.dispatch({
-      effects: range ? [...effects, EditorView.scrollIntoView(range.from, { y: 'center' })] : effects,
+      effects: reveal
+        ? [...effects, EditorView.scrollIntoView(range.from, { y: 'nearest', yMargin: 96 })]
+        : effects,
     });
   }, [activeCommentId]);
 
@@ -565,8 +617,40 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
       const view = viewRef.current;
       if (!view) return;
       const r = anchorRange(view.state.doc.toString(), id);
-      if (r) view.dispatch({ effects: EditorView.scrollIntoView(r.from, { y: 'center' }) });
+      // Reveal, do not relocate: an anchor already on screen stays where it
+      // is (and so does the caret); one off screen comes in by the nearest
+      // edge with a margin, the same rule the rendered view applies.
+      if (r) view.dispatch({ effects: EditorView.scrollIntoView(r.from, { y: 'nearest', yMargin: 96 }) });
     },
+    selectSentence: () => {
+      const view = viewRef.current;
+      if (!view) return false;
+      const { main } = view.state.selection;
+      if (!main.empty) return true;
+      const line = view.state.doc.lineAt(main.head);
+      // Skip the block's own syntax so the selection is prose, not markup.
+      const lead = /^(\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?|#{1,6}\s+|>\s?)?/.exec(line.text)?.[0].length ?? 0;
+      const text = line.text.slice(lead);
+      const at = Math.max(0, main.head - line.from - lead);
+      let start = 0;
+      let end = text.length;
+      const breaks = /[.!?]["')\]]*\s+/g;
+      let m: RegExpExecArray | null;
+      while ((m = breaks.exec(text))) {
+        const boundary = m.index + m[0].length;
+        if (boundary <= at) start = boundary;
+        else {
+          end = m.index + m[0].trimEnd().length;
+          break;
+        }
+      }
+      while (start < end && /\s/.test(text[start])) start++;
+      while (end > start && /\s/.test(text[end - 1])) end--;
+      if (end <= start) return false;
+      view.dispatch({ selection: { anchor: line.from + lead + start, head: line.from + lead + end } });
+      return true;
+    },
+    focus: () => viewRef.current?.focus(),
     getHeadings: () => (viewRef.current ? headingsFor(viewRef.current.state) : []),
     activeHeadingId: (scrollEl) =>
       viewRef.current ? activeHeadingAt(viewRef.current, headingsFor(viewRef.current.state), scrollEl) : null,

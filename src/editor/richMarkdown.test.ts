@@ -23,10 +23,13 @@ describe('richMarkdown', () => {
     expect(v.contentDOM.textContent).not.toContain('#');
     v.destroy();
   });
-  it('reveals hashes on the focused cursor line', () => {
+  it('reveals hashes beside the focused cursor line, not in it', () => {
     const v = make('# Title\n\ntext');
     v.dispatch({ effects: setFocus.of(true), selection: { anchor: 3 } });
-    expect(v.contentDOM.textContent).toContain('# Title');
+    // The marker draws in the margin so the heading text keeps its place.
+    const mark = v.contentDOM.querySelector('.cm-md-mark-margin');
+    expect(mark?.textContent).toBe('#');
+    expect(v.contentDOM.textContent).toContain('Title');
     v.destroy();
   });
   it('never hides inside a fence', () => {

@@ -88,6 +88,7 @@ import { useContextMenuItems } from './hooks/useContextMenuItems';
 import { getCopySelectionFallbackText } from './lib/copy-selection';
 import { buildNativeCopyFlavors } from './lib/copy-selection-html';
 import { rangeFromPaintedSelection, resolveSelectionMarkdown } from './lib/copy-as-markdown';
+import { resolveSelection } from './lib/selection-resolver';
 import { getParentDir } from './lib/path-utils';
 import { useReviewSession, findActiveSessionForFile } from './hooks/useReviewSession';
 import { useOpenAddedReviewFiles } from './hooks/useOpenAddedReviewFiles';
@@ -680,6 +681,36 @@ export default function App() {
   useEffect(() => {
     if (editMode) scrollAnchorRef.current = null;
   }, [editMode]);
+  // Focus never lands on nothing while editing: when a comment box, reply or
+  // card closes and would leave focus on the body (Escape, Cancel, a sent
+  // reply), the editor takes it back with its caret where it was.
+  useEffect(() => {
+    if (!editMode) return;
+    const onFocusOut = (e: FocusEvent) => {
+      const from = e.target as Element | null;
+      if (e.relatedTarget) return;
+      if (!from?.closest?.('[data-comment-form], [data-comments-rail], [data-comment-popover]')) return;
+      requestAnimationFrame(() => {
+        if (document.activeElement === document.body) liveEditorRef.current?.focus();
+      });
+    };
+    // Escape on a card itself (no box open) closes nothing, so no focusout
+    // fires; it still means "back to the text".
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      const active = document.activeElement;
+      if (!(active instanceof HTMLElement)) return;
+      if (active.tagName === 'TEXTAREA' || active.tagName === 'INPUT') return;
+      if (!active.closest('[data-comments-rail], [data-comment-popover]')) return;
+      liveEditorRef.current?.focus();
+    };
+    document.addEventListener('focusout', onFocusOut);
+    document.addEventListener('keyup', onKeyUp);
+    return () => {
+      document.removeEventListener('focusout', onFocusOut);
+      document.removeEventListener('keyup', onKeyUp);
+    };
+  }, [editMode]);
   const diffShowing = Boolean(diffEnabled && currentSnapshot);
   const canEdit = viewMode === 'rendered' && !diffShowing && !isLoading && !error;
   const toggleEditMode = useCallback(() => {
@@ -844,7 +875,9 @@ export default function App() {
   // Filled in below, once the menus and the drawer it reads exist.
   const escapeOwnedElsewhereRef = useRef<() => boolean>(() => false);
   const { selection, commentSelection, isPending, clearSelection, lockSelection, adoptSelection } =
-    useSelection(proseRef as RefObject<HTMLElement | null>, escapeOwnedElsewhereRef);
+    useSelection(proseRef as RefObject<HTMLElement | null>, escapeOwnedElsewhereRef, {
+      mousePending: editMode,
+    });
 
   // Mirrors cleanMarkdown for callbacks that must stay stable: the marker-free
   // document is what a copy hands back, and it is what the block spans index.
@@ -2370,11 +2403,22 @@ export default function App() {
         return;
       }
 
-      // Cmd+Shift+M : Start commenting on selection
+      // Cmd+Shift+M : Start commenting on selection. In edit mode a selection
+      // sits as a pill until asked for, and with no selection at all the
+      // sentence at the caret is selected first, so asking never needs a drag.
       if (mod && e.shiftKey && e.key.toLowerCase() === 'm') {
         e.preventDefault();
+        if (!commentableSelectionRef.current && editMode && liveEditorRef.current?.selectSentence()) {
+          const info = proseRef.current ? resolveSelection(proseRef.current) : null;
+          if (info) {
+            adoptSelection(info);
+            setAutoExpandForm(true);
+          }
+          return;
+        }
         if (commentableSelectionRef.current) {
           lockSelection();
+          setAutoExpandForm(true);
         }
         return;
       }
@@ -2481,6 +2525,8 @@ export default function App() {
     return () => document.removeEventListener('keydown', handler);
   }, [
     lockSelection,
+    adoptSelection,
+    editMode,
     handleJumpToNext,
     handleJumpToPrev,
     handleAddComment,
@@ -3027,7 +3073,7 @@ export default function App() {
   }, [commentCounts, agentCommentCounts]);
 
   return (
-    <div className="h-screen flex bg-surface-secondary">
+    <div className="h-screen flex bg-surface-secondary" data-edit-mode={editMode || undefined}>
       {/* Full-height left sidebar: expanded panel or slim icon rail. It owns
           the window's left edge top to bottom (the chrome row starts to its
           right). Hidden entirely in focus mode. */}

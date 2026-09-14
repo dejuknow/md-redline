@@ -53,6 +53,11 @@
   --color-comment-anchor-bg: var(--theme-comment-anchor-bg);
   --color-comment-anchor-text: var(--theme-comment-anchor-text);
   --color-comment-anchor-border: var(--theme-comment-anchor-border);
+  /* The conversation's own accent for a card that is active or being
+     written in, so red stays the pen's. */
+  --color-comment-border: var(--theme-comment-underline);
+  --color-comment-ring: var(--theme-comment-ring);
+  --color-comment-tint: color-mix(in srgb, var(--theme-comment-underline) 9%, transparent);
 
   /* Status badges */
   --color-status-open-bg: var(--theme-status-open-bg);
@@ -1733,6 +1738,29 @@ body {
   text-align: left;
   vertical-align: baseline;
 }
+/* On the caret's line the source markers show beside the text, never in it,
+   so a line keeps its place while it is being edited: the bullet gutter shows
+   the source character, a heading's hashes and a quote's chevron sit in the
+   margin. Lines are positioned so those margin marks can hang off them. */
+.mdr-live-editor .cm-line { position: relative; }
+.mdr-live-editor .cm-md-bullet-source { padding-left: 0.5em; }
+.mdr-live-editor .cm-md-bullet-glyph {
+  font-family: var(--font-mono);
+  font-size: 0.8em;
+  color: var(--theme-text-muted);
+}
+.mdr-live-editor .cm-md-bullet.cm-md-bullet-source::before { content: none; display: none; }
+.mdr-live-editor .cm-md-mark-margin {
+  position: absolute;
+  font-family: var(--font-mono);
+  font-size: 0.75em;
+  line-height: inherit;
+  color: var(--theme-text-muted);
+  pointer-events: none;
+  white-space: nowrap;
+}
+.mdr-live-editor .cm-md-mark-heading { right: calc(100% + 0.6em); }
+.mdr-live-editor .cm-md-mark-quote { left: 0.45em; }
 /* A real list marker rather than a drawn circle: Blink then paints the same
    pixel-snapped disc, from the same font metrics, as the rendered li's
    ::marker. An inside marker sits at the pseudo-element's content edge, so
@@ -1748,7 +1776,10 @@ body {
 .mdr-live-editor .cm-md-checkbox {
   margin: 0;
   vertical-align: baseline;
+  /* A disabled input swallows mouse events; the wrapper toggles on click. */
+  pointer-events: none;
 }
+.mdr-live-editor .cm-md-checkbox-wrap { cursor: pointer; }
 .mdr-live-editor .cm-md-indent { display: inline-block; text-indent: 0; }
 /* The rendered rule carries 3em margins; the blank source lines on each side
    cover 1.25em, and the rule's own line pads the rest. */
@@ -1824,10 +1855,23 @@ body {
   border-radius: 3px;
   cursor: pointer;
 }
+/* Same amber ring as the rendered view's active anchor: red is the pen and
+   belongs to the document's own caret and selection, amber to the comment. */
 .mdr-live-editor .cm-comment-anchor.comment-highlight-active {
-  outline: 2px solid var(--theme-accent);
-  outline-offset: 1px;
+  outline: 1px solid var(--theme-comment-ring);
 }
+/* Comment surfaces focus in the comment ink, not the pen's red, so it is
+   always clear whether the keys are changing the document or a comment. */
+[data-comment-form] textarea:focus,
+[data-comments-rail] textarea:focus,
+[data-comments-rail] input:focus,
+[data-comment-popover] textarea:focus {
+  --tw-ring-color: var(--theme-comment-underline-active);
+}
+/* The card's "Edit" reads two ways while the document itself is editable;
+   the suffix appears only then. */
+.edit-comment-suffix { display: none; }
+[data-edit-mode] .edit-comment-suffix { display: inline; }
 /* The typography plugin gives every img a 2em margin; CodeMirror's zero-width
    widget buffers are imgs, so they inflated each decorated line. */
 .mdr-live-editor img.cm-widgetBuffer { margin: 0; display: inline; vertical-align: top; height: 0; }

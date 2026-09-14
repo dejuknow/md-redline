@@ -1903,8 +1903,45 @@ the snapshot compares. Edit mode is a property of the tab
 (`TabState.editMode`), so each open document remembers its own state across
 tab switches.
 
-Markdown syntax (heading marks, emphasis marks, list marks, and the rest) is
-revealed only on the line holding the cursor and hidden everywhere else.
+The editor draws the document exactly like the rendered view, so the mode is
+said rather than shown: an Editing chip beside the breadcrumb
+(`data-testid="editing-chip"`, in the pen's red) and a caret. Entering edit
+mode focuses the editor and puts the caret at the start of the first line
+fully inside the viewport (skipping blank lines, marker-only lines and lines
+a block widget covers), unless a text field such as the search box already
+holds focus. The page does not move.
+
+Commenting is a deliberate gesture while editing. A mouse selection in the
+reading view opens the comment form at once (that is the reviewer's primary
+gesture); in edit mode `useSelection` is given `mousePending`, which routes
+mouse selections through the pending flow: the editor keeps focus and its
+selection, only the collapsed pill shows, typing replaces the selection, and
+the pill follows the native selection so it goes away when that collapses.
+`Cmd+Shift+M` opens the form on the selection; with no selection it first
+selects the sentence at the caret (`LiveEditorHandle.selectSentence`). Two
+accents keep the two surfaces apart: red is the pen (the editor's caret,
+selection and the Editing chip), amber is the conversation, so the comment
+form, the rail's textareas, the popover, the active card and the active
+anchor in the editor all focus and ring in the comment ink, and the card's
+Edit action reads "Edit comment" while the document is editable
+(`[data-edit-mode]` on the app root shows the suffix). Clicking a card
+reveals its anchor rather than relocating the page: an anchor already on
+screen stays put (and so does the caret), one off screen comes in by the
+nearest edge with a margin (a third of the way down when it was below), the
+same rule in both views, and a comment left active from the other view does
+not move the page on mount. Focus never lands on nothing while editing: when
+a comment box, reply or card closes (Escape, Cancel, a sent reply) the editor
+takes focus back with its caret where it was.
+
+Markdown syntax (emphasis marks, link brackets, and the rest) is revealed
+only on the line holding the cursor and hidden everywhere else. Block markers
+reveal beside the line, not in it, so the line keeps its place while it is
+edited: the bullet gutter shows the source character, a heading's hashes and a
+quote's chevron sit in the margin (`cm-md-mark-margin`). Those marker widgets,
+the nested-list spacer and the task checkbox are atomic; Backspace right after
+one (or Delete right before it) removes it whole (`markerKeymap`, at highest
+precedence so lang-markdown's own Backspace, which pads list markup with
+spaces, does not run first), and the checkbox toggles on click.
 `<!-- @comment -->` markers are hidden, atomic ranges a change filter
 protects: a Backspace or Delete that would just nibble a marker's edge does
 nothing, and only a deletion that extends past the marker on at least one
@@ -1924,7 +1961,9 @@ reading mode for text that exists only in syntax (a link URL, an image path,
 a heading's hashes); marker bodies are excluded from both so comment JSON
 never matches either count. Diff and the right-click context menu do not work
 in edit mode: diff is a reading-mode surface, and the editor shows the
-browser's native context menu instead of the app's own.
+browser's native context menu instead of the app's own. Card clicks in both
+views go through `handleSidebarActivate` (`useComments.ts`), which calls the
+active view's `scrollToComment`.
 
 Saves are debounced 300ms (`useEditMode.ts`) after every buffer change, and
 flushed early on toggle-off, on diff turning on, on switching tabs, and when

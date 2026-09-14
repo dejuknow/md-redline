@@ -217,19 +217,25 @@ export const MarkdownViewer = memo(
           (m as HTMLElement).dataset.commentIds?.split(',').includes(commentId),
         );
         if (!mark) return;
-        // Reveal the anchor a third from the container's top rather than
-        // centered: reading continues downward from the anchor, so the
-        // runway belongs below it. Raw view positions markers the same way.
+        // Reveal, do not relocate: an anchor already on screen (with a
+        // margin) stays put, so clicking a card never moves the page under
+        // the reader; one off screen comes in by the nearest edge, a third of
+        // the way down when it is below (reading continues downward from the
+        // anchor, so the runway belongs below it). Edit mode applies the
+        // same rule through CodeMirror's scrollIntoView.
         const scroller = containerRef.current.closest('.overflow-y-auto');
         if (scroller) {
           const markRect = (mark as HTMLElement).getBoundingClientRect();
           const scRect = scroller.getBoundingClientRect();
-          scroller.scrollTo({
-            top: scroller.scrollTop + markRect.top - scRect.top - scRect.height / 3,
-            behavior: 'smooth',
-          });
+          const margin = 96;
+          if (markRect.top >= scRect.top + margin && markRect.bottom <= scRect.bottom - margin) return;
+          const top =
+            markRect.top < scRect.top + margin
+              ? scroller.scrollTop + markRect.top - scRect.top - margin
+              : scroller.scrollTop + markRect.top - scRect.top - scRect.height / 3;
+          scroller.scrollTo({ top, behavior: 'smooth' });
         } else {
-          mark.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          mark.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
         }
       },
       getActiveMark: () => activeMarkRef.current,

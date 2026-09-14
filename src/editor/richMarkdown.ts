@@ -2,6 +2,7 @@ import {
   type EditorState,
   type Extension,
   type Line,
+  Prec,
   type Range,
   type Text,
 } from '@codemirror/state';
@@ -9,6 +10,7 @@ import {
   Decoration,
   type DecorationSet,
   EditorView,
+  keymap,
   ViewPlugin,
   type ViewUpdate,
   WidgetType,
@@ -61,20 +63,63 @@ function selectionLines(state: EditorState): Set<number> {
   return lines;
 }
 
+/**
+ * The list marker's gutter. Off the active line the disc is drawn by CSS
+ * (::before) so it can be sized and placed like the rendered view's list
+ * marker; on the active line the same gutter shows the source character
+ * instead, so the text never moves when the caret arrives.
+ */
 class BulletWidget extends WidgetType {
+  readonly source: string | null;
+  constructor(source: string | null = null) {
+    super();
+    this.source = source;
+  }
   toDOM() {
-    // The disc is drawn by CSS (::before) so it can be sized and placed like
-    // the rendered view's list marker rather than a text glyph.
     const s = document.createElement('span');
-    s.className = 'cm-md-bullet';
-    s.setAttribute('aria-hidden', 'true');
+    s.className = this.source ? 'cm-md-bullet cm-md-bullet-source' : 'cm-md-bullet';
+    if (this.source) {
+      // The glyph is smaller than the text; sizing it on an inner span keeps
+      // the gutter itself at the line's 2em.
+      const glyph = document.createElement('span');
+      glyph.className = 'cm-md-bullet-glyph';
+      glyph.textContent = this.source;
+      s.appendChild(glyph);
+    } else {
+      s.setAttribute('aria-hidden', 'true');
+    }
     return s;
   }
-  eq() {
-    return true;
+  eq(other: BulletWidget) {
+    return other.source === this.source;
   }
   ignoreEvent() {
     return false;
+  }
+}
+
+/**
+ * A block marker (`##`, `>`) revealed on the active line. Drawn in the
+ * margin beside the line rather than in the text, so the heading or quote
+ * keeps its place while the caret is on it.
+ */
+class MarginMarkWidget extends WidgetType {
+  readonly text: string;
+  readonly kind: 'heading' | 'quote';
+  constructor(text: string, kind: 'heading' | 'quote') {
+    super();
+    this.text = text;
+    this.kind = kind;
+  }
+  toDOM() {
+    const s = document.createElement('span');
+    s.className = `cm-md-mark-margin cm-md-mark-${this.kind}`;
+    s.textContent = this.text;
+    s.setAttribute('aria-hidden', 'true');
+    return s;
+  }
+  eq(other: MarginMarkWidget) {
+    return other.text === this.text && other.kind === this.kind;
   }
 }
 
@@ -84,9 +129,13 @@ class CheckboxWidget extends WidgetType {
     super();
     this.checked = checked;
   }
-  toDOM() {
+  toDOM(view: EditorView) {
     // The same disabled native checkbox the rendered view draws, so the two
-    // modes share the platform's exact box, tick and colours.
+    // modes share the platform's exact box, tick and colours. It stays on the
+    // active line too (revealing `[ ]` would shift the text); the wrapper
+    // toggles the marker on click since a disabled input takes no events.
+    const wrap = document.createElement('span');
+    wrap.className = 'cm-md-checkbox-wrap';
     const input = document.createElement('input');
     input.type = 'checkbox';
     input.disabled = true;
@@ -94,7 +143,15 @@ class CheckboxWidget extends WidgetType {
     input.className = 'cm-md-checkbox';
     input.setAttribute('aria-hidden', 'true');
     input.tabIndex = -1;
-    return input;
+    wrap.appendChild(input);
+    wrap.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      const from = view.posAtDOM(wrap);
+      const marker = view.state.sliceDoc(from, from + 3);
+      if (!/^\[[ xX]\]$/.test(marker)) return;
+      view.dispatch({ changes: { from, to: from + 3, insert: this.checked ? '[ ]' : '[x]' } });
+    });
+    return wrap;
   }
   eq(other: CheckboxWidget) {
     return other.checked === this.checked;
@@ -152,12 +209,21 @@ function lineClass(cls: string) {
   return Decoration.line({ class: cls });
 }
 
-export function buildRichDecorations(view: EditorView): DecorationSet {
+export interface RichDecorations {
+  decorations: DecorationSet;
+  /** The marker widgets (bullets, indents, margin marks): the caret steps
+   *  over them and Backspace removes each whole, like the rendered marker
+   *  they stand for. */
+  atomic: DecorationSet;
+}
+
+export function buildRichDecorations(view: EditorView): RichDecorations {
   const { state } = view;
   // Syntax is revealed at the cursor only while the editor is focused; an
   // unfocused document reads as pure prose.
   const active = state.field(focusField) ? selectionLines(state) : new Set<number>();
   const decos: Range<Decoration>[] = [];
+  const atomic: Range<Decoration>[] = [];
   // Ranges swallowed by a block widget; nothing inside them gets decorated.
   // The widget's kind still matters to the lines around it (see kindOf).
   const replaced: Array<{ from: number; to: number; kind: string }> = [];
@@ -299,12 +365,15 @@ export function buildRichDecorations(view: EditorView): DecorationSet {
             for (let p = node.parent; p; p = p.parent) if (p.name === 'ListItem') depth++;
             addLineClass(n.from, `cm-md-indent-${Math.min(depth, 6)}`);
             const lineStart = state.doc.lineAt(mark.from).from;
-            if (depth > 0 && mark.from > lineStart && !onActiveLine(n.from)) {
+            if (depth > 0 && mark.from > lineStart) {
               // The leading spaces become one spacer the width of the rendered
               // view's nested-list padding, whatever the source indentation.
-              decos.push(
-                Decoration.replace({ widget: new IndentWidget(depth) }).range(lineStart, mark.from),
-              );
+              // On the active line too: revealing the spaces would shift the
+              // item. The spacer is atomic, so Backspace removes the whole
+              // indent in one step.
+              const deco = Decoration.replace({ widget: new IndentWidget(depth) }).range(lineStart, mark.from);
+              decos.push(deco);
+              atomic.push(deco);
             }
           }
         }
@@ -325,10 +394,13 @@ export function buildRichDecorations(view: EditorView): DecorationSet {
         else if (name === 'Link' || name === 'Autolink') decos.push(Decoration.mark({ class: 'cm-md-link' }).range(n.from, n.to));
         else if (name === 'ListMark') {
           const text = state.sliceDoc(n.from, n.to);
-          if (!/\d/.test(text) && hidden && !inReplaced(n.from)) {
-            // Bullet plus the following space become one glyph.
+          if (!/\d/.test(text) && !inReplaced(n.from)) {
+            // Bullet plus the following space become one glyph; on the active
+            // line the glyph is the source character, in the same gutter.
             const end = state.sliceDoc(n.to, n.to + 1) === ' ' ? n.to + 1 : n.to;
-            decos.push(Decoration.replace({ widget: new BulletWidget() }).range(n.from, end));
+            const deco = Decoration.replace({ widget: new BulletWidget(hidden ? null : text) }).range(n.from, end);
+            decos.push(deco);
+            atomic.push(deco);
           } else if (/\d/.test(text)) {
             // The number stays editable text but sits in the same gutter the
             // rendered view's counter uses.
@@ -338,12 +410,26 @@ export function buildRichDecorations(view: EditorView): DecorationSet {
             if (state.sliceDoc(n.to, n.to + 1) === ' ') decos.push(Decoration.replace({}).range(n.to, n.to + 1));
           }
         } else if (name === 'TaskMarker') {
-          if (hidden) {
-            const checked = /x/i.test(state.sliceDoc(n.from, n.to));
-            decos.push(Decoration.replace({ widget: new CheckboxWidget(checked) }).range(n.from, n.to));
-          }
+          const checked = /x/i.test(state.sliceDoc(n.from, n.to));
+          const deco = Decoration.replace({ widget: new CheckboxWidget(checked) }).range(n.from, n.to);
+          decos.push(deco);
+          atomic.push(deco);
         } else if (name === 'Image' && hidden) {
           // Inline image mid-paragraph: keep source for the spike (alt only).
+        } else if (
+          !hidden &&
+          n.from < n.to &&
+          ((name === 'HeaderMark' && node.parent?.name.startsWith('ATXHeading')) || name === 'QuoteMark')
+        ) {
+          // The caret is on this line: the marker shows in the margin, not in
+          // the text, so the heading or quote keeps its place. Atomic, so
+          // Backspace at the text's start removes the marker whole.
+          const end = state.sliceDoc(n.to, n.to + 1) === ' ' ? n.to + 1 : n.to;
+          const deco = Decoration.replace({
+            widget: new MarginMarkWidget(state.sliceDoc(n.from, n.to), name === 'HeaderMark' ? 'heading' : 'quote'),
+          }).range(n.from, end);
+          decos.push(deco);
+          atomic.push(deco);
         } else if (hidden && HIDDEN_INLINE_MARKS.has(name)) {
           if (n.from === n.to) return;
           let end = n.to;
@@ -368,7 +454,7 @@ export function buildRichDecorations(view: EditorView): DecorationSet {
     decos.push(lineClass(classes.join(' ')).range(pos));
   }
 
-  return Decoration.set(decos, true);
+  return { decorations: Decoration.set(decos, true), atomic: Decoration.set(atomic, true) };
 }
 
 /** What a line is, as far as the spacing between blocks is concerned. */
@@ -378,7 +464,8 @@ type LineKind =
   | { t: 'li'; depth: number }
   | { t: 'quote' | 'code' | 'mermaid' | 'table' | 'image' | 'block' | 'blank' | 'marker' | 'frontmatter' | 'text' };
 
-const MARKER_ONLY_LINE = /^\s*<!-- @comment\{.*\} -->\s*$/;
+/** A line that is nothing but a comment marker (drawn at zero height). */
+export const MARKER_ONLY_LINE = /^\s*<!-- @comment\{.*\} -->\s*$/;
 
 /**
  * Spacing between blocks in the rendered view comes from collapsing margins,
@@ -476,15 +563,57 @@ function addContextClasses(
   }
 }
 
+/**
+ * Backspace right after a marker widget (or Delete right before one) removes
+ * the whole marker, the way the rendered bullet or heading reads as one
+ * thing. CodeMirror's atomic ranges only redirect a caret that would land
+ * strictly inside a range; at its edge the default command would delete the
+ * marker's trailing space alone and leave `-text`.
+ */
+function deleteMarker(view: EditorView, forward: boolean): boolean {
+  const { main } = view.state.selection;
+  if (!main.empty) return false;
+  const atomic = view.plugin(richPlugin)?.atomic;
+  if (!atomic) return false;
+  let hit: { from: number; to: number } | null = null;
+  atomic.between(main.from, main.from, (from, to) => {
+    if (from < to && (forward ? from === main.from : to === main.from)) hit = { from, to };
+  });
+  if (!hit) return false;
+  const { from, to } = hit;
+  view.dispatch({
+    changes: { from, to },
+    selection: { anchor: from },
+    userEvent: forward ? 'delete.forward' : 'delete.backward',
+  });
+  return true;
+}
+
+// Highest, not high: lang-markdown's own high-precedence Backspace replaces
+// list markup with spaces of the same width (to keep nesting), which is not
+// what removing a bullet should look like here.
+const markerKeymap = Prec.highest(
+  keymap.of([
+    { key: 'Backspace', run: (view) => deleteMarker(view, false) },
+    { key: 'Delete', run: (view) => deleteMarker(view, true) },
+  ]),
+);
+
 export function richMarkdown(): Extension {
-  return [focusField, richPlugin];
+  return [
+    focusField,
+    richPlugin,
+    EditorView.atomicRanges.of((view) => view.plugin(richPlugin)?.atomic ?? Decoration.none),
+    markerKeymap,
+  ];
 }
 
 const richPlugin = ViewPlugin.fromClass(
     class {
       decorations: DecorationSet;
+      atomic: DecorationSet;
       constructor(view: EditorView) {
-        this.decorations = buildRichDecorations(view);
+        ({ decorations: this.decorations, atomic: this.atomic } = buildRichDecorations(view));
       }
       update(u: ViewUpdate) {
         if (
@@ -495,7 +624,7 @@ const richPlugin = ViewPlugin.fromClass(
           u.startState.facet(richContext) !== u.state.facet(richContext) ||
           syntaxTree(u.startState) !== syntaxTree(u.state)
         ) {
-          this.decorations = buildRichDecorations(u.view);
+          ({ decorations: this.decorations, atomic: this.atomic } = buildRichDecorations(u.view));
         }
       }
     },

@@ -348,7 +348,7 @@ export const CommentCard = memo(function CommentCard({
     <div
       className={`group rounded-lg border transition-all duration-200 cursor-pointer ${
         isActive
-          ? 'border-primary-border bg-primary-bg shadow-sm ring-1 ring-primary-ring'
+          ? 'border-comment-border bg-comment-tint shadow-sm ring-1 ring-comment-ring'
           : isResolved
             ? 'border-border bg-surface-secondary opacity-60'
             : 'border-border-subtle bg-surface hover:border-content-faint hover:shadow-sm'
@@ -533,7 +533,7 @@ export const CommentCard = memo(function CommentCard({
                     onRequestCommentEdit(comment.id);
                   }}
                 >
-                  Edit
+                  Edit<span className="edit-comment-suffix"> comment</span>
                 </ActionButton>
               </>
             )}

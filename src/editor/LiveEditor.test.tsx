@@ -145,6 +145,11 @@ describe('LiveEditor', () => {
 
   it('moves the cursor into a collapsed table so an active hit inside it opens to source', async () => {
     const tableDoc = 'intro\n\n| a | b |\n|---|---|\n| alpha | 2 |';
+    // The search box holds focus while a query is active; the editor must
+    // leave it there on mount.
+    const box = document.createElement('input');
+    document.body.appendChild(box);
+    box.focus();
     const { container } = render(
       <LiveEditor
         rawMarkdown={tableDoc}
@@ -172,9 +177,13 @@ describe('LiveEditor', () => {
     });
     expect(stillCollapsed).toBe(false);
     expect(view.hasFocus).toBe(false);
+    box.remove();
   });
 
   it('does not move the cursor for an active hit outside any collapsed block', async () => {
+    const box = document.createElement('input');
+    document.body.appendChild(box);
+    box.focus();
     const { container } = render(
       <LiveEditor
         rawMarkdown="alpha\n\nbeta"
@@ -191,6 +200,7 @@ describe('LiveEditor', () => {
     });
     expect(view.state.selection.main.head).toBe(0);
     expect(view.hasFocus).toBe(false);
+    box.remove();
   });
 
   it('caches extracted headings per document instead of re-walking the syntax tree every call', () => {

@@ -4,6 +4,17 @@ import { SELECTION_MARK_SELECTOR } from '../lib/selection-mark';
 import { isSecondaryClick } from '../lib/platform';
 import type { SelectionInfo } from '../types';
 
+export interface SelectionOptions {
+  /**
+   * Route mouse selections through the pending flow (the collapsed pill)
+   * instead of committing them, and follow the native selection as it
+   * changes. Edit mode sets this: there a drag means "replace this", so the
+   * comment box must wait to be asked for, and the pill has to go away the
+   * moment typing collapses the selection.
+   */
+  mousePending?: boolean;
+}
+
 /**
  * @param escapeOwnedElsewhere Whether an overlay or menu is open, asked when
  *   Escape goes down. An Escape pressed while one is open is that layer's
@@ -12,7 +23,10 @@ import type { SelectionInfo } from '../types';
 export function useSelection(
   containerRef: React.RefObject<HTMLElement | null>,
   escapeOwnedElsewhere?: React.RefObject<() => boolean>,
+  options: SelectionOptions = {},
 ) {
+  const mousePendingRef = useRef(!!options.mousePending);
+  mousePendingRef.current = !!options.mousePending;
   const [selection, setSelection] = useState<SelectionInfo | null>(null);
   // Selections made by touch or pen are captured here instead of opening the
   // comment form directly. Native selection-handle drags happen in browser
@@ -169,6 +183,12 @@ export function useSelection(
       // lock carries over to the replacement: the composer does not remount,
       // so nothing would lock it again.
       if (lockedRef.current && !info) return;
+      if (mousePendingRef.current && !lockedRef.current) {
+        // A pill, not the box: the editor keeps focus and the selection.
+        capturePending(info);
+        lastCommit = null;
+        return;
+      }
       // Also clears any pending touch selection: the mouse gesture supersedes
       // it, whether it resolved to something or collapsed to nothing.
       commitSelection(info);
@@ -206,7 +226,9 @@ export function useSelection(
     // commit button rather than opening anything.
     let selectionDebounce: ReturnType<typeof setTimeout> | undefined;
     const handleSelectionChange = () => {
-      if (lastPointerType === 'mouse') return;
+      // With mouse selections pending, the pill has to track the native
+      // selection too: typing collapses it, Shift+arrows extend it.
+      if (lastPointerType === 'mouse' && !mousePendingRef.current) return;
       // Only a LOCKED selection blocks capture. An unlocked committed selection
       // is just a pill showing, and a new touch gesture supersedes it the same
       // way a new mouse drag does. Gating on hasSelectionRef here dropped every

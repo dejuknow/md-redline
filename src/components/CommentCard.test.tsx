@@ -209,7 +209,7 @@ describe('CommentCard — agent-initiated comment', () => {
 
   it('renders the Edit action when active', () => {
     renderCard({ isActive: true });
-    const editBtn = screen.queryByRole('button', { name: /^edit$/i });
+    const editBtn = screen.queryByRole('button', { name: /^edit(\s*comment)?$/i });
     expect(editBtn).not.toBeNull();
   });
 });
@@ -224,7 +224,7 @@ describe('CommentCard — user-authored comment', () => {
   it('renders Delete, Edit, and Reply when active', () => {
     renderCard({ comment: userComment, isActive: true });
     expect(screen.queryByRole('button', { name: /delete/i })).not.toBeNull();
-    expect(screen.queryByRole('button', { name: /^edit$/i })).not.toBeNull();
+    expect(screen.queryByRole('button', { name: /^edit(\s*comment)?$/i })).not.toBeNull();
     expect(screen.queryByRole('button', { name: /^reply$/i })).not.toBeNull();
   });
 });

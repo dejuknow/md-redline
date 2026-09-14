@@ -274,7 +274,20 @@ export function PanelToolbar({
       </div>
 
       {/* MIDDLE: section breadcrumb, centered in the otherwise dead space */}
-      <div className="flex-1 min-w-0 flex justify-center px-3 overflow-hidden">{breadcrumb}</div>
+      <div className="flex-1 min-w-0 flex items-center justify-center gap-3 px-3 overflow-hidden">
+        {/* The editor draws the document exactly like the rendered view, so
+            the mode has to be said rather than shown: a state chip, in the
+            pen's colour, that is not a button. */}
+        {liveEdit && !liveEditReason && (
+          <span
+            data-testid="editing-chip"
+            className="shrink-0 px-2 py-0.5 rounded-full text-[11px] font-semibold uppercase tracking-wider text-primary-text bg-primary-bg"
+          >
+            Editing
+          </span>
+        )}
+        {breadcrumb}
+      </div>
 
       {/* RIGHT: actions — rail controls → search → copy → handoff (primary CTA, far right) */}
       <div className="raw-toolbar-right">
