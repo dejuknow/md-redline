@@ -1070,10 +1070,14 @@ already in the composer. Comment opens the composer, and the templates live
 there, one step further along a path the reader is already on.
 
 **A menu resolved from a live range carries that range's text** (`liveText` on
-`ViewerContextMenuInfo`), and the consumer refuses when it does not match the
-committed selection. While a selection is locked a fresh drag never reaches the
-app, so the two hold different text, and a menu built from the committed one
-would sit over one passage while every item acted on another.
+`ViewerContextMenuInfo`), and the consumer resolves that live range itself and
+lets it win over the committed selection when the two differ in text or in
+position (another occurrence of the same word). While a selection is locked a
+fresh drag or a right-click on a bare word never reaches the app's capture, so
+the two can hold different text, and a menu built from the committed one would
+sit over one passage while every item acted on another; it opens on the live
+one instead, and Comment adopts it. Only when the live range cannot be resolved
+(a one-character word, say) does the menu stay closed.
 
 **Shift+right-click** returns before every branch, so the browser's own menu is
 never suppressed. That matches what the chord already means in Chrome on
@@ -1913,7 +1917,9 @@ the status bar at the bottom reads "Editing" in red on its left
 (`data-testid="editing-status"`; the static Commands and Shortcuts hints
 sit on the right, so the left is only ever state), and there is a caret. Entering edit mode focuses the editor and puts the caret
 at the start of the first line fully inside the viewport (skipping blank
-lines, marker-only lines and lines a block widget covers), unless a text
+lines, marker-only lines, lines a block widget covers and lines holding
+inline HTML or an image, which draw at another height once their source
+shows; when nothing below qualifies, the nearest line above), unless a text
 field such as the search box already holds focus. The page does not move.
 The save note sits beside "Editing" in the status bar
 (`data-testid="save-state"`): "Saving…" from a keystroke until its debounced
@@ -1938,7 +1944,12 @@ anything with `Q` sits too close to `Cmd+Q`, and `Cmd+Shift+C` opens the
 browser's inspector): Code block fences the
 selected lines (verbatim) or, inside a fenced block, drops its fences, and
 any other block kind picked inside a fenced block lifts the lines out first
-(`toggleCodeBlock`, `runFormat`). The pill's block picker lists the kinds
+(`toggleCodeBlock`, `runFormat`; the shortcuts run through `runFormat` too,
+so they get the same lift). A selection with either end inside a code block
+counts as code; an indented code block has no fences to drop, so a block
+command there does nothing. Block commands leave marker-only lines and code
+lines alone, and an ordered list numbers only the lines that take a marker.
+The pill's block picker lists the kinds
 in shortcut order, numbered before bulleted, with the chord beside each.
 
 The code and revealed-table slabs (`cm-md-code`, `cm-md-source`) paint their
@@ -2005,12 +2016,19 @@ view (`LiveEditor` `onContextMenu`, the app's `handleViewerContextMenu`):
 on a comment anchor the comment's menu, otherwise the selection menu
 (Comment, Copy, Copy as Markdown), and with nothing selected the word under
 the pointer is selected first. In both views a right-click on a bare word
-now selects it (`selectWordAtPoint`) rather than falling through to the
+now selects it (`selectWordAtPoint`: locale-aware word boundaries through
+`Intl.Segmenter` where available, so a word in a script written without
+spaces is one word and not the whole run; a single character is no word)
+rather than falling through to the
 browser's menu, `useSelection` spares that live range from the mouseup
 that would clear it, and the menu resolves the live selection itself
 (`resolveLiveSelection`) since the app's capture trails by a debounce.
 Copy as Markdown while editing copies the editor's selected source with
-the comment-marker bytes removed (`LiveEditorHandle.selectedMarkdown`).
+the comment-marker bytes removed (`LiveEditorHandle.selectedMarkdown`); in
+the reading view it takes the painted selection, else the live range, else
+the selection the menu was opened on, found again by its text near its
+offset (`rangeForSelectionInfo` in `App.tsx`), so a keyboard or bare-word
+selection that was never painted still copies.
 
 Commenting is a deliberate gesture while editing. A mouse selection in the
 reading view opens the comment form at once (that is the reviewer's primary
@@ -2064,10 +2082,11 @@ the start of the hash run only while that line is pointed at; every other
 line kind clears it. Once pressed it stays pinned to its line while the
 picker is open (until a pick changes the document, or a press elsewhere or
 Escape closes it), so it marks the line the picker applies to. Blank lines, marker-only lines, frontmatter,
-lines a block widget covers and lines inside a table, a code fence (a
-Mermaid diagram is one), an HTML or comment block show none: a block
-command there would break the block (`VERBATIM_BLOCKS`, read from the
-syntax tree, so a revealed table or fence still shows none). It is centred
+lines a block widget covers and lines inside a code fence (a Mermaid
+diagram is one), an HTML or comment block show none: a block command there
+would break the block (`VERBATIM_BLOCKS`, read from the syntax tree, so a
+revealed fence still shows none). A revealed table's lines keep the handle,
+which opens the table's own command menu there. It is centred
 on the line's first row from the line's own geometry
 (text top plus half the line-height), not from a glyph's coordinates: off
 the active line the first character may be a hidden mark whose coordinates
@@ -2198,7 +2217,11 @@ Architecture, all under `src/editor/`:
   (a scroll on its own is none of those). A 2,200-line document rebuilds in a
   few milliseconds.
 - `blockWidgets.ts`: renders tables, Mermaid fences, and lone images as block
-  widgets until the selection (or an active search hit) opens them to source.
+  widgets (a table inside a blockquote or opening a list item stays source,
+  since the widget would render the quote marks as text or swallow the
+  bullet; only a three-backtick Mermaid fence, the one `collectMermaidBlocks`
+  indexes, gets a diagram widget), drawn until the selection (or an active
+  search hit) opens them to source.
 - `diffOverlay.ts`: the diff overlay's line marks and removed-line widgets,
   plus the chunk positions the toolbar's prev/next step through.
 - `search.ts`: case-insensitive match highlighting for find-in-document,

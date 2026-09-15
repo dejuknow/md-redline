@@ -42,8 +42,14 @@ export function SectionBreadcrumb({
           return;
         }
         const containerTop = el.getBoundingClientRect().top;
-        const firstBottom = first.getBoundingClientRect().bottom - containerTop;
-        setScrolled(firstBottom < 0);
+        const firstRect = first.getBoundingClientRect();
+        const firstBottom = firstRect.bottom - containerTop;
+        // The editor keeps only a window of lines in the DOM: when every
+        // heading above the viewport has been dropped, the first one it
+        // finds sits below the viewport, which also means scrolled past.
+        const firstBelowView =
+          Boolean(absentMeansScrolled) && firstRect.top - containerTop > el.clientHeight;
+        setScrolled(firstBottom < 0 || firstBelowView);
       });
     };
     el.addEventListener('scroll', onScroll, { passive: true });

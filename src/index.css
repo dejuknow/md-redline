@@ -93,18 +93,16 @@ body {
 
 /* Prose size. The typography plugin's spacing is em-based, so scaling the
    root font-size scales the whole column proportionally. */
-[data-prose-size='small'] .prose {
-  font-size: 0.875rem;
-}
-[data-prose-size='large'] .prose {
-  font-size: 1.125rem;
-}
-/* The prose size as a length the editor can reach from inside a heading or
-   a rule line, whose own font-size differs: a blank source line is 1.25 of
-   it, and a heading's padding is the rendered margin minus that line. */
+/* One length for the size, which .prose takes as its font-size and the
+   editor reads from inside a heading or a rule line, whose own font-size
+   differs: a blank source line is 1.25 of it, and a heading's padding is
+   the rendered margin minus that line. */
 :root { --mdr-prose: 1rem; }
 [data-prose-size='small'] { --mdr-prose: 0.875rem; }
 [data-prose-size='large'] { --mdr-prose: 1.125rem; }
+.prose {
+  font-size: var(--mdr-prose);
+}
 
 /* ========== Light Theme (default) ========== */
 :root, [data-theme="light"] {

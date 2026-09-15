@@ -5,6 +5,16 @@
  * text node inside `container` and the selection is widened to the word's
  * letters, digits, underscores, apostrophes and hyphens on that node.
  */
+function wordSegmenter(): Intl.Segmenter | null {
+  const I = Intl as typeof Intl & { Segmenter?: typeof Intl.Segmenter };
+  if (!I.Segmenter) return null;
+  try {
+    return new I.Segmenter(undefined, { granularity: 'word' });
+  } catch {
+    return null;
+  }
+}
+
 export function selectWordAtPoint(x: number, y: number, container: HTMLElement): string | null {
   const doc = document as Document & {
     caretRangeFromPoint?: (x: number, y: number) => Range | null;
@@ -27,12 +37,32 @@ export function selectWordAtPoint(x: number, y: number, container: HTMLElement):
   }
   if (!node || node.nodeType !== Node.TEXT_NODE || !container.contains(node)) return null;
   const text = node.textContent ?? '';
-  const isWord = (ch: string) => /[\p{L}\p{N}_'’-]/u.test(ch);
   let start = offset;
   let end = offset;
-  while (start > 0 && isWord(text[start - 1])) start--;
-  while (end < text.length && isWord(text[end])) end++;
-  if (end === start) return null;
+  const segmenter = wordSegmenter();
+  if (segmenter) {
+    // Locale-aware word boundaries, so scripts written without spaces
+    // (Chinese, Japanese, Thai) select one word rather than the whole run.
+    let found = false;
+    for (const s of segmenter.segment(text)) {
+      const segEnd = s.index + s.segment.length;
+      if (offset >= s.index && (offset < segEnd || (offset === segEnd && segEnd === text.length))) {
+        if (!s.isWordLike) return null;
+        start = s.index;
+        end = segEnd;
+        found = true;
+        break;
+      }
+    }
+    if (!found) return null;
+  } else {
+    const isWord = (ch: string) => /[\p{L}\p{N}_'’-]/u.test(ch);
+    while (start > 0 && isWord(text[start - 1])) start--;
+    while (end < text.length && isWord(text[end])) end++;
+  }
+  // A single character is not a word worth a menu, and the comment anchor
+  // resolver would refuse it anyway.
+  if (end - start < 2) return null;
   const sel = window.getSelection();
   if (!sel) return null;
   const range = document.createRange();

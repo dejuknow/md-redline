@@ -3,6 +3,20 @@ import { type Command, EditorView, keymap } from '@codemirror/view';
 import { syntaxTree } from '@codemirror/language';
 import type { SyntaxNode } from '@lezer/common';
 import { TABLE_COMMANDS, runTableCommand, tableAt, type TableCommand } from './tableCommands';
+import { createCommentMarkerRegex } from '../lib/comment-parser';
+
+/** A line that is only a comment marker: block commands leave it alone, or
+ *  the marker would gain a heading's hashes or a bullet in front of it. */
+const MARKER_LINE = new RegExp(`^\\s*${createCommentMarkerRegex().source}\\s*$`);
+
+/** Is `pos` inside a fenced or indented code block? Such a line is code:
+ *  a block command must not write markdown syntax into it. */
+function inCodeBlock(state: EditorState, pos: number): boolean {
+  for (let n: SyntaxNode | null = syntaxTree(state).resolveInner(pos, 1); n; n = n.parent) {
+    if (CODE_BLOCKS.has(n.name)) return true;
+  }
+  return false;
+}
 
 /**
  * Block and inline formatting as commands. The markers themselves are
@@ -89,12 +103,16 @@ function setBlock(view: EditorView, marker: (index: number, indent: string) => s
   const changes: { from: number; to: number; insert: string }[] = [];
   const lines = selectedLines(view.state);
   let caret: number | null = null;
-  lines.forEach((line, i) => {
+  // The ordinal counts only the lines that take a marker, so a blank line
+  // in the middle of a selection does not skip a number.
+  let ordinal = 0;
+  lines.forEach((line) => {
     const m = LEAD.exec(line.text);
     const lead = m ? m[0].length : 0;
     const indent = m ? m[1] : '';
     if (line.text.trim() === '' && lines.length > 1) return;
-    const insert = indent + marker(i, indent);
+    if (MARKER_LINE.test(line.text) || inCodeBlock(view.state, line.from)) return;
+    const insert = indent + marker(ordinal++, indent);
     changes.push({ from: line.from, to: line.from + lead, insert });
     if (lines.length === 1 && view.state.selection.main.empty && line.text.trim() === '') {
       caret = line.from + insert.length;
@@ -115,7 +133,9 @@ export const setHeading =
     setBlock(view, () => (level > 0 ? `${'#'.repeat(level)} ` : ''));
 
 function allLinesHave(state: EditorState, test: (m: RegExpExecArray | null) => boolean): boolean {
-  const lines = selectedLines(state).filter((l) => l.text.trim() !== '');
+  const lines = selectedLines(state).filter(
+    (l) => l.text.trim() !== '' && !MARKER_LINE.test(l.text) && !inCodeBlock(state, l.from),
+  );
   return lines.length > 0 && lines.every((l) => test(LEAD.exec(l.text)));
 }
 
@@ -193,7 +213,11 @@ export const toggleCodeBlock: Command = (view) => {
 
 /** What the line under the selection's head is, for the block picker. */
 export function blockKindAt(state: EditorState): BlockKind {
-  if (enclosing(state, CODE_BLOCKS)) return 'codeblock';
+  // Either end of the selection inside a code block makes it one: a range
+  // that starts outside and ends inside would otherwise read as text and
+  // get syntax written into the fence.
+  const { from, to } = state.selection.main;
+  if (inCodeBlock(state, from) || inCodeBlock(state, to)) return 'codeblock';
   const m = LEAD.exec(state.doc.lineAt(state.selection.main.head).text);
   if (!m) return 'text';
   if (m[4]) return `h${m[4].length}` as BlockKind;
@@ -310,7 +334,15 @@ export const insertLink: Command = (view) => {
   const link = enclosing(state, 'Link');
   if (link) {
     const url = link.getChild('URL');
-    if (url) view.dispatch({ selection: { anchor: url.from, head: url.to } });
+    if (url) {
+      view.dispatch({ selection: { anchor: url.from, head: url.to } });
+      return true;
+    }
+    // No URL yet (the empty parentheses the command itself leaves): the
+    // caret goes between them. A reference link has no slot to offer.
+    const open = link.getChildren('LinkMark').find((m) => state.sliceDoc(m.from, m.to) === '(');
+    if (!open) return false;
+    view.dispatch({ selection: { anchor: open.to } });
     return true;
   }
   let { from, to } = state.selection.main;
@@ -346,9 +378,10 @@ export function runFormat(view: EditorView, cmd: FormatCommand): boolean {
       return insertLink(view);
   }
   // A block command picked from inside a code block first lifts the lines
-  // out of the fence; the syntax it adds would otherwise be code.
+  // out of the fence; the syntax it adds would otherwise be code. An
+  // indented code block has no fences to drop, so the command does nothing.
   if (blockKindAt(view.state) === 'codeblock') {
-    toggleCodeBlock(view);
+    if (!toggleCodeBlock(view)) return false;
     if (cmd === 'codeblock') return true;
   }
   switch (cmd) {
@@ -368,17 +401,19 @@ export function runFormat(view: EditorView, cmd: FormatCommand): boolean {
 export function blockCommands(): Extension {
   return Prec.high(
     keymap.of([
-      { key: 'Mod-Shift-0', run: setHeading(0) },
-      { key: 'Mod-Shift-1', run: setHeading(1) },
-      { key: 'Mod-Shift-2', run: setHeading(2) },
-      { key: 'Mod-Shift-3', run: setHeading(3) },
-      { key: 'Mod-Shift-4', run: setHeading(4) },
-      { key: 'Mod-Shift-5', run: setHeading(5) },
-      { key: 'Mod-Shift-6', run: setHeading(6) },
-      { key: 'Mod-Shift-7', run: toggleList('ordered') },
-      { key: 'Mod-Shift-8', run: toggleList('bullet') },
-      { key: 'Mod-Shift-9', run: toggleList('task') },
-      { key: "Mod-Shift-'", run: toggleQuote },
+      // Through runFormat, so a shortcut inside a code fence lifts the
+      // lines out first, the same as the pill.
+      { key: 'Mod-Shift-0', run: (v) => runFormat(v, 'text') },
+      { key: 'Mod-Shift-1', run: (v) => runFormat(v, 'h1') },
+      { key: 'Mod-Shift-2', run: (v) => runFormat(v, 'h2') },
+      { key: 'Mod-Shift-3', run: (v) => runFormat(v, 'h3') },
+      { key: 'Mod-Shift-4', run: (v) => runFormat(v, 'h4') },
+      { key: 'Mod-Shift-5', run: (v) => runFormat(v, 'h5') },
+      { key: 'Mod-Shift-6', run: (v) => runFormat(v, 'h6') },
+      { key: 'Mod-Shift-7', run: (v) => runFormat(v, 'ordered') },
+      { key: 'Mod-Shift-8', run: (v) => runFormat(v, 'bullet') },
+      { key: 'Mod-Shift-9', run: (v) => runFormat(v, 'task') },
+      { key: "Mod-Shift-'", run: (v) => runFormat(v, 'quote') },
       { key: 'Mod-Alt-c', run: toggleCodeBlock },
       { key: 'Mod-b', run: toggleInline('bold') },
       { key: 'Mod-i', run: toggleInline('italic') },

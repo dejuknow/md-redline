@@ -90,7 +90,20 @@ import { useContextMenuItems } from './hooks/useContextMenuItems';
 import { getCopySelectionFallbackText } from './lib/copy-selection';
 import { buildNativeCopyFlavors } from './lib/copy-selection-html';
 import { rangeFromPaintedSelection, resolveSelectionMarkdown } from './lib/copy-as-markdown';
-import { rangeFromVisibleOffsets } from './lib/visible-text';
+import { getVisibleTextContent, rangeFromVisibleOffsets } from './lib/visible-text';
+
+/** The DOM range for a captured selection: its text, looked for in the
+ *  container's visible text around the offset it was captured at (the
+ *  capture trims and normalises whitespace, so the length can differ). */
+function rangeForSelectionInfo(container: HTMLElement, sel: SelectionInfo): Range | null {
+  const text = sel.text.trim();
+  if (!text) return null;
+  const visible = getVisibleTextContent(container);
+  const from = Math.max(0, sel.offset - 4);
+  const at = visible.indexOf(text, from);
+  if (at === -1 || at > sel.offset + 4) return null;
+  return rangeFromVisibleOffsets(container, at, at + text.length);
+}
 import { resolveSelection } from './lib/selection-resolver';
 import { getParentDir } from './lib/path-utils';
 import { useReviewSession, findActiveSessionForFile } from './hooks/useReviewSession';
@@ -1002,19 +1015,17 @@ export default function App() {
       }
       const container = proseRef.current;
       if (!container) return;
-      // The selection the menu was opened on, rebuilt from its text offsets
-      // (a click on the menu has collapsed the native selection by now and a
-      // keyboard or bare-word selection was never painted); else the painted
-      // (committed) selection, else whatever live range is left.
+      // The painted (committed) selection, else the live range, else the
+      // selection the menu was opened on, found again by its text near its
+      // offset (a click on the menu has collapsed the native selection by
+      // then, and a keyboard or bare-word selection was never painted).
       const live = window.getSelection();
       const range =
-        (sel
-          ? rangeFromVisibleOffsets(container, sel.offset, sel.offset + sel.text.length)
-          : null) ??
         rangeFromPaintedSelection(container) ??
         (live && live.rangeCount > 0 && !live.isCollapsed && container.contains(live.anchorNode)
           ? live.getRangeAt(0)
-          : null);
+          : null) ??
+        (sel ? rangeForSelectionInfo(container, sel) : null);
       if (!range) return;
       const resolved = resolveSelectionMarkdown(range, container, cleanMarkdownRef.current);
       if (!resolved) return;

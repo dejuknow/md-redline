@@ -159,6 +159,18 @@ export function CommentForm({
     return () => document.removeEventListener('mousedown', handler);
   }, [isExpanded, text, onCancel]);
 
+  // The block picker closes on a press anywhere outside the pill, like the
+  // margin's copy of the same menu.
+  useEffect(() => {
+    if (!showBlockMenu) return;
+    const handler = (e: MouseEvent) => {
+      if (formRef.current?.contains(e.target as Node)) return;
+      setShowBlockMenu(false);
+    };
+    document.addEventListener('mousedown', handler);
+    return () => document.removeEventListener('mousedown', handler);
+  }, [showBlockMenu]);
+
   // Reset expanded state when selection changes
   const selectionKey = `${selection.text}:${selection.rect.top}:${selection.rect.left}`;
   const prevSelectionKeyRef = useRef(selectionKey);

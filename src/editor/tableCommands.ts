@@ -130,6 +130,9 @@ export function tableCellRange(
 export function tableAt(state: EditorState, pos = state.selection.main.head): TableAt | null {
   const table = tableNode(state, pos);
   if (!table) return null;
+  // A table inside a blockquote carries the quote's own marks on every row;
+  // writing it back as plain pipe text would strip them. Left to the source.
+  if (table.getChildren('QuoteMark').length > 0) return null;
   const rows: string[][] = [];
   let aligns: Align[] = [];
   let row = 0;
@@ -146,10 +149,8 @@ export function tableAt(state: EditorState, pos = state.selection.main.head): Ta
     const cells = rowCells(child);
     if (pos >= child.from && pos <= child.to) {
       row = rowIndex;
-      col = Math.max(
-        0,
-        cells.findIndex((c) => pos <= c.to),
-      );
+      col = cells.findIndex((c) => pos <= c.to);
+      // Past the last cell (the caret at the row's end): the last column.
       if (col === -1) col = cells.length - 1;
     }
     rows.push(cells.map((c) => state.sliceDoc(c.from, c.to).trim()));
@@ -224,9 +225,16 @@ function commit(
   const c = Math.min(target.col, aligns.length - 1);
   const start = table.from + cellStart[r][c];
   const end = start + (rows[r][c] ?? '').length;
+  const selection = select ? EditorSelection.range(start, end) : { anchor: end };
+  // An already aligned table gets no replacement (Tab across it is then a
+  // caret move, not an edit that saves and enters the undo history).
+  if (view.state.sliceDoc(table.from, table.to) === text) {
+    view.dispatch({ selection });
+    return true;
+  }
   view.dispatch({
     changes: { from: table.from, to: table.to, insert: text },
-    selection: select ? EditorSelection.range(start, end) : { anchor: end },
+    selection,
     userEvent: 'input.format',
   });
   return true;
@@ -345,6 +353,13 @@ class TableAutoFormat {
     this.view = view;
   }
   update(u: ViewUpdate) {
+    // An external rewrite (an agent edit, a reload) can move or remove the
+    // table wholesale; a range mapped through it may point at something
+    // else, so the pending alignment is dropped rather than remapped.
+    if (this.dirty && u.docChanged && u.transactions.some((tr) => tr.annotation(externalSync))) {
+      this.dirty = null;
+      return;
+    }
     if (this.dirty && u.docChanged) {
       this.dirty = {
         from: u.changes.mapPos(this.dirty.from, -1),

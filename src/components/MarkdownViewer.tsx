@@ -123,7 +123,9 @@ const COMMENT_MARK_SELECTOR =
  * anchor keep the part of themselves that sticks out.
  */
 /** Text offsets of the live native selection within `container`, or null. */
-function liveSelectionOffsets(container: HTMLElement): { start: number; end: number } | null {
+function liveSelectionOffsets(
+  container: HTMLElement,
+): { start: number; end: number; text: string } | null {
   const sel = window.getSelection();
   if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null;
   const range = sel.getRangeAt(0);
@@ -137,13 +139,13 @@ function liveSelectionOffsets(container: HTMLElement): { start: number; end: num
   };
   const start = offsetOf(range.startContainer, range.startOffset);
   const end = offsetOf(range.endContainer, range.endOffset);
-  return end > start ? { start, end } : null;
+  return end > start ? { start, end, text: range.toString() } : null;
 }
 
 /** Re-select the text at `offsets` after the container's subtree was rebuilt. */
 function restoreSelectionOffsets(
   container: HTMLElement,
-  offsets: { start: number; end: number },
+  offsets: { start: number; end: number; text: string },
 ): void {
   const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
   let seen = 0;
@@ -168,6 +170,12 @@ function restoreSelectionOffsets(
   const range = document.createRange();
   range.setStart(startNode, startOffset);
   range.setEnd(endNode, endOffset);
+  // The rebuild may have been for new content (an agent's edit landing);
+  // then the same offsets cover other text and the selection is dropped
+  // rather than put on words the reader never chose. Whitespace is compared
+  // loosely: the rebuilt markup can break lines differently.
+  const collapse = (s: string) => s.replace(/\s+/g, ' ').trim();
+  if (collapse(range.toString()) !== collapse(offsets.text)) return;
   const sel = window.getSelection();
   if (!sel) return;
   sel.removeAllRanges();

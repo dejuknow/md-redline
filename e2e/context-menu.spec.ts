@@ -445,7 +445,7 @@ test.describe('Context menu on a text selection', () => {
     await expect(menu).toHaveCount(0);
   });
 
-  test('a live range that is not the committed selection gets no menu', async ({
+  test('a live range that is not the committed selection gets a menu for the live text', async ({
     page,
     context,
   }) => {
@@ -493,9 +493,12 @@ test.describe('Context menu on a text selection', () => {
     await page.mouse.click(box.x + box.w / 2, box.y, { button: 'right' });
     await page.waitForTimeout(300);
 
-    // Opening here would put a menu over one passage whose every item acts on
-    // another: Copy writes the old text, Comment anchors to it.
-    await expect(page.locator('.context-menu-enter')).toHaveCount(0);
+    // The menu acts on the passage under the pointer, not on the older
+    // committed one: Comment takes the live text as its anchor.
+    await expect(page.locator('.context-menu-enter')).toHaveCount(1);
+    await page.getByText('Comment', { exact: true }).click();
+    await expect(page.getByPlaceholder('Add your comment...')).toBeVisible();
+    await expect(page.locator('mark.selection-highlight').first()).toContainText('Rate limiting');
   });
 
   test('a drag released in the empty area below the text still commits', async ({ page }) => {

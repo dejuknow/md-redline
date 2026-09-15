@@ -200,6 +200,11 @@ function buildBlockWidgets(state: EditorState): DecorationSet {
     enter: (n) => {
       if (n.name === 'Table') {
         if (shouldReveal(state, n.from, n.to)) return false;
+        // A table inside a blockquote carries the quote's marks on its rows,
+        // and one opening a list item starts after the bullet; either would
+        // render garbled or lose its marker as a widget, so both stay source.
+        if (n.node.getChildren('QuoteMark').length > 0) return false;
+        if (n.from !== state.doc.lineAt(n.from).from) return false;
         const [a, b] = lineSpan(n.from, n.to);
         const src = state.sliceDoc(n.from, n.to);
         decos.push(
@@ -214,6 +219,10 @@ function buildBlockWidgets(state: EditorState): DecorationSet {
         const info = n.node.getChild('CodeInfo');
         const lang = info ? state.sliceDoc(info.from, info.to).trim() : '';
         if (lang !== 'mermaid') return false;
+        // Only the fence style collectMermaidBlocks recognises (exactly three
+        // backticks) counts toward the index the fullscreen button reports;
+        // any other style has no entry there and stays source.
+        if (!/^```mermaid\s*$/.test(state.doc.lineAt(n.from).text)) return false;
         const blockIndex = mermaidIndex++;
         if (shouldReveal(state, n.from, n.to)) return false;
         const text = n.node.getChild('CodeText');

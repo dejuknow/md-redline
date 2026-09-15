@@ -13,6 +13,12 @@ function shouldIgnoreTextNode(node: Text): boolean {
   let el = node.parentElement;
   while (el) {
     if (HIDDEN_TEXT_ANCESTOR_TAGS.has(el.tagName.toUpperCase())) return true;
+    // The editor's margin marks (a heading's hashes, a quote's chevron, a
+    // bullet's dash) are the document's own text drawn out of the line's
+    // flow; the rendered view never shows them, so neither does the
+    // visible text a selection is resolved against.
+    if (el.classList.contains('cm-md-mark-margin') || el.classList.contains('cm-md-bullet-source'))
+      return true;
     el = el.parentElement;
   }
   return false;

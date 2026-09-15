@@ -19,6 +19,7 @@ import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
 import type { SyntaxNode } from '@lezer/common';
 import { setFocus, focusField } from './focus';
 import { blockWidgetsField, richContext } from './blockWidgets';
+import { createCommentMarkerRegex } from '../lib/comment-parser';
 
 export { setFocus, focusField };
 
@@ -175,10 +176,14 @@ class HrWidget extends WidgetType {
  * to the end. Returns 1-based line numbers, inclusive, or null.
  */
 export function frontmatterLines(doc: Text): { from: number; to: number } | null {
-  if (doc.line(1).text !== '---') return null;
+  // The same delimiters as createFrontmatterRegex: `---` or `+++`, closed
+  // by the one that opened it, trailing blanks allowed.
+  const open = /^(---|\+\+\+)[ \t]*$/.exec(doc.line(1).text);
+  if (!open) return null;
+  const close = new RegExp(`^\\${open[1][0]}{3}[ \t]*$`);
   const limit = Math.min(doc.lines, 200);
   for (let n = 2; n <= limit; n++) {
-    if (doc.line(n).text === '---') return { from: 1, to: n };
+    if (close.test(doc.line(n).text)) return { from: 1, to: n };
   }
   return null;
 }
@@ -244,7 +249,9 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
 
   const fm = frontmatterLines(state.doc);
   const fmRange = fm ? { from: state.doc.line(fm.from).from, to: state.doc.line(fm.to).to } : null;
-  if (fm) for (let n = fm.from; n <= fm.to; n++) addLineClass(state.doc.line(n).from, 'cm-md-frontmatter');
+  if (fm)
+    for (let n = fm.from; n <= fm.to; n++)
+      addLineClass(state.doc.line(n).from, 'cm-md-frontmatter');
 
   // The whole document, not the viewport. CodeMirror drops a line's measured
   // height when the decorations on it change, and a window that follows
@@ -292,7 +299,8 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
               const line = state.doc.lineAt(pos);
               const from = Math.max(line.from, codeText.from);
               const to = Math.min(line.to, codeText.to);
-              if (to > from) decos.push(Decoration.mark({ class: 'cm-md-code-text' }).range(from, to));
+              if (to > from)
+                decos.push(Decoration.mark({ class: 'cm-md-code-text' }).range(from, to));
               if (line.to >= codeText.to) break;
               pos = line.to + 1;
             }
@@ -325,11 +333,17 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
           };
           const first = state.doc.lineAt(n.from);
           let last = state.doc.lineAt(n.to);
-          if (last.number > first.number && !/^\s*>/.test(last.text)) last = state.doc.line(last.number - 1);
+          // A node ending exactly at a line start ends on the line before.
+          // (A last line without its own `>` is a lazy continuation and
+          // still the quote's last line.)
+          if (last.number > first.number && last.from === n.to)
+            last = state.doc.line(last.number - 1);
           const a = textFrom(first);
-          if (a < first.to) decos.push(Decoration.mark({ class: 'cm-md-quote-open' }).range(a, first.to));
+          if (a < first.to)
+            decos.push(Decoration.mark({ class: 'cm-md-quote-open' }).range(a, first.to));
           const b = textFrom(last);
-          if (b < last.to) decos.push(Decoration.mark({ class: 'cm-md-quote-close' }).range(b, last.to));
+          if (b < last.to)
+            decos.push(Decoration.mark({ class: 'cm-md-quote-close' }).range(b, last.to));
         }
         if (name === 'ListItem') {
           addLineClass(n.from, 'cm-md-li');
@@ -347,7 +361,10 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
               // On the active line too: revealing the spaces would shift the
               // item. The spacer is atomic, so Backspace removes the whole
               // indent in one step.
-              const deco = Decoration.replace({ widget: new IndentWidget(depth) }).range(lineStart, mark.from);
+              const deco = Decoration.replace({ widget: new IndentWidget(depth) }).range(
+                lineStart,
+                mark.from,
+              );
               decos.push(deco);
               atomic.push(deco);
             }
@@ -363,11 +380,16 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
         if (hasAncestor(node, VERBATIM_PARENTS)) return true;
         const hidden = !onActiveLine(n.from);
 
-        if (name === 'StrongEmphasis') decos.push(Decoration.mark({ class: 'cm-md-strong' }).range(n.from, n.to));
-        else if (name === 'Emphasis') decos.push(Decoration.mark({ class: 'cm-md-em' }).range(n.from, n.to));
-        else if (name === 'Strikethrough') decos.push(Decoration.mark({ class: 'cm-md-strike' }).range(n.from, n.to));
-        else if (name === 'InlineCode') decos.push(Decoration.mark({ class: 'cm-md-inline-code' }).range(n.from, n.to));
-        else if (name === 'Link' || name === 'Autolink') decos.push(Decoration.mark({ class: 'cm-md-link' }).range(n.from, n.to));
+        if (name === 'StrongEmphasis')
+          decos.push(Decoration.mark({ class: 'cm-md-strong' }).range(n.from, n.to));
+        else if (name === 'Emphasis')
+          decos.push(Decoration.mark({ class: 'cm-md-em' }).range(n.from, n.to));
+        else if (name === 'Strikethrough')
+          decos.push(Decoration.mark({ class: 'cm-md-strike' }).range(n.from, n.to));
+        else if (name === 'InlineCode')
+          decos.push(Decoration.mark({ class: 'cm-md-inline-code' }).range(n.from, n.to));
+        else if (name === 'Link' || name === 'Autolink')
+          decos.push(Decoration.mark({ class: 'cm-md-link' }).range(n.from, n.to));
         else if (name === 'ListMark') {
           const text = state.sliceDoc(n.from, n.to);
           if (!/\d/.test(text) && !inReplaced(n.from)) {
@@ -379,7 +401,9 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
               atomic.push(deco);
             } else {
               // On the active line the dash is real text in the same gutter.
-              decos.push(Decoration.mark({ class: 'cm-md-bullet cm-md-bullet-source' }).range(n.from, n.to));
+              decos.push(
+                Decoration.mark({ class: 'cm-md-bullet cm-md-bullet-source' }).range(n.from, n.to),
+              );
               addBlockMark({ from: n.from, to: n.to, end: hideMarkerSpace(n.to), kind: 'bullet' });
             }
           } else if (/\d/.test(text)) {
@@ -391,7 +415,10 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
           }
         } else if (name === 'TaskMarker') {
           const checked = /x/i.test(state.sliceDoc(n.from, n.to));
-          const deco = Decoration.replace({ widget: new CheckboxWidget(checked) }).range(n.from, n.to);
+          const deco = Decoration.replace({ widget: new CheckboxWidget(checked) }).range(
+            n.from,
+            n.to,
+          );
           decos.push(deco);
           atomic.push(deco);
         } else if (name === 'Image' && hidden) {
@@ -399,7 +426,8 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
         } else if (
           !hidden &&
           n.from < n.to &&
-          ((name === 'HeaderMark' && node.parent?.name.startsWith('ATXHeading')) || name === 'QuoteMark') &&
+          ((name === 'HeaderMark' && node.parent?.name.startsWith('ATXHeading')) ||
+            name === 'QuoteMark') &&
           /^\s*$/.test(state.sliceDoc(state.doc.lineAt(n.from).from, n.from))
         ) {
           // The caret is on this line: the marker is real, editable text,
@@ -415,7 +443,10 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
           if (n.from === n.to) return;
           let end = n.to;
           // Swallow the single space after `#`, `>` so headings/quotes align.
-          if ((name === 'HeaderMark' || name === 'QuoteMark') && state.sliceDoc(end, end + 1) === ' ')
+          if (
+            (name === 'HeaderMark' || name === 'QuoteMark') &&
+            state.sliceDoc(end, end + 1) === ' '
+          )
             end += 1;
           decos.push(Decoration.replace({}).range(n.from, end));
         } else if (hidden && HIDDEN_INLINE_NODES.has(name)) {
@@ -438,7 +469,11 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
     decos.push(lineClass(classes.join(' ')).range(pos));
   }
 
-  return { decorations: Decoration.set(decos, true), atomic: Decoration.set(atomic, true), blockMarks };
+  return {
+    decorations: Decoration.set(decos, true),
+    atomic: Decoration.set(atomic, true),
+    blockMarks,
+  };
 }
 
 /** What a line is, as far as the spacing between blocks is concerned. */
@@ -446,10 +481,24 @@ type LineKind =
   | { t: 'edge' }
   | { t: 'h'; level: number }
   | { t: 'li'; depth: number }
-  | { t: 'quote' | 'code' | 'mermaid' | 'table' | 'image' | 'block' | 'blank' | 'marker' | 'frontmatter' | 'text' };
+  | {
+      t:
+        | 'quote'
+        | 'code'
+        | 'mermaid'
+        | 'table'
+        | 'image'
+        | 'block'
+        | 'blank'
+        | 'marker'
+        | 'frontmatter'
+        | 'text';
+    };
 
 /** A line that is nothing but a comment marker (drawn at zero height). */
-export const MARKER_ONLY_LINE = /^\s*<!-- @comment\{.*\} -->\s*$/;
+/** A line that is nothing but a comment marker, from the parser's own
+ *  marker pattern so the two never disagree on what a marker is. */
+export const MARKER_ONLY_LINE = new RegExp(`^\\s*${createCommentMarkerRegex().source}\\s*$`);
 
 /**
  * Spacing between blocks in the rendered view comes from collapsing margins,
@@ -470,13 +519,20 @@ function addContextClasses(
 ) {
   const { doc } = state;
   const kinds = new Map<number, LineKind>();
+  // Which block widget, if any, covers each line: looked up per line, not
+  // scanned per line (that made the rebuild O(lines x widgets)).
+  const replacedByLine = new Map<number, { from: number; to: number; kind: string }>();
+  for (const r of replaced) {
+    const last = doc.lineAt(Math.max(r.from, Math.min(r.to - 1, doc.length))).number;
+    for (let n = doc.lineAt(r.from).number; n <= last; n++) replacedByLine.set(n, r);
+  }
   const kindOf = (n: number): LineKind => {
     if (n < 1 || n > doc.lines) return { t: 'edge' };
     const cached = kinds.get(n);
     if (cached) return cached;
     const line = doc.line(n);
     let kind: LineKind = { t: 'text' };
-    const rep = replaced.find((r) => line.from >= r.from && line.from < r.to);
+    const rep = replacedByLine.get(n);
     const classes = lineDecos.get(line.from) ?? [];
     const heading = classes.map((c) => /^cm-md-h(\d)$/.exec(c)).find(Boolean);
     if (rep) kind = { t: rep.kind as 'table' | 'image' | 'mermaid' | 'block' };
@@ -500,7 +556,8 @@ function addContextClasses(
     while (m >= 1 && m <= doc.lines && kindOf(m).t === 'marker') m += dir;
     return { n: m, kind: kindOf(m) };
   };
-  const isHeading = (k: LineKind, level?: number) => k.t === 'h' && (level === undefined || k.level === level);
+  const isHeading = (k: LineKind, level?: number) =>
+    k.t === 'h' && (level === undefined || k.level === level);
 
   for (const { from, to } of ranges) {
     const first = doc.lineAt(from).number;
@@ -526,7 +583,8 @@ function addContextClasses(
       } else if (isHeading(k, 3)) {
         // The typography plugin's `h2 + *` rule: no top margin right after an h2.
         const prev = step(n, -1);
-        if (prev.kind.t === 'blank' && isHeading(step(prev.n, -1).kind, 2)) addLineClass(line.from, 'cm-md-h3-flush');
+        if (prev.kind.t === 'blank' && isHeading(step(prev.n, -1).kind, 2))
+          addLineClass(line.from, 'cm-md-h3-flush');
       } else if (k.t === 'quote') {
         const prev = step(n, -1);
         const next = step(n, 1).kind;
@@ -543,8 +601,10 @@ function addContextClasses(
         const next = step(n, 1).kind;
         if (prev.t !== 'li') addLineClass(line.from, 'cm-md-li-first');
         if (next.t !== 'li') addLineClass(line.from, 'cm-md-li-last');
-        if (k.depth > 0 && prev.t === 'li' && prev.depth === 0) addLineClass(line.from, 'cm-md-li-nest-in');
-        if (k.depth > 0 && next.t === 'li' && next.depth === 0) addLineClass(line.from, 'cm-md-li-nest-out');
+        if (k.depth > 0 && prev.t === 'li' && prev.depth === 0)
+          addLineClass(line.from, 'cm-md-li-nest-in');
+        if (k.depth > 0 && next.t === 'li' && next.depth === 0)
+          addLineClass(line.from, 'cm-md-li-nest-out');
       }
     }
   }
@@ -650,33 +710,39 @@ function richKey(state: EditorState): string {
 }
 
 const richPlugin = ViewPlugin.fromClass(
-    class {
-      decorations: DecorationSet;
-      atomic: DecorationSet;
-      blockMarks: BlockMark[];
-      key: string;
-      constructor(view: EditorView) {
-        ({ decorations: this.decorations, atomic: this.atomic, blockMarks: this.blockMarks } =
-          buildRichDecorations(view));
-        this.key = richKey(view.state);
+  class {
+    decorations: DecorationSet;
+    atomic: DecorationSet;
+    blockMarks: BlockMark[];
+    key: string;
+    constructor(view: EditorView) {
+      ({
+        decorations: this.decorations,
+        atomic: this.atomic,
+        blockMarks: this.blockMarks,
+      } = buildRichDecorations(view));
+      this.key = richKey(view.state);
+    }
+    update(u: ViewUpdate) {
+      // The set covers the whole document, so a rebuild is only needed when
+      // its inputs change: the text, the parse, the context, or the lines
+      // whose syntax is revealed. A scroll on its own is none of those.
+      const key = richKey(u.state);
+      if (
+        u.docChanged ||
+        key !== this.key ||
+        u.startState.facet(richContext) !== u.state.facet(richContext) ||
+        u.startState.field(blockWidgetsField) !== u.state.field(blockWidgetsField) ||
+        syntaxTree(u.startState) !== syntaxTree(u.state)
+      ) {
+        ({
+          decorations: this.decorations,
+          atomic: this.atomic,
+          blockMarks: this.blockMarks,
+        } = buildRichDecorations(u.view));
+        this.key = key;
       }
-      update(u: ViewUpdate) {
-        // The set covers the whole document, so a rebuild is only needed when
-        // its inputs change: the text, the parse, the context, or the lines
-        // whose syntax is revealed. A scroll on its own is none of those.
-        const key = richKey(u.state);
-        if (
-          u.docChanged ||
-          key !== this.key ||
-          u.startState.facet(richContext) !== u.state.facet(richContext) ||
-          u.startState.field(blockWidgetsField) !== u.state.field(blockWidgetsField) ||
-          syntaxTree(u.startState) !== syntaxTree(u.state)
-        ) {
-          ({ decorations: this.decorations, atomic: this.atomic, blockMarks: this.blockMarks } =
-            buildRichDecorations(u.view));
-          this.key = key;
-        }
-      }
-    },
-    { decorations: (v) => v.decorations },
+    }
+  },
+  { decorations: (v) => v.decorations },
 );

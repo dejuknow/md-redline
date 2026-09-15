@@ -219,13 +219,26 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
       } else if (info.type === 'selection') {
         let sel = selectionRef.current;
         // When the viewer resolved this from a live range rather than the
-        // painted mark, that range has to BE the committed selection. While a
-        // selection is locked a fresh drag never reaches the app, so the two
-        // hold different text and every item here would act on the wrong one.
-        // Text is not enough: two copies of the same words match (#87), so a
-        // drag over a second occurrence would open a menu bound to the first.
-        if (sel && info.liveText && info.liveText.trim() !== sel.text.trim()) return false;
-        if (sel && info.liveOffset !== undefined && info.liveOffset !== sel.offset) return false;
+        // painted mark, the live range is what the reader pointed at, and it
+        // wins over an older committed selection that still holds other text
+        // or another occurrence of the same text (#87; a locked selection never
+        // sees a fresh drag or a right-click on a bare word).
+        if (info.liveText) {
+          const live = resolveLiveSelection();
+          if (
+            live &&
+            (!sel || live.text.trim() !== sel.text.trim() || live.offset !== sel.offset)
+          ) {
+            sel = live;
+          } else if (
+            !live &&
+            sel &&
+            (info.liveText.trim() !== sel.text.trim() ||
+              (info.liveOffset !== undefined && info.liveOffset !== sel.offset))
+          ) {
+            return false;
+          }
+        }
         // Nothing captured yet (a word the right-click just selected): read
         // the live selection now rather than wait for the capture.
         if (!sel) sel = resolveLiveSelection();

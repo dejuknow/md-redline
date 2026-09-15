@@ -40,6 +40,7 @@ export async function measureReadingBlocks(page: Page): Promise<BlockPosition[]>
     const out: { key: string; top: number; height: number }[] = [];
     let mermaid = 0;
     let hr = 0;
+    let image = 0;
     const sel = 'h1,h2,h3,h4,h5,h6,p,li,blockquote,pre,.table-scroll,.mermaid-block,hr';
     for (const el of root.querySelectorAll<HTMLElement>(sel)) {
       if (el.closest('.mermaid-block') && !el.classList.contains('mermaid-block')) continue;
@@ -48,7 +49,13 @@ export async function measureReadingBlocks(page: Page): Promise<BlockPosition[]>
       if (el.tagName === 'P' && (parent === 'LI' || parent === 'BLOCKQUOTE')) continue;
       const r = el.getBoundingClientRect();
       let key: string;
+      const onlyImage =
+        el.tagName === 'P' &&
+        el.childElementCount === 1 &&
+        el.firstElementChild?.tagName === 'IMG' &&
+        (el.textContent ?? '').trim() === '';
       if (el.classList.contains('mermaid-block')) key = 'MERMAID' + mermaid++;
+      else if (onlyImage) key = 'IMAGE' + image++;
       else if (el.classList.contains('table-scroll'))
         key = 'TABLE:' + norm(el.querySelector('th,td')?.textContent ?? '');
       else if (el.tagName === 'HR') key = 'HR' + hr++;
@@ -91,6 +98,7 @@ export async function measureEditorBlocks(page: Page): Promise<BlockPosition[]> 
         out.push({ key, top: r.top - top0 + pt, height: r.height, y: r.top - top0 });
       if (!el.classList.contains('cm-line')) {
         if (el.classList.contains('cm-md-block-mermaid')) rec('MERMAID?');
+        else if (el.classList.contains('cm-md-block-image')) rec('IMAGE?');
         else if (el.classList.contains('cm-md-block-table'))
           rec('TABLE:' + norm(el.querySelector('th,td')?.textContent ?? ''));
         prevBlank = true;
@@ -132,10 +140,18 @@ export async function measureEditorBlocks(page: Page): Promise<BlockPosition[]> 
   });
   let mi = 0;
   let hi = 0;
+  let ii = 0;
   const ordered = [...list]
     .sort((a, b) => a.y - b.y)
     .map(({ key, top, height }) => ({
-      key: key === 'MERMAID?' ? 'MERMAID' + mi++ : key === 'HR?' ? 'HR' + hi++ : key,
+      key:
+        key === 'MERMAID?'
+          ? 'MERMAID' + mi++
+          : key === 'HR?'
+            ? 'HR' + hi++
+            : key === 'IMAGE?'
+              ? 'IMAGE' + ii++
+              : key,
       top,
       height,
     }));
@@ -202,8 +218,15 @@ export async function differingRows(
           i.src = 'data:image/png;base64,' + s;
         });
       const [ia, ib] = await Promise.all([load(a), load(b)]);
-      const w = Math.min(ia.width, ib.width);
-      const h = Math.min(ia.height, ib.height);
+      // The two shots are clips of the same box; a size difference is a
+      // column that changed width, which is itself a failure.
+      if (ia.width !== ib.width || ia.height !== ib.height) {
+        throw new Error(
+          `screenshots differ in size: ${ia.width}x${ia.height} vs ${ib.width}x${ib.height}`,
+        );
+      }
+      const w = ia.width;
+      const h = ia.height;
       const pixels = (img: HTMLImageElement) => {
         const c = document.createElement('canvas');
         c.width = w;

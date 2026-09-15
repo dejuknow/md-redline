@@ -112,7 +112,9 @@ export function useHeadingTracking(
       scrollEl.removeEventListener('touchstart', onManualScroll);
       cancelAnimationFrame(scrollSpyRafRef.current);
     };
-  }, [tocHeadings, containerRef, sourceRef]);
+    // sourceKey: a mode switch keeps the same heading list but swaps the
+    // source, and the active heading must be re-read from the new one.
+  }, [tocHeadings, containerRef, sourceRef, sourceKey]);
 
   return { tocHeadings, activeHeadingId, setActiveHeadingId, spyDisabledRef, scrollSpyRafRef };
 }
