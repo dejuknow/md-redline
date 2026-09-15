@@ -11,24 +11,32 @@ export const searchConfig = Facet.define<SearchConfig, SearchConfig>({
   combine: (v) => v[0] ?? { query: '', activeIndex: -1 },
 });
 
+/** Escapes every regex metacharacter so `s` matches only itself literally. */
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 /**
  * Plain, case-insensitive substring matches, the same rule as
- * highlightSearchMatches in the rendered view. Hits that begin inside a
- * comment marker are dropped so counts agree with a view that never shows
- * marker bytes.
+ * highlightSearchMatches in the rendered view. Matching scans the original
+ * text with a case-insensitive regex instead of indexOf on a lowercased
+ * copy, so a casefold-expanding character (such as the Turkish U+0130)
+ * before a match never shifts the reported offsets. A match that overlaps a
+ * comment marker at all, not just at its start, is dropped so counts agree
+ * with a view that never shows marker bytes.
  */
 export function findMatches(text: string, query: string, markers: Span[]): Span[] {
   if (!query) return [];
-  const hay = text.toLowerCase();
-  const needle = query.toLowerCase();
+  const re = new RegExp(escapeRegExp(query), 'gi');
   const out: Span[] = [];
-  let i = 0;
   let m = 0;
-  while ((i = hay.indexOf(needle, i)) !== -1) {
-    while (m < markers.length && markers[m].to <= i) m++;
-    const inMarker = m < markers.length && i >= markers[m].from && i < markers[m].to;
-    if (!inMarker) out.push({ from: i, to: i + needle.length });
-    i += Math.max(needle.length, 1);
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(text)) !== null) {
+    const from = match.index;
+    const to = from + match[0].length;
+    while (m < markers.length && markers[m].to <= from) m++;
+    const overlapsMarker = m < markers.length && to > markers[m].from && from < markers[m].to;
+    if (!overlapsMarker) out.push({ from, to });
   }
   return out;
 }

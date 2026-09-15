@@ -22,12 +22,27 @@ describe('useEditMode', () => {
     const { hook, updateTab, saveFileAt, rawMarkdownRef } = setup();
     act(() => hook.result.current.handleEditorChange('a'));
     expect(rawMarkdownRef.current).toBe('a');
-    expect(updateTab).not.toHaveBeenCalled();
+    // The keystroke that opens the debounce window marks the tab dirty right
+    // away; the rest of the save (rawMarkdown + disk) still trails by 300ms.
+    expect(updateTab).toHaveBeenCalledTimes(1);
+    expect(updateTab).toHaveBeenCalledWith('/doc.md', { dirty: true });
     act(() => vi.advanceTimersByTime(299));
     expect(saveFileAt).not.toHaveBeenCalled();
     act(() => vi.advanceTimersByTime(1));
-    expect(updateTab).toHaveBeenCalledWith('/doc.md', { rawMarkdown: 'a', dirty: true });
+    expect(updateTab).toHaveBeenCalledTimes(2);
+    expect(updateTab).toHaveBeenLastCalledWith('/doc.md', { rawMarkdown: 'a', dirty: true });
     expect(saveFileAt).toHaveBeenCalledWith('/doc.md', 'a');
+  });
+
+  it('does not re-mark dirty for every keystroke within the same burst', () => {
+    const { hook, updateTab } = setup();
+    act(() => {
+      hook.result.current.handleEditorChange('a');
+      hook.result.current.handleEditorChange('ab');
+      hook.result.current.handleEditorChange('abc');
+    });
+    expect(updateTab).toHaveBeenCalledTimes(1);
+    expect(updateTab).toHaveBeenCalledWith('/doc.md', { dirty: true });
   });
 
   it('reports saving from a keystroke until the save is handed off', () => {
@@ -72,6 +87,18 @@ describe('useEditMode', () => {
     const { hook, saveFileAt } = setup(null);
     act(() => hook.result.current.handleEditorChange('x'));
     act(() => vi.advanceTimersByTime(300));
+    expect(saveFileAt).not.toHaveBeenCalled();
+  });
+
+  it('discardPending cancels the timer so a superseded edit never lands', () => {
+    const { hook, updateTab, saveFileAt } = setup();
+    act(() => hook.result.current.handleEditorChange('x'));
+    act(() => hook.result.current.discardPending());
+    expect(hook.result.current.saving).toBe(false);
+    updateTab.mockClear();
+    saveFileAt.mockClear();
+    act(() => vi.advanceTimersByTime(300));
+    expect(updateTab).not.toHaveBeenCalled();
     expect(saveFileAt).not.toHaveBeenCalled();
   });
 });

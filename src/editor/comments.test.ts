@@ -67,9 +67,47 @@ describe('marker change filter', () => {
     const out = apply(state(), m.to, m.to, 'X');
     expect(out).toContain(MARKER + 'X');
   });
+  it('allows typing right before the marker', () => {
+    const out = apply(state(), m.from, m.from, 'X');
+    expect(out).toContain('X' + MARKER);
+  });
   it('lets an externalSync transaction touch a marker', () => {
     const out = apply(state(), m.from, m.to, '', true);
     expect(out).not.toContain('@comment');
+  });
+  it('refuses a partial overlap that starts before the marker and ends inside it', () => {
+    expect(apply(state(), m.from - 10, m.from + 15)).toBe(DOC);
+  });
+  it('allows a deletion that extends past the marker on both sides', () => {
+    const out = apply(state(), m.from - 1, m.to + 1);
+    expect(out).not.toContain('@comment');
+  });
+});
+
+describe('marker change filter with multiple markers', () => {
+  const MARKER2 =
+    '<!-- @comment{"id":"c2","anchor":"Next","text":"t2","author":"A","timestamp":"2026-01-01T00:00:00.000Z"} -->';
+  const doc = `${DOC}\n${MARKER2}`;
+  const [m1, m2] = markerRanges(doc);
+
+  function applyChange(from: number, to: number, insert = '') {
+    return state(doc).update({ changes: { from, to, insert } }).state.doc.toString();
+  }
+
+  it('refuses a partial overlap on the second marker, leaving the first alone', () => {
+    expect(applyChange(m2.from - 10, m2.from + 15)).toBe(doc);
+  });
+  it('allows a full-coverage deletion of the second marker, leaving the first alone', () => {
+    // The second marker ends the document, so the deletion reaches past it
+    // on the left only.
+    const out = applyChange(m2.from - 1, m2.to);
+    expect(out).toContain(MARKER);
+    expect(out).not.toContain('"id":"c2"');
+  });
+  it('allows an edit in the gap between two markers', () => {
+    const out = applyChange(m1.to, m1.to, 'X');
+    expect(out).toContain(MARKER + 'X');
+    expect(out).toContain(MARKER2);
   });
 });
 

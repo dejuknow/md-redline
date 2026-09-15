@@ -152,13 +152,31 @@ const layerField = StateField.define<Layer>({
   ],
 });
 
+/** Index of the first of `markers` (ascending) whose end lies past `pos`;
+ *  every marker before it ends at or before `pos` and so cannot intersect a
+ *  change starting there. */
+function firstMarkerAfter(markers: Span[], pos: number): number {
+  let lo = 0;
+  let hi = markers.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (markers[mid].to > pos) hi = mid;
+    else lo = mid + 1;
+  }
+  return lo;
+}
+
 /**
  * Markers are atomic ranges, and CodeMirror deletes an atomic range whole
  * when the cursor steps into it, so a single Backspace next to a marker
  * would silently drop a comment. This filter refuses any change that
- * touches a marker unless the deleted span strictly extends past the marker
- * on at least one side: deleting the paragraph takes the comment with it,
- * nudging its edge does nothing. Host-originated syncs bypass it.
+ * touches a marker unless it covers the marker fully and extends past it on
+ * at least one side: deleting the paragraph takes the comment with it,
+ * nudging its edge does nothing, and a change that overlaps only part of a
+ * marker is rejected too, so it cannot truncate one into unparseable text.
+ * Host-originated syncs bypass it. Markers are sorted ascending, so each
+ * changed range walks only the markers it could touch instead of scanning
+ * all of them.
  */
 const markerFilter = EditorState.changeFilter.of((tr) => {
   if (tr.annotation(externalSync) || tr.annotation(anchorRewrite)) return true;
@@ -167,12 +185,13 @@ const markerFilter = EditorState.changeFilter.of((tr) => {
   let ok = true;
   tr.changes.iterChangedRanges((fromA, toA) => {
     if (!ok) return;
-    for (const m of markers) {
-      const intersects = fromA < m.to && toA > m.from;
-      const insertionInside = fromA === toA && fromA > m.from && fromA < m.to;
-      if (!intersects && !insertionInside) continue;
-      const extendsPast = fromA < m.from || toA > m.to;
+    let i = firstMarkerAfter(markers, fromA);
+    while (ok && i < markers.length && markers[i].from < toA) {
+      const m = markers[i];
+      const coversFully = fromA <= m.from && toA >= m.to;
+      const extendsPast = coversFully && (fromA < m.from || toA > m.to);
       if (!extendsPast) ok = false;
+      i++;
     }
   });
   return ok;

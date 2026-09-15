@@ -41,16 +41,39 @@ export function useEditMode({ activeFilePath, updateTab, saveFileAt, rawMarkdown
     setSaving(false);
   }, [updateTab, saveFileAt]);
 
+  // Drops the pending save instead of writing it. For a caller that just
+  // wrote rawMarkdownRef and saved through its own path (a comment mutation,
+  // an external SSE update), the debounced flush's captured content is now
+  // stale and would otherwise land after that newer write and clobber it.
+  // Does not read rawMarkdownRef to recover the "latest" text instead of
+  // discarding outright: a tab switch updates that ref before the old tab's
+  // flush would run, so it is not a safe stand-in for the pending save.
+  const discardPending = useCallback(() => {
+    if (timer.current) {
+      clearTimeout(timer.current);
+      timer.current = null;
+    }
+    pending.current = null;
+    setSaving(false);
+  }, []);
+
   const handleEditorChange = useCallback(
     (next: string) => {
       if (!activeFilePath) return;
       rawMarkdownRef.current = next;
+      // Only the keystroke that opens a fresh debounce window marks the tab
+      // dirty here; flush() marks it again once the save lands, but that is
+      // up to 300ms later, and anything reading TabState.dirty in between
+      // (e.g. the close-tab guard) must already see the truth.
+      if (!pending.current) {
+        updateTab(activeFilePath, { dirty: true });
+      }
       pending.current = { path: activeFilePath, content: next };
       setSaving(true);
       if (timer.current) clearTimeout(timer.current);
       timer.current = setTimeout(flush, SAVE_DEBOUNCE_MS);
     },
-    [activeFilePath, flush, rawMarkdownRef],
+    [activeFilePath, flush, rawMarkdownRef, updateTab],
   );
 
   // Unmount and page unload both flush; a reload mid-sentence must not lose
@@ -63,5 +86,5 @@ export function useEditMode({ activeFilePath, updateTab, saveFileAt, rawMarkdown
     };
   }, [flush]);
 
-  return { handleEditorChange, flush, saving };
+  return { handleEditorChange, flush, discardPending, saving };
 }

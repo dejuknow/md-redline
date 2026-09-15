@@ -245,7 +245,11 @@ function installLineHandle(
     if (line.text.trim() === '' || MARKER_ONLY_LINE.test(line.text)) return false;
     const fm = frontmatterLines(view.state.doc);
     if (fm && line.number >= fm.from && line.number <= fm.to) return false;
-    for (let n: SyntaxNode | null = syntaxTree(view.state).resolveInner(line.from, 1); n; n = n.parent) {
+    for (
+      let n: SyntaxNode | null = syntaxTree(view.state).resolveInner(line.from, 1);
+      n;
+      n = n.parent
+    ) {
       if (VERBATIM_BLOCKS.has(n.name)) return false;
     }
     let covered = false;
@@ -376,6 +380,29 @@ function recordAnchorOffsets(view: EditorView, anchors: Map<string, Span>): Map<
  * would open the table). A blinking caret is what makes the mode visible,
  * since the page itself draws exactly like the rendered view.
  */
+/** Lines the entry caret and the scroll anchor stay off: blank, a marker
+ *  on its own, covered by a block widget, or holding inline HTML or an image
+ *  (such a line draws taller or shorter once its source is revealed, and
+ *  landing on it would move the page). */
+function skipsCaret(
+  line: { from: number; text: string },
+  covered: Array<{ from: number; to: number }>,
+): { from: number; to: number } | boolean {
+  const widget = covered.find((r) => line.from >= r.from && line.from < r.to);
+  if (widget) return widget;
+  return (
+    /<[a-zA-Z!]|!\[/.test(line.text) || line.text.trim() === '' || MARKER_ONLY_LINE.test(line.text)
+  );
+}
+
+function coveredRanges(view: EditorView): Array<{ from: number; to: number }> {
+  const covered: Array<{ from: number; to: number }> = [];
+  view.state.field(blockWidgetsField).between(0, view.state.doc.length, (from, to) => {
+    covered.push({ from, to });
+  });
+  return covered;
+}
+
 function caretForViewport(view: EditorView, scrollEl: HTMLElement): number {
   const { doc } = view.state;
   const top = scrollEl.getBoundingClientRect().top;
@@ -383,21 +410,24 @@ function caretForViewport(view: EditorView, scrollEl: HTMLElement): number {
   let line = doc.lineAt(first.from);
   if (view.documentTop + first.top < top - 1 && line.number < doc.lines)
     line = doc.line(line.number + 1);
-  const covered: Array<{ from: number; to: number }> = [];
-  view.state.field(blockWidgetsField).between(0, doc.length, (from, to) => {
-    covered.push({ from, to });
-  });
+  const start = line;
+  const covered = coveredRanges(view);
   for (;;) {
-    const widget = covered.find((r) => line.from >= r.from && line.from < r.to);
-    // A line holding inline HTML or an image draws taller or shorter once its
-    // source is revealed; landing the caret there would move the page.
-    const reflows = /<[a-zA-Z!]|!\[/.test(line.text);
-    const skip =
-      widget || reflows || line.text.trim() === '' || MARKER_ONLY_LINE.test(line.text);
-    if (!skip || line.number >= doc.lines) break;
-    line = widget ? doc.lineAt(Math.min(widget.to + 1, doc.length)) : doc.line(line.number + 1);
+    const skip = skipsCaret(line, covered);
+    if (!skip) return line.from;
+    if (line.number >= doc.lines) break;
+    line =
+      typeof skip === 'object'
+        ? doc.lineAt(Math.min(skip.to + 1, doc.length))
+        : doc.line(line.number + 1);
   }
-  return line.from;
+  // Nothing eligible below the viewport's top (the document ends in blank or
+  // marker lines): the nearest eligible line above it, or the top line.
+  for (let n = start.number - 1; n >= 1; n--) {
+    const l = doc.line(n);
+    if (!skipsCaret(l, covered)) return l.from;
+  }
+  return start.from;
 }
 
 /**
@@ -587,9 +617,10 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
   onBlockMenuRef.current = onBlockMenu;
   const onContextMenuRef = useRef(onContextMenu);
   onContextMenuRef.current = onContextMenu;
-  const lineHandleRef = useRef<{ refresh: (docChanged?: boolean) => void; destroy: () => void } | null>(
-    null,
-  );
+  const lineHandleRef = useRef<{
+    refresh: (docChanged?: boolean) => void;
+    destroy: () => void;
+  } | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   // The document range under the pointer at the last mouseup inside the
   // editor. Recorded there (not on every selection change) because it must
@@ -598,14 +629,20 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
   // extractHeadings walks the whole syntax tree; the scroll spy calls
   // activeHeadingId every frame, so cache the result per document and only
   // recompute when the doc actually changed.
-  const headingsCache = useRef<{ doc: Text | null; headings: EditorHeading[] }>({
+  // Keyed on the parse as well as the text: right after mount the idle
+  // parser may not have reached the end, and the tree grows without the
+  // document changing.
+  const headingsCache = useRef<{ doc: Text | null; tree: unknown; headings: EditorHeading[] }>({
     doc: null,
+    tree: null,
     headings: [],
   });
   const headingsFor = (state: EditorState): EditorHeading[] => {
-    if (headingsCache.current.doc === state.doc) return headingsCache.current.headings;
+    const tree = syntaxTree(state);
+    const c = headingsCache.current;
+    if (c.doc === state.doc && c.tree === tree) return c.headings;
     const headings = extractHeadings(state);
-    headingsCache.current = { doc: state.doc, headings };
+    headingsCache.current = { doc: state.doc, tree, headings };
     return headings;
   };
   const contextCompartment = useRef(new Compartment());
@@ -644,6 +681,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
       onOpenMermaidFullscreen: stableExpand,
     };
     let paintRaf = 0;
+    let slashRaf = 0;
     const view = new EditorView({
       parent: host,
       state: EditorState.create({
@@ -737,7 +775,11 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
           EditorView.inputHandler.of((view, from, to, text) => {
             if (text !== '/' || from !== to) return false;
             if (view.state.doc.lineAt(from).text !== '') return false;
-            for (let n: SyntaxNode | null = syntaxTree(view.state).resolveInner(from, -1); n; n = n.parent) {
+            for (
+              let n: SyntaxNode | null = syntaxTree(view.state).resolveInner(from, -1);
+              n;
+              n = n.parent
+            ) {
               if (VERBATIM_BLOCKS.has(n.name) || n.name === 'Table') return false;
             }
             if (!onBlockMenuRef.current) return false;
@@ -747,7 +789,9 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
             // leave the typed slash on screen.
             // The DOM is mid-reconciliation while an input handler runs, so
             // the caret's coordinates are read once the change has settled.
-            requestAnimationFrame(() => {
+            cancelAnimationFrame(slashRaf);
+            slashRaf = requestAnimationFrame(() => {
+              if (viewRef.current !== view) return;
               const c = view.coordsAtPos(view.state.selection.main.head);
               if (c) onBlockMenuRef.current?.(new DOMRect(c.left, c.top, 0, c.bottom - c.top));
             });
@@ -830,6 +874,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
     if (!inField) view.focus();
     return () => {
       cancelAnimationFrame(paintRaf);
+      cancelAnimationFrame(slashRaf);
       lineHandleRef.current?.destroy();
       lineHandleRef.current = null;
       // An edited table is aligned before the view goes: the change reaches
@@ -957,11 +1002,12 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
       if (!view) return null;
       const top = scrollEl.getBoundingClientRect().top;
       let block = view.lineBlockAtHeight(top - view.documentTop);
-      // A blank line straddling the edge has no counterpart in the rendered
-      // view; anchor on the first line below it that does.
+      // A blank or marker-only line straddling the edge has no counterpart
+      // in the rendered view; anchor on the first line below it that does.
+      const skipsAnchor = (text: string) => text.trim() === '' || MARKER_ONLY_LINE.test(text);
       while (
         block.to < view.state.doc.length &&
-        view.state.doc.lineAt(block.from).text.trim() === ''
+        skipsAnchor(view.state.doc.lineAt(block.from).text)
       ) {
         block = view.lineBlockAt(block.to + 1);
       }
@@ -1012,9 +1058,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
       if (!main.empty) return true;
       const line = view.state.doc.lineAt(main.head);
       // Skip the block's own syntax so the selection is prose, not markup.
-      const lead =
-        /^(\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?|#{1,6}\s+|>\s?)?/.exec(line.text)?.[0].length ??
-        0;
+      const lead = BLOCK_LEAD.exec(line.text)?.[0].length ?? 0;
       const text = line.text.slice(lead);
       const at = Math.max(0, main.head - line.from - lead);
       let start = 0;
@@ -1032,9 +1076,10 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
       while (start < end && /\s/.test(text[start])) start++;
       while (end > start && /\s/.test(text[end - 1])) end--;
       if (end <= start) return false;
-      view.dispatch({
-        selection: { anchor: line.from + lead + start, head: line.from + lead + end },
-      });
+      const span = { from: line.from + lead + start, to: line.from + lead + end };
+      view.dispatch({ selection: { anchor: span.from, head: span.to } });
+      // Painted like a mouse selection once the comment form takes focus.
+      lastMouseSelection.current = span;
       return true;
     },
     focus: () => viewRef.current?.focus(),
@@ -1067,9 +1112,17 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
     if (!view) return;
     const positions = diffChunkPositions(view.state);
     if (positions.length === 0) return;
-    const n = (diffChunkRef.current + dir + positions.length) % positions.length;
+    // Before any step, next goes to the first chunk and prev to the last.
+    const n =
+      diffChunkRef.current < 0
+        ? dir > 0
+          ? 0
+          : positions.length - 1
+        : (diffChunkRef.current + dir + positions.length) % positions.length;
     diffChunkRef.current = n;
-    view.dispatch({ effects: EditorView.scrollIntoView(positions[n], { y: 'start', yMargin: 40 }) });
+    view.dispatch({
+      effects: EditorView.scrollIntoView(positions[n], { y: 'start', yMargin: 40 }),
+    });
   }
 
   return <div ref={hostRef} className="mdr-live-editor" data-live-editor />;

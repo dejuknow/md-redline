@@ -86,3 +86,27 @@ export function getVisibleTextOffset(root: Node, targetNode: Node, offset: numbe
   }
   return total;
 }
+
+/**
+ * The DOM range covering visible-text offsets [start, end) of `root`, the
+ * inverse of getVisibleTextOffset. Null when the offsets run past the text.
+ */
+export function rangeFromVisibleOffsets(root: Node, start: number, end: number): Range | null {
+  if (end <= start) return null;
+  const range = document.createRange();
+  let seen = 0;
+  let haveStart = false;
+  for (const node of collectVisibleTextNodes(root)) {
+    const len = node.textContent?.length ?? 0;
+    if (!haveStart && seen + len >= start) {
+      range.setStart(node, start - seen);
+      haveStart = true;
+    }
+    if (haveStart && seen + len >= end) {
+      range.setEnd(node, end - seen);
+      return range;
+    }
+    seen += len;
+  }
+  return null;
+}

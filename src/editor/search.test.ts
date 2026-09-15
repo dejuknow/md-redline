@@ -24,4 +24,24 @@ describe('findMatches', () => {
       expect(findMatches(DOC, q, markerRanges(DOC))).toHaveLength(rendered);
     }
   });
+  it('reports the real offset past a casefold-expanding character', () => {
+    const text = 'İstanbul market';
+    const m = findMatches(text, 'market', []);
+    expect(m).toHaveLength(1);
+    expect(m[0].from).toBe(9);
+    expect(text.slice(m[0].from, m[0].to)).toBe('market');
+  });
+  it('drops a match that starts in visible text but runs into a marker', () => {
+    const marker = '<!-- @comment{"id":"1"} -->';
+    const text = 'x' + marker + 'y';
+    expect(findMatches(text, 'x<!--', markerRanges(text))).toEqual([]);
+  });
+  it('advances by the real match length, not the case-folded length', () => {
+    const text = 'İİ';
+    const m = findMatches(text, 'İ', []);
+    expect(m).toEqual([
+      { from: 0, to: 1 },
+      { from: 1, to: 2 },
+    ]);
+  });
 });

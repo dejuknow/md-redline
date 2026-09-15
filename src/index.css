@@ -1894,7 +1894,6 @@ body {
   right: -0.75rem;
   z-index: -3;
   border-left: 3px solid var(--color-diff-added-text);
-  border-radius: 2px;
   background: var(--color-diff-added-bg);
   pointer-events: none;
 }

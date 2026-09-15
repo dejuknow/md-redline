@@ -60,6 +60,9 @@ export interface UseCommentsParams {
   rawMarkdownRef: RefObject<string | undefined>;
   setRawMarkdown: (content: string) => void;
   saveFile: (content: string) => void;
+  /** Called before this hook writes and saves the text itself, so a pending
+   *  editor save (which holds older text) can be dropped. */
+  beforeOwnSave?: () => void;
   author: string;
   enableResolve: boolean;
   /** Render single source newlines as line breaks (the Keep line breaks setting). */
@@ -87,6 +90,7 @@ export function useComments(params: UseCommentsParams) {
     rawMarkdownRef,
     setRawMarkdown,
     saveFile,
+    beforeOwnSave,
     author,
     enableResolve,
     keepLineBreaks,
@@ -97,7 +101,6 @@ export function useComments(params: UseCommentsParams) {
     viewerRef,
     rawViewRef,
     liveEditorRef,
-    editMode,
     showToast,
     clearSelection,
     setAutoExpandForm,
@@ -219,11 +222,12 @@ export function useComments(params: UseCommentsParams) {
   // mutations (e.g. rapid keyboard shortcuts) each read the latest state.
   const updateAndSave = useCallback(
     (newRaw: string) => {
+      beforeOwnSave?.();
       rawMarkdownRef.current = newRaw;
       setRawMarkdown(newRaw);
       saveFile(newRaw);
     },
-    [setRawMarkdown, saveFile, rawMarkdownRef],
+    [setRawMarkdown, saveFile, rawMarkdownRef, beforeOwnSave],
   );
 
   const handleAddComment = useCallback(
@@ -363,17 +367,26 @@ export function useComments(params: UseCommentsParams) {
     setActiveCommentId(commentId);
   }, []);
 
+  // Whichever surface is actually mounted (rendered viewer, raw view, live
+  // editor) handles the scroll; the other refs are null and no-op. Calling
+  // all three unconditionally, rather than branching on the tab's editMode
+  // flag, is what keeps navigation working when editMode is true but the raw
+  // view is what is on screen (switching to raw never clears editMode).
+  const scrollToCommentInView = useCallback(
+    (commentId: string) => {
+      liveEditorRef.current?.scrollToComment(commentId);
+      viewerRef.current?.scrollToComment(commentId);
+      rawViewRef.current?.scrollToComment(commentId);
+    },
+    [viewerRef, rawViewRef, liveEditorRef],
+  );
+
   const handleSidebarActivate = useCallback(
     (commentId: string) => {
       setActiveCommentId(commentId);
-      if (editMode) {
-        liveEditorRef.current?.scrollToComment(commentId);
-      } else {
-        viewerRef.current?.scrollToComment(commentId);
-        rawViewRef.current?.scrollToComment(commentId);
-      }
+      scrollToCommentInView(commentId);
     },
-    [viewerRef, rawViewRef, liveEditorRef, editMode],
+    [scrollToCommentInView],
   );
 
   const handleAnchorChange = useCallback(
@@ -413,13 +426,8 @@ export function useComments(params: UseCommentsParams) {
     const nextIdx = (currentIdx + 1) % navigable.length;
     const next = navigable[nextIdx];
     setActiveCommentId(next.id);
-    if (editMode) {
-      liveEditorRef.current?.scrollToComment(next.id);
-    } else {
-      viewerRef.current?.scrollToComment(next.id);
-      rawViewRef.current?.scrollToComment(next.id);
-    }
-  }, [orderedComments, activeCommentId, enableResolve, viewerRef, rawViewRef, liveEditorRef, editMode]);
+    scrollToCommentInView(next.id);
+  }, [orderedComments, activeCommentId, enableResolve, scrollToCommentInView]);
 
   const handleJumpToPrev = useCallback(() => {
     const navigable = enableResolve
@@ -431,13 +439,8 @@ export function useComments(params: UseCommentsParams) {
     const prevIdx = currentIdx <= 0 ? navigable.length - 1 : currentIdx - 1;
     const prev = navigable[prevIdx];
     setActiveCommentId(prev.id);
-    if (editMode) {
-      liveEditorRef.current?.scrollToComment(prev.id);
-    } else {
-      viewerRef.current?.scrollToComment(prev.id);
-      rawViewRef.current?.scrollToComment(prev.id);
-    }
-  }, [orderedComments, activeCommentId, enableResolve, viewerRef, rawViewRef, liveEditorRef, editMode]);
+    scrollToCommentInView(prev.id);
+  }, [orderedComments, activeCommentId, enableResolve, scrollToCommentInView]);
 
   return {
     activeCommentId,

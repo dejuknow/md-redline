@@ -90,6 +90,7 @@ import { useContextMenuItems } from './hooks/useContextMenuItems';
 import { getCopySelectionFallbackText } from './lib/copy-selection';
 import { buildNativeCopyFlavors } from './lib/copy-selection-html';
 import { rangeFromPaintedSelection, resolveSelectionMarkdown } from './lib/copy-as-markdown';
+import { rangeFromVisibleOffsets } from './lib/visible-text';
 import { resolveSelection } from './lib/selection-resolver';
 import { getParentDir } from './lib/path-utils';
 import { useReviewSession, findActiveSessionForFile } from './hooks/useReviewSession';
@@ -610,8 +611,7 @@ export default function App() {
   // commands. Stable across renders; the pill reads the state on demand.
   const editTools = useMemo<EditTools>(
     () => ({
-      getState: () =>
-        liveEditorRef.current?.formatState() ?? EMPTY_FORMAT_STATE,
+      getState: () => liveEditorRef.current?.formatState() ?? EMPTY_FORMAT_STATE,
       run: (cmd) => liveEditorRef.current?.format(cmd),
     }),
     [],
@@ -722,6 +722,7 @@ export default function App() {
   const {
     handleEditorChange,
     flush: flushEditorSave,
+    discardPending: discardPendingEditorSave,
     saving: editorSaving,
   } = useEditMode({
     activeFilePath,
@@ -783,9 +784,18 @@ export default function App() {
     const onFocusOut = (e: FocusEvent) => {
       const from = e.target as Element | null;
       if (e.relatedTarget) return;
-      if (!from?.closest?.('[data-comment-form], [data-comments-rail], [data-comment-popover]')) return;
+      if (!from?.closest?.('[data-comment-form], [data-comments-rail], [data-comment-popover]'))
+        return;
       requestAnimationFrame(() => {
-        if (document.activeElement === document.body) liveEditorRef.current?.focus();
+        if (document.activeElement !== document.body) return;
+        // A box still open (its textarea lost focus to a click on inert
+        // chrome) keeps the keystrokes: they are meant for the reply, not
+        // the document.
+        const openBox = document.querySelector(
+          '[data-comment-form] textarea, [data-comments-rail] textarea, [data-comment-popover] textarea',
+        );
+        if (openBox) return;
+        liveEditorRef.current?.focus();
       });
     };
     // Escape on a card itself (no box open) closes nothing, so no focusout
@@ -981,29 +991,37 @@ export default function App() {
   // with blocks, and markdown rebuilt from the rendered fragment where it does
   // not. The scope is exact either way, so what lands on the clipboard is what
   // was highlighted and nothing more.
-  const copySelectionAsMarkdown = useCallback(() => {
-    // While editing the selection IS markdown: the editor's slice, with any
-    // comment-marker bytes removed.
-    if (editMode) {
-      const md = liveEditorRef.current?.selectedMarkdown();
-      if (md) void navigator.clipboard.writeText(md).catch(() => {});
-      return;
-    }
-    const container = proseRef.current;
-    if (!container) return;
-    // The painted (committed) selection, or the live range a right-click on
-    // a bare word just made, which nothing has painted yet.
-    const live = window.getSelection();
-    const range =
-      rangeFromPaintedSelection(container) ??
-      (live && live.rangeCount > 0 && !live.isCollapsed && container.contains(live.anchorNode)
-        ? live.getRangeAt(0)
-        : null);
-    if (!range) return;
-    const resolved = resolveSelectionMarkdown(range, container, cleanMarkdownRef.current);
-    if (!resolved) return;
-    void navigator.clipboard.writeText(resolved.markdown).catch(() => {});
-  }, [editMode]);
+  const copySelectionAsMarkdown = useCallback(
+    (sel?: SelectionInfo) => {
+      // While editing the selection IS markdown: the editor's slice, with any
+      // comment-marker bytes removed.
+      if (editMode) {
+        const md = liveEditorRef.current?.selectedMarkdown();
+        if (md) void navigator.clipboard.writeText(md).catch(() => {});
+        return;
+      }
+      const container = proseRef.current;
+      if (!container) return;
+      // The selection the menu was opened on, rebuilt from its text offsets
+      // (a click on the menu has collapsed the native selection by now and a
+      // keyboard or bare-word selection was never painted); else the painted
+      // (committed) selection, else whatever live range is left.
+      const live = window.getSelection();
+      const range =
+        (sel
+          ? rangeFromVisibleOffsets(container, sel.offset, sel.offset + sel.text.length)
+          : null) ??
+        rangeFromPaintedSelection(container) ??
+        (live && live.rangeCount > 0 && !live.isCollapsed && container.contains(live.anchorNode)
+          ? live.getRangeAt(0)
+          : null);
+      if (!range) return;
+      const resolved = resolveSelectionMarkdown(range, container, cleanMarkdownRef.current);
+      if (!resolved) return;
+      void navigator.clipboard.writeText(resolved.markdown).catch(() => {});
+    },
+    [editMode],
+  );
   const resolveLiveSelection = useCallback(
     () => (proseRef.current ? resolveSelection(proseRef.current) : null),
     [],
@@ -1062,6 +1080,10 @@ export default function App() {
     rawViewRef,
     liveEditorRef,
     editMode,
+    // A comment mutation writes the whole current text itself, including
+    // any keystroke whose debounced save is still pending; that save would
+    // otherwise land after it with the older text.
+    beforeOwnSave: discardPendingEditorSave,
     showToast,
     clearSelection,
     setAutoExpandForm,
@@ -2528,7 +2550,11 @@ export default function App() {
       // sentence at the caret is selected first, so asking never needs a drag.
       if (mod && e.shiftKey && e.key.toLowerCase() === 'm') {
         e.preventDefault();
-        if (!commentableSelectionRef.current && editMode && liveEditorRef.current?.selectSentence()) {
+        if (
+          !commentableSelectionRef.current &&
+          editMode &&
+          liveEditorRef.current?.selectSentence()
+        ) {
           const info = proseRef.current ? resolveSelection(proseRef.current) : null;
           if (info) {
             adoptSelection(info);
@@ -2564,7 +2590,14 @@ export default function App() {
       // (search, a comment box) keep the chord to themselves. When edit mode
       // isn't available (diff showing, loading, error), fall through instead
       // of swallowing the key.
-      if (mod && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'e' && canEdit && activeModal !== 'commandPalette') {
+      if (
+        mod &&
+        e.shiftKey &&
+        !e.altKey &&
+        e.key.toLowerCase() === 'e' &&
+        canEdit &&
+        activeModal !== 'commandPalette'
+      ) {
         const inEditor = Boolean((e.target as HTMLElement | null)?.closest?.('[data-live-editor]'));
         if (!isInput || inEditor) {
           e.preventDefault();
@@ -3500,6 +3533,13 @@ export default function App() {
                 <PanelToolbar
                   viewMode={viewMode}
                   liveEdit={editMode}
+                  liveEditDisabledReason={
+                    isLoading
+                      ? 'Wait for the document to load'
+                      : error
+                        ? 'The document did not load'
+                        : undefined
+                  }
                   onLiveEditToggle={toggleEditMode}
                   onViewModeChange={(mode) => {
                     setViewMode(mode);
@@ -3651,40 +3691,39 @@ export default function App() {
                                 hiddenCommentPrefixes={enabledHiddenCommentPrefixes}
                                 keepScrollPosition={scrollAnchorRef.current != null}
                               />
-                            ) : (
-                              editMode ? (
-                                <div className={PROSE_CLASS} data-testid="live-editor-host">
-                                  {/* key on activeFilePath forces a remount when the user
+                            ) : editMode ? (
+                              <div className={PROSE_CLASS} data-testid="live-editor-host">
+                                {/* key on activeFilePath forces a remount when the user
                                       switches files, so undo history, scroll position, and
                                       the painted selection all belong to the document on
                                       screen instead of leaking from the previous tab. */}
-                                  <LiveEditor
-                                    key={activeFilePath ?? ''}
-                                    ref={liveEditorRef}
-                                    scrollContainerRef={containerRef}
-                                    initialAnchor={scrollAnchorRef.current}
-                                    rawMarkdown={rawMarkdown}
-                                    filePath={activeFilePath ?? undefined}
-                                    onChange={handleEditorChange}
-                                    activeCommentId={activeCommentId}
-                                    onHighlightClick={handleHighlightClickWithPopover}
-                                    sentCommentIds={sentCommentIdSet}
-                                    mermaidSvgMap={mermaidSvgMap}
-                                    onHighlightsPainted={handleHighlightsPainted}
-                                    onOpenMermaidFullscreen={handleOpenMermaidFullscreen}
-                                    keepLineBreaks={settings.keepLineBreaks}
-                                    searchQuery={showSearch ? searchQuery : undefined}
-                                    searchActiveIndex={activeSearchIndex}
-                                    onSearchCount={handleSearchCount}
-                                    selectionText={selection?.text ?? null}
-                                    selectionOffset={selection?.offset ?? null}
-                                    onBlockMenu={openBlockMenu}
-                                    onContextMenu={handleViewerContextMenu}
-                                    diffLines={diffShowing ? diffLines : null}
-                                    newCleanToRawLine={newCleanToRawLine}
-                                  />
-                                </div>
-                              ) : (
+                                <LiveEditor
+                                  key={activeFilePath ?? ''}
+                                  ref={liveEditorRef}
+                                  scrollContainerRef={containerRef}
+                                  initialAnchor={scrollAnchorRef.current}
+                                  rawMarkdown={rawMarkdown}
+                                  filePath={activeFilePath ?? undefined}
+                                  onChange={handleEditorChange}
+                                  activeCommentId={activeCommentId}
+                                  onHighlightClick={handleHighlightClickWithPopover}
+                                  sentCommentIds={sentCommentIdSet}
+                                  mermaidSvgMap={mermaidSvgMap}
+                                  onHighlightsPainted={handleHighlightsPainted}
+                                  onOpenMermaidFullscreen={handleOpenMermaidFullscreen}
+                                  keepLineBreaks={settings.keepLineBreaks}
+                                  searchQuery={showSearch ? searchQuery : undefined}
+                                  searchActiveIndex={activeSearchIndex}
+                                  onSearchCount={handleSearchCount}
+                                  selectionText={selection?.text ?? null}
+                                  selectionOffset={selection?.offset ?? null}
+                                  onBlockMenu={openBlockMenu}
+                                  onContextMenu={handleViewerContextMenu}
+                                  diffLines={diffShowing ? diffLines : null}
+                                  newCleanToRawLine={newCleanToRawLine}
+                                />
+                              </div>
+                            ) : (
                               <>
                                 {viewerNeedsTheme ? (
                                   <ThemedMarkdownViewer
@@ -3739,7 +3778,6 @@ export default function App() {
                                   onPointerDown={onHandlePointerDown}
                                 />
                               </>
-                              )
                             )}
                           </div>
                           {railShown && (
@@ -4058,7 +4096,11 @@ export default function App() {
               <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-primary" />
               Editing
               {(editorSaving || savedFlash) && (
-                <span data-testid="save-state" aria-live="polite" className="font-normal text-content-secondary">
+                <span
+                  data-testid="save-state"
+                  aria-live="polite"
+                  className="font-normal text-content-secondary"
+                >
                   {editorSaving ? '· Saving…' : '· Saved'}
                 </span>
               )}

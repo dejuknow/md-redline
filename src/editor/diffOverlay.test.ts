@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import { EditorState } from '@codemirror/state';
+import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { computeDiff } from '../lib/diff';
+import { blockWidgets } from './blockWidgets';
 import { diffChunkPositions, diffConfig, diffOverlay, diffRows } from './diffOverlay';
 
 function setup(oldText: string, newText: string) {
@@ -15,8 +17,32 @@ function setup(oldText: string, newText: string) {
   return { state, cfg };
 }
 
-const kindOf = (state: EditorState, pos: number, deco: { spec: { class?: string; widget?: unknown } }) =>
-  deco.spec.widget ? `removed@${state.doc.lineAt(pos).number}` : `${deco.spec.class}@${state.doc.lineAt(pos).number}`;
+// Same as setup(), but with blockWidgets() installed too, so a table in
+// newText collapses into a single block widget the way it does in the app.
+function setupWithBlocks(oldText: string, newText: string) {
+  const lines = computeDiff(oldText, newText);
+  const newCleanToRawLine = newText.split('\n').map((_, i) => i);
+  const cfg = { lines, newCleanToRawLine };
+  const state = EditorState.create({
+    doc: newText,
+    extensions: [
+      markdown({ base: markdownLanguage }),
+      blockWidgets(),
+      diffConfig.of(cfg),
+      diffOverlay(),
+    ],
+  });
+  return { state, cfg };
+}
+
+const kindOf = (
+  state: EditorState,
+  pos: number,
+  deco: { spec: { class?: string; widget?: unknown } },
+) =>
+  deco.spec.widget
+    ? `removed@${state.doc.lineAt(pos).number}`
+    : `${deco.spec.class}@${state.doc.lineAt(pos).number}`;
 
 describe('diffRows', () => {
   it('marks a replaced line as modified and a new line as added, in one chunk each', () => {
@@ -51,8 +77,26 @@ describe('diffRows', () => {
     expect(positions.map((p) => state.doc.lineAt(p).number)).toEqual([1, 4, 7]);
   });
 
+  it('draws a removed table row after the collapsed table, not inside it', () => {
+    const head = '| a | b |\n|---|---|\n| 1 | 2 |\n';
+    const { state, cfg } = setupWithBlocks(
+      `x\n${head}| 3 | 4 |\n| 5 | 6 |\n`,
+      `x\n${head}| 5 | 6 |\n`,
+    );
+    const rows = diffRows(state, cfg);
+    expect(rows).toHaveLength(1);
+    // The line after the removed row is still inside the table, which the
+    // block widget replaces whole, so the widget sits at the table's end.
+    const tableEnd = state.doc.line(5).to;
+    expect(rows[0].pos).toBe(tableEnd);
+    expect(rows[0].deco.spec.side).toBe(1);
+  });
+
   it('draws nothing without a change set', () => {
-    const state = EditorState.create({ doc: 'a\n', extensions: [diffConfig.of(null), diffOverlay()] });
+    const state = EditorState.create({
+      doc: 'a\n',
+      extensions: [diffConfig.of(null), diffOverlay()],
+    });
     expect(diffChunkPositions(state)).toEqual([]);
   });
 });

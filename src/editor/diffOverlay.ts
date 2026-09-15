@@ -1,5 +1,6 @@
 import { type EditorState, Facet, type Extension, type Range, StateField } from '@codemirror/state';
 import { Decoration, type DecorationSet, EditorView, WidgetType } from '@codemirror/view';
+import { blockWidgetsField } from './blockWidgets';
 import type { DiffLine } from '../lib/diff';
 import { renderMarkdown } from '../markdown/pipeline';
 
@@ -15,7 +16,8 @@ import { renderMarkdown } from '../markdown/pipeline';
  *   so typing on a line only ever marks it and never moves it;
  * - removed lines with nothing in their place are drawn as a read-only
  *   block widget, rendered like the reading view's removed segment, where
- *   they were.
+ *   they were, or right after a collapsed table/Mermaid/image widget when
+ *   that position would otherwise land inside it.
  *
  * Chunks are numbered as `useDiffLines` counts them (one contiguous run of
  * changed lines is one chunk), so the toolbar's count and the prev/next
@@ -88,6 +90,22 @@ function rawLineStart(state: EditorState, raw: number): number {
 }
 
 /**
+ * The end of the collapsed table/Mermaid/image block that strictly contains
+ * `pos`, or null when `pos` is not inside one. blockWidgetsField only exists
+ * in state when blockWidgets() is installed, so a state built without it (as
+ * some tests do) simply reports no collapsed blocks.
+ */
+function collapsedBlockEnd(state: EditorState, pos: number): number | null {
+  const blocks = state.field(blockWidgetsField, false);
+  if (!blocks) return null;
+  let end: number | null = null;
+  blocks.between(pos, pos, (from, to) => {
+    if (from < pos && pos < to) end = to;
+  });
+  return end;
+}
+
+/**
  * One row per changed line, plus one widget per run of removed lines left
  * without replacements. Exported for the unit tests.
  */
@@ -132,7 +150,16 @@ export function diffRows(state: EditorState, cfg: DiffOverlayConfig): Row[] {
     if (leftover.length > 0) {
       // Drawn before the first unchanged line after the run, or at the end.
       const next = j < lines.length ? rawOf(lines[j]) : null;
-      const pos = next == null ? state.doc.length : rawLineStart(state, next);
+      let pos = next == null ? state.doc.length : rawLineStart(state, next);
+      let side = next == null ? 1 : -1;
+      // A collapsed table/Mermaid/image widget never lets another block
+      // replacement nest inside it, so a position that would land strictly
+      // inside one is redrawn right after the block instead of being lost.
+      const blockEnd = collapsedBlockEnd(state, pos);
+      if (blockEnd != null) {
+        pos = blockEnd;
+        side = 1;
+      }
       const widget = new RemovedWidget(
         leftover.map((l) => l.text).join('\n'),
         chunk,
@@ -142,7 +169,7 @@ export function diffRows(state: EditorState, cfg: DiffOverlayConfig): Row[] {
       rows.push({
         pos,
         chunk,
-        deco: Decoration.widget({ widget, block: true, side: next == null ? 1 : -1 }),
+        deco: Decoration.widget({ widget, block: true, side }),
       });
     }
     i = j;
