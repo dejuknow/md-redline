@@ -435,4 +435,26 @@ describe('validateFocusInput', () => {
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.error).toMatch(re);
   });
+
+  it('rejects an oversize options[].detail (DoS guard)', () => {
+    const huge = 'x'.repeat(9000);
+    const r = validateFocusInput({
+      ...good,
+      decisions: [
+        { ...good.decisions[0], options: [{ label: 'Keep' }, { label: 'Raise', detail: huge }] },
+      ],
+    });
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error).toMatch(/decisions\[0\]\.options\[1\]\.detail/);
+  });
+
+  it('rejects an oversize contextBefore (DoS guard)', () => {
+    const huge = 'x'.repeat(9000);
+    const r = validateFocusInput({
+      ...good,
+      decisions: [{ ...good.decisions[0], contextBefore: huge }],
+    });
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error).toMatch(/decisions\[0\]\.contextBefore/);
+  });
 });

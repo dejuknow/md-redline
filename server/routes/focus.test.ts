@@ -129,6 +129,21 @@ describe('POST /api/review-sessions/:id/focus', () => {
       [{ filePath, decisions: [d({ suggested: 2 })] }, /decisions\[0\].suggested/],
       [{ filePath, decisions: [d({ stakes: 'huge' })] }, /decisions\[0\].stakes/],
       [{ filePath, decisions: [d({ question: '' })] }, /decisions\[0\].question/],
+      // DoS guard: agent-controlled strings persisted into the user's file
+      // must be capped, not just type-checked.
+      [
+        {
+          filePath,
+          decisions: [
+            d({ options: [{ label: 'Keep' }, { label: 'Raise', detail: 'x'.repeat(9000) }] }),
+          ],
+        },
+        /decisions\[0\]\.options\[1\]\.detail/,
+      ],
+      [
+        { filePath, decisions: [d({ contextBefore: 'x'.repeat(9000) })] },
+        /decisions\[0\]\.contextBefore/,
+      ],
       // Resolves fine (a real file in the allowed directory) but was never
       // added to this session's filePaths.
       [{ filePath: otherFilePath, decisions: [d()] }, /not part of this session/],

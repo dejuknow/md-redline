@@ -399,8 +399,14 @@ function validateDecision(raw: unknown, i: number): FocusDecisionInput | string 
     const o = d.options[j] as Record<string, unknown> | null;
     if (!o || typeof o !== 'object' || typeof o.label !== 'string' || o.label.length === 0)
       return `${p}.options[${j}].label must be a non-empty string`;
-    if (o.detail !== undefined && typeof o.detail !== 'string')
-      return `${p}.options[${j}].detail must be a string if present`;
+    const labelTooLong = bounded(`${p}.options[${j}].label`, o.label, MAX_CONTEXT_LEN);
+    if (labelTooLong) return labelTooLong;
+    if (o.detail !== undefined) {
+      if (typeof o.detail !== 'string')
+        return `${p}.options[${j}].detail must be a string if present`;
+      const detailTooLong = bounded(`${p}.options[${j}].detail`, o.detail, MAX_CONTEXT_LEN);
+      if (detailTooLong) return detailTooLong;
+    }
   }
   if (
     d.suggested !== undefined &&
@@ -415,13 +421,22 @@ function validateDecision(raw: unknown, i: number): FocusDecisionInput | string 
       const c = d.cites[j] as Record<string, unknown> | null;
       if (!c || typeof c !== 'object' || typeof c.anchor !== 'string' || c.anchor.length === 0)
         return `${p}.cites[${j}].anchor must be a non-empty string`;
-      if (c.note !== undefined && typeof c.note !== 'string')
-        return `${p}.cites[${j}].note must be a string if present`;
+      const anchorTooLong = bounded(`${p}.cites[${j}].anchor`, c.anchor, MAX_ANCHOR_LEN);
+      if (anchorTooLong) return anchorTooLong;
+      if (c.note !== undefined) {
+        if (typeof c.note !== 'string') return `${p}.cites[${j}].note must be a string if present`;
+        const noteTooLong = bounded(`${p}.cites[${j}].note`, c.note, MAX_CONTEXT_LEN);
+        if (noteTooLong) return noteTooLong;
+      }
     }
   }
   for (const k of ['contextBefore', 'contextAfter']) {
-    if (d[k] !== undefined && typeof d[k] !== 'string')
-      return `${p}.${k} must be a string if present`;
+    const v = d[k];
+    if (v !== undefined) {
+      if (typeof v !== 'string') return `${p}.${k} must be a string if present`;
+      const tooLong = bounded(`${p}.${k}`, v, MAX_CONTEXT_LEN);
+      if (tooLong) return tooLong;
+    }
   }
   return d as unknown as FocusDecisionInput;
 }

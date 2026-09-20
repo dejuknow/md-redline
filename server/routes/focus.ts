@@ -19,6 +19,7 @@ import {
 const MAX_DECISIONS = 30;
 const MAX_TEXT = 64 * 1024;
 const MAX_ANCHOR = 8 * 1024;
+const MAX_CONTEXT = 8 * 1024;
 const STAKES: DecisionStakes[] = ['blocks', 'shapes', 'minor'];
 
 export interface FocusDecisionBody {
@@ -42,6 +43,13 @@ function str(v: unknown, max = MAX_TEXT): v is string {
   return typeof v === 'string' && v.length > 0 && v.length <= max;
 }
 
+/** Length-only cap for an optional field already known to be a string, mirroring validate.ts. */
+function bounded(field: string, value: string, max: number): string | null {
+  return value.length > max
+    ? `${field} exceeds maximum length of ${max} chars (got ${value.length})`
+    : null;
+}
+
 /** Shape check with the field path in the message, mirroring validate.ts. */
 export function validateDecisionBody(raw: unknown, i: number): FocusDecisionBody | string {
   const p = `decisions[${i}]`;
@@ -57,10 +65,14 @@ export function validateDecisionBody(raw: unknown, i: number): FocusDecisionBody
   const options: FocusDecisionBody['options'] = [];
   for (let j = 0; j < d.options.length; j++) {
     const o = d.options[j] as Record<string, unknown>;
-    if (typeof o !== 'object' || o === null || !str(o.label))
+    if (typeof o !== 'object' || o === null || !str(o.label, MAX_CONTEXT))
       return `${p}.options[${j}].label must be a non-empty string`;
-    if (o.detail !== undefined && typeof o.detail !== 'string')
-      return `${p}.options[${j}].detail must be a string if present`;
+    if (o.detail !== undefined) {
+      if (typeof o.detail !== 'string')
+        return `${p}.options[${j}].detail must be a string if present`;
+      const detailTooLong = bounded(`${p}.options[${j}].detail`, o.detail, MAX_CONTEXT);
+      if (detailTooLong) return detailTooLong;
+    }
     options.push(o.detail ? { label: o.label, detail: o.detail as string } : { label: o.label });
   }
   if (
@@ -78,14 +90,21 @@ export function validateDecisionBody(raw: unknown, i: number): FocusDecisionBody
       const c = d.cites[j] as Record<string, unknown>;
       if (typeof c !== 'object' || c === null || !str(c.anchor, MAX_ANCHOR))
         return `${p}.cites[${j}].anchor must be a non-empty string`;
-      if (c.note !== undefined && typeof c.note !== 'string')
-        return `${p}.cites[${j}].note must be a string if present`;
+      if (c.note !== undefined) {
+        if (typeof c.note !== 'string') return `${p}.cites[${j}].note must be a string if present`;
+        const noteTooLong = bounded(`${p}.cites[${j}].note`, c.note, MAX_CONTEXT);
+        if (noteTooLong) return noteTooLong;
+      }
       cites.push(c.note ? { anchor: c.anchor, note: c.note as string } : { anchor: c.anchor });
     }
   }
   for (const k of ['contextBefore', 'contextAfter'] as const) {
-    if (d[k] !== undefined && typeof d[k] !== 'string')
-      return `${p}.${k} must be a string if present`;
+    const v = d[k];
+    if (v !== undefined) {
+      if (typeof v !== 'string') return `${p}.${k} must be a string if present`;
+      const tooLong = bounded(`${p}.${k}`, v, MAX_CONTEXT);
+      if (tooLong) return tooLong;
+    }
   }
   return {
     anchor: d.anchor,
