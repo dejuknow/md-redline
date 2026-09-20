@@ -128,15 +128,11 @@ export function registerFocusRoutes(
         ? body.author.trim()
         : 'Agent';
 
-    // A path this endpoint cannot even resolve is, from the caller's point of
-    // view, indistinguishable from one that resolves fine but is not in the
-    // session: either way the deck cannot be written. Collapse both into one
-    // message rather than leaking resolveAndValidate's internal wording.
     let filePath: string;
     try {
       filePath = await resolveAndValidate(body.filePath);
-    } catch {
-      return c.json({ error: 'filePath not part of this session' }, 400);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : 'invalid path' }, 400);
     }
     if (!session.filePaths.includes(filePath))
       return c.json({ error: 'filePath not part of this session' }, 400);

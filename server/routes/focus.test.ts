@@ -17,6 +17,11 @@ async function setup(content = '# Spec\n\nThe cap is 3 seats.\n\nInvites are opt
   const tmp = await realpath(await mkdtemp(join(tmpdir(), 'mdr-focus-')));
   const filePath = join(tmp, 'spec.md');
   await writeFile(filePath, content, 'utf8');
+  // A second real file in the same allowed directory, never added to the
+  // session's filePaths: exercises "resolves fine but is not in this
+  // session" as distinct from "does not resolve at all".
+  const otherFilePath = join(tmp, 'other.md');
+  await writeFile(otherFilePath, '# Other\n', 'utf8');
   const { app, reviewSessions } = createAppFull({
     cwd: tmp,
     homeDir: fakeHome,
@@ -34,7 +39,7 @@ async function setup(content = '# Spec\n\nThe cap is 3 seats.\n\nInvites are opt
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body),
     });
-  return { app, reviewSessions, filePath, sessionId, post };
+  return { app, reviewSessions, filePath, otherFilePath, sessionId, post };
 }
 
 const d = (over: Record<string, unknown> = {}) => ({
@@ -112,7 +117,7 @@ describe('POST /api/review-sessions/:id/focus', () => {
   });
 
   it('rejects bad shapes with the field path', async () => {
-    const { filePath, post } = await setup();
+    const { filePath, otherFilePath, post } = await setup();
     const cases: Array<[unknown, RegExp]> = [
       [{ filePath, decisions: [] }, /decisions must have 1 to 30/],
       [{ filePath, decisions: Array.from({ length: 31 }, () => d()) }, /1 to 30/],
@@ -123,7 +128,12 @@ describe('POST /api/review-sessions/:id/focus', () => {
       [{ filePath, decisions: [d({ suggested: 2 })] }, /decisions\[0\].suggested/],
       [{ filePath, decisions: [d({ stakes: 'huge' })] }, /decisions\[0\].stakes/],
       [{ filePath, decisions: [d({ question: '' })] }, /decisions\[0\].question/],
-      [{ filePath: '/elsewhere/x.md', decisions: [d()] }, /not part of this session/],
+      // Resolves fine (a real file in the allowed directory) but was never
+      // added to this session's filePaths.
+      [{ filePath: otherFilePath, decisions: [d()] }, /not part of this session/],
+      // Does not resolve at all: a distinct 400 that reports the real
+      // resolution failure rather than masquerading as the case above.
+      [{ filePath: '/elsewhere/x.md', decisions: [d()] }, /Access denied|cannot resolve/],
     ];
     for (const [body, re] of cases) {
       const res = await post(body);
