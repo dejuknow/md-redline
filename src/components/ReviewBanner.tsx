@@ -4,6 +4,7 @@ import { buildAddressCommentsPrompt } from '../lib/agent-prompts';
 import { isCommentSent } from '../lib/answered-comments';
 import type { ReviewSession } from '../hooks/useReviewSession';
 import type { ShowToast } from '../hooks/useToast';
+import { ConfirmDialog } from './ConfirmDialog';
 
 /**
  * What this tab has just sent, before a session refresh reports it: comment
@@ -52,6 +53,12 @@ interface ReviewBannerProps {
   pendingAskCountsBySession?: Map<string, number>;
   /** Scroll/focus the session's first pending agent question. */
   onJumpToAsk?: (sessionId: string) => void;
+  /** Total and answered decision-marker counts per session, for a pending focus deck. */
+  decisionCountsBySession?: Map<string, { total: number; answered: number }>;
+  /** Enter Focus on the session's deck. */
+  onOpenFocus?: (sessionId: string) => void;
+  /** Send the session's deck of decisions now, without opening Focus. */
+  onSendDecisions?: (sessionId: string) => void;
 }
 
 const NO_REPLIES: ReadonlyMap<string, string> = new Map();
@@ -136,6 +143,9 @@ export function ReviewBanner({
   userRepliedLast = NO_REPLIES,
   pendingAskCountsBySession,
   onJumpToAsk,
+  decisionCountsBySession,
+  onOpenFocus,
+  onSendDecisions,
 }: ReviewBannerProps) {
   const [busyId, setBusyId] = useState<string | null>(null);
   // Sessions with a send in flight, claimed synchronously at the click,
@@ -409,9 +419,12 @@ export function ReviewBanner({
               agentName={agentName}
               agentCommentCount={agentCommentCount}
               pendingAskCount={pendingAskCountsBySession?.get(s.id) ?? 0}
+              decisions={decisionCountsBySession?.get(s.id)}
               busy={busyId === s.id}
               onDone={handleDone}
               onJumpToAsk={onJumpToAsk}
+              onOpenFocus={onOpenFocus}
+              onSendDecisions={onSendDecisions}
             />
           );
         }
@@ -497,9 +510,12 @@ interface AgentSessionRowProps {
   agentName: string;
   agentCommentCount: number;
   pendingAskCount: number;
+  decisions?: { total: number; answered: number };
   busy: boolean;
   onDone: (s: ReviewSession) => void;
   onJumpToAsk?: (sessionId: string) => void;
+  onOpenFocus?: (sessionId: string) => void;
+  onSendDecisions?: (sessionId: string) => void;
 }
 
 const AGENT_ACTIVE_WINDOW_MS = 30_000;
@@ -542,9 +558,12 @@ function AgentSessionRow({
   agentName,
   agentCommentCount,
   pendingAskCount,
+  decisions,
   busy,
   onDone,
   onJumpToAsk,
+  onOpenFocus,
+  onSendDecisions,
 }: AgentSessionRowProps) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -559,8 +578,14 @@ function AgentSessionRow({
     ? now - new Date(session.lastAgentActivityAt).getTime() < AGENT_ACTIVE_WINDOW_MS
     : true;
   const awaitingReply = pendingAskCount > 0;
+  const deck = decisions && decisions.total > 0 ? decisions : null;
+  const [confirmEndReview, setConfirmEndReview] = useState(false);
 
   const handleEndReview = () => {
+    if (deck) {
+      setConfirmEndReview(true);
+      return;
+    }
     if (awaitingReply) {
       const confirmed = window.confirm(
         `${agentName} has ${pendingAskCount} unanswered question${pendingAskCount === 1 ? '' : 's'}. ` +
@@ -585,7 +610,7 @@ function AgentSessionRow({
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 py-1">
       <span className="text-sm flex items-center">
-        {awaitingReply ? (
+        {awaitingReply || deck ? (
           <span
             className="mr-2 inline-block h-2 w-2 animate-pulse rounded-full bg-warning align-middle"
             aria-hidden
@@ -602,7 +627,13 @@ function AgentSessionRow({
             aria-hidden
           />
         )}
-        {awaitingReply ? (
+        {deck ? (
+          <strong>
+            {deck.answered === 0
+              ? `${agentName} is asking for your focus on ${deck.total} decision${deck.total === 1 ? '' : 's'}.`
+              : `${agentName} is waiting on ${deck.total} decision${deck.total === 1 ? '' : 's'} · ${deck.answered} answered.`}
+          </strong>
+        ) : awaitingReply ? (
           <strong>{agentName} is waiting on your reply.</strong>
         ) : (
           <strong>
@@ -622,15 +653,50 @@ function AgentSessionRow({
           )
         )}
       </span>
-      <button
-        type="button"
-        className="rounded bg-primary text-on-primary px-3 py-1 text-sm font-medium hover:bg-primary-hover transition-colors disabled:opacity-40"
-        onClick={handleEndReview}
-        disabled={busy}
-        aria-label={`End review with ${agentName}`}
-      >
-        End review
-      </button>
+      <span className="flex items-center gap-2">
+        {deck && (
+          <>
+            <button
+              type="button"
+              onClick={() => onOpenFocus?.(session.id)}
+              className="rounded bg-primary px-3 py-1 text-sm font-medium text-on-primary hover:bg-primary-hover"
+            >
+              Focus
+            </button>
+            {deck.answered > 0 && (
+              <button
+                type="button"
+                onClick={() => onSendDecisions?.(session.id)}
+                className="rounded border border-border px-3 py-1 text-sm hover:bg-surface-raised"
+              >
+                Send now
+              </button>
+            )}
+          </>
+        )}
+        <button
+          type="button"
+          className="rounded bg-primary text-on-primary px-3 py-1 text-sm font-medium hover:bg-primary-hover transition-colors disabled:opacity-40"
+          onClick={handleEndReview}
+          disabled={busy}
+          aria-label={`End review with ${agentName}`}
+        >
+          End review
+        </button>
+      </span>
+      {deck && (
+        <ConfirmDialog
+          open={confirmEndReview}
+          title="End review?"
+          message={`${deck.answered} of ${deck.total} decided; the ${deck.total - deck.answered} others will be reported as unanswered.`}
+          confirmLabel="End review"
+          onConfirm={() => {
+            setConfirmEndReview(false);
+            onDone(session);
+          }}
+          onCancel={() => setConfirmEndReview(false)}
+        />
+      )}
     </div>
   );
 }

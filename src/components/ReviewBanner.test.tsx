@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import '@testing-library/jest-dom/vitest';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { useMemo, useState } from 'react';
 import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
@@ -1450,5 +1451,78 @@ describe('ReviewBanner: a reviewer reply on a sent thread', () => {
     expect(fetchMock.mock.calls[0][0]).toBe('/api/review-sessions/rev_1/finish');
     expect(lastBody()).toMatchObject({ commentIds: ['c1'], replyIds: ['r2~a'] });
     expect(onBatchSent).toHaveBeenCalledWith(['c1'], ['r2~a']);
+  });
+});
+
+describe('focus deck row', () => {
+  function agentSession(): ReviewSession {
+    return {
+      id: 'rev_focus',
+      filePaths: ['/tmp/spec-a.md'],
+      enableResolve: false,
+      status: 'open',
+      sentCommentIds: [],
+      waitingForAgent: false,
+      origin: 'agent',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      author: 'Claude',
+    };
+  }
+
+  it('asks for focus with the count and opens the deck', () => {
+    const onOpenFocus = vi.fn();
+    render(
+      <ReviewBanner
+        sessions={[agentSession()]}
+        commentCounts={new Map()}
+        commentIdsByFile={new Map()}
+        onHandoffSuccess={vi.fn()}
+        onResolved={vi.fn()}
+        decisionCountsBySession={new Map([[agentSession().id, { total: 11, answered: 0 }]])}
+        onOpenFocus={onOpenFocus}
+      />,
+    );
+    expect(
+      screen.getByText('Claude is asking for your focus on 11 decisions.'),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Focus' }));
+    expect(onOpenFocus).toHaveBeenCalledWith(agentSession().id);
+    expect(screen.queryByRole('button', { name: 'Send now' })).toBeNull();
+  });
+
+  it('shows progress and offers Send now once something is answered', () => {
+    const onSendDecisions = vi.fn();
+    render(
+      <ReviewBanner
+        sessions={[agentSession()]}
+        commentCounts={new Map()}
+        commentIdsByFile={new Map()}
+        onHandoffSuccess={vi.fn()}
+        onResolved={vi.fn()}
+        decisionCountsBySession={new Map([[agentSession().id, { total: 11, answered: 7 }]])}
+        onOpenFocus={vi.fn()}
+        onSendDecisions={onSendDecisions}
+      />,
+    );
+    expect(screen.getByText('Claude is waiting on 11 decisions · 7 answered.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Send now' }));
+    expect(onSendDecisions).toHaveBeenCalledWith(agentSession().id);
+  });
+
+  it('End review with a deck pending names the counts in the confirm', () => {
+    render(
+      <ReviewBanner
+        sessions={[agentSession()]}
+        commentCounts={new Map()}
+        commentIdsByFile={new Map()}
+        onHandoffSuccess={vi.fn()}
+        onResolved={vi.fn()}
+        decisionCountsBySession={new Map([[agentSession().id, { total: 11, answered: 7 }]])}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /End review/ }));
+    expect(
+      screen.getByText(/7 of 11 decided; the 4 others will be reported as unanswered/),
+    ).toBeInTheDocument();
   });
 });

@@ -17,7 +17,7 @@ vi.mock('next-themes', () => ({
 }));
 
 import { SettingsProvider } from '../contexts/SettingsContext';
-import { ThreadCard } from './ThreadCard';
+import { ThreadCard, ThreadOrDecisionCard } from './ThreadCard';
 import type { MdComment } from '../types';
 
 function AllProviders({ children }: { children: ReactNode }) {
@@ -152,5 +152,26 @@ describe('ThreadCard for assistive tech', () => {
     );
     const name = screen.getByRole('article').getAttribute('aria-label')!;
     expect(name).toBe(`Comment by Claude on "${'a'.repeat(60)}..."`);
+  });
+});
+
+describe('ThreadOrDecisionCard', () => {
+  it('routes a decision marker to DecisionRailCard, with no Reply button', () => {
+    const decisionThread = {
+      id: 'd1',
+      anchor: 'cap',
+      text: 'Cap at 3?',
+      author: 'Claude',
+      timestamp: new Date().toISOString(),
+      agentInitiated: true,
+      expectsReply: true,
+      sessionId: 's1',
+      decision: { why: 'w', stakes: 'shapes', options: [{ label: 'Keep' }, { label: 'Raise' }] },
+    } as MdComment;
+    render(createElement(ThreadOrDecisionCard, { ...baseThreadProps, thread: decisionThread }), {
+      wrapper: AllProviders,
+    });
+    expect(document.querySelector('[data-decision-rail-card]')).not.toBeNull();
+    expect(screen.queryByRole('button', { name: /reply/i })).toBeNull();
   });
 });

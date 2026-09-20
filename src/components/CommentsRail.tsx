@@ -4,7 +4,7 @@ import type { MarginLayout } from '../hooks/useMarginLayout';
 import type { RailDensity } from '../hooks/usePaneLayout';
 import type { SidebarCommentEditorState } from '../lib/comment-editor-state';
 import { GAP, RAIL, PAD_R } from '../lib/page-geometry';
-import { ThreadCard } from './ThreadCard';
+import { ThreadOrDecisionCard } from './ThreadCard';
 import { ConfirmDialog } from './ConfirmDialog';
 import { ContextMenu, type ContextMenuEntry } from './ContextMenu';
 import { Tooltip } from './Tooltip';
@@ -51,6 +51,8 @@ interface CommentsRailProps {
    * anchored density can show one without showing its text, so only its cards
    * need it. */
   unreadReplyIds?: ReadonlySet<string>;
+  /** Decision markers only: open Focus on the card's decision. */
+  onOpenFocus?: (commentId: string) => void;
 }
 
 /**
@@ -127,6 +129,7 @@ export function CommentsRail(props: CommentsRailProps) {
               selectionText={props.selectionText}
               selectionOffset={props.selectionOffset}
               onReanchorToSelection={props.onReanchorToSelection}
+              onOpenFocus={props.onOpenFocus}
             />
           </div>
         </div>
@@ -352,6 +355,7 @@ function AnchoredCards({
   requestedEditor,
   onReanchorToSelection,
   unreadReplyIds,
+  onOpenFocus,
 }: CommentsRailProps) {
   const [hoveredId, setHoveredId] = useState<string | null>(null);
 
@@ -523,7 +527,7 @@ function AnchoredCards({
             }`}
             style={{ top, visibility: placed ? undefined : 'hidden' }}
           >
-            <ThreadCard
+            <ThreadOrDecisionCard
               thread={comment}
               active={active}
               compact={!active}
@@ -549,6 +553,7 @@ function AnchoredCards({
               onRequestReplyCompose={openReplyCompose}
               onRequestReplyEdit={openReplyEdit}
               onCloseEditor={closeEditor}
+              onOpenFocus={onOpenFocus}
             />
           </div>
         );

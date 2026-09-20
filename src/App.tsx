@@ -25,8 +25,9 @@ import {
   setVerdict,
 } from './lib/comment-parser';
 import { findHiddenHtmlComments } from './markdown/pipeline';
-import { getEffectiveStatus } from './types';
+import { getEffectiveStatus, decisionVerdict } from './types';
 import type { SelectionInfo } from './types';
+import { selectDecisions } from './lib/decisions';
 import {
   MarkdownViewer,
   type MarkdownViewerHandle,
@@ -1570,6 +1571,41 @@ export default function App() {
     return pending;
   }, [reviewSessions, comments, tabs, activeFilePath]);
 
+  // Total and answered decision-marker counts per session, across every open
+  // tab (not just the active file): mirrors agentNamesBySession above so the
+  // banner row, the toast, and the tab title can show a pending deck before
+  // its tab is even focused.
+  const decisionCountsBySession = useMemo(() => {
+    const map = new Map<string, { total: number; answered: number }>();
+    if (reviewSessions.length === 0) return map;
+
+    const commentsByFile = new Map<string, typeof comments>();
+    if (activeFilePath) commentsByFile.set(activeFilePath, comments);
+    for (const tab of tabs) {
+      if (commentsByFile.has(tab.filePath)) continue;
+      try {
+        commentsByFile.set(tab.filePath, parseComments(tab.rawMarkdown).comments);
+      } catch {
+        /* skip */
+      }
+    }
+
+    for (const session of reviewSessions) {
+      let total = 0;
+      let answered = 0;
+      for (const filePath of session.filePaths) {
+        const fileParsedComments = commentsByFile.get(filePath);
+        if (!fileParsedComments) continue;
+        for (const c of selectDecisions(fileParsedComments, session.id)) {
+          total += 1;
+          if (decisionVerdict(c) !== null) answered += 1;
+        }
+      }
+      if (total > 0) map.set(session.id, { total, answered });
+    }
+    return map;
+  }, [reviewSessions, comments, tabs, activeFilePath]);
+
   const { deck: focusDeck, send: sendFocusDeck } = useFocusDeck({
     session: activeSession,
     comments,
@@ -1705,6 +1741,86 @@ export default function App() {
     [pendingAsksBySession, activeFilePath, switchTab, requestCommentFocus],
   );
 
+  // The banner row's Focus button acts on the session named in the row,
+  // which may not be the active file's. Entering Focus shows the active
+  // file's deck, so a click on another session's row switches to that
+  // session's first tab first, the same way handleJumpToAsk does for a
+  // pending question.
+  const requestEnterFocusDeck = useCallback(
+    (sessionId: string) => {
+      if (sessionId === activeSession?.id) {
+        enterFocusDeck();
+        return;
+      }
+      const target = reviewSessions.find((s) => s.id === sessionId);
+      if (!target) return;
+      switchTab(target.filePaths[0]);
+      // Let the tab's comments render before the deck (derived from them) is
+      // asked to open.
+      setTimeout(() => enterFocusDeck(), 150);
+    },
+    [activeSession, reviewSessions, switchTab, enterFocusDeck],
+  );
+
+  const doSendFocusDeck = useCallback(() => {
+    void sendFocusDeck().then((r) =>
+      r.ok ? handleDeckSent(r.decided, r.skipped) : showToast(`Send failed: ${r.error}`, 'error'),
+    );
+  }, [sendFocusDeck, handleDeckSent, showToast]);
+
+  // Unlike entering, sending needs the actual sendFocusDeck bound to the
+  // session doing the sending: that binding only exists once the session is
+  // active, and switchTab's effect has not landed yet when a banner row for
+  // another tab is clicked. The pending id is carried by a ref and picked up
+  // by the effect below once activeSession catches up to it.
+  const pendingSendSessionRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (pendingSendSessionRef.current && pendingSendSessionRef.current === activeSession?.id) {
+      pendingSendSessionRef.current = null;
+      doSendFocusDeck();
+    }
+  }, [activeSession, doSendFocusDeck]);
+
+  const performSendFocusDeck = useCallback(
+    (sessionId: string) => {
+      if (sessionId === activeSession?.id) {
+        doSendFocusDeck();
+        return;
+      }
+      const target = reviewSessions.find((s) => s.id === sessionId);
+      if (!target) return;
+      pendingSendSessionRef.current = sessionId;
+      switchTab(target.filePaths[0]);
+    },
+    [activeSession, reviewSessions, switchTab, doSendFocusDeck],
+  );
+
+  // Shared by the two out-of-card send paths: the banner's Send now and the
+  // palette's Focus: send decisions. Sending with unanswered cards left in
+  // the deck reports them as skipped, so both confirm first when that would
+  // happen, matching the in-card summary's copy; a fully answered deck sends
+  // at once.
+  const [sendDeckConfirmSessionId, setSendDeckConfirmSessionId] = useState<string | null>(null);
+  const sendDeckConfirmMessage = useMemo(() => {
+    const counts = sendDeckConfirmSessionId
+      ? decisionCountsBySession.get(sendDeckConfirmSessionId)
+      : undefined;
+    const unanswered = counts ? counts.total - counts.answered : 0;
+    return `${unanswered} unanswered will be reported as skipped.`;
+  }, [sendDeckConfirmSessionId, decisionCountsBySession]);
+
+  const requestSendFocusDeck = useCallback(
+    (sessionId: string) => {
+      const counts = decisionCountsBySession.get(sessionId);
+      if (counts && counts.answered < counts.total) {
+        setSendDeckConfirmSessionId(sessionId);
+        return;
+      }
+      performSendFocusDeck(sessionId);
+    },
+    [decisionCountsBySession, performSendFocusDeck],
+  );
+
   // Pending-question count per session for the banner; total for the title.
   const pendingAskCountsBySession = useMemo(() => {
     const map = new Map<string, number>();
@@ -1712,19 +1828,43 @@ export default function App() {
     return map;
   }, [pendingAsksBySession]);
 
-  // Tab-title badge: surface pending agent questions to a user who has the
-  // tab backgrounded (the in-page toast and banner are invisible there), and
-  // show the open file name so multiple md-redline tabs are distinguishable.
+  // Tab-title badge: surface pending agent questions and decisions to a user
+  // who has the tab backgrounded (the in-page toast and banner are invisible
+  // there), and show the open file name so multiple md-redline tabs are
+  // distinguishable.
   const baseTitleRef = useRef<string | null>(null);
   useEffect(() => {
     if (baseTitleRef.current === null) baseTitleRef.current = document.title;
     const appName = baseTitleRef.current;
     const fileName = activeFilePath ? (activeFilePath.split('/').pop() ?? '') : '';
     const base = fileName ? `${fileName} · ${appName}` : appName;
-    let total = 0;
-    for (const asks of pendingAsksBySession.values()) total += asks.length;
-    document.title = total > 0 ? `(${total} question${total === 1 ? '' : 's'}) ${base}` : base;
-  }, [pendingAsksBySession, activeFilePath]);
+    let questions = 0;
+    for (const asks of pendingAsksBySession.values()) questions += asks.length;
+    let decisions = 0;
+    for (const counts of decisionCountsBySession.values())
+      decisions += counts.total - counts.answered;
+    const parts: string[] = [];
+    if (questions > 0) parts.push(`${questions} question${questions === 1 ? '' : 's'}`);
+    if (decisions > 0) parts.push(`${decisions} decision${decisions === 1 ? '' : 's'}`);
+    document.title = parts.length > 0 ? `(${parts.join(', ')}) ${base}` : base;
+  }, [pendingAsksBySession, decisionCountsBySession, activeFilePath]);
+
+  // Announce a deck that arrives while the file is already open. A tab the
+  // tool opened enters Focus by itself (see the ?review= effect), so this
+  // only fires when the count goes from 0 to something and Focus is closed.
+  const lastDeckSizeRef = useRef(0);
+  useEffect(() => {
+    const size = focusDeck?.decisions.length ?? 0;
+    const was = lastDeckSizeRef.current;
+    lastDeckSizeRef.current = size;
+    if (was === 0 && size > 0 && !focusDeckOpen && !autoEnteredRef.current) {
+      showToast(
+        `${focusDeck?.agentName ?? 'Agent'} is asking for your focus on ${size} decision${size === 1 ? '' : 's'}`,
+        'info',
+        { label: 'Focus', onClick: enterFocusDeck },
+      );
+    }
+  }, [focusDeck, focusDeckOpen, showToast, enterFocusDeck]);
 
   // Toast on new agent ask (debounced). `lastSeenAskIdsRef` accumulates all
   // ask IDs seen for the entire browser-tab lifetime (across file tabs and
@@ -3012,11 +3152,7 @@ export default function App() {
               label: 'Focus: send decisions',
               section: 'View',
               onExecute: () => {
-                void sendFocusDeck().then((r) =>
-                  r.ok
-                    ? handleDeckSent(r.decided, r.skipped)
-                    : showToast(`Send failed: ${r.error}`, 'error'),
-                );
+                if (activeSession) requestSendFocusDeck(activeSession.id);
               },
             },
           ]
@@ -3153,9 +3289,8 @@ export default function App() {
     focusDeckOpen,
     enterFocusDeck,
     exitFocusDeck,
-    sendFocusDeck,
-    handleDeckSent,
-    showToast,
+    activeSession,
+    requestSendFocusDeck,
   ]);
 
   const fileCommands = useMemo((): Command[] => {
@@ -3791,6 +3926,9 @@ export default function App() {
           userRepliedLast={userRepliedLast}
           pendingAskCountsBySession={pendingAskCountsBySession}
           onJumpToAsk={handleJumpToAsk}
+          decisionCountsBySession={decisionCountsBySession}
+          onOpenFocus={requestEnterFocusDeck}
+          onSendDecisions={requestSendFocusDeck}
         />
         <Toolbar
           error={error}
@@ -4135,6 +4273,7 @@ export default function App() {
                                 requestedFocus={requestedCommentFocus}
                                 onFocusHandled={() => setRequestedCommentFocus(null)}
                                 unreadReplyIds={unreadReplyIds}
+                                onOpenFocus={() => enterFocusDeck()}
                               />
                             )}
                             {popoverCommentId &&
@@ -4263,6 +4402,7 @@ export default function App() {
           onFocusHandled={() => setRequestedCommentFocus(null)}
           sentCommentIds={sentCommentIds}
           answeredCommentIds={answeredCommentIds}
+          onOpenFocus={() => enterFocusDeck()}
         />
 
         {/* Command palette */}
@@ -4394,6 +4534,21 @@ export default function App() {
             handleBulkDelete();
           }}
           onCancel={() => setConfirmDeleteAll(false)}
+        />
+
+        {/* Backs the banner's "Send now" and the palette's "Focus: send
+          decisions": the two ways to send a deck without opening Focus. */}
+        <ConfirmDialog
+          open={sendDeckConfirmSessionId !== null}
+          title="Send decisions?"
+          message={sendDeckConfirmMessage}
+          confirmLabel="Send anyway"
+          onConfirm={() => {
+            const sessionId = sendDeckConfirmSessionId;
+            setSendDeckConfirmSessionId(null);
+            if (sessionId) performSendFocusDeck(sessionId);
+          }}
+          onCancel={() => setSendDeckConfirmSessionId(null)}
         />
 
         {/* Keyboard shortcuts hint */}
