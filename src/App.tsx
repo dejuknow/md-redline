@@ -22,6 +22,7 @@ import {
   canPlaceAnchor,
   findNewReplyIds,
   parseComments,
+  setVerdict,
 } from './lib/comment-parser';
 import { findHiddenHtmlComments } from './markdown/pipeline';
 import { getEffectiveStatus } from './types';
@@ -92,9 +93,18 @@ import {
   rangeFromPaintedSelection,
   resolveSelectionMarkdown,
 } from './lib/copy-as-markdown';
-import { getParentDir } from './lib/path-utils';
+import { getParentDir, getPathBasename } from './lib/path-utils';
 import { useReviewSession, findActiveSessionForFile } from './hooks/useReviewSession';
 import { useOpenAddedReviewFiles } from './hooks/useOpenAddedReviewFiles';
+import { useFocusDeck } from './hooks/useFocusDeck';
+import {
+  FocusDeck,
+  FocusDivider,
+  FocusDocHeader,
+  useFocusDocFraction,
+} from './components/FocusDeck';
+import { applySpotlight, clearSpotlight, sectionLabel } from './lib/focus-spotlight';
+import { paintCites } from './lib/cite-highlights';
 import { ReviewBanner } from './components/ReviewBanner';
 import { stripReviewParamFromUrl } from './lib/review-url';
 import { loadActiveTab, pickActiveTab, saveActiveTab } from './lib/active-tab';
@@ -119,6 +129,20 @@ const NO_REPLY_IDS: ReadonlySet<string> = new Set<string>();
 /** Shared empty result for when the rendered viewer's highlight pass is not
  * the thing currently on screen (raw view, the diff overlay). */
 const NO_UNPAINTED_ANCHORS: ReadonlySet<string> = new Set<string>();
+/** Below this window width the deck and the document take turns (spec: drawer). */
+const FOCUS_NARROW_QUERY = '(max-width: 900px)';
+
+/**
+ * The painted highlight for one comment. A mark carries every comment id that
+ * covers its passage in `data-comment-ids`, so the id is matched inside that
+ * list rather than by an attribute selector.
+ */
+function findCommentMark(root: HTMLElement, commentId: string): HTMLElement | null {
+  for (const mark of root.querySelectorAll<HTMLElement>('[data-comment-ids]')) {
+    if (mark.dataset.commentIds?.split(',').includes(commentId)) return mark;
+  }
+  return null;
+}
 
 /**
  * How long a timestamp backfill waits before writing.
@@ -422,6 +446,29 @@ export default function App() {
     null,
   );
 
+  // --- Focus deck (mdr_focus) ---
+  // A deck reuses focus mode's pane snapshot: entering hides the explorer and
+  // rail exactly like Cmd+. does, and exiting restores them. The deck itself
+  // is derived from the markers (useFocusDeck below), so this is only "is the
+  // card column showing", plus the two view toggles inside it.
+  const [focusDeckOpen, setFocusDeckOpen] = useState(false);
+  const [fullDocument, setFullDocument] = useState(false);
+  const [spotlight, setSpotlight] = useState(true);
+  const [focusDocFraction, setFocusDocFraction] = useFocusDocFraction();
+
+  // A window too narrow for two columns shows one at a time. Measured on the
+  // window, since the deck is itself what makes the document pane narrow.
+  const [narrowWindow, setNarrowWindow] = useState(
+    () => typeof window !== 'undefined' && window.matchMedia(FOCUS_NARROW_QUERY).matches,
+  );
+  useEffect(() => {
+    const mq = window.matchMedia(FOCUS_NARROW_QUERY);
+    const onChange = () => setNarrowWindow(mq.matches);
+    onChange();
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
   const enterFocusMode = useCallback(() => {
     focusSnapshotRef.current = { explorerVisible, sidebarVisible };
     setExplorerVisible(false);
@@ -430,6 +477,10 @@ export default function App() {
   }, [explorerVisible, sidebarVisible, setExplorerVisible, setSidebarVisible]);
 
   const exitFocusMode = useCallback(() => {
+    // The pane toggles (Cmd+B, Cmd+\) route through here, and a deck cannot
+    // outlive the focus mode it sits in.
+    setFocusDeckOpen(false);
+    setFullDocument(false);
     const snap = focusSnapshotRef.current;
     if (snap) {
       setExplorerVisible(snap.explorerVisible);
@@ -438,6 +489,18 @@ export default function App() {
     focusSnapshotRef.current = null;
     setFocusMode(false);
   }, [setExplorerVisible, setSidebarVisible]);
+
+  const enterFocusDeck = useCallback(() => {
+    if (!focusMode) enterFocusMode();
+    setFullDocument(false);
+    setFocusDeckOpen(true);
+  }, [focusMode, enterFocusMode]);
+
+  const exitFocusDeck = useCallback(() => {
+    setFocusDeckOpen(false);
+    setFullDocument(false);
+    if (focusMode) exitFocusMode();
+  }, [focusMode, exitFocusMode]);
 
   // Force-open paths (context menu reveals, outline toggle) exit focus mode
   // and then apply, unlike the plain pane toggles which exit and stop.
@@ -472,11 +535,6 @@ export default function App() {
     },
     [focusMode, exitFocusMode, setSidebarVisible],
   );
-
-  const toggleFocusMode = useCallback(() => {
-    if (focusMode) exitFocusMode();
-    else enterFocusMode();
-  }, [focusMode, enterFocusMode, exitFocusMode]);
 
   const toggleExplorerPane = useCallback(() => {
     if (focusMode) {
@@ -666,6 +724,9 @@ export default function App() {
   const { requestedEditor, triggerEdit, triggerReply } = useCommentCardTriggers();
 
   const viewerRef = useRef<MarkdownViewerHandle>(null);
+  // The row that holds the card column and the document pane. The divider
+  // measures against it to turn a drag into a width fraction.
+  const focusLayoutRef = useRef<HTMLDivElement>(null);
   const rawViewRef = useRef<RawViewHandle>(null);
   const renderedDiffRef = useRef<RenderedDiffViewHandle>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -1016,6 +1077,7 @@ export default function App() {
     handleReanchorToSelection,
     handleJumpToNext,
     handleJumpToPrev,
+    updateAndSave,
   } = useComments({
     rawMarkdown,
     rawMarkdownRef,
@@ -1507,6 +1569,123 @@ export default function App() {
     }
     return pending;
   }, [reviewSessions, comments, tabs, activeFilePath]);
+
+  const { deck: focusDeck, send: sendFocusDeck } = useFocusDeck({
+    session: activeSession,
+    comments,
+    agentName: activeSession?.author ?? 'Agent',
+  });
+  const focusDeckAvailable = focusDeck !== null;
+
+  // Leave the deck view if the deck disappears under it (sent from another
+  // tab, session ended, file switched to one without decisions).
+  useEffect(() => {
+    if (focusDeckOpen && !focusDeckAvailable) exitFocusDeck();
+  }, [focusDeckOpen, focusDeckAvailable, exitFocusDeck]);
+
+  // Cmd+. means "the best focus this file has": a deck when an agent has
+  // asked for decisions, document-only focus otherwise.
+  const toggleFocusMode = useCallback(() => {
+    if (focusDeckOpen) exitFocusDeck();
+    else if (focusMode) exitFocusMode();
+    else if (focusDeckAvailable) enterFocusDeck();
+    else enterFocusMode();
+  }, [
+    focusDeckOpen,
+    exitFocusDeck,
+    focusMode,
+    exitFocusMode,
+    focusDeckAvailable,
+    enterFocusDeck,
+    enterFocusMode,
+  ]);
+
+  const handlePickVerdict = useCallback(
+    (commentId: string, option: number, note: string) => {
+      updateAndSave(setVerdict(rawMarkdownRef.current, commentId, { option }, note, author));
+    },
+    [updateAndSave, rawMarkdownRef, author],
+  );
+  const handleDiscussVerdict = useCallback(
+    (commentId: string, note: string) => {
+      updateAndSave(setVerdict(rawMarkdownRef.current, commentId, { discuss: true }, note, author));
+    },
+    [updateAndSave, rawMarkdownRef, author],
+  );
+  const handleDeckSent = useCallback(
+    (decided: number, skipped: number) => {
+      exitFocusDeck();
+      refreshReviewSessions();
+      showToast(
+        `Sent ${decided} decision${decided === 1 ? '' : 's'}${skipped > 0 ? `, ${skipped} skipped` : ''}`,
+        'success',
+      );
+    },
+    [exitFocusDeck, refreshReviewSessions, showToast],
+  );
+
+  const [focusShownId, setFocusShownId] = useState<string | null>(null);
+  const focusCitesRef = useRef<ReturnType<typeof paintCites> | null>(null);
+  const [focusCites, setFocusCites] = useState<Array<{ note?: string; found: boolean }>>([]);
+
+  const handleShowDecision = useCallback(
+    (commentId: string | null) => {
+      setFocusShownId(commentId);
+      setActiveCommentId(commentId);
+      if (commentId) viewerRef.current?.scrollToComment(commentId);
+    },
+    [setActiveCommentId],
+  );
+
+  // Spotlight and citations follow the shown card. The viewer rebuilds its
+  // subtree on every highlight pass, which drops the dimming and detaches the
+  // painted ranges, so this keys on the paint tick as well as the shown id.
+  useEffect(() => {
+    const root = viewerRef.current?.getContainer();
+    if (!root) return;
+    focusCitesRef.current?.clear();
+    focusCitesRef.current = null;
+    if (!focusDeckOpen || !focusShownId) {
+      clearSpotlight(root);
+      setFocusCites([]);
+      return;
+    }
+    const mark = findCommentMark(root, focusShownId);
+    applySpotlight(root, spotlight ? mark : null);
+    const decision = comments.find((c) => c.id === focusShownId);
+    const cites = decision?.decision?.cites ?? [];
+    if (cites.length > 0) {
+      const painted = paintCites(
+        root,
+        cites.map((c) => c.anchor),
+      );
+      focusCitesRef.current = painted;
+      setFocusCites(cites.map((c, i) => ({ note: c.note, found: painted.ranges[i] !== null })));
+    } else {
+      setFocusCites([]);
+    }
+    return () => {
+      clearSpotlight(root);
+      focusCitesRef.current?.clear();
+    };
+  }, [focusDeckOpen, focusShownId, spotlight, highlightPaintTick, comments]);
+
+  const focusSectionLabelFor = useCallback((commentId: string) => {
+    const root = viewerRef.current?.getContainer();
+    if (!root) return '';
+    return sectionLabel(root, findCommentMark(root, commentId));
+  }, []);
+
+  // A tab opened by mdr_focus (?review=<id> in the URL) lands straight in
+  // Focus. Any other route to a deck (already-open file, banner, rail) is
+  // an explicit click, so this fires once and only for the URL case.
+  const autoEnteredRef = useRef(false);
+  useEffect(() => {
+    if (autoEnteredRef.current || !focusDeckAvailable) return;
+    if (!new URLSearchParams(window.location.search).get('review')) return;
+    autoEnteredRef.current = true;
+    enterFocusDeck();
+  }, [focusDeckAvailable, enterFocusDeck]);
 
   // Jump to a session's first pending agent question, switching tabs first
   // when the question lives on a non-active file.
@@ -2613,6 +2792,11 @@ export default function App() {
 
       if (mod || e.shiftKey || e.altKey) return;
 
+      // The deck owns the letter keys while it is open (FocusDeck listens
+      // for them); the comment bindings below would otherwise delete or
+      // resolve the decision under the card.
+      if (focusDeckOpen) return;
+
       const key = e.key.toLowerCase();
 
       // Escape : Close search bar
@@ -2705,6 +2889,7 @@ export default function App() {
     toggleExplorerPane,
     toggleCommentsSurface,
     toggleFocusMode,
+    focusDeckOpen,
   ]);
 
   useEffect(() => {
@@ -2814,6 +2999,28 @@ export default function App() {
         section: 'View',
         onExecute: () => toggleFocusMode(),
       },
+      ...(focusDeckAvailable
+        ? [
+            {
+              id: 'focus-resume',
+              label: focusDeckOpen ? 'Focus: exit' : 'Focus: resume',
+              section: 'View',
+              onExecute: () => (focusDeckOpen ? exitFocusDeck() : enterFocusDeck()),
+            },
+            {
+              id: 'focus-send',
+              label: 'Focus: send decisions',
+              section: 'View',
+              onExecute: () => {
+                void sendFocusDeck().then((r) =>
+                  r.ok
+                    ? handleDeckSent(r.decided, r.skipped)
+                    : showToast(`Send failed: ${r.error}`, 'error'),
+                );
+              },
+            },
+          ]
+        : []),
       {
         id: 'view-rendered',
         label: 'Switch to rendered view',
@@ -2942,6 +3149,13 @@ export default function App() {
     toggleFocusMode,
     toggleExplorerPane,
     toggleCommentsSurface,
+    focusDeckAvailable,
+    focusDeckOpen,
+    enterFocusDeck,
+    exitFocusDeck,
+    sendFocusDeck,
+    handleDeckSent,
+    showToast,
   ]);
 
   const fileCommands = useMemo((): Command[] => {
@@ -3704,178 +3918,254 @@ export default function App() {
                     the search match count — so unmounting them here left the
                     document rail-less and the search count stale once the
                     grant landed. */}
-                <div className="relative flex-1 min-h-0 flex flex-col">
-                  {showAccessRequest && (
-                    <AccessRequest
-                      dir={accessDeniedDir}
-                      homeDir={homeDir}
-                      pending={trustFolderPending}
-                      grantMissed={sawGrant}
-                      onAllow={() => handleTrustFolder(accessDeniedDir)}
-                    />
-                  )}
-                  {viewMode === 'raw' ? (
-                    <RawView
-                      ref={rawViewRef}
-                      scrollContainerRef={containerRef}
-                      rawMarkdown={rawMarkdown}
-                      searchQuery={showSearch ? searchQuery : undefined}
-                      searchActiveIndex={activeSearchIndex}
-                      onSearchCount={handleSearchCount}
-                      activeCommentId={activeCommentId}
-                      diffSnapshot={currentSnapshot}
-                      diffEnabled={diffEnabled}
-                      diffLines={diffLines}
-                      oldCleanToRawLine={oldCleanToRawLine}
-                      newCleanToRawLine={newCleanToRawLine}
-                    />
-                  ) : (
-                    <div className="relative flex-1 min-h-0">
-                      <div ref={containerRef} className="h-full overflow-y-auto pt-3 relative">
-                        <div
-                          ref={pageRef}
-                          data-doc-page
-                          className={`doc-sheet bg-surface mx-auto relative pt-6 pb-[50vh] ${pageWidthTransition}`}
-                          style={{
-                            width: geometry.pageWidth,
-                            maxWidth: 'calc(100% - 24px)',
-                            // A tab still on its first load has an empty sheet sized
-                            // for a document with no comments; the loaded one may
-                            // reserve the rail's gutter and jump wider and left in
-                            // one frame. Show only the loaded sheet.
-                            visibility: firstLoadInProgress ? 'hidden' : undefined,
-                            minHeight: railShown
-                              ? `max(100%, ${marginLayout.layerHeight + 120}px)`
-                              : '100%',
-                          }}
-                        >
-                          <div
-                            ref={proseRef}
-                            data-prose-column
-                            className={pageWidthTransition}
-                            style={{ marginLeft: PAD_L, width: geometry.colWidth }}
-                          >
-                            {diffEnabled && currentSnapshot != null && diffLines ? (
-                              // key on activeFilePath forces a remount when the user
-                              // switches files while the diff overlay is on, so the
-                              // mount-time auto-scroll-to-first-chunk fires for each
-                              // file's diff. Without this, the [] effect in
-                              // RenderedDiffView only runs for the first file viewed.
-                              <RenderedDiffView
-                                key={activeFilePath ?? ''}
-                                ref={renderedDiffRef}
-                                rawMarkdown={rawMarkdown}
-                                diffSnapshot={currentSnapshot}
-                                diffLines={diffLines}
-                                keepLineBreaks={settings.keepLineBreaks}
-                                renderHtmlComments={settings.renderHtmlComments}
-                                hiddenCommentPrefixes={enabledHiddenCommentPrefixes}
-                              />
-                            ) : (
-                              <>
-                                {/* One element for every document, with or
-                                    without diagrams. Swapping the element type
-                                    when a document gained or lost its first
-                                    Mermaid fence remounted the viewer, which
-                                    has no place to hold onto across a mount:
-                                    an agent edit inserting a diagram above the
-                                    reader pushed them down. The theme only
-                                    feeds the viewer's own fallback renderer,
-                                    unused while mermaidSvgMap is passed. */}
-                                <MarkdownViewer
-                                  ref={viewerRef}
-                                  html={html}
-                                  cleanMarkdown={cleanMarkdown}
-                                  documentKey={activeFilePath}
-                                  comments={comments}
-                                  activeCommentId={activeCommentId}
-                                  selectionText={paintedSelection?.text ?? null}
-                                  selectionOffset={paintedSelection?.offset ?? null}
-                                  onHighlightClick={handleHighlightClickWithPopover}
-                                  // Fragment arg is intentionally ignored in v1; openTab
-                                  // takes only the path. See spec §3 non-goals.
-                                  onLocalLinkClick={openTab}
-                                  onContextMenu={handleViewerContextMenuUnlessOverlay}
-                                  searchQuery={showSearch ? searchQuery : undefined}
-                                  searchActiveIndex={activeSearchIndex}
-                                  onSearchCount={handleSearchCount}
-                                  sentCommentIds={sentCommentIds}
-                                  theme={persistedTheme}
-                                  mermaidSvgMap={mermaidSvgMap}
-                                  onOpenMermaidFullscreen={handleOpenMermaidFullscreen}
-                                  onHighlightsPainted={handleHighlightsPainted}
-                                />
-                                <DragHandles
-                                  startPos={handlePositions?.start ?? null}
-                                  endPos={handlePositions?.end ?? null}
-                                  onPointerDown={onHandlePointerDown}
-                                />
-                              </>
-                            )}
-                          </div>
-                          {railShown && (
-                            <CommentsRail
-                              density={railDensity}
-                              scrollRef={containerRef as RefObject<HTMLElement | null>}
-                              layout={marginLayout}
-                              anchoredComments={marginComments}
-                              allComments={comments}
-                              activeCommentId={activeCommentId}
-                              missingAnchors={missingAnchors}
-                              unpaintedAnchors={
-                                renderedViewerActive ? unpaintedAnchors : NO_UNPAINTED_ANCHORS
-                              }
-                              sentCommentIds={sentCommentIds}
-                              answeredCommentIds={answeredCommentIds}
-                              onActivate={handleSidebarActivate}
-                              onReply={handleReply}
-                              onResolve={settings.enableResolve ? handleResolve : undefined}
-                              onUnresolve={handleUnresolve}
-                              onDelete={handleDelete}
-                              onEdit={handleEdit}
-                              onEditReply={handleEditReply}
-                              onDeleteReply={handleDeleteReply}
-                              onBulkDelete={handleBulkDelete}
-                              onBulkResolve={handleBulkResolve}
-                              onBulkDeleteResolved={handleBulkDeleteResolved}
-                              onContextMenu={handleSidebarContextMenu}
-                              selectionText={paintedSelection?.text ?? null}
-                              selectionOffset={paintedSelection?.offset ?? null}
-                              onReanchorToSelection={handleReanchorToSelection}
-                              requestedEditor={requestedEditor}
-                              requestedFocus={requestedCommentFocus}
-                              onFocusHandled={() => setRequestedCommentFocus(null)}
-                              unreadReplyIds={unreadReplyIds}
-                            />
-                          )}
-                          {popoverCommentId &&
-                            !railCanShowThread(popoverCommentId) &&
-                            (() => {
-                              const c = comments.find((x) => x.id === popoverCommentId);
-                              if (!c) return null;
-                              return (
-                                <CommentPopover
-                                  comment={c}
-                                  pageRef={pageRef as RefObject<HTMLElement | null>}
-                                  onClose={() => setPopoverCommentId(null)}
-                                  sent={sentCommentIds.includes(c.id)}
-                                  answered={answeredCommentIds.has(c.id)}
-                                  anchorMissing={missingAnchors.has(c.id)}
-                                  onReply={handleReply}
-                                  onResolve={settings.enableResolve ? handleResolve : undefined}
-                                  onUnresolve={handleUnresolve}
-                                  onDelete={handleDelete}
-                                  onEdit={handleEdit}
-                                  onEditReply={handleEditReply}
-                                  onDeleteReply={handleDeleteReply}
-                                />
-                              );
-                            })()}
-                        </div>
-                      </div>
-                      <DensityStrip ticks={commentTicks} onJump={handleDensityJump} />
+                <div
+                  data-focus-layout={focusDeckOpen ? 'deck' : undefined}
+                  className="relative flex-1 min-h-0 flex flex-row"
+                  ref={focusLayoutRef}
+                >
+                  {/* One mounted deck for every layout, so the cursor, the
+                      skip list and the note drafts survive Full document and
+                      a window that crosses the narrow threshold. */}
+                  {focusDeckOpen && focusDeck && (
+                    <div
+                      className={
+                        narrowWindow
+                          ? fullDocument
+                            ? 'hidden'
+                            : // Room on the right for the document tab.
+                              'flex-1 min-h-0 min-w-0 pr-6'
+                          : fullDocument
+                            ? 'w-64 shrink-0 min-h-0 border-r border-border'
+                            : 'min-h-0 min-w-0'
+                      }
+                      style={
+                        narrowWindow || fullDocument
+                          ? undefined
+                          : { flex: `0 0 ${(1 - focusDocFraction) * 100}%` }
+                      }
+                    >
+                      <FocusDeck
+                        deck={focusDeck}
+                        missingAnchors={missingAnchors}
+                        sectionLabelFor={focusSectionLabelFor}
+                        onShowDecision={handleShowDecision}
+                        onPick={handlePickVerdict}
+                        onDiscuss={handleDiscussVerdict}
+                        onSend={sendFocusDeck}
+                        onSent={handleDeckSent}
+                        onExit={exitFocusDeck}
+                        fullDocument={fullDocument}
+                        onToggleFullDocument={() => setFullDocument((v) => !v)}
+                        showToast={showToast}
+                      />
                     </div>
                   )}
+                  {focusDeckOpen && focusDeck && !fullDocument && !narrowWindow && (
+                    <FocusDivider onResize={setFocusDocFraction} containerRef={focusLayoutRef} />
+                  )}
+                  {focusDeckOpen && focusDeck && !fullDocument && narrowWindow && (
+                    <button
+                      type="button"
+                      data-focus-doc-tab
+                      onClick={() => setFullDocument(true)}
+                      title="Show the document"
+                      className="absolute right-0 top-1/2 z-20 -translate-y-1/2 rounded-l border border-r-0 border-border bg-surface px-1 py-3 text-[10px] text-content-secondary [writing-mode:vertical-rl]"
+                    >
+                      {activeFilePath ? getPathBasename(activeFilePath) : 'Document'}
+                    </button>
+                  )}
+                  <div
+                    data-focus-doc-pane={focusDeckOpen ? '' : undefined}
+                    className={
+                      focusDeckOpen && narrowWindow && !fullDocument
+                        ? 'hidden'
+                        : 'relative flex-1 min-h-0 min-w-0 flex flex-col'
+                    }
+                  >
+                    {focusDeckOpen && focusDeck && (
+                      <FocusDocHeader
+                        fileName={activeFilePath ? getPathBasename(activeFilePath) : ''}
+                        sectionLabel={focusShownId ? focusSectionLabelFor(focusShownId) : ''}
+                        cites={focusCites}
+                        onJumpCite={(i) => focusCitesRef.current?.jumpTo(i)}
+                        fullDocument={fullDocument}
+                        onToggleFullDocument={() => setFullDocument((v) => !v)}
+                        spotlight={spotlight}
+                        onToggleSpotlight={() => setSpotlight((v) => !v)}
+                      />
+                    )}
+                    {showAccessRequest && (
+                      <AccessRequest
+                        dir={accessDeniedDir}
+                        homeDir={homeDir}
+                        pending={trustFolderPending}
+                        grantMissed={sawGrant}
+                        onAllow={() => handleTrustFolder(accessDeniedDir)}
+                      />
+                    )}
+                    {viewMode === 'raw' ? (
+                      <RawView
+                        ref={rawViewRef}
+                        scrollContainerRef={containerRef}
+                        rawMarkdown={rawMarkdown}
+                        searchQuery={showSearch ? searchQuery : undefined}
+                        searchActiveIndex={activeSearchIndex}
+                        onSearchCount={handleSearchCount}
+                        activeCommentId={activeCommentId}
+                        diffSnapshot={currentSnapshot}
+                        diffEnabled={diffEnabled}
+                        diffLines={diffLines}
+                        oldCleanToRawLine={oldCleanToRawLine}
+                        newCleanToRawLine={newCleanToRawLine}
+                      />
+                    ) : (
+                      <div className="relative flex-1 min-h-0">
+                        <div ref={containerRef} className="h-full overflow-y-auto pt-3 relative">
+                          <div
+                            ref={pageRef}
+                            data-doc-page
+                            className={`doc-sheet bg-surface mx-auto relative pt-6 pb-[50vh] ${pageWidthTransition}`}
+                            style={{
+                              width: geometry.pageWidth,
+                              maxWidth: 'calc(100% - 24px)',
+                              // A tab still on its first load has an empty sheet sized
+                              // for a document with no comments; the loaded one may
+                              // reserve the rail's gutter and jump wider and left in
+                              // one frame. Show only the loaded sheet.
+                              visibility: firstLoadInProgress ? 'hidden' : undefined,
+                              minHeight: railShown
+                                ? `max(100%, ${marginLayout.layerHeight + 120}px)`
+                                : '100%',
+                            }}
+                          >
+                            <div
+                              ref={proseRef}
+                              data-prose-column
+                              className={pageWidthTransition}
+                              style={{ marginLeft: PAD_L, width: geometry.colWidth }}
+                            >
+                              {diffEnabled && currentSnapshot != null && diffLines ? (
+                                // key on activeFilePath forces a remount when the user
+                                // switches files while the diff overlay is on, so the
+                                // mount-time auto-scroll-to-first-chunk fires for each
+                                // file's diff. Without this, the [] effect in
+                                // RenderedDiffView only runs for the first file viewed.
+                                <RenderedDiffView
+                                  key={activeFilePath ?? ''}
+                                  ref={renderedDiffRef}
+                                  rawMarkdown={rawMarkdown}
+                                  diffSnapshot={currentSnapshot}
+                                  diffLines={diffLines}
+                                  keepLineBreaks={settings.keepLineBreaks}
+                                  renderHtmlComments={settings.renderHtmlComments}
+                                  hiddenCommentPrefixes={enabledHiddenCommentPrefixes}
+                                />
+                              ) : (
+                                <>
+                                  {/* One element for every document, with or
+                                      without diagrams. Swapping the element type
+                                      when a document gained or lost its first
+                                      Mermaid fence remounted the viewer, which
+                                      has no place to hold onto across a mount:
+                                      an agent edit inserting a diagram above the
+                                      reader pushed them down. The theme only
+                                      feeds the viewer's own fallback renderer,
+                                      unused while mermaidSvgMap is passed. */}
+                                  <MarkdownViewer
+                                    ref={viewerRef}
+                                    html={html}
+                                    cleanMarkdown={cleanMarkdown}
+                                    documentKey={activeFilePath}
+                                    comments={comments}
+                                    activeCommentId={activeCommentId}
+                                    selectionText={paintedSelection?.text ?? null}
+                                    selectionOffset={paintedSelection?.offset ?? null}
+                                    onHighlightClick={handleHighlightClickWithPopover}
+                                    // Fragment arg is intentionally ignored in v1; openTab
+                                    // takes only the path. See spec §3 non-goals.
+                                    onLocalLinkClick={openTab}
+                                    onContextMenu={handleViewerContextMenuUnlessOverlay}
+                                    searchQuery={showSearch ? searchQuery : undefined}
+                                    searchActiveIndex={activeSearchIndex}
+                                    onSearchCount={handleSearchCount}
+                                    sentCommentIds={sentCommentIds}
+                                    theme={persistedTheme}
+                                    mermaidSvgMap={mermaidSvgMap}
+                                    onOpenMermaidFullscreen={handleOpenMermaidFullscreen}
+                                    onHighlightsPainted={handleHighlightsPainted}
+                                  />
+                                  <DragHandles
+                                    startPos={handlePositions?.start ?? null}
+                                    endPos={handlePositions?.end ?? null}
+                                    onPointerDown={onHandlePointerDown}
+                                  />
+                                </>
+                              )}
+                            </div>
+                            {railShown && (
+                              <CommentsRail
+                                density={railDensity}
+                                scrollRef={containerRef as RefObject<HTMLElement | null>}
+                                layout={marginLayout}
+                                anchoredComments={marginComments}
+                                allComments={comments}
+                                activeCommentId={activeCommentId}
+                                missingAnchors={missingAnchors}
+                                unpaintedAnchors={
+                                  renderedViewerActive ? unpaintedAnchors : NO_UNPAINTED_ANCHORS
+                                }
+                                sentCommentIds={sentCommentIds}
+                                answeredCommentIds={answeredCommentIds}
+                                onActivate={handleSidebarActivate}
+                                onReply={handleReply}
+                                onResolve={settings.enableResolve ? handleResolve : undefined}
+                                onUnresolve={handleUnresolve}
+                                onDelete={handleDelete}
+                                onEdit={handleEdit}
+                                onEditReply={handleEditReply}
+                                onDeleteReply={handleDeleteReply}
+                                onBulkDelete={handleBulkDelete}
+                                onBulkResolve={handleBulkResolve}
+                                onBulkDeleteResolved={handleBulkDeleteResolved}
+                                onContextMenu={handleSidebarContextMenu}
+                                selectionText={paintedSelection?.text ?? null}
+                                selectionOffset={paintedSelection?.offset ?? null}
+                                onReanchorToSelection={handleReanchorToSelection}
+                                requestedEditor={requestedEditor}
+                                requestedFocus={requestedCommentFocus}
+                                onFocusHandled={() => setRequestedCommentFocus(null)}
+                                unreadReplyIds={unreadReplyIds}
+                              />
+                            )}
+                            {popoverCommentId &&
+                              !railCanShowThread(popoverCommentId) &&
+                              (() => {
+                                const c = comments.find((x) => x.id === popoverCommentId);
+                                if (!c) return null;
+                                return (
+                                  <CommentPopover
+                                    comment={c}
+                                    pageRef={pageRef as RefObject<HTMLElement | null>}
+                                    onClose={() => setPopoverCommentId(null)}
+                                    sent={sentCommentIds.includes(c.id)}
+                                    answered={answeredCommentIds.has(c.id)}
+                                    anchorMissing={missingAnchors.has(c.id)}
+                                    onReply={handleReply}
+                                    onResolve={settings.enableResolve ? handleResolve : undefined}
+                                    onUnresolve={handleUnresolve}
+                                    onDelete={handleDelete}
+                                    onEdit={handleEdit}
+                                    onEditReply={handleEditReply}
+                                    onDeleteReply={handleDeleteReply}
+                                  />
+                                );
+                              })()}
+                          </div>
+                        </div>
+                        <DensityStrip ticks={commentTicks} onJump={handleDensityJump} />
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
             </div>
@@ -4118,11 +4408,13 @@ export default function App() {
             <button
               type="button"
               data-focus-chip
-              onClick={exitFocusMode}
+              onClick={focusDeckOpen ? exitFocusDeck : exitFocusMode}
               title="Exit focus mode"
               className="px-2 py-0.5 rounded-full bg-primary-bg text-primary-text text-[10px] font-medium hover:bg-primary-bg-strong transition-colors cursor-pointer"
             >
-              Focus
+              {focusDeckOpen && focusDeck
+                ? `Focus · ${focusDeck.answeredCount} / ${focusDeck.decisions.length}`
+                : 'Focus'}
             </button>
           )}
           <span className="ml-auto">
