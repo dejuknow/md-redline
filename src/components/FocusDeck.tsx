@@ -1,0 +1,445 @@
+import { useCallback, useEffect, useMemo, useState, type RefObject } from 'react';
+import type { MdComment, DecisionSpec, DecisionStakes } from '../types';
+import { decisionVerdict, isDecision } from '../types';
+import { STAKES_LABEL, stakesRank } from '../lib/decisions';
+import type { FocusDeck as Deck } from '../hooks/useFocusDeck';
+import type { ShowToast } from '../hooks/useToast';
+import { DecisionCard } from './DecisionCard';
+
+export interface FocusDeckProps {
+  deck: Deck;
+  missingAnchors: ReadonlySet<string>;
+  sectionLabelFor: (commentId: string) => string;
+  onShowDecision: (commentId: string | null) => void;
+  onPick: (commentId: string, option: number, note: string) => void;
+  onDiscuss: (commentId: string, note: string) => void;
+  onSend: () => Promise<
+    { ok: true; decided: number; skipped: number } | { ok: false; error: string }
+  >;
+  onSent: (decided: number, skipped: number) => void;
+  onExit: () => void;
+  fullDocument: boolean;
+  onToggleFullDocument: () => void;
+  showToast: ShowToast;
+}
+
+function isTyping(): boolean {
+  const el = document.activeElement;
+  return (
+    el instanceof HTMLInputElement ||
+    el instanceof HTMLTextAreaElement ||
+    (el instanceof HTMLElement && el.isContentEditable)
+  );
+}
+
+/**
+ * The card column. Deck order comes from the hook; this component owns only
+ * the cursor, the skip list, note drafts, and the summary toggle. Verdicts
+ * are read from the markers on every render, so a verdict written from the
+ * rail shows up here without any state of its own.
+ */
+export function FocusDeck({
+  deck,
+  missingAnchors,
+  sectionLabelFor,
+  onShowDecision,
+  onPick,
+  onDiscuss,
+  onSend,
+  onSent,
+  fullDocument,
+  onToggleFullDocument,
+  showToast,
+}: FocusDeckProps) {
+  // Skipped ids go to the end, in the order they were skipped.
+  const [skipped, setSkipped] = useState<string[]>([]);
+  const ordered = useMemo(() => {
+    const skip = new Set(skipped);
+    const rest = deck.decisions.filter((d) => !skip.has(d.id));
+    const tail = skipped
+      .map((id) => deck.decisions.find((d) => d.id === id))
+      .filter((d): d is MdComment => !!d);
+    return [...rest, ...tail];
+  }, [deck.decisions, skipped]);
+
+  const firstUnanswered = Math.max(
+    0,
+    ordered.findIndex((d) => decisionVerdict(d) === null),
+  );
+  const [cursor, setCursor] = useState(firstUnanswered);
+  const [summary, setSummary] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+
+  const total = ordered.length;
+  const safeCursor = Math.min(cursor, Math.max(0, total - 1));
+  const current = ordered[safeCursor];
+
+  useEffect(() => {
+    onShowDecision(summary || !current ? null : current.id);
+  }, [current?.id, summary, onShowDecision, current]);
+
+  const goTo = useCallback((i: number) => {
+    setSummary(false);
+    setCursor(i);
+  }, []);
+  const next = useCallback(() => {
+    if (safeCursor >= total - 1) setSummary(true);
+    else setCursor(safeCursor + 1);
+  }, [safeCursor, total]);
+  const prev = useCallback(() => {
+    if (summary) setSummary(false);
+    else if (safeCursor > 0) setCursor(safeCursor - 1);
+  }, [safeCursor, summary]);
+  const skip = useCallback(() => {
+    if (!current) return;
+    setSkipped((s) => [...s.filter((id) => id !== current.id), current.id]);
+    // The card leaves this position; the cursor stays and now shows the next one.
+    if (safeCursor >= total - 1) setSummary(true);
+  }, [current, safeCursor, total]);
+
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === 'Escape') {
+        if (fullDocument) {
+          e.preventDefault();
+          onToggleFullDocument();
+        } else if (isTyping()) (document.activeElement as HTMLElement).blur();
+        return;
+      }
+      if (isTyping()) return;
+      const k = e.key.toLowerCase();
+      if (!summary && current && k >= '1' && k <= '4') {
+        const i = Number(k) - 1;
+        if (i < current.decision!.options.length) {
+          e.preventDefault();
+          onPick(current.id, i, drafts[current.id] ?? '');
+        }
+        return;
+      }
+      if (k === 'n' || k === 'j') {
+        e.preventDefault();
+        next();
+        return;
+      }
+      if (k === 'p' || k === 'k') {
+        e.preventDefault();
+        prev();
+        return;
+      }
+      if (k === 's' && !summary) {
+        e.preventDefault();
+        skip();
+        return;
+      }
+      if (k === 'o') {
+        e.preventDefault();
+        onToggleFullDocument();
+        return;
+      }
+      if (k === 'd' && !summary) {
+        e.preventDefault();
+        (document.querySelector('[data-decision-note]') as HTMLTextAreaElement | null)?.focus();
+      }
+    };
+    document.addEventListener('keydown', handler);
+    return () => document.removeEventListener('keydown', handler);
+  }, [current, summary, drafts, next, prev, skip, onPick, fullDocument, onToggleFullDocument]);
+
+  const answered = ordered.filter((d) => decisionVerdict(d) !== null).length;
+  const sendLabel = `Send ${answered} decision${answered === 1 ? '' : 's'}`;
+
+  const doSend = async () => {
+    setSending(true);
+    try {
+      const r = await onSend();
+      if (!r.ok) {
+        showToast(`Send failed: ${r.error}`, 'error');
+        return;
+      }
+      onSent(r.decided, r.skipped);
+    } finally {
+      setSending(false);
+      setConfirming(false);
+    }
+  };
+
+  return (
+    <div data-focus-deck className="flex h-full min-h-0 flex-col">
+      <div className="flex-1 min-h-0 overflow-y-auto p-5">
+        {summary || !current ? (
+          <Summary
+            ordered={ordered}
+            skipped={new Set(skipped)}
+            drafts={drafts}
+            onOpen={(id) => goTo(ordered.findIndex((d) => d.id === id))}
+          />
+        ) : (
+          <DecisionCard
+            key={current.id}
+            decision={current as MdComment & { decision: DecisionSpec }}
+            index={safeCursor}
+            total={total}
+            sectionLabel={sectionLabelFor(current.id)}
+            skippedEarlier={skipped.includes(current.id)}
+            anchorMissing={missingAnchors.has(current.id)}
+            draftNote={drafts[current.id] ?? ''}
+            onPick={(o, note) => onPick(current.id, o, note)}
+            onDiscuss={(note) => onDiscuss(current.id, note)}
+            onDraftNote={(note) => setDrafts((d) => ({ ...d, [current.id]: note }))}
+            onPrev={prev}
+            onNext={next}
+            onSkip={skip}
+            canPrev={safeCursor > 0}
+            canNext={true}
+          />
+        )}
+      </div>
+      <div className="flex items-center gap-3 border-t border-border px-4 py-2 text-xs text-content-secondary">
+        <button
+          type="button"
+          data-testid="focus-progress"
+          data-focus-progress
+          onClick={() => setSummary(true)}
+          className="flex flex-1 items-center gap-3 text-left hover:text-content"
+          title="Open the summary"
+        >
+          <span className="whitespace-nowrap">
+            {answered} / {total} answered
+          </span>
+          <span className="h-1 flex-1 overflow-hidden rounded bg-surface-inset">
+            <span
+              className="block h-full bg-primary"
+              style={{ width: `${total ? (answered / total) * 100 : 0}%` }}
+            />
+          </span>
+        </button>
+        {summary && !confirming && (
+          <button
+            type="button"
+            data-focus-send
+            disabled={sending || answered === 0}
+            onClick={() => (answered < total ? setConfirming(true) : void doSend())}
+            className="rounded bg-primary px-3 py-1 font-medium text-on-primary disabled:opacity-40"
+          >
+            {sendLabel}
+          </button>
+        )}
+        {confirming && (
+          <span className="flex items-center gap-2">
+            <span>{total - answered} unanswered will be reported as skipped.</span>
+            <button type="button" onClick={() => setConfirming(false)} className="underline">
+              Back
+            </button>
+            <button
+              type="button"
+              disabled={sending}
+              onClick={() => void doSend()}
+              className="rounded bg-primary px-3 py-1 font-medium text-on-primary disabled:opacity-40"
+            >
+              Send anyway
+            </button>
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function Summary({
+  ordered,
+  skipped,
+  drafts,
+  onOpen,
+}: {
+  ordered: MdComment[];
+  skipped: ReadonlySet<string>;
+  drafts: Record<string, string>;
+  onOpen: (id: string) => void;
+}) {
+  const tiers: DecisionStakes[] = ['blocks', 'shapes', 'minor'];
+  return (
+    <div data-testid="focus-summary" data-focus-summary className="flex flex-col gap-5">
+      <h2 className="text-lg font-semibold">Your decisions</h2>
+      {tiers.map((tier) => {
+        const rows = ordered.filter((d) => isDecision(d) && d.decision.stakes === tier);
+        if (rows.length === 0) return null;
+        return (
+          <section key={tier} className="flex flex-col gap-1">
+            <h3 className="text-[10px] uppercase tracking-wider text-content-muted">
+              {STAKES_LABEL[tier]}
+            </h3>
+            {rows
+              .sort((a, b) => stakesRank(a.decision!.stakes) - stakesRank(b.decision!.stakes))
+              .map((d) => {
+                const v = decisionVerdict(d);
+                const label = v
+                  ? 'option' in v.verdict
+                    ? (d.decision!.options[v.verdict.option]?.label ?? 'Option')
+                    : 'Discuss'
+                  : 'Unanswered';
+                const note = v?.note || drafts[d.id] || '';
+                return (
+                  <button
+                    key={d.id}
+                    type="button"
+                    data-testid={`focus-summary-row-${d.id}`}
+                    data-focus-summary-row={d.id}
+                    onClick={() => onOpen(d.id)}
+                    className="flex items-start justify-between gap-3 rounded border border-border px-3 py-2 text-left text-sm hover:bg-surface-raised"
+                  >
+                    <span className="flex-1">
+                      <span className="block">{d.text}</span>
+                      {note && (
+                        <span
+                          className={`block text-xs ${v ? 'text-content-secondary' : 'text-content-faint'}`}
+                        >
+                          {note}
+                        </span>
+                      )}
+                      {skipped.has(d.id) && (
+                        <span className="block text-xs text-content-muted">Skipped earlier</span>
+                      )}
+                    </span>
+                    <span
+                      className={`shrink-0 rounded px-2 py-0.5 text-xs ${v ? 'bg-primary-bg text-primary-text' : 'bg-surface-inset text-content-muted'}`}
+                    >
+                      {label}
+                    </span>
+                  </button>
+                );
+              })}
+          </section>
+        );
+      })}
+    </div>
+  );
+}
+
+const FRACTION_KEY = 'md-redline-focus-doc-fraction';
+const clampFraction = (f: number) => Math.min(0.6, Math.max(0.25, f));
+
+/** Width of the document pane as a fraction of the body. Persisted per browser. */
+export function useFocusDocFraction(): [number, (f: number) => void] {
+  const [fraction, setFraction] = useState(() => {
+    try {
+      const raw = localStorage.getItem(FRACTION_KEY);
+      const n = raw ? Number(JSON.parse(raw)) : NaN;
+      return Number.isFinite(n) ? clampFraction(n) : 0.4;
+    } catch {
+      return 0.4;
+    }
+  });
+  const set = useCallback((f: number) => {
+    const c = clampFraction(f);
+    setFraction(c);
+    try {
+      localStorage.setItem(FRACTION_KEY, JSON.stringify(c));
+    } catch {
+      /* private mode */
+    }
+  }, []);
+  return [fraction, set];
+}
+
+/** Pointer-driven divider between the card column and the document pane. */
+export function FocusDivider({
+  onResize,
+  containerRef,
+}: {
+  onResize: (fraction: number) => void;
+  containerRef: RefObject<HTMLElement | null>;
+}) {
+  const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const el = containerRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const move = (ev: PointerEvent) => onResize(1 - (ev.clientX - rect.left) / rect.width);
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  };
+  return (
+    <div
+      data-focus-divider
+      role="separator"
+      aria-orientation="vertical"
+      onPointerDown={onPointerDown}
+      className="w-1 shrink-0 cursor-col-resize bg-border hover:bg-primary transition-colors"
+    />
+  );
+}
+
+/** Header strip above the document pane while a deck is open. */
+export function FocusDocHeader({
+  fileName,
+  sectionLabel,
+  cites,
+  onJumpCite,
+  fullDocument,
+  onToggleFullDocument,
+  spotlight,
+  onToggleSpotlight,
+}: {
+  fileName: string;
+  sectionLabel: string;
+  cites: Array<{ note?: string; found: boolean }>;
+  onJumpCite: (i: number) => void;
+  fullDocument: boolean;
+  onToggleFullDocument: () => void;
+  spotlight: boolean;
+  onToggleSpotlight: () => void;
+}) {
+  return (
+    <div className="flex flex-col gap-1 border-b border-border bg-surface-secondary px-3 py-1.5 text-[11px] text-content-secondary">
+      <div className="flex items-center justify-between gap-2">
+        <span className="truncate">
+          {fileName}
+          {sectionLabel ? ` · ${sectionLabel}` : ''}
+        </span>
+        <span className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={onToggleSpotlight}
+            className="underline underline-offset-2"
+            aria-pressed={spotlight}
+          >
+            {spotlight ? 'Show all text' : 'Spotlight section'}
+          </button>
+          <button
+            type="button"
+            data-focus-full-document
+            onClick={onToggleFullDocument}
+            className="underline underline-offset-2"
+            aria-pressed={fullDocument}
+          >
+            {fullDocument ? 'Back to the card' : 'Full document'}
+          </button>
+        </span>
+      </div>
+      {cites.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-content-muted">Also cited:</span>
+          {cites.map((c, i) => (
+            <button
+              key={i}
+              type="button"
+              disabled={!c.found}
+              onClick={() => onJumpCite(i)}
+              className="rounded bg-surface-inset px-1.5 py-0.5 underline-offset-2 hover:underline disabled:opacity-50 disabled:no-underline"
+              title={c.found ? 'Jump to this passage' : 'Passage not found in the document'}
+            >
+              {c.note ?? `Passage ${i + 1}`}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
