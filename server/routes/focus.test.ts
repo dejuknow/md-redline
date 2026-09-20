@@ -247,6 +247,23 @@ describe('POST /api/review-sessions/:id/decisions/send', () => {
     });
   });
 
+  it('refuses the ask reply route and leaves the deck untouched', async () => {
+    // The inline-reply route resolves an ask with status 'reply' and strips
+    // its markers. A deck has to go out through /decisions/send, or the
+    // agent gets a shape it cannot read and the user loses the cards.
+    const { app, sessionId, askId, commentIds, filePath, reviewSessions } = await deck();
+    const before = await readFile(filePath, 'utf8');
+    const res = await app.request(`/api/review-sessions/${sessionId}/asks/${askId}/reply`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ replies: [{ commentId: commentIds[0], text: 'inline answer' }] }),
+    });
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { error: string }).error).toMatch(/decisions\/send/);
+    expect(await readFile(filePath, 'utf8')).toBe(before);
+    expect(reviewSessions.getPendingAsks(sessionId).map((a) => a.askId)).toEqual([askId]);
+  });
+
   it('returns 404 when the session has no pending deck', async () => {
     const s = await setup();
     const res = await s.app.request(`/api/review-sessions/${s.sessionId}/decisions/send`, {

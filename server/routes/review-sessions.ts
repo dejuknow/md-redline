@@ -1253,6 +1253,13 @@ export function registerReviewSessionRoutes(
     if (!pending) {
       return c.json({ error: 'Ask not found' }, 404);
     }
+    // A deck resolves as 'decided', with verdicts read off the markers, and
+    // only POST /decisions/send does that. Letting this route resolve it
+    // would hand the agent a reply result it has no branch for and take the
+    // decision markers out from under the user mid-deck.
+    if (pending.kind === 'focus') {
+      return c.json({ error: 'use /decisions/send for a deck' }, 409);
+    }
 
     let body: { replies?: unknown };
     try {
