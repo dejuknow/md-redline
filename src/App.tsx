@@ -1655,16 +1655,20 @@ export default function App() {
     },
     [updateAndSave, rawMarkdownRef, author],
   );
+  // Sending a background session's deck (the banner's Send now, or the
+  // palette, for a session that is not the one Focus currently shows) must
+  // not close the Focus view open on a different, unrelated session. Only
+  // exit when the sent deck is the one Focus is actually showing.
   const handleDeckSent = useCallback(
-    (decided: number, skipped: number) => {
-      exitFocusDeck();
+    (decided: number, skipped: number, sessionId: string) => {
+      if (sessionId === focusDeck?.sessionId) exitFocusDeck();
       refreshReviewSessions();
       showToast(
         `Sent ${decided} decision${decided === 1 ? '' : 's'}${skipped > 0 ? `, ${skipped} skipped` : ''}`,
         'success',
       );
     },
-    [exitFocusDeck, refreshReviewSessions, showToast],
+    [focusDeck, exitFocusDeck, refreshReviewSessions, showToast],
   );
 
   const [focusShownId, setFocusShownId] = useState<string | null>(null);
@@ -1786,7 +1790,9 @@ export default function App() {
   const performSendFocusDeck = useCallback(
     (sessionId: string) => {
       void sendFocusDeck(sessionId).then((r) =>
-        r.ok ? handleDeckSent(r.decided, r.skipped) : showToast(`Send failed: ${r.error}`, 'error'),
+        r.ok
+          ? handleDeckSent(r.decided, r.skipped, sessionId)
+          : showToast(`Send failed: ${r.error}`, 'error'),
       );
     },
     [sendFocusDeck, handleDeckSent, showToast],

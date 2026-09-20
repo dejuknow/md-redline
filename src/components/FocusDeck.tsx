@@ -16,7 +16,7 @@ export interface FocusDeckProps {
   onSend: () => Promise<
     { ok: true; decided: number; skipped: number } | { ok: false; error: string }
   >;
-  onSent: (decided: number, skipped: number) => void;
+  onSent: (decided: number, skipped: number, sessionId: string) => void;
   onExit: () => void;
   fullDocument: boolean;
   onToggleFullDocument: () => void;
@@ -159,7 +159,7 @@ export function FocusDeck({
         showToast(`Send failed: ${r.error}`, 'error');
         return;
       }
-      onSent(r.decided, r.skipped);
+      onSent(r.decided, r.skipped, deck.sessionId);
     } finally {
       setSending(false);
       setConfirming(false);

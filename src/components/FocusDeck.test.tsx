@@ -135,7 +135,7 @@ describe('FocusDeck', () => {
     expect(screen.getByText('2 unanswered will be reported as skipped.')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Send anyway' }));
     await waitFor(() => expect(p.onSend).toHaveBeenCalled());
-    await waitFor(() => expect(p.onSent).toHaveBeenCalledWith(2, 1));
+    await waitFor(() => expect(p.onSent).toHaveBeenCalledWith(2, 1, 's1'));
   });
 
   it('a failed send keeps the deck open and toasts the error', async () => {
