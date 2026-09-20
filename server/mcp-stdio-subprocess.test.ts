@@ -149,6 +149,7 @@ async function waitFor(
         'mdr_ask',
         'mdr_baseline',
         'mdr_comment',
+        'mdr_focus',
         'mdr_request_review',
         'mdr_wait',
       ]);

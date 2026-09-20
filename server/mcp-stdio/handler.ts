@@ -4,6 +4,9 @@ import type {
   AskInput,
   AskWaitResult,
   BaselineInput,
+  DecidedDecision,
+  FocusInput,
+  PostFocusResult,
   PostReviewResult,
   RequestReviewInput,
   ReviewInput,
@@ -85,7 +88,10 @@ async function openBrowserOnce(
     if (oldest !== undefined) openedUrls.delete(oldest);
   }
   openedUrls.add(fullUrl);
-  await openInBrowser(fullUrl).catch(() => {
+  // Promise.resolve(...) guards against a caller (or a test double) that
+  // does not actually return a promise; without it, a non-promise result
+  // has no .catch and this throws instead of degrading gracefully.
+  await Promise.resolve(openInBrowser(fullUrl)).catch(() => {
     // Non-fatal — user can navigate manually.
   });
 }
@@ -524,6 +530,22 @@ export async function handleAskToolCall(
     };
   }
 
+  if (askResult.status === 'decided') {
+    // mdr_ask never posts a deck of decisions, so the server should never
+    // resolve one of its asks this way. Surfaced as an error rather than
+    // silently treated as no_reply so a server bug does not read as "the
+    // user did not answer."
+    return {
+      isError: true,
+      content: [
+        {
+          type: 'text',
+          text: 'mdr_ask: server returned a decided result for a question. This is a server bug.',
+        },
+      ],
+    };
+  }
+
   // status === 'no_reply'. Even on these paths the user may have engaged
   // another way (edited the document directly, or left a reply the server
   // could not match to the ask), so every reason except agent_silent tells
@@ -928,6 +950,122 @@ export async function handleBaselineToolCall(
           `Edit them now. When you are done, hand them to the user with mdr_request_review: ` +
           `pass these paths to start a review, or, if a review session is already open for ` +
           `them, pass its sessionId (without filePaths) to continue it.`,
+      },
+    ],
+  };
+}
+
+function describeVerdict(d: DecidedDecision): string {
+  const v = d.verdict;
+  const note = d.note ? ` (note: ${d.note})` : '';
+  if ('option' in v) return `${v.label}${note}`;
+  if ('discuss' in v) return `Discuss${note}`;
+  return v.reason === 'removed' ? 'skipped (marker removed from the file)' : `skipped${note}`;
+}
+
+/**
+ * mdr_focus: open a session for one file, write a deck of decision markers,
+ * and block until the user sends their verdicts (or the deck ends another
+ * way). Mirrors handleAskToolCall's cancel handling: cancelling releases
+ * just this ask, never the session.
+ */
+export async function handleFocusToolCall(
+  input: FocusInput,
+  ctx: ToolCallContext,
+): Promise<ToolCallResult> {
+  await ctx.client.grantAccess([input.filePath]);
+  const session = await ctx.client.createSession({
+    filePaths: [input.filePath],
+    enableResolve: input.enableResolve,
+    origin: 'agent',
+  });
+  const fullUrl = `${ctx.baseUrl.replace(/\/$/, '')}${session.url}`;
+  if (session.created !== false) await openBrowserOnce(fullUrl, ctx.openInBrowser);
+
+  let posted: PostFocusResult;
+  try {
+    posted = await ctx.client.postFocus(session.sessionId, {
+      filePath: input.filePath,
+      decisions: input.decisions,
+      author: input.author,
+    });
+  } catch (err) {
+    const e = err as Error & { failedDecisions?: number[] };
+    const detail = e.failedDecisions?.length
+      ? ` failedDecisions: ${JSON.stringify(e.failedDecisions)}`
+      : '';
+    return { isError: true, content: [{ type: 'text', text: `mdr_focus: ${e.message}${detail}` }] };
+  }
+  const warn = posted.warnings.length > 0 ? ` Warnings: ${posted.warnings.join('; ')}.` : '';
+  ctx.sendProgress?.(
+    `mdr: posted ${input.decisions.length} decision(s); waiting for the user to send`,
+  );
+
+  const cancelListener = () => {
+    void ctx.client.releaseAsk(session.sessionId, posted.askId).catch((err) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!msg.includes('HTTP 404')) console.warn(`[mcp] releaseAsk on cancel failed:`, err);
+    });
+  };
+  if (ctx.signal?.aborted) cancelListener();
+  else ctx.signal?.addEventListener('abort', cancelListener, { once: true });
+
+  let result: AskWaitResult;
+  try {
+    result = await ctx.client.waitForAsk(session.sessionId, posted.askId);
+  } finally {
+    ctx.signal?.removeEventListener('abort', cancelListener);
+  }
+
+  if (result.status === 'decided') {
+    const decided = result.decisions.filter((d) => !('skipped' in d.verdict)).length;
+    const lines = result.decisions.map(
+      (d, i) => `${i + 1}. ${d.question} -> ${describeVerdict(d)}`,
+    );
+    return {
+      content: [
+        {
+          type: 'text',
+          text:
+            `mdr_focus: user decided ${decided} of ${result.decisions.length} decision(s). ` +
+            `Session ID: ${session.sessionId}.${warn}\n\n` +
+            lines.join('\n') +
+            '\n\n```json\n' +
+            JSON.stringify(result.decisions, null, 2) +
+            '\n```\n\n' +
+            'A Discuss verdict wants a reply: post one with mdr_comment (sessionId plus a replies entry on that commentId), ' +
+            'or open a follow-up deck with mdr_focus once you have acted on the rest. Skipped decisions were not answered.',
+        },
+      ],
+    };
+  }
+  if (result.status === 'reply') {
+    return {
+      isError: true,
+      content: [
+        {
+          type: 'text',
+          text: 'mdr_focus: server returned a reply result for a deck. This is a server bug.',
+        },
+      ],
+    };
+  }
+  const reasons: Record<string, string> = {
+    released: 'your tool call was cancelled before the user sent the deck',
+    tab_closed: 'the mdr browser tab was closed before the user sent the deck',
+    cancelled: 'the user cancelled the review session',
+    done_without_reply: 'the user ended the review without sending the deck',
+    timeout: 'the review session timed out',
+    agent_silent: 'the session was closed because nothing was posted in time',
+  };
+  return {
+    content: [
+      {
+        type: 'text',
+        text:
+          `mdr_focus: no verdicts received. Reason: ${reasons[result.reason] ?? result.reason}. ` +
+          'Any verdicts the user already chose are on disk in the decision markers (a reply carrying "verdict"); ' +
+          're-read the file before concluding nothing was decided, then continue with your plan.',
       },
     ],
   };

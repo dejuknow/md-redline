@@ -11,6 +11,7 @@ import {
   handleAskToolCall,
   handleAddFilesToolCall,
   handleBaselineToolCall,
+  handleFocusToolCall,
   handleRequestReviewToolCall,
   handleReviewToolCall,
   handleWaitToolCall,
@@ -20,6 +21,7 @@ import {
   validateAskInput,
   validateAddFilesInput,
   validateBaselineInput,
+  validateFocusInput,
   validateRequestReviewInput,
   validateReviewInput,
   validateWaitInput,
@@ -314,6 +316,82 @@ export const MDR_TOOLS = [
       required: ['filePaths'],
     },
   },
+  {
+    name: 'mdr_focus',
+    description:
+      'Hand the user a deck of DECISIONS about one markdown file and block until they send ' +
+      'their verdicts. Use this when the user asks you to triage, review, or find the open ' +
+      'decisions in a long document (a PRD, a spec, a plan) so they can decide without reading ' +
+      'every sentence. Read the file first, then post one decision per card: a question a reader ' +
+      'can answer without reading the whole document, 2 to 4 options that are genuinely different, ' +
+      "a suggested option only when you have a reason (put the reason in that option's detail), a " +
+      '"why" written for someone who has not read the section, and honest stakes (most decisions ' +
+      'are not "blocks"). Set each decision\'s anchor to the exact text it is about; "cites" may name other ' +
+      'passages it rests on. At most 30 decisions per deck. The user sees the cards one at a time in ' +
+      'md-redline and sends the whole deck at once; the result lists each verdict (an option, Discuss ' +
+      'with a note, or skipped). Only one deck or mdr_ask can be pending per session. For a Discuss ' +
+      'verdict, reply on that comment with mdr_comment and the returned Session ID.',
+    inputSchema: {
+      type: 'object',
+      required: ['filePath', 'decisions'],
+      properties: {
+        filePath: { type: 'string', description: 'Absolute path to the markdown file.' },
+        author: {
+          type: 'string',
+          description: 'Your agent name (e.g. "Claude"), shown on every card.',
+        },
+        enableResolve: { type: 'boolean' },
+        decisions: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 30,
+          items: {
+            type: 'object',
+            required: ['anchor', 'question', 'why', 'stakes', 'options'],
+            properties: {
+              anchor: {
+                type: 'string',
+                description: 'Exact text in the file this decision is about.',
+              },
+              contextBefore: { type: 'string' },
+              contextAfter: { type: 'string' },
+              question: {
+                type: 'string',
+                description: 'One sentence the user answers by picking an option.',
+              },
+              why: {
+                type: 'string',
+                description: '2-3 sentences: what is at stake, what it conflicts with.',
+              },
+              stakes: { type: 'string', enum: ['blocks', 'shapes', 'minor'] },
+              options: {
+                type: 'array',
+                minItems: 2,
+                maxItems: 4,
+                items: {
+                  type: 'object',
+                  required: ['label'],
+                  properties: { label: { type: 'string' }, detail: { type: 'string' } },
+                },
+              },
+              suggested: {
+                type: 'integer',
+                description: 'Index of the option you recommend, if any.',
+              },
+              cites: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  required: ['anchor'],
+                  properties: { anchor: { type: 'string' }, note: { type: 'string' } },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  },
 ];
 
 /**
@@ -419,6 +497,22 @@ export async function runMcpServer(opts: RunMcpServerOptions): Promise<void> {
       if (!validation.ok) throw new Error(`Invalid input: ${validation.error}`);
       const result = await handleBaselineToolCall(validation.value, { client });
       return result as CallToolResult;
+    }
+
+    if (request.params.name === 'mdr_focus') {
+      const v = validateFocusInput(request.params.arguments);
+      if (!v.ok)
+        return {
+          isError: true,
+          content: [{ type: 'text', text: `mdr_focus: ${v.error}` }],
+        } as CallToolResult;
+      return (await handleFocusToolCall(v.value, {
+        client,
+        openInBrowser: opts.openInBrowser,
+        baseUrl,
+        sendProgress,
+        signal,
+      })) as CallToolResult;
     }
 
     throw new Error(`Unknown tool: ${request.params.name}`);

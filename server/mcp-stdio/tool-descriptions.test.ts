@@ -41,12 +41,13 @@ describe('review tool disambiguation', () => {
     expect(d).toMatch(/USER/);
   });
 
-  it('advertises all six tools', () => {
+  it('advertises all seven tools', () => {
     expect(MDR_TOOLS.map((t) => t.name).sort()).toEqual([
       'mdr_add_files',
       'mdr_ask',
       'mdr_baseline',
       'mdr_comment',
+      'mdr_focus',
       'mdr_request_review',
       'mdr_wait',
     ]);
@@ -73,5 +74,18 @@ describe('mdr_baseline', () => {
     expect(describeOf('mdr_request_review')).toMatch(
       /Calling it after you have edited does not help/,
     );
+  });
+});
+
+describe('mdr_focus', () => {
+  it('names every input field and the one-decision-per-card rule', () => {
+    const d = describeOf('mdr_focus');
+    for (const word of ['anchor', 'question', 'why', 'stakes', 'options', 'suggested', 'cites'])
+      expect(d).toContain(word);
+    expect(d).toMatch(/one decision per card/);
+    expect(d).toMatch(/30/);
+  });
+  it('claims the triage phrasing', () => {
+    expect(describeOf('mdr_focus')).toMatch(/triage/);
   });
 });

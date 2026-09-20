@@ -2,6 +2,8 @@ import type {
   AskInput,
   AddFilesInput,
   BaselineInput,
+  FocusDecisionInput,
+  FocusInput,
   RequestReviewInput,
   ReviewInput,
   ValidationResult,
@@ -369,5 +371,96 @@ export function validateBaselineInput(raw: unknown): ValidationResult<BaselineIn
   return {
     ok: true,
     value: { filePaths: obj.filePaths as string[], ...(agentName ? { agentName } : {}) },
+  };
+}
+
+const MAX_DECISIONS = 30;
+const STAKES = ['blocks', 'shapes', 'minor'];
+
+function validateDecision(raw: unknown, i: number): FocusDecisionInput | string {
+  const p = `decisions[${i}]`;
+  if (typeof raw !== 'object' || raw === null) return `${p} must be an object`;
+  const d = raw as Record<string, unknown>;
+  const nonEmpty = (k: string, max: number): string | null => {
+    const v = d[k];
+    if (typeof v !== 'string' || v.length === 0) return `${p}.${k} must be a non-empty string`;
+    return bounded(`${p}.${k}`, v, max);
+  };
+  const bad =
+    nonEmpty('anchor', MAX_ANCHOR_LEN) ??
+    nonEmpty('question', MAX_TEXT_LEN) ??
+    nonEmpty('why', MAX_TEXT_LEN);
+  if (bad) return bad;
+  if (!STAKES.includes(d.stakes as string))
+    return `${p}.stakes must be one of blocks, shapes, minor`;
+  if (!Array.isArray(d.options) || d.options.length < 2 || d.options.length > 4)
+    return `${p}.options must have 2 to 4 entries`;
+  for (let j = 0; j < d.options.length; j++) {
+    const o = d.options[j] as Record<string, unknown> | null;
+    if (!o || typeof o !== 'object' || typeof o.label !== 'string' || o.label.length === 0)
+      return `${p}.options[${j}].label must be a non-empty string`;
+    if (o.detail !== undefined && typeof o.detail !== 'string')
+      return `${p}.options[${j}].detail must be a string if present`;
+  }
+  if (
+    d.suggested !== undefined &&
+    (!Number.isInteger(d.suggested) ||
+      (d.suggested as number) < 0 ||
+      (d.suggested as number) >= d.options.length)
+  )
+    return `${p}.suggested must index an option`;
+  if (d.cites !== undefined) {
+    if (!Array.isArray(d.cites)) return `${p}.cites must be an array if present`;
+    for (let j = 0; j < d.cites.length; j++) {
+      const c = d.cites[j] as Record<string, unknown> | null;
+      if (!c || typeof c !== 'object' || typeof c.anchor !== 'string' || c.anchor.length === 0)
+        return `${p}.cites[${j}].anchor must be a non-empty string`;
+      if (c.note !== undefined && typeof c.note !== 'string')
+        return `${p}.cites[${j}].note must be a string if present`;
+    }
+  }
+  for (const k of ['contextBefore', 'contextAfter']) {
+    if (d[k] !== undefined && typeof d[k] !== 'string')
+      return `${p}.${k} must be a string if present`;
+  }
+  return d as unknown as FocusDecisionInput;
+}
+
+/** Validate a raw mdr_focus argument object. The server re-checks anchors. */
+export function validateFocusInput(raw: unknown): ValidationResult<FocusInput> {
+  if (typeof raw !== 'object' || raw === null)
+    return { ok: false, error: 'input must be an object' };
+  const obj = raw as {
+    filePath?: unknown;
+    decisions?: unknown;
+    author?: unknown;
+    enableResolve?: unknown;
+  };
+  if (typeof obj.filePath !== 'string' || obj.filePath.length === 0)
+    return { ok: false, error: 'filePath must be a non-empty string' };
+  if (
+    !Array.isArray(obj.decisions) ||
+    obj.decisions.length < 1 ||
+    obj.decisions.length > MAX_DECISIONS
+  )
+    return { ok: false, error: `decisions must have 1 to ${MAX_DECISIONS} entries` };
+  const decisions: FocusDecisionInput[] = [];
+  for (let i = 0; i < obj.decisions.length; i++) {
+    const v = validateDecision(obj.decisions[i], i);
+    if (typeof v === 'string') return { ok: false, error: v };
+    decisions.push(v);
+  }
+  if (obj.author !== undefined && typeof obj.author !== 'string')
+    return { ok: false, error: 'author must be a string if present' };
+  if (obj.enableResolve !== undefined && typeof obj.enableResolve !== 'boolean')
+    return { ok: false, error: 'enableResolve must be a boolean if present' };
+  return {
+    ok: true,
+    value: {
+      filePath: obj.filePath,
+      decisions,
+      author: obj.author,
+      enableResolve: obj.enableResolve,
+    },
   };
 }

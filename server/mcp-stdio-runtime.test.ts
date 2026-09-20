@@ -5,6 +5,7 @@ import {
   handleAddFilesToolCall,
   handleAskToolCall,
   handleBaselineToolCall,
+  handleFocusToolCall,
   handleReviewToolCall,
   handleWaitToolCall,
   __resetOpenedBrowserUrlsForTests,
@@ -31,6 +32,7 @@ describe('handleRequestReviewToolCall', () => {
       captureBaseline: vi.fn(),
       getSessionFilePaths: vi.fn().mockResolvedValue([]),
       listBaselines: vi.fn().mockResolvedValue({ baselines: [] }),
+      postFocus: vi.fn(),
       ...overrides,
     } as MdrClient;
   }
@@ -153,6 +155,7 @@ describe('handleRequestReviewToolCall', () => {
       getSessionFilePaths: vi.fn().mockResolvedValue([]),
       listBaselines: vi.fn().mockResolvedValue({ baselines: [] }),
       addSessionFiles: vi.fn(),
+      postFocus: vi.fn(),
     };
     const openInBrowser = vi.fn().mockResolvedValue(undefined);
 
@@ -188,6 +191,7 @@ describe('handleRequestReviewToolCall', () => {
       getSessionFilePaths: vi.fn().mockResolvedValue([]),
       listBaselines: vi.fn().mockResolvedValue({ baselines: [] }),
       addSessionFiles: vi.fn(),
+      postFocus: vi.fn(),
     };
     const openInBrowser = vi.fn();
 
@@ -592,6 +596,7 @@ describe('handleAskToolCall', () => {
       postReview: vi.fn(),
       releaseAsk: vi.fn(),
       waitForReview: vi.fn(),
+      postFocus: vi.fn(),
       ...overrides,
     } as MdrClient;
   }
@@ -823,6 +828,7 @@ describe('handleWaitToolCall', () => {
       postReview: vi.fn(),
       releaseAsk: vi.fn(),
       waitForReview: vi.fn(),
+      postFocus: vi.fn(),
       ...overrides,
     } as MdrClient;
   }
@@ -896,6 +902,7 @@ describe('handleReviewToolCall (fire-and-forget)', () => {
       releaseAsk: vi.fn(),
       waitForReview: vi.fn(),
       captureBaseline: vi.fn(),
+      postFocus: vi.fn(),
       ...overrides,
     } as MdrClient;
   }
@@ -1105,6 +1112,7 @@ describe('handleBaselineToolCall', () => {
       releaseAsk: vi.fn(),
       waitForReview: vi.fn(),
       captureBaseline: vi.fn(),
+      postFocus: vi.fn(),
       ...overrides,
     } as MdrClient;
   }
@@ -1257,5 +1265,153 @@ describe('handleAddFilesToolCall (#117)', () => {
     );
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toBe('mdr_add_files: Not a .md file: /d/notes.txt');
+  });
+});
+
+describe('handleFocusToolCall', () => {
+  const input = {
+    filePath: '/abs/spec.md',
+    author: 'Claude',
+    decisions: [
+      {
+        anchor: 'cap is 3',
+        question: 'Cap?',
+        why: 'lever',
+        stakes: 'blocks' as const,
+        options: [{ label: 'Keep' }, { label: 'Raise' }],
+      },
+    ],
+  };
+  function makeClient(overrides: Partial<MdrClient> = {}): MdrClient {
+    return {
+      grantAccess: vi.fn().mockResolvedValue(undefined),
+      createSession: vi
+        .fn()
+        .mockResolvedValue({ sessionId: 'rev_f', url: '/?review=rev_f', origin: 'agent' }),
+      waitForSession: vi.fn(),
+      abortSession: vi.fn(),
+      postAgentComments: vi.fn(),
+      waitForAsk: vi.fn(),
+      postReview: vi.fn(),
+      releaseAsk: vi.fn().mockResolvedValue(undefined),
+      waitForReview: vi.fn(),
+      captureBaseline: vi.fn(),
+      listBaselines: vi.fn().mockResolvedValue({ baselines: [] }),
+      getSessionFilePaths: vi.fn().mockResolvedValue([]),
+      postFocus: vi.fn().mockResolvedValue({ askId: 'ask_1', commentIds: ['c1'], warnings: [] }),
+      ...overrides,
+    } as MdrClient;
+  }
+
+  it('opens a session, posts the deck, and returns the verdicts', async () => {
+    const client = makeClient({
+      waitForAsk: vi.fn().mockResolvedValue({
+        status: 'decided',
+        decisions: [
+          {
+            commentId: 'c1',
+            question: 'Cap?',
+            verdict: { option: 1, label: 'Raise' },
+            note: 'to 5',
+          },
+        ],
+      }),
+    });
+    const openInBrowser = vi.fn().mockResolvedValue(undefined);
+    const result = await handleFocusToolCall(input, {
+      client,
+      openInBrowser,
+      baseUrl: 'http://localhost:1',
+    });
+    expect(client.grantAccess).toHaveBeenCalledWith(['/abs/spec.md']);
+    expect(client.createSession).toHaveBeenCalledWith({
+      filePaths: ['/abs/spec.md'],
+      enableResolve: undefined,
+      origin: 'agent',
+    });
+    expect(openInBrowser).toHaveBeenCalledWith('http://localhost:1/?review=rev_f');
+    expect(client.postFocus).toHaveBeenCalledWith('rev_f', {
+      filePath: '/abs/spec.md',
+      decisions: input.decisions,
+      author: 'Claude',
+    });
+    const text = result.content[0].text;
+    expect(result.isError).toBeUndefined();
+    expect(text).toContain('mdr_focus: user decided 1 of 1');
+    expect(text).toContain('"label": "Raise"');
+    expect(text).toContain('rev_f');
+  });
+
+  it('lists skipped and discuss verdicts in the summary', async () => {
+    const client = makeClient({
+      waitForAsk: vi.fn().mockResolvedValue({
+        status: 'decided',
+        decisions: [
+          { commentId: 'c1', question: 'Cap?', verdict: { discuss: true }, note: 'why?' },
+          { commentId: 'c2', question: 'Invite?', verdict: { skipped: true } },
+        ],
+      }),
+    });
+    const result = await handleFocusToolCall(input, {
+      client,
+      openInBrowser: vi.fn(),
+      baseUrl: 'http://x',
+    });
+    const text = result.content[0].text;
+    expect(text).toContain('user decided 1 of 2');
+    expect(text).toMatch(/Cap\?.*Discuss.*why\?/s);
+    expect(text).toMatch(/Invite\?.*skipped/);
+  });
+
+  it('surfaces a refused deck as an error with the failed index', async () => {
+    const err = Object.assign(new Error('decisions[1]: anchor not found: "x"'), {
+      failedDecisions: [1],
+    });
+    const client = makeClient({ postFocus: vi.fn().mockRejectedValue(err) });
+    const result = await handleFocusToolCall(input, {
+      client,
+      openInBrowser: vi.fn(),
+      baseUrl: 'http://x',
+    });
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain('mdr_focus: decisions[1]: anchor not found');
+    expect(result.content[0].text).toContain('failedDecisions: [1]');
+  });
+
+  it('tells the agent to re-read the file on a no_reply', async () => {
+    const client = makeClient({
+      waitForAsk: vi.fn().mockResolvedValue({ status: 'no_reply', reason: 'tab_closed' }),
+    });
+    const result = await handleFocusToolCall(input, {
+      client,
+      openInBrowser: vi.fn(),
+      baseUrl: 'http://x',
+    });
+    expect(result.content[0].text).toContain('mdr_focus: no verdicts received');
+    expect(result.content[0].text).toContain('tab was closed');
+    expect(result.content[0].text).toMatch(/verdict.*on disk|re-read/i);
+  });
+
+  it('releases the ask when the tool call is cancelled', async () => {
+    const controller = new AbortController();
+    const client = makeClient({
+      waitForAsk: vi
+        .fn()
+        .mockImplementation(
+          () =>
+            new Promise((resolve) =>
+              setTimeout(() => resolve({ status: 'no_reply', reason: 'released' }), 20),
+            ),
+        ),
+    });
+    const p = handleFocusToolCall(input, {
+      client,
+      openInBrowser: vi.fn(),
+      baseUrl: 'http://x',
+      signal: controller.signal,
+    });
+    controller.abort();
+    await p;
+    expect(client.releaseAsk).toHaveBeenCalledWith('rev_f', 'ask_1');
   });
 });

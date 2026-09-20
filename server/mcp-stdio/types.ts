@@ -68,8 +68,8 @@ export interface AskInput {
   questions: AskQuestion[];
 }
 
-import type { AskNoReplyReason } from '../review-sessions';
-export type { AskNoReplyReason };
+import type { AskNoReplyReason, DecidedDecision } from '../review-sessions';
+export type { AskNoReplyReason, DecidedDecision };
 
 export type AskWaitResult =
   | {
@@ -79,7 +79,33 @@ export type AskWaitResult =
     }
   | { status: 'no_reply'; reason: AskNoReplyReason }
   /** The long-poll timeout elapsed with the ask still open; poll again. */
-  | { status: 'pending' };
+  | { status: 'pending' }
+  | { status: 'decided'; decisions: DecidedDecision[] };
+
+export interface FocusDecisionInput {
+  anchor: string;
+  contextBefore?: string;
+  contextAfter?: string;
+  question: string;
+  why: string;
+  stakes: 'blocks' | 'shapes' | 'minor';
+  options: Array<{ label: string; detail?: string }>;
+  suggested?: number;
+  cites?: Array<{ anchor: string; note?: string }>;
+}
+
+export interface FocusInput {
+  filePath: string;
+  decisions: FocusDecisionInput[];
+  author?: string;
+  enableResolve?: boolean;
+}
+
+export interface PostFocusResult {
+  askId: string;
+  commentIds: string[];
+  warnings: string[];
+}
 
 export interface PostAgentCommentsResult {
   askId: string;
@@ -244,6 +270,11 @@ export interface MdrClient {
    * [] on a non-ok response rather than throwing.
    */
   getSessionFilePaths(sessionId: string): Promise<string[]>;
+  /** POST /api/review-sessions/:id/focus. Throws with `failedDecisions` on a missing anchor. */
+  postFocus(
+    sessionId: string,
+    payload: { filePath: string; decisions: FocusDecisionInput[]; author?: string },
+  ): Promise<PostFocusResult>;
 }
 
 export interface ToolCallContext {

@@ -3,6 +3,7 @@ import {
   validateAddFilesInput,
   validateAskInput,
   validateBaselineInput,
+  validateFocusInput,
   validateReviewInput,
   validateWaitInput,
 } from './validate';
@@ -387,5 +388,51 @@ describe('validateAddFilesInput (#117)', () => {
     const result = validateAddFilesInput(input);
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error).toContain(error);
+  });
+});
+
+describe('validateFocusInput', () => {
+  const good = {
+    filePath: '/abs/spec.md',
+    decisions: [
+      {
+        anchor: 'cap is 3',
+        question: 'Cap?',
+        why: 'lever',
+        stakes: 'blocks',
+        options: [{ label: 'Keep' }, { label: 'Raise', detail: 'to 5' }],
+        suggested: 0,
+        cites: [{ anchor: 'invites', note: 'day 1' }],
+      },
+    ],
+    author: 'Claude',
+  };
+
+  it('accepts a full deck', () => {
+    const r = validateFocusInput(good);
+    expect(r.ok).toBe(true);
+    if (r.ok) expect(r.value.decisions[0].options[1].detail).toBe('to 5');
+  });
+
+  it.each([
+    [{ ...good, filePath: '' }, /filePath/],
+    [{ ...good, decisions: [] }, /decisions must have 1 to 30/],
+    [{ ...good, decisions: Array.from({ length: 31 }, () => good.decisions[0]) }, /1 to 30/],
+    [
+      { ...good, decisions: [{ ...good.decisions[0], options: [{ label: 'a' }] }] },
+      /options must have 2 to 4/,
+    ],
+    [{ ...good, decisions: [{ ...good.decisions[0], suggested: 5 }] }, /suggested/],
+    [{ ...good, decisions: [{ ...good.decisions[0], stakes: 'big' }] }, /stakes/],
+    [{ ...good, decisions: [{ ...good.decisions[0], why: '' }] }, /why/],
+    [
+      { ...good, decisions: [{ ...good.decisions[0], cites: [{ note: 'x' }] }] },
+      /cites\[0\].anchor/,
+    ],
+    [{ ...good, author: 3 }, /author/],
+  ])('rejects %j', (input, re) => {
+    const r = validateFocusInput(input);
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error).toMatch(re);
   });
 });
