@@ -16,6 +16,8 @@ import { getEffectiveStatus, type MdComment } from '../types';
  *     who resolves an agent ask via the sidebar (without typing a reply) has
  *     deliberately closed the question; surfacing it as "pending" would be
  *     wrong.
+ *   - `decision` absent: mdr_focus decisions have their own surface and
+ *     their own send action.
  *
  * Comments authored by older code that did not stamp `expectsReply` are not
  * surfaced as asks (safe default — no spurious toasts).
@@ -31,6 +33,7 @@ export function selectAgentAsks(
       c.expectsReply === true &&
       c.sessionId === activeSessionId &&
       (!c.replies || c.replies.length === 0) &&
+      c.decision === undefined &&
       getEffectiveStatus(c) === 'open',
   );
 }

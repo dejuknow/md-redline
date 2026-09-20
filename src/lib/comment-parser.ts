@@ -4,6 +4,8 @@ import {
   type MdComment,
   type ParseResult,
   type CommentReply,
+  type DecisionSpec,
+  type Verdict,
 } from '../types';
 import { randomId } from './random-id';
 import { unified } from 'unified';
@@ -1097,6 +1099,8 @@ export interface InsertCommentExtras {
    *  the marker is a fire-and-forget mdr_comment comment with no toast. */
   expectsReply?: boolean;
   sessionId?: string;
+  /** Present on mdr_focus decision markers. Stored verbatim. */
+  decision?: DecisionSpec;
   /**
    * For a selection made in the rendered view, the source ranges of the HTML
    * comments that view hides (findHiddenHtmlComments); see
@@ -1250,6 +1254,7 @@ export function insertComment(
     ...(extras?.agentInitiated ? { agentInitiated: true } : {}),
     ...(extras?.expectsReply ? { expectsReply: true } : {}),
     ...(extras?.sessionId ? { sessionId: extras.sessionId } : {}),
+    ...(extras?.decision ? { decision: extras.decision } : {}),
   };
 
   // Find the anchor text in the CLEAN markdown (no comment markers),
@@ -1660,6 +1665,42 @@ export function appendReply(
     return { type: 'replace', comment: next };
   });
   return found ? result : content;
+}
+
+/**
+ * Record the user's verdict on a decision marker. The verdict lives on one
+ * reply (the one carrying `verdict`); choosing again replaces that reply so a
+ * marker never holds two verdicts. Unlike addReply/appendReply this does NOT
+ * clear `expectsReply`: a deck stays pending until the user sends it.
+ * Returns the input unchanged when the comment is not found.
+ */
+export function setVerdict(
+  rawMarkdown: string,
+  commentId: string,
+  verdict: Verdict,
+  note: string,
+  author: string = 'User',
+): string {
+  let found = false;
+  const result = transformCommentMarkers(rawMarkdown, (comment) => {
+    if (comment?.id !== commentId) return { type: 'keep' };
+    found = true;
+    const existing = comment.replies ?? [];
+    const slot = existing.findIndex((r) => r.verdict !== undefined);
+    const reply: CommentReply = {
+      id: slot >= 0 ? existing[slot].id : randomId(),
+      text: note,
+      author,
+      timestamp: new Date().toISOString(),
+      // The reader's own answer, written from mdr's UI, same as addReply.
+      agent: false,
+      verdict,
+    };
+    const replies =
+      slot >= 0 ? existing.map((r, i) => (i === slot ? reply : r)) : [...existing, reply];
+    return { type: 'replace', comment: { ...comment, replies } };
+  });
+  return found ? result : rawMarkdown;
 }
 
 export function editReply(

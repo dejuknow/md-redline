@@ -31,6 +31,7 @@ import {
   resolveAnchorOffset,
   canPlaceAnchor,
   recoverAnchorAtOffset,
+  setVerdict,
 } from './comment-parser';
 import type { MdComment } from '../types';
 import { getEffectiveStatus } from '../types';
@@ -4610,5 +4611,53 @@ describe('strikethrough and list markers match the renderer (#200)', () => {
     const md = '~~Status: draft and pending review~~';
     const comments = [{ id: 'a', anchor: '~~Status: draft' }] as MdComment[];
     expect(detectMissingAnchors(md, comments).has('a')).toBe(false);
+  });
+});
+
+describe('setVerdict', () => {
+  const marker =
+    '<!-- @comment{"id":"d1","anchor":"cap at 3","text":"Cap?","author":"Claude","timestamp":"t","agentInitiated":true,"expectsReply":true,"sessionId":"s1","decision":{"why":"w","stakes":"blocks","options":[{"label":"Keep"},{"label":"Raise"}]}} -->';
+  const doc = `# Spec\n\n${marker}cap at 3 seats.\n`;
+
+  it('appends a verdict reply and keeps expectsReply', () => {
+    const out = setVerdict(doc, 'd1', { option: 1 }, 'go to 5', 'Dennis');
+    const c = parseComments(out).comments[0];
+    expect(c.expectsReply).toBe(true);
+    expect(c.decision?.options).toHaveLength(2);
+    expect(c.replies).toHaveLength(1);
+    expect(c.replies?.[0].verdict).toEqual({ option: 1 });
+    expect(c.replies?.[0].text).toBe('go to 5');
+    expect(c.replies?.[0].author).toBe('Dennis');
+  });
+
+  it('replaces the existing verdict reply instead of appending a second one', () => {
+    const once = setVerdict(doc, 'd1', { option: 1 }, 'first', 'Dennis');
+    const twice = setVerdict(once, 'd1', { discuss: true }, 'talk', 'Dennis');
+    const c = parseComments(twice).comments[0];
+    expect(c.replies).toHaveLength(1);
+    expect(c.replies?.[0].verdict).toEqual({ discuss: true });
+    expect(c.replies?.[0].text).toBe('talk');
+  });
+
+  it('leaves agent replies alone and returns input unchanged for an unknown id', () => {
+    const withAgent = appendReply(doc, 'd1', {
+      id: 'r-agent',
+      text: 'context',
+      author: 'Claude',
+      timestamp: 't',
+    });
+    const out = setVerdict(withAgent, 'd1', { option: 0 }, '', 'Dennis');
+    const c = parseComments(out).comments[0];
+    expect(c.replies?.map((r) => r.id)).toContain('r-agent');
+    expect(c.replies).toHaveLength(2);
+    expect(setVerdict(doc, 'nope', { option: 0 }, '', 'Dennis')).toBe(doc);
+  });
+
+  it('round-trips decision and verdict through serializeComment', () => {
+    const out = setVerdict(doc, 'd1', { option: 0 }, 'ok', 'Dennis');
+    const c = parseComments(out).comments[0];
+    const again = parseComments(serializeComment(c) + 'cap at 3').comments[0];
+    expect(again.decision).toEqual(c.decision);
+    expect(again.replies?.[0].verdict).toEqual({ option: 0 });
   });
 });

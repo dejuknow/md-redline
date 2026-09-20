@@ -11,6 +11,7 @@ export interface CommentReply {
    * back to comparing author names.
    */
   agent?: boolean;
+  verdict?: Verdict;
 }
 
 export type CommentStatus = 'open' | 'resolved';
@@ -75,6 +76,7 @@ export interface MdComment {
   expectsReply?: boolean;
   /** Review session that owns this agent comment. Used for reply routing. */
   sessionId?: string;
+  decision?: DecisionSpec;
 }
 
 /**
@@ -137,4 +139,59 @@ export interface CommentDraft {
    * however the file reads now.
    */
   failed?: boolean;
+}
+
+export type DecisionStakes = 'blocks' | 'shapes' | 'minor';
+
+export interface DecisionOption {
+  label: string;
+  detail?: string;
+}
+
+export interface DecisionCite {
+  anchor: string;
+  note?: string;
+}
+
+/**
+ * The agent-authored part of a decision marker (mdr_focus). The question
+ * itself lives in `text` so a viewer that knows nothing about decisions
+ * still shows a sensible comment.
+ */
+export interface DecisionSpec {
+  why: string;
+  stakes: DecisionStakes;
+  options: DecisionOption[];
+  suggested?: number;
+  cites?: DecisionCite[];
+}
+
+/** The user's answer to a decision, stored on one reply of the marker. */
+export type Verdict = { option: number } | { discuss: true };
+
+export function isDecision(c: MdComment): c is MdComment & { decision: DecisionSpec } {
+  return (
+    c.decision !== undefined &&
+    c.decision !== null &&
+    typeof c.decision === 'object' &&
+    Array.isArray(c.decision.options)
+  );
+}
+
+/**
+ * The verdict reply of a decision marker: the last reply that carries a
+ * `verdict`. Agent replies (from mdr_comment) have none and are ignored, so
+ * a Discuss round-trip cannot masquerade as an answer.
+ */
+export function decisionVerdict(
+  c: MdComment,
+): { verdict: Verdict; note: string; replyId: string } | null {
+  const replies = c.replies ?? [];
+  for (let i = replies.length - 1; i >= 0; i--) {
+    const r = replies[i];
+    if (r.verdict && typeof r.verdict === 'object') {
+      return { verdict: r.verdict, note: r.text, replyId: r.id };
+    }
+  }
+  return null;
 }
