@@ -21,7 +21,7 @@ import {
   writePortFile,
   type CreateAppOptions,
 } from './index';
-import { addReply, insertComment, parseComments } from '../src/lib/comment-parser';
+import { addReply, insertComment, parseComments, setVerdict } from '../src/lib/comment-parser';
 import { DEFAULT_ENABLE_RESOLVE } from '../src/lib/settings';
 import { handleReviewToolCall } from './mcp-stdio/handler';
 
@@ -3110,6 +3110,99 @@ describe('POST /api/review-sessions/:id/agent-comments', () => {
     expect(reviewSessions.getPendingAsks(sessionId).map((a) => a.askId)).toEqual([askId]);
     const asks = await testApp.request(`/api/review-sessions/${sessionId}/asks`);
     expect(await asks.json()).toEqual({ asks: [{ askId, kind: 'focus', commentIds: ['d1'] }] });
+  });
+
+  it('keeps a deck and its verdicts when the session is aborted, and still drops a plain ask', async () => {
+    // A deck's markers are the user's own work: the agent's decision spec
+    // plus whatever verdicts the user has recorded. An abort (tab closed,
+    // heartbeat sweep, Cancel) must not take those out of the file the way
+    // it takes out a plain ask's throwaway question.
+    const tmp = await realpath(await mkdtemp(join(tmpdir(), 'mdr-focus-abort-')));
+    const deckFile = join(tmp, 'deck.md');
+    const askFile = join(tmp, 'ask.md');
+    await writeFile(deckFile, '# Title\n\nThe cap is 3 seats.\n', 'utf8');
+    await writeFile(askFile, '# Title\n\nAn anchor sentence.\n', 'utf8');
+    const { app: testApp } = await buildTestApp({ allowedRoots: [tmp] });
+    const newSession = async (filePath: string) => {
+      const create = await testApp.request('/api/review-sessions', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ filePaths: [filePath], origin: 'agent' }),
+      });
+      expect(create.status).toBe(201);
+      return ((await create.json()) as { sessionId: string }).sessionId;
+    };
+
+    const deckSession = await newSession(deckFile);
+    const focus = await testApp.request(`/api/review-sessions/${deckSession}/focus`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        filePath: deckFile,
+        author: 'Claude',
+        decisions: [
+          {
+            anchor: 'cap is 3 seats',
+            question: 'Cap at 3?',
+            why: 'Only conversion lever.',
+            stakes: 'blocks',
+            options: [{ label: 'Keep' }, { label: 'Raise' }],
+          },
+        ],
+      }),
+    });
+    expect(focus.status).toBe(201);
+    const { commentIds } = (await focus.json()) as { commentIds: string[] };
+    // The user answers one decision, the way the deck does on disk.
+    await writeFile(
+      deckFile,
+      setVerdict(
+        await readFile(deckFile, 'utf8'),
+        commentIds[0],
+        { option: 1 },
+        'go to 5',
+        'Dennis',
+      ),
+      'utf8',
+    );
+
+    // A plain ask, in its own session: one session holds one pending ask.
+    const askSession = await newSession(askFile);
+    const plain = await testApp.request(`/api/review-sessions/${askSession}/agent-comments`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ questions: [{ filePath: askFile, anchor: 'An anchor', text: 'q?' }] }),
+    });
+    expect(plain.status).toBe(201);
+
+    for (const id of [deckSession, askSession]) {
+      const abort = await testApp.request(`/api/review-sessions/${id}/abort`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+      });
+      expect(abort.status).toBe(200);
+    }
+
+    // Both ask-closing paths are fire-and-forget, so poll for the settled state.
+    let deckAfter = '';
+    let askAfter = '';
+    for (let attempt = 0; attempt < 40; attempt++) {
+      deckAfter = await readFile(deckFile, 'utf8');
+      askAfter = await readFile(askFile, 'utf8');
+      if (!deckAfter.includes('"expectsReply":true') && !askAfter.includes('@comment')) break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    expect(deckAfter).toMatch(/@comment/);
+    expect(deckAfter).toContain('"decision"');
+    expect(deckAfter).toContain('"verdict":{"option":1}');
+    expect(deckAfter).not.toMatch(/"expectsReply":true/);
+    const marker = parseComments(deckAfter).comments.find((c) => c.id === commentIds[0]);
+    expect(marker?.decision?.options).toHaveLength(2);
+    expect(marker?.replies?.[0].verdict).toEqual({ option: 1 });
+    // A plain ask keeps today's behaviour: the marker comes back out.
+    expect(askAfter).not.toMatch(/@comment/);
+
+    await rm(tmp, { recursive: true, force: true });
   });
 });
 

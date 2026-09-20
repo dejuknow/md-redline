@@ -487,16 +487,38 @@ export function createAppFull(options: CreateAppOptions = {}) {
   const reviewSessions = new ReviewSessionStore();
   const baselines = new BaselineStore();
 
+  // A session can end while asks are still open (heartbeat sweep, abort,
+  // finish). Plain asks are throwaway questions, so their markers go. A
+  // focus deck is not: its markers carry the agent's decision spec and the
+  // user's verdicts, which are the user's own work. Deleting those on an
+  // abort would silently eat answers the user typed, so a deck gets the
+  // same treatment as the Done path: keep the markers, drop the pending
+  // flag.
   reviewSessions.setOnSessionAborted((_sessionId, asks) => {
-    void cleanupAgentMarkers(asks).catch((err) => {
-      console.warn('[review-session] agent marker cleanup failed:', err);
-    });
+    const plain = asks.filter((a) => a.kind !== 'focus');
+    const decks = asks.filter((a) => a.kind === 'focus');
+    if (plain.length > 0) {
+      void cleanupAgentMarkers(plain).catch((err) => {
+        console.warn('[review-session] agent marker cleanup failed:', err);
+      });
+    }
+    if (decks.length > 0) clearExpectsReply(decks);
   });
 
   // On the Done-without-reply path, preserve the markers but clear the
   // expectsReply flag so the on-disk JSON accurately reflects "asked,
   // closed without reply" rather than "still pending."
   reviewSessions.setOnAsksClosedOnDone((_sessionId, asks) => {
+    clearExpectsReply(asks);
+  });
+
+  /**
+   * Strip `expectsReply` from the markers of the given asks, leaving the
+   * markers (and any replies or verdicts on them) in place. Used by both
+   * ask-closing paths that preserve the record: Done-without-reply, and a
+   * focus deck whose session ended before the user sent it.
+   */
+  function clearExpectsReply(asks: PendingAsk[]): void {
     const byFile = new Map<string, string[]>();
     for (const ask of asks) {
       for (const q of ask.questions) {
@@ -529,7 +551,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
     ).catch(() => {
       /* per-file errors already logged */
     });
-  });
+  }
 
   async function cleanupAgentMarkers(asks: PendingAsk[]): Promise<void> {
     const byFile = new Map<string, string[]>();
