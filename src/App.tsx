@@ -1574,9 +1574,12 @@ export default function App() {
   // Total and answered decision-marker counts per session, across every open
   // tab (not just the active file): mirrors agentNamesBySession above so the
   // banner row, the toast, and the tab title can show a pending deck before
-  // its tab is even focused.
+  // its tab is even focused. `filePath` is the first of the session's files
+  // that actually holds decision markers (a session can review more than
+  // one file, and the markers need not be in the first one), so a click on
+  // the banner's Focus button knows which tab to switch to.
   const decisionCountsBySession = useMemo(() => {
-    const map = new Map<string, { total: number; answered: number }>();
+    const map = new Map<string, { total: number; answered: number; filePath: string }>();
     if (reviewSessions.length === 0) return map;
 
     const commentsByFile = new Map<string, typeof comments>();
@@ -1593,15 +1596,19 @@ export default function App() {
     for (const session of reviewSessions) {
       let total = 0;
       let answered = 0;
-      for (const filePath of session.filePaths) {
-        const fileParsedComments = commentsByFile.get(filePath);
+      let filePath: string | undefined;
+      for (const path of session.filePaths) {
+        const fileParsedComments = commentsByFile.get(path);
         if (!fileParsedComments) continue;
-        for (const c of selectDecisions(fileParsedComments, session.id)) {
+        const decisions = selectDecisions(fileParsedComments, session.id);
+        if (decisions.length === 0) continue;
+        if (filePath === undefined) filePath = path;
+        for (const c of decisions) {
           total += 1;
           if (decisionVerdict(c) !== null) answered += 1;
         }
       }
-      if (total > 0) map.set(session.id, { total, answered });
+      if (total > 0 && filePath) map.set(session.id, { total, answered, filePath });
     }
     return map;
   }, [reviewSessions, comments, tabs, activeFilePath]);
@@ -1712,16 +1719,26 @@ export default function App() {
     return sectionLabel(root, findCommentMark(root, commentId));
   }, []);
 
+  // Decision ids the toast below has already announced (or that never
+  // needed announcing because the tab auto-entered them), for the browser
+  // tab's lifetime.
+  const announcedDecisionIdsRef = useRef<Set<string>>(new Set());
+
   // A tab opened by mdr_focus (?review=<id> in the URL) lands straight in
   // Focus. Any other route to a deck (already-open file, banner, rail) is
-  // an explicit click, so this fires once and only for the URL case.
+  // an explicit click, so this fires once and only for the URL case. Its
+  // deck's ids are marked announced first, so the toast effect below never
+  // fires for a deck the tab is opening straight into.
   const autoEnteredRef = useRef(false);
   useEffect(() => {
     if (autoEnteredRef.current || !focusDeckAvailable) return;
     if (!new URLSearchParams(window.location.search).get('review')) return;
     autoEnteredRef.current = true;
+    if (focusDeck) {
+      for (const d of focusDeck.decisions) announcedDecisionIdsRef.current.add(d.id);
+    }
     enterFocusDeck();
-  }, [focusDeckAvailable, enterFocusDeck]);
+  }, [focusDeckAvailable, focusDeck, enterFocusDeck]);
 
   // Jump to a session's first pending agent question, switching tabs first
   // when the question lives on a non-active file.
@@ -1743,56 +1760,36 @@ export default function App() {
 
   // The banner row's Focus button acts on the session named in the row,
   // which may not be the active file's. Entering Focus shows the active
-  // file's deck, so a click on another session's row switches to that
-  // session's first tab first, the same way handleJumpToAsk does for a
-  // pending question.
+  // file's deck, so a click on another session's row switches first to the
+  // file that actually holds that session's decisions (decisionCountsBySession
+  // records it, since a session can review more than one file), the same way
+  // handleJumpToAsk switches tabs for a pending question.
   const requestEnterFocusDeck = useCallback(
     (sessionId: string) => {
       if (sessionId === activeSession?.id) {
         enterFocusDeck();
         return;
       }
-      const target = reviewSessions.find((s) => s.id === sessionId);
-      if (!target) return;
-      switchTab(target.filePaths[0]);
+      const filePath = decisionCountsBySession.get(sessionId)?.filePath;
+      if (!filePath) return;
+      switchTab(filePath);
       // Let the tab's comments render before the deck (derived from them) is
       // asked to open.
       setTimeout(() => enterFocusDeck(), 150);
     },
-    [activeSession, reviewSessions, switchTab, enterFocusDeck],
+    [activeSession, decisionCountsBySession, switchTab, enterFocusDeck],
   );
 
-  const doSendFocusDeck = useCallback(() => {
-    void sendFocusDeck().then((r) =>
-      r.ok ? handleDeckSent(r.decided, r.skipped) : showToast(`Send failed: ${r.error}`, 'error'),
-    );
-  }, [sendFocusDeck, handleDeckSent, showToast]);
-
-  // Unlike entering, sending needs the actual sendFocusDeck bound to the
-  // session doing the sending: that binding only exists once the session is
-  // active, and switchTab's effect has not landed yet when a banner row for
-  // another tab is clicked. The pending id is carried by a ref and picked up
-  // by the effect below once activeSession catches up to it.
-  const pendingSendSessionRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (pendingSendSessionRef.current && pendingSendSessionRef.current === activeSession?.id) {
-      pendingSendSessionRef.current = null;
-      doSendFocusDeck();
-    }
-  }, [activeSession, doSendFocusDeck]);
-
+  // Sending, unlike entering, needs no tab switch: the server sends by
+  // session id and reads verdicts from disk, so sendFocusDeck takes an
+  // explicit override and can send a deck that is not the active file's.
   const performSendFocusDeck = useCallback(
     (sessionId: string) => {
-      if (sessionId === activeSession?.id) {
-        doSendFocusDeck();
-        return;
-      }
-      const target = reviewSessions.find((s) => s.id === sessionId);
-      if (!target) return;
-      pendingSendSessionRef.current = sessionId;
-      switchTab(target.filePaths[0]);
+      void sendFocusDeck(sessionId).then((r) =>
+        r.ok ? handleDeckSent(r.decided, r.skipped) : showToast(`Send failed: ${r.error}`, 'error'),
+      );
     },
-    [activeSession, reviewSessions, switchTab, doSendFocusDeck],
+    [sendFocusDeck, handleDeckSent, showToast],
   );
 
   // Shared by the two out-of-card send paths: the banner's Send now and the
@@ -1849,21 +1846,23 @@ export default function App() {
     document.title = parts.length > 0 ? `(${parts.join(', ')}) ${base}` : base;
   }, [pendingAsksBySession, decisionCountsBySession, activeFilePath]);
 
-  // Announce a deck that arrives while the file is already open. A tab the
-  // tool opened enters Focus by itself (see the ?review= effect), so this
-  // only fires when the count goes from 0 to something and Focus is closed.
-  const lastDeckSizeRef = useRef(0);
+  // Announce a deck's decisions the first time each one is seen, for the
+  // browser tab's lifetime, tracked by id (announcedDecisionIdsRef above),
+  // not by count, so switching away and back to the same file never re-toasts
+  // it, and switching straight from one file's deck to a different file's
+  // deck still announces the new one. Only fires while Focus is closed; the
+  // auto-enter effect above seeds this same set for a deck it opens straight
+  // into, so the two never double up.
   useEffect(() => {
-    const size = focusDeck?.decisions.length ?? 0;
-    const was = lastDeckSizeRef.current;
-    lastDeckSizeRef.current = size;
-    if (was === 0 && size > 0 && !focusDeckOpen && !autoEnteredRef.current) {
-      showToast(
-        `${focusDeck?.agentName ?? 'Agent'} is asking for your focus on ${size} decision${size === 1 ? '' : 's'}`,
-        'info',
-        { label: 'Focus', onClick: enterFocusDeck },
-      );
-    }
+    if (!focusDeck || focusDeckOpen) return;
+    const unseen = focusDeck.decisions.filter((d) => !announcedDecisionIdsRef.current.has(d.id));
+    if (unseen.length === 0) return;
+    for (const d of unseen) announcedDecisionIdsRef.current.add(d.id);
+    showToast(
+      `${focusDeck.agentName} is asking for your focus on ${unseen.length} decision${unseen.length === 1 ? '' : 's'}`,
+      'info',
+      { label: 'Focus', onClick: enterFocusDeck },
+    );
   }, [focusDeck, focusDeckOpen, showToast, enterFocusDeck]);
 
   // Toast on new agent ask (debounced). `lastSeenAskIdsRef` accumulates all

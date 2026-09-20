@@ -34,10 +34,11 @@ export function DecisionRailCard({
   return (
     <div
       ref={divRef}
+      tabIndex={-1}
       data-comment-card-id={comment.id}
       data-decision-rail-card
       onClick={() => onActivate(comment.id)}
-      className={`rounded-lg border px-3 py-2 text-sm cursor-pointer ${active ? 'border-primary bg-primary-bg' : 'border-border bg-surface'}`}
+      className={`outline-none rounded-lg border px-3 py-2 text-sm cursor-pointer focus-visible:ring-2 focus-visible:ring-primary-ring ${active ? 'border-primary bg-primary-bg' : 'border-border bg-surface'}`}
     >
       <div className="flex items-center justify-between text-[10px] uppercase tracking-wide text-content-muted">
         <span>{comment.author}</span>

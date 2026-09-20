@@ -106,6 +106,20 @@ describe('useFocusDeck', () => {
     );
   });
 
+  it('send with a session id override posts to that session, not the hook session', async () => {
+    fetchMock.mockResolvedValue({ ok: true, json: async () => ({ ok: true }) });
+    const { result } = renderHook(() =>
+      useFocusDeck({ session, comments: [decision('d1', 1)], agentName: 'Claude' }),
+    );
+    await act(async () => {
+      await result.current.send('s9');
+    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/review-sessions/s9/decisions/send',
+      expect.objectContaining({ method: 'POST' }),
+    );
+  });
+
   it('keeps the same deck reference across an unchanged 5s poll', async () => {
     vi.useFakeTimers();
     fetchMock.mockResolvedValue({

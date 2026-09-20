@@ -34,6 +34,7 @@ describe('DecisionRailCard', () => {
     expect(screen.getByText('Shapes scope')).toBeInTheDocument();
     expect(screen.getByText('Unanswered')).toBeInTheDocument();
     expect(screen.getByText('Claude')).toBeInTheDocument();
+    expect(document.querySelector('[data-decision-rail-card]')).toHaveAttribute('tabindex', '-1');
     fireEvent.click(screen.getByRole('button', { name: 'Open in focus' }));
     expect(onOpenFocus).toHaveBeenCalledWith('d1');
   });

@@ -87,23 +87,31 @@ export function useFocusDeck(args: {
     };
   }, [sessionId, hasDecisions, pending, ask, agentName]);
 
-  const send = useCallback(async () => {
-    if (!sessionId) return { ok: false as const, error: 'No session' };
-    try {
-      const res = await fetch(`/api/review-sessions/${sessionId}/decisions/send`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-      });
-      if (!res.ok) {
-        const body = (await res.json().catch(() => ({}))) as { error?: string };
-        return { ok: false as const, error: body.error ?? `HTTP ${res.status}` };
+  // Takes an optional session id override so a caller can send a deck that
+  // is not the hook's own (active) session: the server sends by session id
+  // and reads verdicts from disk, so no local deck state for that session is
+  // needed to do it.
+  const send = useCallback(
+    async (targetSessionId?: string) => {
+      const id = targetSessionId ?? sessionId;
+      if (!id) return { ok: false as const, error: 'No session' };
+      try {
+        const res = await fetch(`/api/review-sessions/${id}/decisions/send`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+        });
+        if (!res.ok) {
+          const body = (await res.json().catch(() => ({}))) as { error?: string };
+          return { ok: false as const, error: body.error ?? `HTTP ${res.status}` };
+        }
+        const body = (await res.json()) as { decided: number; skipped: number };
+        return { ok: true as const, decided: body.decided, skipped: body.skipped };
+      } catch (err) {
+        return { ok: false as const, error: err instanceof Error ? err.message : 'network error' };
       }
-      const body = (await res.json()) as { decided: number; skipped: number };
-      return { ok: true as const, decided: body.decided, skipped: body.skipped };
-    } catch (err) {
-      return { ok: false as const, error: err instanceof Error ? err.message : 'network error' };
-    }
-  }, [sessionId]);
+    },
+    [sessionId],
+  );
 
   return { deck, send };
 }
