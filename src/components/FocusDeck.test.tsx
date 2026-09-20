@@ -157,6 +157,18 @@ describe('FocusDeck', () => {
     fireEvent.keyDown(document, { key: 'o' });
     expect(p.onToggleFullDocument).toHaveBeenCalledTimes(2);
   });
+
+  it('keysActive false ignores every key, including Escape and o', () => {
+    const p = props({ fullDocument: true, keysActive: false });
+    render(<FocusDeck {...p} />);
+    fireEvent.keyDown(document, { key: '2' });
+    fireEvent.keyDown(document, { key: 'n' });
+    fireEvent.keyDown(document, { key: 'Escape' });
+    fireEvent.keyDown(document, { key: 'o' });
+    expect(p.onPick).not.toHaveBeenCalled();
+    expect(p.onToggleFullDocument).not.toHaveBeenCalled();
+    expect(screen.getByRole('heading', { name: 'Q d1' })).toBeInTheDocument();
+  });
 });
 
 describe('useFocusDocFraction', () => {

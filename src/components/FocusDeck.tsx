@@ -21,6 +21,14 @@ export interface FocusDeckProps {
   fullDocument: boolean;
   onToggleFullDocument: () => void;
   showToast: ShowToast;
+  /**
+   * False suspends the deck's document keydown listener. The narrow drawer
+   * keeps this column mounted (so its cursor and drafts survive) but hides it
+   * behind the document tab; without this gate the hidden column still owns
+   * the letter keys, and typing while reading the document writes a verdict
+   * to a card nobody can see. Defaults to true.
+   */
+  keysActive?: boolean;
 }
 
 function isTyping(): boolean {
@@ -50,6 +58,7 @@ export function FocusDeck({
   fullDocument,
   onToggleFullDocument,
   showToast,
+  keysActive = true,
 }: FocusDeckProps) {
   // Skipped ids go to the end, in the order they were skipped.
   const [skipped, setSkipped] = useState<string[]>([]);
@@ -101,6 +110,7 @@ export function FocusDeck({
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
+      if (!keysActive) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === 'Escape') {
         if (fullDocument) {
@@ -146,7 +156,18 @@ export function FocusDeck({
     };
     document.addEventListener('keydown', handler);
     return () => document.removeEventListener('keydown', handler);
-  }, [current, summary, drafts, next, prev, skip, onPick, fullDocument, onToggleFullDocument]);
+  }, [
+    current,
+    summary,
+    drafts,
+    next,
+    prev,
+    skip,
+    onPick,
+    fullDocument,
+    onToggleFullDocument,
+    keysActive,
+  ]);
 
   const answered = ordered.filter((d) => decisionVerdict(d) !== null).length;
   const sendLabel = `Send ${answered} decision${answered === 1 ? '' : 's'}`;
