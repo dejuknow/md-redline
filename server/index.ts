@@ -25,6 +25,7 @@ import { atomicWriteFile } from './fs-retry';
 import { injectSvgDimensions } from './svg-dimensions';
 import { ReviewSessionStore, type PendingAsk } from './review-sessions';
 import { deliverInlineAskReplies, registerReviewSessionRoutes } from './routes/review-sessions';
+import { registerFocusRoutes } from './routes/focus';
 import { BaselineStore } from './baselines';
 import { registerBaselineRoutes } from './routes/baselines';
 import {
@@ -666,6 +667,28 @@ export function createAppFull(options: CreateAppOptions = {}) {
     });
   }
 
+  // Combined read-modify-write under the per-file lock. `transform` may
+  // return null to signal "no write needed" (apply detected a failure
+  // condition the caller will handle). If `transform` throws (e.g. parser
+  // corruption on a malformed marker), wrap with the path so the route sees
+  // a typed error rather than a generic 500 with no context. Shared by every
+  // route registration below so there is one write path to reason about.
+  const transformFile = (resolved: string, transform: (current: string) => string | null) =>
+    withFileLock(resolved, async () => {
+      const original = await fsPromises.readFile(resolved, 'utf8');
+      let updated: string | null;
+      try {
+        updated = transform(original);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new Error(`transformFile callback failed for ${resolved}: ${msg}`);
+      }
+      if (updated !== null && updated !== original) {
+        await atomicWriteFile(resolved, updated);
+      }
+      return { original, updated };
+    });
+
   registerReviewSessionRoutes(app, reviewSessions, {
     resolveAndValidate,
     // The reader's saved setting, so an agent that does not name a mode is
@@ -681,26 +704,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
         return DEFAULT_ENABLE_RESOLVE;
       }
     },
-    // Combined read-modify-write under the per-file lock. `transform` may
-    // return null to signal "no write needed" (apply detected a failure
-    // condition the caller will handle). If `transform` throws (e.g. parser
-    // corruption on a malformed marker), wrap with the path so the route
-    // sees a typed error rather than a generic 500 with no context.
-    transformFile: (resolved, transform) =>
-      withFileLock(resolved, async () => {
-        const original = await fsPromises.readFile(resolved, 'utf8');
-        let updated: string | null;
-        try {
-          updated = transform(original);
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          throw new Error(`transformFile callback failed for ${resolved}: ${msg}`);
-        }
-        if (updated !== null && updated !== original) {
-          await atomicWriteFile(resolved, updated);
-        }
-        return { original, updated };
-      }),
+    transformFile,
     // Used by the reply-cleanup path which is best-effort and racing-tolerant.
     readFileText: (p) => fsPromises.readFile(p, 'utf8'),
     writeFileText: (p, content) => withFileLock(p, () => atomicWriteFile(p, content)),
@@ -708,6 +712,13 @@ export function createAppFull(options: CreateAppOptions = {}) {
   });
 
   registerBaselineRoutes(app, baselines, { resolveAndValidate });
+
+  registerFocusRoutes(app, reviewSessions, {
+    resolveAndValidate,
+    readFileText: (p) => fsPromises.readFile(p, 'utf8'),
+    transformFile,
+    notifyFileChanged,
+  });
 
   app.get('/api/config', (c) => {
     return c.json({ initialFile, initialDir, homeDir });
