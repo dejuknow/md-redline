@@ -548,6 +548,20 @@ function PendingAskChip({ count, onJump }: { count: number; onJump?: () => void 
 }
 
 /**
+ * What End review does to a deck that has not been sent. /agent-done aborts
+ * the pending ask with no_reply, so the agent hears nothing about the
+ * answers: the copy points at Send now rather than promising a report.
+ */
+function endReviewMessage(answered: number, total: number): string {
+  const it = answered === 1 ? 'it' : 'them';
+  const stay = answered === 1 ? 'answer stays' : 'answers stay';
+  return (
+    `You answered ${answered} of ${total}. Ending the review tells the agent nothing about ${it}; ` +
+    `your ${stay} in the file. Use Send now to deliver ${it}.`
+  );
+}
+
+/**
  * Agent-origin banner row. Owns its own 5s ticking timer so the spinner-vs-dot
  * transition stays correct without forcing a re-render of every other banner.
  * Mounting this component is the gate that creates the timer — when no
@@ -688,7 +702,7 @@ function AgentSessionRow({
         <ConfirmDialog
           open={confirmEndReview}
           title="End review?"
-          message={`${deck.answered} of ${deck.total} decided; the ${deck.total - deck.answered} others will be reported as unanswered.`}
+          message={endReviewMessage(deck.answered, deck.total)}
           confirmLabel="End review"
           onConfirm={() => {
             setConfirmEndReview(false);

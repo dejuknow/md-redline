@@ -1509,7 +1509,7 @@ describe('focus deck row', () => {
     expect(onSendDecisions).toHaveBeenCalledWith(agentSession().id);
   });
 
-  it('End review with a deck pending names the counts in the confirm', () => {
+  it('End review with a deck pending says the agent hears nothing about it', () => {
     render(
       <ReviewBanner
         sessions={[agentSession()]}
@@ -1521,8 +1521,13 @@ describe('focus deck row', () => {
       />,
     );
     fireEvent.click(screen.getByRole('button', { name: /End review/ }));
+    // /agent-done aborts the deck with no_reply, so the confirm must not
+    // promise the unanswered ones get reported: nothing is sent at all.
     expect(
-      screen.getByText(/7 of 11 decided; the 4 others will be reported as unanswered/),
+      screen.getByText(
+        'You answered 7 of 11. Ending the review tells the agent nothing about them; your answers stay in the file. Use Send now to deliver them.',
+      ),
     ).toBeInTheDocument();
+    expect(screen.queryByText(/reported as unanswered/)).not.toBeInTheDocument();
   });
 });

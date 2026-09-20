@@ -2600,7 +2600,8 @@ document rather than as ordinary comment cards, one at a time
 - Once every card is answered or skipped, the banner's row relabels to
   `"{Agent} is waiting on N decisions · k answered."` with **Focus** and
   (once at least one card is answered) **Send now** buttons; **End review**
-  on a deck confirms first, naming how many will be reported unanswered.
+  on a deck confirms first, saying that ending tells the agent nothing about
+  the answers (they stay in the file) and pointing at **Send now**.
 
 **Layout.** The document area splits into two panes: the card column and the
 document pane, 60/40 by default (the document pane's fraction is persisted
