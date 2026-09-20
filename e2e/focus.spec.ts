@@ -182,4 +182,55 @@ test.describe('Focus', () => {
     await expect(page.locator('[data-comment-card-id]')).toHaveCount(1);
     await expect(page.getByRole('button', { name: 'Open in focus' })).toBeVisible();
   });
+
+  test('a deck from another session does not take over a tab already open', async ({
+    page,
+    request,
+    baseURL,
+  }) => {
+    fixtureDir = makeFixtureDir('stale-review');
+    const file = resolve(fixtureDir, 'spec.md');
+    writeFileSync(file, DOC, 'utf8');
+    // The tab is opened by one review, the way mdr_comment hands over a URL.
+    // That review then ends, leaving ?review=<id> in the address bar.
+    const first = await request.post(`${baseURL}/api/review-sessions`, {
+      data: { filePaths: [file], origin: 'agent', clientId: 'agent-one' },
+    });
+    const { sessionId: firstId } = (await first.json()) as { sessionId: string };
+    // ?review alone, the way mdr_comment hands it over: a ?file param would
+    // make the app clear the whole query string on load.
+    await page.goto(`/?review=${encodeURIComponent(firstId)}`);
+    await expect(page.getByRole('heading', { name: 'Spec' })).toBeVisible({ timeout: 10_000 });
+    await request.post(`${baseURL}/api/review-sessions/${firstId}/abort`, {
+      headers: { 'content-type': 'application/json' },
+    });
+
+    // A second agent opens a deck on the same file. The URL still names the
+    // first review, so this deck is offered rather than forced on screen.
+    const second = await request.post(`${baseURL}/api/review-sessions`, {
+      data: { filePaths: [file], origin: 'agent', clientId: 'agent-two' },
+    });
+    const { sessionId: secondId } = (await second.json()) as { sessionId: string };
+    const focus = await request.post(`${baseURL}/api/review-sessions/${secondId}/focus`, {
+      data: {
+        filePath: file,
+        decisions: [
+          {
+            anchor: 'capped at 3 seats',
+            question: 'Cap?',
+            why: 'w',
+            stakes: 'blocks',
+            options: [{ label: 'a' }, { label: 'b' }],
+          },
+        ],
+      },
+    });
+    expect(focus.status()).toBe(201);
+    await expect(page.getByText('Agent is asking for your focus on 1 decision.')).toBeVisible({
+      timeout: 15_000,
+    });
+    await expect(page.locator('[data-focus-deck]')).toBeHidden();
+    await page.getByRole('button', { name: 'Focus' }).first().click();
+    await expect(page.locator('[data-focus-deck]')).toBeVisible();
+  });
 });

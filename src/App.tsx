@@ -135,6 +135,14 @@ const NO_UNPAINTED_ANCHORS: ReadonlySet<string> = new Set<string>();
 const FOCUS_NARROW_QUERY = '(max-width: 900px)';
 
 /**
+ * How long after the tab opens a deck still counts as the one the tab was
+ * opened for. mdr_focus writes the deck and hands the user the URL in the
+ * same call, so it lands within a poll or two; a deck arriving later is a
+ * second one, and it gets offered rather than thrown over what is on screen.
+ */
+const FOCUS_AUTO_ENTER_WINDOW_MS = 10_000;
+
+/**
  * The painted highlight for one comment. A mark carries every comment id that
  * covers its passage in `data-comment-ids`, so the id is matched inside that
  * list rather than by an attribute selector.
@@ -1742,21 +1750,28 @@ export default function App() {
   // tab's lifetime.
   const announcedDecisionIdsRef = useRef<Set<string>>(new Set());
 
+  // When this tab was mounted, so a deck that arrives long after can be told
+  // apart from the one the tab was opened for.
+  const mountedAtRef = useRef(Date.now());
+
   // A tab opened by mdr_focus (?review=<id> in the URL) lands straight in
-  // Focus. Any other route to a deck (already-open file, banner, rail) is
-  // an explicit click, so this fires once and only for the URL case. Its
-  // deck's ids are marked announced first, so the toast effect below never
-  // fires for a deck the tab is opening straight into.
+  // Focus. Any other route to a deck (already-open file, banner, rail) is an
+  // explicit click. Two gates keep it to the opening case: the deck has to
+  // belong to the session named in the URL, and it has to show up while the
+  // tab is still opening. Otherwise a later mdr_focus on a tab that
+  // mdr_comment opened would take the layout away from what the user is
+  // reading. Its deck's ids are marked announced first, so the toast effect
+  // below never fires for a deck the tab is opening straight into.
   const autoEnteredRef = useRef(false);
   useEffect(() => {
-    if (autoEnteredRef.current || !focusDeckAvailable) return;
-    if (!new URLSearchParams(window.location.search).get('review')) return;
+    if (autoEnteredRef.current || !focusDeck) return;
+    const reviewParam = new URLSearchParams(window.location.search).get('review');
+    if (!reviewParam || reviewParam !== focusDeck.sessionId) return;
+    if (Date.now() - mountedAtRef.current > FOCUS_AUTO_ENTER_WINDOW_MS) return;
     autoEnteredRef.current = true;
-    if (focusDeck) {
-      for (const d of focusDeck.decisions) announcedDecisionIdsRef.current.add(d.id);
-    }
+    for (const d of focusDeck.decisions) announcedDecisionIdsRef.current.add(d.id);
     enterFocusDeck();
-  }, [focusDeckAvailable, focusDeck, enterFocusDeck]);
+  }, [focusDeck, enterFocusDeck]);
 
   // Jump to a session's first pending agent question, switching tabs first
   // when the question lives on a non-active file.
