@@ -1,0 +1,126 @@
+// @vitest-environment jsdom
+import '@testing-library/jest-dom/vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { render, screen, fireEvent, cleanup } from '@testing-library/react';
+import { DecisionCard } from './DecisionCard';
+import type { MdComment, DecisionSpec } from '../types';
+
+afterEach(() => cleanup());
+
+function make(over: Partial<MdComment> = {}): MdComment & { decision: DecisionSpec } {
+  return {
+    id: 'd1',
+    anchor: 'cap',
+    text: 'Cap at 3?',
+    author: 'Claude',
+    timestamp: 't',
+    agentInitiated: true,
+    expectsReply: true,
+    sessionId: 's1',
+    decision: {
+      why: 'Only lever.',
+      stakes: 'blocks',
+      options: [{ label: 'Keep', detail: 'smallest change' }, { label: 'Raise' }],
+      suggested: 0,
+    },
+    replies: [],
+    ...over,
+  } as MdComment & { decision: DecisionSpec };
+}
+
+function renderCard(over: Partial<React.ComponentProps<typeof DecisionCard>> = {}) {
+  const props = {
+    decision: make(),
+    index: 2,
+    total: 11,
+    sectionLabel: '§4 Pricing',
+    draftNote: '',
+    onPick: vi.fn(),
+    onDiscuss: vi.fn(),
+    onDraftNote: vi.fn(),
+    onPrev: vi.fn(),
+    onNext: vi.fn(),
+    onSkip: vi.fn(),
+    canPrev: true,
+    canNext: true,
+    ...over,
+  };
+  render(<DecisionCard {...props} />);
+  return props;
+}
+
+describe('DecisionCard', () => {
+  it('renders position, stakes, question, why, options with the suggested one marked', () => {
+    renderCard();
+    expect(screen.getByText('Decision 3 of 11 · §4 Pricing')).toBeInTheDocument();
+    expect(screen.getByText('Blocks launch')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Cap at 3?' })).toBeInTheDocument();
+    expect(screen.getByText('Only lever.')).toBeInTheDocument();
+    expect(screen.getByText('Suggested')).toBeInTheDocument();
+    expect(screen.getByText('smallest change')).toBeInTheDocument();
+    expect(screen.getAllByRole('radio')).toHaveLength(2);
+  });
+
+  it('picking an option calls onPick with the current note and stays on the card', () => {
+    const p = renderCard({ draftNote: 'hmm' });
+    fireEvent.click(screen.getByRole('radio', { name: /Raise/ }));
+    expect(p.onPick).toHaveBeenCalledWith(1, 'hmm');
+    expect(p.onNext).not.toHaveBeenCalled();
+  });
+
+  it('shows the stored verdict as checked and the note in the field', () => {
+    renderCard({
+      decision: make({
+        replies: [
+          { id: 'r', text: 'go to 5', author: 'U', timestamp: 't', verdict: { option: 1 } },
+        ],
+      }),
+    });
+    expect(screen.getByRole('radio', { name: /Raise/ })).toBeChecked();
+    expect(screen.getByLabelText('Add a note for the agent')).toHaveValue('go to 5');
+  });
+
+  it('Discuss needs a note: it focuses the field and only fires once text exists', () => {
+    const p = renderCard();
+    fireEvent.click(screen.getByRole('button', { name: 'Discuss' }));
+    expect(p.onDiscuss).not.toHaveBeenCalled();
+    const note = screen.getByLabelText('Add a note for the agent');
+    expect(note).toHaveFocus();
+    expect(note).toHaveAttribute('placeholder', 'What should the agent know?');
+    fireEvent.change(note, { target: { value: 'why 3?' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Discuss' }));
+    expect(p.onDiscuss).toHaveBeenCalledWith('why 3?');
+  });
+
+  it('a Discuss verdict renders as the chosen state', () => {
+    renderCard({
+      decision: make({
+        replies: [
+          { id: 'r', text: 'why?', author: 'U', timestamp: 't', verdict: { discuss: true } },
+        ],
+      }),
+    });
+    expect(screen.getByRole('button', { name: 'Discuss' })).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('note edits report drafts; Cmd+Enter in the note advances', () => {
+    const p = renderCard();
+    const note = screen.getByLabelText('Add a note for the agent');
+    fireEvent.change(note, { target: { value: 'draft' } });
+    expect(p.onDraftNote).toHaveBeenCalledWith('draft');
+    fireEvent.keyDown(note, { key: 'Enter', metaKey: true });
+    expect(p.onNext).toHaveBeenCalled();
+  });
+
+  it('shows the skipped-earlier and passage-changed notices', () => {
+    renderCard({ skippedEarlier: true, anchorMissing: true });
+    expect(screen.getByText('Skipped earlier')).toBeInTheDocument();
+    expect(screen.getByText(/passage changed/i)).toBeInTheDocument();
+  });
+
+  it('disables Prev and Next at the ends', () => {
+    renderCard({ canPrev: false, canNext: false });
+    expect(screen.getByRole('button', { name: 'Prev' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
+  });
+});
