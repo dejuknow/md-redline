@@ -1,9 +1,20 @@
 import { randomUUID } from 'crypto';
 import type { Hono } from 'hono';
-import type { AskQuestion, ReviewSessionStore } from '../review-sessions';
+import type { AskQuestion, DecidedDecision, ReviewSessionStore } from '../review-sessions';
 import type { ReviewSessionRoutesDeps } from './review-sessions';
-import { insertComment, parseComments, removeComment } from '../../src/lib/comment-parser';
-import type { DecisionSpec, DecisionStakes } from '../../src/types';
+import {
+  insertComment,
+  parseComments,
+  removeComment,
+  transformCommentMarkers,
+} from '../../src/lib/comment-parser';
+import {
+  decisionVerdict,
+  isDecision,
+  type DecisionSpec,
+  type DecisionStakes,
+  type MdComment,
+} from '../../src/types';
 
 const MAX_DECISIONS = 30;
 const MAX_TEXT = 64 * 1024;
@@ -87,6 +98,36 @@ export function validateDecisionBody(raw: unknown, i: number): FocusDecisionBody
     suggested: d.suggested as number | undefined,
     cites,
   };
+}
+
+/** Pure: the decided result for a deck, read off the markers on disk. */
+export function buildDecidedResult(
+  questions: AskQuestion[],
+  comments: MdComment[],
+): DecidedDecision[] {
+  return questions.map((q) => {
+    const marker = comments.find((c) => c.id === q.commentId);
+    if (!marker || !isDecision(marker)) {
+      return {
+        commentId: q.commentId,
+        question: q.text,
+        verdict: { skipped: true, reason: 'removed' },
+      };
+    }
+    const v = decisionVerdict(marker);
+    if (!v) return { commentId: q.commentId, question: q.text, verdict: { skipped: true } };
+    const note = v.note.trim().length > 0 ? { note: v.note } : {};
+    if ('discuss' in v.verdict) {
+      return { commentId: q.commentId, question: q.text, verdict: { discuss: true }, ...note };
+    }
+    const label = marker.decision.options[v.verdict.option]?.label ?? '';
+    return {
+      commentId: q.commentId,
+      question: q.text,
+      verdict: { option: v.verdict.option, label },
+      ...note,
+    };
+  });
 }
 
 export function registerFocusRoutes(
@@ -238,5 +279,41 @@ export function registerFocusRoutes(
       return c.json({ error: err instanceof Error ? err.message : 'addAsk failed' }, 409);
     }
     return c.json({ askId, commentIds: inserted, warnings }, 201);
+  });
+
+  app.post('/api/review-sessions/:id/decisions/send', async (c) => {
+    const id = c.req.param('id');
+    if (!reviewSessions.getSession(id)) return c.json({ error: 'Session not found' }, 404);
+    const ask = reviewSessions.getPendingAsks(id).find((a) => a.kind === 'focus');
+    if (!ask) return c.json({ error: 'No pending deck' }, 404);
+    const filePath = ask.questions[0].filePath;
+
+    let decisions: DecidedDecision[] = [];
+    try {
+      // Read and clear under one lock so a verdict written between the read
+      // and the clear cannot be reported one way and stored another.
+      const { original, updated } = await transformFile(filePath, (current) => {
+        decisions = buildDecidedResult(ask.questions, parseComments(current).comments);
+        const ids = new Set(ask.questions.map((q) => q.commentId));
+        return transformCommentMarkers(current, (cm) => {
+          if (!cm?.id || !ids.has(cm.id) || !cm.expectsReply) return { type: 'keep' };
+          const cleared = { ...cm };
+          delete cleared.expectsReply;
+          return { type: 'replace', comment: cleared };
+        });
+      });
+      if (updated !== null && updated !== original) notifyFileChanged(filePath);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'read failed';
+      return c.json({ error: `could not read the deck: ${msg}` }, 500);
+    }
+    if (!reviewSessions.resolveDecisions(id, ask.askId, decisions)) {
+      return c.json({ error: 'deck already resolved' }, 409);
+    }
+    const skipped = decisions.filter((d) => 'skipped' in d.verdict).length;
+    console.log(
+      `[focus] deck ${ask.askId} sent: ${decisions.length - skipped} decided, ${skipped} skipped`,
+    );
+    return c.json({ ok: true, decided: decisions.length - skipped, skipped });
   });
 }

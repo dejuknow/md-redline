@@ -3,7 +3,8 @@ import { mkdtemp, readFile, realpath, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { createAppFull } from '../index';
-import { parseComments } from '../../src/lib/comment-parser';
+import { parseComments, setVerdict, transformCommentMarkers } from '../../src/lib/comment-parser';
+import type { AskResult } from '../review-sessions';
 
 let fakeHome: string;
 beforeAll(async () => {
@@ -150,5 +151,93 @@ describe('POST /api/review-sessions/:id/focus', () => {
     expect(((await res.json()) as { error: string }).error).toMatch(
       /send or end the current deck first/,
     );
+  });
+});
+
+describe('POST /api/review-sessions/:id/decisions/send', () => {
+  async function deck() {
+    const s = await setup();
+    const res = await s.post({
+      filePath: s.filePath,
+      decisions: [
+        d({ question: 'Q1', stakes: 'blocks' }),
+        d({ question: 'Q2', anchor: 'Invites are optional', stakes: 'shapes' }),
+        d({ question: 'Q3', anchor: 'Spec', stakes: 'minor' }),
+      ],
+    });
+    const { askId, commentIds } = (await res.json()) as { askId: string; commentIds: string[] };
+    const waiter = s.reviewSessions.waitForAsk(askId)!;
+    const send = () =>
+      s.app.request(`/api/review-sessions/${s.sessionId}/decisions/send`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+      });
+    return { ...s, askId, commentIds, waiter, send };
+  }
+
+  it('reports option, discuss, and skipped verdicts in deck order and clears expectsReply', async () => {
+    const { filePath, commentIds, waiter, send, reviewSessions, sessionId } = await deck();
+    let raw = await readFile(filePath, 'utf8');
+    raw = setVerdict(raw, commentIds[0], { option: 1 }, 'go to 5', 'Dennis');
+    raw = setVerdict(raw, commentIds[1], { discuss: true }, 'why optional?', 'Dennis');
+    await writeFile(filePath, raw, 'utf8');
+
+    const res = await send();
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true, decided: 2, skipped: 1 });
+    const result = (await waiter) as Extract<AskResult, { status: 'decided' }>;
+    expect(result.status).toBe('decided');
+    expect(result.decisions).toEqual([
+      {
+        commentId: commentIds[0],
+        question: 'Q1',
+        verdict: { option: 1, label: 'Raise' },
+        note: 'go to 5',
+      },
+      {
+        commentId: commentIds[1],
+        question: 'Q2',
+        verdict: { discuss: true },
+        note: 'why optional?',
+      },
+      { commentId: commentIds[2], question: 'Q3', verdict: { skipped: true } },
+    ]);
+    const after = parseComments(await readFile(filePath, 'utf8')).comments;
+    expect(after.every((c) => c.expectsReply === undefined)).toBe(true);
+    expect(after.every((c) => c.decision !== undefined)).toBe(true);
+    // Marker order in the file follows anchor position in the document, not
+    // deck order, so look Q1's marker up by id rather than by array index.
+    const q1Marker = after.find((c) => c.id === commentIds[0]);
+    expect(q1Marker?.replies?.[0].verdict).toEqual({ option: 1 });
+    expect(reviewSessions.getPendingAsks(sessionId)).toEqual([]);
+    expect(reviewSessions.getSession(sessionId)?.status).toBe('open');
+  });
+
+  it('reports a marker deleted by hand as skipped with reason removed', async () => {
+    const { filePath, commentIds, waiter, send } = await deck();
+    const raw = await readFile(filePath, 'utf8');
+    await writeFile(
+      filePath,
+      transformCommentMarkers(raw, (c) =>
+        c?.id === commentIds[2] ? { type: 'remove' } : { type: 'keep' },
+      ),
+      'utf8',
+    );
+    await send();
+    const result = (await waiter) as Extract<AskResult, { status: 'decided' }>;
+    expect(result.decisions[2]).toEqual({
+      commentId: commentIds[2],
+      question: 'Q3',
+      verdict: { skipped: true, reason: 'removed' },
+    });
+  });
+
+  it('returns 404 when the session has no pending deck', async () => {
+    const s = await setup();
+    const res = await s.app.request(`/api/review-sessions/${s.sessionId}/decisions/send`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+    });
+    expect(res.status).toBe(404);
   });
 });
