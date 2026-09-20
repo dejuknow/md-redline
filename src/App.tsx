@@ -25,7 +25,7 @@ import {
   setVerdict,
 } from './lib/comment-parser';
 import { findHiddenHtmlComments } from './markdown/pipeline';
-import { getEffectiveStatus, decisionVerdict } from './types';
+import { getEffectiveStatus, decisionVerdict, isDecision } from './types';
 import type { SelectionInfo } from './types';
 import { selectDecisions } from './lib/decisions';
 import {
@@ -1710,8 +1710,11 @@ export default function App() {
     }
     const mark = findCommentMark(root, focusShownId);
     applySpotlight(root, spotlight ? mark : null);
-    const decision = comments.find((c) => c.id === focusShownId);
-    const cites = decision?.decision?.cites ?? [];
+    // Straight off the marker, which is hand-editable JSON: isDecision is
+    // what says the cites array is an array of anchors and not, say, a
+    // string that would throw on .map below.
+    const marker = comments.find((c) => c.id === focusShownId);
+    const cites = marker && isDecision(marker) ? (marker.decision.cites ?? []) : [];
     if (cites.length > 0) {
       const painted = paintCites(
         root,

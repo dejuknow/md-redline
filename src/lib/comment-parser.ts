@@ -1670,9 +1670,12 @@ export function appendReply(
 /**
  * Record the user's verdict on a decision marker. The verdict lives on one
  * reply (the one carrying `verdict`); choosing again replaces that reply so a
- * marker never holds two verdicts. Unlike addReply/appendReply this does NOT
- * clear `expectsReply`: a deck stays pending until the user sends it.
- * Returns the input unchanged when the comment is not found.
+ * marker never holds two verdicts. A hand-edited marker can arrive with more
+ * than one, so the LAST one is the slot that gets replaced: that is the one
+ * `decisionVerdict` reads, and writing to any other would leave the file
+ * saying one thing and the deck showing another. Unlike addReply/appendReply
+ * this does NOT clear `expectsReply`: a deck stays pending until the user
+ * sends it. Returns the input unchanged when the comment is not found.
  */
 export function setVerdict(
   rawMarkdown: string,
@@ -1686,7 +1689,13 @@ export function setVerdict(
     if (comment?.id !== commentId) return { type: 'keep' };
     found = true;
     const existing = comment.replies ?? [];
-    const slot = existing.findIndex((r) => r.verdict !== undefined);
+    let slot = -1;
+    for (let i = existing.length - 1; i >= 0; i--) {
+      if (existing[i].verdict !== undefined) {
+        slot = i;
+        break;
+      }
+    }
     const reply: CommentReply = {
       id: slot >= 0 ? existing[slot].id : randomId(),
       text: note,

@@ -169,13 +169,43 @@ export interface DecisionSpec {
 /** The user's answer to a decision, stored on one reply of the marker. */
 export type Verdict = { option: number } | { discuss: true };
 
+function nonEmptyString(v: unknown): v is string {
+  return typeof v === 'string' && v.length > 0;
+}
+
+/**
+ * True when the marker carries a decision the deck and the rail can actually
+ * render. The `decision` object is JSON in the user's own file, so anyone can
+ * hand-edit it into a shape the cards do not expect: every field they read is
+ * checked here rather than at each reader. A marker that fails falls out of
+ * `selectDecisions` and renders as a plain comment thread.
+ */
 export function isDecision(c: MdComment): c is MdComment & { decision: DecisionSpec } {
-  return (
-    c.decision !== undefined &&
-    c.decision !== null &&
-    typeof c.decision === 'object' &&
-    Array.isArray(c.decision.options)
-  );
+  if (typeof c.decision !== 'object' || c.decision === null) return false;
+  const spec = c.decision as unknown as Record<string, unknown>;
+  if (typeof spec.why !== 'string') return false;
+  if (spec.stakes !== 'blocks' && spec.stakes !== 'shapes' && spec.stakes !== 'minor') return false;
+  // Two options is the least a decision can be; one is a statement.
+  if (!Array.isArray(spec.options) || spec.options.length < 2) return false;
+  for (const option of spec.options) {
+    if (typeof option !== 'object' || option === null) return false;
+    const o = option as Record<string, unknown>;
+    if (!nonEmptyString(o.label)) return false;
+    if (o.detail !== undefined && typeof o.detail !== 'string') return false;
+  }
+  if (spec.suggested !== undefined) {
+    if (!Number.isInteger(spec.suggested)) return false;
+    const i = spec.suggested as number;
+    if (i < 0 || i >= spec.options.length) return false;
+  }
+  if (spec.cites !== undefined) {
+    if (!Array.isArray(spec.cites)) return false;
+    for (const cite of spec.cites) {
+      if (typeof cite !== 'object' || cite === null) return false;
+      if (!nonEmptyString((cite as Record<string, unknown>).anchor)) return false;
+    }
+  }
+  return true;
 }
 
 /**

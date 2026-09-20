@@ -34,7 +34,7 @@ import {
   setVerdict,
 } from './comment-parser';
 import type { MdComment } from '../types';
-import { getEffectiveStatus } from '../types';
+import { decisionVerdict, getEffectiveStatus } from '../types';
 
 // Helper to make a comment marker
 function marker(overrides: Partial<MdComment> = {}): string {
@@ -4651,6 +4651,26 @@ describe('setVerdict', () => {
     expect(c.replies?.map((r) => r.id)).toContain('r-agent');
     expect(c.replies).toHaveLength(2);
     expect(setVerdict(doc, 'nope', { option: 0 }, '', 'Dennis')).toBe(doc);
+  });
+
+  it('replaces the last verdict reply when a hand edit left two', () => {
+    // decisionVerdict reads the LAST verdict reply, so that is the one a new
+    // choice has to overwrite: writing to the first would leave the deck
+    // showing a verdict the user did not pick. Two verdict replies only
+    // arrive by hand, so the fixture is written out as the file holds it.
+    const replies =
+      '"replies":[' +
+      '{"id":"r-old","text":"stale","author":"Dennis","timestamp":"t","verdict":{"option":0}},' +
+      '{"id":"r-new","text":"current","author":"Dennis","timestamp":"t","verdict":{"discuss":true}}]';
+    const handEdited = doc.replace('"decision":', `${replies},"decision":`);
+    expect(parseComments(handEdited).comments[0].replies).toHaveLength(2);
+
+    const out = setVerdict(handEdited, 'd1', { option: 1 }, 'go to 5', 'Dennis');
+    const c = parseComments(out).comments[0];
+    expect(c.replies).toHaveLength(2);
+    expect(c.replies?.[0]).toMatchObject({ id: 'r-old', text: 'stale', verdict: { option: 0 } });
+    expect(c.replies?.[1]).toMatchObject({ id: 'r-new', text: 'go to 5', verdict: { option: 1 } });
+    expect(decisionVerdict(c)).toMatchObject({ verdict: { option: 1 }, note: 'go to 5' });
   });
 
   it('round-trips decision and verdict through serializeComment', () => {
