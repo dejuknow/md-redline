@@ -3075,6 +3075,42 @@ describe('POST /api/review-sessions/:id/agent-comments', () => {
     const pending = reviewSessions.getPendingAsks(sessionId);
     expect(pending[0].questions[0].filePath).toBe(filePath); // canonical path stored
   });
+
+  it('does not deliver a focus deck through the inline-reply sweep', async () => {
+    const tmp = await realpath(await mkdtemp(join(tmpdir(), 'mdr-focus-')));
+    const filePath = join(tmp, 'spec.md');
+    await writeFile(filePath, '# Title\n\nThe cap is 3 seats.\n', 'utf8');
+    const { app: testApp, reviewSessions } = await buildTestApp({ allowedRoots: [tmp] });
+    const create = await testApp.request('/api/review-sessions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ filePaths: [filePath], origin: 'agent' }),
+    });
+    const { sessionId } = (await create.json()) as { sessionId: string };
+    // A focus ask registered by hand: the route lands in Task 3.
+    reviewSessions.recordAgentComments(sessionId, 1);
+    const { askId } = reviewSessions.addAsk(
+      sessionId,
+      [{ commentId: 'd1', filePath, anchor: 'cap is 3', text: 'Cap?' }],
+      'focus',
+    );
+    await writeFile(
+      filePath,
+      '# Title\n\n<!-- @comment{"id":"d1","anchor":"cap is 3","text":"Cap?","author":"Claude","timestamp":"t","agentInitiated":true,"expectsReply":true,"sessionId":"' +
+        sessionId +
+        '","decision":{"why":"w","stakes":"blocks","options":[{"label":"a"},{"label":"b"}]},"replies":[{"id":"r1","text":"","author":"U","timestamp":"t","verdict":{"option":0}}]} -->The cap is 3 seats.\n',
+      'utf8',
+    );
+    const save = await testApp.request('/api/file', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ path: filePath, content: await readFile(filePath, 'utf8') }),
+    });
+    expect(save.status).toBe(200);
+    expect(reviewSessions.getPendingAsks(sessionId).map((a) => a.askId)).toEqual([askId]);
+    const asks = await testApp.request(`/api/review-sessions/${sessionId}/asks`);
+    expect(await asks.json()).toEqual({ asks: [{ askId, kind: 'focus', commentIds: ['d1'] }] });
+  });
 });
 
 describe('POST /api/review-sessions origin validation', () => {

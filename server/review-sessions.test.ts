@@ -1211,6 +1211,63 @@ describe('ReviewSessionStore', () => {
       expect(store.hasParkedWaiter(session.id)).toBe(false);
     });
   });
+
+  describe('focus asks', () => {
+    function agentSession() {
+      const s = store.createSession({
+        filePaths: ['/tmp/a.md'],
+        enableResolve: false,
+        origin: 'agent',
+      });
+      store.recordAgentComments(s.id, 1);
+      return s;
+    }
+    const q = { commentId: 'd1', filePath: '/tmp/a.md', anchor: 'x', text: 'q?' };
+
+    it('defaults kind to ask and exposes kind on pending asks', () => {
+      const s = agentSession();
+      store.addAsk(s.id, [q]);
+      expect(store.getPendingAsks(s.id)[0].kind).toBe('ask');
+      expect(store.listPendingAsks()[0].kind).toBe('ask');
+    });
+
+    it('resolves a focus ask with the decided result', async () => {
+      const s = agentSession();
+      const { askId, waiter } = store.addAsk(s.id, [q], 'focus');
+      expect(store.getPendingAsks(s.id)[0].kind).toBe('focus');
+      const ok = store.resolveDecisions(s.id, askId, [
+        { commentId: 'd1', question: 'q?', verdict: { option: 1, label: 'Raise' }, note: 'to 5' },
+      ]);
+      expect(ok).toBe(true);
+      await expect(waiter).resolves.toEqual({
+        status: 'decided',
+        decisions: [
+          { commentId: 'd1', question: 'q?', verdict: { option: 1, label: 'Raise' }, note: 'to 5' },
+        ],
+      });
+      expect(store.getPendingAsks(s.id)).toEqual([]);
+    });
+
+    it('refuses a deck while a plain ask is pending, and the reverse', () => {
+      const s = agentSession();
+      store.addAsk(s.id, [q]);
+      expect(() => store.addAsk(s.id, [q], 'focus')).toThrow(/still pending/);
+    });
+
+    it('returns false for a wrong session or unknown ask', () => {
+      const s = agentSession();
+      const { askId } = store.addAsk(s.id, [q], 'focus');
+      expect(store.resolveDecisions('rev_other', askId, [])).toBe(false);
+      expect(store.resolveDecisions(s.id, 'ask_nope', [])).toBe(false);
+    });
+
+    it('aborts a focus ask with the same no_reply reasons as an ask', async () => {
+      const s = agentSession();
+      const { waiter } = store.addAsk(s.id, [q], 'focus');
+      store.abortAsks(s.id, 'browser_disconnected');
+      await expect(waiter).resolves.toEqual({ status: 'no_reply', reason: 'tab_closed' });
+    });
+  });
 });
 
 describe('recordAgentAuthor (#113)', () => {

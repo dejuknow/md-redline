@@ -32,6 +32,9 @@ import {
  * Best-effort by design: a file that fails to read or parse skips its ask
  * (the ask then falls through to the normal done/abort paths).
  *
+ * Focus decks are never delivered here: their verdicts sit on disk while
+ * the user is still working, and only /decisions/send resolves them.
+ *
  * Returns one entry per resolved ask. `unanswered` lists the questions that
  * had no reply at delivery time (only possible with requireComplete: false):
  * their markers still carry expectsReply:true on disk and bypass the
@@ -59,9 +62,9 @@ export async function deliverInlineAskReplies(opts: {
   const asks: PendingAsk[] = sessionId
     ? reviewSessions.getPendingAsks(sessionId)
     : reviewSessions.listPendingAsks();
-  const candidates = filePath
-    ? asks.filter((a) => a.questions.some((q) => q.filePath === filePath))
-    : asks;
+  const candidates = asks.filter(
+    (a) => a.kind !== 'focus' && (!filePath || a.questions.some((q) => q.filePath === filePath)),
+  );
   if (candidates.length === 0) return [];
 
   // Parse each file at most once across all candidate asks. `null` marks a
@@ -1067,6 +1070,9 @@ export function registerReviewSessionRoutes(
       type AskCleanup = { filePath: string; toRemove: string[]; toCloseFlag: string[] };
       const cleanupByFile = new Map<string, AskCleanup>();
       for (const ask of pendingAsks) {
+        // An agent reply on a decision (a Discuss round-trip) threads under
+        // the card; it is not an answer to the deck.
+        if (ask.kind === 'focus') continue;
         const matchingReplies: Array<{ commentId: string; text: string }> = [];
         for (const q of ask.questions) {
           const r = resolvedReplies.find((rr) => rr.commentId === q.commentId);
@@ -1394,6 +1400,7 @@ export function registerReviewSessionRoutes(
     }
     const asks = reviewSessions.getPendingAsks(id).map((a) => ({
       askId: a.askId,
+      kind: a.kind,
       commentIds: a.questions.map((q) => q.commentId),
     }));
     return c.json({ asks });

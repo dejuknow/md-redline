@@ -91,17 +91,38 @@ export type AskNoReplyReason =
   | 'timeout'
   | 'agent_silent';
 
+export type AskKind = 'ask' | 'focus';
+
+export type DecidedVerdict =
+  | { option: number; label: string }
+  | { discuss: true }
+  | { skipped: true; reason?: 'removed' };
+
+export interface DecidedDecision {
+  commentId: string;
+  question: string;
+  verdict: DecidedVerdict;
+  note?: string;
+}
+
 export type AskResult =
   | {
       status: 'reply';
       replies: Array<{ questionIndex: number; text: string }>;
       totalQuestions: number;
     }
+  | { status: 'decided'; decisions: DecidedDecision[] }
   | { status: 'no_reply'; reason: AskNoReplyReason };
 
 export interface PendingAsk {
   askId: string;
   sessionId: string;
+  /**
+   * 'ask' resolves when the user replies inline (file-save sweep) or ends the
+   * review. 'focus' is a deck of decisions: verdicts land on disk as the user
+   * works, and only the explicit /decisions/send resolves it.
+   */
+  kind: AskKind;
   questions: AskQuestion[];
 }
 
@@ -976,6 +997,7 @@ export class ReviewSessionStore {
   addAsk(
     sessionId: string,
     questions: AskQuestion[],
+    kind: AskKind = 'ask',
   ): { askId: string; waiter: Promise<AskResult> } {
     const s = this.sessions.get(sessionId);
     if (!s || s.status !== 'open') {
@@ -1008,6 +1030,7 @@ export class ReviewSessionStore {
     this.pendingAsks.set(askId, {
       askId,
       sessionId,
+      kind,
       questions: [...questions],
       resolver,
       waiter,
@@ -1069,6 +1092,14 @@ export class ReviewSessionStore {
     return true;
   }
 
+  resolveDecisions(sessionId: string, askId: string, decisions: DecidedDecision[]): boolean {
+    const ask = this.pendingAsks.get(askId);
+    if (!ask || ask.sessionId !== sessionId) return false;
+    ask.resolver({ status: 'decided', decisions });
+    this.pendingAsks.delete(askId);
+    return true;
+  }
+
   abortAsks(
     sessionId: string,
     reason: 'session_cancelled' | 'browser_disconnected' | 'done_without_reply',
@@ -1083,7 +1114,12 @@ export class ReviewSessionStore {
     for (const [id, ask] of this.pendingAsks.entries()) {
       if (ask.sessionId !== sessionId) continue;
       ask.resolver({ status: 'no_reply', reason: noReplyReason });
-      removed.push({ askId: ask.askId, sessionId: ask.sessionId, questions: ask.questions });
+      removed.push({
+        askId: ask.askId,
+        sessionId: ask.sessionId,
+        kind: ask.kind,
+        questions: ask.questions,
+      });
       this.pendingAsks.delete(id);
     }
     return removed;
@@ -1197,7 +1233,12 @@ export class ReviewSessionStore {
     const result: PendingAsk[] = [];
     for (const ask of this.pendingAsks.values()) {
       if (ask.sessionId === sessionId) {
-        result.push({ askId: ask.askId, sessionId: ask.sessionId, questions: ask.questions });
+        result.push({
+          askId: ask.askId,
+          sessionId: ask.sessionId,
+          kind: ask.kind,
+          questions: ask.questions,
+        });
       }
     }
     return result;
@@ -1211,7 +1252,12 @@ export class ReviewSessionStore {
   listPendingAsks(): PendingAsk[] {
     const result: PendingAsk[] = [];
     for (const ask of this.pendingAsks.values()) {
-      result.push({ askId: ask.askId, sessionId: ask.sessionId, questions: ask.questions });
+      result.push({
+        askId: ask.askId,
+        sessionId: ask.sessionId,
+        kind: ask.kind,
+        questions: ask.questions,
+      });
     }
     return result;
   }
