@@ -40,7 +40,10 @@ describe('useFocusDeck', () => {
     vi.stubGlobal('fetch', fetchMock);
     fetchMock.mockReset();
   });
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
 
   it('orders the deck by the pending focus ask and counts verdicts', async () => {
     fetchMock.mockResolvedValue({
@@ -101,5 +104,108 @@ describe('useFocusDeck', () => {
       '/api/review-sessions/s1/decisions/send',
       expect.objectContaining({ method: 'POST' }),
     );
+  });
+
+  it('keeps the same deck reference across an unchanged 5s poll', async () => {
+    vi.useFakeTimers();
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({ asks: [{ askId: 'ask_1', kind: 'focus', commentIds: ['d1'] }] }),
+    });
+    const comments = [decision('d1', 1)];
+    const { result, unmount } = renderHook(() =>
+      useFocusDeck({ session, comments, agentName: 'Claude' }),
+    );
+
+    await act(async () => {
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+    });
+    expect(result.current.deck?.askId).toBe('ask_1');
+    const firstDeck = result.current.deck;
+    const callsAfterMount = fetchMock.mock.calls.length;
+
+    await act(async () => {
+      vi.advanceTimersByTime(5_000);
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+    });
+
+    // The interval ticked exactly once. The mocked response's `asks` array is
+    // a fresh object on every call, but the deck reference must be unchanged
+    // because the ask's value (askId + order) did not change.
+    expect(fetchMock.mock.calls.length).toBe(callsAfterMount + 1);
+    expect(result.current.deck).toBe(firstDeck);
+
+    unmount();
+  });
+
+  it("drops the previous session's ask when the session changes, without reusing its order", async () => {
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/review-sessions/s1/asks') {
+        return {
+          ok: true,
+          json: async () => ({ asks: [{ askId: 'ask_1', kind: 'focus', commentIds: ['d1'] }] }),
+        };
+      }
+      if (url === '/api/review-sessions/s2/asks') {
+        return {
+          ok: true,
+          json: async () => ({ asks: [{ askId: 'ask_2', kind: 'focus', commentIds: ['d2'] }] }),
+        };
+      }
+      throw new Error(`unexpected url: ${url}`);
+    });
+
+    const session2: ReviewSession = { ...session, id: 's2' };
+    const commentsS1 = [decision('d1', 1)];
+    const commentsS2 = [{ ...decision('d2', 1), sessionId: 's2' }];
+
+    const { result, rerender, unmount } = renderHook(
+      (props: { session: ReviewSession; comments: MdComment[] }) =>
+        useFocusDeck({ ...props, agentName: 'Claude' }),
+      { initialProps: { session, comments: commentsS1 } },
+    );
+
+    await act(async () => {
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+    });
+    expect(result.current.deck?.askId).toBe('ask_1');
+
+    rerender({ session: session2, comments: commentsS2 });
+
+    // Before s2's asks response lands, the deck must already be scoped to
+    // s2 and must not carry over s1's askId or use its order.
+    expect(result.current.deck?.sessionId).toBe('s2');
+    expect(result.current.deck?.askId).toBeNull();
+    expect(result.current.deck?.decisions.map((c) => c.id)).toEqual(['d2']);
+
+    await act(async () => {
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+    });
+    expect(result.current.deck?.askId).toBe('ask_2');
+
+    unmount();
+  });
+
+  it('flips the deck to null when the decisions disappear from the file', async () => {
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({ asks: [{ askId: 'ask_1', kind: 'focus', commentIds: ['d1'] }] }),
+    });
+    const { result, rerender, unmount } = renderHook(
+      (props: { comments: MdComment[] }) =>
+        useFocusDeck({ session, comments: props.comments, agentName: 'Claude' }),
+      { initialProps: { comments: [decision('d1', 1)] } },
+    );
+
+    await act(async () => {
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+    });
+    expect(result.current.deck).not.toBeNull();
+
+    rerender({ comments: [] });
+    expect(result.current.deck).toBeNull();
+
+    unmount();
   });
 });

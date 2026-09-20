@@ -15,6 +15,22 @@ export interface FocusDeck {
 
 const ASK_POLL_MS = 5_000;
 
+type Ask = { sessionId: string; askId: string; order: string[] } | null;
+
+/**
+ * Value equality for the polled ask, so an unchanged poll response does not
+ * force a new object into state. `deck` is memoized off this state, and the
+ * deck feeds card components downstream, so a fresh reference every 5s would
+ * defeat that memoization for no reason.
+ */
+function sameAsk(a: Ask, b: Ask): boolean {
+  if (a === b) return true;
+  if (a === null || b === null) return false;
+  if (a.sessionId !== b.sessionId || a.askId !== b.askId) return false;
+  if (a.order.length !== b.order.length) return false;
+  return a.order.every((id, i) => id === b.order[i]);
+}
+
 /**
  * The deck for the active session: decision markers from the file, ordered
  * by the server's pending ask. The markers are the source of truth for
@@ -30,9 +46,7 @@ export function useFocusDeck(args: {
   const pending = useMemo(() => selectDecisions(comments, sessionId), [comments, sessionId]);
   const hasDecisions = pending.length > 0;
 
-  const [ask, setAsk] = useState<{ sessionId: string; askId: string; order: string[] } | null>(
-    null,
-  );
+  const [ask, setAsk] = useState<Ask>(null);
 
   useEffect(() => {
     if (!sessionId || !hasDecisions) return;
@@ -46,7 +60,8 @@ export function useFocusDeck(args: {
         };
         const focus = data.asks.find((a) => a.kind === 'focus');
         if (cancelled) return;
-        setAsk(focus ? { sessionId, askId: focus.askId, order: focus.commentIds } : null);
+        const next: Ask = focus ? { sessionId, askId: focus.askId, order: focus.commentIds } : null;
+        setAsk((prev) => (sameAsk(prev, next) ? prev : next));
       } catch {
         /* next poll retries */
       }
