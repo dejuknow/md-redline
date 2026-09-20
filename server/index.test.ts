@@ -3098,7 +3098,7 @@ describe('POST /api/review-sessions/:id/agent-comments', () => {
       filePath,
       '# Title\n\n<!-- @comment{"id":"d1","anchor":"cap is 3","text":"Cap?","author":"Claude","timestamp":"t","agentInitiated":true,"expectsReply":true,"sessionId":"' +
         sessionId +
-        '","decision":{"why":"w","stakes":"blocks","options":[{"label":"a"},{"label":"b"}]},"replies":[{"id":"r1","text":"","author":"U","timestamp":"t","verdict":{"option":0}}]} -->The cap is 3 seats.\n',
+        '","decision":{"why":"w","stakes":"blocks","options":[{"label":"a"},{"label":"b"}]},"replies":[{"id":"r1","text":"go to 5","author":"U","timestamp":"t","verdict":{"option":0}}]} -->The cap is 3 seats.\n',
       'utf8',
     );
     const save = await testApp.request('/api/file', {
