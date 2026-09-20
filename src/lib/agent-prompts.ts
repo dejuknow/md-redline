@@ -198,3 +198,23 @@ After you are done, give me a brief summary:
 - For each one, whether you ${enableResolve ? 'resolved it' : 'removed its marker'} (document edit) or left it open with a reply (question/discussion)
 - Any comments you left in place and why`;
 }
+
+/**
+ * The user-driven way into Focus: copied from md-redline, pasted to an agent.
+ * It teaches the tool's shape inline so an agent whose client has not
+ * listed mdr_focus yet still writes a valid call.
+ */
+export function buildTriagePrompt({ filePath }: { filePath: string }): string {
+  return `Read ${filePath} and identify the decisions I have to make about it: gaps, contradictions, unstated choices, scope calls. Do not summarize the document and do not list every issue; pick the decisions that would change what gets built, at most 30.
+
+Then call the \`mdr_focus\` tool with \`filePath\` set to that exact path, \`author\` set to your own tool or model name, and one entry in \`decisions\` per decision. Each entry has:
+- \`anchor\`: the exact text in the file the decision is about (copy it verbatim; it must be found in the file)
+- \`question\`: one sentence I can answer by picking an option, without reading the whole document
+- \`why\`: two or three sentences on what is at stake and what it conflicts with, written for someone who has not read the section
+- \`stakes\`: \`"blocks"\` (must be settled before this ships), \`"shapes"\` (changes scope or design), or \`"minor"\` (nice to settle); be honest, most decisions are not blocks
+- \`options\`: 2 to 4 entries of \`{ "label", "detail"? }\` that are genuinely different choices
+- \`suggested\`: the index of the option you recommend, only when you have a reason, and put the reason in that option's \`detail\`
+- \`cites\`: optional list of \`{ "anchor", "note"? }\` naming other passages the decision rests on
+
+One decision per card. The tool opens the document in md-redline, shows me the decisions one at a time, and returns my verdicts when I send them. For any verdict marked Discuss, reply on that comment with \`mdr_comment\` using the returned Session ID, then continue.`;
+}

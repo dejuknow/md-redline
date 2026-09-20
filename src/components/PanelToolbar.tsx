@@ -1,4 +1,5 @@
 import { HandOffButton } from './HandOffButton';
+import { IconButton } from './IconButton';
 import { Tooltip } from './Tooltip';
 import { getPrimaryModifierLabel } from '../lib/platform';
 import type { ViewMode } from './Toolbar';
@@ -16,6 +17,9 @@ interface Props {
   commentCounts: Map<string, number>;
   activeFilePath: string | null;
   onCopyAgentPrompt?: (filePaths: string[]) => Promise<boolean> | void;
+
+  // Triage: copies a prompt asking an agent to open a Focus deck of decisions.
+  onTriage?: () => void;
 
   // Diff
   hasDiffSnapshot: boolean;
@@ -48,6 +52,16 @@ const toggleClass = (active: boolean) =>
 const actionClass =
   'text-[11px] rounded px-2 py-0.5 transition-colors text-content-secondary hover:text-content hover:bg-tint';
 
+const triageIcon = (
+  <svg fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+    <path
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      d="M3.75 6.75l1.5 1.5 2.25-2.25M3.75 12l1.5 1.5 2.25-2.25M3.75 17.25l1.5 1.5 2.25-2.25M11.25 6.75h9M11.25 12h9M11.25 17.25h9"
+    />
+  </svg>
+);
+
 /**
  * Single panel toolbar shared by raw and rendered views. Hosts every
  * cross-view document action — view mode, diff overlay (+ navigation /
@@ -59,7 +73,7 @@ const actionClass =
  *   LEFT  — display state ("how am I looking at this document"):
  *           view mode → diff toggle → prev/next → mark reviewed
  *   RIGHT — actions ("what do I do with this document"):
- *           search → copy → handoff (primary CTA, far right)
+ *           search → copy → triage → handoff (primary CTA, far right)
  */
 export function PanelToolbar({
   viewMode,
@@ -69,6 +83,7 @@ export function PanelToolbar({
   commentCounts,
   activeFilePath,
   onCopyAgentPrompt,
+  onTriage,
   hasDiffSnapshot,
   diffEnabled,
   diffPending,
@@ -303,6 +318,23 @@ export function PanelToolbar({
             )}
           </button>
         </Tooltip>
+
+        {/* Triage: copies a prompt asking an agent to open a Focus deck for
+            this file. Sits with the utility icons (unlike handoff, it needs
+            no existing comments), just left of the divider that sets the
+            primary CTA apart. */}
+        {onTriage && (
+          <Tooltip text="Triage this document">
+            <IconButton
+              data-triage-button
+              title="Triage this document"
+              aria-label="Triage this document"
+              onClick={onTriage}
+            >
+              {triageIcon}
+            </IconButton>
+          </Tooltip>
+        )}
 
         {/* Handoff (primary CTA — anchors the far right). Always visible
             when a file is open; disabled until the ACTIVE tab has a sendable

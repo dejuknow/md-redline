@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { buildAddressCommentsPrompt, handoffComments, sendableComments } from './agent-prompts';
+import {
+  buildAddressCommentsPrompt,
+  buildTriagePrompt,
+  handoffComments,
+  sendableComments,
+} from './agent-prompts';
 import type { MdComment } from '../types';
 
 function comment(overrides: Partial<MdComment>): MdComment {
@@ -319,4 +324,27 @@ describe('buildAddressCommentsPrompt - answering versus editing', () => {
       expect(prompt).toContain('add a reply to the `replies` array');
     },
   );
+});
+
+describe('buildTriagePrompt', () => {
+  it('names the file, the tool, every field, and the framing rules', () => {
+    const p = buildTriagePrompt({ filePath: '/abs/prd.md' });
+    expect(p).toContain('/abs/prd.md');
+    expect(p).toContain('mdr_focus');
+    for (const f of [
+      'anchor',
+      'question',
+      'why',
+      'stakes',
+      'options',
+      'suggested',
+      'cites',
+      'author',
+    ])
+      expect(p).toContain(`\`${f}\``);
+    expect(p).toMatch(/one decision per card/i);
+    expect(p).toMatch(/gaps, contradictions, unstated choices, scope calls/);
+    expect(p).toMatch(/at most 30/i);
+    expect(p).not.toMatch(/—/);
+  });
 });

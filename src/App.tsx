@@ -95,6 +95,7 @@ import {
   resolveSelectionMarkdown,
 } from './lib/copy-as-markdown';
 import { getParentDir, getPathBasename } from './lib/path-utils';
+import { buildTriagePrompt } from './lib/agent-prompts';
 import { useReviewSession, findActiveSessionForFile } from './hooks/useReviewSession';
 import { useOpenAddedReviewFiles } from './hooks/useOpenAddedReviewFiles';
 import { useFocusDeck } from './hooks/useFocusDeck';
@@ -1517,6 +1518,16 @@ export default function App() {
     captureReferences,
     showToast,
   });
+
+  // The user-driven way into Focus: copies a prompt asking an agent to read
+  // the active file and call mdr_focus with a deck of decisions.
+  const handleTriage = useCallback(() => {
+    if (!activeFilePath) return;
+    navigator.clipboard.writeText(buildTriagePrompt({ filePath: activeFilePath })).then(
+      () => showToast('Triage prompt copied. Paste it to your agent.', 'success'),
+      () => showToast("Couldn't copy to clipboard. Needs https:// or localhost.", 'error'),
+    );
+  }, [activeFilePath, showToast]);
 
   // Strip `?review=<id>` from the address bar once a review resolves, so
   // a page reload doesn't re-open the tabs of a completed review and so
@@ -3144,6 +3155,12 @@ export default function App() {
         section: 'View',
         onExecute: () => toggleFocusMode(),
       },
+      {
+        id: 'triage-document',
+        label: 'Triage this document',
+        section: 'View',
+        onExecute: handleTriage,
+      },
       ...(focusDeckAvailable
         ? [
             {
@@ -3290,6 +3307,7 @@ export default function App() {
     toggleFocusMode,
     toggleExplorerPane,
     toggleCommentsSurface,
+    handleTriage,
     focusDeckAvailable,
     focusDeckOpen,
     enterFocusDeck,
@@ -4004,6 +4022,7 @@ export default function App() {
                   commentCounts={handoffCounts}
                   activeFilePath={activeFilePath}
                   onCopyAgentPrompt={handleHandoff}
+                  onTriage={activeFilePath ? handleTriage : undefined}
                   hasDiffSnapshot={currentSnapshot != null}
                   diffEnabled={diffEnabled}
                   diffPending={diffPending}

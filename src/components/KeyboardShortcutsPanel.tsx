@@ -20,6 +20,8 @@ interface Shortcut {
 interface Section {
   title: string;
   shortcuts: Shortcut[];
+  /** One-line clarification shown under the section's rows, no key chip. */
+  note?: string;
 }
 
 const sections: Section[] = [
@@ -43,6 +45,21 @@ const sections: Section[] = [
       { keys: `${mod}Z`, label: 'Undo delete or diff reset' },
       { keys: 'A / X', label: 'Resolve active comment', condition: 'resolve' },
       { keys: 'U', label: 'Reopen active comment' },
+    ],
+    note: 'While a deck is open, D, A, X act on the card, not the comment.',
+  },
+  {
+    title: 'Focus',
+    shortcuts: [
+      { keys: '1 to 4', label: 'Pick an option' },
+      { keys: 'D', label: 'Discuss' },
+      { keys: 'S', label: 'Skip' },
+      { keys: 'N / J', label: 'Next decision' },
+      { keys: 'P / K', label: 'Previous decision' },
+      { keys: 'O', label: 'Full document' },
+      { keys: 'Esc', label: 'Close full document' },
+      { keys: `${mod}Enter`, label: 'Save and advance (in the note)' },
+      { keys: `${mod}.`, label: 'Leave Focus' },
     ],
   },
   {
@@ -128,6 +145,9 @@ export function KeyboardShortcutsPanel({ open, onClose, resolveEnabled }: Props)
                     </div>
                   ))}
                 </div>
+                {section.note && (
+                  <p className="mt-1.5 text-[11px] text-content-muted">{section.note}</p>
+                )}
               </div>
             );
           })}
