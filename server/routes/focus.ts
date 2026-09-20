@@ -20,6 +20,7 @@ const MAX_DECISIONS = 30;
 const MAX_TEXT = 64 * 1024;
 const MAX_ANCHOR = 8 * 1024;
 const MAX_CONTEXT = 8 * 1024;
+const MAX_AUTHOR = 64;
 const STAKES: DecisionStakes[] = ['blocks', 'shapes', 'minor'];
 
 export interface FocusDecisionBody {
@@ -183,9 +184,11 @@ export function registerFocusRoutes(
       if (typeof v === 'string') return c.json({ error: v }, 400);
       decisions.push(v);
     }
+    // Trim, then cap: the author lands in every marker this call writes, so
+    // an overlong one is cut to fit rather than refused.
     const author =
       typeof body.author === 'string' && body.author.trim().length > 0
-        ? body.author.trim()
+        ? body.author.trim().slice(0, MAX_AUTHOR)
         : 'Agent';
 
     let filePath: string;

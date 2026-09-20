@@ -3173,12 +3173,16 @@ export default function App() {
         section: 'View',
         onExecute: () => toggleFocusMode(),
       },
-      {
-        id: 'triage-document',
-        label: 'Triage this document',
-        section: 'View',
-        onExecute: handleTriage,
-      },
+      ...(activeFilePath
+        ? [
+            {
+              id: 'triage-document',
+              label: 'Triage this document',
+              section: 'View',
+              onExecute: handleTriage,
+            },
+          ]
+        : []),
       ...(focusDeckAvailable
         ? [
             {
@@ -3326,6 +3330,7 @@ export default function App() {
     toggleExplorerPane,
     toggleCommentsSurface,
     handleTriage,
+    activeFilePath,
     focusDeckAvailable,
     focusDeckOpen,
     enterFocusDeck,

@@ -256,7 +256,7 @@ chooses, not about every byte that can reach disk during a request.
   1 to 30 entries). Writes one decision marker per entry, ordered by stakes tier (`blocks` then
   `shapes` then `minor`) and the agent's order within a tier, and opens one ask of `kind: 'focus'`
   for the whole deck. Refuses (409) when an ask or deck is already pending on the session; a failed
-  anchor rolls back every marker this call wrote (single-file, so it is one write, not a partial
+  anchor writes nothing at all (single file, so the whole deck is one write, never a partial
   deck). 201 `{ askId, commentIds, warnings }`; `warnings` names any `cites[].anchor` not found in
   the document (the citation is dropped, the decision is still written).
 - `POST /api/review-sessions/:id/decisions/send`: sends the deck's verdicts back to the agent, the
@@ -857,9 +857,9 @@ tier second**, then opens the deck as the session's one pending ask (`kind: 'foc
 Validation mirrors the schema above (`anchor`/`question`/`why` non-empty, `options` 2 to 4,
 `suggested` must index an option, `cites[].anchor` checked separately; see `warnings` below)
 and is enforced twice: the input schema, then the server route, which additionally requires
-every `anchor` to actually be found in the file. A failed anchor rolls back every marker this
-call already wrote, since the write is one file. Only one ask or deck can be pending per
-session; call `mdr_focus` again once the current one is sent or closed.
+every `anchor` to actually be found in the file. A failed anchor leaves the file untouched:
+the deck is one write, so nothing lands unless all of it does. Only one ask or deck can be
+pending per session; call `mdr_focus` again once the current one is sent or closed.
 
 The user sees the cards one at a time in md-redline (`Cmd+.` opens the deck, or a click on the
 banner's Focus button) and sends the whole deck at once. The tool call blocks on that send and
@@ -2586,7 +2586,9 @@ document rather than as ordinary comment cards, one at a time
 (`data-focus-deck`). Entry points:
 
 - A tab opened straight from the `mdr_focus` call (`?review=<id>` in the URL)
-  lands in the deck immediately, no click needed.
+  lands in the deck immediately, no click needed. Only that deck: it has to
+  belong to the session the URL names and arrive within ten seconds of the
+  tab loading, so a later deck in a long-open tab is offered instead.
 - A deck that arrives while the file is already open instead **offers** the
   deck rather than forcing it: the review banner's row switches to
   `"{Agent} is asking for your focus on N decisions."` with a **Focus**
@@ -2661,7 +2663,9 @@ send decisions** send the same way, from outside the deck, for a session
 that need not be the active file's; both confirm first under the same
 condition. A successful send toasts `"Sent N decisions, K skipped"`, closes
 Focus if the sent deck is the one currently shown, and clears the marker's
-`expectsReply` so the deck drops off the rail and the banner.
+`expectsReply`, which takes the pending deck off the banner. The cards stay
+in the rail as records: the badge reads the verdict, or `Sent` for a card
+that never got one, and the **Open in focus** button goes away.
 
 **`Cmd+.` checks, in order:** deck open -> exit the deck (which exits focus
 mode with it, in the same press). Else document-only focus already on ->

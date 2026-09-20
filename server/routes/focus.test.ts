@@ -158,6 +158,17 @@ describe('POST /api/review-sessions/:id/focus', () => {
     }
   });
 
+  it('trims the author and caps it at 64 chars', async () => {
+    // Anything the agent sends lands in the user's file, so the byline is
+    // cut to fit rather than written out in full.
+    const { filePath, post } = await setup();
+    expect(
+      (await post({ filePath, author: `  ${'a'.repeat(200)}  `, decisions: [d()] })).status,
+    ).toBe(201);
+    const c = parseComments(await readFile(filePath, 'utf8')).comments[0];
+    expect(c.author).toBe('a'.repeat(64));
+  });
+
   it('refuses a second deck while one is pending', async () => {
     const { filePath, post } = await setup();
     expect((await post({ filePath, decisions: [d()] })).status).toBe(201);

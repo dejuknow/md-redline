@@ -457,4 +457,18 @@ describe('validateFocusInput', () => {
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.error).toMatch(/decisions\[0\]\.contextBefore/);
   });
+
+  it('trims the author and caps it at 64 chars', () => {
+    // The author is a byline on every card the deck writes, so an agent
+    // cannot push an essay into the user's file through it.
+    const r = validateFocusInput({ ...good, author: `  ${'a'.repeat(200)}  ` });
+    expect(r.ok).toBe(true);
+    if (r.ok) expect(r.value.author).toBe('a'.repeat(64));
+  });
+
+  it('drops a blank author so the route falls back to its default', () => {
+    const r = validateFocusInput({ ...good, author: '   ' });
+    expect(r.ok).toBe(true);
+    if (r.ok) expect(r.value.author).toBeUndefined();
+  });
 });

@@ -19,6 +19,8 @@ import type {
 const MAX_ANCHOR_LEN = 8 * 1024;
 const MAX_TEXT_LEN = 64 * 1024;
 const MAX_CONTEXT_LEN = 8 * 1024;
+/** A byline, not a field: long enough for any agent name, short enough to read. */
+const MAX_AUTHOR_LEN = 64;
 
 function bounded(field: string, value: string, max: number): string | null {
   return value.length > max
@@ -467,6 +469,13 @@ export function validateFocusInput(raw: unknown): ValidationResult<FocusInput> {
   }
   if (obj.author !== undefined && typeof obj.author !== 'string')
     return { ok: false, error: 'author must be a string if present' };
+  // author is a byline on every card, so an overlong one is trimmed to fit
+  // rather than refused, the same way mdr_baseline treats agentName.
+  let author: string | undefined;
+  if (typeof obj.author === 'string') {
+    const trimmed = obj.author.trim().slice(0, MAX_AUTHOR_LEN);
+    if (trimmed.length > 0) author = trimmed;
+  }
   if (obj.enableResolve !== undefined && typeof obj.enableResolve !== 'boolean')
     return { ok: false, error: 'enableResolve must be a boolean if present' };
   return {
@@ -474,7 +483,7 @@ export function validateFocusInput(raw: unknown): ValidationResult<FocusInput> {
     value: {
       filePath: obj.filePath,
       decisions,
-      author: obj.author,
+      author,
       enableResolve: obj.enableResolve,
     },
   };

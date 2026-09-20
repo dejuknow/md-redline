@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type RefObject } from 'react';
 import type { MdComment, DecisionSpec, DecisionStakes } from '../types';
 import { decisionVerdict, isDecision } from '../types';
-import { STAKES_LABEL, stakesRank } from '../lib/decisions';
+import { STAKES_LABEL } from '../lib/decisions';
 import type { FocusDeck as Deck } from '../hooks/useFocusDeck';
 import type { ShowToast } from '../hooks/useToast';
 import { DecisionCard } from './DecisionCard';
@@ -292,46 +292,44 @@ function Summary({
             <h3 className="text-[10px] uppercase tracking-wider text-content-muted">
               {STAKES_LABEL[tier]}
             </h3>
-            {rows
-              .sort((a, b) => stakesRank(a.decision!.stakes) - stakesRank(b.decision!.stakes))
-              .map((d) => {
-                const v = decisionVerdict(d);
-                const label = v
-                  ? 'option' in v.verdict
-                    ? (d.decision!.options[v.verdict.option]?.label ?? 'Option')
-                    : 'Discuss'
-                  : 'Unanswered';
-                const note = v?.note || drafts[d.id] || '';
-                return (
-                  <button
-                    key={d.id}
-                    type="button"
-                    data-testid={`focus-summary-row-${d.id}`}
-                    data-focus-summary-row={d.id}
-                    onClick={() => onOpen(d.id)}
-                    className="flex items-start justify-between gap-3 rounded border border-border px-3 py-2 text-left text-sm hover:bg-surface-raised"
+            {rows.map((d) => {
+              const v = decisionVerdict(d);
+              const label = v
+                ? 'option' in v.verdict
+                  ? (d.decision!.options[v.verdict.option]?.label ?? 'Option')
+                  : 'Discuss'
+                : 'Unanswered';
+              const note = v?.note || drafts[d.id] || '';
+              return (
+                <button
+                  key={d.id}
+                  type="button"
+                  data-testid={`focus-summary-row-${d.id}`}
+                  data-focus-summary-row={d.id}
+                  onClick={() => onOpen(d.id)}
+                  className="flex items-start justify-between gap-3 rounded border border-border px-3 py-2 text-left text-sm hover:bg-surface-raised"
+                >
+                  <span className="flex-1">
+                    <span className="block">{d.text}</span>
+                    {note && (
+                      <span
+                        className={`block text-xs ${v ? 'text-content-secondary' : 'text-content-faint'}`}
+                      >
+                        {note}
+                      </span>
+                    )}
+                    {skipped.has(d.id) && (
+                      <span className="block text-xs text-content-muted">Skipped earlier</span>
+                    )}
+                  </span>
+                  <span
+                    className={`shrink-0 rounded px-2 py-0.5 text-xs ${v ? 'bg-primary-bg text-primary-text' : 'bg-surface-inset text-content-muted'}`}
                   >
-                    <span className="flex-1">
-                      <span className="block">{d.text}</span>
-                      {note && (
-                        <span
-                          className={`block text-xs ${v ? 'text-content-secondary' : 'text-content-faint'}`}
-                        >
-                          {note}
-                        </span>
-                      )}
-                      {skipped.has(d.id) && (
-                        <span className="block text-xs text-content-muted">Skipped earlier</span>
-                      )}
-                    </span>
-                    <span
-                      className={`shrink-0 rounded px-2 py-0.5 text-xs ${v ? 'bg-primary-bg text-primary-text' : 'bg-surface-inset text-content-muted'}`}
-                    >
-                      {label}
-                    </span>
-                  </button>
-                );
-              })}
+                    {label}
+                  </span>
+                </button>
+              );
+            })}
           </section>
         );
       })}
