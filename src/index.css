@@ -1673,3 +1673,13 @@ body {
   background: var(--theme-bg-inset);
   color: var(--theme-text-muted);
 }
+
+/* Focus: blocks outside the current decision's section step back. */
+.focus-dim {
+  opacity: 0.35;
+  transition: opacity 150ms ease;
+}
+/* Focus: passages a decision cites, painted with the Custom Highlight API. */
+::highlight(focus-cite) {
+  background-color: color-mix(in srgb, var(--color-primary) 18%, transparent);
+}
