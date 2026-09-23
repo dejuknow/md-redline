@@ -1694,26 +1694,65 @@ export default function App() {
   const focusCitesRef = useRef<ReturnType<typeof paintCites> | null>(null);
   const [focusCites, setFocusCites] = useState<Array<{ note?: string; found: boolean }>>([]);
 
+  // Scrolling the document to a card's passage aims at a pixel offset, but
+  // the document can still be moving when a card is shown: opening the deck
+  // animates the page from full width to the pane's width, and the re-wrapped
+  // text pushes the passage several hundred pixels down after the aim. So for
+  // a short window the aim follows the document's size, and it stops as soon
+  // as the reader scrolls the pane themselves.
+  const stopFollowingRef = useRef<(() => void) | null>(null);
+  const followDecisionScroll = useCallback((commentId: string) => {
+    stopFollowingRef.current?.();
+    const container = viewerRef.current?.getContainer();
+    const scroller = container?.closest('.overflow-y-auto');
+    if (!container || !scroller) return;
+    const aim = () => viewerRef.current?.scrollToComment(commentId);
+    const observer = new ResizeObserver(aim);
+    const stop = () => {
+      observer.disconnect();
+      clearTimeout(timer);
+      for (const type of ['wheel', 'touchmove', 'pointerdown', 'keydown']) {
+        scroller.removeEventListener(type, stop);
+      }
+      if (stopFollowingRef.current === stop) stopFollowingRef.current = null;
+    };
+    const timer = setTimeout(stop, 1500);
+    for (const type of ['wheel', 'touchmove', 'pointerdown', 'keydown']) {
+      scroller.addEventListener(type, stop, { passive: true });
+    }
+    observer.observe(container);
+    stopFollowingRef.current = stop;
+  }, []);
+  useEffect(() => () => stopFollowingRef.current?.(), []);
+
   const handleShowDecision = useCallback(
     (commentId: string | null) => {
       setFocusShownId(commentId);
       setActiveCommentId(commentId);
-      if (commentId) viewerRef.current?.scrollToComment(commentId);
+      if (!commentId) {
+        stopFollowingRef.current?.();
+        return;
+      }
+      viewerRef.current?.scrollToComment(commentId);
+      followDecisionScroll(commentId);
     },
-    [setActiveCommentId],
+    [setActiveCommentId, followDecisionScroll],
   );
 
   // Spotlight and citations follow the shown card. The viewer rebuilds its
   // subtree on every highlight pass, which drops the dimming and detaches the
   // painted ranges, so this keys on the paint tick as well as the shown id.
-  useEffect(() => {
+  // A layout effect, not a passive one: the rebuild happens in the viewer's
+  // layout effect, and re-dimming after the browser paints showed the whole
+  // document at full strength for a frame on every verdict write.
+  useLayoutEffect(() => {
     const root = viewerRef.current?.getContainer();
     if (!root) return;
     focusCitesRef.current?.clear();
     focusCitesRef.current = null;
     if (!focusDeckOpen || !focusShownId) {
       clearSpotlight(root);
-      setFocusCites([]);
+      setFocusCites((prev) => (prev.length === 0 ? prev : []));
       return;
     }
     const mark = findCommentMark(root, focusShownId);
@@ -1731,7 +1770,7 @@ export default function App() {
       focusCitesRef.current = painted;
       setFocusCites(cites.map((c, i) => ({ note: c.note, found: painted.ranges[i] !== null })));
     } else {
-      setFocusCites([]);
+      setFocusCites((prev) => (prev.length === 0 ? prev : []));
     }
     return () => {
       clearSpotlight(root);

@@ -58,7 +58,8 @@ describe('DecisionCard', () => {
     expect(screen.getByText('Only lever.')).toBeInTheDocument();
     expect(screen.getByText('Suggested')).toBeInTheDocument();
     expect(screen.getByText('smallest change')).toBeInTheDocument();
-    expect(screen.getAllByRole('radio')).toHaveLength(2);
+    // Two agent options plus Discuss, all in the one "Your call" group.
+    expect(screen.getAllByRole('radio')).toHaveLength(3);
   });
 
   it('picking an option calls onPick with the current note and stays on the card', () => {
@@ -80,16 +81,34 @@ describe('DecisionCard', () => {
     expect(screen.getByLabelText('Add a note for the agent')).toHaveValue('go to 5');
   });
 
-  it('Discuss needs a note: it focuses the field and only fires once text exists', () => {
+  it('Discuss with an empty note goes pending and records once the note has text', () => {
     const p = renderCard();
-    fireEvent.click(screen.getByRole('button', { name: 'Discuss' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'Discuss' }));
     expect(p.onDiscuss).not.toHaveBeenCalled();
     const note = screen.getByLabelText('Add a note for the agent');
     expect(note).toHaveFocus();
-    expect(note).toHaveAttribute('placeholder', 'What should the agent know?');
+    expect(screen.getByText('What should the agent know?')).toBeInTheDocument();
+    expect(screen.getByText(/Discuss is recorded when you move on/)).toBeInTheDocument();
     fireEvent.change(note, { target: { value: 'why 3?' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Discuss' }));
+    fireEvent.blur(note);
     expect(p.onDiscuss).toHaveBeenCalledWith('why 3?');
+  });
+
+  it('Discuss with a note already written records immediately', () => {
+    const p = renderCard({ draftNote: 'why 3?' });
+    fireEvent.click(screen.getByRole('radio', { name: 'Discuss' }));
+    expect(p.onDiscuss).toHaveBeenCalledWith('why 3?');
+  });
+
+  it('picking an option cancels a pending Discuss', () => {
+    const p = renderCard();
+    fireEvent.click(screen.getByRole('radio', { name: 'Discuss' }));
+    fireEvent.click(screen.getByRole('radio', { name: /Raise/ }));
+    const note = screen.getByLabelText('Add a note for the agent');
+    fireEvent.change(note, { target: { value: 'later' } });
+    fireEvent.blur(note);
+    expect(p.onDiscuss).not.toHaveBeenCalled();
+    expect(p.onPick).toHaveBeenCalledWith(1, '');
   });
 
   it('a Discuss verdict renders as the chosen state', () => {
@@ -100,7 +119,33 @@ describe('DecisionCard', () => {
         ],
       }),
     });
-    expect(screen.getByRole('button', { name: 'Discuss' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('radio', { name: 'Discuss' })).toBeChecked();
+  });
+
+  it('an edited note on an answered card saves when the field loses focus', () => {
+    const p = renderCard({
+      decision: make({
+        replies: [
+          { id: 'r', text: 'go to 5', author: 'U', timestamp: 't', verdict: { option: 1 } },
+        ],
+      }),
+    });
+    const note = screen.getByLabelText('Add a note for the agent');
+    fireEvent.change(note, { target: { value: 'go to 5, not 10' } });
+    fireEvent.blur(note);
+    expect(p.onPick).toHaveBeenCalledWith(1, 'go to 5, not 10');
+  });
+
+  it('an unchanged note does not rewrite the verdict on blur', () => {
+    const p = renderCard({
+      decision: make({
+        replies: [
+          { id: 'r', text: 'go to 5', author: 'U', timestamp: 't', verdict: { option: 1 } },
+        ],
+      }),
+    });
+    fireEvent.blur(screen.getByLabelText('Add a note for the agent'));
+    expect(p.onPick).not.toHaveBeenCalled();
   });
 
   it('note edits report drafts; Cmd+Enter in the note advances', () => {

@@ -1674,10 +1674,19 @@ body {
   color: var(--theme-text-muted);
 }
 
-/* Focus: blocks outside the current decision's section step back. */
+/* Focus: blocks outside the current decision's section step back. No
+   transition: the viewer rebuilds its DOM on every highlight pass and
+   measures it before the dimming is re-applied, so a transition animated
+   every rebuilt block up from full strength, a visible flash on every verdict. */
 .focus-dim {
   opacity: 0.35;
-  transition: opacity 150ms ease;
+}
+/* Focus: while a deck is open the document is supporting context for the
+   card, so its prose sits below the card's body size whatever the reader's
+   prose-size setting. Must stay after the [data-prose-size] rules, which have
+   the same specificity. */
+[data-focus-doc-pane] .prose {
+  font-size: 0.9375rem;
 }
 /* Focus: passages a decision cites, painted with the Custom Highlight API. */
 ::highlight(focus-cite) {

@@ -109,7 +109,7 @@ test.describe('Focus', () => {
     await expect(page.getByRole('heading', { name: 'Require invites?' })).toBeVisible();
     await page.keyboard.press('d');
     await page.locator('[data-decision-note]').fill('why optional at all?');
-    await page.getByRole('button', { name: 'Discuss' }).click();
+    await page.getByRole('radio', { name: 'Discuss' }).click();
     await page.getByRole('button', { name: 'Next' }).click();
 
     await expect(page.getByRole('heading', { name: 'Rename the doc?' })).toBeVisible();

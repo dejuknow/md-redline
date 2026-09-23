@@ -27,12 +27,80 @@ const STAKES_CLASS: Record<DecisionSpec['stakes'], string> = {
   minor: 'text-content-secondary bg-surface-inset',
 };
 
+const SECTION_LABEL = 'text-xs font-medium uppercase tracking-wider text-content-muted';
+
+/** One row in "Your call": an agent option, or Discuss. */
+function ChoiceRow({
+  keyLabel,
+  checked,
+  pending,
+  suggested,
+  label,
+  detail,
+  ariaLabel,
+  onClick,
+  dataAttrs,
+}: {
+  keyLabel: string;
+  checked: boolean;
+  pending?: boolean;
+  suggested?: boolean;
+  label: string;
+  detail?: string;
+  ariaLabel?: string;
+  onClick: () => void;
+  dataAttrs: Record<string, string | number>;
+}) {
+  const selected = checked || pending;
+  return (
+    <button
+      type="button"
+      role="radio"
+      aria-checked={checked}
+      aria-label={ariaLabel}
+      onClick={onClick}
+      {...dataAttrs}
+      className={`flex items-start gap-4 rounded-xl border px-4 py-3.5 text-left transition-colors ${
+        checked
+          ? 'border-primary bg-primary-bg'
+          : pending
+            ? 'border-primary border-dashed bg-surface'
+            : 'border-border hover:border-content-faint hover:bg-surface-raised'
+      }`}
+    >
+      <span
+        className={`mt-px flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-sm font-medium ${
+          selected ? 'bg-primary text-on-primary' : 'border border-border-subtle text-content-muted'
+        }`}
+      >
+        {keyLabel}
+      </span>
+      <span className="flex-1">
+        <span className="text-base font-medium text-content">{label}</span>
+        {suggested && (
+          <span className="ml-2 align-middle text-[11px] font-semibold uppercase tracking-wide text-primary-text">
+            Suggested
+          </span>
+        )}
+        {detail && (
+          <span className="mt-0.5 block text-sm leading-snug text-content-secondary">{detail}</span>
+        )}
+      </span>
+    </button>
+  );
+}
+
 /**
  * One decision. The verdict shown is whatever the marker holds; picking an
  * option or Discuss reports upward and the parent writes the marker, so the
- * card never keeps a verdict of its own. The note is the one piece of local
- * state: it mirrors the stored note when a verdict exists and the parent's
- * draft otherwise, and it is sent along with the next verdict.
+ * card never keeps a verdict of its own. The note is local until it is saved:
+ * with a verdict it saves when the field loses focus, and without one it
+ * rides along with the next pick.
+ *
+ * Discuss needs a note, since the agent has to know what to talk through.
+ * Choosing it with an empty note marks the row as pending and moves to the
+ * note; the verdict is written once the note has text and the field loses
+ * focus (or Discuss is chosen again).
  */
 export function DecisionCard({
   decision,
@@ -55,152 +123,171 @@ export function DecisionCard({
   const stored = decisionVerdict(decision);
   const [note, setNote] = useState(stored?.note ?? draftNote);
   const noteRef = useRef<HTMLTextAreaElement>(null);
-  const [needsNote, setNeedsNote] = useState(false);
+  const [pendingDiscuss, setPendingDiscuss] = useState(false);
 
-  // A different card, or a verdict written elsewhere (the rail), resets the field.
+  // A different card, or a verdict written elsewhere (the rail), resets the
+  // field. Keyed on the reply id rather than the note so a save made from
+  // this field does not reset it mid-edit.
   useEffect(() => {
     setNote(stored?.note ?? draftNote);
-    setNeedsNote(false);
+    setPendingDiscuss(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [decision.id, stored?.replyId]);
 
   const chosen = stored && 'option' in stored.verdict ? stored.verdict.option : null;
   const discussing = stored !== null && 'discuss' in stored.verdict;
+  const noteRequired = pendingDiscuss || discussing;
 
-  const handleDiscuss = () => {
+  const pick = (i: number) => {
+    setPendingDiscuss(false);
+    onPick(i, note);
+  };
+
+  const chooseDiscuss = () => {
     if (note.trim().length === 0) {
-      setNeedsNote(true);
+      setPendingDiscuss(true);
       noteRef.current?.focus();
       return;
     }
+    setPendingDiscuss(false);
     onDiscuss(note);
+  };
+
+  /** Save whatever the note field holds against the current (or pending) verdict. */
+  const persistNote = () => {
+    if (pendingDiscuss) {
+      if (note.trim().length > 0) {
+        setPendingDiscuss(false);
+        onDiscuss(note);
+      }
+      return;
+    }
+    if (!stored || note === stored.note) return;
+    if ('option' in stored.verdict) onPick(stored.verdict.option, note);
+    else if (note.trim().length > 0) onDiscuss(note);
   };
 
   return (
     <div
       data-decision-card
       data-decision-id={decision.id}
-      className="rounded-xl border border-border bg-surface shadow-sm p-5 flex flex-col gap-3 text-sm"
+      className="mx-auto flex w-full max-w-3xl flex-col gap-7 rounded-2xl border border-border bg-surface px-8 py-7 shadow-sm"
     >
-      <div className="flex items-center justify-between text-[11px] uppercase tracking-wide text-content-muted">
-        <span>
+      <div className="flex items-center justify-between gap-4">
+        <span className={SECTION_LABEL}>
           Decision {index + 1} of {total}
           {sectionLabel ? ` · ${sectionLabel}` : ''}
         </span>
-        <span className="flex items-center gap-2">
+        <span className="flex shrink-0 items-center gap-3">
           {skippedEarlier && (
-            <span className="text-content-secondary normal-case">Skipped earlier</span>
+            <span className="text-sm text-content-secondary">Skipped earlier</span>
           )}
-          <span className={`rounded px-2 py-0.5 font-semibold ${STAKES_CLASS[spec.stakes]}`}>
+          <span
+            className={`rounded-md px-2.5 py-1 text-xs font-semibold uppercase tracking-wide ${STAKES_CLASS[spec.stakes]}`}
+          >
             {STAKES_LABEL[spec.stakes]}
           </span>
         </span>
       </div>
 
-      <h2 className="text-lg font-semibold leading-snug text-content">{decision.text}</h2>
-
-      {anchorMissing && (
-        <p className="text-xs text-warning-text">
-          The passage changed since this was written; the document will not scroll to it.
-        </p>
-      )}
-
-      <div>
-        <div className="text-[10px] uppercase tracking-wider text-content-muted mb-1">
-          Why this matters
-        </div>
-        <p className="text-content-secondary whitespace-pre-line">{spec.why}</p>
+      <div className="flex flex-col gap-4">
+        <h2 className="text-[1.75rem] font-semibold leading-tight tracking-tight text-content">
+          {decision.text}
+        </h2>
+        {anchorMissing && (
+          <p className="text-sm text-warning-text">
+            The passage changed since this was written; the document will not scroll to it.
+          </p>
+        )}
       </div>
 
-      <div role="radiogroup" aria-label="Your call" className="flex flex-col gap-1.5">
-        <div className="text-[10px] uppercase tracking-wider text-content-muted">Your call</div>
-        {spec.options.map((o, i) => {
-          const checked = chosen === i;
-          const suggested = spec.suggested === i;
-          return (
-            <button
-              key={i}
-              type="button"
-              role="radio"
-              aria-checked={checked}
-              data-decision-option={i}
-              onClick={() => onPick(i, note)}
-              className={`flex items-start gap-3 rounded-lg border px-3 py-2 text-left transition-colors ${
-                checked
-                  ? 'border-primary bg-primary-bg'
-                  : suggested
-                    ? 'border-border-subtle bg-surface-raised hover:border-border'
-                    : 'border-border hover:bg-surface-raised'
-              }`}
-            >
-              <span className="mt-0.5 h-5 w-5 shrink-0 rounded border border-border-subtle text-[11px] leading-5 text-center text-content-muted">
-                {i + 1}
-              </span>
-              <span className="flex-1">
-                <span className="font-medium">{o.label}</span>
-                {suggested && (
-                  <span className="ml-2 text-[10px] font-semibold uppercase tracking-wide text-primary-text">
-                    Suggested
-                  </span>
-                )}
-                {o.detail && <span className="block text-xs text-content-muted">{o.detail}</span>}
-              </span>
-            </button>
-          );
-        })}
+      <div className="flex flex-col gap-2">
+        <div className={SECTION_LABEL}>Why this matters</div>
+        <p className="whitespace-pre-line text-base leading-relaxed text-content">{spec.why}</p>
       </div>
 
-      <label className="flex flex-col gap-1">
-        <span className="text-[10px] uppercase tracking-wider text-content-muted">
-          Add a note for the agent
+      <div role="radiogroup" aria-label="Your call" className="flex flex-col gap-2.5">
+        <div className={`${SECTION_LABEL} mb-0.5`}>Your call</div>
+        {spec.options.map((o, i) => (
+          <ChoiceRow
+            key={i}
+            keyLabel={String(i + 1)}
+            checked={chosen === i}
+            suggested={spec.suggested === i}
+            label={o.label}
+            detail={o.detail}
+            onClick={() => pick(i)}
+            dataAttrs={{ 'data-decision-option': i }}
+          />
+        ))}
+        <ChoiceRow
+          keyLabel="D"
+          checked={discussing}
+          pending={pendingDiscuss}
+          label="Discuss"
+          detail="None of these yet. The agent replies to your note before this is decided."
+          ariaLabel="Discuss"
+          onClick={chooseDiscuss}
+          dataAttrs={{ 'data-decision-discuss': '' }}
+        />
+      </div>
+
+      <label className="flex flex-col gap-2">
+        <span className={SECTION_LABEL}>
+          {noteRequired ? 'What should the agent know?' : 'Note for the agent (optional)'}
         </span>
         <textarea
           ref={noteRef}
           data-decision-note
-          rows={2}
+          rows={3}
           value={note}
-          placeholder={needsNote || discussing ? 'What should the agent know?' : 'Optional'}
-          aria-invalid={needsNote || undefined}
+          aria-label="Add a note for the agent"
+          placeholder={
+            noteRequired
+              ? 'What is missing, what you are unsure about, or what you would change'
+              : 'Anything the agent should know about your answer'
+          }
+          aria-invalid={pendingDiscuss && note.trim().length === 0 ? true : undefined}
           onChange={(e) => {
             setNote(e.target.value);
-            setNeedsNote(false);
             onDraftNote(e.target.value);
           }}
+          onBlur={persistNote}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
               e.preventDefault();
-              if (stored && note !== stored.note) {
-                if ('option' in stored.verdict) onPick(stored.verdict.option, note);
-                else onDiscuss(note);
-              }
+              persistNote();
               onNext();
             }
           }}
-          className={`rounded border bg-surface px-2 py-1.5 text-sm ${needsNote ? 'border-warning' : 'border-border'}`}
+          className={`rounded-lg border bg-surface px-3.5 py-2.5 text-base leading-relaxed placeholder:text-content-faint focus:outline-none focus:ring-2 focus:ring-primary-ring ${
+            pendingDiscuss ? 'border-primary' : 'border-border'
+          }`}
         />
+        {pendingDiscuss && (
+          <span className="text-sm text-content-secondary">
+            Add a note, and Discuss is recorded when you move on.
+          </span>
+        )}
       </label>
 
-      <div className="flex items-center justify-between pt-1 text-xs">
+      <div className="flex items-center justify-between border-t border-border-subtle pt-5">
         <button
           type="button"
-          data-decision-discuss
-          aria-pressed={discussing}
-          onClick={handleDiscuss}
-          className={`rounded px-2 py-1 underline underline-offset-2 ${discussing ? 'bg-primary-bg text-primary-text' : 'text-content'}`}
+          data-decision-prev
+          onClick={onPrev}
+          disabled={!canPrev}
+          className="rounded-lg px-3 py-2 text-sm font-medium text-content-secondary hover:bg-surface-raised hover:text-content disabled:opacity-40 disabled:hover:bg-transparent"
         >
-          Discuss
+          Prev
         </button>
-        <span className="flex items-center gap-3 text-content-secondary">
+        <span className="flex items-center gap-2">
           <button
             type="button"
-            data-decision-prev
-            onClick={onPrev}
-            disabled={!canPrev}
-            className="disabled:opacity-40"
+            data-decision-skip
+            onClick={onSkip}
+            className="rounded-lg px-3 py-2 text-sm font-medium text-content-secondary hover:bg-surface-raised hover:text-content"
           >
-            Prev
-          </button>
-          <button type="button" data-decision-skip onClick={onSkip} className="hover:text-content">
             Skip
           </button>
           <button
@@ -208,7 +295,7 @@ export function DecisionCard({
             data-decision-next
             onClick={onNext}
             disabled={!canNext}
-            className="rounded bg-primary px-3 py-1 font-medium text-on-primary disabled:opacity-40"
+            className="rounded-lg bg-primary px-5 py-2 text-sm font-semibold text-on-primary hover:bg-primary-hover disabled:opacity-40"
           >
             Next
           </button>

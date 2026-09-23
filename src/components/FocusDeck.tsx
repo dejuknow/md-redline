@@ -151,7 +151,9 @@ export function FocusDeck({
       }
       if (k === 'd' && !summary) {
         e.preventDefault();
-        (document.querySelector('[data-decision-note]') as HTMLTextAreaElement | null)?.focus();
+        // Same path as clicking the Discuss row: with an empty note it marks
+        // Discuss pending and moves to the note field.
+        (document.querySelector('[data-decision-discuss]') as HTMLButtonElement | null)?.click();
       }
     };
     document.addEventListener('keydown', handler);
@@ -189,7 +191,7 @@ export function FocusDeck({
 
   return (
     <div data-focus-deck className="flex h-full min-h-0 flex-col">
-      <div className="flex-1 min-h-0 overflow-y-auto p-5">
+      <div className="flex-1 min-h-0 overflow-y-auto px-8 py-8">
         {summary || !current ? (
           <Summary
             ordered={ordered}
