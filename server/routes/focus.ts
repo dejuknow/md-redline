@@ -317,10 +317,17 @@ export function registerFocusRoutes(
       const { original, updated } = await transformFile(filePath, (current) => {
         decisions = buildDecidedResult(ask.questions, parseComments(current).comments);
         const ids = new Set(ask.questions.map((q) => q.commentId));
+        // Stamp sentAt as the flag clears: every other way a deck ends also
+        // clears expectsReply, so this is what lets the rail say "Sent"
+        // rather than "the review ended first".
+        const sentAt = new Date().toISOString();
         return transformCommentMarkers(current, (cm) => {
           if (!cm?.id || !ids.has(cm.id) || !cm.expectsReply) return { type: 'keep' };
           const cleared = { ...cm };
           delete cleared.expectsReply;
+          if (cleared.decision && typeof cleared.decision === 'object') {
+            cleared.decision = { ...cleared.decision, sentAt };
+          }
           return { type: 'replace', comment: cleared };
         });
       });

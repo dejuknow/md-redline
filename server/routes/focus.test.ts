@@ -231,6 +231,10 @@ describe('POST /api/review-sessions/:id/decisions/send', () => {
     const after = parseComments(await readFile(filePath, 'utf8')).comments;
     expect(after.every((c) => c.expectsReply === undefined)).toBe(true);
     expect(after.every((c) => c.decision !== undefined)).toBe(true);
+    // Every deck marker is stamped as sent, with one shared time.
+    const stamps = new Set(after.map((c) => c.decision?.sentAt));
+    expect(stamps.size).toBe(1);
+    expect(Number.isNaN(Date.parse([...stamps][0] ?? ''))).toBe(false);
     // Marker order in the file follows anchor position in the document, not
     // deck order, so look Q1's marker up by id rather than by array index.
     const q1Marker = after.find((c) => c.id === commentIds[0]);

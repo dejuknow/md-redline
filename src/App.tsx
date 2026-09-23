@@ -4394,6 +4394,10 @@ export default function App() {
                                     onEdit={handleEdit}
                                     onEditReply={handleEditReply}
                                     onDeleteReply={handleDeleteReply}
+                                    onOpenFocus={() => {
+                                      setPopoverCommentId(null);
+                                      enterFocusDeck();
+                                    }}
                                   />
                                 );
                               })()}

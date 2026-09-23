@@ -197,6 +197,9 @@ export function ThreadOrDecisionCard(props: ThreadCardProps) {
         active={props.active}
         onActivate={props.onSelect}
         onOpenFocus={props.onOpenFocus}
+        onResolve={props.onResolve}
+        onUnresolve={props.onUnresolve}
+        onDelete={props.onDelete}
         divRef={props.divRef}
       />
     );

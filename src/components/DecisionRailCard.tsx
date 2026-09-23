@@ -1,79 +1,154 @@
 import type { DecisionSpec, MdComment } from '../types';
-import { decisionVerdict } from '../types';
+import { decisionVerdict, getEffectiveStatus } from '../types';
 import { STAKES_LABEL } from '../lib/decisions';
+import { timeAgo } from '../lib/time-ago';
+
+type DeliveryState = 'pending' | 'sent' | 'ended';
+
+/** Where the deck this decision belongs to stands, read off the marker. */
+function deliveryState(comment: MdComment & { decision: DecisionSpec }): DeliveryState {
+  if (comment.expectsReply === true) return 'pending';
+  return comment.decision.sentAt ? 'sent' : 'ended';
+}
+
+const ACTION =
+  'rounded px-1.5 py-0.5 text-xs text-content-secondary hover:bg-surface-raised hover:text-content';
 
 /**
- * A decision marker in the rail: the question, its stakes, the verdict if
- * any, and the thread. Answering happens in Focus, so the card offers a way
- * in rather than reply controls. Once the deck is sent (expectsReply
- * cleared) it is a record and the button goes away.
+ * A decision marker outside Focus: in the rail, the popover, and the mermaid
+ * thread panel. Answering happens in Focus, so while the deck is pending the
+ * card offers a way in. Afterwards it is a record: the question, the answer
+ * and note, whether the agent received it, the agent's replies, and the
+ * usual Resolve and Delete for tidying up.
  */
 export function DecisionRailCard({
   comment,
   active,
   onActivate,
   onOpenFocus,
+  onResolve,
+  onUnresolve,
+  onDelete,
   divRef,
 }: {
   comment: MdComment & { decision: DecisionSpec };
   active: boolean;
   onActivate: (id: string) => void;
   onOpenFocus?: (id: string) => void;
+  onResolve?: (id: string) => void;
+  onUnresolve?: (id: string) => void;
+  onDelete?: (id: string) => void;
   divRef?: (node: HTMLDivElement | null) => void;
 }) {
   const v = decisionVerdict(comment);
-  const pending = comment.expectsReply === true;
-  const label = v
+  const state = deliveryState(comment);
+  const resolved = getEffectiveStatus(comment) === 'resolved';
+  const answer = v
     ? 'option' in v.verdict
       ? (comment.decision.options[v.verdict.option]?.label ?? 'Option')
       : 'Discuss'
-    : pending
-      ? 'Unanswered'
-      : 'Sent';
+    : null;
   const thread = (comment.replies ?? []).filter((r) => !r.verdict);
+  const sentAgo = state === 'sent' ? timeAgo(comment.decision.sentAt) : null;
+
+  const stop = (fn: () => void) => (e: React.MouseEvent) => {
+    e.stopPropagation();
+    fn();
+  };
+
   return (
     <div
       ref={divRef}
       tabIndex={-1}
       data-comment-card-id={comment.id}
       data-decision-rail-card
+      data-decision-state={state}
       onClick={() => onActivate(comment.id)}
-      className={`outline-none rounded-lg border px-3 py-2 text-sm cursor-pointer focus-visible:ring-2 focus-visible:ring-primary-ring ${active ? 'border-primary bg-primary-bg' : 'border-border bg-surface'}`}
+      className={`outline-none flex flex-col gap-2 rounded-lg border px-3 py-2.5 text-sm cursor-pointer focus-visible:ring-2 focus-visible:ring-primary-ring ${
+        active ? 'border-primary bg-primary-bg' : 'border-border bg-surface'
+      } ${resolved ? 'opacity-70' : ''}`}
     >
-      <div className="flex items-center justify-between text-[10px] uppercase tracking-wide text-content-muted">
+      <div className="flex items-center justify-between text-[11px] uppercase tracking-wide text-content-muted">
         <span>{comment.author}</span>
         <span>{STAKES_LABEL[comment.decision.stakes]}</span>
       </div>
-      <p className="mt-1 font-medium">{comment.text}</p>
-      <div className="mt-1 flex items-center justify-between gap-2">
+
+      <p className="font-medium leading-snug text-content">{comment.text}</p>
+
+      <div className="flex flex-col gap-1">
+        <span className="text-[11px] uppercase tracking-wide text-content-muted">Your answer</span>
         <span
-          className={`rounded px-2 py-0.5 text-xs ${v ? 'bg-primary-bg text-primary-text' : 'bg-surface-inset text-content-muted'}`}
+          className={`self-start rounded px-2 py-0.5 text-xs ${
+            answer ? 'bg-primary-bg text-primary-text' : 'bg-surface-inset text-content-muted'
+          }`}
         >
-          {label}
+          {answer ?? 'Not answered'}
         </span>
-        {pending && onOpenFocus && (
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onOpenFocus(comment.id);
-            }}
-            className="text-xs underline underline-offset-2"
-          >
-            Open in focus
-          </button>
+        {v?.note ? (
+          <p className="text-xs leading-snug text-content-secondary">{v.note}</p>
+        ) : (
+          v &&
+          'discuss' in v.verdict && (
+            <p className="text-xs text-content-muted">
+              No note: the agent was not told what to answer.
+            </p>
+          )
         )}
       </div>
-      {v?.note && <p className="mt-1 text-xs text-content-secondary">{v.note}</p>}
+
       {thread.length > 0 && (
-        <ul className="mt-2 flex flex-col gap-1 border-t border-border-subtle pt-2 text-xs">
+        <ul className="flex flex-col gap-1 border-t border-border-subtle pt-2 text-xs">
           {thread.map((r) => (
-            <li key={r.id}>
+            <li key={r.id} className="leading-snug">
               <span className="font-medium">{r.author}</span> {r.text}
             </li>
           ))}
         </ul>
       )}
+
+      <div className="flex items-center justify-between gap-2 border-t border-border-subtle pt-2">
+        {state === 'pending' ? (
+          <span className="text-xs text-content-secondary">Waiting for you to send</span>
+        ) : state === 'sent' ? (
+          <span className="text-xs text-content-secondary">
+            Sent to {comment.author}
+            {sentAgo ? ` · ${sentAgo}` : ''}
+          </span>
+        ) : (
+          <span className="text-xs text-content-muted">Not sent, review ended</span>
+        )}
+        <span className="flex items-center gap-1">
+          {state === 'pending' && onOpenFocus && (
+            <button
+              type="button"
+              onClick={stop(() => onOpenFocus(comment.id))}
+              className="rounded px-1.5 py-0.5 text-xs font-medium text-primary-text hover:bg-primary-bg"
+            >
+              Open in focus
+            </button>
+          )}
+          {state !== 'pending' && !resolved && onResolve && (
+            <button type="button" onClick={stop(() => onResolve(comment.id))} className={ACTION}>
+              Resolve
+            </button>
+          )}
+          {state !== 'pending' && resolved && onUnresolve && (
+            <button type="button" onClick={stop(() => onUnresolve(comment.id))} className={ACTION}>
+              Reopen
+            </button>
+          )}
+          {state !== 'pending' && onDelete && (
+            <button
+              type="button"
+              onClick={stop(() => onDelete(comment.id))}
+              className={ACTION}
+              aria-label="Delete this decision"
+            >
+              Delete
+            </button>
+          )}
+        </span>
+      </div>
     </div>
   );
 }

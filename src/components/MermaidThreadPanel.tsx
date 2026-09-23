@@ -1,5 +1,5 @@
 import type { MdComment } from '../types';
-import { ThreadCard } from './ThreadCard';
+import { ThreadOrDecisionCard } from './ThreadCard';
 
 export interface MermaidThreadPanelProps {
   threads: MdComment[];
@@ -57,7 +57,7 @@ export function MermaidThreadPanel(props: MermaidThreadPanelProps) {
         )}
 
         {props.threads.map((thread) => (
-          <ThreadCard
+          <ThreadOrDecisionCard
             key={thread.id}
             thread={thread}
             active={thread.id === props.activeCommentId}

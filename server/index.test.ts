@@ -3199,6 +3199,8 @@ describe('POST /api/review-sessions/:id/agent-comments', () => {
     const marker = parseComments(deckAfter).comments.find((c) => c.id === commentIds[0]);
     expect(marker?.decision?.options).toHaveLength(2);
     expect(marker?.replies?.[0].verdict).toEqual({ option: 1 });
+    // Ended, not sent: no sentAt, which is how the rail tells the two apart.
+    expect(marker?.decision?.sentAt).toBeUndefined();
     // A plain ask keeps today's behaviour: the marker comes back out.
     expect(askAfter).not.toMatch(/@comment/);
 

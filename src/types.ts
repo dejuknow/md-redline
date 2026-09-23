@@ -164,6 +164,13 @@ export interface DecisionSpec {
   options: DecisionOption[];
   suggested?: number;
   cites?: DecisionCite[];
+  /**
+   * When the deck was delivered to the agent (POST /decisions/send), as an
+   * ISO time. Absent while pending, and absent on a deck that ended without
+   * being sent (End review, cancel, tab closed): that absence is the only
+   * thing that tells "sent" apart from "ended first" on disk.
+   */
+  sentAt?: string;
 }
 
 /** The user's answer to a decision, stored on one reply of the marker. */
@@ -185,6 +192,7 @@ export function isDecision(c: MdComment): c is MdComment & { decision: DecisionS
   const spec = c.decision as unknown as Record<string, unknown>;
   if (typeof spec.why !== 'string') return false;
   if (spec.stakes !== 'blocks' && spec.stakes !== 'shapes' && spec.stakes !== 'minor') return false;
+  if (spec.sentAt !== undefined && typeof spec.sentAt !== 'string') return false;
   // Two options is the least a decision can be; one is a statement.
   if (!Array.isArray(spec.options) || spec.options.length < 2) return false;
   for (const option of spec.options) {

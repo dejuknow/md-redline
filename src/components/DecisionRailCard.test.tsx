@@ -32,7 +32,8 @@ describe('DecisionRailCard', () => {
     );
     expect(screen.getByText('Cap at 3?')).toBeInTheDocument();
     expect(screen.getByText('Shapes scope')).toBeInTheDocument();
-    expect(screen.getByText('Unanswered')).toBeInTheDocument();
+    expect(screen.getByText('Not answered')).toBeInTheDocument();
+    expect(screen.getByText('Waiting for you to send')).toBeInTheDocument();
     expect(screen.getByText('Claude')).toBeInTheDocument();
     expect(document.querySelector('[data-decision-rail-card]')).toHaveAttribute('tabindex', '-1');
     fireEvent.click(screen.getByRole('button', { name: 'Open in focus' }));
@@ -54,16 +55,83 @@ describe('DecisionRailCard', () => {
     expect(screen.queryByRole('button', { name: 'Open in focus' })).toBeNull();
   });
 
-  it('a sent deck (expectsReply cleared) reads as a record, not pending', () => {
+  it('after Send now it says the agent received it, and offers Resolve and Delete', () => {
+    const onResolve = vi.fn();
+    const onDelete = vi.fn();
+    const sentAt = new Date(Date.now() - 5 * 60_000).toISOString();
     render(
       <DecisionRailCard
-        comment={{ ...base, expectsReply: undefined }}
+        comment={{
+          ...base,
+          expectsReply: undefined,
+          decision: { ...base.decision, sentAt },
+          replies: [
+            { id: 'r', text: '', author: 'Dennis', timestamp: 't', verdict: { option: 0 } },
+          ],
+        }}
         active={false}
         onActivate={vi.fn()}
         onOpenFocus={vi.fn()}
+        onResolve={onResolve}
+        onDelete={onDelete}
       />,
     );
+    expect(screen.getByText('Keep')).toBeInTheDocument();
+    expect(screen.getByText(/^Sent to Claude/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Open in focus' })).toBeNull();
-    expect(screen.getByText('Sent')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Resolve' }));
+    expect(onResolve).toHaveBeenCalledWith('d1');
+    fireEvent.click(screen.getByRole('button', { name: 'Delete this decision' }));
+    expect(onDelete).toHaveBeenCalledWith('d1');
+  });
+
+  it('after End review it says the answer was never sent', () => {
+    render(
+      <DecisionRailCard
+        comment={{
+          ...base,
+          expectsReply: undefined,
+          replies: [
+            { id: 'r', text: '', author: 'Dennis', timestamp: 't', verdict: { option: 1 } },
+          ],
+        }}
+        active={false}
+        onActivate={vi.fn()}
+      />,
+    );
+    expect(screen.getByText('Raise')).toBeInTheDocument();
+    expect(screen.getByText('Not sent, review ended')).toBeInTheDocument();
+    expect(screen.queryByText(/^Sent to/)).toBeNull();
+  });
+
+  it('while pending there is no Resolve or Delete, so a live deck cannot be cleared by accident', () => {
+    render(
+      <DecisionRailCard
+        comment={base}
+        active={false}
+        onActivate={vi.fn()}
+        onResolve={vi.fn()}
+        onDelete={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole('button', { name: 'Resolve' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Delete this decision' })).toBeNull();
+  });
+
+  it('a Discuss answer without a note says so instead of showing a blank reply', () => {
+    render(
+      <DecisionRailCard
+        comment={{
+          ...base,
+          replies: [
+            { id: 'r', text: '', author: 'Dennis', timestamp: 't', verdict: { discuss: true } },
+          ],
+        }}
+        active={false}
+        onActivate={vi.fn()}
+      />,
+    );
+    expect(screen.getByText('Discuss')).toBeInTheDocument();
+    expect(screen.getByText(/No note/)).toBeInTheDocument();
   });
 });
