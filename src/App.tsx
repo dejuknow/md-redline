@@ -1725,6 +1725,16 @@ export default function App() {
   }, []);
   useEffect(() => () => stopFollowingRef.current?.(), []);
 
+  // Toggling Full document resizes the page just like opening the deck does,
+  // so the shown passage needs the same follow or it re-wraps off screen.
+  useEffect(() => {
+    if (!focusDeckOpen || !focusShownId) return;
+    viewerRef.current?.scrollToComment(focusShownId);
+    followDecisionScroll(focusShownId);
+    // Only the toggle itself should trigger this; card changes already follow.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fullDocument]);
+
   const handleShowDecision = useCallback(
     (commentId: string | null) => {
       setFocusShownId(commentId);
@@ -4012,6 +4022,7 @@ export default function App() {
           pendingAskCountsBySession={pendingAskCountsBySession}
           onJumpToAsk={handleJumpToAsk}
           decisionCountsBySession={decisionCountsBySession}
+          openDeckSessionId={focusDeckOpen ? (focusDeck?.sessionId ?? null) : null}
           onOpenFocus={requestEnterFocusDeck}
           onSendDecisions={requestSendFocusDeck}
         />

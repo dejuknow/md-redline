@@ -175,7 +175,10 @@ test.describe('Focus', () => {
       timeout: 15_000,
     });
     await expect(page.locator('[data-focus-deck]')).toBeHidden();
-    await page.getByRole('button', { name: 'Focus' }).first().click();
+    await page
+      .getByRole('button', { name: /Open .* in focus/ })
+      .first()
+      .click();
     await expect(page.locator('[data-focus-deck]')).toBeVisible();
     await page.keyboard.press(withMod('.'));
     await expect(page.locator('[data-focus-deck]')).toBeHidden();
@@ -230,7 +233,10 @@ test.describe('Focus', () => {
       timeout: 15_000,
     });
     await expect(page.locator('[data-focus-deck]')).toBeHidden();
-    await page.getByRole('button', { name: 'Focus' }).first().click();
+    await page
+      .getByRole('button', { name: /Open .* in focus/ })
+      .first()
+      .click();
     await expect(page.locator('[data-focus-deck]')).toBeVisible();
   });
 });

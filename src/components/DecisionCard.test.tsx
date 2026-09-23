@@ -81,53 +81,47 @@ describe('DecisionCard', () => {
     expect(screen.getByLabelText('Add a note for the agent')).toHaveValue('go to 5');
   });
 
-  it('Discuss with an empty note goes pending and records once the note has text', () => {
+  it('Discuss is recorded at once, like an option, and moves to the empty note', () => {
     const p = renderCard();
     fireEvent.click(screen.getByRole('radio', { name: 'Discuss' }));
-    expect(p.onDiscuss).not.toHaveBeenCalled();
-    const note = screen.getByLabelText('Add a note for the agent');
-    expect(note).toHaveFocus();
-    expect(screen.getByText('What should the agent answer before you decide?')).toBeInTheDocument();
-    expect(screen.getByText(/Discuss is recorded when you move on/)).toBeInTheDocument();
-    fireEvent.change(note, { target: { value: 'why 3?' } });
-    fireEvent.blur(note);
-    expect(p.onDiscuss).toHaveBeenCalledWith('why 3?');
+    expect(p.onDiscuss).toHaveBeenCalledWith('');
+    expect(screen.getByLabelText('Add a note for the agent')).toHaveFocus();
   });
 
-  it('Discuss with a note already written records immediately', () => {
+  it('Discuss with a note already written records it with the note', () => {
     const p = renderCard({ draftNote: 'why 3?' });
     fireEvent.click(screen.getByRole('radio', { name: 'Discuss' }));
     expect(p.onDiscuss).toHaveBeenCalledWith('why 3?');
   });
 
-  it('picking an option cancels a pending Discuss', () => {
-    const p = renderCard();
-    fireEvent.click(screen.getByRole('radio', { name: 'Discuss' }));
-    fireEvent.click(screen.getByRole('radio', { name: /Raise/ }));
+  it('a Discuss answer without a note stays chosen and is flagged until one is typed', () => {
+    const p = renderCard({
+      decision: make({
+        replies: [{ id: 'r', text: '', author: 'U', timestamp: 't', verdict: { discuss: true } }],
+      }),
+    });
+    expect(screen.getByRole('radio', { name: 'Discuss' })).toBeChecked();
+    expect(screen.getByText('What should the agent answer before you decide?')).toBeInTheDocument();
+    expect(screen.getByText(/Discuss needs a note/)).toBeInTheDocument();
+
     const note = screen.getByLabelText('Add a note for the agent');
-    fireEvent.change(note, { target: { value: 'later' } });
+    // Losing focus with nothing typed keeps Discuss; it never reverts.
     fireEvent.blur(note);
-    expect(p.onDiscuss).not.toHaveBeenCalled();
-    expect(p.onPick).toHaveBeenCalledWith(1, '');
+    expect(screen.getByRole('radio', { name: 'Discuss' })).toBeChecked();
+
+    fireEvent.change(note, { target: { value: 'why 3?' } });
+    expect(screen.queryByText(/Discuss needs a note/)).toBeNull();
+    fireEvent.blur(note);
+    expect(p.onDiscuss).toHaveBeenCalledWith('why 3?');
   });
 
-  it('shows one answer at a time: a pending Discuss hides the stored option until abandoned', () => {
-    const p = renderCard({
+  it('with an option chosen, the note says the agent acts on the choice', () => {
+    renderCard({
       decision: make({
         replies: [{ id: 'r', text: '', author: 'U', timestamp: 't', verdict: { option: 1 } }],
       }),
     });
-    expect(screen.getByRole('radio', { name: /Raise/ })).toBeChecked();
     expect(screen.getByText('Anything to add? The agent acts on your choice.')).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole('radio', { name: 'Discuss' }));
-    expect(screen.getByRole('radio', { name: /Raise/ })).not.toBeChecked();
-    expect(screen.getByText(/Leave it empty to keep your earlier choice/)).toBeInTheDocument();
-
-    // Moving on with an empty note abandons Discuss and brings the option back.
-    fireEvent.blur(screen.getByLabelText('Add a note for the agent'));
-    expect(p.onDiscuss).not.toHaveBeenCalled();
-    expect(screen.getByRole('radio', { name: /Raise/ })).toBeChecked();
   });
 
   it('a Discuss verdict renders as the chosen state', () => {

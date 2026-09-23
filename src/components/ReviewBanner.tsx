@@ -59,6 +59,8 @@ interface ReviewBannerProps {
   onOpenFocus?: (sessionId: string) => void;
   /** Send the session's deck of decisions now, without opening Focus. */
   onSendDecisions?: (sessionId: string) => void;
+  /** The session whose deck is open in Focus right now, if any. */
+  openDeckSessionId?: string | null;
 }
 
 const NO_REPLIES: ReadonlyMap<string, string> = new Map();
@@ -146,6 +148,7 @@ export function ReviewBanner({
   decisionCountsBySession,
   onOpenFocus,
   onSendDecisions,
+  openDeckSessionId,
 }: ReviewBannerProps) {
   const [busyId, setBusyId] = useState<string | null>(null);
   // Sessions with a send in flight, claimed synchronously at the click,
@@ -425,6 +428,7 @@ export function ReviewBanner({
               onJumpToAsk={onJumpToAsk}
               onOpenFocus={onOpenFocus}
               onSendDecisions={onSendDecisions}
+              deckOpen={openDeckSessionId === s.id}
             />
           );
         }
@@ -516,6 +520,8 @@ interface AgentSessionRowProps {
   onJumpToAsk?: (sessionId: string) => void;
   onOpenFocus?: (sessionId: string) => void;
   onSendDecisions?: (sessionId: string) => void;
+  /** True while this session's deck is the one open in Focus. */
+  deckOpen?: boolean;
 }
 
 const AGENT_ACTIVE_WINDOW_MS = 30_000;
@@ -578,6 +584,7 @@ function AgentSessionRow({
   onJumpToAsk,
   onOpenFocus,
   onSendDecisions,
+  deckOpen,
 }: AgentSessionRowProps) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -668,29 +675,41 @@ function AgentSessionRow({
         )}
       </span>
       <span className="flex items-center gap-2">
-        {deck && (
-          <>
-            <button
-              type="button"
-              onClick={() => onOpenFocus?.(session.id)}
-              className="rounded bg-primary px-3 py-1 text-sm font-medium text-on-primary hover:bg-primary-hover"
-            >
-              Focus
-            </button>
-            {deck.answered > 0 && (
-              <button
-                type="button"
-                onClick={() => onSendDecisions?.(session.id)}
-                className="rounded border border-border px-3 py-1 text-sm hover:bg-surface-raised"
-              >
-                Send now
-              </button>
-            )}
-          </>
+        {/* With a deck there is exactly one primary action: Send now once
+            anything is answered (it is what moves the agent forward),
+            otherwise opening the deck. Open in focus disappears while the
+            deck is already open, and End review is the quiet way out. */}
+        {deck && !deckOpen && (
+          <button
+            type="button"
+            onClick={() => onOpenFocus?.(session.id)}
+            aria-label={`Open ${agentName}'s decisions in focus`}
+            className={
+              deck.answered === 0
+                ? 'rounded bg-primary px-3 py-1 text-sm font-medium text-on-primary hover:bg-primary-hover'
+                : 'rounded border border-border px-3 py-1 text-sm hover:bg-surface-raised'
+            }
+          >
+            Open in focus
+          </button>
+        )}
+        {deck && deck.answered > 0 && (
+          <button
+            type="button"
+            onClick={() => onSendDecisions?.(session.id)}
+            aria-label={`Send ${agentName} your decisions now`}
+            className="rounded bg-primary px-3 py-1 text-sm font-medium text-on-primary hover:bg-primary-hover"
+          >
+            Send now
+          </button>
         )}
         <button
           type="button"
-          className="rounded bg-primary text-on-primary px-3 py-1 text-sm font-medium hover:bg-primary-hover transition-colors disabled:opacity-40"
+          className={
+            deck
+              ? 'rounded px-3 py-1 text-sm text-content-secondary hover:bg-surface-raised hover:text-content disabled:opacity-40'
+              : 'rounded bg-primary text-on-primary px-3 py-1 text-sm font-medium hover:bg-primary-hover transition-colors disabled:opacity-40'
+          }
           onClick={handleEndReview}
           disabled={busy}
           aria-label={`End review with ${agentName}`}

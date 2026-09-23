@@ -1485,9 +1485,9 @@ describe('focus deck row', () => {
     expect(
       screen.getByText('Claude is asking for your focus on 11 decisions.'),
     ).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Focus' }));
+    fireEvent.click(screen.getByRole('button', { name: /Open .* in focus/ }));
     expect(onOpenFocus).toHaveBeenCalledWith(agentSession().id);
-    expect(screen.queryByRole('button', { name: 'Send now' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Send .* decisions now/ })).toBeNull();
   });
 
   it('shows progress and offers Send now once something is answered', () => {
@@ -1505,8 +1505,32 @@ describe('focus deck row', () => {
       />,
     );
     expect(screen.getByText('Claude is waiting on 11 decisions · 7 answered.')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Send now' }));
+    fireEvent.click(screen.getByRole('button', { name: /Send .* decisions now/ }));
     expect(onSendDecisions).toHaveBeenCalledWith(agentSession().id);
+  });
+
+  it('makes Send now the one primary action, hides Open in focus while open, and quiets End review', () => {
+    render(
+      <ReviewBanner
+        sessions={[agentSession()]}
+        commentCounts={new Map()}
+        commentIdsByFile={new Map()}
+        onHandoffSuccess={vi.fn()}
+        onResolved={vi.fn()}
+        agentNamesBySession={new Map([[agentSession().id, 'Claude']])}
+        decisionCountsBySession={new Map([[agentSession().id, { total: 11, answered: 7 }]])}
+        onOpenFocus={vi.fn()}
+        onSendDecisions={vi.fn()}
+        openDeckSessionId={agentSession().id}
+      />,
+    );
+    expect(screen.queryByRole('button', { name: /Open .* in focus/ })).toBeNull();
+    expect(screen.getByRole('button', { name: /Send .* decisions now/ }).className).toContain(
+      'bg-primary',
+    );
+    expect(screen.getByRole('button', { name: /End review/ }).className).not.toContain(
+      'bg-primary',
+    );
   });
 
   it('End review with a deck pending says the agent hears nothing about it', () => {

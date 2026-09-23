@@ -191,8 +191,18 @@ export function FocusDeck({
 
   return (
     <div data-focus-deck className="flex h-full min-h-0 flex-col">
-      <div className="flex-1 min-h-0 overflow-y-auto px-8 py-8">
-        {summary || !current ? (
+      <div className={`flex-1 min-h-0 overflow-y-auto ${fullDocument ? 'px-4 py-5' : 'px-8 py-8'}`}>
+        {fullDocument && current && !summary ? (
+          <CompactCard
+            decision={current as MdComment & { decision: DecisionSpec }}
+            index={safeCursor}
+            total={total}
+            canPrev={safeCursor > 0}
+            onPrev={prev}
+            onNext={next}
+            onBack={onToggleFullDocument}
+          />
+        ) : summary || !current ? (
           <Summary
             ordered={ordered}
             skipped={new Set(skipped)}
@@ -271,6 +281,80 @@ export function FocusDeck({
   );
 }
 
+/**
+ * What the card column shows while the document has the width: enough to
+ * keep your place (which decision, what you answered) and to move between
+ * cards, without trying to fit the full card into a strip.
+ */
+function CompactCard({
+  decision,
+  index,
+  total,
+  canPrev,
+  onPrev,
+  onNext,
+  onBack,
+}: {
+  decision: MdComment & { decision: DecisionSpec };
+  index: number;
+  total: number;
+  canPrev: boolean;
+  onPrev: () => void;
+  onNext: () => void;
+  onBack: () => void;
+}) {
+  const v = decisionVerdict(decision);
+  const answer = v
+    ? 'option' in v.verdict
+      ? (decision.decision.options[v.verdict.option]?.label ?? 'Option')
+      : 'Discuss'
+    : null;
+  return (
+    <div data-decision-compact className="flex flex-col gap-4">
+      <div className="text-xs font-medium uppercase tracking-wider text-content-muted">
+        Decision {index + 1} of {total}
+      </div>
+      <h2 className="text-base font-semibold leading-snug text-content">{decision.text}</h2>
+      <div className="flex flex-col gap-1.5">
+        <span className="text-xs font-medium uppercase tracking-wider text-content-muted">
+          Your answer
+        </span>
+        <span
+          className={`self-start rounded-md px-2 py-1 text-sm ${
+            answer ? 'bg-primary-bg text-primary-text' : 'bg-surface-inset text-content-muted'
+          }`}
+        >
+          {answer ?? 'Not answered yet'}
+        </span>
+      </div>
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          onClick={onPrev}
+          disabled={!canPrev}
+          className="flex-1 rounded-lg border border-border px-3 py-1.5 text-sm hover:bg-surface-raised disabled:opacity-40"
+        >
+          Prev
+        </button>
+        <button
+          type="button"
+          onClick={onNext}
+          className="flex-1 rounded-lg border border-border px-3 py-1.5 text-sm hover:bg-surface-raised"
+        >
+          Next
+        </button>
+      </div>
+      <button
+        type="button"
+        onClick={onBack}
+        className="rounded-lg bg-primary px-3 py-2 text-sm font-semibold text-on-primary hover:bg-primary-hover"
+      >
+        Back to the card
+      </button>
+    </div>
+  );
+}
+
 function Summary({
   ordered,
   skipped,
@@ -299,7 +383,9 @@ function Summary({
               const label = v
                 ? 'option' in v.verdict
                   ? (d.decision!.options[v.verdict.option]?.label ?? 'Option')
-                  : 'Discuss'
+                  : v.note.trim().length > 0
+                    ? 'Discuss'
+                    : 'Discuss · needs a note'
                 : 'Unanswered';
               const note = v?.note || drafts[d.id] || '';
               return (

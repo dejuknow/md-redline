@@ -33,7 +33,6 @@ const SECTION_LABEL = 'text-xs font-medium uppercase tracking-wider text-content
 function ChoiceRow({
   keyLabel,
   checked,
-  pending,
   suggested,
   label,
   detail,
@@ -43,7 +42,6 @@ function ChoiceRow({
 }: {
   keyLabel: string;
   checked: boolean;
-  pending?: boolean;
   suggested?: boolean;
   label: string;
   detail?: string;
@@ -51,7 +49,6 @@ function ChoiceRow({
   onClick: () => void;
   dataAttrs: Record<string, string | number>;
 }) {
-  const selected = checked || pending;
   return (
     <button
       type="button"
@@ -63,14 +60,12 @@ function ChoiceRow({
       className={`flex items-start gap-4 rounded-xl border px-4 py-3.5 text-left transition-colors ${
         checked
           ? 'border-primary bg-primary-bg'
-          : pending
-            ? 'border-primary border-dashed bg-surface'
-            : 'border-border hover:border-content-faint hover:bg-surface-raised'
+          : 'border-border hover:border-content-faint hover:bg-surface-raised'
       }`}
     >
       <span
         className={`mt-px flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-sm font-medium ${
-          selected ? 'bg-primary text-on-primary' : 'border border-border-subtle text-content-muted'
+          checked ? 'bg-primary text-on-primary' : 'border border-border-subtle text-content-muted'
         }`}
       >
         {keyLabel}
@@ -97,10 +92,9 @@ function ChoiceRow({
  * with a verdict it saves when the field loses focus, and without one it
  * rides along with the next pick.
  *
- * Discuss needs a note, since the agent has to know what to talk through.
- * Choosing it with an empty note marks the row as pending and moves to the
- * note; the verdict is written once the note has text and the field loses
- * focus (or Discuss is chosen again).
+ * Discuss is an answer like any option: choosing it records it at once. Its
+ * note is what the agent should answer, so an empty one is flagged on the
+ * card and in the summary, but never blocks the choice.
  */
 export function DecisionCard({
   decision,
@@ -123,56 +117,35 @@ export function DecisionCard({
   const stored = decisionVerdict(decision);
   const [note, setNote] = useState(stored?.note ?? draftNote);
   const noteRef = useRef<HTMLTextAreaElement>(null);
-  const [pendingDiscuss, setPendingDiscuss] = useState(false);
 
   // A different card, or a verdict written elsewhere (the rail), resets the
   // field. Keyed on the reply id rather than the note so a save made from
   // this field does not reset it mid-edit.
   useEffect(() => {
     setNote(stored?.note ?? draftNote);
-    setPendingDiscuss(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [decision.id, stored?.replyId]);
 
-  const storedOption = stored && 'option' in stored.verdict ? stored.verdict.option : null;
-  // While Discuss is pending the stored option is still on disk, but the card
-  // shows only one answer at a time: the pending one. Abandoning Discuss
-  // (moving on with an empty note) brings the stored option back.
-  const chosen = pendingDiscuss ? null : storedOption;
+  const chosen = stored && 'option' in stored.verdict ? stored.verdict.option : null;
   const discussing = stored !== null && 'discuss' in stored.verdict;
-  const noteRequired = pendingDiscuss || discussing;
+  const discussNeedsNote = discussing && note.trim().length === 0;
 
-  const noteLabel = noteRequired
+  const noteLabel = discussing
     ? 'What should the agent answer before you decide?'
     : chosen !== null
       ? 'Anything to add? The agent acts on your choice.'
       : 'Note for the agent (optional)';
 
-  const pick = (i: number) => {
-    setPendingDiscuss(false);
-    onPick(i, note);
-  };
-
   const chooseDiscuss = () => {
-    if (note.trim().length === 0) {
-      setPendingDiscuss(true);
-      noteRef.current?.focus();
-      return;
-    }
-    setPendingDiscuss(false);
     onDiscuss(note);
+    if (note.trim().length === 0) noteRef.current?.focus();
   };
 
-  /** Save whatever the note field holds against the current (or pending) verdict. */
+  /** Save an edited note against the answer already chosen. */
   const persistNote = () => {
-    if (pendingDiscuss) {
-      setPendingDiscuss(false);
-      if (note.trim().length > 0) onDiscuss(note);
-      return;
-    }
     if (!stored || note === stored.note) return;
     if ('option' in stored.verdict) onPick(stored.verdict.option, note);
-    else if (note.trim().length > 0) onDiscuss(note);
+    else onDiscuss(note);
   };
 
   return (
@@ -224,14 +197,13 @@ export function DecisionCard({
             suggested={spec.suggested === i}
             label={o.label}
             detail={o.detail}
-            onClick={() => pick(i)}
+            onClick={() => onPick(i, note)}
             dataAttrs={{ 'data-decision-option': i }}
           />
         ))}
         <ChoiceRow
           keyLabel="D"
           checked={discussing}
-          pending={pendingDiscuss}
           label="Discuss"
           detail="None of these yet. The agent replies to your note before this is decided."
           ariaLabel="Discuss"
@@ -249,13 +221,13 @@ export function DecisionCard({
           value={note}
           aria-label="Add a note for the agent"
           placeholder={
-            noteRequired
+            discussing
               ? 'What is missing, what you are unsure about, or what you would change'
               : chosen !== null
                 ? 'A caveat or detail, such as "but make it 14 days"'
                 : 'Anything the agent should know about your answer'
           }
-          aria-invalid={pendingDiscuss && note.trim().length === 0 ? true : undefined}
+          aria-invalid={discussNeedsNote ? true : undefined}
           onChange={(e) => {
             setNote(e.target.value);
             onDraftNote(e.target.value);
@@ -269,13 +241,12 @@ export function DecisionCard({
             }
           }}
           className={`rounded-lg border bg-surface px-3.5 py-2.5 text-base leading-relaxed placeholder:text-content-faint focus:outline-none focus:ring-2 focus:ring-primary-ring ${
-            pendingDiscuss ? 'border-primary' : 'border-border'
+            discussNeedsNote ? 'border-primary' : 'border-border'
           }`}
         />
-        {pendingDiscuss && (
-          <span className="text-sm text-content-secondary">
-            Add a note, and Discuss is recorded when you move on.
-            {storedOption !== null && ' Leave it empty to keep your earlier choice.'}
+        {discussNeedsNote && (
+          <span className="text-sm text-primary-text">
+            Discuss needs a note so the agent knows what to answer.
           </span>
         )}
       </label>
