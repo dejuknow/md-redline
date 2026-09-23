@@ -134,9 +134,19 @@ export function DecisionCard({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [decision.id, stored?.replyId]);
 
-  const chosen = stored && 'option' in stored.verdict ? stored.verdict.option : null;
+  const storedOption = stored && 'option' in stored.verdict ? stored.verdict.option : null;
+  // While Discuss is pending the stored option is still on disk, but the card
+  // shows only one answer at a time: the pending one. Abandoning Discuss
+  // (moving on with an empty note) brings the stored option back.
+  const chosen = pendingDiscuss ? null : storedOption;
   const discussing = stored !== null && 'discuss' in stored.verdict;
   const noteRequired = pendingDiscuss || discussing;
+
+  const noteLabel = noteRequired
+    ? 'What should the agent answer before you decide?'
+    : chosen !== null
+      ? 'Anything to add? The agent acts on your choice.'
+      : 'Note for the agent (optional)';
 
   const pick = (i: number) => {
     setPendingDiscuss(false);
@@ -156,10 +166,8 @@ export function DecisionCard({
   /** Save whatever the note field holds against the current (or pending) verdict. */
   const persistNote = () => {
     if (pendingDiscuss) {
-      if (note.trim().length > 0) {
-        setPendingDiscuss(false);
-        onDiscuss(note);
-      }
+      setPendingDiscuss(false);
+      if (note.trim().length > 0) onDiscuss(note);
       return;
     }
     if (!stored || note === stored.note) return;
@@ -233,9 +241,7 @@ export function DecisionCard({
       </div>
 
       <label className="flex flex-col gap-2">
-        <span className={SECTION_LABEL}>
-          {noteRequired ? 'What should the agent know?' : 'Note for the agent (optional)'}
-        </span>
+        <span className={SECTION_LABEL}>{noteLabel}</span>
         <textarea
           ref={noteRef}
           data-decision-note
@@ -245,7 +251,9 @@ export function DecisionCard({
           placeholder={
             noteRequired
               ? 'What is missing, what you are unsure about, or what you would change'
-              : 'Anything the agent should know about your answer'
+              : chosen !== null
+                ? 'A caveat or detail, such as "but make it 14 days"'
+                : 'Anything the agent should know about your answer'
           }
           aria-invalid={pendingDiscuss && note.trim().length === 0 ? true : undefined}
           onChange={(e) => {
@@ -267,6 +275,7 @@ export function DecisionCard({
         {pendingDiscuss && (
           <span className="text-sm text-content-secondary">
             Add a note, and Discuss is recorded when you move on.
+            {storedOption !== null && ' Leave it empty to keep your earlier choice.'}
           </span>
         )}
       </label>
