@@ -120,6 +120,9 @@ Some text <!-- @comment{"id":"uuid","anchor":"highlighted text","text":"comment 
   indexes the option the agent recommends, and `cites?` is a list of `{ anchor, note? }` naming other
   passages the decision rests on. The question itself is the marker's `text`, the same field a plain
   comment uses, so a viewer that knows nothing about decisions still shows something sensible.
+  `sentAt?` is an ISO time the server stamps when the deck is delivered through `/decisions/send`.
+  Every way a deck ends clears `expectsReply`, so `sentAt` is the only on-disk difference between a
+  deck that was sent and one that ended without being sent (End review, cancel, tab closed).
 - A reply can carry `verdict`: `{ option: <index> }` or `{ discuss: true }`. The reply's `text` is the
   user's note for the agent, not a second comment. `decisionVerdict` reads the last reply that carries
   a `verdict`, and picking a new option or note replaces that same reply rather than appending one, so
@@ -2663,9 +2666,19 @@ send decisions** send the same way, from outside the deck, for a session
 that need not be the active file's; both confirm first under the same
 condition. A successful send toasts `"Sent N decisions, K skipped"`, closes
 Focus if the sent deck is the one currently shown, and clears the marker's
-`expectsReply`, which takes the pending deck off the banner. The cards stay
-in the rail as records: the badge reads the verdict, or `Sent` for a card
-that never got one, and the **Open in focus** button goes away.
+`expectsReply` and stamps `decision.sentAt`, which takes the pending deck off
+the banner. Outside Focus a decision renders as a decision record wherever it
+appears (rail, popover, mermaid thread panel, via `ThreadOrDecisionCard`):
+the question, **Your answer** (the option label, `Discuss`, or `Not
+answered`), the note, the agent's replies, and a status line. The status reads
+`Waiting for you to send` with **Open in focus** while the deck is pending,
+`Sent to <agent> · <time>` once `sentAt` is set, and `Not sent, review ended`
+for a deck that ended any other way. Resolve and Delete appear only once the
+deck is no longer pending.
+
+The banner row for a deck has one primary action: **Send now** once anything
+is answered, otherwise **Open in focus** (hidden while that deck is already
+open). **End review** is a quiet text button, since it delivers nothing.
 
 **`Cmd+.` checks, in order:** deck open -> exit the deck (which exits focus
 mode with it, in the same press). Else document-only focus already on ->
