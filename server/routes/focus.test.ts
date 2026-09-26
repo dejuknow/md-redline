@@ -69,6 +69,8 @@ describe('POST /api/review-sessions/:id/focus', () => {
     expect(body.askId).toMatch(/^ask_/);
     expect(body.commentIds).toHaveLength(2);
     expect(body.warnings).toEqual([]);
+    // The banner names the agent from the session, so the deck names it.
+    expect(reviewSessions.getSession(sessionId)?.author).toBe('Claude');
 
     const comments = parseComments(await readFile(filePath, 'utf8')).comments;
     const cap = comments.find((c) => c.text === 'Cap at 3?')!;

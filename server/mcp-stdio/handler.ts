@@ -1001,19 +1001,76 @@ export async function handleFocusToolCall(
     `mdr: posted ${input.decisions.length} decision(s); waiting for the user to send`,
   );
 
+  let elapsed = 0;
+  const progressTimer = ctx.sendProgress
+    ? setInterval(() => {
+        elapsed += ASK_PROGRESS_INTERVAL_MS / 1000;
+        ctx.sendProgress?.(`mdr: still waiting for the user to send (${elapsed}s elapsed)`);
+      }, ASK_PROGRESS_INTERVAL_MS)
+    : null;
+  if (progressTimer && 'unref' in progressTimer) {
+    (progressTimer as { unref: () => void }).unref();
+  }
+
+  // Cancelling releases just this deck, never the session, as mdr_ask does.
   const cancelListener = () => {
     void ctx.client.releaseAsk(session.sessionId, posted.askId).catch((err) => {
       const msg = err instanceof Error ? err.message : String(err);
-      if (!msg.includes('HTTP 404')) console.warn(`[mcp] releaseAsk on cancel failed:`, err);
+      if (!msg.includes('HTTP 404') && !(err instanceof ServerUnreachableError)) {
+        console.warn(`[mcp] releaseAsk on cancel failed:`, err);
+      }
     });
   };
   if (ctx.signal?.aborted) cancelListener();
   else ctx.signal?.addEventListener('abort', cancelListener, { once: true });
 
-  let result: AskWaitResult;
+  // A deck can take the reader far longer than one request can stay open, so
+  // this polls in bounded requests until the deck ends, the same loop mdr_ask
+  // uses (#131). The signal only stops the client's reconnect retry.
+  let result: Exclude<AskWaitResult, { status: 'pending' }>;
   try {
-    result = await ctx.client.waitForAsk(session.sessionId, posted.askId);
+    for (;;) {
+      if (ctx.signal?.aborted) {
+        result = { status: 'no_reply', reason: 'released' };
+        break;
+      }
+      let polled: AskWaitResult;
+      try {
+        polled = await ctx.client.waitForAsk(
+          session.sessionId,
+          posted.askId,
+          POLL_TIMEOUT_SECONDS,
+          ctx.signal,
+        );
+      } catch (err) {
+        if (err instanceof ServerUnreachableError) {
+          // Not released: the deck and every verdict chosen so far are in the
+          // file and, since sessions survive a restart, may still be pending
+          // on the server once it is back. Posting the deck again would stack
+          // a duplicate on top of it.
+          return {
+            isError: true,
+            content: [
+              {
+                type: 'text',
+                text:
+                  `mdr_focus: lost the connection while waiting for the user to send the deck ` +
+                  `and could not reconnect. The deck is still in the file: do not call ` +
+                  `mdr_focus again for it. Re-read the file later; each decision's reply ` +
+                  `carrying "verdict" is the user's answer.`,
+              },
+            ],
+          };
+        }
+        throw err;
+      }
+      if (polled.status !== 'pending') {
+        result = polled;
+        break;
+      }
+    }
   } finally {
+    if (progressTimer) clearInterval(progressTimer);
     ctx.signal?.removeEventListener('abort', cancelListener);
   }
 

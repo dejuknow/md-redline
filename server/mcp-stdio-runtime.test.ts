@@ -1414,4 +1414,42 @@ describe('handleFocusToolCall', () => {
     await p;
     expect(client.releaseAsk).toHaveBeenCalledWith('rev_f', 'ask_1');
   });
+  it('keeps polling while the deck is still open, then returns the verdicts', async () => {
+    const waitForAsk = vi
+      .fn()
+      .mockResolvedValueOnce({ status: 'pending' })
+      .mockResolvedValueOnce({ status: 'pending' })
+      .mockResolvedValueOnce({
+        status: 'decided',
+        decisions: [{ commentId: 'c1', question: 'Cap?', verdict: { option: 0, label: 'Keep' } }],
+      });
+    const client = makeClient({ waitForAsk });
+    const result = await handleFocusToolCall(input, {
+      client,
+      openInBrowser: vi.fn(),
+      baseUrl: 'http://x',
+    });
+    expect(waitForAsk).toHaveBeenCalledTimes(3);
+    // Bounded polls: every request names a timeout, so none outlives the
+    // client's header timeout while the reader works through the deck.
+    for (const call of waitForAsk.mock.calls) expect(call[2]).toBe(90);
+    expect(result.content[0].text).toContain('mdr_focus: user decided 1 of 1');
+  });
+
+  it('reports a lost server without releasing or re-posting the deck', async () => {
+    const client = makeClient({
+      waitForAsk: vi
+        .fn()
+        .mockRejectedValue(new ServerUnreachableError('http://localhost:5188', 'ECONNREFUSED')),
+    });
+    const result = await handleFocusToolCall(input, {
+      client,
+      openInBrowser: vi.fn(),
+      baseUrl: 'http://x',
+    });
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain('do not call mdr_focus again');
+    expect(client.releaseAsk).not.toHaveBeenCalled();
+    expect(client.postFocus).toHaveBeenCalledTimes(1);
+  });
 });

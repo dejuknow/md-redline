@@ -300,6 +300,10 @@ export function registerFocusRoutes(
       }
       return c.json({ error: err instanceof Error ? err.message : 'addAsk failed' }, 409);
     }
+    // Name the session after the agent only once the deck is written and its
+    // ask registered, as /agent-comments does, so a rolled-back deck cannot
+    // lock in its name. The banner reads the name from the session.
+    reviewSessions.recordAgentAuthor(id, author);
     return c.json({ askId, commentIds: inserted, warnings }, 201);
   });
 
