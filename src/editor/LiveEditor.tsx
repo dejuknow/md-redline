@@ -74,8 +74,9 @@ interface Props {
   /** Comments already sent to an agent; painted with the sent treatment. */
   sentCommentIds?: ReadonlySet<string>;
   mermaidSvgMap?: Map<string, MermaidResult>;
-  /** Bumped after decorations land so the comments rail can re-measure. */
-  onHighlightsPainted?: () => void;
+  /** Bumped after decorations land so the comments rail can re-measure. The
+   *  editor reports no unpainted set (null), so the caller keeps its own. */
+  onHighlightsPainted?: (unpaintedIds: ReadonlySet<string> | null) => void;
   /** The scroll container the document lives in. */
   scrollContainerRef?: RefObject<HTMLElement | null>;
   /** Where the reader was in the other view. Applied on mount, before the
@@ -738,7 +739,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
             // re-measure.
             if (u.docChanged || u.viewportChanged || u.geometryChanged || u.selectionSet) {
               cancelAnimationFrame(paintRaf);
-              paintRaf = requestAnimationFrame(() => paintedRef.current?.());
+              paintRaf = requestAnimationFrame(() => paintedRef.current?.(null));
             }
             const s = u.state.field(searchField);
             if (s !== u.startState.field(searchField)) {
