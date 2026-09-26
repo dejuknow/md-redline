@@ -1097,6 +1097,7 @@ export class ReviewSessionStore {
     if (!ask || ask.sessionId !== sessionId) return false;
     ask.resolver({ status: 'decided', decisions });
     this.pendingAsks.delete(askId);
+    this.onChange?.();
     return true;
   }
 
@@ -1403,6 +1404,7 @@ export class ReviewSessionStore {
       pendingAsks.push({
         askId: ask.askId,
         sessionId: ask.sessionId,
+        kind: ask.kind,
         questions: [...ask.questions],
       });
     }
@@ -1556,6 +1558,10 @@ export class ReviewSessionStore {
       this.pendingAsks.set(ask.askId, {
         askId: ask.askId,
         sessionId: ask.sessionId,
+        // A file saved before decks existed has no kind; those were all asks.
+        // Losing 'focus' here would let the inline-reply sweep deliver a deck
+        // the moment the reader saves, before they chose to send it.
+        kind: ask.kind === 'focus' ? 'focus' : 'ask',
         questions: [...ask.questions],
         resolver,
         waiter,

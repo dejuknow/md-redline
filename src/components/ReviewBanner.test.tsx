@@ -1517,7 +1517,6 @@ describe('focus deck row', () => {
         commentIdsByFile={new Map()}
         onHandoffSuccess={vi.fn()}
         onResolved={vi.fn()}
-        agentNamesBySession={new Map([[agentSession().id, 'Claude']])}
         decisionCountsBySession={new Map([[agentSession().id, { total: 11, answered: 7 }]])}
         onOpenFocus={vi.fn()}
         onSendDecisions={vi.fn()}

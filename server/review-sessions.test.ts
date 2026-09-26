@@ -1487,6 +1487,81 @@ describe('persistence (#116)', () => {
     after.dispose();
   });
 
+  it('a pending focus deck comes back as a deck and resolves with its verdicts', async () => {
+    const before = new ReviewSessionStore();
+    const session = before.createSession({
+      filePaths: ['/tmp/a.md'],
+      enableResolve: false,
+      origin: 'agent',
+    });
+    before.recordAgentComments(session.id, 1);
+    const q = { commentId: 'd1', filePath: '/tmp/a.md', anchor: 'x', text: 'q?' };
+    const { askId } = before.addAsk(session.id, [q], 'focus');
+    const savedAt = Date.now();
+    const state = roundTrip(before.exportState());
+    before.dispose();
+
+    const after = new ReviewSessionStore();
+    after.restoreState(state, { now: new Date(), savedAt });
+    // Still a deck, so the inline-reply sweep (which skips focus asks) leaves it alone.
+    expect(after.getPendingAsks(session.id).map((a) => a.kind)).toEqual(['focus']);
+    const waiter = after.waitForAsk(askId)!;
+    const decided = [
+      { commentId: 'd1', question: 'q?', verdict: { option: 0, label: 'Keep' }, note: 'ok' },
+    ];
+    expect(after.resolveDecisions(session.id, askId, decided)).toBe(true);
+    await expect(waiter).resolves.toEqual({ status: 'decided', decisions: decided });
+    after.dispose();
+  });
+
+  it("a sent deck's result survives a restart for the agent's next poll", () => {
+    const before = new ReviewSessionStore();
+    const session = before.createSession({
+      filePaths: ['/tmp/a.md'],
+      enableResolve: false,
+      origin: 'agent',
+    });
+    before.recordAgentComments(session.id, 1);
+    const q = { commentId: 'd1', filePath: '/tmp/a.md', anchor: 'x', text: 'q?' };
+    const { askId } = before.addAsk(session.id, [q], 'focus');
+    before.resolveDecisions(session.id, askId, [
+      { commentId: 'd1', question: 'q?', verdict: { skipped: true } },
+    ]);
+    const savedAt = Date.now();
+    const state = roundTrip(before.exportState());
+    before.dispose();
+
+    const after = new ReviewSessionStore();
+    after.restoreState(state, { now: new Date(), savedAt });
+    expect(after.getSettledAsk(session.id, askId)).toEqual({
+      status: 'decided',
+      decisions: [{ commentId: 'd1', question: 'q?', verdict: { skipped: true } }],
+    });
+    after.dispose();
+  });
+
+  it('an ask saved before decks existed (no kind) restores as a plain ask', () => {
+    const before = new ReviewSessionStore();
+    const session = before.createSession({
+      filePaths: ['/tmp/a.md'],
+      enableResolve: false,
+      origin: 'agent',
+    });
+    before.recordAgentComments(session.id, 1);
+    before.addAsk(session.id, [
+      { commentId: 'c1', filePath: '/tmp/a.md', anchor: 'x', text: 'q?' },
+    ]);
+    const savedAt = Date.now();
+    const state = roundTrip(before.exportState());
+    before.dispose();
+    for (const ask of state.pendingAsks) delete (ask as { kind?: string }).kind;
+
+    const after = new ReviewSessionStore();
+    after.restoreState(state, { now: new Date(), savedAt });
+    expect(after.getPendingAsks(session.id).map((a) => a.kind)).toEqual(['ask']);
+    after.dispose();
+  });
+
   it('a queued batch is delivered on the first wait after restore', async () => {
     const before = new ReviewSessionStore();
     const session = before.createSession({ filePaths: ['/tmp/a.md'], enableResolve: false });

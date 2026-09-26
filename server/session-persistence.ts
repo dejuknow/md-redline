@@ -168,6 +168,7 @@ function isPendingAsk(value: unknown): boolean {
   return (
     typeof value.askId === 'string' &&
     typeof value.sessionId === 'string' &&
+    (value.kind === undefined || value.kind === 'ask' || value.kind === 'focus') &&
     Array.isArray(value.questions) &&
     value.questions.every(isAskQuestion)
   );
@@ -185,6 +186,21 @@ function isAskResult(value: unknown): value is AskResult {
     );
   }
   if (value.status === 'no_reply') return typeof value.reason === 'string';
+  // A sent focus deck: its result waits in settledAsks for the agent's next
+  // poll, so a restart inside that window has to be able to read it back.
+  if (value.status === 'decided') {
+    return (
+      Array.isArray(value.decisions) &&
+      value.decisions.every(
+        (d) =>
+          isRecord(d) &&
+          typeof d.commentId === 'string' &&
+          typeof d.question === 'string' &&
+          isRecord(d.verdict) &&
+          (d.note === undefined || typeof d.note === 'string'),
+      )
+    );
+  }
   return false;
 }
 

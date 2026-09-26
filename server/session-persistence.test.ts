@@ -135,6 +135,7 @@ describe('loadPersistedState', () => {
         {
           askId: 'ask_1',
           sessionId: 'rev_abc',
+          kind: 'ask',
           questions: [
             {
               commentId: 'c1',
@@ -164,6 +165,48 @@ describe('loadPersistedState', () => {
     const now = new Date();
     await writeRawFile(path, { version: 1, savedAt: now.getTime(), ...state });
 
+    const result = await loadPersistedState(path, now);
+    expect(result).toEqual({ state, savedAt: now.getTime() });
+  });
+
+  it('round-trips a pending focus deck and a sent deck result', async () => {
+    const path = join(testDir, 'sessions-focus.json');
+    const state: PersistedStoreState = {
+      sessions: [makeSession()],
+      pendingAsks: [
+        {
+          askId: 'ask_deck',
+          sessionId: 'rev_abc',
+          kind: 'focus',
+          questions: [{ commentId: 'd1', filePath: '/a.md', anchor: 'x', text: 'Cap at 3?' }],
+        },
+      ],
+      settledAsks: [
+        {
+          askId: 'ask_sent',
+          sessionId: 'rev_abc',
+          result: {
+            status: 'decided',
+            decisions: [
+              {
+                commentId: 'd2',
+                question: 'Invite?',
+                verdict: { option: 1, label: 'Required' },
+                note: 'day one',
+              },
+              { commentId: 'd3', question: 'Rename?', verdict: { skipped: true } },
+            ],
+          },
+          at: Date.now(),
+        },
+      ],
+    };
+
+    const now = new Date();
+    await writeRawFile(path, { version: 1, savedAt: now.getTime(), ...state });
+
+    // A decided result used to fail validation, which discarded the whole file
+    // and every open review with it.
     const result = await loadPersistedState(path, now);
     expect(result).toEqual({ state, savedAt: now.getTime() });
   });
