@@ -696,7 +696,7 @@ terminal update notice.
 
 ## MCP stdio server
 
-The MCP server exposes six tools.
+The MCP server exposes seven tools.
 
 **`mdr_request_review`** — An AI agent calls it with `{ filePaths, enableResolve? }` to
 create a user-initiated review session. The server opens the browser with
@@ -864,8 +864,12 @@ every `anchor` to actually be found in the file. A failed anchor leaves the file
 the deck is one write, so nothing lands unless all of it does. Only one ask or deck can be
 pending per session; call `mdr_focus` again once the current one is sent or closed.
 
-The user sees the cards one at a time in md-redline (`Cmd+.` opens the deck, or a click on the
-banner's Focus button) and sends the whole deck at once. The tool call blocks on that send and
+The user sees the cards one at a time in md-redline (`Cmd+.` opens the deck, or the banner's
+**Open in focus**) and sends the whole deck at once. The tool call blocks on that send, polling
+`/asks/:askId/wait` in bounded requests exactly as `mdr_ask` does (a deck can take far longer
+than one request may stay open). A successful `/focus` also names the session after `author`,
+which is what the banner shows. If the server stays unreachable while waiting, the tool returns
+an error saying the deck is still in the file and must not be posted again. Otherwise it
 returns:
 
 - `decided`: the deck was sent. The result lists every decision's verdict: `{ option, label }`
