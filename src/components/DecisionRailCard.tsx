@@ -64,7 +64,7 @@ export function DecisionRailCard({
       data-decision-rail-card
       data-decision-state={state}
       onClick={() => onActivate(comment.id)}
-      className={`outline-none flex flex-col gap-2 rounded-lg border px-3 py-2.5 text-sm cursor-pointer focus-visible:ring-2 focus-visible:ring-primary-ring ${
+      className={`outline-none flex flex-col gap-2 rounded-lg border px-3 py-2.5 text-sm text-content cursor-pointer focus-visible:ring-2 focus-visible:ring-primary-ring ${
         active ? 'border-primary bg-primary-bg' : 'border-border bg-surface'
       } ${resolved ? 'opacity-70' : ''}`}
     >

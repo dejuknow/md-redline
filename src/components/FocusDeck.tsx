@@ -197,8 +197,10 @@ export function FocusDeck({
     }
   };
 
+  // text-content on the root: body sets no color, so text that names none of
+  // its own (the summary rows, the note field) would stay black on a dark theme.
   return (
-    <div data-focus-deck className="flex h-full min-h-0 flex-col">
+    <div data-focus-deck className="flex h-full min-h-0 flex-col text-content">
       <div
         ref={scrollRef}
         data-focus-deck-scroll
