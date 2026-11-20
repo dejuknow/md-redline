@@ -451,7 +451,6 @@ export function validateFocusInput(raw: unknown): ValidationResult<FocusInput> {
     filePath?: unknown;
     decisions?: unknown;
     author?: unknown;
-    enableResolve?: unknown;
   };
   if (typeof obj.filePath !== 'string' || obj.filePath.length === 0)
     return { ok: false, error: 'filePath must be a non-empty string' };
@@ -476,15 +475,12 @@ export function validateFocusInput(raw: unknown): ValidationResult<FocusInput> {
     const trimmed = obj.author.trim().slice(0, MAX_AUTHOR_LEN);
     if (trimmed.length > 0) author = trimmed;
   }
-  if (obj.enableResolve !== undefined && typeof obj.enableResolve !== 'boolean')
-    return { ok: false, error: 'enableResolve must be a boolean if present' };
   return {
     ok: true,
     value: {
       filePath: obj.filePath,
       decisions,
       author,
-      enableResolve: obj.enableResolve,
     },
   };
 }

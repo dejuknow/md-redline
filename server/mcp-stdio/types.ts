@@ -98,7 +98,6 @@ export interface FocusInput {
   filePath: string;
   decisions: FocusDecisionInput[];
   author?: string;
-  enableResolve?: boolean;
 }
 
 export interface PostFocusResult {

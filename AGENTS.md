@@ -838,7 +838,6 @@ review. Called with:
 {
   filePath: string                // absolute path to the markdown file
   author?: string                 // shown on every card; defaults to "Agent"
-  enableResolve?: boolean
   decisions: Array<{              // 1 to 30 entries
     anchor: string                 // exact text in the file this decision is about
     contextBefore?: string
@@ -854,7 +853,9 @@ review. Called with:
 ```
 
 The tool opens a session for that one file (`grantAccess` + `createSession`, same as
-`mdr_comment`'s `filePaths` form) and writes one decision marker per entry, **ordered by
+`mdr_comment`'s `filePaths` form, except that it takes no `enableResolve`: nothing in a deck
+reads it, so the session takes the reader's own resolve setting) and writes one decision
+marker per entry, **ordered by
 `stakes` tier first (`blocks`, then `shapes`, then `minor`), the agent's own order within a
 tier second**, then opens the deck as the session's one pending ask (`kind: 'focus'`).
 Validation mirrors the schema above (`anchor`/`question`/`why` non-empty, `options` 2 to 4,

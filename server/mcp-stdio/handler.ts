@@ -974,9 +974,10 @@ export async function handleFocusToolCall(
   ctx: ToolCallContext,
 ): Promise<ToolCallResult> {
   await ctx.client.grantAccess([input.filePath]);
+  // No enableResolve: nothing in a deck reads it, so the session takes the
+  // reader's own resolve setting, the server's default for a new session.
   const session = await ctx.client.createSession({
     filePaths: [input.filePath],
-    enableResolve: input.enableResolve,
     origin: 'agent',
   });
   const fullUrl = `${ctx.baseUrl.replace(/\/$/, '')}${session.url}`;

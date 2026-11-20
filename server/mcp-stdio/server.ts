@@ -340,7 +340,6 @@ export const MDR_TOOLS = [
           type: 'string',
           description: 'Your agent name (e.g. "Claude"), shown on every card.',
         },
-        enableResolve: { type: 'boolean' },
         decisions: {
           type: 'array',
           minItems: 1,

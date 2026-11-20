@@ -414,6 +414,12 @@ describe('validateFocusInput', () => {
     if (r.ok) expect(r.value.decisions[0].options[1].detail).toBe('to 5');
   });
 
+  it('drops an enableResolve an agent still passes, rather than refusing the deck', () => {
+    const r = validateFocusInput({ ...good, enableResolve: 'yes' });
+    expect(r.ok).toBe(true);
+    if (r.ok) expect(r.value).not.toHaveProperty('enableResolve');
+  });
+
   it.each([
     [{ ...good, filePath: '' }, /filePath/],
     [{ ...good, decisions: [] }, /decisions must have 1 to 30/],

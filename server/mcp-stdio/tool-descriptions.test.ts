@@ -88,4 +88,8 @@ describe('mdr_focus', () => {
   it('claims the triage phrasing', () => {
     expect(describeOf('mdr_focus')).toMatch(/triage/);
   });
+  it('takes no enableResolve, which nothing in a deck would read', () => {
+    const tool = MDR_TOOLS.find((t) => t.name === 'mdr_focus')!;
+    expect(Object.keys(tool.inputSchema.properties)).toEqual(['filePath', 'author', 'decisions']);
+  });
 });
