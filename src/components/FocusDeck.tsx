@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import type { MdComment, DecisionSpec, DecisionStakes } from '../types';
 import { decisionVerdict, isDecision } from '../types';
 import { STAKES_LABEL } from '../lib/decisions';
@@ -88,6 +88,14 @@ export function FocusDeck({
   useEffect(() => {
     onShowDecision(summary || !current ? null : current.id);
   }, [current?.id, summary, onShowDecision, current]);
+
+  // The column scrolls when a card is taller than the window, and the cards
+  // share it: without this the next card opens at the last one's offset, with
+  // its question above the fold.
+  const scrollRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+  }, [current?.id, summary, fullDocument]);
 
   const goTo = useCallback((i: number) => {
     setSummary(false);
@@ -191,7 +199,11 @@ export function FocusDeck({
 
   return (
     <div data-focus-deck className="flex h-full min-h-0 flex-col">
-      <div className={`flex-1 min-h-0 overflow-y-auto ${fullDocument ? 'px-4 py-5' : 'px-8 py-8'}`}>
+      <div
+        ref={scrollRef}
+        data-focus-deck-scroll
+        className={`flex-1 min-h-0 overflow-y-auto ${fullDocument ? 'px-4 py-5' : 'px-8 py-8'}`}
+      >
         {fullDocument && current && !summary ? (
           <CompactCard
             decision={current as MdComment & { decision: DecisionSpec }}

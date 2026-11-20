@@ -149,6 +149,20 @@ describe('FocusDeck', () => {
     expect(screen.getByTestId('focus-summary')).toBeInTheDocument();
   });
 
+  it('opens the next card at its top, not at the scroll offset of the last one', () => {
+    render(<FocusDeck {...props()} />);
+    const column = document.querySelector<HTMLElement>('[data-focus-deck-scroll]')!;
+    column.scrollTop = 240;
+    fireEvent.keyDown(document, { key: 'n' });
+    expect(screen.getByRole('heading', { name: 'Q d2' })).toBeInTheDocument();
+    expect(column.scrollTop).toBe(0);
+    // The summary shares the column, so it starts at its top too.
+    column.scrollTop = 240;
+    fireEvent.click(screen.getByTestId('focus-progress'));
+    expect(screen.getByTestId('focus-summary')).toBeInTheDocument();
+    expect(column.scrollTop).toBe(0);
+  });
+
   it('o and Escape toggle the full document', () => {
     const p = props({ fullDocument: true });
     render(<FocusDeck {...p} />);
