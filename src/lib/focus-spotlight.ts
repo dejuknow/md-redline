@@ -67,10 +67,7 @@ export function applySpotlight(
   if (lit.size === 0) return;
   // A cited passage outside the section keeps its whole block undimmed.
   for (const range of keep) {
-    for (const node of [range.startContainer, range.endContainer]) {
-      const owner = [...root.children].find((b) => b === node || b.contains(node));
-      if (owner) lit.add(owner as HTMLElement);
-    }
+    for (const b of root.children) if (range.intersectsNode(b)) lit.add(b as HTMLElement);
   }
   for (const block of root.children) {
     if (!lit.has(block as HTMLElement)) block.classList.add('focus-dim');

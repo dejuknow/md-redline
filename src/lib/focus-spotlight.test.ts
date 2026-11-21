@@ -72,4 +72,17 @@ describe('applySpotlight', () => {
       .map((c) => c.textContent);
     expect(dimmed).toEqual(['Spec', 'intro', '5. Onboarding']);
   });
+
+  it('keeps every block a kept range spans, including the ones in the middle', () => {
+    const r = root();
+    const ps = r.querySelectorAll('p');
+    const range = document.createRange();
+    range.setStart(ps[0].firstChild!, 0);
+    range.setEnd(ps[3].firstChild!, 2);
+    applySpotlight(r, r.querySelector('#m'), [range]);
+    const dimmed = [...r.children]
+      .filter((c) => c.classList.contains('focus-dim'))
+      .map((c) => c.textContent);
+    expect(dimmed).toEqual(['Spec']);
+  });
 });
