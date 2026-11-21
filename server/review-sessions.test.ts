@@ -1905,3 +1905,140 @@ describe('persistence (#116)', () => {
     store.dispose();
   });
 });
+
+describe('ask reservations and close deferral', () => {
+  const q = { commentId: 'd1', filePath: '/tmp/a.md', anchor: 'x', text: 'q?' };
+  let store: ReviewSessionStore;
+  beforeEach(() => {
+    store = new ReviewSessionStore();
+  });
+  afterEach(() => store.dispose());
+
+  function agentSession() {
+    const s = store.createSession({
+      filePaths: ['/tmp/a.md'],
+      enableResolve: false,
+      origin: 'agent',
+    });
+    store.recordAgentComments(s.id, 1);
+    return s;
+  }
+
+  it('reserves the single ask slot and blocks addAsk and a second reservation', () => {
+    const s = agentSession();
+    const r = store.reserveAsk(s.id)!;
+    expect(r).not.toBeNull();
+    expect(store.reserveAsk(s.id)).toBeNull();
+    expect(() => store.addAsk(s.id, [q])).toThrow(/still pending/);
+    r.release();
+    expect(() => store.addAsk(s.id, [q])).not.toThrow();
+    expect(store.reserveAsk(s.id)).toBeNull();
+  });
+
+  it('refuses a reservation on a closed session', () => {
+    const s = agentSession();
+    store.abort(s.id, 'user_cancelled');
+    expect(store.reserveAsk(s.id)).toBeNull();
+  });
+
+  it('commit turns the reservation into a pending ask with the reservation time', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-20T10:00:00Z'));
+    const s = agentSession();
+    const r = store.reserveAsk(s.id)!;
+    vi.setSystemTime(new Date('2026-11-20T10:00:30Z'));
+    const { askId } = r.commit([q], 'focus');
+    const ask = store.getPendingAsks(s.id)[0];
+    expect(ask.askId).toBe(askId);
+    expect(ask.kind).toBe('focus');
+    expect(ask.createdAt).toBe('2026-11-20T10:00:00.000Z');
+    expect(store.reserveAsk(s.id)).toBeNull();
+    vi.useRealTimers();
+  });
+
+  it('a close before the write wins: beginWrite is false and commit throws', () => {
+    const s = agentSession();
+    const r = store.reserveAsk(s.id)!;
+    store.abort(s.id, 'user_cancelled');
+    expect(r.beginWrite()).toBe(false);
+    expect(() => r.commit([q], 'focus')).toThrow();
+    r.release();
+  });
+
+  it.each([
+    ['abort', 'cancelled', (id: string) => store.abort(id, 'user_cancelled')],
+    ['browser disconnect', 'tab_closed', (id: string) => store.abort(id, 'browser_disconnected')],
+    ['silence expiry', 'tab_closed', (id: string) => store.abort(id, 'agent_silent')],
+    ['done', 'done_without_reply', (id: string) => store.setSessionDone(id)],
+    ['finish', 'cancelled', (id: string) => store.finish(id)],
+  ] as const)(
+    'a %s during the write phase is queued and runs after commit',
+    (_n, reason, close) => {
+      const s = agentSession();
+      const r = store.reserveAsk(s.id)!;
+      expect(r.beginWrite()).toBe(true);
+      close(s.id);
+      expect(store.getSession(s.id)?.status).toBe('open');
+      expect(store.getTerminalReason(s.id)).toBeNull();
+      const { askId } = r.commit([q], 'focus');
+      expect(store.getSession(s.id)?.status).not.toBe('open');
+      expect(store.getSettledAsk(s.id, askId)).toEqual({
+        status: 'no_reply',
+        reason,
+      });
+    },
+  );
+
+  it('a heartbeat expiry during the write phase is queued', () => {
+    vi.useFakeTimers();
+    const s = agentSession();
+    const r = store.reserveAsk(s.id)!;
+    r.beginWrite();
+    vi.advanceTimersByTime(31 * 60_000);
+    store.startSweep(1000);
+    vi.advanceTimersByTime(1000);
+    expect(store.getSession(s.id)?.status).toBe('open');
+    r.release();
+    expect(store.getSession(s.id)?.status).toBe('aborted');
+    expect(store.getTerminalReason(s.id)).toBe('browser_disconnected');
+    vi.useRealTimers();
+  });
+
+  it('release frees the slot and runs a queued close', () => {
+    const s = agentSession();
+    const r = store.reserveAsk(s.id)!;
+    r.beginWrite();
+    store.abort(s.id, 'user_cancelled');
+    expect(store.getSession(s.id)?.status).toBe('open');
+    r.release();
+    r.release();
+    expect(store.getSession(s.id)?.status).toBe('aborted');
+  });
+
+  it('declared markers count as live until the reservation ends', () => {
+    const s = agentSession();
+    const r = store.reserveAsk(s.id)!;
+    r.declareMarkers(['m1']);
+    expect(store.liveAskCommentIds().has('m1')).toBe(true);
+    r.release();
+    expect(store.liveAskCommentIds().has('m1')).toBe(false);
+  });
+
+  it('createdAt survives a persistence round trip, and an old ask gets the restore time', () => {
+    const s = agentSession();
+    store.addAsk(s.id, [q], 'focus');
+    const created = store.getPendingAsks(s.id)[0].createdAt;
+    const state = JSON.parse(JSON.stringify(store.exportState())) as PersistedStoreState;
+    const after = new ReviewSessionStore();
+    after.restoreState(state, { now: new Date(), savedAt: Date.now() });
+    expect(after.getPendingAsks(s.id)[0].createdAt).toBe(created);
+
+    delete (state.pendingAsks[0] as { createdAt?: string }).createdAt;
+    const restoredAt = new Date('2030-01-02T03:04:05Z');
+    const old = new ReviewSessionStore();
+    old.restoreState(state, { now: restoredAt, savedAt: Date.now() });
+    expect(old.getPendingAsks(s.id)[0].createdAt).toBe(restoredAt.toISOString());
+    after.dispose();
+    old.dispose();
+  });
+});

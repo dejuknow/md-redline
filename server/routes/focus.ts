@@ -1,11 +1,17 @@
 import { randomUUID } from 'crypto';
 import type { Hono } from 'hono';
-import type { AskQuestion, DecidedDecision, ReviewSessionStore } from '../review-sessions';
+import type {
+  AskQuestion,
+  AskReservation,
+  DecidedDecision,
+  ReviewSessionStore,
+} from '../review-sessions';
 import type { ReviewSessionRoutesDeps } from './review-sessions';
 import {
   insertComment,
   parseComments,
   removeComment,
+  stripInlineFormatting,
   transformCommentMarkers,
 } from '../../src/lib/comment-parser';
 import {
@@ -22,6 +28,7 @@ const MAX_TEXT = 64 * 1024;
 const MAX_ANCHOR = 8 * 1024;
 const MAX_CONTEXT = 8 * 1024;
 const MAX_AUTHOR = 64;
+const MAX_CITES = 5;
 const STAKES: DecisionStakes[] = ['blocks', 'shapes', 'minor'];
 
 export interface FocusDecisionBody {
@@ -33,6 +40,8 @@ export interface FocusDecisionBody {
   stakes: DecisionStakes;
   options: Array<{ label: string; detail?: string }>;
   suggested?: number;
+  /** Trimmed; present exactly when `suggested` is. */
+  unless?: string;
   cites?: Array<{ anchor: string; note?: string }>;
 }
 
@@ -84,9 +93,22 @@ export function validateDecisionBody(raw: unknown, i: number): FocusDecisionBody
       (d.suggested as number) >= options.length)
   )
     return `${p}.suggested must index an option`;
+  let unless: string | undefined;
+  if (d.suggested !== undefined || d.unless !== undefined) {
+    if (d.unless !== undefined && typeof d.unless !== 'string')
+      return `${p}.unless must be a string if present`;
+    const trimmed = typeof d.unless === 'string' ? d.unless.trim() : '';
+    if (d.suggested !== undefined && trimmed.length === 0)
+      return `${p}.unless is required when suggested is set`;
+    const unlessTooLong = bounded(`${p}.unless`, trimmed, MAX_CONTEXT);
+    if (unlessTooLong) return unlessTooLong;
+    // An unless with nothing suggested has nothing to qualify, so it is dropped.
+    if (d.suggested !== undefined) unless = trimmed;
+  }
   let cites: FocusDecisionBody['cites'];
   if (d.cites !== undefined) {
     if (!Array.isArray(d.cites)) return `${p}.cites must be an array if present`;
+    if (d.cites.length > MAX_CITES) return `${p}.cites must have at most ${MAX_CITES} entries`;
     cites = [];
     for (let j = 0; j < d.cites.length; j++) {
       const c = d.cites[j] as Record<string, unknown>;
@@ -117,6 +139,7 @@ export function validateDecisionBody(raw: unknown, i: number): FocusDecisionBody
     stakes: d.stakes as DecisionStakes,
     options,
     suggested: d.suggested as number | undefined,
+    unless,
     cites,
   };
 }
@@ -201,111 +224,158 @@ export function registerFocusRoutes(
     if (!session.filePaths.includes(filePath))
       return c.json({ error: 'filePath not part of this session' }, 400);
 
-    // Refuse before writing so a 409 never leaves markers behind.
-    if (reviewSessions.getPendingAsks(id).length > 0) {
+    // Take the ask slot before writing, so a 409 never leaves markers behind
+    // and a racing ask cannot slip in between the write and the registration.
+    const reservation = reviewSessions.reserveAsk(id);
+    if (!reservation) {
       return c.json(
         { error: 'a previous ask or deck is still pending; send or end the current deck first' },
         409,
       );
     }
-
-    // Deck order: stakes tier, then the agent's order within a tier.
-    const ordered = decisions
-      .map((d, i) => ({ d, i, rank: STAKES.indexOf(d.stakes) }))
-      .sort((a, b) => a.rank - b.rank || a.i - b.i);
-
-    const warnings: string[] = [];
-    const failed: number[] = [];
-    const questions: AskQuestion[] = [];
-    const inserted: string[] = [];
     try {
-      await transformFile(filePath, (current) => {
-        const clean = parseComments(current).cleanMarkdown;
-        let next = current;
-        for (const { d, i } of ordered) {
-          const cites = (d.cites ?? []).filter((cite, j) => {
-            const ok = clean.includes(cite.anchor);
-            if (!ok)
-              warnings.push(`decisions[${i}].cites[${j}]: anchor not found: "${cite.anchor}"`);
-            return ok;
-          });
-          const decision: DecisionSpec = {
-            why: d.why,
-            stakes: d.stakes,
-            options: d.options,
-            ...(d.suggested !== undefined ? { suggested: d.suggested } : {}),
-            ...(cites.length > 0 ? { cites } : {}),
-          };
-          const commentId = `cmt_${randomUUID()}`;
-          const before = next;
-          next = insertComment(
-            next,
-            d.anchor,
-            d.question,
-            author,
-            d.contextBefore,
-            d.contextAfter,
-            undefined,
-            commentId,
-            { agentInitiated: true, expectsReply: true, sessionId: id, decision },
-          );
-          if (next === before) {
-            failed.push(i);
-            continue;
-          }
-          inserted.push(commentId);
-          questions.push({
-            commentId,
-            filePath,
-            anchor: d.anchor,
-            text: d.question,
-            contextBefore: d.contextBefore,
-            contextAfter: d.contextAfter,
-          });
-        }
-        // One file, so "no partial decks" is a single null: nothing is written.
-        return failed.length > 0 ? null : next;
-      });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'write failed';
-      return c.json({ error: `focus deck write failed: ${msg}` }, 500);
+      return await postDeck(reservation);
+    } finally {
+      reservation.release();
     }
-    if (failed.length > 0) {
-      const first = decisions[failed[0]];
-      return c.json(
-        {
-          error: `decisions[${failed[0]}]: anchor not found: "${first.anchor.slice(0, 60)}"`,
-          failedDecisions: failed,
-        },
-        400,
-      );
-    }
-    notifyFileChanged(filePath);
-    reviewSessions.recordAgentComments(id, questions.length);
 
-    let askId: string;
-    try {
-      askId = reviewSessions.addAsk(id, questions, 'focus').askId;
-    } catch (err) {
-      // Lost the race with another ask: take the markers back out.
-      reviewSessions.unrecordAgentComments(id, questions.length);
+    async function postDeck(reservation: AskReservation) {
+      // Deck order: stakes tier, then the agent's order within a tier.
+      const ordered = decisions
+        .map((d, i) => ({ d, i, rank: STAKES.indexOf(d.stakes) }))
+        .sort((a, b) => a.rank - b.rank || a.i - b.i);
+
+      const warnings: string[] = [];
+      const failed: number[] = [];
+      const questions: AskQuestion[] = [];
+      const inserted: string[] = [];
+      let superseded = 0;
+      let closedFirst = false;
       try {
         await transformFile(filePath, (current) => {
-          let next = current;
-          for (const cid of inserted) next = removeComment(next, cid);
+          // The transform may be the only code that sees the file under its
+          // lock, so every per-run result is reset here.
+          warnings.length = 0;
+          failed.length = 0;
+          questions.length = 0;
+          inserted.length = 0;
+          superseded = 0;
+          const clean = parseComments(current).cleanMarkdown;
+          const plain = stripInlineFormatting(clean).plain;
+          // Decisions left by an earlier deck that nothing is waiting on are
+          // swept in the same write as the new deck, so a failed post removes
+          // nothing. Liveness is read here, under the lock.
+          const live = reviewSessions.liveAskCommentIds();
+          let next = transformCommentMarkers(current, (cm) => {
+            if (!cm?.id || !cm.decision || typeof cm.decision !== 'object') return { type: 'keep' };
+            if (live.has(cm.id) || decisionVerdict(cm) || cm.decision.sentAt)
+              return { type: 'keep' };
+            superseded++;
+            if ((cm.replies ?? []).length === 0) return { type: 'remove' };
+            // A thread someone replied on stays, as an ordinary comment.
+            const rest = { ...cm };
+            delete rest.decision;
+            delete rest.expectsReply;
+            return { type: 'replace', comment: rest };
+          });
+          for (const { d, i } of ordered) {
+            const cites = (d.cites ?? []).filter((cite, j) => {
+              const ok = clean.includes(cite.anchor) || plain.includes(cite.anchor);
+              if (!ok)
+                warnings.push(`decisions[${i}].cites[${j}]: anchor not found: "${cite.anchor}"`);
+              return ok;
+            });
+            const decision: DecisionSpec = {
+              why: d.why,
+              stakes: d.stakes,
+              options: d.options,
+              ...(d.suggested !== undefined ? { suggested: d.suggested, unless: d.unless } : {}),
+              ...(cites.length > 0 ? { cites } : {}),
+            };
+            const commentId = `cmt_${randomUUID()}`;
+            const before = next;
+            next = insertComment(
+              next,
+              d.anchor,
+              d.question,
+              author,
+              d.contextBefore,
+              d.contextAfter,
+              undefined,
+              commentId,
+              { agentInitiated: true, expectsReply: true, sessionId: id, decision },
+            );
+            if (next === before) {
+              failed.push(i);
+              continue;
+            }
+            inserted.push(commentId);
+            questions.push({
+              commentId,
+              filePath,
+              anchor: d.anchor,
+              text: d.question,
+              contextBefore: d.contextBefore,
+              contextAfter: d.contextAfter,
+            });
+          }
+          // One file, so "no partial decks" is a single null: nothing is written.
+          if (failed.length > 0) return null;
+          // The last check before the write: a close that won until now wins,
+          // and nothing is written. From here a close waits for the commit.
+          reservation.declareMarkers(inserted);
+          if (!reservation.beginWrite()) {
+            closedFirst = true;
+            return null;
+          }
           return next;
         });
-        notifyFileChanged(filePath);
-      } catch (rollbackErr) {
-        console.error(`[focus] rollback failed for ${filePath}:`, rollbackErr);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'write failed';
+        return c.json({ error: `focus deck write failed: ${msg}` }, 500);
       }
-      return c.json({ error: err instanceof Error ? err.message : 'addAsk failed' }, 409);
+      if (closedFirst) {
+        return c.json({ error: 'session not found or already finished' }, 409);
+      }
+      if (failed.length > 0) {
+        const first = decisions[failed[0]];
+        return c.json(
+          {
+            error: `decisions[${failed[0]}]: anchor not found: "${first.anchor.slice(0, 60)}"`,
+            failedDecisions: failed,
+          },
+          400,
+        );
+      }
+      if (superseded > 0)
+        warnings.push(`removed ${superseded} unanswered decisions from an earlier deck`);
+      notifyFileChanged(filePath);
+      reviewSessions.recordAgentComments(id, questions.length);
+
+      let askId: string;
+      try {
+        askId = reservation.commit(questions, 'focus').askId;
+      } catch (err) {
+        // Lost the race with another ask: take the markers back out.
+        reviewSessions.unrecordAgentComments(id, questions.length);
+        try {
+          await transformFile(filePath, (current) => {
+            let next = current;
+            for (const cid of inserted) next = removeComment(next, cid);
+            return next;
+          });
+          notifyFileChanged(filePath);
+        } catch (rollbackErr) {
+          console.error(`[focus] rollback failed for ${filePath}:`, rollbackErr);
+        }
+        return c.json({ error: err instanceof Error ? err.message : 'addAsk failed' }, 409);
+      }
+      // Name the session after the agent only once the deck is written and its
+      // ask registered, as /agent-comments does, so a rolled-back deck cannot
+      // lock in its name. The banner reads the name from the session.
+      reviewSessions.recordAgentAuthor(id, author);
+      return c.json({ askId, commentIds: inserted, warnings, superseded }, 201);
     }
-    // Name the session after the agent only once the deck is written and its
-    // ask registered, as /agent-comments does, so a rolled-back deck cannot
-    // lock in its name. The banner reads the name from the session.
-    reviewSessions.recordAgentAuthor(id, author);
-    return c.json({ askId, commentIds: inserted, warnings }, 201);
   });
 
   app.post('/api/review-sessions/:id/decisions/send', async (c) => {

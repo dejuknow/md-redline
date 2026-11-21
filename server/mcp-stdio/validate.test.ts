@@ -402,6 +402,7 @@ describe('validateFocusInput', () => {
         stakes: 'blocks',
         options: [{ label: 'Keep' }, { label: 'Raise', detail: 'to 5' }],
         suggested: 0,
+        unless: 'Seats stop mattering.',
         cites: [{ anchor: 'invites', note: 'day 1' }],
       },
     ],
@@ -434,6 +435,27 @@ describe('validateFocusInput', () => {
     [
       { ...good, decisions: [{ ...good.decisions[0], cites: [{ note: 'x' }] }] },
       /cites\[0\].anchor/,
+    ],
+    [
+      {
+        ...good,
+        decisions: [
+          { ...good.decisions[0], cites: Array.from({ length: 6 }, () => ({ anchor: 'a' })) },
+        ],
+      },
+      /decisions\[0\]\.cites must have at most 5 entries/,
+    ],
+    [
+      { ...good, decisions: [{ ...good.decisions[0], unless: undefined }] },
+      /decisions\[0\]\.unless is required when suggested is set/,
+    ],
+    [
+      { ...good, decisions: [{ ...good.decisions[0], unless: '  ' }] },
+      /decisions\[0\]\.unless is required when suggested is set/,
+    ],
+    [
+      { ...good, decisions: [{ ...good.decisions[0], unless: 'x'.repeat(8 * 1024 + 1) }] },
+      /unless exceeds maximum length/,
     ],
     [{ ...good, author: 3 }, /author/],
   ])('rejects %j', (input, re) => {

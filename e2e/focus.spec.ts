@@ -68,6 +68,7 @@ test.describe('Focus', () => {
             stakes: 'blocks',
             options: [{ label: 'Keep' }, { label: 'Raise' }],
             suggested: 0,
+            unless: 'Seats stop mattering.',
             cites: [{ anchor: 'invite step is optional', note: 'day-1 invites' }],
           },
           {

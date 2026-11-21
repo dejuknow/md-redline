@@ -377,6 +377,11 @@ export const MDR_TOOLS = [
                 type: 'integer',
                 description: 'Index of the option you recommend, if any.',
               },
+              unless: {
+                type: 'string',
+                description:
+                  'What would make the suggested option the wrong call. Required when suggested is set.',
+              },
               cites: {
                 type: 'array',
                 items: {

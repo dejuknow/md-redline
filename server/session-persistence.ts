@@ -169,6 +169,7 @@ function isPendingAsk(value: unknown): boolean {
     typeof value.askId === 'string' &&
     typeof value.sessionId === 'string' &&
     (value.kind === undefined || value.kind === 'ask' || value.kind === 'focus') &&
+    (value.createdAt === undefined || typeof value.createdAt === 'string') &&
     Array.isArray(value.questions) &&
     value.questions.every(isAskQuestion)
   );

@@ -471,6 +471,7 @@ async function until<T>(probe: () => Promise<T | null>, ceilingMs: number): Prom
                 stakes: 'blocks',
                 options: [{ label: 'Keep' }, { label: 'Raise', detail: 'to 5' }],
                 suggested: 0,
+                unless: 'Seats stop mattering.',
               },
             ],
           },

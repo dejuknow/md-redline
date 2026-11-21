@@ -377,6 +377,7 @@ export function validateBaselineInput(raw: unknown): ValidationResult<BaselineIn
 }
 
 const MAX_DECISIONS = 30;
+const MAX_CITES = 5;
 const STAKES = ['blocks', 'shapes', 'minor'];
 
 function validateDecision(raw: unknown, i: number): FocusDecisionInput | string {
@@ -417,8 +418,18 @@ function validateDecision(raw: unknown, i: number): FocusDecisionInput | string 
       (d.suggested as number) >= d.options.length)
   )
     return `${p}.suggested must index an option`;
+  if (d.suggested !== undefined || d.unless !== undefined) {
+    if (d.unless !== undefined && typeof d.unless !== 'string')
+      return `${p}.unless must be a string if present`;
+    const unless = typeof d.unless === 'string' ? d.unless.trim() : '';
+    if (d.suggested !== undefined && unless.length === 0)
+      return `${p}.unless is required when suggested is set`;
+    const unlessTooLong = bounded(`${p}.unless`, unless, MAX_CONTEXT_LEN);
+    if (unlessTooLong) return unlessTooLong;
+  }
   if (d.cites !== undefined) {
     if (!Array.isArray(d.cites)) return `${p}.cites must be an array if present`;
+    if (d.cites.length > MAX_CITES) return `${p}.cites must have at most ${MAX_CITES} entries`;
     for (let j = 0; j < d.cites.length; j++) {
       const c = d.cites[j] as Record<string, unknown> | null;
       if (!c || typeof c !== 'object' || typeof c.anchor !== 'string' || c.anchor.length === 0)
@@ -440,7 +451,9 @@ function validateDecision(raw: unknown, i: number): FocusDecisionInput | string 
       if (tooLong) return tooLong;
     }
   }
-  return d as unknown as FocusDecisionInput;
+  // The server stores the trimmed text, so send it that way.
+  const out = typeof d.unless === 'string' ? { ...d, unless: d.unless.trim() } : d;
+  return out as unknown as FocusDecisionInput;
 }
 
 /** Validate a raw mdr_focus argument object. The server re-checks anchors. */

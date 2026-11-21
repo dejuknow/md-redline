@@ -91,6 +91,8 @@ export interface FocusDecisionInput {
   stakes: 'blocks' | 'shapes' | 'minor';
   options: Array<{ label: string; detail?: string }>;
   suggested?: number;
+  /** What would make the suggested option the wrong call. Required with `suggested`. */
+  unless?: string;
   cites?: Array<{ anchor: string; note?: string }>;
 }
 

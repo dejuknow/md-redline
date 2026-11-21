@@ -1,9 +1,14 @@
-import { describe, expect, it, beforeAll, afterAll } from 'vitest';
+import { describe, expect, it, beforeAll, afterAll, vi } from 'vitest';
 import { mkdtemp, readFile, realpath, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { createAppFull } from '../index';
-import { parseComments, setVerdict, transformCommentMarkers } from '../../src/lib/comment-parser';
+import {
+  insertComment,
+  parseComments,
+  setVerdict,
+  transformCommentMarkers,
+} from '../../src/lib/comment-parser';
 import type { AskResult } from '../review-sessions';
 
 let fakeHome: string;
@@ -50,6 +55,7 @@ const d = (over: Record<string, unknown> = {}) => ({
   stakes: 'shapes',
   options: [{ label: 'Keep' }, { label: 'Raise', detail: 'to 5' }],
   suggested: 0,
+  unless: 'Seats stop being the conversion lever.',
   ...over,
 });
 
@@ -83,6 +89,7 @@ describe('POST /api/review-sessions/:id/focus', () => {
       stakes: 'blocks',
       options: [{ label: 'Keep' }, { label: 'Raise', detail: 'to 5' }],
       suggested: 0,
+      unless: 'Seats stop being the conversion lever.',
       cites: [{ anchor: 'Invites are optional', note: 'day-1' }],
     });
 
@@ -179,6 +186,264 @@ describe('POST /api/review-sessions/:id/focus', () => {
     expect(((await res.json()) as { error: string }).error).toMatch(
       /send or end the current deck first/,
     );
+  });
+});
+
+describe('POST /focus validation', () => {
+  it('refuses more than 5 cites on a decision', async () => {
+    const { filePath, post } = await setup();
+    const cites = Array.from({ length: 6 }, () => ({ anchor: 'Invites are optional' }));
+    const res = await post({ filePath, decisions: [d({ cites })] });
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { error: string }).error).toBe(
+      'decisions[0].cites must have at most 5 entries',
+    );
+  });
+
+  it.each([
+    ['missing', undefined],
+    ['blank', '   \n'],
+  ])('requires an unless when suggested is set (%s)', async (_n, unless) => {
+    const { filePath, post } = await setup();
+    const res = await post({ filePath, decisions: [d({ unless })] });
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { error: string }).error).toBe(
+      'decisions[0].unless is required when suggested is set',
+    );
+  });
+
+  it('caps unless at 8 KB and stores it trimmed in the marker', async () => {
+    const { filePath, post } = await setup();
+    const tooLong = await post({ filePath, decisions: [d({ unless: 'x'.repeat(8 * 1024 + 1) })] });
+    expect(tooLong.status).toBe(400);
+    expect(((await tooLong.json()) as { error: string }).error).toMatch(/unless exceeds maximum/);
+
+    const ok = await post({ filePath, decisions: [d({ unless: '  The cap stops mattering.  ' })] });
+    expect(ok.status).toBe(201);
+    const c = parseComments(await readFile(filePath, 'utf8')).comments[0];
+    expect(c.decision?.unless).toBe('The cap stops mattering.');
+  });
+
+  it('accepts a decision with no suggestion and no unless', async () => {
+    const { filePath, post } = await setup();
+    const res = await post({
+      filePath,
+      decisions: [d({ suggested: undefined, unless: undefined })],
+    });
+    expect(res.status).toBe(201);
+  });
+});
+
+describe('POST /focus cites', () => {
+  it('finds a cite in the formatted text the reader sees', async () => {
+    const { filePath, post } = await setup(
+      '# Spec\n\nThe **cap** is 3 seats.\n\nInvites are `optional` today.\n',
+    );
+    const res = await post({
+      filePath,
+      decisions: [
+        d({
+          anchor: 'is 3 seats',
+          cites: [{ anchor: 'Invites are optional today' }, { anchor: 'nowhere' }],
+        }),
+      ],
+    });
+    expect(res.status).toBe(201);
+    const body = (await res.json()) as { warnings: string[] };
+    expect(body.warnings).toEqual(['decisions[0].cites[1]: anchor not found: "nowhere"']);
+    const c = parseComments(await readFile(filePath, 'utf8')).comments[0];
+    expect(c.decision?.cites).toEqual([{ anchor: 'Invites are optional today' }]);
+  });
+});
+
+describe('POST /focus supersede', () => {
+  const spec = (over: Record<string, unknown> = {}) => ({
+    why: 'w',
+    stakes: 'minor' as const,
+    options: [{ label: 'A' }, { label: 'B' }],
+    ...over,
+  });
+
+  async function twoSessions() {
+    const s = await setup(
+      '# Spec\n\nThe cap is 3 seats.\n\nInvites are optional.\n\nBilling is monthly.\n',
+    );
+    const create = await s.app.request('/api/review-sessions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ filePaths: [s.filePath], origin: 'agent', clientId: 'other' }),
+    });
+    const { sessionId: otherId } = (await create.json()) as { sessionId: string };
+    return { ...s, otherId };
+  }
+
+  function put(
+    content: string,
+    id: string,
+    text: string,
+    extras: Record<string, unknown>,
+    anchor = 'Billing is monthly',
+  ) {
+    return insertComment(content, anchor, text, 'Agent', undefined, undefined, undefined, id, {
+      agentInitiated: true,
+      ...extras,
+    } as never);
+  }
+
+  it('removes only ended unanswered decisions (all four marker kinds)', async () => {
+    const { reviewSessions, filePath, otherId, post } = await twoSessions();
+    let md = await readFile(filePath, 'utf8');
+    // 1. ended deck, never answered: no verdict, no replies, flag cleared.
+    md = put(md, 'ended', 'Ended?', { decision: spec() }, 'cap is 3 seats');
+    // 2. live deck from another session: its ask is pending and the flag is set.
+    md = put(md, 'live', 'Live?', { decision: spec(), expectsReply: true, sessionId: otherId });
+    // 3. legacy marker whose flag was cleared while its ask stays live.
+    md = put(md, 'legacy', 'Legacy?', { decision: spec() }, 'Invites are optional');
+    // 4. answered decision on an ended deck.
+    md = put(md, 'answered', 'Answered?', { decision: spec() }, 'Spec');
+    md = setVerdict(md, 'answered', { option: 0, label: 'A' }, '');
+    await writeFile(filePath, md, 'utf8');
+    reviewSessions.recordAgentComments(otherId, 2);
+    reviewSessions.addAsk(
+      otherId,
+      ['live', 'legacy'].map((commentId) => ({ commentId, filePath, anchor: 'x', text: 'q' })),
+      'focus',
+    );
+
+    const res = await post({ filePath, decisions: [d({ anchor: 'Billing is monthly' })] });
+    expect(res.status).toBe(201);
+    const body = (await res.json()) as { superseded: number; warnings: string[] };
+    expect(body.superseded).toBe(1);
+    expect(body.warnings).toContain('removed 1 unanswered decisions from an earlier deck');
+    const ids = parseComments(await readFile(filePath, 'utf8')).comments.map((c) => c.id);
+    expect(ids).not.toContain('ended');
+    expect(ids).toEqual(expect.arrayContaining(['live', 'legacy', 'answered']));
+  });
+
+  it('keeps a replied decision as an ordinary comment', async () => {
+    const { filePath, post } = await setup();
+    let md = await readFile(filePath, 'utf8');
+    md = put(md, 'replied', 'Ended?', { decision: spec(), expectsReply: true }, 'cap is 3 seats');
+    md = transformCommentMarkers(md, (cm) =>
+      cm?.id === 'replied'
+        ? {
+            type: 'replace',
+            comment: {
+              ...cm,
+              replies: [
+                {
+                  id: 'r1',
+                  text: 'agent chimed in',
+                  author: 'Claude',
+                  timestamp: 't',
+                  agent: true,
+                },
+              ],
+            },
+          }
+        : { type: 'keep' },
+    );
+    await writeFile(filePath, md, 'utf8');
+    const res = await post({ filePath, decisions: [d({ anchor: 'Invites are optional' })] });
+    expect(res.status).toBe(201);
+    expect(((await res.json()) as { superseded: number }).superseded).toBe(1);
+    const kept = parseComments(await readFile(filePath, 'utf8')).comments.find(
+      (c) => c.id === 'replied',
+    )!;
+    expect(kept.decision).toBeUndefined();
+    expect(kept.expectsReply).toBeUndefined();
+    expect(kept.replies).toHaveLength(1);
+  });
+
+  it('keeps a legacy sent decision and reports nothing superseded', async () => {
+    const { filePath, post } = await setup();
+    let md = await readFile(filePath, 'utf8');
+    md = put(
+      md,
+      'sent',
+      'Sent?',
+      { decision: spec({ sentAt: '2026-01-01T00:00:00Z' }) },
+      'cap is 3 seats',
+    );
+    await writeFile(filePath, md, 'utf8');
+    const res = await post({ filePath, decisions: [d({ anchor: 'Invites are optional' })] });
+    const body = (await res.json()) as { superseded: number; warnings: string[] };
+    expect(body.superseded).toBe(0);
+    expect(body.warnings).toEqual([]);
+    expect(parseComments(await readFile(filePath, 'utf8')).comments.map((c) => c.id)).toContain(
+      'sent',
+    );
+  });
+
+  it('a failed anchor supersedes nothing', async () => {
+    const { filePath, post } = await setup();
+    let md = await readFile(filePath, 'utf8');
+    md = put(md, 'ended', 'Ended?', { decision: spec() }, 'cap is 3 seats');
+    await writeFile(filePath, md, 'utf8');
+    const res = await post({ filePath, decisions: [d({ anchor: 'not in the file' })] });
+    expect(res.status).toBe(400);
+    expect(await readFile(filePath, 'utf8')).toBe(md);
+  });
+});
+
+describe('POST /focus reservation', () => {
+  it('a racing mdr_ask while a deck is reserved gets 409', async () => {
+    const { app, reviewSessions, filePath, sessionId } = await setup();
+    const reservation = reviewSessions.reserveAsk(sessionId)!;
+    expect(reservation).not.toBeNull();
+    const res = await app.request(`/api/review-sessions/${sessionId}/agent-comments`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        mode: 'ask',
+        questions: [{ filePath, anchor: 'cap is 3 seats', text: 'Why?' }],
+      }),
+    });
+    expect(res.status).toBe(409);
+    expect(parseComments(await readFile(filePath, 'utf8')).comments).toHaveLength(0);
+    reservation.release();
+  });
+
+  it('a close that lands before the write wins: 409 and nothing written', async () => {
+    const { reviewSessions, filePath, sessionId, post } = await setup();
+    const original = await readFile(filePath, 'utf8');
+    const real = reviewSessions.reserveAsk.bind(reviewSessions);
+    vi.spyOn(reviewSessions, 'reserveAsk').mockImplementation((id) => {
+      const r = real(id);
+      reviewSessions.abort(id, 'user_cancelled');
+      return r;
+    });
+    const res = await post({ filePath, decisions: [d()] });
+    expect(res.status).toBe(409);
+    expect(await readFile(filePath, 'utf8')).toBe(original);
+    expect(reviewSessions.getPendingAsks(sessionId)).toEqual([]);
+    vi.restoreAllMocks();
+  });
+
+  it('a close that lands after the write is queued, then ends the committed deck', async () => {
+    const { reviewSessions, filePath, sessionId, post } = await setup();
+    const real = reviewSessions.recordAgentComments.bind(reviewSessions);
+    vi.spyOn(reviewSessions, 'recordAgentComments').mockImplementation((id, n) => {
+      real(id, n);
+      // The deck is on disk and not yet registered: the close must wait.
+      reviewSessions.abort(id, 'user_cancelled');
+      expect(reviewSessions.getSession(id)?.status).toBe('open');
+    });
+    const res = await post({ filePath, decisions: [d()] });
+    vi.restoreAllMocks();
+    expect(res.status).toBe(201);
+    const { askId } = (await res.json()) as { askId: string };
+    expect(reviewSessions.getSession(sessionId)?.status).toBe('aborted');
+    expect(reviewSessions.getSettledAsk(sessionId, askId)).toEqual({
+      status: 'no_reply',
+      reason: 'cancelled',
+    });
+    // The deck's markers survive with the flag cleared (the existing abort path).
+    await vi.waitFor(async () => {
+      const c = parseComments(await readFile(filePath, 'utf8')).comments[0];
+      expect(c.decision).toBeDefined();
+      expect(c.expectsReply).toBeUndefined();
+    });
   });
 });
 
