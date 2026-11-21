@@ -29,7 +29,7 @@ function decision(id: string, offset: number, answered = false): MdComment {
     cleanOffset: offset,
     decision: { why: 'w', stakes: 'blocks', options: [{ label: 'x' }, { label: 'y' }] },
     replies: answered
-      ? [{ id: 'r', text: '', author: 'U', timestamp: 't', verdict: { option: 0 } }]
+      ? [{ id: 'r', text: '', author: 'U', timestamp: 't', verdict: { option: 0, label: 'x' } }]
       : [],
   };
 }

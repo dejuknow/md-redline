@@ -206,7 +206,7 @@ describe('POST /api/review-sessions/:id/decisions/send', () => {
   it('reports option, discuss, and skipped verdicts in deck order and clears expectsReply', async () => {
     const { filePath, commentIds, waiter, send, reviewSessions, sessionId } = await deck();
     let raw = await readFile(filePath, 'utf8');
-    raw = setVerdict(raw, commentIds[0], { option: 1 }, 'go to 5', 'Dennis');
+    raw = setVerdict(raw, commentIds[0], { option: 1, label: 'Raise' }, 'go to 5', 'Dennis');
     raw = setVerdict(raw, commentIds[1], { discuss: true }, 'why optional?', 'Dennis');
     await writeFile(filePath, raw, 'utf8');
 
@@ -240,7 +240,7 @@ describe('POST /api/review-sessions/:id/decisions/send', () => {
     // Marker order in the file follows anchor position in the document, not
     // deck order, so look Q1's marker up by id rather than by array index.
     const q1Marker = after.find((c) => c.id === commentIds[0]);
-    expect(q1Marker?.replies?.[0].verdict).toEqual({ option: 1 });
+    expect(q1Marker?.replies?.[0].verdict).toEqual({ option: 1, label: 'Raise' });
     expect(reviewSessions.getPendingAsks(sessionId)).toEqual([]);
     expect(reviewSessions.getSession(sessionId)?.status).toBe('open');
   });

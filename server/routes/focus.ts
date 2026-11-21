@@ -10,6 +10,7 @@ import {
 } from '../../src/lib/comment-parser';
 import {
   decisionVerdict,
+  verdictLabel,
   isDecision,
   type DecisionSpec,
   type DecisionStakes,
@@ -140,7 +141,7 @@ export function buildDecidedResult(
     if ('discuss' in v.verdict) {
       return { commentId: q.commentId, question: q.text, verdict: { discuss: true }, ...note };
     }
-    const label = marker.decision.options[v.verdict.option]?.label ?? '';
+    const label = verdictLabel(v.verdict, marker.decision) ?? '';
     return {
       commentId: q.commentId,
       question: q.text,

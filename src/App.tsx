@@ -1663,8 +1663,8 @@ export default function App() {
   ]);
 
   const handlePickVerdict = useCallback(
-    (commentId: string, option: number, note: string) => {
-      updateAndSave(setVerdict(rawMarkdownRef.current, commentId, { option }, note, author));
+    (commentId: string, option: number, label: string, note: string) => {
+      updateAndSave(setVerdict(rawMarkdownRef.current, commentId, { option, label }, note, author));
     },
     [updateAndSave, rawMarkdownRef, author],
   );

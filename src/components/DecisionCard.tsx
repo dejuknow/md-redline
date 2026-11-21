@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { DecisionSpec, MdComment } from '../types';
-import { decisionVerdict } from '../types';
+import { decisionVerdict, verdictLabel } from '../types';
 import { STAKES_LABEL } from '../lib/decisions';
 
 export interface DecisionCardProps {
@@ -11,7 +11,7 @@ export interface DecisionCardProps {
   skippedEarlier?: boolean;
   anchorMissing?: boolean;
   draftNote: string;
-  onPick: (option: number, note: string) => void;
+  onPick: (option: number, label: string, note: string) => void;
   onDiscuss: (note: string) => void;
   onDraftNote: (note: string) => void;
   onPrev: () => void;
@@ -144,8 +144,11 @@ export function DecisionCard({
   /** Save an edited note against the answer already chosen. */
   const persistNote = () => {
     if (!stored || note === stored.note) return;
-    if ('option' in stored.verdict) onPick(stored.verdict.option, note);
-    else onDiscuss(note);
+    // Re-save the stored answer as it was picked, never re-derived from the
+    // options as they read now.
+    if ('option' in stored.verdict) {
+      onPick(stored.verdict.option, verdictLabel(stored.verdict, spec) ?? '', note);
+    } else onDiscuss(note);
   };
 
   return (
@@ -197,7 +200,7 @@ export function DecisionCard({
             suggested={spec.suggested === i}
             label={o.label}
             detail={o.detail}
-            onClick={() => onPick(i, note)}
+            onClick={() => onPick(i, o.label, note)}
             dataAttrs={{ 'data-decision-option': i }}
           />
         ))}

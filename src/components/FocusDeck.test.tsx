@@ -11,7 +11,7 @@ afterEach(() => cleanup());
 function decision(
   id: string,
   stakes: 'blocks' | 'shapes' | 'minor',
-  answered?: { option: number } | { discuss: true },
+  answered?: { option: number; label: string } | { discuss: true },
 ): MdComment {
   return {
     id,
@@ -37,7 +37,7 @@ function props(over: Partial<React.ComponentProps<typeof FocusDeck>> = {}) {
       agentName: 'Claude',
       decisions: [
         decision('d1', 'blocks'),
-        decision('d2', 'shapes', { option: 1 }),
+        decision('d2', 'shapes', { option: 1, label: 'Raise' }),
         decision('d3', 'minor'),
       ],
       answeredCount: 1,
@@ -86,7 +86,7 @@ describe('FocusDeck', () => {
     const p = props();
     render(<FocusDeck {...p} />);
     fireEvent.keyDown(document, { key: '2' });
-    expect(p.onPick).toHaveBeenCalledWith('d1', 1, '');
+    expect(p.onPick).toHaveBeenCalledWith('d1', 1, 'Raise', '');
     expect(screen.getByRole('heading', { name: 'Q d1' })).toBeInTheDocument();
     fireEvent.keyDown(document, { key: 'd' });
     expect(screen.getByLabelText('Add a note for the agent')).toHaveFocus();
@@ -193,5 +193,16 @@ describe('useFocusDocFraction', () => {
     act(() => result.current[1](0.9));
     expect(result.current[0]).toBe(0.6);
     expect(JSON.parse(localStorage.getItem('md-redline-focus-doc-fraction') ?? '0')).toBe(0.6);
+  });
+});
+
+describe('FocusDeck summary label', () => {
+  it('shows the label stored at pick time, not the current option text', () => {
+    const d = decision('d1', 'blocks', { option: 1, label: 'Raise (picked)' });
+    render(
+      <FocusDeck {...props({ deck: { ...props().deck, decisions: [d], answeredCount: 1 } })} />,
+    );
+    fireEvent.click(screen.getByTestId('focus-progress'));
+    expect(screen.getByText('Raise (picked)')).toBeInTheDocument();
   });
 });

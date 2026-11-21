@@ -500,7 +500,13 @@ async function until<T>(probe: () => Promise<T | null>, ceilingMs: number): Prom
       // reply, and then sends the deck.
       writeFileSync(
         file,
-        setVerdict(readFileSync(file, 'utf8'), ask!.commentId, { option: 1 }, 'go to 5', 'Dennis'),
+        setVerdict(
+          readFileSync(file, 'utf8'),
+          ask!.commentId,
+          { option: 1, label: 'Raise' },
+          'go to 5',
+          'Dennis',
+        ),
         'utf8',
       );
       const send = await api(`/api/review-sessions/${ask!.sessionId}/decisions/send`, {
@@ -529,7 +535,7 @@ async function until<T>(probe: () => Promise<T | null>, ceilingMs: number): Prom
       expect(text).toContain('"note": "go to 5"');
       // The marker keeps the user's verdict and stops being pending.
       const onDisk = readFileSync(file, 'utf8');
-      expect(onDisk).toContain('"verdict":{"option":1}');
+      expect(onDisk).toContain('"verdict":{"option":1,"label":"Raise"}');
       expect(onDisk).not.toContain('"expectsReply":true');
     } finally {
       child.kill();

@@ -21,7 +21,15 @@ function decision(id: string, extra: Partial<MdComment> = {}): MdComment {
 describe('selectDecisions', () => {
   it('keeps pending decision markers of the session, answered or not', () => {
     const answered = decision('d2', {
-      replies: [{ id: 'r', text: '', author: 'U', timestamp: 't', verdict: { option: 0 } }],
+      replies: [
+        {
+          id: 'r',
+          text: '',
+          author: 'U',
+          timestamp: 't',
+          verdict: { option: 0, label: 'Keep' },
+        },
+      ],
     });
     const out = selectDecisions(
       [decision('d1'), answered, decision('d3', { sessionId: 'other' })],

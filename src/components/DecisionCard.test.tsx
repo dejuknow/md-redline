@@ -65,7 +65,7 @@ describe('DecisionCard', () => {
   it('picking an option calls onPick with the current note and stays on the card', () => {
     const p = renderCard({ draftNote: 'hmm' });
     fireEvent.click(screen.getByRole('radio', { name: /Raise/ }));
-    expect(p.onPick).toHaveBeenCalledWith(1, 'hmm');
+    expect(p.onPick).toHaveBeenCalledWith(1, 'Raise', 'hmm');
     expect(p.onNext).not.toHaveBeenCalled();
   });
 
@@ -73,7 +73,13 @@ describe('DecisionCard', () => {
     renderCard({
       decision: make({
         replies: [
-          { id: 'r', text: 'go to 5', author: 'U', timestamp: 't', verdict: { option: 1 } },
+          {
+            id: 'r',
+            text: 'go to 5',
+            author: 'U',
+            timestamp: 't',
+            verdict: { option: 1, label: 'Raise' },
+          },
         ],
       }),
     });
@@ -118,7 +124,15 @@ describe('DecisionCard', () => {
   it('with an option chosen, the note says the agent acts on the choice', () => {
     renderCard({
       decision: make({
-        replies: [{ id: 'r', text: '', author: 'U', timestamp: 't', verdict: { option: 1 } }],
+        replies: [
+          {
+            id: 'r',
+            text: '',
+            author: 'U',
+            timestamp: 't',
+            verdict: { option: 1, label: 'Raise' },
+          },
+        ],
       }),
     });
     expect(screen.getByText('Anything to add? The agent acts on your choice.')).toBeInTheDocument();
@@ -139,21 +153,53 @@ describe('DecisionCard', () => {
     const p = renderCard({
       decision: make({
         replies: [
-          { id: 'r', text: 'go to 5', author: 'U', timestamp: 't', verdict: { option: 1 } },
+          {
+            id: 'r',
+            text: 'go to 5',
+            author: 'U',
+            timestamp: 't',
+            verdict: { option: 1, label: 'Raise' },
+          },
         ],
       }),
     });
     const note = screen.getByLabelText('Add a note for the agent');
     fireEvent.change(note, { target: { value: 'go to 5, not 10' } });
     fireEvent.blur(note);
-    expect(p.onPick).toHaveBeenCalledWith(1, 'go to 5, not 10');
+    expect(p.onPick).toHaveBeenCalledWith(1, 'Raise', 'go to 5, not 10');
+  });
+
+  it('a note-only edit keeps the picked label after the options change', () => {
+    const p = renderCard({
+      decision: make({
+        replies: [
+          {
+            id: 'r',
+            text: 'go',
+            author: 'U',
+            timestamp: 't',
+            verdict: { option: 1, label: 'Raise it' },
+          },
+        ],
+      }),
+    });
+    const note = screen.getByLabelText('Add a note for the agent');
+    fireEvent.change(note, { target: { value: 'go, but later' } });
+    fireEvent.blur(note);
+    expect(p.onPick).toHaveBeenCalledWith(1, 'Raise it', 'go, but later');
   });
 
   it('an unchanged note does not rewrite the verdict on blur', () => {
     const p = renderCard({
       decision: make({
         replies: [
-          { id: 'r', text: 'go to 5', author: 'U', timestamp: 't', verdict: { option: 1 } },
+          {
+            id: 'r',
+            text: 'go to 5',
+            author: 'U',
+            timestamp: 't',
+            verdict: { option: 1, label: 'Raise' },
+          },
         ],
       }),
     });

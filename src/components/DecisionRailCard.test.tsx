@@ -44,7 +44,13 @@ describe('DecisionRailCard', () => {
     const c = {
       ...base,
       replies: [
-        { id: 'r1', text: 'to 5', author: 'Dennis', timestamp: 't', verdict: { option: 1 } },
+        {
+          id: 'r1',
+          text: 'to 5',
+          author: 'Dennis',
+          timestamp: 't',
+          verdict: { option: 1, label: 'Raise' },
+        },
         { id: 'r2', text: 'Understood, raising it.', author: 'Claude', timestamp: 't' },
       ],
     };
@@ -66,7 +72,13 @@ describe('DecisionRailCard', () => {
           expectsReply: undefined,
           decision: { ...base.decision, sentAt },
           replies: [
-            { id: 'r', text: '', author: 'Dennis', timestamp: 't', verdict: { option: 0 } },
+            {
+              id: 'r',
+              text: '',
+              author: 'Dennis',
+              timestamp: 't',
+              verdict: { option: 0, label: 'Keep' },
+            },
           ],
         }}
         active={false}
@@ -92,7 +104,13 @@ describe('DecisionRailCard', () => {
           ...base,
           expectsReply: undefined,
           replies: [
-            { id: 'r', text: '', author: 'Dennis', timestamp: 't', verdict: { option: 1 } },
+            {
+              id: 'r',
+              text: '',
+              author: 'Dennis',
+              timestamp: 't',
+              verdict: { option: 1, label: 'Raise' },
+            },
           ],
         }}
         active={false}

@@ -1585,6 +1585,7 @@ export function moveComment(
       agentInitiated: existing.agentInitiated,
       expectsReply: existing.expectsReply,
       sessionId: existing.sessionId,
+      decision: existing.decision,
     },
   );
 
@@ -1634,7 +1635,8 @@ export function addReply(
     found = true;
     const existingReplies = comment.replies ?? [];
     const next = { ...comment, replies: [...existingReplies, reply] };
-    if (next.expectsReply) delete next.expectsReply;
+    // A decision stays pending until its deck is sent, whoever replies.
+    if (next.expectsReply && !next.decision) delete next.expectsReply;
     return { type: 'replace', comment: next };
   });
   return found ? result : rawMarkdown;
@@ -1661,7 +1663,8 @@ export function appendReply(
     found = true;
     const existingReplies = comment.replies ?? [];
     const next = { ...comment, replies: [...existingReplies, reply] };
-    if (next.expectsReply) delete next.expectsReply;
+    // A decision stays pending until its deck is sent, whoever replies.
+    if (next.expectsReply && !next.decision) delete next.expectsReply;
     return { type: 'replace', comment: next };
   });
   return found ? result : content;

@@ -1,5 +1,5 @@
 import type { DecisionSpec, MdComment } from '../types';
-import { decisionVerdict, getEffectiveStatus } from '../types';
+import { decisionVerdict, getEffectiveStatus, verdictLabel } from '../types';
 import { STAKES_LABEL } from '../lib/decisions';
 import { timeAgo } from '../lib/time-ago';
 
@@ -45,7 +45,7 @@ export function DecisionRailCard({
   const resolved = getEffectiveStatus(comment) === 'resolved';
   const answer = v
     ? 'option' in v.verdict
-      ? (comment.decision.options[v.verdict.option]?.label ?? 'Option')
+      ? (verdictLabel(v.verdict, comment.decision) ?? 'Option')
       : 'Discuss'
     : null;
   const thread = (comment.replies ?? []).filter((r) => !r.verdict);

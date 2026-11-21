@@ -3159,7 +3159,7 @@ describe('POST /api/review-sessions/:id/agent-comments', () => {
       setVerdict(
         await readFile(deckFile, 'utf8'),
         commentIds[0],
-        { option: 1 },
+        { option: 1, label: 'Raise' },
         'go to 5',
         'Dennis',
       ),
@@ -3194,11 +3194,11 @@ describe('POST /api/review-sessions/:id/agent-comments', () => {
     }
     expect(deckAfter).toMatch(/@comment/);
     expect(deckAfter).toContain('"decision"');
-    expect(deckAfter).toContain('"verdict":{"option":1}');
+    expect(deckAfter).toContain('"verdict":{"option":1,"label":"Raise"}');
     expect(deckAfter).not.toMatch(/"expectsReply":true/);
     const marker = parseComments(deckAfter).comments.find((c) => c.id === commentIds[0]);
     expect(marker?.decision?.options).toHaveLength(2);
-    expect(marker?.replies?.[0].verdict).toEqual({ option: 1 });
+    expect(marker?.replies?.[0].verdict).toEqual({ option: 1, label: 'Raise' });
     // Ended, not sent: no sentAt, which is how the rail tells the two apart.
     expect(marker?.decision?.sentAt).toBeUndefined();
     // A plain ask keeps today's behaviour: the marker comes back out.

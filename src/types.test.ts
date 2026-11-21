@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { decisionVerdict, getEffectiveStatus, isDecision } from './types';
+import { decisionVerdict, getEffectiveStatus, isDecision, verdictLabel } from './types';
 import type { DecisionSpec, MdComment } from './types';
 
 function makeComment(overrides: Partial<MdComment> = {}): MdComment {
@@ -131,5 +131,23 @@ describe('decisionVerdict', () => {
       note: 'final',
       replyId: 'r2',
     });
+  });
+});
+
+describe('verdictLabel', () => {
+  const spec: DecisionSpec = {
+    why: 'w',
+    stakes: 'blocks',
+    options: [{ label: 'Keep' }, { label: 'Raise' }],
+  };
+  it('prefers the stored label over the current option text', () => {
+    expect(verdictLabel({ option: 1, label: 'Old name' }, spec)).toBe('Old name');
+  });
+  it('falls back to the option label for a legacy verdict', () => {
+    expect(verdictLabel({ option: 1 } as never, spec)).toBe('Raise');
+  });
+  it('is null for Discuss or an out-of-range legacy option', () => {
+    expect(verdictLabel({ discuss: true }, spec)).toBeNull();
+    expect(verdictLabel({ option: 9 } as never, spec)).toBeNull();
   });
 });

@@ -163,6 +163,8 @@ export interface DecisionSpec {
   stakes: DecisionStakes;
   options: DecisionOption[];
   suggested?: number;
+  /** What would make the suggested option the wrong call. Required with `suggested`. */
+  unless?: string;
   cites?: DecisionCite[];
   /**
    * When the deck was delivered to the agent (POST /decisions/send), as an
@@ -174,7 +176,19 @@ export interface DecisionSpec {
 }
 
 /** The user's answer to a decision, stored on one reply of the marker. */
-export type Verdict = { option: number } | { discuss: true };
+export type Verdict = { option: number; label: string } | { discuss: true };
+
+/**
+ * The label of the option a verdict picked. New verdicts store the label the
+ * reader clicked, so a later hand edit of the options cannot change what was
+ * answered. A legacy verdict has only the index, so it falls back to the
+ * option's current label. Null for Discuss or an index that no longer exists.
+ */
+export function verdictLabel(v: Verdict, spec: DecisionSpec): string | null {
+  if (!('option' in v)) return null;
+  if (typeof v.label === 'string' && v.label.length > 0) return v.label;
+  return spec.options[v.option]?.label ?? null;
+}
 
 function nonEmptyString(v: unknown): v is string {
   return typeof v === 'string' && v.length > 0;

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import type { MdComment, DecisionSpec, DecisionStakes } from '../types';
-import { decisionVerdict, isDecision } from '../types';
+import { decisionVerdict, isDecision, verdictLabel } from '../types';
 import { STAKES_LABEL } from '../lib/decisions';
 import type { FocusDeck as Deck } from '../hooks/useFocusDeck';
 import type { ShowToast } from '../hooks/useToast';
@@ -11,7 +11,7 @@ export interface FocusDeckProps {
   missingAnchors: ReadonlySet<string>;
   sectionLabelFor: (commentId: string) => string;
   onShowDecision: (commentId: string | null) => void;
-  onPick: (commentId: string, option: number, note: string) => void;
+  onPick: (commentId: string, option: number, label: string, note: string) => void;
   onDiscuss: (commentId: string, note: string) => void;
   onSend: () => Promise<
     { ok: true; decided: number; skipped: number } | { ok: false; error: string }
@@ -133,7 +133,7 @@ export function FocusDeck({
         const i = Number(k) - 1;
         if (i < current.decision!.options.length) {
           e.preventDefault();
-          onPick(current.id, i, drafts[current.id] ?? '');
+          onPick(current.id, i, current.decision!.options[i].label, drafts[current.id] ?? '');
         }
         return;
       }
@@ -233,7 +233,7 @@ export function FocusDeck({
             skippedEarlier={skipped.includes(current.id)}
             anchorMissing={missingAnchors.has(current.id)}
             draftNote={drafts[current.id] ?? ''}
-            onPick={(o, note) => onPick(current.id, o, note)}
+            onPick={(o, label, note) => onPick(current.id, o, label, note)}
             onDiscuss={(note) => onDiscuss(current.id, note)}
             onDraftNote={(note) => setDrafts((d) => ({ ...d, [current.id]: note }))}
             onPrev={prev}
@@ -320,7 +320,7 @@ function CompactCard({
   const v = decisionVerdict(decision);
   const answer = v
     ? 'option' in v.verdict
-      ? (decision.decision.options[v.verdict.option]?.label ?? 'Option')
+      ? (verdictLabel(v.verdict, decision.decision) ?? 'Option')
       : 'Discuss'
     : null;
   return (
@@ -396,7 +396,7 @@ function Summary({
               const v = decisionVerdict(d);
               const label = v
                 ? 'option' in v.verdict
-                  ? (d.decision!.options[v.verdict.option]?.label ?? 'Option')
+                  ? (verdictLabel(v.verdict, d.decision!) ?? 'Option')
                   : v.note.trim().length > 0
                     ? 'Discuss'
                     : 'Discuss · needs a note'
