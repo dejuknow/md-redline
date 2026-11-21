@@ -651,7 +651,9 @@ function carriedComments(
  * After a restart, settle or reopen each deck whose send had stored its
  * result. The file decides: if any of the deck's markers carries `decided`,
  * the write happened and the stored result is delivered as is; otherwise the
- * write never landed and the deck is pending again. Nothing is rebuilt from
+ * write never landed and the deck is pending again. A file that cannot be
+ * read decides nothing: a deck with a stored result ends as no_reply
+ * `send_state_lost` rather than being reopened. Nothing is rebuilt from
  * the markers. A deck written as sent with no stored result (which the
  * durable save before the write should prevent) ends as no_reply
  * `send_state_lost` rather than staying pending and unsendable.
@@ -665,14 +667,21 @@ export async function reconcileRestoredSends(
     const stored = store.getSendRecord(ask.askId) !== null;
     const ids = new Set(ask.questions.map((q) => q.commentId));
     let written = false;
+    let readOk = false;
     try {
       const comments = parseComments(await readFileText(ask.questions[0].filePath)).comments;
       written = comments.some((c) => ids.has(c.id) && c.decided !== undefined);
+      readOk = true;
     } catch (err) {
       console.warn(`[focus] could not read the deck file for ${ask.askId} on restore:`, err);
     }
     if (stored) {
-      if (written) store.settleSend(ask.askId);
+      if (!readOk) {
+        // The file could not be read, so whether the write landed is unknown.
+        // Reopening could resend over a compacted file (409 forever) and lose
+        // the exact result, so end the ask as delivery unknown instead.
+        store.endLostSend(ask.askId);
+      } else if (written) store.settleSend(ask.askId);
       else store.cancelSend(ask.askId);
     } else if (written) {
       // Written as sent with no result saved: it cannot be replayed, and left

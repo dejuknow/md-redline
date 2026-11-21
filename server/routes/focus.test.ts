@@ -1159,6 +1159,30 @@ describe('POST /api/review-sessions/:id/decisions/send', () => {
     restarted.dispose();
   });
 
+  it('restart with a stored result and an unreadable file ends send_state_lost, not reopened', async () => {
+    const { send, answer, expected, askId, reviewSessions, sessionId } = await deck();
+    await answer();
+    let snapshot: PersistedStoreState | null = null;
+    reviewSessions.setPersistNow(() => {
+      snapshot ??= JSON.parse(JSON.stringify(reviewSessions.exportState()));
+    });
+    expect((await send({ askId, expected })).status).toBe(200);
+
+    const restarted = new ReviewSessionStore();
+    restarted.restoreState(snapshot!, { now: new Date(), savedAt: Date.now() });
+    expect(restarted.getSendRecord(askId)).not.toBeNull();
+    await reconcileRestoredSends(restarted, async () => {
+      throw new Error('EIO');
+    });
+    expect(restarted.getPendingAsks(sessionId)).toEqual([]);
+    expect(restarted.getSettledAsk(sessionId, askId)).toEqual({
+      status: 'no_reply',
+      reason: 'send_state_lost',
+    });
+    expect(restarted.getSendRecord(askId)).toBeNull();
+    restarted.dispose();
+  });
+
   it('restart with the deck written but no stored result: ends send_state_lost, not unsendable', async () => {
     const { send, answer, expected, askId, reviewSessions, sessionId, filePath } = await deck();
     await answer();
