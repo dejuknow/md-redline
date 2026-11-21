@@ -151,6 +151,20 @@ describe('compactSentDecisions', () => {
     expect(compactSentDecisions(doc, ['d1'], SENT)).toBe(doc);
   });
 
+  it('keeps a deck marker with a malformed decision byte for byte', () => {
+    // One option is not a decision the deck can render, so nothing reads it.
+    const broken = deck().replace(
+      /("id":"d1"[^\n]*?)"options":\[\{"label":"Keep 3"[^\]]*\]/,
+      '$1"options":[{"label":"Keep 3"}]',
+    );
+    expect(isDecision(byId(broken, 'd1')!)).toBe(false);
+    const withReply = setVerdict(broken, 'd1', { option: 0, label: 'Keep 3' }, '');
+    for (const doc of [broken, withReply]) {
+      const out = compactSentDecisions(doc, ['d1'], SENT);
+      expect(byId(out, 'd1')).toEqual(byId(doc, 'd1'));
+    }
+  });
+
   it('shrinks a three-option decision with cites below 40% of its size', () => {
     const before = setVerdict(deck(), 'd1', { option: 1, label: 'Raise to 5' }, 'ok');
     const after = compactSentDecisions(before, ['d1'], SENT);

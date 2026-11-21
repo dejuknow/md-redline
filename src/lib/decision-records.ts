@@ -28,8 +28,9 @@ function verdictText(
  * - Discuss becomes an open thread, so the agent's answer lands on it;
  * - a skipped decision with no replies is removed, and one with other replies
  *   stays as an ordinary open comment.
- * Markers outside `commentIds`, ordinary comments and legacy markers that
- * already carry `decision.sentAt` are left byte for byte as they were.
+ * Markers outside `commentIds`, ordinary comments, markers whose `decision`
+ * is malformed and legacy markers that already carry `decision.sentAt` are
+ * left byte for byte as they were.
  */
 export function compactSentDecisions(
   raw: string,
@@ -42,13 +43,15 @@ export function compactSentDecisions(
     if (typeof cm.decision !== 'object' || cm.decision === null) return { type: 'keep' };
     if (cm.decision.sentAt) return { type: 'keep' };
 
-    const valid = isDecision(cm);
-    const found = valid ? decisionVerdict(cm) : null;
+    // A decision nothing can render (hand-edited JSON) was never a card the
+    // reader saw, so it is not the send's to rewrite or remove.
+    if (!isDecision(cm)) return { type: 'keep' };
+    const found = decisionVerdict(cm);
     const next: MdComment = { ...cm };
     delete next.decision;
     delete next.expectsReply;
 
-    if (!found || !valid) {
+    if (!found) {
       if (!cm.replies || cm.replies.length === 0) return { type: 'remove' };
       return { type: 'replace', comment: next };
     }
