@@ -266,7 +266,8 @@ export function DecisionCard({
           }
           aria-invalid={discussNeedsNote ? true : undefined}
           onChange={(e) => {
-            editedRef.current = true;
+            // Back at the stored text counts as untouched again.
+            editedRef.current = stored ? e.target.value !== stored.note : true;
             setNote(e.target.value);
             onDraftNote(e.target.value);
           }}

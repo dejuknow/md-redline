@@ -239,6 +239,47 @@ describe('DecisionCard', () => {
       expect(onPick).not.toHaveBeenCalled();
     });
 
+    function setup() {
+      const commitRef = { current: null as (() => void) | null };
+      const onPick = vi.fn();
+      const props = {
+        index: 0,
+        total: 1,
+        draftNote: '',
+        onPick,
+        onDiscuss: vi.fn(),
+        onDraftNote: vi.fn(),
+        onNext: vi.fn(),
+        noteCommitRef: commitRef,
+      };
+      const view = render(<DecisionCard {...props} decision={answered('go to 5')} />);
+      const field = () => screen.getByLabelText('Add a note for the agent');
+      return { commitRef, onPick, props, view, field };
+    }
+
+    it('edit, commit lands, then an outside change refreshes the field', () => {
+      const { commitRef, onPick, props, view, field } = setup();
+      fireEvent.change(field(), { target: { value: 'go to 6' } });
+      commitRef.current?.();
+      expect(onPick).toHaveBeenCalledWith(1, 'Raise', 'go to 6');
+      view.rerender(<DecisionCard {...props} decision={answered('go to 6')} />);
+      view.rerender(<DecisionCard {...props} decision={answered('go to 9')} />);
+      expect(field()).toHaveValue('go to 9');
+      onPick.mockClear();
+      commitRef.current?.();
+      expect(onPick).not.toHaveBeenCalled();
+    });
+
+    it('an edit reverted to the stored text follows a later outside change', () => {
+      const { commitRef, onPick, props, view, field } = setup();
+      fireEvent.change(field(), { target: { value: 'go to 6' } });
+      fireEvent.change(field(), { target: { value: 'go to 5' } });
+      view.rerender(<DecisionCard {...props} decision={answered('go to 7')} />);
+      expect(field()).toHaveValue('go to 7');
+      commitRef.current?.();
+      expect(onPick).not.toHaveBeenCalled();
+    });
+
     it('a field edited here commits its local value', () => {
       const commitRef = { current: null as (() => void) | null };
       const p = renderCard({ decision: answered('go to 5'), noteCommitRef: commitRef });
