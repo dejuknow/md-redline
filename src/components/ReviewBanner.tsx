@@ -559,6 +559,9 @@ function PendingAskChip({ count, onJump }: { count: number; onJump?: () => void 
  * answers: the copy points at Review and send rather than promising a report.
  */
 function endReviewMessage(answered: number, total: number): string {
+  if (answered === 0) {
+    return `Ending the review closes the agent's ${total} ${total === 1 ? 'decision' : 'decisions'} unanswered.`;
+  }
   const it = answered === 1 ? 'it' : 'them';
   const stay = answered === 1 ? 'answer stays' : 'answers stay';
   return (

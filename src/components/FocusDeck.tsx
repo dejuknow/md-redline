@@ -126,9 +126,13 @@ export function FocusDeck({
   const safeCursor = Math.min(cursor, Math.max(0, total - 1));
   const current = ordered[safeCursor];
 
+  // Keyed on the id, not the object: every re-parse of the comments makes a
+  // new object, and re-showing would drag the document back to the passage
+  // after each pick or note.
+  const currentId = current?.id;
   useEffect(() => {
-    onShowDecision(summary || !current ? null : current.id);
-  }, [current?.id, summary, onShowDecision, current]);
+    onShowDecision(summary || !currentId ? null : currentId);
+  }, [currentId, summary, onShowDecision]);
 
   // The column scrolls when a card is taller than the window, and the cards
   // share it: without this the next card opens at the last one's offset, with

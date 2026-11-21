@@ -70,6 +70,24 @@ describe('FocusDeck', () => {
     localStorage.clear();
   });
 
+  it('does not re-show the decision when comments re-parse with the same current id', () => {
+    const p = props();
+    const { rerender } = render(<FocusDeck {...p} />);
+    expect(p.onShowDecision).toHaveBeenCalledTimes(1);
+    // A pick or note save re-parses the file: new objects, same current id.
+    rerender(
+      <FocusDeck
+        {...p}
+        deck={deckOf([
+          decision('d1', 'blocks'),
+          decision('d2', 'shapes', { option: 1, label: 'Raise' }),
+          decision('d3', 'minor'),
+        ])}
+      />,
+    );
+    expect(p.onShowDecision).toHaveBeenCalledTimes(1);
+  });
+
   it('starts on the first unanswered card and reports it to the parent', () => {
     const p = props();
     render(<FocusDeck {...p} />);

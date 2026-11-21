@@ -95,6 +95,8 @@ export interface MermaidFullscreenModalProps {
   onEdit: (commentId: string, newText: string) => void;
   onEditReply: (commentId: string, replyId: string, newText: string) => void;
   onDeleteReply: (commentId: string, replyId: string) => void;
+  /** Opens the focus deck a pending decision belongs to. */
+  onOpenFocus?: (commentId: string) => void;
   onActivateComment: (commentId: string) => void;
   /** Pixel width of the comment panel — wired through `useResizablePanel` so
    * the user can drag to resize, matching the main app's sidebar. */
@@ -124,6 +126,7 @@ export function MermaidFullscreenModal({
   onEdit,
   onEditReply,
   onDeleteReply,
+  onOpenFocus,
   onActivateComment,
   panelWidth,
   onPanelResizeStart,
@@ -535,6 +538,7 @@ export function MermaidFullscreenModal({
               onEdit={onEdit}
               onEditReply={onEditReply}
               onDeleteReply={onDeleteReply}
+              onOpenFocus={onOpenFocus}
             />
           </div>
         </div>

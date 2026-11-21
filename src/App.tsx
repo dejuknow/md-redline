@@ -4697,6 +4697,10 @@ export default function App() {
           onEdit={handleEdit}
           onEditReply={handleEditReply}
           onDeleteReply={handleDeleteReply}
+          onOpenFocus={(id) => {
+            mermaidFullscreen.close();
+            openFocusForMarker(id);
+          }}
           onActivateComment={setActiveCommentId}
           panelWidth={mermaidPanelWidth}
           onPanelResizeStart={onResizeStart('mermaidPanel')}

@@ -1593,4 +1593,25 @@ describe('focus deck row', () => {
     ).toBeInTheDocument();
     expect(screen.queryByText(/reported as unanswered/)).not.toBeInTheDocument();
   });
+  it.each([
+    [11, "Ending the review closes the agent's 11 decisions unanswered."],
+    [1, "Ending the review closes the agent's 1 decision unanswered."],
+  ])(
+    'End review with nothing answered (%i decisions) does not point at Review and send',
+    (total, message) => {
+      render(
+        <ReviewBanner
+          sessions={[agentSession()]}
+          commentCounts={new Map()}
+          commentIdsByFile={new Map()}
+          onHandoffSuccess={vi.fn()}
+          onResolved={vi.fn()}
+          decisionCountsBySession={new Map([[agentSession().id, { total, answered: 0 }]])}
+        />,
+      );
+      fireEvent.click(screen.getByRole('button', { name: /End review/ }));
+      expect(screen.getByText(message)).toBeInTheDocument();
+      expect(screen.queryByText(/Review and send/)).not.toBeInTheDocument();
+    },
+  );
 });
