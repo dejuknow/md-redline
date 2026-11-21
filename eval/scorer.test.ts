@@ -864,7 +864,7 @@ describe('a skipped comment that must be left untouched (#167)', () => {
   });
 });
 
-describe('a skipped marker that must come through byte-for-byte equal as JSON', () => {
+describe('a skipped marker that must come through unchanged once parsed and canonicalised', () => {
   // A sent decision: resolved, compact, with `decided` and a verdict reply.
   const decided = (overrides: Record<string, unknown> = {}) =>
     makeMarker({
@@ -944,6 +944,57 @@ describe('a skipped marker that must come through byte-for-byte equal as JSON', 
     const stripped = decided({ decided: undefined });
     const result = score('t', input, `hello there ${stripped}world`, expected);
     expect(result.scores.parsing).toBe(0.5);
+  });
+
+  it('gives no credit when the draft note on a pending decision was edited', () => {
+    const pending = (note: string) =>
+      makeMarker({
+        id: 'p1',
+        anchor: 'world',
+        text: 'Which plan?',
+        agentInitiated: true,
+        expectsReply: true,
+        decision: {
+          why: 'Billing model.',
+          stakes: 'shapes',
+          options: [{ label: 'Per-seat' }, { label: 'Flat rate' }],
+        },
+        replies: [
+          {
+            id: 'r1',
+            text: note,
+            author: 'PM',
+            timestamp: '2024-01-02T00:00:00Z',
+            verdict: { option: 0, label: 'Per-seat' },
+          },
+        ],
+      });
+    const pendingExpected = makeExpected({
+      totalComments: 2,
+      actionableComments: 1,
+      comments: [
+        { id: 'c1', expectedAction: 'address' },
+        { id: 'p1', expectedAction: 'skip', leaveUntouched: true, markerUnchanged: true },
+      ],
+    });
+    const pendingInput = `${makeMarker({ id: 'c1', anchor: 'hello' })}hello ${pending('seats differ per team')}world`;
+    const held = score(
+      't',
+      pendingInput,
+      `hello there ${pending('seats differ per team')}world`,
+      pendingExpected,
+    );
+    expect(held.scores.parsing).toBe(1);
+    const edited = score(
+      't',
+      pendingInput,
+      `hello there ${pending('flat is simpler')}world`,
+      pendingExpected,
+    );
+    expect(edited.scores.parsing).toBe(0.5);
+    expect(edited.details.some((d) => d.includes('p1') && d.includes('marker JSON changed'))).toBe(
+      true,
+    );
   });
 
   it('without the flag, an edited verdict still passes (status and replies held)', () => {

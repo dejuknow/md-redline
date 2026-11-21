@@ -747,7 +747,11 @@ test.describe('Focus beta gate', () => {
     await openDoc(page);
     await expect(page.locator('[data-triage-button]')).toHaveCount(0);
     await page.keyboard.press(withMod('k'));
-    await page.getByPlaceholder('Type a command...').fill('Triage');
+    // Both commands sit in the View section, so this query lists Triage when
+    // the gate leaks. Waiting for a neighbour that is always present proves
+    // the palette has rendered before the absence is asserted.
+    await page.getByPlaceholder('Type a command...').fill('View');
+    await expect(page.getByText('Toggle focus mode')).toBeVisible();
     await expect(page.getByText('Triage this document')).toHaveCount(0);
   });
 
