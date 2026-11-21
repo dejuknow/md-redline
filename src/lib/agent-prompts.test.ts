@@ -63,6 +63,24 @@ describe('sendableComments and handoffComments', () => {
     const ids = handoffComments([mine, inLiveReview, fromEndedReview], new Set(['rev_live']));
     expect(ids.map((c) => c.id)).toEqual(['mine', 'ended']);
   });
+
+  // A decision card belongs to the reader's deck, answered or not, so a
+  // handoff never carries it; once sent it is a `decided` thread like any other.
+  it('leaves out a decision card whose verdict is the last reply', () => {
+    const decision = {
+      why: 'w',
+      stakes: 'shapes' as const,
+      options: [{ label: 'A' }, { label: 'B' }],
+    };
+    const card = comment({ ...noteIAnswered, id: 'card', sessionId: 'deck_old', decision });
+    const sent = comment({
+      ...noteIAnswered,
+      id: 'sent',
+      sessionId: 'deck_old',
+      decided: { sentAt: '2026-01-01T00:00:00.000Z', stakes: 'shapes', verdict: 'discuss' },
+    });
+    expect(handoffComments([mine, card, sent]).map((c) => c.id)).toEqual(['mine', 'sent']);
+  });
 });
 
 describe('buildAddressCommentsPrompt', () => {

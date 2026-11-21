@@ -36,6 +36,8 @@ export function handoffComments(
   return comments.filter((c) => {
     if (getEffectiveStatus(c) === 'resolved') return false;
     if (!c.agentInitiated) return true;
+    // A decision card is the reader's deck to answer and send, never a handoff.
+    if (c.decision) return false;
     if (c.sessionId !== undefined && liveSessionIds.has(c.sessionId)) return false;
     return reviewerRepliedLast(c);
   });

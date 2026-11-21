@@ -2338,6 +2338,9 @@ What a click does (`src/hooks/useHandoff.ts`):
   `mdr_ask` and would otherwise go out twice.
   With no such comment in the files, nothing is copied (the palette command is
   gated on the same count). The eval adapters hand over the same ids.
+  A decision card (a marker with a `decision` object) is never in the set,
+  even with the reader's verdict as its last reply: it goes back through the
+  deck's Send. Once sent it is a `decided` thread and counts like any other.
 - **Moves the diff reference only on success, only for the files sent.** Each
   selected file's text is read at the click and recorded with
   `captureReferences` once the clipboard write succeeds. A failed copy moves no
