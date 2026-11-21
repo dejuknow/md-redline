@@ -99,6 +99,33 @@ describe('DecisionRailCard', () => {
     expect(onDelete).toHaveBeenCalledWith('d1');
   });
 
+  it('renders a legacy sentAt marker as a read-only Sent record with no pick controls', () => {
+    const legacy = {
+      ...base,
+      expectsReply: undefined,
+      decision: { ...base.decision, sentAt: '2026-01-01T00:00:00Z' },
+      replies: [
+        {
+          id: 'r',
+          text: 'to 5',
+          author: 'Dennis',
+          timestamp: 't',
+          verdict: { option: 1, label: 'Raise' },
+        },
+      ],
+    };
+    render(<DecisionRailCard comment={legacy} active={false} onActivate={vi.fn()} />);
+    expect(document.querySelector('[data-decision-rail-card]')).toHaveAttribute(
+      'data-decision-state',
+      'sent',
+    );
+    expect(screen.getByText(/^Sent to Claude/)).toBeInTheDocument();
+    expect(screen.getByText('Raise')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Open in focus' })).toBeNull();
+    expect(screen.queryByRole('radio')).toBeNull();
+    expect(screen.queryByText('Waiting for you to send')).toBeNull();
+  });
+
   it('after End review it says the answer was never sent', () => {
     render(
       <DecisionRailCard

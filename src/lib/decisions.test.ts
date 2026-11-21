@@ -62,4 +62,31 @@ describe('selectAgentAsks with decisions present', () => {
   it('does not report a decision marker as a pending question', () => {
     expect(selectAgentAsks([decision('d1')], 's1')).toEqual([]);
   });
+
+  it('does not count a legacy sentAt marker the ask does not list', () => {
+    const legacy = decision('d9', {
+      decision: {
+        why: 'w',
+        stakes: 'blocks',
+        sentAt: '2026-01-01T00:00:00Z',
+        options: [{ label: 'x' }, { label: 'y' }],
+      },
+    });
+    const out = deckMembership(['d1'], [decision('d1'), legacy]);
+    expect(out.decisions.map((c) => c.id)).toEqual(['d1']);
+    expect(out.removedIds).toEqual([]);
+  });
+
+  it('counts a legacy sentAt marker when the ask lists its id (the ask decides, as for any marker)', () => {
+    const legacy = decision('d9', {
+      decision: {
+        why: 'w',
+        stakes: 'blocks',
+        sentAt: '2026-01-01T00:00:00Z',
+        options: [{ label: 'x' }, { label: 'y' }],
+      },
+    });
+    const out = deckMembership(['d9'], [legacy]);
+    expect(out.decisions.map((c) => c.id)).toEqual(['d9']);
+  });
 });

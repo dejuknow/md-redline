@@ -199,7 +199,7 @@ test.describe('Focus', () => {
     const card = page.locator(`[data-comment-card-id="${commentIds[0]}"]`);
     await expect(card).toBeVisible({ timeout: 10_000 });
     await expect(card).toContainText(/Decision · sent/);
-    await expect(card.locator('[data-decision-rail-card]')).toHaveCount(0);
+    await expect(card).not.toHaveAttribute('data-decision-rail-card', /.*/);
 
     // The agent asks on that thread.
     const ask = await request.post(`${baseURL}/api/review-sessions/${sessionId}/agent-comments`, {
