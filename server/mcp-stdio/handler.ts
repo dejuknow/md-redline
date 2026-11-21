@@ -1091,7 +1091,22 @@ export async function handleFocusToolCall(
             ],
           };
         }
-        throw err;
+        // Any other failure (HTTP 500, a transient 404): release the deck so
+        // it does not hold the session's ask slot, as mdr_ask does.
+        void ctx.client.releaseAsk(session.sessionId, posted.askId).catch(() => {});
+        const reason = err instanceof Error ? err.message : String(err);
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text:
+                `mdr_focus: lost track of the deck (${reason}). It was withdrawn. ` +
+                `Verdicts left in the file were never sent: they are the user's drafts, not decisions. ` +
+                `You can call mdr_focus again.`,
+            },
+          ],
+        };
       }
       if (polled.status !== 'pending') {
         result = polled;

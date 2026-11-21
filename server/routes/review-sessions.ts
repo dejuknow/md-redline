@@ -92,12 +92,16 @@ export async function releaseAskMarkers(
   deps: AskMarkerDeps,
   asks: ReadonlyArray<{ sessionId: string; questions: readonly AskQuestion[] }>,
 ): Promise<void> {
-  type Target = { sessionId: string; afterReplyId?: string };
+  type Target = { sessionId: string; afterReplyId?: string; prevSessionId?: string };
   const byFile = new Map<string, Map<string, Target>>();
   for (const ask of asks) {
     for (const q of ask.questions) {
       const targets = byFile.get(q.filePath) ?? new Map<string, Target>();
-      targets.set(q.commentId, { sessionId: ask.sessionId, afterReplyId: q.afterReplyId });
+      targets.set(q.commentId, {
+        sessionId: ask.sessionId,
+        afterReplyId: q.afterReplyId,
+        prevSessionId: q.prevSessionId,
+      });
       byFile.set(q.filePath, targets);
     }
   }
@@ -119,7 +123,9 @@ export async function releaseAskMarkers(
           if (!(cm.replies ?? []).some((r) => r.id === target.afterReplyId))
             return { type: 'keep' };
           delete cleared.expectsReply;
-          delete cleared.sessionId;
+          // Give the thread back to the session that owned it before the question.
+          if (target.prevSessionId !== undefined) cleared.sessionId = target.prevSessionId;
+          else delete cleared.sessionId;
           return { type: 'replace', comment: cleared };
         }),
       );
@@ -1227,6 +1233,16 @@ export function registerReviewSessionRoutes(
               return null;
             }
             threadClaims.push(release);
+            // A thread another session owns is not this session's to take
+            // over. Checked after the claim so a pending question there still
+            // reads as a 409.
+            if (target.sessionId !== undefined && target.sessionId !== id) {
+              followUpFailure.current = {
+                status: 400,
+                error: 'commentId must name a thread from this session',
+              };
+              return null;
+            }
             f.anchor = target.anchor;
             f.prev = {
               expectsReply: target.expectsReply,
@@ -1472,6 +1488,7 @@ export function registerReviewSessionRoutes(
           anchor: f.anchor,
           text: f.text,
           afterReplyId: f.replyId,
+          ...(f.prev?.sessionId !== undefined ? { prevSessionId: f.prev.sessionId } : {}),
         },
       })),
     ]

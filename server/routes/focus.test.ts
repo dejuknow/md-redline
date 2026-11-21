@@ -376,9 +376,15 @@ describe('POST /focus supersede', () => {
   });
 
   it('keeps a replied decision as an ordinary comment', async () => {
-    const { filePath, post } = await setup();
+    const { filePath, post, sessionId } = await setup();
     let md = await readFile(filePath, 'utf8');
-    md = put(md, 'replied', 'Ended?', { decision: spec(), expectsReply: true }, 'cap is 3 seats');
+    md = put(
+      md,
+      'replied',
+      'Ended?',
+      { decision: spec(), expectsReply: true, sessionId },
+      'cap is 3 seats',
+    );
     md = transformCommentMarkers(md, (cm) =>
       cm?.id === 'replied'
         ? {
@@ -408,6 +414,37 @@ describe('POST /focus supersede', () => {
     expect(kept.decision).toBeUndefined();
     expect(kept.expectsReply).toBeUndefined();
     expect(kept.replies).toHaveLength(1);
+  });
+
+  it('keeps an unanswered decision from an unknown session that still expects a reply', async () => {
+    const { filePath, post } = await setup();
+    let md = await readFile(filePath, 'utf8');
+    md = put(
+      md,
+      'foreign',
+      'Foreign?',
+      { decision: spec(), expectsReply: true, sessionId: 'rev_other_server' },
+      'cap is 3 seats',
+    );
+    await writeFile(filePath, md, 'utf8');
+    const res = await post({ filePath, decisions: [d({ anchor: 'Invites are optional' })] });
+    expect(res.status).toBe(201);
+    expect(((await res.json()) as { superseded: number }).superseded).toBe(0);
+    expect(parseComments(await readFile(filePath, 'utf8')).comments.map((c) => c.id)).toContain(
+      'foreign',
+    );
+  });
+
+  it('supersedes a decision from an unknown session once it no longer expects a reply', async () => {
+    const { filePath, post } = await setup();
+    let md = await readFile(filePath, 'utf8');
+    md = put(md, 'dead', 'Dead?', { decision: spec(), sessionId: 'rev_gone' }, 'cap is 3 seats');
+    await writeFile(filePath, md, 'utf8');
+    const res = await post({ filePath, decisions: [d({ anchor: 'Invites are optional' })] });
+    expect(((await res.json()) as { superseded: number }).superseded).toBe(1);
+    expect(parseComments(await readFile(filePath, 'utf8')).comments.map((c) => c.id)).not.toContain(
+      'dead',
+    );
   });
 
   it('keeps a legacy sent decision and reports nothing superseded', async () => {
@@ -1241,6 +1278,22 @@ describe('POST /api/review-sessions/:id/decisions/send', () => {
           replies: ['per workspace, I mean'],
         },
       ]);
+    });
+
+    it('leaves comments for another open session on the same file', async () => {
+      const { send, askId, expected, waiter, app, filePath, reviewSessions, sessionId } =
+        await withComments();
+      const create = await app.request('/api/review-sessions', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ filePaths: [filePath], origin: 'agent', clientId: 'other' }),
+      });
+      expect(create.status).toBe(201);
+      expect((await send({ askId, expected })).status).toBe(200);
+      const result = (await waiter) as Extract<AskResult, { status: 'decided' }>;
+      expect(result.comments).toEqual([]);
+      const session = reviewSessions.getSession(sessionId)!;
+      expect(session.sentCommentIds).not.toContain('c_at');
     });
 
     it('ordinary Send no longer offers a carried comment', async () => {

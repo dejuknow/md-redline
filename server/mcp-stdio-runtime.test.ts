@@ -1464,6 +1464,27 @@ describe('handleFocusToolCall', () => {
     expect(text).not.toMatch(/on disk/);
   });
 
+  it('releases the deck and returns a structured error when a poll fails', async () => {
+    const releaseAsk = vi.fn().mockResolvedValue(undefined);
+    const client = makeClient({
+      releaseAsk,
+      waitForAsk: vi.fn().mockRejectedValue(new Error('HTTP 500: boom')),
+    });
+    const result = await handleFocusToolCall(input, {
+      client,
+      openInBrowser: vi.fn(),
+      baseUrl: 'http://x',
+      focusEnabled: () => true,
+    });
+    expect(releaseAsk).toHaveBeenCalledWith('rev_f', 'ask_1');
+    expect(result.isError).toBe(true);
+    const text = result.content[0].text;
+    expect(text).toContain('lost track of the deck');
+    expect(text).toContain('HTTP 500: boom');
+    expect(text).toContain('It was withdrawn');
+    expect(text).toContain('You can call mdr_focus again');
+  });
+
   it('explains send_state_lost as an unknown delivery', async () => {
     const client = makeClient({
       waitForAsk: vi.fn().mockResolvedValue({ status: 'no_reply', reason: 'send_state_lost' }),

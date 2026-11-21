@@ -276,8 +276,10 @@ chooses, not about every byte that can reach disk during a request.
   slot), and a close that lands mid-write is held until the deck is committed. A failed
   anchor writes nothing at all (single file, so the whole deck is one write, never a partial
   deck). Before inserting, it removes decision markers left by dead decks on that file (a
-  `decision` object, no verdict, not sent, not a live ask's marker, regardless of `expectsReply`;
-  one with replies is kept as a plain comment instead). 201 `{ askId, commentIds, warnings,
+  `decision` object, no verdict, not sent, not a live ask's marker; one with replies is kept as a
+  plain comment instead). A marker whose `sessionId` this store has never seen that still has
+  `expectsReply` is kept, since it may be another mdr server's live deck on the same file; once
+  its flag is cleared it counts as dead). 201 `{ askId, commentIds, warnings,
   superseded }`; `superseded` counts the markers removed or stripped (nonzero also adds a warning),
   and `warnings` names any `cites[].anchor` not found in
   the document (the citation is dropped, the decision is still written). Answers 403 while the
@@ -295,7 +297,8 @@ chooses, not about every byte that can reach disk during a request.
   `retry: true` in the body; a mismatch on that flagged resend answers 409 `{ error: 'your answers
   changed in another window. Reopen the deck and send again.' }` with no `retry`. Otherwise the result (labels, `matchesSuggestion`, and
   `comments`: open reader comments in the file written since the deck was posted and not already
-  sent, with the reader's reply texts) is stored on the ask and saved with `flushDurable` (waits out any async save in flight, then
+  sent, with the reader's reply texts; none are carried while another open session covers the
+  file, since they may be meant for that session's ordinary Send) is stored on the ask and saved with `flushDurable` (waits out any async save in flight, then
   writes synchronously; a failed save is a 500 and writes nothing), then the markers are compacted
   (`compactSentDecisions`). On success the result settles the ask, the session records `lastDeck`
   and marks the carried comments sent, sessions are saved at once, and only then does a held close
@@ -766,7 +769,8 @@ Only one ask can be pending per session at a time.
 A question may give `commentId` instead of `anchor` to ask on an existing thread,
 e.g. to answer a Discuss verdict from `mdr_focus`. v1 accepts only an agent-authored
 (`agentInitiated`) top-level comment that is not an unsent decision (400
-`commentId must name an agent comment`); a resolved one is reopened. The server
+`commentId must name an agent comment`); a marker that carries a `sessionId` must carry the
+asking session's (400 `commentId must name a thread from this session`); a resolved one is reopened. The server
 appends the question as an agent reply (`agent: true`), records its id as the
 question's `afterReplyId` (the ownership token), and sets `expectsReply` and
 `sessionId` on the marker. Only replies after that reply that are not the agent's
@@ -774,8 +778,9 @@ answer it (a deleted question reply means no answer). One live question per thre
 across all sessions, checked under the file lock (409
 `that thread already has a pending question`). Every way such an ask ends (reply,
 release, End review, finish, abort, `/reply`, an `mdr_comment` reply) keeps the
-thread and its replies and only drops `expectsReply` and `sessionId`, and only while
-the marker's `sessionId` and token still match the ask. A failed registration
+thread and its replies and only drops `expectsReply` and puts back the `sessionId` the marker
+had before (dropping it when there was none), and only while the marker's `sessionId` and token
+still match the ask. A failed registration
 removes the appended reply and restores the marker's previous flags and status.
 The inline-reply sweep also runs once right after registration and on restore, so
 a reply saved before the ask existed is delivered.
@@ -937,7 +942,9 @@ The user sees the cards one at a time in md-redline (`Cmd+.` opens the deck, or 
 `/asks/:askId/wait` in bounded requests exactly as `mdr_ask` does (a deck can take far longer
 than one request may stay open). A successful `/focus` also names the session after `author`,
 which is what the banner shows. If the server stays unreachable while waiting, the tool returns
-an error saying the deck is still in the file and must not be posted again. Otherwise it
+an error saying the deck is still in the file and must not be posted again. Any other poll
+failure (an HTTP 500, say) releases the deck and returns an error saying it was withdrawn and
+`mdr_focus` can be called again, so a failed poll never leaves the session's ask slot held. Otherwise it
 returns:
 
 - `decided`: the deck was sent. The result lists every decision's verdict: `{ option, label }`

@@ -170,7 +170,8 @@ function isAskQuestion(value: unknown): boolean {
     typeof value.text === 'string' &&
     (value.contextBefore === undefined || typeof value.contextBefore === 'string') &&
     (value.contextAfter === undefined || typeof value.contextAfter === 'string') &&
-    (value.afterReplyId === undefined || typeof value.afterReplyId === 'string')
+    (value.afterReplyId === undefined || typeof value.afterReplyId === 'string') &&
+    (value.prevSessionId === undefined || typeof value.prevSessionId === 'string')
   );
 }
 

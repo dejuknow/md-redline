@@ -77,6 +77,11 @@ export interface AskQuestion {
    * never deleted by an ask path.
    */
   afterReplyId?: string;
+  /**
+   * The marker's `sessionId` before the question took it, put back when the
+   * ask ends without an answer. Absent when the marker had none.
+   */
+  prevSessionId?: string;
 }
 
 /**
@@ -593,6 +598,11 @@ export class ReviewSessionStore {
   getSession(id: string): ReviewSession | undefined {
     const s = this.sessions.get(id);
     return s ? this.toPublic(s) : undefined;
+  }
+
+  /** True when this store knows the session in any state, terminal included. */
+  knowsSession(id: string): boolean {
+    return this.sessions.has(id);
   }
 
   listOpenSessions(): ReviewSession[] {

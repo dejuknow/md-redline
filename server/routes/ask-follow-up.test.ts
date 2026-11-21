@@ -186,6 +186,20 @@ async function sentDeck() {
 
 type Deck = Awaited<ReturnType<typeof sentDeck>>;
 
+/** Rewrite a marker's sessionId on disk, as if another session had asked on it. */
+async function ownedBy(s: Deck, commentId: string, sid: string): Promise<void> {
+  const raw = await readFile(s.filePath, 'utf8');
+  await writeFile(
+    s.filePath,
+    transformCommentMarkers(raw, (c) =>
+      c?.id === commentId
+        ? { type: 'replace', comment: { ...c, sessionId: sid } }
+        : { type: 'keep' },
+    ),
+    'utf8',
+  );
+}
+
 /** Wait for a best-effort, unawaited file cleanup to land. */
 async function eventually(check: () => Promise<boolean>, timeoutMs = 2000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
@@ -367,7 +381,8 @@ describe('mdr_ask on an existing thread (commentId)', () => {
     await eventually(async () => (await s.marker(s.discussId))?.expectsReply === undefined);
     const after = (await s.marker(s.discussId))!;
     expect(after.replies).toEqual(asked.replies);
-    expect(after.sessionId).toBeUndefined();
+    // The thread goes back to the session that owned it before the question.
+    expect(after.sessionId).toBe(s.sessionId);
     expect(after.decided).toEqual(asked.decided);
   });
 
@@ -382,7 +397,8 @@ describe('mdr_ask on an existing thread (commentId)', () => {
     await eventually(async () => (await s.marker(s.discussId))?.expectsReply === undefined);
     const after = (await s.marker(s.discussId))!;
     expect(after.replies).toEqual(asked.replies);
-    expect(after.sessionId).toBeUndefined();
+    // The thread goes back to the session that owned it before the question.
+    expect(after.sessionId).toBe(s.sessionId);
   });
 
   it('End review delivers a reply sitting after the question and keeps the thread', async () => {
@@ -408,6 +424,40 @@ describe('mdr_ask on an existing thread (commentId)', () => {
     ]);
   });
 
+  it('400 for a thread another session owns, with nothing written', async () => {
+    const s = await sentDeck();
+    const other = await s.createSession('second-agent');
+    const before = await readFile(s.filePath, 'utf8');
+    const res = await s.askOn(s.discussId, other);
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { error: string }).error).toBe(
+      'commentId must name a thread from this session',
+    );
+    expect(await readFile(s.filePath, 'utf8')).toBe(before);
+    expect(s.reviewSessions.getPendingAsks(other)).toEqual([]);
+  });
+
+  it('release puts back the prior sessionId, and drops it when there was none', async () => {
+    const s = await sentDeck();
+    // A marker with no sessionId (from before sessions were recorded).
+    const raw = await readFile(s.filePath, 'utf8');
+    await writeFile(
+      s.filePath,
+      transformCommentMarkers(raw, (c) => {
+        if (c?.id !== s.discussId) return { type: 'keep' };
+        const rest = { ...c };
+        delete rest.sessionId;
+        return { type: 'replace', comment: rest };
+      }),
+      'utf8',
+    );
+    expect((await s.askOn(s.discussId)).status).toBe(201);
+    expect((await s.marker(s.discussId))!.sessionId).toBe(s.sessionId);
+    const { askId } = s.pendingAsk();
+    await s.app.request(`/api/review-sessions/${s.sessionId}/asks/${askId}/release`, json({}));
+    expect((await s.marker(s.discussId))!.sessionId).toBeUndefined();
+  });
+
   it('release keeps the thread and clears only the flags', async () => {
     const s = await sentDeck();
     expect((await s.askOn(s.discussId)).status).toBe(201);
@@ -421,7 +471,8 @@ describe('mdr_ask on an existing thread (commentId)', () => {
     const after = (await s.marker(s.discussId))!;
     expect(after.replies).toEqual(asked.replies);
     expect(after.expectsReply).toBeUndefined();
-    expect(after.sessionId).toBeUndefined();
+    // The thread goes back to the session that owned it before the question.
+    expect(after.sessionId).toBe(s.sessionId);
   });
 
   it('/reply resolves the ask but never removes the thread', async () => {
@@ -437,7 +488,8 @@ describe('mdr_ask on an existing thread (commentId)', () => {
     const after = (await s.marker(s.discussId))!;
     expect(after.replies).toEqual(asked.replies);
     expect(after.expectsReply).toBeUndefined();
-    expect(after.sessionId).toBeUndefined();
+    // The thread goes back to the session that owned it before the question.
+    expect(after.sessionId).toBe(s.sessionId);
   });
 
   it('an mdr_comment reply on the thread ends the ask without removing the thread', async () => {
@@ -457,7 +509,8 @@ describe('mdr_ask on an existing thread (commentId)', () => {
     expect(after.replies!.slice(0, asked.replies!.length)).toEqual(asked.replies);
     expect(after.replies!.at(-1)!.text).toBe('never mind');
     expect(after.expectsReply).toBeUndefined();
-    expect(after.sessionId).toBeUndefined();
+    // The thread goes back to the session that owned it before the question.
+    expect(after.sessionId).toBe(s.sessionId);
   });
 
   it('a terminal path leaves the flags alone once another session owns the thread', async () => {
@@ -481,8 +534,9 @@ describe('mdr_ask on an existing thread (commentId)', () => {
     const s = await sentDeck();
     // A second agent asks on the resolved thread; its registration then fails.
     const other = await s.createSession('second-agent');
+    await ownedBy(s, s.decidedId, other);
     const before = (await s.marker(s.decidedId))!;
-    expect(before.sessionId).toBe(s.sessionId);
+    expect(before.sessionId).toBe(other);
     expect(before.expectsReply).toBeUndefined();
     let reservation: ReturnType<typeof s.reviewSessions.reserveAsk> = null;
     writeHook.after = (p) => {
@@ -495,7 +549,7 @@ describe('mdr_ask on an existing thread (commentId)', () => {
     expect(res.status).toBe(409);
     const after = (await s.marker(s.decidedId))!;
     expect(after.replies).toEqual(before.replies);
-    expect(after.sessionId).toBe(s.sessionId);
+    expect(after.sessionId).toBe(other);
     expect(after.expectsReply).toBeUndefined();
     expect(after.status).toBe('resolved');
     // The thread is free again.
@@ -644,6 +698,7 @@ describe('mdr_ask on an existing thread (commentId)', () => {
   it('counts as agent activity for the silence guard on a fresh session', async () => {
     const s = await sentDeck();
     const other = await s.createSession('second-agent');
+    await ownedBy(s, s.discussId, other);
     expect((await s.askOn(s.discussId, other)).status).toBe(201);
     expect(s.reviewSessions.getPendingAsks(other)).toHaveLength(1);
     expect(s.reviewSessions.getSession(other)!.lastAgentActivityAt).not.toBeNull();

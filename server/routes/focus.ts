@@ -295,6 +295,15 @@ export function registerFocusRoutes(
             if (!cm?.id || !cm.decision || typeof cm.decision !== 'object') return { type: 'keep' };
             if (live.has(cm.id) || decisionVerdict(cm) || cm.decision.sentAt)
               return { type: 'keep' };
+            // A marker from a session this store has never seen may belong to
+            // another mdr server process on the same file. While it still
+            // expects a reply it may be that server's live deck: keep it. Once
+            // the flag is cleared the deck is dead, so it can go.
+            if (
+              cm.expectsReply === true &&
+              !(typeof cm.sessionId === 'string' && reviewSessions.knowsSession(cm.sessionId))
+            )
+              return { type: 'keep' };
             superseded++;
             if ((cm.replies ?? []).length === 0) return { type: 'remove' };
             // A thread someone replied on stays, as an ordinary comment.
@@ -605,6 +614,13 @@ function carriedComments(
   store: ReviewSessionStore,
 ): { comments: CarriedComment[]; commentIds: string[]; replyKeys: string[] } {
   const session: ReviewSession | undefined = store.getSession(sessionId);
+  // Another open session on this file may have been the one the reader meant
+  // these comments for: they stay for its ordinary Send.
+  const deckFile = ask.questions[0]?.filePath;
+  const otherOpen = store
+    .listOpenSessions()
+    .some((s) => s.id !== sessionId && deckFile !== undefined && s.filePaths.includes(deckFile));
+  if (otherOpen) return { comments: [], commentIds: [], replyKeys: [] };
   const since = Date.parse(ask.createdAt);
   const sentIds = new Set(session?.sentCommentIds ?? []);
   const sentKeys = new Set(session?.sentReplyIds ?? []);
