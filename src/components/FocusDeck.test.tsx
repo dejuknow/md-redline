@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
 import { FocusDeck, useFocusDocFraction } from './FocusDeck';
 import { renderHook, act } from '@testing-library/react';
-import type { MdComment } from '../types';
+import type { MdComment, DecisionSpec } from '../types';
 
 afterEach(() => cleanup());
 
@@ -12,6 +12,7 @@ function decision(
   id: string,
   stakes: 'blocks' | 'shapes' | 'minor',
   answered?: { option: number; label: string } | { discuss: true },
+  extra: Partial<DecisionSpec> = {},
 ): MdComment {
   return {
     id,
@@ -22,7 +23,7 @@ function decision(
     agentInitiated: true,
     expectsReply: true,
     sessionId: 's1',
-    decision: { why: 'w', stakes, options: [{ label: 'Keep' }, { label: 'Raise' }] },
+    decision: { why: 'w', stakes, options: [{ label: 'Keep' }, { label: 'Raise' }], ...extra },
     replies: answered
       ? [{ id: 'r' + id, text: 'n', author: 'U', timestamp: 't', verdict: answered }]
       : [],
@@ -139,7 +140,11 @@ describe('FocusDeck', () => {
     render(<FocusDeck {...p} />);
     fireEvent.click(screen.getByTestId('focus-progress'));
     fireEvent.click(screen.getByRole('button', { name: 'Send 1 decision' }));
-    expect(screen.getByText('2 unanswered will be reported as skipped.')).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        '2 unanswered will be reported as skipped, including 1 that blocks launch: "Q d1"',
+      ),
+    ).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Send anyway' }));
     await waitFor(() => expect(p.onSend).toHaveBeenCalled());
     await waitFor(() => expect(p.onSent).toHaveBeenCalledWith(2, 1, 'ask_1'));
@@ -369,5 +374,75 @@ describe('FocusDeck send integrity', () => {
     });
     act(() => commit.current!());
     expect(p.onPick).toHaveBeenCalledWith('d1', 0, 'Keep', 'but make it 14 days');
+  });
+
+  it('the Prev, Skip and Next footer sits above the progress bar, outside the scroll area', () => {
+    render(<FocusDeck {...props()} />);
+    const scroll = document.querySelector('[data-focus-deck-scroll]')!;
+    const next = screen.getByRole('button', { name: 'Next' });
+    const progress = screen.getByTestId('focus-progress');
+    expect(scroll.contains(next)).toBe(false);
+    expect(scroll.contains(screen.getByRole('button', { name: 'Skip' }))).toBe(false);
+    expect(scroll.contains(screen.getByRole('button', { name: 'Prev' }))).toBe(false);
+    expect(next.compareDocumentPosition(progress) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Prev' })).toBeDisabled();
+  });
+
+  it('shows how many answers match the suggestion, hidden when none had one', () => {
+    const sug = { suggested: 0, unless: 'u' };
+    const p = props({
+      deck: deckOf([
+        decision('d1', 'blocks', { option: 0, label: 'Keep' }, sug),
+        decision('d2', 'shapes', { option: 1, label: 'Raise' }, sug),
+        decision('d3', 'minor', { discuss: true }, sug),
+        decision('d4', 'minor', undefined, sug),
+      ]),
+    });
+    const { unmount } = render(<FocusDeck {...p} />);
+    fireEvent.click(screen.getByTestId('focus-progress'));
+    expect(screen.getByText('1 of 3 match the suggestion')).toBeInTheDocument();
+    unmount();
+    render(<FocusDeck {...props()} />);
+    fireEvent.click(screen.getByTestId('focus-progress'));
+    expect(screen.queryByText(/match the suggestion/)).not.toBeInTheDocument();
+  });
+
+  it('the confirm names the unanswered cards that block launch', () => {
+    const p = props({
+      deck: deckOf([
+        decision('d1', 'blocks'),
+        decision('d2', 'shapes', { option: 1, label: 'Raise' }),
+        decision('d3', 'minor'),
+      ]),
+    });
+    render(<FocusDeck {...p} />);
+    fireEvent.click(screen.getByTestId('focus-progress'));
+    fireEvent.click(screen.getByRole('button', { name: 'Send 1 decision' }));
+    expect(
+      screen.getByText(
+        '2 unanswered will be reported as skipped, including 1 that blocks launch: "Q d1"',
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it('the confirm lists at most 3 blocking questions, then counts the rest', () => {
+    const p = props({
+      deck: deckOf([
+        decision('a', 'blocks'),
+        decision('b', 'blocks'),
+        decision('c', 'blocks'),
+        decision('d', 'blocks'),
+        decision('e', 'blocks'),
+        decision('f', 'minor', { option: 0, label: 'Keep' }),
+      ]),
+    });
+    render(<FocusDeck {...p} />);
+    fireEvent.click(screen.getByTestId('focus-progress'));
+    fireEvent.click(screen.getByRole('button', { name: 'Send 1 decision' }));
+    expect(
+      screen.getByText(
+        '5 unanswered will be reported as skipped, including 5 that block launch: "Q a", "Q b", "Q c", and 2 more',
+      ),
+    ).toBeInTheDocument();
   });
 });

@@ -45,6 +45,17 @@ export interface FocusDeckProps {
   noteCommitRef?: MutableRefObject<(() => void) | null>;
 }
 
+const FOOTER_QUIET =
+  'rounded-lg px-3 py-2 text-sm font-medium text-content-secondary hover:bg-surface-raised hover:text-content disabled:opacity-40 disabled:hover:bg-transparent';
+
+/** "1 that blocks launch: "Q"", at most 3 questions, then "and N more". */
+function blocksNote(unansweredBlocks: string[]): string {
+  const n = unansweredBlocks.length;
+  const shown = unansweredBlocks.slice(0, 3).map((q) => `"${q}"`);
+  if (n > shown.length) shown.push(`and ${n - shown.length} more`);
+  return `, including ${n} that ${n === 1 ? 'blocks' : 'block'} launch: ${shown.join(', ')}`;
+}
+
 function isTyping(): boolean {
   const el = document.activeElement;
   return (
@@ -230,6 +241,21 @@ export function FocusDeck({
   const deckSize = deck.ids.length;
   const sendLabel = `Send ${answered} decision${answered === 1 ? '' : 's'}`;
 
+  // Of the answers given on decisions that had a suggestion, how many took it.
+  let withSuggestion = 0;
+  let tookSuggestion = 0;
+  for (const d of ordered) {
+    const v = decisionVerdict(d);
+    if (!v || !isDecision(d) || d.decision.suggested === undefined) continue;
+    withSuggestion++;
+    if ('option' in v.verdict && v.verdict.option === d.decision.suggested) tookSuggestion++;
+  }
+  const suggestionMatch = withSuggestion > 0 ? { took: tookSuggestion, of: withSuggestion } : null;
+  const unansweredBlocks = ordered
+    .filter((d) => isDecision(d) && d.decision.stakes === 'blocks' && decisionVerdict(d) === null)
+    .map((d) => d.text);
+  const showFooter = !!current && !summary && !fullDocument;
+
   const doSend = async () => {
     if (frozen) return;
     setSending(true);
@@ -271,6 +297,7 @@ export function FocusDeck({
             ordered={ordered}
             removedIds={deck.removedIds}
             skipped={new Set(skipped)}
+            suggestionMatch={suggestionMatch}
             frozen={frozen}
             onOpen={(id) => goTo(ordered.findIndex((d) => d.id === id))}
           />
@@ -287,16 +314,48 @@ export function FocusDeck({
             onPick={(o, label, note) => onPick(current.id, o, label, note)}
             onDiscuss={(note) => onDiscuss(current.id, note)}
             onDraftNote={(note) => setDrafts((d) => ({ ...d, [current.id]: note }))}
-            onPrev={prev}
             onNext={next}
-            onSkip={skip}
-            canPrev={safeCursor > 0}
-            canNext={true}
             frozen={frozen}
             noteCommitRef={noteCommitRef}
           />
         )}
       </div>
+      {showFooter && (
+        <div
+          data-focus-deck-footer
+          className="flex items-center justify-between border-t border-border px-8 py-3"
+        >
+          <button
+            type="button"
+            data-decision-prev
+            onClick={prev}
+            disabled={frozen || safeCursor <= 0}
+            className={FOOTER_QUIET}
+          >
+            Prev
+          </button>
+          <span className="flex items-center gap-2">
+            <button
+              type="button"
+              data-decision-skip
+              onClick={skip}
+              disabled={frozen}
+              className={FOOTER_QUIET}
+            >
+              Skip
+            </button>
+            <button
+              type="button"
+              data-decision-next
+              onClick={next}
+              disabled={frozen}
+              className="rounded-lg bg-primary px-5 py-2 text-sm font-semibold text-on-primary hover:bg-primary-hover disabled:opacity-40"
+            >
+              Next
+            </button>
+          </span>
+        </div>
+      )}
       <div className="flex items-center gap-3 border-t border-border px-4 py-2 text-xs text-content-secondary">
         <button
           type="button"
@@ -330,7 +389,10 @@ export function FocusDeck({
         )}
         {confirming && (
           <span className="flex items-center gap-2">
-            <span>{deckSize - answered} unanswered will be reported as skipped.</span>
+            <span>
+              {deckSize - answered} unanswered will be reported as skipped
+              {unansweredBlocks.length > 0 ? blocksNote(unansweredBlocks) : '.'}
+            </span>
             <button
               type="button"
               disabled={frozen}
@@ -435,12 +497,14 @@ function Summary({
   ordered,
   removedIds,
   skipped,
+  suggestionMatch,
   frozen,
   onOpen,
 }: {
   ordered: MdComment[];
   removedIds: readonly string[];
   skipped: ReadonlySet<string>;
+  suggestionMatch: { took: number; of: number } | null;
   frozen: boolean;
   onOpen: (id: string) => void;
 }) {
@@ -448,6 +512,11 @@ function Summary({
   return (
     <div data-testid="focus-summary" data-focus-summary className="flex flex-col gap-5">
       <h2 className="text-lg font-semibold">Your decisions</h2>
+      {suggestionMatch && (
+        <p className="text-sm text-content-secondary">
+          {suggestionMatch.took} of {suggestionMatch.of} match the suggestion
+        </p>
+      )}
       {tiers.map((tier) => {
         const rows = ordered.filter((d) => isDecision(d) && d.decision.stakes === tier);
         if (rows.length === 0) return null;

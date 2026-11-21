@@ -38,11 +38,7 @@ function renderCard(over: Partial<React.ComponentProps<typeof DecisionCard>> = {
     onPick: vi.fn(),
     onDiscuss: vi.fn(),
     onDraftNote: vi.fn(),
-    onPrev: vi.fn(),
     onNext: vi.fn(),
-    onSkip: vi.fn(),
-    canPrev: true,
-    canNext: true,
     ...over,
   };
   render(<DecisionCard {...props} />);
@@ -222,9 +218,31 @@ describe('DecisionCard', () => {
     expect(screen.getByText(/passage changed/i)).toBeInTheDocument();
   });
 
-  it('disables Prev and Next at the ends', () => {
-    renderCard({ canPrev: false, canNext: false });
-    expect(screen.getByRole('button', { name: 'Prev' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
+  it('has no Prev, Skip or Next of its own: the deck footer carries them', () => {
+    renderCard();
+    expect(screen.queryByRole('button', { name: 'Prev' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Skip' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Next' })).not.toBeInTheDocument();
+  });
+
+  it('shows what would change the suggestion', () => {
+    renderCard({
+      decision: make({
+        decision: {
+          why: 'w',
+          stakes: 'blocks',
+          options: [{ label: 'Keep' }, { label: 'Raise' }],
+          suggested: 0,
+          unless: 'legal needs a higher cap',
+        },
+      }),
+    });
+    expect(screen.getByText('Suggested · unless legal needs a higher cap')).toBeInTheDocument();
+  });
+
+  it('a legacy suggestion without unless keeps the plain tag', () => {
+    renderCard();
+    expect(screen.getByText('Suggested')).toBeInTheDocument();
+    expect(screen.queryByText(/unless/)).not.toBeInTheDocument();
   });
 });

@@ -14,11 +14,7 @@ export interface DecisionCardProps {
   onPick: (option: number, label: string, note: string) => void;
   onDiscuss: (note: string) => void;
   onDraftNote: (note: string) => void;
-  onPrev: () => void;
   onNext: () => void;
-  onSkip: () => void;
-  canPrev: boolean;
-  canNext: boolean;
   /** While a send is in flight: no picks, no note edits, no navigation. */
   frozen?: boolean;
   /**
@@ -41,6 +37,7 @@ function ChoiceRow({
   keyLabel,
   checked,
   suggested,
+  unless,
   label,
   detail,
   ariaLabel,
@@ -51,6 +48,7 @@ function ChoiceRow({
   keyLabel: string;
   checked: boolean;
   suggested?: boolean;
+  unless?: string;
   label: string;
   detail?: string;
   ariaLabel?: string;
@@ -84,7 +82,7 @@ function ChoiceRow({
         <span className="text-base font-medium text-content">{label}</span>
         {suggested && (
           <span className="ml-2 align-middle text-[11px] font-semibold uppercase tracking-wide text-primary-text">
-            Suggested
+            {unless ? `Suggested · unless ${unless}` : 'Suggested'}
           </span>
         )}
         {detail && (
@@ -117,11 +115,7 @@ export function DecisionCard({
   onPick,
   onDiscuss,
   onDraftNote,
-  onPrev,
   onNext,
-  onSkip,
-  canPrev,
-  canNext,
   frozen = false,
   noteCommitRef,
 }: DecisionCardProps) {
@@ -219,6 +213,7 @@ export function DecisionCard({
             keyLabel={String(i + 1)}
             checked={chosen === i}
             suggested={spec.suggested === i}
+            unless={spec.unless}
             label={o.label}
             detail={o.detail}
             onClick={() => onPick(i, o.label, note)}
@@ -277,38 +272,6 @@ export function DecisionCard({
           </span>
         )}
       </label>
-
-      <div className="flex items-center justify-between border-t border-border-subtle pt-5">
-        <button
-          type="button"
-          data-decision-prev
-          onClick={onPrev}
-          disabled={frozen || !canPrev}
-          className="rounded-lg px-3 py-2 text-sm font-medium text-content-secondary hover:bg-surface-raised hover:text-content disabled:opacity-40 disabled:hover:bg-transparent"
-        >
-          Prev
-        </button>
-        <span className="flex items-center gap-2">
-          <button
-            type="button"
-            data-decision-skip
-            onClick={onSkip}
-            disabled={frozen}
-            className="rounded-lg px-3 py-2 text-sm font-medium text-content-secondary hover:bg-surface-raised hover:text-content disabled:opacity-40 disabled:hover:bg-transparent"
-          >
-            Skip
-          </button>
-          <button
-            type="button"
-            data-decision-next
-            onClick={onNext}
-            disabled={frozen || !canNext}
-            className="rounded-lg bg-primary px-5 py-2 text-sm font-semibold text-on-primary hover:bg-primary-hover disabled:opacity-40"
-          >
-            Next
-          </button>
-        </span>
-      </div>
     </div>
   );
 }
