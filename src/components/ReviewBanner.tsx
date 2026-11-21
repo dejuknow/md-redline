@@ -57,8 +57,8 @@ interface ReviewBannerProps {
   decisionCountsBySession?: Map<string, { total: number; answered: number }>;
   /** Enter Focus on the session's deck. */
   onOpenFocus?: (sessionId: string) => void;
-  /** Send the session's deck of decisions now, without opening Focus. */
-  onSendDecisions?: (sessionId: string) => void;
+  /** Open Focus on the session's deck, on its summary: the one place a deck is sent from. */
+  onReviewAndSend?: (sessionId: string) => void;
   /** The session whose deck is open in Focus right now, if any. */
   openDeckSessionId?: string | null;
 }
@@ -147,7 +147,7 @@ export function ReviewBanner({
   onJumpToAsk,
   decisionCountsBySession,
   onOpenFocus,
-  onSendDecisions,
+  onReviewAndSend,
   openDeckSessionId,
 }: ReviewBannerProps) {
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -427,7 +427,7 @@ export function ReviewBanner({
               onDone={handleDone}
               onJumpToAsk={onJumpToAsk}
               onOpenFocus={onOpenFocus}
-              onSendDecisions={onSendDecisions}
+              onReviewAndSend={onReviewAndSend}
               deckOpen={openDeckSessionId === s.id}
             />
           );
@@ -519,7 +519,7 @@ interface AgentSessionRowProps {
   onDone: (s: ReviewSession) => void;
   onJumpToAsk?: (sessionId: string) => void;
   onOpenFocus?: (sessionId: string) => void;
-  onSendDecisions?: (sessionId: string) => void;
+  onReviewAndSend?: (sessionId: string) => void;
   /** True while this session's deck is the one open in Focus. */
   deckOpen?: boolean;
 }
@@ -556,14 +556,14 @@ function PendingAskChip({ count, onJump }: { count: number; onJump?: () => void 
 /**
  * What End review does to a deck that has not been sent. /agent-done aborts
  * the pending ask with no_reply, so the agent hears nothing about the
- * answers: the copy points at Send now rather than promising a report.
+ * answers: the copy points at Review and send rather than promising a report.
  */
 function endReviewMessage(answered: number, total: number): string {
   const it = answered === 1 ? 'it' : 'them';
   const stay = answered === 1 ? 'answer stays' : 'answers stay';
   return (
     `You answered ${answered} of ${total}. Ending the review tells the agent nothing about ${it}; ` +
-    `your ${stay} in the file. Use Send now to deliver ${it}.`
+    `your ${stay} in the file. Use Review and send to deliver ${it}.`
   );
 }
 
@@ -583,7 +583,7 @@ function AgentSessionRow({
   onDone,
   onJumpToAsk,
   onOpenFocus,
-  onSendDecisions,
+  onReviewAndSend,
   deckOpen,
 }: AgentSessionRowProps) {
   const [now, setNow] = useState(() => Date.now());
@@ -600,6 +600,10 @@ function AgentSessionRow({
     : true;
   const awaitingReply = pendingAskCount > 0;
   const deck = decisions && decisions.total > 0 ? decisions : null;
+  // A deck went out and nothing else is asked of the reader: the row says so
+  // and stops asking for anything. A pending plain ask (a Discuss follow-up)
+  // keeps the waiting-for-reply row instead.
+  const sentDeck = !deck && !awaitingReply ? (session.lastDeck ?? null) : null;
   const [confirmEndReview, setConfirmEndReview] = useState(false);
 
   const handleEndReview = () => {
@@ -654,6 +658,10 @@ function AgentSessionRow({
               ? `${agentName} is asking for your focus on ${deck.total} decision${deck.total === 1 ? '' : 's'}.`
               : `${agentName} is waiting on ${deck.total} decision${deck.total === 1 ? '' : 's'} · ${deck.answered} answered.`}
           </strong>
+        ) : sentDeck ? (
+          <strong>
+            Sent {sentDeck.decided} decision{sentDeck.decided === 1 ? '' : 's'} to {agentName}.
+          </strong>
         ) : awaitingReply ? (
           <strong>{agentName} is waiting on your reply.</strong>
         ) : (
@@ -675,7 +683,7 @@ function AgentSessionRow({
         )}
       </span>
       <span className="flex items-center gap-2">
-        {/* With a deck there is exactly one primary action: Send now once
+        {/* With a deck there is exactly one primary action: Review and send once
             anything is answered (it is what moves the agent forward),
             otherwise opening the deck. Open in focus disappears while the
             deck is already open, and End review is the quiet way out. */}
@@ -696,17 +704,17 @@ function AgentSessionRow({
         {deck && deck.answered > 0 && (
           <button
             type="button"
-            onClick={() => onSendDecisions?.(session.id)}
-            aria-label={`Send ${agentName} your decisions now`}
+            onClick={() => onReviewAndSend?.(session.id)}
+            aria-label="Review and send"
             className="rounded bg-primary px-3 py-1 text-sm font-medium text-on-primary hover:bg-primary-hover"
           >
-            Send now
+            Review and send
           </button>
         )}
         <button
           type="button"
           className={
-            deck
+            deck || sentDeck
               ? 'rounded px-3 py-1 text-sm text-content-secondary hover:bg-surface-raised hover:text-content disabled:opacity-40'
               : 'rounded bg-primary text-on-primary px-3 py-1 text-sm font-medium hover:bg-primary-hover transition-colors disabled:opacity-40'
           }

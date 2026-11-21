@@ -100,7 +100,6 @@ import { useReviewSession, findActiveSessionForFile } from './hooks/useReviewSes
 import { useOpenAddedReviewFiles } from './hooks/useOpenAddedReviewFiles';
 import {
   deckExpected,
-  postDeck,
   useFocusDeck,
   usePendingDecks,
   type PendingDeck,
@@ -476,6 +475,10 @@ export default function App() {
   // the active file's session. Two agents can each have a deck on one file,
   // so "the active session" alone cannot say which deck was asked for.
   const [focusSessionId, setFocusSessionId] = useState<string | null>(null);
+  // Whether the deck being opened lands on its summary (Review and send), and
+  // a counter that sends an already-open deck there.
+  const [focusInitialSummary, setFocusInitialSummary] = useState(false);
+  const [focusSummaryRequest, setFocusSummaryRequest] = useState(0);
   const [fullDocument, setFullDocument] = useState(false);
   const [spotlight, setSpotlight] = useState(true);
   const [focusDocFraction, setFocusDocFraction] = useFocusDocFraction();
@@ -505,6 +508,7 @@ export default function App() {
     // outlive the focus mode it sits in.
     setFocusDeckOpen(false);
     setFocusSessionId(null);
+    setFocusInitialSummary(false);
     setFullDocument(false);
     const snap = focusSnapshotRef.current;
     if (snap) {
@@ -524,6 +528,7 @@ export default function App() {
   const exitFocusDeck = useCallback(() => {
     setFocusDeckOpen(false);
     setFocusSessionId(null);
+    setFocusInitialSummary(false);
     setFullDocument(false);
     if (focusMode) exitFocusMode();
   }, [focusMode, exitFocusMode]);
@@ -1697,8 +1702,9 @@ export default function App() {
   // Open the deck of this session, switching first to the file that holds it
   // (the server's ask names it; a session can review more than one file).
   const requestEnterFocusDeck = useCallback(
-    (sessionId: string) => {
+    (sessionId: string, onSummary = false) => {
       setFocusSessionId(sessionId);
+      setFocusInitialSummary(onSummary);
       const filePath = pendingDecks.get(sessionId)?.filePath;
       if (!filePath || filePath === activeFilePath) {
         enterFocusDeck();
@@ -1974,72 +1980,20 @@ export default function App() {
     [pendingAsksBySession, activeFilePath, switchTab, requestCommentFocus],
   );
 
-  // The banner's Send now and the palette's Focus: send decisions, for a deck
-  // that need not be the one shown. The deck it is for is frozen while the
-  // send runs, if it is on screen. The shown note is committed first like any
-  // send, and the deck goes under the askId this window knows for it.
-  const performSendFocusDeck = useCallback(
+  // The banner's Review and send and the palette's Focus: review and send open
+  // the deck on its summary: the one place a deck is sent from. A deck that is
+  // already open is moved to its summary in place, keeping what was skipped.
+  const requestReviewAndSend = useCallback(
     (sessionId: string) => {
-      const target = shownDeck?.sessionId === sessionId ? shownDeck : pendingDecks.get(sessionId);
-      if (!target) {
-        showToast("Couldn't send: that deck is no longer pending", 'error');
+      if (focusDeckOpen && shownDeck?.sessionId === sessionId) {
+        // The card is replaced by the summary: save a note still in its field.
+        focusNoteCommitRef.current?.();
+        setFocusSummaryRequest((n) => n + 1);
         return;
       }
-      if (sendingAskId === target.askId) return;
-      const expected = buildDeckExpected(target);
-      setSendingAskId(target.askId);
-      void postDeck({
-        sessionId,
-        askId: target.askId,
-        expected,
-        flush: () => flushSaves(target.filePath),
-      })
-        .then((r) => {
-          if (r.ok) {
-            handleDeckSent(r.decided, r.skipped, target.askId);
-            return;
-          }
-          refreshDecksAfterFailedSend();
-          showToast(`Couldn't send: ${r.error}`, 'error');
-        })
-        .finally(() => setSendingAskId((prev) => (prev === target.askId ? null : prev)));
+      requestEnterFocusDeck(sessionId, true);
     },
-    [
-      shownDeck,
-      pendingDecks,
-      sendingAskId,
-      buildDeckExpected,
-      flushSaves,
-      handleDeckSent,
-      refreshDecksAfterFailedSend,
-      showToast,
-    ],
-  );
-
-  // Shared by the two out-of-card send paths: the banner's Send now and the
-  // palette's Focus: send decisions. Sending with unanswered cards left in
-  // the deck reports them as skipped, so both confirm first when that would
-  // happen, matching the in-card summary's copy; a fully answered deck sends
-  // at once.
-  const [sendDeckConfirmSessionId, setSendDeckConfirmSessionId] = useState<string | null>(null);
-  const sendDeckConfirmMessage = useMemo(() => {
-    const counts = sendDeckConfirmSessionId
-      ? decisionCountsBySession.get(sendDeckConfirmSessionId)
-      : undefined;
-    const unanswered = counts ? counts.total - counts.answered : 0;
-    return `${unanswered} unanswered will be reported as skipped.`;
-  }, [sendDeckConfirmSessionId, decisionCountsBySession]);
-
-  const requestSendFocusDeck = useCallback(
-    (sessionId: string) => {
-      const counts = decisionCountsBySession.get(sessionId);
-      if (counts && counts.answered < counts.total) {
-        setSendDeckConfirmSessionId(sessionId);
-        return;
-      }
-      performSendFocusDeck(sessionId);
-    },
-    [decisionCountsBySession, performSendFocusDeck],
+    [focusDeckOpen, shownDeck, requestEnterFocusDeck],
   );
 
   // Pending-question count per session for the banner; total for the title.
@@ -3401,13 +3355,13 @@ export default function App() {
             },
             {
               id: 'focus-send',
-              label: 'Focus: send decisions',
+              label: 'Focus: review and send',
               section: 'View',
               onExecute: () => {
                 // The deck on screen, else the one being opened (its ask may
                 // still be loading), else the active file's own.
                 const sessionId = shownDeck?.sessionId ?? focusSessionId ?? activeSession?.id;
-                if (sessionId) requestSendFocusDeck(sessionId);
+                if (sessionId) requestReviewAndSend(sessionId);
               },
             },
           ]
@@ -3549,7 +3503,7 @@ export default function App() {
     activeSession,
     shownDeck?.sessionId,
     focusSessionId,
-    requestSendFocusDeck,
+    requestReviewAndSend,
   ]);
 
   const fileCommands = useMemo((): Command[] => {
@@ -4188,7 +4142,7 @@ export default function App() {
           decisionCountsBySession={decisionCountsBySession}
           openDeckSessionId={shownDeck?.sessionId ?? null}
           onOpenFocus={requestEnterFocusDeck}
-          onSendDecisions={requestSendFocusDeck}
+          onReviewAndSend={requestReviewAndSend}
         />
         <Toolbar
           error={error}
@@ -4346,6 +4300,8 @@ export default function App() {
                       <FocusDeck
                         key={shownDeck.askId}
                         deck={shownDeck}
+                        initialSummary={focusInitialSummary}
+                        summaryRequest={focusSummaryRequest}
                         missingAnchors={missingAnchors}
                         sectionLabelFor={focusSectionLabelFor}
                         onShowDecision={handleShowDecision}
@@ -4805,21 +4761,6 @@ export default function App() {
             handleBulkDelete();
           }}
           onCancel={() => setConfirmDeleteAll(false)}
-        />
-
-        {/* Backs the banner's "Send now" and the palette's "Focus: send
-          decisions": the two ways to send a deck without opening Focus. */}
-        <ConfirmDialog
-          open={sendDeckConfirmSessionId !== null}
-          title="Send decisions?"
-          message={sendDeckConfirmMessage}
-          confirmLabel="Send anyway"
-          onConfirm={() => {
-            const sessionId = sendDeckConfirmSessionId;
-            setSendDeckConfirmSessionId(null);
-            if (sessionId) performSendFocusDeck(sessionId);
-          }}
-          onCancel={() => setSendDeckConfirmSessionId(null)}
         />
 
         {/* Keyboard shortcuts hint */}

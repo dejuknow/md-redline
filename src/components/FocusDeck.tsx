@@ -41,6 +41,8 @@ export interface FocusDeckProps {
   frozen?: boolean;
   /** Open on the summary rather than the first unanswered card. */
   initialSummary?: boolean;
+  /** Bumped by the parent to jump to the summary of a deck that is already open. */
+  summaryRequest?: number;
   /** Handed to the shown card, which sets it to the commit of its note. */
   noteCommitRef?: MutableRefObject<(() => void) | null>;
 }
@@ -87,6 +89,7 @@ export function FocusDeck({
   keyMode = 'card',
   frozen: frozenOutside = false,
   initialSummary = false,
+  summaryRequest = 0,
   noteCommitRef,
 }: FocusDeckProps) {
   // Skipped ids go to the end, in the order they were skipped.
@@ -106,6 +109,12 @@ export function FocusDeck({
   );
   const [cursor, setCursor] = useState(firstUnanswered);
   const [summary, setSummary] = useState(initialSummary);
+  const seenSummaryRequest = useRef(summaryRequest);
+  useEffect(() => {
+    if (summaryRequest === seenSummaryRequest.current) return;
+    seenSummaryRequest.current = summaryRequest;
+    setSummary(true);
+  }, [summaryRequest]);
   const [confirming, setConfirming] = useState(false);
   const [sending, setSending] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, string>>({});

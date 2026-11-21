@@ -136,6 +136,12 @@ test.describe('Focus', () => {
 
     await expect(deck).toBeHidden();
     await expect(page.getByText('Sent 2 decisions, 1 skipped')).toBeVisible();
+    // The banner stops asking and says what went out, with End review quiet.
+    await expect(page.getByText('Sent 2 decisions to Claude.')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Review and send' })).toBeHidden();
+    await expect(page.getByRole('button', { name: 'End review with Claude' })).not.toHaveClass(
+      /bg-primary/,
+    );
     const after = readFileSync(file, 'utf8');
     expect(after).not.toContain('"expectsReply":true');
     // Sent decisions are compacted: the verdict stays, the decision becomes a
@@ -307,7 +313,7 @@ test.describe('Focus', () => {
     await expect(page.locator('[data-focus-deck]')).toBeHidden();
   });
 
-  test('a note still in the focused field when Send now fires goes out with its verdict', async ({
+  test('a note still in the focused field when Review and send fires goes out with its verdict', async ({
     page,
     request,
     baseURL,
@@ -355,9 +361,9 @@ test.describe('Focus', () => {
     await expect(note).toBeFocused();
     // A click event with no pointer down, so the note field never loses focus
     // and nothing but the send itself can save the note.
-    await page
-      .getByRole('button', { name: 'Send Claude your decisions now' })
-      .dispatchEvent('click');
+    await page.getByRole('button', { name: 'Review and send' }).dispatchEvent('click');
+    await expect(page.locator('[data-focus-summary]')).toBeVisible();
+    await page.getByRole('button', { name: 'Send 1 decision' }).dispatchEvent('click');
 
     const result = (await (await waitPromise).json()) as {
       status: string;
@@ -368,7 +374,7 @@ test.describe('Focus', () => {
     expect(result.decisions[0].note).toBe('but make it 5');
   });
 
-  test('the palette sends the deck being opened, even before its ask has loaded', async ({
+  test('the palette reviews and sends the deck being opened, even before its ask has loaded', async ({
     page,
     request,
     baseURL,
@@ -419,12 +425,19 @@ test.describe('Focus', () => {
     await page.getByRole('button', { name: "Open Codex's decisions in focus" }).click();
     await expect(page.getByRole('heading', { name: 'Require invites?' })).toBeHidden();
 
-    const sendRequest = page.waitForRequest((r) => r.url().includes('/decisions/send'));
+    const sent: string[] = [];
+    page.on('request', (r) => {
+      if (r.url().includes('/decisions/send')) sent.push(r.url());
+    });
     await page.keyboard.press(withMod('k'));
-    await page.getByPlaceholder('Type a command...').fill('Focus: send decisions');
+    await page.getByPlaceholder('Type a command...').fill('Focus: review and send');
     await page.keyboard.press('Enter');
-    await page.getByRole('button', { name: 'Send anyway' }).click();
-    expect((await sendRequest).url()).toContain(`/api/review-sessions/${b}/decisions/send`);
+    // Nothing is sent from the palette: B's deck opens on its summary.
+    await expect(page.locator('[data-focus-summary]')).toBeVisible({ timeout: 15_000 });
+    // B's deck, not the active file's session: its own Send names it.
+    await expect(page.getByText('Codex', { exact: false }).first()).toBeVisible();
+    await expect(page.getByRole('button', { name: /^Send \d+ decision/ })).toBeDisabled();
+    expect(sent).toEqual([]);
   });
 
   test('two decks on one file: each row and card opens its own deck, and Send carries that deck', async ({

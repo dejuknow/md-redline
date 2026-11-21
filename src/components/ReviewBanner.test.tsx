@@ -1490,8 +1490,8 @@ describe('focus deck row', () => {
     expect(screen.queryByRole('button', { name: /Send .* decisions now/ })).toBeNull();
   });
 
-  it('shows progress and offers Send now once something is answered', () => {
-    const onSendDecisions = vi.fn();
+  it('shows progress and offers Review and send once something is answered', () => {
+    const onReviewAndSend = vi.fn();
     render(
       <ReviewBanner
         sessions={[agentSession()]}
@@ -1501,15 +1501,16 @@ describe('focus deck row', () => {
         onResolved={vi.fn()}
         decisionCountsBySession={new Map([[agentSession().id, { total: 11, answered: 7 }]])}
         onOpenFocus={vi.fn()}
-        onSendDecisions={onSendDecisions}
+        onReviewAndSend={onReviewAndSend}
       />,
     );
     expect(screen.getByText('Claude is waiting on 11 decisions · 7 answered.')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /Send .* decisions now/ }));
-    expect(onSendDecisions).toHaveBeenCalledWith(agentSession().id);
+    expect(screen.queryByRole('button', { name: /Send now|decisions now/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Review and send' }));
+    expect(onReviewAndSend).toHaveBeenCalledWith(agentSession().id);
   });
 
-  it('makes Send now the one primary action, hides Open in focus while open, and quiets End review', () => {
+  it('makes Review and send the one primary action, hides Open in focus while open, and quiets End review', () => {
     render(
       <ReviewBanner
         sessions={[agentSession()]}
@@ -1519,17 +1520,56 @@ describe('focus deck row', () => {
         onResolved={vi.fn()}
         decisionCountsBySession={new Map([[agentSession().id, { total: 11, answered: 7 }]])}
         onOpenFocus={vi.fn()}
-        onSendDecisions={vi.fn()}
+        onReviewAndSend={vi.fn()}
         openDeckSessionId={agentSession().id}
       />,
     );
     expect(screen.queryByRole('button', { name: /Open .* in focus/ })).toBeNull();
-    expect(screen.getByRole('button', { name: /Send .* decisions now/ }).className).toContain(
+    expect(screen.getByRole('button', { name: 'Review and send' }).className).toContain(
       'bg-primary',
     );
     expect(screen.getByRole('button', { name: /End review/ }).className).not.toContain(
       'bg-primary',
     );
+  });
+
+  describe('after a deck is sent', () => {
+    const sentSession = (decided: number): ReviewSession => ({
+      ...agentSession(),
+      lastDeck: { sentAt: '2026-01-01T00:00:00.000Z', decided, skipped: 1 },
+    });
+    const renderRow = (session: ReviewSession, pendingAsks = 0) =>
+      render(
+        <ReviewBanner
+          sessions={[session]}
+          commentCounts={new Map()}
+          commentIdsByFile={new Map()}
+          onHandoffSuccess={vi.fn()}
+          onResolved={vi.fn()}
+          pendingAskCountsBySession={new Map([[session.id, pendingAsks]])}
+        />,
+      );
+
+    it('reads Sent N decisions to the agent, with End review quiet', () => {
+      renderRow(sentSession(3));
+      expect(screen.getByText('Sent 3 decisions to Claude.')).toBeInTheDocument();
+      expect(screen.queryByText(/is reviewing/)).toBeNull();
+      expect(screen.getByRole('button', { name: /End review/ }).className).not.toContain(
+        'bg-primary',
+      );
+    });
+
+    it('uses the singular for one decision', () => {
+      renderRow(sentSession(1));
+      expect(screen.getByText('Sent 1 decision to Claude.')).toBeInTheDocument();
+    });
+
+    it('keeps the waiting-for-reply row while a plain ask is pending', () => {
+      renderRow(sentSession(3), 1);
+      expect(screen.getByText('Claude is waiting on your reply.')).toBeInTheDocument();
+      expect(screen.queryByText(/Sent 3 decisions/)).toBeNull();
+      expect(screen.getByText(/1 question awaiting your reply/)).toBeInTheDocument();
+    });
   });
 
   it('End review with a deck pending says the agent hears nothing about it', () => {
@@ -1548,7 +1588,7 @@ describe('focus deck row', () => {
     // promise the unanswered ones get reported: nothing is sent at all.
     expect(
       screen.getByText(
-        'You answered 7 of 11. Ending the review tells the agent nothing about them; your answers stay in the file. Use Send now to deliver them.',
+        'You answered 7 of 11. Ending the review tells the agent nothing about them; your answers stay in the file. Use Review and send to deliver them.',
       ),
     ).toBeInTheDocument();
     expect(screen.queryByText(/reported as unanswered/)).not.toBeInTheDocument();
