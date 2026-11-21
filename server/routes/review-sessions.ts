@@ -1233,10 +1233,14 @@ export function registerReviewSessionRoutes(
               return null;
             }
             threadClaims.push(release);
-            // A thread another session owns is not this session's to take
-            // over. Checked after the claim so a pending question there still
+            // A thread another open session owns is not this session's to take
+            // over. One whose session has ended, or is unknown, is askable. Checked after the claim so a pending question there still
             // reads as a 409.
-            if (target.sessionId !== undefined && target.sessionId !== id) {
+            if (
+              target.sessionId !== undefined &&
+              target.sessionId !== id &&
+              reviewSessions.getSession(target.sessionId)?.status === 'open'
+            ) {
               followUpFailure.current = {
                 status: 400,
                 error: 'commentId must name a thread from this session',

@@ -769,8 +769,7 @@ Only one ask can be pending per session at a time.
 A question may give `commentId` instead of `anchor` to ask on an existing thread,
 e.g. to answer a Discuss verdict from `mdr_focus`. v1 accepts only an agent-authored
 (`agentInitiated`) top-level comment that is not an unsent decision (400
-`commentId must name an agent comment`); a marker that carries a `sessionId` must carry the
-asking session's (400 `commentId must name a thread from this session`); a resolved one is reopened. The server
+`commentId must name an agent comment`); a marker whose `sessionId` names a different session that is still open is refused (400 `commentId must name a thread from this session`); a resolved one is reopened. The server
 appends the question as an agent reply (`agent: true`), records its id as the
 question's `afterReplyId` (the ownership token), and sets `expectsReply` and
 `sessionId` on the marker. Only replies after that reply that are not the agent's

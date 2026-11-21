@@ -437,6 +437,18 @@ describe('mdr_ask on an existing thread (commentId)', () => {
     expect(s.reviewSessions.getPendingAsks(other)).toEqual([]);
   });
 
+  it('lets a new session ask on a thread whose session has ended', async () => {
+    const s = await sentDeck();
+    const other = await s.createSession('second-agent');
+    await s.app.request(`/api/review-sessions/${s.sessionId}/agent-done`, json({}));
+    expect(s.reviewSessions.getSession(s.sessionId)?.status).not.toBe('open');
+    expect((await s.askOn(s.discussId, other)).status).toBe(201);
+    expect((await s.marker(s.discussId))!.sessionId).toBe(other);
+    const { askId } = s.pendingAsk(other);
+    await s.app.request(`/api/review-sessions/${other}/asks/${askId}/release`, json({}));
+    expect((await s.marker(s.discussId))!.sessionId).toBe(s.sessionId);
+  });
+
   it('release puts back the prior sessionId, and drops it when there was none', async () => {
     const s = await sentDeck();
     // A marker with no sessionId (from before sessions were recorded).
