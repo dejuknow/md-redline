@@ -447,6 +447,63 @@ describe('POST /focus reservation', () => {
   });
 });
 
+describe('finish and agent-done while a close is held', () => {
+  async function held(path: 'finish' | 'agent-done') {
+    const s = await setup();
+    let md = await readFile(s.filePath, 'utf8');
+    md = insertComment(
+      md,
+      'cap is 3 seats',
+      'Why 3?',
+      'Claude',
+      undefined,
+      undefined,
+      undefined,
+      'q1',
+      {
+        agentInitiated: true,
+        expectsReply: true,
+        sessionId: s.sessionId,
+      },
+    );
+    await writeFile(s.filePath, md, 'utf8');
+    s.reviewSessions.recordAgentComments(s.sessionId, 1);
+    const { askId } = s.reviewSessions.addAsk(s.sessionId, [
+      { commentId: 'q1', filePath: s.filePath, anchor: 'cap is 3 seats', text: 'Why 3?' },
+    ]);
+    const release = s.reviewSessions.holdClose(s.sessionId)!;
+    const res = await s.app.request(`/api/review-sessions/${s.sessionId}/${path}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+    });
+    return { ...s, askId, md, release, res };
+  }
+
+  it.each(['finish', 'agent-done'] as const)(
+    '/%s leaves the ask and markers alone until the hold releases',
+    async (path) => {
+      const { reviewSessions, sessionId, askId, filePath, md, release, res } = await held(path);
+      expect(res.status).toBe(200);
+      expect(reviewSessions.getSession(sessionId)?.status).toBe('open');
+      expect(reviewSessions.getPendingAsks(sessionId)).toHaveLength(1);
+      expect(reviewSessions.getSettledAsk(sessionId, askId)).toBeUndefined();
+      expect(await readFile(filePath, 'utf8')).toBe(md);
+
+      release();
+      await vi.waitFor(() => expect(reviewSessions.getSession(sessionId)?.status).not.toBe('open'));
+      expect(reviewSessions.getSettledAsk(sessionId, askId)).toEqual({
+        status: 'no_reply',
+        reason: 'done_without_reply',
+      });
+      await vi.waitFor(async () => {
+        const c = parseComments(await readFile(filePath, 'utf8')).comments[0];
+        expect(c.expectsReply).toBeUndefined();
+      });
+    },
+  );
+});
+
 describe('POST /api/review-sessions/:id/decisions/send', () => {
   async function deck() {
     const s = await setup();

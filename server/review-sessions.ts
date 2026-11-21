@@ -406,7 +406,7 @@ export class ReviewSessionStore {
     string,
     {
       holds: number;
-      queued: { reason: NonNullable<SessionTerminalReason>; run: () => void } | null;
+      queued: { reason: NonNullable<SessionTerminalReason>; run: () => unknown } | null;
     }
   >();
   private sweepHandle: ReturnType<typeof setInterval> | null = null;
@@ -1207,13 +1207,15 @@ export class ReviewSessionStore {
       const queued = entry.queued;
       entry.queued = null;
       if (!queued) return;
-      try {
-        queued.run();
-      } catch (err) {
+      const failed = (err: unknown) =>
         console.warn(
           `[review-session] deferred ${queued.reason} close failed for ${sessionId}:`,
           err,
         );
+      try {
+        void Promise.resolve(queued.run()).catch(failed);
+      } catch (err) {
+        failed(err);
       }
     };
   }
@@ -1223,11 +1225,31 @@ export class ReviewSessionStore {
     return this.closeHolds.get(sessionId)?.queued?.reason ?? null;
   }
 
+  /** True while a hold keeps this session's closes from running. */
+  isCloseHeld(sessionId: string): boolean {
+    return (this.closeHolds.get(sessionId)?.holds ?? 0) > 0;
+  }
+
+  /**
+   * For a close path that does work of its own before calling a store close
+   * (the routes deliver inline replies and close asks first). When the
+   * session is held, records `run` as the close and returns true: the caller
+   * answers "accepted" and does nothing else. `run` is invoked on release, so
+   * the whole close, pre-close handling included, happens then.
+   */
+  deferCloseWith(
+    sessionId: string,
+    reason: NonNullable<SessionTerminalReason>,
+    run: () => unknown,
+  ): boolean {
+    return this.deferClose(sessionId, reason, run);
+  }
+
   /** True (and the close recorded) when the session is held; false means run it now. */
   private deferClose(
     sessionId: string,
     reason: NonNullable<SessionTerminalReason>,
-    run: () => void,
+    run: () => unknown,
   ): boolean {
     const entry = this.closeHolds.get(sessionId);
     if (!entry || entry.holds === 0) return false;

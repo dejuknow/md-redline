@@ -503,51 +503,65 @@ export function registerReviewSessionRoutes(
     if (!replyIds) {
       return c.json({ error: 'replyIds must be an array of strings' }, 400);
     }
-    // Finish is the user-origin "I'm finished" signal, so pending asks get
-    // the same treatment as /agent-done: deliver any inline replies first,
-    // then close whatever is still unanswered as done_without_reply with the
-    // markers preserved on disk (flags cleared). Without this, finish()'s
-    // defensive abortAsks would mis-report the asks as session_cancelled and
-    // onSessionAborted would strip the markers, erasing the question record.
-    if (reviewSessions.getPendingAsks(id).length > 0) {
-      try {
-        const delivered = await deliverInlineAskReplies({
-          reviewSessions,
-          readFileText,
-          sessionId: id,
-          requireComplete: false,
-        });
-        await clearExpectsReplyFlags(delivered.flatMap((d) => d.unanswered));
-        const closed = reviewSessions.abortAsks(id, 'done_without_reply');
-        await clearExpectsReplyFlags(closed.flatMap((a) => a.questions));
-      } catch (err) {
-        console.warn(`[review-session] inline-reply delivery on finish failed for ${id}:`, err);
+    // The whole close (inline-reply delivery, ask closing, finish) is one
+    // unit, so a hold on the session defers all of it, not only the last call.
+    const performFinish = async (): Promise<boolean> => {
+      // Finish is the user-origin "I'm finished" signal, so pending asks get
+      // the same treatment as /agent-done: deliver any inline replies first,
+      // then close whatever is still unanswered as done_without_reply with the
+      // markers preserved on disk (flags cleared). Without this, finish()'s
+      // defensive abortAsks would mis-report the asks as session_cancelled and
+      // onSessionAborted would strip the markers, erasing the question record.
+      if (reviewSessions.getPendingAsks(id).length > 0) {
+        try {
+          const delivered = await deliverInlineAskReplies({
+            reviewSessions,
+            readFileText,
+            sessionId: id,
+            requireComplete: false,
+          });
+          await clearExpectsReplyFlags(delivered.flatMap((d) => d.unanswered));
+          const closed = reviewSessions.abortAsks(id, 'done_without_reply');
+          await clearExpectsReplyFlags(closed.flatMap((a) => a.questions));
+        } catch (err) {
+          console.warn(`[review-session] inline-reply delivery on finish failed for ${id}:`, err);
+        }
       }
+      const prompt =
+        typeof body.prompt === 'string' && body.prompt.length > 0 ? body.prompt : undefined;
+      const commentIds = Array.isArray(body.commentIds)
+        ? (body.commentIds.filter((id): id is string => typeof id === 'string') as string[])
+        : undefined;
+      // Optional; only used when a queued batch is delivered with the finish
+      // (the prompt is then rebuilt server-side, like /wait does). Read the
+      // files after the awaits above, which mdr_add_files can land during.
+      const commentCountsByPath = parseCommentCounts(
+        body.commentCounts,
+        reviewSessions.getSession(id)?.filePaths ?? sessionForCounts.filePaths,
+      );
+      const queuedCount = reviewSessions.getQueuedBatch(id)?.commentIds.length ?? 0;
+      const ok = reviewSessions.finish(id, prompt, commentIds, commentCountsByPath, replyIds);
+      if (!ok) return false;
+      const detail =
+        queuedCount > 0
+          ? ` (with ${queuedCount} queued comment${queuedCount === 1 ? '' : 's'})`
+          : prompt
+            ? ` (${prompt.length} chars)`
+            : ' (no final comments)';
+      console.log(`[review-session] finished ${id}${detail}`);
+      return true;
+    };
+    if (
+      reviewSessions.deferCloseWith(id, 'finished', async () => {
+        await performFinish();
+      })
+    ) {
+      console.log(`[review-session] finish for ${id} deferred while a write is in flight`);
+      return c.json({ ok: true });
     }
-    const prompt =
-      typeof body.prompt === 'string' && body.prompt.length > 0 ? body.prompt : undefined;
-    const commentIds = Array.isArray(body.commentIds)
-      ? (body.commentIds.filter((id): id is string => typeof id === 'string') as string[])
-      : undefined;
-    // Optional; only used when a queued batch is delivered with the finish
-    // (the prompt is then rebuilt server-side, like /wait does). Read the
-    // files after the awaits above, which mdr_add_files can land during.
-    const commentCountsByPath = parseCommentCounts(
-      body.commentCounts,
-      reviewSessions.getSession(id)?.filePaths ?? sessionForCounts.filePaths,
-    );
-    const queuedCount = reviewSessions.getQueuedBatch(id)?.commentIds.length ?? 0;
-    const ok = reviewSessions.finish(id, prompt, commentIds, commentCountsByPath, replyIds);
-    if (!ok) {
+    if (!(await performFinish())) {
       return c.json({ error: 'Session is not open' }, 409);
     }
-    const detail =
-      queuedCount > 0
-        ? ` (with ${queuedCount} queued comment${queuedCount === 1 ? '' : 's'})`
-        : prompt
-          ? ` (${prompt.length} chars)`
-          : ' (no final comments)';
-    console.log(`[review-session] finished ${id}${detail}`);
     return c.json({ ok: true });
   });
 
@@ -1550,33 +1564,47 @@ export function registerReviewSessionRoutes(
         409,
       );
     }
-    // Done is the user's "I'm finished" signal. Before closing pending asks
-    // as done_without_reply, read the markers back from disk and deliver any
-    // inline replies the user typed in the sidebar. Without this, answers
-    // written into the markers would be reported to the agent as "the user
-    // clicked Done without replying." Partial replies are delivered as-is
-    // (the user explicitly finished; unanswered questions stay unanswered).
-    try {
-      const delivered = await deliverInlineAskReplies({
-        reviewSessions,
-        readFileText,
-        sessionId: id,
-        requireComplete: false,
-      });
-      // Unanswered questions in a partial delivery bypass the
-      // onAsksClosedOnDone cleanup (resolveReplies already removed the ask
-      // before setSessionDone runs), so clear their on-disk expectsReply
-      // flags here. Answered markers were already cleared by addReply.
-      await clearExpectsReplyFlags(delivered.flatMap((d) => d.unanswered));
-    } catch (err) {
-      console.warn(`[review-session] inline-reply delivery on agent-done failed for ${id}:`, err);
+    // Inline-reply delivery and the close are one unit, so a hold on the
+    // session defers both.
+    const performDone = async (): Promise<string | null> => {
+      // Done is the user's "I'm finished" signal. Before closing pending asks
+      // as done_without_reply, read the markers back from disk and deliver any
+      // inline replies the user typed in the sidebar. Without this, answers
+      // written into the markers would be reported to the agent as "the user
+      // clicked Done without replying." Partial replies are delivered as-is
+      // (the user explicitly finished; unanswered questions stay unanswered).
+      try {
+        const delivered = await deliverInlineAskReplies({
+          reviewSessions,
+          readFileText,
+          sessionId: id,
+          requireComplete: false,
+        });
+        // Unanswered questions in a partial delivery bypass the
+        // onAsksClosedOnDone cleanup (resolveReplies already removed the ask
+        // before setSessionDone runs), so clear their on-disk expectsReply
+        // flags here. Answered markers were already cleared by addReply.
+        await clearExpectsReplyFlags(delivered.flatMap((d) => d.unanswered));
+      } catch (err) {
+        console.warn(`[review-session] inline-reply delivery on agent-done failed for ${id}:`, err);
+      }
+      try {
+        reviewSessions.setSessionDone(id);
+      } catch (err) {
+        return err instanceof Error ? err.message : 'agent-done failed';
+      }
+      return null;
+    };
+    if (
+      reviewSessions.deferCloseWith(id, 'done', async () => {
+        await performDone();
+      })
+    ) {
+      console.log(`[review-session] agent-done for ${id} deferred while a write is in flight`);
+      return c.json({ ok: true });
     }
-    try {
-      reviewSessions.setSessionDone(id);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'agent-done failed';
-      return c.json({ error: msg }, 409);
-    }
+    const doneError = await performDone();
+    if (doneError) return c.json({ error: doneError }, 409);
     console.log(`[review-session] agent-done for ${id}`);
     return c.json({ ok: true });
   });
