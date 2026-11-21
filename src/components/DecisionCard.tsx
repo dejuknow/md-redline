@@ -123,14 +123,29 @@ export function DecisionCard({
   const stored = decisionVerdict(decision);
   const [note, setNote] = useState(stored?.note ?? draftNote);
   const noteRef = useRef<HTMLTextAreaElement>(null);
+  // True once the reader typed in this field since it last matched the stored
+  // note. Only an edited field writes: an untouched one must never push its
+  // stale text over a note changed in another window.
+  const editedRef = useRef(false);
 
   // A different card, or a verdict written elsewhere (the rail), resets the
   // field. Keyed on the reply id rather than the note so a save made from
   // this field does not reset it mid-edit.
   useEffect(() => {
+    editedRef.current = false;
     setNote(stored?.note ?? draftNote);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [decision.id, stored?.replyId]);
+
+  // The stored note changed under an untouched field (another window): follow
+  // it. A field being edited here keeps its text; once a save lands and the
+  // two agree, it counts as in sync again.
+  useEffect(() => {
+    if (!stored) return;
+    if (!editedRef.current) setNote(stored.note);
+    else if (stored.note === note) editedRef.current = false;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stored?.note]);
 
   const chosen = stored && 'option' in stored.verdict ? stored.verdict.option : null;
   const discussing = stored !== null && 'discuss' in stored.verdict;
@@ -149,7 +164,7 @@ export function DecisionCard({
 
   /** Save an edited note against the answer already chosen. */
   const persistNote = () => {
-    if (!stored || note === stored.note) return;
+    if (!stored || !editedRef.current || note === stored.note) return;
     // Re-save the stored answer as it was picked, never re-derived from the
     // options as they read now.
     if ('option' in stored.verdict) {
@@ -251,6 +266,7 @@ export function DecisionCard({
           }
           aria-invalid={discussNeedsNote ? true : undefined}
           onChange={(e) => {
+            editedRef.current = true;
             setNote(e.target.value);
             onDraftNote(e.target.value);
           }}

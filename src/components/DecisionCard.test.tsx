@@ -203,6 +203,53 @@ describe('DecisionCard', () => {
     expect(p.onPick).not.toHaveBeenCalled();
   });
 
+  describe('a note changed in another window', () => {
+    const answered = (text: string) =>
+      make({
+        replies: [
+          {
+            id: 'r',
+            text,
+            author: 'U',
+            timestamp: 't',
+            verdict: { option: 1, label: 'Raise' },
+          },
+        ],
+      });
+
+    it('an untouched field follows the stored note and its commit writes nothing', () => {
+      const commitRef = { current: null as (() => void) | null };
+      const onPick = vi.fn();
+      const props = {
+        index: 0,
+        total: 1,
+        draftNote: '',
+        onPick,
+        onDiscuss: vi.fn(),
+        onDraftNote: vi.fn(),
+        onNext: vi.fn(),
+        noteCommitRef: commitRef,
+      };
+      const { rerender } = render(<DecisionCard {...props} decision={answered('go to 5')} />);
+      expect(screen.getByLabelText('Add a note for the agent')).toHaveValue('go to 5');
+      rerender(<DecisionCard {...props} decision={answered('go to 7')} />);
+      expect(screen.getByLabelText('Add a note for the agent')).toHaveValue('go to 7');
+      commitRef.current?.();
+      fireEvent.blur(screen.getByLabelText('Add a note for the agent'));
+      expect(onPick).not.toHaveBeenCalled();
+    });
+
+    it('a field edited here commits its local value', () => {
+      const commitRef = { current: null as (() => void) | null };
+      const p = renderCard({ decision: answered('go to 5'), noteCommitRef: commitRef });
+      fireEvent.change(screen.getByLabelText('Add a note for the agent'), {
+        target: { value: 'go to 6' },
+      });
+      commitRef.current?.();
+      expect(p.onPick).toHaveBeenCalledWith(1, 'Raise', 'go to 6');
+    });
+  });
+
   it('note edits report drafts; Cmd+Enter in the note advances', () => {
     const p = renderCard();
     const note = screen.getByLabelText('Add a note for the agent');
