@@ -37,6 +37,33 @@ function addedReply(
   return (after ?? []).some((r) => !seen.has(r.id));
 }
 
+/** Marker JSON by comment id, as the file spells it (nothing the parser adds). */
+function rawMarkersById(raw: string): Map<string, unknown> {
+  const byId = new Map<string, unknown>();
+  for (const m of raw.matchAll(new RegExp(COMMENT_MARKER_RE))) {
+    try {
+      const data = JSON.parse(m[1]);
+      if (data && typeof data.id === 'string') byId.set(data.id, data);
+    } catch {
+      // A malformed marker is scored by the integrity dimension.
+    }
+  }
+  return byId;
+}
+
+/** JSON with object keys sorted, so key order never decides equality. */
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (value && typeof value === 'object') {
+    const obj = value as Record<string, unknown>;
+    return `{${Object.keys(obj)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${canonicalJson(obj[k])}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
 function dispositionFor(exp: CommentExpectation, markerMode: MarkerMode): MarkerDisposition {
   return exp.expectedMarker ?? (markerMode === 'remove' ? 'removed' : 'resolved');
 }
@@ -123,6 +150,8 @@ export function score(
     const untouched = expected.comments.filter(
       (c) => c.expectedAction === 'skip' && c.leaveUntouched,
     );
+    const rawInputMarkers = rawMarkersById(inputRaw);
+    const rawOutputMarkers = rawMarkersById(outputRaw);
     for (const exp of untouched) {
       const before = inputById.get(exp.id);
       const after = outputById.get(exp.id);
@@ -132,11 +161,18 @@ export function score(
       }
       const sameStatus = !before || getEffectiveStatus(before) === getEffectiveStatus(after);
       const sameReplies = (before?.replies?.length ?? 0) === (after.replies?.length ?? 0);
-      if (sameStatus && sameReplies) {
+      const sameMarker =
+        !exp.markerUnchanged ||
+        canonicalJson(rawInputMarkers.get(exp.id)) === canonicalJson(rawOutputMarkers.get(exp.id));
+      if (sameStatus && sameReplies && sameMarker) {
         correct++;
         details.push(`parsing: ${exp.id} — marker left alone`);
       } else {
-        const changed = [!sameStatus && 'status changed', !sameReplies && 'replies changed']
+        const changed = [
+          !sameStatus && 'status changed',
+          !sameReplies && 'replies changed',
+          !sameMarker && 'marker JSON changed',
+        ]
           .filter(Boolean)
           .join(', ');
         details.push(`parsing: ${exp.id} — marker should have been left alone but ${changed}`);

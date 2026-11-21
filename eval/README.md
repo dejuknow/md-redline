@@ -80,7 +80,7 @@ For each case, [runner.ts](./runner.ts) does the following:
 Scoring is implemented in [scorer.ts](./scorer.ts). The overall score is weighted across three dimensions:
 
 - `parsing` 25%
-  Checks whether actionable comment markers were removed after the agent addressed them, and that any skipped comment marked `leaveUntouched` came through with the status and replies it had.
+  Checks whether actionable comment markers were removed after the agent addressed them, and that any skipped comment marked `leaveUntouched` came through with the status and replies it had (with `markerUnchanged: true`, also with the same marker JSON).
 - `execution` 50%
   Checks whether the edited document content satisfies the case assertions in `expected.json`.
 - `integrity` 25%

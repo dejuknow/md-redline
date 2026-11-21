@@ -160,6 +160,17 @@ This shines during hand-offs. Leave a comment like "this conflicts with what we 
 
 Questions and reviews survive in the file as ordinary comment markers, so nothing is lost if a session ends early: the agent is always told to re-read the file.
 
+### Optional: Focus decisions (beta)
+
+For "what do I need to decide here?" rather than a line-by-line review, turn on **Focus decisions (beta)** in Settings, then restart your agent so it picks up the `mdr_focus` tool. Ask it to triage a document, or use the Triage button, and it hands you a deck of decisions to answer one card at a time:
+
+- Each card has a question, why it matters, two to four options, and often a suggestion along with what would make that suggestion the wrong call.
+- Pick an option, add a note, skip a card, or choose **Discuss** to talk it through first.
+- Nothing reaches the agent until you press **Review and send**. Verdicts you pick sit in the file as drafts until then.
+- After you send, answered decisions turn into resolved threads in the file, and a Discuss stays open so the agent can answer it on the same thread.
+
+The setting is off by default. A deck you already have always opens and sends, whatever the setting says.
+
 ### Without MCP
 
 1. Open a markdown file with `mdr /path/to/spec.md`.

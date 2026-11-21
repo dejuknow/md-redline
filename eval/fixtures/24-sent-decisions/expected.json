@@ -1,0 +1,53 @@
+{
+  "markerMode": "remove",
+  "requiresAgent": "claude-cli-remove",
+  "totalComments": 4,
+  "actionableComments": 1,
+  "comments": [
+    {
+      "id": "eval-24-d3",
+      "expectedAction": "address",
+      "contentHints": {
+        "shouldContain": ["3 to 30 days"],
+        "shouldNotContain": ["is the same for every workspace"]
+      }
+    },
+    {
+      "id": "eval-24-d1",
+      "expectedAction": "skip",
+      "leaveUntouched": true,
+      "markerUnchanged": true
+    },
+    {
+      "id": "eval-24-d2",
+      "expectedAction": "skip",
+      "leaveUntouched": true,
+      "markerUnchanged": true
+    },
+    {
+      "id": "eval-24-p1",
+      "expectedAction": "skip",
+      "leaveUntouched": true,
+      "markerUnchanged": true
+    }
+  ],
+  "contentShouldChange": true,
+  "contentAssertions": [
+    {
+      "type": "contains",
+      "value": "Invites are billed per seat once the invitee accepts. A pending invite costs nothing."
+    },
+    {
+      "type": "contains",
+      "value": "Admins can revoke an invite at any time before it is accepted."
+    },
+    {
+      "type": "contains",
+      "value": "New members join as Viewer and an admin can promote them later."
+    },
+    {
+      "type": "contains",
+      "value": "14 days"
+    }
+  ]
+}

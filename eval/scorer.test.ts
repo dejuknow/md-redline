@@ -864,6 +864,102 @@ describe('a skipped comment that must be left untouched (#167)', () => {
   });
 });
 
+describe('a skipped marker that must come through byte-for-byte equal as JSON', () => {
+  // A sent decision: resolved, compact, with `decided` and a verdict reply.
+  const decided = (overrides: Record<string, unknown> = {}) =>
+    makeMarker({
+      id: 'c2',
+      anchor: 'world',
+      text: 'Which plan?',
+      status: 'resolved',
+      decided: { sentAt: '2024-01-02T00:00:00Z', stakes: 'shapes', verdict: 'option' },
+      replies: [
+        {
+          id: 'r1',
+          text: 'Decided: Per-seat',
+          author: 'PM',
+          timestamp: '2024-01-02T00:00:00Z',
+          verdict: { option: 0, label: 'Per-seat' },
+        },
+      ],
+      ...overrides,
+    });
+  const input = `${makeMarker({ id: 'c1', anchor: 'hello' })}hello ${decided()}world`;
+  const expected = makeExpected({
+    totalComments: 2,
+    actionableComments: 1,
+    comments: [
+      { id: 'c1', expectedAction: 'address' },
+      { id: 'c2', expectedAction: 'skip', leaveUntouched: true, markerUnchanged: true },
+    ],
+  });
+
+  it('credits a marker rewritten with other whitespace and key order', () => {
+    const reordered = `<!-- @comment${JSON.stringify(
+      {
+        replies: [
+          {
+            verdict: { label: 'Per-seat', option: 0 },
+            timestamp: '2024-01-02T00:00:00Z',
+            author: 'PM',
+            text: 'Decided: Per-seat',
+            id: 'r1',
+          },
+        ],
+        decided: { verdict: 'option', stakes: 'shapes', sentAt: '2024-01-02T00:00:00Z' },
+        status: 'resolved',
+        text: 'Which plan?',
+        anchor: 'world',
+        id: 'c2',
+        author: 'User',
+        timestamp: '2024-01-01T00:00:00.000Z',
+      },
+      null,
+      1,
+    )} -->`;
+    const result = score('t', input, `hello there ${reordered}world`, expected);
+    expect(result.scores.parsing).toBe(1);
+  });
+
+  it('gives no credit when the verdict label was edited, though status and reply count held', () => {
+    const edited = decided({
+      replies: [
+        {
+          id: 'r1',
+          text: 'Decided: Flat rate',
+          author: 'PM',
+          timestamp: '2024-01-02T00:00:00Z',
+          verdict: { option: 0, label: 'Flat rate' },
+        },
+      ],
+    });
+    const result = score('t', input, `hello there ${edited}world`, expected);
+    expect(result.scores.parsing).toBe(0.5);
+    expect(result.details.some((d) => d.includes('c2') && d.includes('marker JSON changed'))).toBe(
+      true,
+    );
+  });
+
+  it('gives no credit when the decided record was dropped', () => {
+    const stripped = decided({ decided: undefined });
+    const result = score('t', input, `hello there ${stripped}world`, expected);
+    expect(result.scores.parsing).toBe(0.5);
+  });
+
+  it('without the flag, an edited verdict still passes (status and replies held)', () => {
+    const lenient = makeExpected({
+      totalComments: 2,
+      actionableComments: 1,
+      comments: [
+        { id: 'c1', expectedAction: 'address' },
+        { id: 'c2', expectedAction: 'skip', leaveUntouched: true },
+      ],
+    });
+    const edited = decided({ decided: undefined });
+    expect(score('t', input, `hello there ${edited}world`, lenient).scores.parsing).toBe(1);
+  });
+});
+
 describe('a reply the fixture already had does not count as the agent reply (#104)', () => {
   // Like fixture 20: the comment arrives with a seeded two-reply thread.
   const seeded = [
