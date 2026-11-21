@@ -108,6 +108,8 @@ export async function releaseAskMarkers(
           const target = cm?.id ? targets.get(cm.id) : undefined;
           if (!cm || !target) return { type: 'keep' };
           const cleared = { ...cm };
+          // Another live question holds this marker now; its flags are its own.
+          if (deps.reviewSessions.isThreadAsked(filePath, cm.id)) return { type: 'keep' };
           if (target.afterReplyId === undefined) {
             if (!cm.expectsReply) return { type: 'keep' };
             delete cleared.expectsReply;
@@ -116,7 +118,6 @@ export async function releaseAskMarkers(
           if (cm.sessionId !== target.sessionId) return { type: 'keep' };
           if (!(cm.replies ?? []).some((r) => r.id === target.afterReplyId))
             return { type: 'keep' };
-          if (deps.reviewSessions.isThreadAsked(filePath, cm.id)) return { type: 'keep' };
           delete cleared.expectsReply;
           delete cleared.sessionId;
           return { type: 'replace', comment: cleared };
@@ -320,6 +321,41 @@ export function registerReviewSessionRoutes(
     asks: ReadonlyArray<{ sessionId: string; questions: readonly AskQuestion[] }>,
   ): Promise<void> {
     await releaseAskMarkers(markerDeps, asks);
+  }
+
+  /**
+   * The /reply and mdr_comment-matcher cleanup for an ended anchored ask:
+   * remove the answered questions' markers, clear the flag on the rest. Run
+   * after the ask left pendingAsks, so another session may have asked on one
+   * of those markers since; a marker another live question holds, or whose
+   * session is no longer the ended ask's, is left as it is.
+   */
+  function closeAnsweredMarkers(
+    current: string,
+    filePath: string,
+    askSessionId: string,
+    toRemove: readonly string[],
+    toCloseFlag: readonly string[],
+  ): string {
+    const sessions = new Map(parseComments(current).comments.map((c) => [c.id, c.sessionId]));
+    const stillOurs = (commentId: string) =>
+      sessions.get(commentId) === askSessionId &&
+      !reviewSessions.isThreadAsked(filePath, commentId);
+    let next = current;
+    for (const commentId of toRemove) {
+      if (stillOurs(commentId)) next = removeComment(next, commentId);
+    }
+    const closeSet = new Set(toCloseFlag.filter(stillOurs));
+    if (closeSet.size > 0) {
+      next = transformCommentMarkers(next, (c) => {
+        if (!c?.id || !closeSet.has(c.id)) return { type: 'keep' };
+        if (!c.expectsReply) return { type: 'keep' };
+        const cleared = { ...c };
+        delete cleared.expectsReply;
+        return { type: 'replace', comment: cleared };
+      });
+    }
+    return next;
   }
 
   /** The questions of a delivered ask whose markers still need closing. */
@@ -857,6 +893,9 @@ export function registerReviewSessionRoutes(
         contextBefore?: unknown;
         contextAfter?: unknown;
       };
+      if (isAskRequest && q.commentId === undefined && q.anchor === undefined) {
+        return c.json({ error: `questions[${i}] needs an anchor or a commentId` }, 400);
+      }
       if (isAskRequest && q.commentId !== undefined) {
         if (q.anchor !== undefined) {
           return c.json(
@@ -1133,8 +1172,10 @@ export function registerReviewSessionRoutes(
           // Snapshot expectsReply:true status BEFORE we apply any changes.
           const preBatch = parseComments(current);
           const preExpectsReply = new Map<string, boolean>();
+          const preSessionId = new Map<string, string | undefined>();
           for (const c of preBatch.comments) {
             preExpectsReply.set(c.id, !!c.expectsReply);
+            preSessionId.set(c.id, c.sessionId);
           }
           let next = current;
           for (const q of fileComments) {
@@ -1238,6 +1279,19 @@ export function registerReviewSessionRoutes(
               // that flag was true pre-batch, record it for rollback restoration.
               if (preExpectsReply.get(r.commentId)) {
                 restoredExpectsReply.push(r.commentId);
+                // Another session's question is still waiting on this thread:
+                // this agent's reply does not answer it, so the marker stays
+                // pending for that ask's waiting chip.
+                if (
+                  preSessionId.get(r.commentId) !== id &&
+                  reviewSessions.isThreadAsked(filePath, r.commentId)
+                ) {
+                  next = transformCommentMarkers(next, (cm) =>
+                    cm?.id === r.commentId
+                      ? { type: 'replace', comment: { ...cm, expectsReply: true } }
+                      : { type: 'keep' },
+                  );
+                }
               }
             }
           }
@@ -1362,21 +1416,9 @@ export function registerReviewSessionRoutes(
       // and the markers are file-state, not transactional with the response).
       for (const [filePath, group] of cleanupByFile) {
         try {
-          const { original, updated } = await transformFile(filePath, (current) => {
-            let next = current;
-            for (const cid of group.toRemove) next = removeComment(next, cid);
-            if (group.toCloseFlag.length > 0) {
-              const closeSet = new Set(group.toCloseFlag);
-              next = transformCommentMarkers(next, (c) => {
-                if (!c?.id || !closeSet.has(c.id)) return { type: 'keep' };
-                if (!c.expectsReply) return { type: 'keep' };
-                const cleared = { ...c };
-                delete cleared.expectsReply;
-                return { type: 'replace', comment: cleared };
-              });
-            }
-            return next;
-          });
+          const { original, updated } = await transformFile(filePath, (current) =>
+            closeAnsweredMarkers(current, filePath, id, group.toRemove, group.toCloseFlag),
+          );
           if (updated !== null && updated !== original) notifyFileChanged(filePath);
         } catch (err) {
           console.warn(`[review-session] mdr_comment ask-cleanup failed for ${filePath}:`, err);
@@ -1622,21 +1664,9 @@ export function registerReviewSessionRoutes(
     }
     for (const [filePath, group] of byFile) {
       try {
-        const { original, updated } = await transformFile(filePath, (current) => {
-          let next = current;
-          for (const id of group.toRemove) next = removeComment(next, id);
-          if (group.toCloseFlag.length > 0) {
-            const closeSet = new Set(group.toCloseFlag);
-            next = transformCommentMarkers(next, (c) => {
-              if (!c?.id || !closeSet.has(c.id)) return { type: 'keep' };
-              if (!c.expectsReply) return { type: 'keep' };
-              const cleared = { ...c };
-              delete cleared.expectsReply;
-              return { type: 'replace', comment: cleared };
-            });
-          }
-          return next;
-        });
+        const { original, updated } = await transformFile(filePath, (current) =>
+          closeAnsweredMarkers(current, filePath, sessionId, group.toRemove, group.toCloseFlag),
+        );
         if (updated !== null && updated !== original) {
           notifyFileChanged(filePath);
         }

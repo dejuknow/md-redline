@@ -16,10 +16,12 @@ import {
 } from '../../src/lib/comment-parser';
 import { ReviewSessionStore, type AskResult, type PersistedStoreState } from '../review-sessions';
 import type { MdComment } from '../../src/types';
+import { selectAgentAsks } from '../../src/lib/agent-asks';
 
-// A seam after the server's file write, so a test can act between an ask's
-// write and its registration.
+// Seams around the server's file write: `before` can hold a write (and with
+// it the file lock), `after` acts between an ask's write and its registration.
 const writeHook = vi.hoisted(() => ({
+  before: null as null | ((path: string) => Promise<void>),
   after: null as null | ((path: string) => void),
 }));
 
@@ -28,14 +30,20 @@ vi.mock('../fs-retry', async (importOriginal) => {
   return {
     ...actual,
     atomicWriteFile: async (...args: Parameters<typeof actual.atomicWriteFile>) => {
+      await writeHook.before?.(String(args[0]));
       await actual.atomicWriteFile(...args);
       writeHook.after?.(String(args[0]));
     },
   };
 });
 
-afterEach(() => {
+// Per-test teardown, registered by each setup: drains marker writes still
+// queued on the file lock, stops the store's sweep, removes the temp dir.
+const teardowns: Array<() => Promise<void>> = [];
+afterEach(async () => {
+  writeHook.before = null;
   writeHook.after = null;
+  for (const teardown of teardowns.splice(0)) await teardown();
 });
 
 let fakeHome: string;
@@ -68,6 +76,24 @@ async function sentDeck() {
     cwd: tmp,
     homeDir: fakeHome,
     platformName: 'linux',
+  });
+  /**
+   * Wait out every write queued on the file lock so far (a session end's
+   * cleanup is fire-and-forget). A save with a stale mtime takes the lock,
+   * answers 409 and writes nothing.
+   */
+  const drainFileLock = async () => {
+    const res = await app.request('/api/file', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ path: filePath, content: '', expectedMtime: 1 }),
+    });
+    expect(res.status).toBe(409);
+  };
+  teardowns.push(async () => {
+    await drainFileLock();
+    reviewSessions.dispose();
+    await rm(tmp, { recursive: true, force: true });
   });
   const createSession = async (clientId?: string) => {
     const res = await app.request(
@@ -149,8 +175,11 @@ async function sentDeck() {
     save,
     pendingAsk,
     createSession,
+    drainFileLock,
   };
 }
+
+type Deck = Awaited<ReturnType<typeof sentDeck>>;
 
 /** Wait for a best-effort, unawaited file cleanup to land. */
 async function eventually(check: () => Promise<boolean>, timeoutMs = 2000): Promise<void> {
@@ -272,6 +301,15 @@ describe('mdr_ask on an existing thread (commentId)', () => {
       'questions[0] needs either anchor or commentId, not both',
     );
     expect(await readFile(s.filePath, 'utf8')).toBe(before);
+  });
+
+  it('rejects a question with neither anchor nor commentId', async () => {
+    const s = await sentDeck();
+    const res = await s.ask([{ filePath: s.filePath, text: 'q' }]);
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { error: string }).error).toBe(
+      'questions[0] needs an anchor or a commentId',
+    );
   });
 
   it('400 for a reader-authored thread, with nothing written', async () => {
@@ -479,6 +517,125 @@ describe('mdr_ask on an existing thread (commentId)', () => {
     });
   });
 
+  it("another session's reply on the thread keeps the question waiting", async () => {
+    const s = await sentDeck();
+    expect((await s.askOn(s.discussId)).status).toBe(201);
+    const other = await s.createSession('second-agent');
+    const res = await s.app.request(
+      `/api/review-sessions/${other}/agent-comments`,
+      json({
+        mode: 'review',
+        replies: [{ filePath: s.filePath, commentId: s.discussId, text: 'a side note' }],
+      }),
+    );
+    expect(res.status).toBe(201);
+    const after = (await s.marker(s.discussId))!;
+    expect(after.replies!.at(-1)!.text).toBe('a side note');
+    expect(after.expectsReply).toBe(true);
+    expect(after.sessionId).toBe(s.sessionId);
+    expect(selectAgentAsks([after], s.sessionId).map((c) => c.id)).toEqual([s.discussId]);
+    expect(s.pendingAsk()).toBeDefined();
+  });
+
+  /**
+   * An anchored question of session A whose ask has ended, while its marker
+   * cleanup is still queued behind the file lock: session B asks on that
+   * marker first. Returns B's question reply id once A's cleanup has run.
+   */
+  async function lateCleanupRace(endAsk: (s: Deck, askId: string) => Promise<Response | void>) {
+    const s = await sentDeck();
+    const asked = await s.ask([
+      { filePath: s.filePath, anchor: 'A reader note', text: 'Which note?', author: 'Claude' },
+    ]);
+    expect(asked.status).toBe(201);
+    const { askId } = (await asked.json()) as { askId: string };
+    const questionId = s.pendingAsk().questions[0].commentId;
+    const other = await s.createSession('second-agent');
+
+    // Hold a save, and with it the file lock.
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let holding!: () => void;
+    const hit = new Promise<void>((r) => (holding = r));
+    writeHook.before = async (p) => {
+      if (p !== s.filePath) return;
+      writeHook.before = null;
+      holding();
+      await gate;
+    };
+    const held = s.app.request('/api/file', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ path: s.filePath, content: await readFile(s.filePath, 'utf8') }),
+    });
+    await hit;
+    // A's ask ends; its cleanup queues behind the held save.
+    const ending = endAsk(s, askId);
+    await eventually(async () => s.reviewSessions.getPendingAsks(s.sessionId).length === 0);
+    // B asks on A's marker in the window (the held save's write lands first).
+    let followUpReplyId = '';
+    writeHook.after = (p) => {
+      if (p !== s.filePath) return;
+      writeHook.after = null;
+      followUpReplyId = 'rep_b_question';
+      const raw = appendReply(readFileSync(p, 'utf8'), questionId, {
+        id: followUpReplyId,
+        text: 'B asks too',
+        author: 'Codex',
+        timestamp: new Date().toISOString(),
+        agent: true,
+      });
+      writeFileSync(
+        p,
+        transformCommentMarkers(raw, (c) =>
+          c?.id === questionId
+            ? { type: 'replace', comment: { ...c, expectsReply: true, sessionId: other } }
+            : { type: 'keep' },
+        ),
+        'utf8',
+      );
+      s.reviewSessions.recordAgentComments(other, 1);
+      s.reviewSessions.addAsk(other, [
+        {
+          commentId: questionId,
+          filePath: p,
+          anchor: 'A reader note',
+          text: 'B asks too',
+          afterReplyId: followUpReplyId,
+        },
+      ]);
+    };
+    release();
+    await held;
+    await ending;
+    await s.drainFileLock();
+    const marker = await s.marker(questionId);
+    return { s, other, marker, followUpReplyId };
+  }
+
+  it("an ended anchored ask's /reply cleanup does not delete a newer follow-up's thread", async () => {
+    const { marker, other } = await lateCleanupRace(async (s, askId) =>
+      s.app.request(
+        `/api/review-sessions/${s.sessionId}/asks/${askId}/reply`,
+        json({ replies: [{ commentId: s.pendingAsk().questions[0].commentId, text: 'this' }] }),
+      ),
+    );
+    expect(marker).toBeDefined();
+    expect(marker!.replies!.at(-1)!.text).toBe('B asks too');
+    expect(marker!.expectsReply).toBe(true);
+    expect(marker!.sessionId).toBe(other);
+  });
+
+  it("an aborted anchored ask's cleanup does not delete a newer follow-up's thread", async () => {
+    const { marker, other } = await lateCleanupRace(async (s) => {
+      await s.app.request(`/api/review-sessions/${s.sessionId}/abort`, json({}));
+    });
+    expect(marker).toBeDefined();
+    expect(marker!.replies!.at(-1)!.text).toBe('B asks too');
+    expect(marker!.expectsReply).toBe(true);
+    expect(marker!.sessionId).toBe(other);
+  });
+
   it('counts as agent activity for the silence guard on a fresh session', async () => {
     const s = await sentDeck();
     const other = await s.createSession('second-agent');
@@ -491,6 +648,7 @@ describe('mdr_ask on an existing thread (commentId)', () => {
 describe('restoring a follow-up ask', () => {
   it('delivers a reply that landed while the server was down', async () => {
     const tmp = await realpath(await mkdtemp(join(tmpdir(), 'mdr-followup-restore-')));
+    teardowns.push(() => rm(tmp, { recursive: true, force: true }));
     const filePath = join(tmp, 'spec.md');
     let raw = insertComment('# T\n\nSome text.\n', 'Some text', 'Discuss this?', 'Claude');
     const id = parseComments(raw).comments[0].id;

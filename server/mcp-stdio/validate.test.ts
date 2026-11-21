@@ -278,8 +278,7 @@ describe('validateAskInput', () => {
       sessionId: 'rev_x',
       questions: [{ filePath: '/tmp/a.md', text: 'q?' }],
     });
-    expect(res.ok).toBe(false);
-    if (!res.ok) expect(res.error).toMatch(/anchor or commentId/);
+    expect(res).toEqual({ ok: false, error: 'questions[0] needs an anchor or a commentId' });
   });
 
   it('rejects an empty commentId', () => {

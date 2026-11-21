@@ -290,7 +290,10 @@ export function validateAskInput(raw: unknown): ValidationResult<AskInput> {
       return { ok: false, error: `questions[${i}].filePath must be a non-empty string` };
     }
     // Exactly one target: new anchored text, or an existing thread.
-    if ((q.anchor === undefined) === (q.commentId === undefined)) {
+    if (q.anchor === undefined && q.commentId === undefined) {
+      return { ok: false, error: `questions[${i}] needs an anchor or a commentId` };
+    }
+    if (q.anchor !== undefined && q.commentId !== undefined) {
       return { ok: false, error: `questions[${i}] needs either anchor or commentId, not both` };
     }
     if (q.commentId !== undefined) {

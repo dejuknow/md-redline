@@ -533,13 +533,14 @@ export function createAppFull(options: CreateAppOptions = {}) {
   }
 
   async function cleanupAgentMarkers(asks: PendingAsk[]): Promise<void> {
-    const byFile = new Map<string, string[]>();
+    // commentId -> the session of the ask that ended.
+    const byFile = new Map<string, Map<string, string>>();
     for (const ask of asks) {
       for (const q of ask.questions) {
         // Never the thread a question was asked on.
         if (isFollowUp(q)) continue;
-        const ids = byFile.get(q.filePath) ?? [];
-        ids.push(q.commentId);
+        const ids = byFile.get(q.filePath) ?? new Map<string, string>();
+        ids.set(q.commentId, ask.sessionId);
         byFile.set(q.filePath, ids);
       }
     }
@@ -551,8 +552,18 @@ export function createAppFull(options: CreateAppOptions = {}) {
         // edit landed via PUT /api/file under writeLocks.
         const result = await withFileLock(filePath, async () => {
           const original = await fsPromises.readFile(filePath, 'utf8');
+          // This runs after the ask ended, so another session may have asked
+          // on the marker since. Leave one another live question holds, or
+          // one whose session is no longer the ended ask's.
+          const sessions = new Map(
+            parseComments(original).comments.map((c) => [c.id, c.sessionId]),
+          );
           let updated = original;
-          for (const id of commentIds) updated = removeComment(updated, id);
+          for (const [id, askSessionId] of commentIds) {
+            if (sessions.get(id) !== askSessionId) continue;
+            if (reviewSessions.isThreadAsked(filePath, id)) continue;
+            updated = removeComment(updated, id);
+          }
           if (updated !== original) {
             await atomicWriteFile(filePath, updated);
           }
