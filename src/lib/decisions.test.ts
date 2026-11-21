@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { MdComment } from '../types';
-import { deckMembership, selectDecisions, stakesRank, STAKES_LABEL } from './decisions';
+import { deckMembership, stakesRank, STAKES_LABEL } from './decisions';
 import { selectAgentAsks } from './agent-asks';
 
 function decision(id: string, extra: Partial<MdComment> = {}): MdComment {
@@ -17,44 +17,6 @@ function decision(id: string, extra: Partial<MdComment> = {}): MdComment {
     ...extra,
   };
 }
-
-describe('selectDecisions', () => {
-  it('keeps pending decision markers of the session, answered or not', () => {
-    const answered = decision('d2', {
-      replies: [
-        {
-          id: 'r',
-          text: '',
-          author: 'U',
-          timestamp: 't',
-          verdict: { option: 0, label: 'Keep' },
-        },
-      ],
-    });
-    const out = selectDecisions(
-      [decision('d1'), answered, decision('d3', { sessionId: 'other' })],
-      's1',
-    );
-    expect(out.map((c) => c.id)).toEqual(['d1', 'd2']);
-  });
-
-  it('drops markers whose expectsReply was cleared, resolved ones, and plain asks', () => {
-    const out = selectDecisions(
-      [
-        decision('d1', { expectsReply: undefined }),
-        decision('d2', { status: 'resolved' }),
-        decision('d3', { decision: undefined }),
-        decision('d4'),
-      ],
-      's1',
-    );
-    expect(out.map((c) => c.id)).toEqual(['d4']);
-  });
-
-  it('returns nothing without a session', () => {
-    expect(selectDecisions([decision('d1')], null)).toEqual([]);
-  });
-});
 
 describe('deckMembership', () => {
   it("takes membership and order from the ask's ids, not from the markers", () => {

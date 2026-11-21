@@ -2106,9 +2106,8 @@ them back to the agent as unanswered and keeps the markers as a record with
 Decision markers (`mdr_focus`) are excluded from all of this: they never count
 toward the pending-questions chip or fire the "has a question" toast, since a
 deck has its own banner state, toast, rail cards, and tab-title count (see
-Focus above). `selectAgentAsks` (`src/lib/agent-asks.ts`) and `selectDecisions`
-(`src/lib/decisions.ts`) are separate selectors over the same markers, one per
-kind.
+Focus above). `selectAgentAsks` (`src/lib/agent-asks.ts`) selects the plain asks; a deck's
+membership comes from its server ask (`deckMembership` in `src/lib/decisions.ts`).
 
 ### Density strip
 A thin overview ruler (`data-density-strip`) pinned to the document panel's right
@@ -2636,7 +2635,11 @@ document rather than as ordinary comment cards, one at a time
   (with the deck's markers rendered as `DecisionRailCard`, `data-decision-rail-card`)
   shows an inline **Open in focus** button on each pending card. All three
   call the same `enterFocusDeck`, switching tabs first if the deck belongs to
-  a session on a different file.
+  a session on a different file. After Send a decision is a compact ordinary
+  thread (`decided`, no `decision`) and renders as a standard `ThreadCard` tagged
+  `Decision · sent <time>`; the always-on reply field answers a follow-up
+  `mdr_ask` on its `commentId`. `DecisionRailCard` only shows pending and
+  ended-unsent markers, plus legacy `decision.sentAt` markers as a read-only record.
 - The command palette's **Focus: resume** / **Focus: exit** (only listed once
   a deck exists) and **Focus: send decisions**.
 - Once every card is answered or skipped, the banner's row relabels to

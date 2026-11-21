@@ -156,6 +156,84 @@ test.describe('Focus', () => {
     ).toEqual({ asks: [] });
   });
 
+  test('a sent Discuss is a thread the agent can ask on and the reader answers in the card', async ({
+    page,
+    request,
+    baseURL,
+  }) => {
+    fixtureDir = makeFixtureDir('follow-up');
+    const file = resolve(fixtureDir, 'spec.md');
+    writeFileSync(file, DOC, 'utf8');
+    const create = await request.post(`${baseURL}/api/review-sessions`, {
+      data: { filePaths: [file], origin: 'agent' },
+    });
+    const { sessionId } = (await create.json()) as { sessionId: string };
+    const focus = await request.post(`${baseURL}/api/review-sessions/${sessionId}/focus`, {
+      data: {
+        filePath: file,
+        author: 'Claude',
+        decisions: [
+          {
+            anchor: 'invite step is optional',
+            question: 'Require invites?',
+            why: 'Seeds teams.',
+            stakes: 'shapes',
+            options: [{ label: 'Optional' }, { label: 'Required' }],
+          },
+        ],
+      },
+    });
+    const { askId, commentIds } = (await focus.json()) as { askId: string; commentIds: string[] };
+    const deckWait = request.get(`${baseURL}/api/review-sessions/${sessionId}/asks/${askId}/wait`);
+
+    await page.goto(`/?review=${encodeURIComponent(sessionId)}`);
+    await expect(page.locator('[data-focus-deck]')).toBeVisible({ timeout: 15_000 });
+    await page.keyboard.press('d');
+    await page.locator('[data-decision-note]').fill('why optional at all?');
+    await page.locator('[data-focus-progress]').click();
+    await page.getByRole('button', { name: 'Send 1 decision' }).click();
+    expect((await deckWait).status()).toBe(200);
+    await expect(page.locator('[data-focus-deck]')).toBeHidden();
+
+    // The sent decision is now an ordinary thread, tagged as a decision.
+    const card = page.locator(`[data-comment-card-id="${commentIds[0]}"]`);
+    await expect(card).toBeVisible({ timeout: 10_000 });
+    await expect(card).toContainText(/Decision · sent/);
+    await expect(card.locator('[data-decision-rail-card]')).toHaveCount(0);
+
+    // The agent asks on that thread.
+    const ask = await request.post(`${baseURL}/api/review-sessions/${sessionId}/agent-comments`, {
+      data: {
+        mode: 'ask',
+        questions: [
+          {
+            filePath: file,
+            commentId: commentIds[0],
+            text: 'Because invites seed teams. Fine to keep it optional?',
+            author: 'Claude',
+          },
+        ],
+      },
+    });
+    expect(ask.status()).toBe(201);
+    const { askId: followUpId } = (await ask.json()) as { askId: string };
+    const followUpWait = request.get(
+      `${baseURL}/api/review-sessions/${sessionId}/asks/${followUpId}/wait`,
+    );
+
+    // The reader answers in the card's reply field.
+    await expect(card).toContainText('1 new reply from Claude', { timeout: 10_000 });
+    await card.click();
+    await expect(card).toContainText('Because invites seed teams.');
+    await card.getByRole('button', { name: 'Write a reply...' }).click();
+    await card.getByPlaceholder('Write a reply...').fill('Yes, optional is fine.');
+    await card.getByRole('button', { name: 'Reply', exact: true }).click();
+
+    const followUp = await followUpWait;
+    expect(followUp.status()).toBe(200);
+    expect(JSON.stringify(await followUp.json())).toContain('Yes, optional is fine.');
+  });
+
   test('a deck that arrives on an open file is offered, not forced', async ({
     page,
     request,

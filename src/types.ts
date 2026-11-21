@@ -211,7 +211,7 @@ function nonEmptyString(v: unknown): v is string {
  * render. The `decision` object is JSON in the user's own file, so anyone can
  * hand-edit it into a shape the cards do not expect: every field they read is
  * checked here rather than at each reader. A marker that fails falls out of
- * `selectDecisions` and renders as a plain comment thread.
+ * the deck and renders as a plain comment thread.
  */
 export function isDecision(c: MdComment): c is MdComment & { decision: DecisionSpec } {
   if (typeof c.decision !== 'object' || c.decision === null) return false;

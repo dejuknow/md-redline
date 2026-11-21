@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { insertComment, parseComments, setVerdict, addReply } from './comment-parser';
 import { compactSentDecisions } from './decision-records';
 import { isDecision, type DecisionSpec } from '../types';
-import { selectDecisions } from './decisions';
 
 const SPEC: DecisionSpec = {
   why: 'The cap decides how much we have to build before launch and what support will field. It also sets the first number a customer sees on the pricing page, and every later plan is judged against it.',
@@ -170,14 +169,5 @@ describe('compactSentDecisions', () => {
     const after = compactSentDecisions(before, ['d1'], SENT);
     const marker = (raw: string) => raw.match(/<!-- @comment\{"id":"d1"[^\n]*?-->/)![0];
     expect(marker(after).length).toBeLessThan(marker(before).length * 0.4);
-  });
-});
-
-describe('legacy sent markers and selectDecisions', () => {
-  it('does not select a legacy sentAt marker as part of a live deck', () => {
-    const c = parseComments(
-      '<!-- @comment{"id":"d1","anchor":"a","text":"q","author":"Claude","timestamp":"t","agentInitiated":true,"expectsReply":true,"sessionId":"s1","decision":{"why":"w","stakes":"blocks","sentAt":"2026-01-01T00:00:00Z","options":[{"label":"x"},{"label":"y"}]}} -->a',
-    ).comments;
-    expect(selectDecisions(c, 's1')).toEqual([]);
   });
 });

@@ -1128,3 +1128,34 @@ describe('CommentCard links', () => {
     expect(onActivate).not.toHaveBeenCalled();
   });
 });
+
+describe('CommentCard decided tag', () => {
+  const decidedComment: MdComment = {
+    ...baseComment,
+    status: 'open',
+    decided: {
+      sentAt: new Date(Date.now() - 5 * 60000).toISOString(),
+      stakes: 'shapes',
+      verdict: 'discuss',
+    },
+    replies: [
+      {
+        id: 'r1',
+        text: 'Discuss: why optional?',
+        author: 'Dennis',
+        timestamp: 't',
+        verdict: { discuss: true },
+      },
+    ],
+  };
+
+  it('tags a sent decision with when it was sent', () => {
+    renderCard({ comment: decidedComment });
+    expect(screen.queryByText('Decision · sent 5m ago')).not.toBeNull();
+  });
+
+  it('shows no decision tag on an ordinary comment', () => {
+    renderCard({ comment: baseComment });
+    expect(screen.queryByText(/^Decision/)).toBeNull();
+  });
+});

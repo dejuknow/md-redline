@@ -1,4 +1,4 @@
-import { getEffectiveStatus, isDecision, type DecisionStakes, type MdComment } from '../types';
+import { isDecision, type DecisionStakes, type MdComment } from '../types';
 
 export const STAKES_LABEL: Record<DecisionStakes, string> = {
   blocks: 'Blocks launch',
@@ -8,25 +8,6 @@ export const STAKES_LABEL: Record<DecisionStakes, string> = {
 
 export function stakesRank(s: DecisionStakes): number {
   return s === 'blocks' ? 0 : s === 'shapes' ? 1 : 2;
-}
-
-/**
- * Decision markers of a session that are still part of a pending deck.
- * Unlike selectAgentAsks, an answered decision stays selected: the deck is
- * sent as a batch, so a verdict on disk does not make the card disappear.
- */
-export function selectDecisions(comments: MdComment[], sessionId: string | null): MdComment[] {
-  if (!sessionId) return [];
-  return comments.filter(
-    (c) =>
-      isDecision(c) &&
-      // A legacy marker that was already sent is a record, never a live deck.
-      !c.decision.sentAt &&
-      c.agentInitiated === true &&
-      c.expectsReply === true &&
-      c.sessionId === sessionId &&
-      getEffectiveStatus(c) === 'open',
-  );
 }
 
 /**

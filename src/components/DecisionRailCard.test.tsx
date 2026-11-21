@@ -35,7 +35,9 @@ describe('DecisionRailCard', () => {
     expect(screen.getByText('Not answered')).toBeInTheDocument();
     expect(screen.getByText('Waiting for you to send')).toBeInTheDocument();
     expect(screen.getByText('Claude')).toBeInTheDocument();
-    expect(document.querySelector('[data-decision-rail-card]')).toHaveAttribute('tabindex', '-1');
+    expect(document.querySelector('[data-decision-rail-card]')).toHaveAttribute('tabindex', '0');
+    const card = screen.getByRole('article', { name: 'Cap at 3?' });
+    expect(card).toBe(document.querySelector('[data-decision-rail-card]'));
     fireEvent.click(screen.getByRole('button', { name: 'Open in focus' }));
     expect(onOpenFocus).toHaveBeenCalledWith('d1');
   });

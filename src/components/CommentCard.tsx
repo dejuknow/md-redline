@@ -153,6 +153,7 @@ export const CommentCard = memo(function CommentCard({
   // pill exists for. A resolved comment needs no such hint: it is finished.
   const showAnswered = Boolean(answered) && !isResolved;
   const commentTimeAgo = timeAgo(comment.timestamp);
+  const decidedAgo = comment.decided ? timeAgo(comment.decided.sentAt) : null;
   const [editText, setEditText] = useState(comment.text);
   const [replyText, setReplyText] = useState('');
   const [editReplyText, setEditReplyText] = useState('');
@@ -419,6 +420,14 @@ export const CommentCard = memo(function CommentCard({
               title="An agent has replied to this comment"
             >
               Answered
+            </span>
+          )}
+          {comment.decided && (
+            <span
+              className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full whitespace-nowrap ${QUIET_BADGE}`}
+              title="This thread began as a Focus decision and was sent to the agent"
+            >
+              {decidedAgo ? `Decision · sent ${decidedAgo}` : 'Decision'}
             </span>
           )}
           {anchorBadge && (

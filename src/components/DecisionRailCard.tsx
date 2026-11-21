@@ -59,7 +59,9 @@ export function DecisionRailCard({
   return (
     <div
       ref={divRef}
-      tabIndex={-1}
+      role="article"
+      aria-label={comment.text}
+      tabIndex={0}
       data-comment-card-id={comment.id}
       data-decision-rail-card
       data-decision-state={state}

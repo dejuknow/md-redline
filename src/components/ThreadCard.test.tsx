@@ -174,4 +174,25 @@ describe('ThreadOrDecisionCard', () => {
     expect(document.querySelector('[data-decision-rail-card]')).not.toBeNull();
     expect(screen.queryByRole('button', { name: /reply/i })).toBeNull();
   });
+
+  it('routes a sent decision (decided, no decision object) to the standard thread with a reply field', () => {
+    const sent = {
+      id: 'd1',
+      anchor: 'cap',
+      text: 'Cap at 3?',
+      author: 'Claude',
+      timestamp: new Date().toISOString(),
+      agentInitiated: true,
+      status: 'open',
+      decided: { sentAt: new Date().toISOString(), stakes: 'shapes', verdict: 'discuss' },
+      replies: [{ id: 'r1', text: 'Discuss: why?', author: 'Dennis', timestamp: 't' }],
+    } as MdComment;
+    render(
+      createElement(ThreadOrDecisionCard, { ...baseThreadProps, thread: sent, active: true }),
+      { wrapper: AllProviders },
+    );
+    expect(document.querySelector('[data-decision-rail-card]')).toBeNull();
+    expect(screen.queryByText('Decision · sent just now')).not.toBeNull();
+    expect(screen.queryByRole('button', { name: /write a reply/i })).not.toBeNull();
+  });
 });
