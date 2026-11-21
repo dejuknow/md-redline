@@ -82,6 +82,9 @@ export interface AskQuestion {
  *   was pending (they ended the session intentionally without replying)
  * - timeout: reserved for future session-timeout mechanism (not yet emitted)
  * - agent_silent: agent session created but no comments posted in time (see Task 16, not yet emitted)
+ * - send_state_lost: after a restart, a deck's markers were already compacted
+ *   (written as sent) but the saved state had no stored result for it, so
+ *   whether the agent got it is unknown and nothing can be replayed
  */
 export type AskNoReplyReason =
   | 'released'
@@ -89,7 +92,8 @@ export type AskNoReplyReason =
   | 'cancelled'
   | 'done_without_reply'
   | 'timeout'
-  | 'agent_silent';
+  | 'agent_silent'
+  | 'send_state_lost';
 
 export type AskKind = 'ask' | 'focus';
 
@@ -224,6 +228,11 @@ interface InternalPendingAsk extends PendingAsk {
   sendHold: (() => void) | null;
   /** Set under the file lock once the send is certain; see SendRecord. */
   sendRecord: SendRecord | null;
+  /**
+   * A release that arrived while sending. A release is a no-op then, since
+   * the send may still deliver; if it fails instead, cancelSend honours this.
+   */
+  releaseRequested: boolean;
 }
 
 export type SessionOrigin = 'user' | 'agent';
@@ -481,8 +490,8 @@ export class ReviewSessionStore {
   private onAsksClosedOnDone: ((sessionId: string, asks: PendingAsk[]) => void) | null = null;
   /** Notified after every method that changes state exportState() would save. */
   private onChange: (() => void) | null = null;
-  /** Writes the saved state now and throws on failure. See setPersistNow. */
-  private persistNowHook: (() => void) | null = null;
+  /** Writes the saved state durably and rejects on failure. See setPersistNow. */
+  private persistNowHook: (() => void | Promise<void>) | null = null;
 
   setOnSessionAborted(cb: (sessionId: string, asks: PendingAsk[]) => void): void {
     this.onSessionAborted = cb;
@@ -502,17 +511,20 @@ export class ReviewSessionStore {
   }
 
   /**
-   * The synchronous, throwing save a deck send needs before it writes the
-   * file (session-persistence's flushSyncOrThrow). Null or never set (tests,
+   * The durable save a deck send needs before it writes the file
+   * (session-persistence's flushDurable). Null or never set (tests,
    * persistence off) makes persistNow a no-op.
    */
-  setPersistNow(fn: (() => void) | null): void {
+  setPersistNow(fn: (() => void | Promise<void>) | null): void {
     this.persistNowHook = fn;
   }
 
-  /** Save the current state right now. Throws whatever the save throws. */
-  persistNow(): void {
-    this.persistNowHook?.();
+  /**
+   * Save the current state now. The hook is called synchronously; the promise
+   * settles when the save is on disk and rejects with whatever the save threw.
+   */
+  async persistNow(): Promise<void> {
+    await this.persistNowHook?.();
   }
 
   /**
@@ -1209,6 +1221,7 @@ export class ReviewSessionStore {
       sending: false,
       sendHold: null,
       sendRecord: null,
+      releaseRequested: false,
     });
     this.onChange?.();
     return { askId, waiter };
@@ -1440,6 +1453,7 @@ export class ReviewSessionStore {
     ask.sending = true;
     ask.sendHold = release;
     ask.sendRecord = null;
+    ask.releaseRequested = false;
     return true;
   }
 
@@ -1466,19 +1480,49 @@ export class ReviewSessionStore {
 
   /**
    * The send failed or was refused: the deck is pending again with nothing
-   * stored, then any close that waited on the send runs, which ends the deck
-   * as no_reply with that close's reason.
+   * stored. A release that arrived during the send is honoured now: the deck
+   * ends no_reply/released and is returned, so the caller clears its
+   * markers' flags as the release route would have. Then any close that
+   * waited on the send runs, which ends a still-pending deck as no_reply with
+   * that close's reason.
    */
-  cancelSend(askId: string): void {
+  cancelSend(askId: string): PendingAsk | null {
     const ask = this.pendingAsks.get(askId);
-    if (!ask) return;
+    if (!ask) return null;
     const release = ask.sendHold;
     ask.sending = false;
     ask.sendHold = null;
     const hadRecord = ask.sendRecord !== null;
     ask.sendRecord = null;
-    if (hadRecord) this.onChange?.();
+    let released: PendingAsk | null = null;
+    if (ask.releaseRequested) {
+      ask.releaseRequested = false;
+      this.pendingAsks.delete(askId);
+      ask.resolver({ status: 'no_reply', reason: 'released' });
+      released = {
+        askId: ask.askId,
+        sessionId: ask.sessionId,
+        kind: ask.kind,
+        questions: ask.questions,
+        createdAt: ask.createdAt,
+      };
+    }
+    if (hadRecord || released) this.onChange?.();
     release?.();
+    return released;
+  }
+
+  /**
+   * End a pending deck whose send cannot be replayed: its markers are already
+   * written as sent, but no stored result survived. See send_state_lost.
+   */
+  endLostSend(askId: string): boolean {
+    const ask = this.pendingAsks.get(askId);
+    if (!ask || ask.sending) return false;
+    this.pendingAsks.delete(askId);
+    ask.resolver({ status: 'no_reply', reason: 'send_state_lost' });
+    this.onChange?.();
+    return true;
   }
 
   /**
@@ -1508,12 +1552,11 @@ export class ReviewSessionStore {
       this.recordSent(s, record.sentCommentIds, record.sentReplyIds);
     }
     this.onChange?.();
-    try {
-      this.persistNow();
-    } catch (err) {
-      // The deck is delivered and on disk; the debounced save catches up.
-      console.warn(`[review-session] could not save sessions after sending ${askId}:`, err);
-    }
+    // The deck is delivered and on disk; a failed save here is caught up by
+    // the debounced one, and the stored result already covers a restart.
+    void this.persistNow().catch((err) =>
+      console.warn(`[review-session] could not save sessions after sending ${askId}:`, err),
+    );
     release?.();
     return record.result;
   }
@@ -1561,8 +1604,12 @@ export class ReviewSessionStore {
   releaseAsk(sessionId: string, askId: string): boolean {
     const ask = this.pendingAsks.get(askId);
     if (!ask || ask.sessionId !== sessionId) return false;
-    // The deck is going out: the send delivers it, or returns it to pending.
-    if (ask.sending) return true;
+    // The deck is going out: the send delivers it, or, if it fails,
+    // cancelSend honours this release.
+    if (ask.sending) {
+      ask.releaseRequested = true;
+      return true;
+    }
     this.pendingAsks.delete(askId);
     ask.resolver({ status: 'no_reply', reason: 'released' });
     this.onChange?.();
@@ -2025,6 +2072,7 @@ export class ReviewSessionStore {
         sending: false,
         sendHold: null,
         sendRecord: ask.kind === 'focus' && ask.sendResult ? ask.sendResult : null,
+        releaseRequested: false,
       });
     }
 

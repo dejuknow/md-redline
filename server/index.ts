@@ -695,12 +695,15 @@ export function createAppFull(options: CreateAppOptions = {}) {
   // corruption on a malformed marker), wrap with the path so the route sees
   // a typed error rather than a generic 500 with no context. Shared by every
   // route registration below so there is one write path to reason about.
-  const transformFile = (resolved: string, transform: (current: string) => string | null) =>
+  const transformFile = (
+    resolved: string,
+    transform: (current: string) => string | null | Promise<string | null>,
+  ) =>
     withFileLock(resolved, async () => {
       const original = await fsPromises.readFile(resolved, 'utf8');
       let updated: string | null;
       try {
-        updated = transform(original);
+        updated = await transform(original);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         throw new Error(`transformFile callback failed for ${resolved}: ${msg}`);
@@ -1752,7 +1755,7 @@ if (isMainModule) {
           getState: () => reviewSessions.exportState(),
         });
         reviewSessions.setOnChange(saver.schedule);
-        reviewSessions.setPersistNow(saver.flushSyncOrThrow);
+        reviewSessions.setPersistNow(saver.flushDurable);
         if (restored) {
           // Heartbeats are now part of what gets saved, and restoreState
           // just shifted every session's clock by the downtime; writing

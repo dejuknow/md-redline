@@ -2187,6 +2187,35 @@ describe('sending a deck', () => {
     expect(store.getSession(s.id)?.status).toBe('aborted');
   });
 
+  it('a release during sending is honoured when the send fails', async () => {
+    const { s, askId, waiter } = deck();
+    store.beginSend(s.id, askId);
+    store.releaseAsk(s.id, askId);
+    store.abort(s.id, 'user_cancelled');
+    const released = store.cancelSend(askId);
+    expect(released?.askId).toBe(askId);
+    await expect(waiter).resolves.toEqual({ status: 'no_reply', reason: 'released' });
+    expect(store.getPendingAsks(s.id)).toEqual([]);
+    // The close that waited on the send still runs.
+    expect(store.getSession(s.id)?.status).toBe('aborted');
+  });
+
+  it('a release during sending is dropped when the send delivers', async () => {
+    const { s, askId, waiter } = deck();
+    store.beginSend(s.id, askId);
+    store.releaseAsk(s.id, askId);
+    store.recordSendResult(askId, record());
+    store.settleSend(askId);
+    await expect(waiter).resolves.toMatchObject({ status: 'decided' });
+  });
+
+  it('endLostSend ends a pending deck as send_state_lost and frees the slot', async () => {
+    const { s, askId, waiter } = deck();
+    expect(store.endLostSend(askId)).toBe(true);
+    await expect(waiter).resolves.toEqual({ status: 'no_reply', reason: 'send_state_lost' });
+    expect(store.reserveAsk(s.id)).not.toBeNull();
+  });
+
   it('cancelSend with no close leaves the ask pending and sendable again', async () => {
     const { s, askId, waiter } = deck();
     store.beginSend(s.id, askId);
@@ -2199,7 +2228,9 @@ describe('sending a deck', () => {
   it('settleSend records lastDeck, marks the carried comments sent and persists at once', () => {
     const { s, askId } = deck();
     const persisted: unknown[] = [];
-    store.setPersistNow(() => persisted.push(store.exportState()));
+    store.setPersistNow(() => {
+      persisted.push(store.exportState());
+    });
     store.beginSend(s.id, askId);
     store.recordSendResult(askId, record({ sentCommentIds: ['c1'], sentReplyIds: ['r1~abc'] }));
     store.settleSend(askId);
@@ -2215,12 +2246,16 @@ describe('sending a deck', () => {
     expect(store.settleSend(askId)).toBeNull();
   });
 
-  it('persistNow throws what the saver throws, and is a no-op without one', () => {
-    expect(() => store.persistNow()).not.toThrow();
+  it('persistNow rejects with what the saver throws, and is a no-op without one', async () => {
+    await expect(store.persistNow()).resolves.toBeUndefined();
     store.setPersistNow(() => {
       throw new Error('disk full');
     });
-    expect(() => store.persistNow()).toThrow(/disk full/);
+    await expect(store.persistNow()).rejects.toThrow(/disk full/);
+    store.setPersistNow(async () => {
+      throw new Error('later');
+    });
+    await expect(store.persistNow()).rejects.toThrow(/later/);
   });
 
   it('markSent records ids and reply keys once', () => {

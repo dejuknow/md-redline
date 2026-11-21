@@ -425,10 +425,16 @@ export function registerFocusRoutes(
     // close that waited on it run.
     const filePath = ask.questions[0].filePath;
     const questionIds = ask.questions.map((q) => q.commentId);
+    // A release that arrived during the send ends the deck now; its markers
+    // stop asking, as the release route would have done.
+    const cancelSend = async () => {
+      const released = reviewSessions.cancelSend(askId);
+      if (released) await clearExpectsReply(filePath, questionIds);
+    };
     let mismatch = false;
     let wrote = false;
     try {
-      const { original, updated } = await transformFile(filePath, (current) => {
+      const { original, updated } = await transformFile(filePath, async (current) => {
         mismatch = false;
         const comments = parseComments(current).comments;
         // What the reader sent must be what is on disk, card by card: a save
@@ -447,25 +453,25 @@ export function registerFocusRoutes(
         };
         // Saved before the file changes, so a restart in between replays
         // exactly this result, or finds the file untouched and offers the deck
-        // again. A failed save throws: nothing is written.
+        // again. A failed save rejects: nothing is written.
         reviewSessions.recordSendResult(askId, {
           result,
           sentAt,
           sentCommentIds: carried.commentIds,
           sentReplyIds: carried.replyKeys,
         });
-        reviewSessions.persistNow();
+        await reviewSessions.persistNow();
         return compactSentDecisions(current, questionIds, sentAt);
       });
       wrote = updated !== null && updated !== original;
     } catch (err) {
-      reviewSessions.cancelSend(askId);
+      await cancelSend();
       const msg = err instanceof Error ? err.message : 'write failed';
       console.warn(`[focus] deck ${askId} send failed: ${msg}`);
       return c.json({ error: `could not send the deck: ${msg}` }, 500);
     }
     if (mismatch) {
-      reviewSessions.cancelSend(askId);
+      await cancelSend();
       return c.json({ error: 'answers still saving', retry: true }, 409);
     }
     if (wrote) notifyFileChanged(filePath);
@@ -475,6 +481,24 @@ export function registerFocusRoutes(
     console.log(`[focus] deck ${askId} sent: ${counts.decided} decided, ${counts.skipped} skipped`);
     return c.json({ ok: true, ...counts });
   });
+
+  /** Clear `expectsReply` on these markers (kept, as a record). Best effort. */
+  async function clearExpectsReply(filePath: string, commentIds: string[]): Promise<void> {
+    const ids = new Set(commentIds);
+    try {
+      const { original, updated } = await transformFile(filePath, (current) =>
+        transformCommentMarkers(current, (cm) => {
+          if (!cm?.id || !ids.has(cm.id) || !cm.expectsReply) return { type: 'keep' };
+          const cleared = { ...cm };
+          delete cleared.expectsReply;
+          return { type: 'replace', comment: cleared };
+        }),
+      );
+      if (updated !== null && updated !== original) notifyFileChanged(filePath);
+    } catch (err) {
+      console.warn(`[focus] could not clear expectsReply in ${filePath}:`, err);
+    }
+  }
 }
 
 function deckCounts(result: DecidedResult): { decided: number; skipped: number } {
@@ -594,14 +618,17 @@ function carriedComments(
  * result. The file decides: if any of the deck's markers carries `decided`,
  * the write happened and the stored result is delivered as is; otherwise the
  * write never landed and the deck is pending again. Nothing is rebuilt from
- * the markers.
+ * the markers. A deck written as sent with no stored result (which the
+ * durable save before the write should prevent) ends as no_reply
+ * `send_state_lost` rather than staying pending and unsendable.
  */
 export async function reconcileRestoredSends(
   store: ReviewSessionStore,
   readFileText: (path: string) => Promise<string>,
 ): Promise<void> {
   for (const ask of store.listPendingAsks()) {
-    if (ask.kind !== 'focus' || !store.getSendRecord(ask.askId)) continue;
+    if (ask.kind !== 'focus') continue;
+    const stored = store.getSendRecord(ask.askId) !== null;
     const ids = new Set(ask.questions.map((q) => q.commentId));
     let written = false;
     try {
@@ -610,7 +637,15 @@ export async function reconcileRestoredSends(
     } catch (err) {
       console.warn(`[focus] could not read the deck file for ${ask.askId} on restore:`, err);
     }
-    if (written) store.settleSend(ask.askId);
-    else store.cancelSend(ask.askId);
+    if (stored) {
+      if (written) store.settleSend(ask.askId);
+      else store.cancelSend(ask.askId);
+    } else if (written) {
+      // Written as sent with no result saved: it cannot be replayed, and left
+      // pending it could never be sent again (its cards are no longer
+      // decisions). End it so the agent learns delivery is unknown.
+      console.warn(`[focus] deck ${ask.askId} was written but its result was not saved`);
+      store.endLostSend(ask.askId);
+    }
   }
 }

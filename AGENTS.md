@@ -273,18 +273,19 @@ chooses, not about every byte that can reach disk during a request.
   option index, label, trimmed note); any difference answers 409 `{ error: 'answers still saving',
   retry: true }` with nothing written. Otherwise the result (labels, `matchesSuggestion`, and
   `comments`: open reader comments in the file written since the deck was posted and not already
-  sent, with the reader's reply texts) is stored on the ask and saved with `flushSyncOrThrow` (a
-  failed save is a 500 and writes nothing), then the markers are compacted
+  sent, with the reader's reply texts) is stored on the ask and saved with `flushDurable` (waits out any async save in flight, then
+  writes synchronously; a failed save is a 500 and writes nothing), then the markers are compacted
   (`compactSentDecisions`). On success the result settles the ask, the session records `lastDeck`
   and marks the carried comments sent, sessions are saved at once, and only then does a held close
   run. A failed write returns the deck to pending, then runs a held close (the deck ends `no_reply`
   with that reason). After a restart, a deck whose stored result was saved is settled with exactly
   that result if any of its markers carries `decided`, otherwise it is pending again
-  (`reconcileRestoredSends`). A repeat send of a delivered deck answers 200 with the same counts;
+  (`reconcileRestoredSends`); a deck whose markers carry `decided` with no stored result ends
+  `no_reply` with reason `send_state_lost`. A repeat send of a delivered deck answers 200 with the same counts;
   409 `that deck is no longer pending` otherwise. 200 `{ ok: true, decided, skipped }`.
 - `GET /api/review-sessions/:id/asks/:askId/wait?timeout=<seconds>` — agent long-polls for the user's reply. With `timeout` it returns `{ status: 'pending' }` when the time runs out, and the MCP handler re-polls every 90s until the ask ends; without it the request parks until the reply. An ask that already ended (reply, release, session abort) returns its result from `getSettledAsk`, even after its session ended, because the reply can land between two polls (#131). A settled result is only returned to its own session, and kept for `TERMINAL_RETENTION_MS` (the agent re-polls within 90s). `timeout` is capped at 240, below Node fetch's 300s header timeout, since a longer poll would fail on the client before the server answered `pending`. A client that drops mid-poll releases the request early; nothing is lost, since the result waits in `getSettledAsk`. For a deck, the result is the sent verdicts: `{ status: 'decided', decisions: [{ commentId, question, verdict, note?, matchesSuggestion? }], comments: [{ commentId, anchor, text, replies }] }`.
 - `POST /api/review-sessions/:id/asks/:askId/reply` — structured reply channel; resolves the ask. The web UI no longer uses it (users reply inline on the comment card; the file-save sweep resolves the ask), but it remains for programmatic callers.
-- `POST /api/review-sessions/:id/asks/:askId/release` — resolve the ask with `{ status: 'no_reply', reason: 'released' }`. Only producer today is the agent's own tool-call cancellation (no UI button). While a deck is being sent it is a no-op answering `{ sending: true }`: the send delivers the deck or returns it to pending.
+- `POST /api/review-sessions/:id/asks/:askId/release` — resolve the ask with `{ status: 'no_reply', reason: 'released' }`. Only producer today is the agent's own tool-call cancellation (no UI button). While a deck is being sent it is a no-op answering `{ sending: true }`: if the send delivers, the release is dropped; if the send fails, the deck then ends `no_reply`/`released` and its markers' `expectsReply` is cleared.
 - `GET /api/review-sessions/:id/asks`: list pending asks for the session:
   `{ asks: [{ askId, kind, commentIds }] }`. `kind` is `'ask'` for an `mdr_ask` question or `'focus'`
   for a deck; a session holds at most one pending ask of either kind at a time.

@@ -50,6 +50,14 @@ vi.mock('fs/promises', async (importOriginal) => {
   };
 });
 
+// Every hook is reset after each test, so one that fails mid-test cannot leak
+// a held write or stat into the next.
+afterEach(() => {
+  writeHook.current = null;
+  writeHook.after = null;
+  statHook.current = null;
+});
+
 let fakeHome: string;
 beforeAll(async () => {
   fakeHome = await realpath(await mkdtemp(join(tmpdir(), 'mdr-focus-home-')));
@@ -605,10 +613,6 @@ describe('POST /api/review-sessions/:id/decisions/send', () => {
     };
   }
 
-  afterEach(() => {
-    writeHook.current = null;
-  });
-
   it('delivers the verdicts, compacts the markers and records the deck', async () => {
     const { filePath, commentIds, waiter, send, answer, expected, reviewSessions, sessionId } =
       await deck();
@@ -894,6 +898,52 @@ describe('POST /api/review-sessions/:id/decisions/send', () => {
     );
   });
 
+  it('a release during the write, then a failed write: the deck ends released and a new ask can be posted', async () => {
+    const {
+      app,
+      filePath,
+      send,
+      answer,
+      expected,
+      askId,
+      sessionId,
+      reviewSessions,
+      waiter,
+      post,
+    } = await deck();
+    await answer();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let reached!: () => void;
+    const hit = new Promise<void>((r) => (reached = r));
+    writeHook.current = async (p) => {
+      if (p !== filePath) return;
+      writeHook.current = null;
+      reached();
+      await gate;
+      throw new Error('disk on fire');
+    };
+    const sending = send({ askId, expected });
+    await hit;
+    const rel = await app.request(`/api/review-sessions/${sessionId}/asks/${askId}/release`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+    });
+    expect(await rel.json()).toEqual({ sending: true });
+    release();
+    expect((await sending).status).toBe(500);
+    await expect(waiter).resolves.toEqual({ status: 'no_reply', reason: 'released' });
+    expect(reviewSessions.getPendingAsks(sessionId)).toEqual([]);
+    expect(reviewSessions.getSession(sessionId)?.status).toBe('open');
+    // The markers stay as a record but no longer ask.
+    const after = parseComments(await readFile(filePath, 'utf8')).comments;
+    expect(after.some((c) => c.expectsReply)).toBe(false);
+    // The agent is not blocked: a new deck posts.
+    const next = await post({ filePath, decisions: [d({ question: 'Again?' })] });
+    expect(next.status).toBe(201);
+  });
+
   it('a failed persist writes nothing', async () => {
     const { filePath, send, answer, expected, askId, reviewSessions, sessionId } = await deck();
     const raw = await answer();
@@ -952,6 +1002,38 @@ describe('POST /api/review-sessions/:id/decisions/send', () => {
     expect(restarted.getSession(sessionId)?.lastDeck).toEqual(
       reviewSessions.getSession(sessionId)?.lastDeck,
     );
+    restarted.dispose();
+  });
+
+  it('restart with the deck written but no stored result: ends send_state_lost, not unsendable', async () => {
+    const { send, answer, expected, askId, reviewSessions, sessionId, filePath } = await deck();
+    await answer();
+    // A snapshot from before the send: the deck pending, nothing stored.
+    const early = JSON.parse(JSON.stringify(reviewSessions.exportState())) as PersistedStoreState;
+    expect((await send({ askId, expected })).status).toBe(200);
+    expect(parseComments(await readFile(filePath, 'utf8')).comments[0].decided).toBeDefined();
+
+    const restarted = new ReviewSessionStore();
+    restarted.restoreState(early, { now: new Date(), savedAt: Date.now() });
+    expect(restarted.getPendingAsks(sessionId)).toHaveLength(1);
+    await reconcileRestoredSends(restarted, (p) => readFile(p, 'utf8'));
+    expect(restarted.getPendingAsks(sessionId)).toEqual([]);
+    expect(restarted.getSettledAsk(sessionId, askId)).toEqual({
+      status: 'no_reply',
+      reason: 'send_state_lost',
+    });
+    expect(restarted.reserveAsk(sessionId)).not.toBeNull();
+    restarted.dispose();
+  });
+
+  it('restart with a pending deck that was never sent leaves it pending', async () => {
+    const { answer, askId, reviewSessions, sessionId } = await deck();
+    await answer();
+    const state = JSON.parse(JSON.stringify(reviewSessions.exportState())) as PersistedStoreState;
+    const restarted = new ReviewSessionStore();
+    restarted.restoreState(state, { now: new Date(), savedAt: Date.now() });
+    await reconcileRestoredSends(restarted, (p) => readFile(p, 'utf8'));
+    expect(restarted.getPendingAsks(sessionId).map((a) => a.askId)).toEqual([askId]);
     restarted.dispose();
   });
 

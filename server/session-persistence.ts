@@ -360,6 +360,15 @@ export interface SessionSaver {
    * failed write throws instead of being logged.
    */
   flushSyncOrThrow(): void;
+  /**
+   * The save a deck send waits on before it writes the deck file: lets any
+   * async write already in flight finish first, then writes synchronously and
+   * throws on failure. flushSyncOrThrow alone is not enough there, because an
+   * async write that took its snapshot earlier can rename over it afterwards
+   * (it rewrites current state, but only once its own rename has landed), and
+   * a crash in between would restore the older state.
+   */
+  flushDurable(): Promise<void>;
 }
 
 /**
@@ -473,6 +482,18 @@ export function createSessionSaver(opts: {
     },
 
     flushSyncOrThrow,
+
+    async flushDurable() {
+      // Wait until no async write is in flight. The chain only ever grows at
+      // its tail, so once the tail awaited is still the tail, nothing is
+      // running; the synchronous write then follows with no gap for one to start.
+      for (;;) {
+        const tail = chain;
+        await tail;
+        if (tail === chain) break;
+      }
+      flushSyncOrThrow();
+    },
   };
 }
 

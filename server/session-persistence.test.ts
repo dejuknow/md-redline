@@ -519,6 +519,58 @@ describe('createSessionSaver', () => {
     expect(() => bad.flushSyncOrThrow()).toThrow();
   });
 
+  it('flushDurable waits out an async write in flight, so a stale snapshot cannot land after it', async () => {
+    const path = join(testDir, 'sessions-durable.json');
+    let state: PersistedStoreState = {
+      sessions: [makeSession({ id: 'first' })],
+      pendingAsks: [],
+      settledAsks: [],
+    };
+    let releaseSlowWrite!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseSlowWrite = resolve;
+    });
+    let asyncWrites = 0;
+    const saver = createSessionSaver({
+      path,
+      getState: () => state,
+      debounceMs: 5,
+      writeFileAsync: async (p, content) => {
+        asyncWrites += 1;
+        await gate;
+        await writeFile(p, content, 'utf8');
+      },
+    });
+    saver.schedule();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(asyncWrites).toBe(1);
+
+    // The deck's stored result lands while the async write holds the older
+    // snapshot; the durable save must not finish before that write has.
+    state = { sessions: [makeSession({ id: 'second' })], pendingAsks: [], settledAsks: [] };
+    let done = false;
+    const durable = saver.flushDurable().then(() => (done = true));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(done).toBe(false);
+    releaseSlowWrite();
+    await durable;
+    // At the moment the deck write would start, the file has the new state
+    // and nothing is left in flight to rename over it.
+    expect(JSON.parse(readFileSync(path, 'utf8')).sessions[0].id).toBe('second');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(JSON.parse(readFileSync(path, 'utf8')).sessions[0].id).toBe('second');
+  });
+
+  it('flushDurable rejects when the write fails', async () => {
+    const blockerFile = join(testDir, 'blocker3');
+    writeFileSync(blockerFile, 'not a directory');
+    const saver = createSessionSaver({
+      path: join(blockerFile, 'nested', 'sessions-1.json'),
+      getState: emptyState,
+    });
+    await expect(saver.flushDurable()).rejects.toThrow();
+  });
+
   it('creates the directory at 0700 and the file at 0600 (POSIX only)', () => {
     if (process.platform === 'win32') return;
     const path = join(testDir, 'nested', 'sessions-1.json');

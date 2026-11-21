@@ -143,7 +143,9 @@ export interface ReviewSessionRoutesDeps {
    */
   transformFile: (
     resolvedPath: string,
-    transform: (current: string) => string | null,
+    // May be async (a deck send saves its result under the lock); the file
+    // stays locked until it settles.
+    transform: (current: string) => string | null | Promise<string | null>,
   ) => Promise<{ original: string; updated: string | null }>;
   notifyFileChanged: (resolvedPath: string) => void;
 }
@@ -1367,12 +1369,14 @@ export function registerReviewSessionRoutes(
     if (!reviewSessions.getSession(sessionId)) {
       return c.json({ error: 'Session not found' }, 404);
     }
-    // A deck being sent is delivered or returned to pending by the send
-    // itself, so a release now changes nothing, the markers included.
+    // A deck being sent may still be delivered, so a release now changes
+    // nothing, the markers included. The store remembers it, and a send that
+    // fails ends the deck as released (the send route clears the flags).
     if (
       reviewSessions.isSending(askId) &&
       reviewSessions.getPendingAsks(sessionId).some((a) => a.askId === askId)
     ) {
+      reviewSessions.releaseAsk(sessionId, askId);
       return c.json({ sending: true });
     }
     // Snapshot the ask's questions BEFORE release — releaseAsk deletes the
