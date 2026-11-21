@@ -138,7 +138,13 @@ test.describe('Focus', () => {
     await expect(page.getByText('Sent 2 decisions, 1 skipped')).toBeVisible();
     const after = readFileSync(file, 'utf8');
     expect(after).not.toContain('"expectsReply":true');
-    expect(after).toContain('"verdict":{"option":1}');
+    // Sent decisions are compacted: the verdict stays, the decision becomes a
+    // record, and the unanswered card is removed.
+    expect(after).toContain('"verdict":{"option":1,"label":"Raise"}');
+    expect(after).toContain('"text":"Decided: Raise"');
+    expect(after).toContain('"text":"Discuss: why optional at all?"');
+    expect(after).not.toContain('"decision":{');
+    expect(after).not.toContain('Rename the doc?');
     expect(
       await (await request.get(`${baseURL}/api/review-sessions/${sessionId}/asks`)).json(),
     ).toEqual({ asks: [] });

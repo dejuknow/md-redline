@@ -1367,6 +1367,14 @@ export function registerReviewSessionRoutes(
     if (!reviewSessions.getSession(sessionId)) {
       return c.json({ error: 'Session not found' }, 404);
     }
+    // A deck being sent is delivered or returned to pending by the send
+    // itself, so a release now changes nothing, the markers included.
+    if (
+      reviewSessions.isSending(askId) &&
+      reviewSessions.getPendingAsks(sessionId).some((a) => a.askId === askId)
+    ) {
+      return c.json({ sending: true });
+    }
     // Snapshot the ask's questions BEFORE release — releaseAsk deletes the
     // pendingAsks entry, so we lose the commentId/filePath mapping needed
     // to clean up the on-disk markers.

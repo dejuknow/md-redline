@@ -77,20 +77,26 @@ describe('useFocusDeck', () => {
     expect(result.current.deck?.decisions.map((c) => c.id)).toEqual(['d2', 'd1']);
   });
 
-  it('send posts to the session and reports the counts or the error', async () => {
+  it('send posts the askId and the complete answer map, and reports the counts or the error', async () => {
     fetchMock
       .mockResolvedValueOnce({
         ok: true,
-        json: async () => ({ asks: [{ askId: 'ask_1', kind: 'focus', commentIds: ['d1'] }] }),
+        json: async () => ({
+          asks: [{ askId: 'ask_1', kind: 'focus', commentIds: ['d1', 'd2', 'gone'] }],
+        }),
       })
-      .mockResolvedValueOnce({ ok: true, json: async () => ({ ok: true, decided: 1, skipped: 0 }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ ok: true, decided: 1, skipped: 2 }) })
       .mockResolvedValueOnce({
         ok: false,
-        status: 404,
-        json: async () => ({ error: 'No pending deck' }),
+        status: 409,
+        json: async () => ({ error: 'that deck is no longer pending' }),
       });
     const { result } = renderHook(() =>
-      useFocusDeck({ session, comments: [decision('d1', 1, true)], agentName: 'Claude' }),
+      useFocusDeck({
+        session,
+        comments: [decision('d1', 1, true), decision('d2', 2)],
+        agentName: 'Claude',
+      }),
     );
     await waitFor(() => expect(result.current.deck?.askId).toBe('ask_1'));
     let r1: unknown, r2: unknown;
@@ -98,26 +104,78 @@ describe('useFocusDeck', () => {
       r1 = await result.current.send();
       r2 = await result.current.send();
     });
-    expect(r1).toEqual({ ok: true, decided: 1, skipped: 0 });
-    expect(r2).toEqual({ ok: false, error: 'No pending deck' });
-    expect(fetchMock).toHaveBeenLastCalledWith(
-      '/api/review-sessions/s1/decisions/send',
-      expect.objectContaining({ method: 'POST' }),
-    );
+    expect(r1).toEqual({ ok: true, decided: 1, skipped: 2 });
+    expect(r2).toEqual({ ok: false, error: 'that deck is no longer pending' });
+    const [url, init] = fetchMock.mock.calls[1] as [string, { method: string; body: string }];
+    expect(url).toBe('/api/review-sessions/s1/decisions/send');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(init.body)).toEqual({
+      askId: 'ask_1',
+      expected: [
+        { commentId: 'd1', verdict: { option: 0, label: 'x' }, note: '' },
+        { commentId: 'd2', verdict: null, note: '' },
+        { commentId: 'gone', verdict: null, note: '' },
+      ],
+    });
   });
 
-  it('send with a session id override posts to that session, not the hook session', async () => {
-    fetchMock.mockResolvedValue({ ok: true, json: async () => ({ ok: true }) });
+  it('retries a 409 retry until the save lands', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    fetchMock
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ asks: [{ askId: 'ask_1', kind: 'focus', commentIds: ['d1'] }] }),
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 409,
+        json: async () => ({ error: 'answers still saving', retry: true }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ ok: true, decided: 1, skipped: 0 }),
+      });
+    const { result } = renderHook(() =>
+      useFocusDeck({ session, comments: [decision('d1', 1, true)], agentName: 'Claude' }),
+    );
+    await waitFor(() => expect(result.current.deck?.askId).toBe('ask_1'));
+    let r: unknown;
+    await act(async () => {
+      const p = result.current.send();
+      await vi.advanceTimersByTimeAsync(600);
+      r = await p;
+    });
+    expect(r).toEqual({ ok: true, decided: 1, skipped: 0 });
+  });
+
+  it('send with a session id override looks up the deck of that session and uses the given markers', async () => {
+    fetchMock
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ asks: [] }) })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ asks: [{ askId: 'ask_9', kind: 'focus', commentIds: ['e1'] }] }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ ok: true, decided: 1, skipped: 0 }),
+      });
+    const other = { ...decision('e1', 1), sessionId: 's9' };
+    other.replies = [
+      { id: 'r', text: 'why', author: 'U', timestamp: 't', verdict: { discuss: true } },
+    ];
     const { result } = renderHook(() =>
       useFocusDeck({ session, comments: [decision('d1', 1)], agentName: 'Claude' }),
     );
     await act(async () => {
-      await result.current.send('s9');
+      await result.current.send('s9', [other]);
     });
-    expect(fetchMock).toHaveBeenCalledWith(
-      '/api/review-sessions/s9/decisions/send',
-      expect.objectContaining({ method: 'POST' }),
-    );
+    expect(fetchMock).toHaveBeenCalledWith('/api/review-sessions/s9/asks', expect.anything());
+    const [url, init] = fetchMock.mock.calls[2] as [string, { body: string }];
+    expect(url).toBe('/api/review-sessions/s9/decisions/send');
+    expect(JSON.parse(init.body)).toEqual({
+      askId: 'ask_9',
+      expected: [{ commentId: 'e1', verdict: { discuss: true }, note: 'why' }],
+    });
   });
 
   it('keeps the same deck reference across an unchanged 5s poll', async () => {

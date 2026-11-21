@@ -26,7 +26,7 @@ import {
 } from './lib/comment-parser';
 import { findHiddenHtmlComments } from './markdown/pipeline';
 import { getEffectiveStatus, decisionVerdict, isDecision } from './types';
-import type { SelectionInfo } from './types';
+import type { MdComment, SelectionInfo } from './types';
 import { selectDecisions } from './lib/decisions';
 import {
   MarkdownViewer,
@@ -1598,7 +1598,10 @@ export default function App() {
   // one file, and the markers need not be in the first one), so a click on
   // the banner's Focus button knows which tab to switch to.
   const decisionCountsBySession = useMemo(() => {
-    const map = new Map<string, { total: number; answered: number; filePath: string }>();
+    const map = new Map<
+      string,
+      { total: number; answered: number; filePath: string; decisions: MdComment[] }
+    >();
     if (reviewSessions.length === 0) return map;
 
     const commentsByFile = new Map<string, typeof comments>();
@@ -1616,18 +1619,21 @@ export default function App() {
       let total = 0;
       let answered = 0;
       let filePath: string | undefined;
+      const sessionDecisions: MdComment[] = [];
       for (const path of session.filePaths) {
         const fileParsedComments = commentsByFile.get(path);
         if (!fileParsedComments) continue;
         const decisions = selectDecisions(fileParsedComments, session.id);
         if (decisions.length === 0) continue;
         if (filePath === undefined) filePath = path;
+        sessionDecisions.push(...decisions);
         for (const c of decisions) {
           total += 1;
           if (decisionVerdict(c) !== null) answered += 1;
         }
       }
-      if (total > 0 && filePath) map.set(session.id, { total, answered, filePath });
+      if (total > 0 && filePath)
+        map.set(session.id, { total, answered, filePath, decisions: sessionDecisions });
     }
     return map;
   }, [reviewSessions, comments, tabs, activeFilePath]);
@@ -1862,18 +1868,19 @@ export default function App() {
     [activeSession, decisionCountsBySession, switchTab, enterFocusDeck],
   );
 
-  // Sending, unlike entering, needs no tab switch: the server sends by
-  // session id and reads verdicts from disk, so sendFocusDeck takes an
-  // explicit override and can send a deck that is not the active file's.
+  // Sending, unlike entering, needs no tab switch: sendFocusDeck takes the
+  // session and the markers this window shows for it, so it can send a deck
+  // that is not the active file's.
   const performSendFocusDeck = useCallback(
     (sessionId: string) => {
-      void sendFocusDeck(sessionId).then((r) =>
+      const decisions = decisionCountsBySession.get(sessionId)?.decisions ?? [];
+      void sendFocusDeck(sessionId, decisions).then((r) =>
         r.ok
           ? handleDeckSent(r.decided, r.skipped, sessionId)
           : showToast(`Send failed: ${r.error}`, 'error'),
       );
     },
-    [sendFocusDeck, handleDeckSent, showToast],
+    [sendFocusDeck, handleDeckSent, showToast, decisionCountsBySession],
   );
 
   // Shared by the two out-of-card send paths: the banner's Send now and the

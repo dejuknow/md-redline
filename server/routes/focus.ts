@@ -3,7 +3,11 @@ import type { Hono } from 'hono';
 import type {
   AskQuestion,
   AskReservation,
+  CarriedComment,
   DecidedDecision,
+  DecidedResult,
+  PendingAsk,
+  ReviewSession,
   ReviewSessionStore,
 } from '../review-sessions';
 import type { ReviewSessionRoutesDeps } from './review-sessions';
@@ -14,13 +18,21 @@ import {
   stripInlineFormatting,
   transformCommentMarkers,
 } from '../../src/lib/comment-parser';
+import { compactSentDecisions } from '../../src/lib/decision-records';
+import {
+  computeUserRepliedLast,
+  isAgentReply,
+  isCommentSent,
+} from '../../src/lib/answered-comments';
 import {
   decisionVerdict,
+  getEffectiveStatus,
   verdictLabel,
   isDecision,
   type DecisionSpec,
   type DecisionStakes,
   type MdComment,
+  type Verdict,
 } from '../../src/types';
 
 const MAX_DECISIONS = 30;
@@ -382,44 +394,223 @@ export function registerFocusRoutes(
 
   app.post('/api/review-sessions/:id/decisions/send', async (c) => {
     const id = c.req.param('id');
-    if (!reviewSessions.getSession(id)) return c.json({ error: 'Session not found' }, 404);
-    const ask = reviewSessions.getPendingAsks(id).find((a) => a.kind === 'focus');
-    if (!ask) return c.json({ error: 'No pending deck' }, 404);
-    const filePath = ask.questions[0].filePath;
-
-    let decisions: DecidedDecision[] = [];
+    const session = reviewSessions.getSession(id);
+    if (!session) return c.json({ error: 'Session not found' }, 404);
+    let body: { askId?: unknown; expected?: unknown };
     try {
-      // Read and clear under one lock so a verdict written between the read
-      // and the clear cannot be reported one way and stored another.
+      body = await c.req.json();
+    } catch {
+      return c.json({ error: 'Invalid JSON body' }, 400);
+    }
+    if (typeof body.askId !== 'string' || body.askId.length === 0)
+      return c.json({ error: 'askId must be a non-empty string' }, 400);
+    const askId = body.askId;
+
+    // A repeat of a send that already went out answers with its counts.
+    const settled = reviewSessions.getSettledAsk(id, askId);
+    if (settled?.status === 'decided') return c.json({ ok: true, ...deckCounts(settled) });
+    const ask = reviewSessions
+      .getPendingAsks(id)
+      .find((a) => a.askId === askId && a.kind === 'focus');
+    if (!ask) return c.json({ error: 'that deck is no longer pending' }, 409);
+    if (reviewSessions.isSending(askId))
+      return c.json({ error: 'that deck is already being sent', retry: true }, 409);
+
+    const expected = parseExpected(body.expected, ask);
+    if (typeof expected === 'string') return c.json({ error: expected }, 400);
+
+    if (!reviewSessions.beginSend(id, askId))
+      return c.json({ error: 'that deck is no longer pending' }, 409);
+    // From here every way out settles or cancels the send, which also lets a
+    // close that waited on it run.
+    const filePath = ask.questions[0].filePath;
+    const questionIds = ask.questions.map((q) => q.commentId);
+    let mismatch = false;
+    let wrote = false;
+    try {
       const { original, updated } = await transformFile(filePath, (current) => {
-        decisions = buildDecidedResult(ask.questions, parseComments(current).comments);
-        const ids = new Set(ask.questions.map((q) => q.commentId));
-        // Stamp sentAt as the flag clears: every other way a deck ends also
-        // clears expectsReply, so this is what lets the rail say "Sent"
-        // rather than "the review ended first".
+        mismatch = false;
+        const comments = parseComments(current).comments;
+        // What the reader sent must be what is on disk, card by card: a save
+        // still in flight, or an answer from another tab, means the reader
+        // did not see what would be delivered.
+        if (!matchesDisk(expected, comments)) {
+          mismatch = true;
+          return null;
+        }
         const sentAt = new Date().toISOString();
-        return transformCommentMarkers(current, (cm) => {
-          if (!cm?.id || !ids.has(cm.id) || !cm.expectsReply) return { type: 'keep' };
-          const cleared = { ...cm };
-          delete cleared.expectsReply;
-          if (cleared.decision && typeof cleared.decision === 'object') {
-            cleared.decision = { ...cleared.decision, sentAt };
-          }
-          return { type: 'replace', comment: cleared };
+        const carried = carriedComments(comments, ask, session.id, reviewSessions);
+        const result: DecidedResult = {
+          status: 'decided',
+          decisions: buildDecidedResult(ask.questions, comments),
+          comments: carried.comments,
+        };
+        // Saved before the file changes, so a restart in between replays
+        // exactly this result, or finds the file untouched and offers the deck
+        // again. A failed save throws: nothing is written.
+        reviewSessions.recordSendResult(askId, {
+          result,
+          sentAt,
+          sentCommentIds: carried.commentIds,
+          sentReplyIds: carried.replyKeys,
         });
+        reviewSessions.persistNow();
+        return compactSentDecisions(current, questionIds, sentAt);
       });
-      if (updated !== null && updated !== original) notifyFileChanged(filePath);
+      wrote = updated !== null && updated !== original;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'read failed';
-      return c.json({ error: `could not read the deck: ${msg}` }, 500);
+      reviewSessions.cancelSend(askId);
+      const msg = err instanceof Error ? err.message : 'write failed';
+      console.warn(`[focus] deck ${askId} send failed: ${msg}`);
+      return c.json({ error: `could not send the deck: ${msg}` }, 500);
     }
-    if (!reviewSessions.resolveDecisions(id, ask.askId, decisions)) {
-      return c.json({ error: 'deck already resolved' }, 409);
+    if (mismatch) {
+      reviewSessions.cancelSend(askId);
+      return c.json({ error: 'answers still saving', retry: true }, 409);
     }
-    const skipped = decisions.filter((d) => 'skipped' in d.verdict).length;
-    console.log(
-      `[focus] deck ${ask.askId} sent: ${decisions.length - skipped} decided, ${skipped} skipped`,
-    );
-    return c.json({ ok: true, decided: decisions.length - skipped, skipped });
+    if (wrote) notifyFileChanged(filePath);
+    const result = reviewSessions.settleSend(askId);
+    if (!result) return c.json({ error: 'that deck is no longer pending' }, 409);
+    const counts = deckCounts(result);
+    console.log(`[focus] deck ${askId} sent: ${counts.decided} decided, ${counts.skipped} skipped`);
+    return c.json({ ok: true, ...counts });
   });
+}
+
+function deckCounts(result: DecidedResult): { decided: number; skipped: number } {
+  const skipped = result.decisions.filter((d) => 'skipped' in d.verdict).length;
+  return { decided: result.decisions.length - skipped, skipped };
+}
+
+interface ExpectedAnswer {
+  commentId: string;
+  verdict: Verdict | null;
+  note: string;
+}
+
+function parseVerdict(v: unknown): Verdict | null | undefined {
+  if (v === null) return null;
+  if (typeof v !== 'object') return undefined;
+  const o = v as Record<string, unknown>;
+  if (o.discuss === true && o.option === undefined) return { discuss: true };
+  if (Number.isInteger(o.option) && (o.option as number) >= 0) {
+    if (o.label !== undefined && typeof o.label !== 'string') return undefined;
+    return { option: o.option as number, label: (o.label as string | undefined) ?? '' };
+  }
+  return undefined;
+}
+
+/**
+ * The reader's complete answer map for the deck: exactly one entry per
+ * question, `verdict: null` for a card they saw unanswered.
+ */
+function parseExpected(raw: unknown, ask: PendingAsk): ExpectedAnswer[] | string {
+  if (!Array.isArray(raw)) return 'expected must be an array';
+  const ids = new Set(ask.questions.map((q) => q.commentId));
+  const seen = new Set<string>();
+  const out: ExpectedAnswer[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const e = raw[i] as Record<string, unknown> | null;
+    if (typeof e !== 'object' || e === null || typeof e.commentId !== 'string')
+      return `expected[${i}].commentId must be a string`;
+    if (!ids.has(e.commentId)) return `expected[${i}]: unknown commentId ${e.commentId}`;
+    if (seen.has(e.commentId)) return `expected[${i}]: duplicate commentId ${e.commentId}`;
+    seen.add(e.commentId);
+    const verdict = parseVerdict(e.verdict);
+    if (verdict === undefined) return `expected[${i}].verdict must be a verdict or null`;
+    if (e.note !== undefined && typeof e.note !== 'string')
+      return `expected[${i}].note must be a string`;
+    out.push({ commentId: e.commentId, verdict, note: (e.note as string | undefined) ?? '' });
+  }
+  for (const id of ids) if (!seen.has(id)) return `expected is missing commentId ${id}`;
+  if (out.every((e) => e.verdict === null)) return 'nothing to send';
+  return out;
+}
+
+/**
+ * Every expected answer equals the marker on disk: verdict kind, option
+ * index, the label the reader picked and the trimmed note. A card expected
+ * unanswered must have no verdict on disk. A missing or malformed marker
+ * has no verdict.
+ */
+function matchesDisk(expected: ExpectedAnswer[], comments: MdComment[]): boolean {
+  return expected.every((e) => {
+    const marker = comments.find((c) => c.id === e.commentId);
+    const disk = marker && isDecision(marker) ? decisionVerdict(marker) : null;
+    if (e.verdict === null || disk === null) return e.verdict === null && disk === null;
+    if (e.note.trim() !== disk.note.trim()) return false;
+    if ('discuss' in e.verdict || 'discuss' in disk.verdict)
+      return 'discuss' in e.verdict && 'discuss' in disk.verdict;
+    const spec = (marker as MdComment & { decision: DecisionSpec }).decision;
+    return (
+      e.verdict.option === disk.verdict.option &&
+      verdictLabel(e.verdict, spec) === verdictLabel(disk.verdict, spec)
+    );
+  });
+}
+
+/**
+ * Comments the reader left in the deck's file while the deck was live, so
+ * they reach the agent with it: open, top-level, not the agent's, not a
+ * decision, written at or after the deck was posted, and not already sent.
+ * Also returns what to mark sent for them: the ids, and the key of each
+ * thread's last reader reply.
+ */
+function carriedComments(
+  comments: MdComment[],
+  ask: PendingAsk,
+  sessionId: string,
+  store: ReviewSessionStore,
+): { comments: CarriedComment[]; commentIds: string[]; replyKeys: string[] } {
+  const session: ReviewSession | undefined = store.getSession(sessionId);
+  const since = Date.parse(ask.createdAt);
+  const sentIds = new Set(session?.sentCommentIds ?? []);
+  const sentKeys = new Set(session?.sentReplyIds ?? []);
+  const repliedLast = computeUserRepliedLast(comments);
+  const out: CarriedComment[] = [];
+  const replyKeys: string[] = [];
+  for (const c of comments) {
+    if (c.agentInitiated === true || c.decision !== undefined || c.decided !== undefined) continue;
+    if (getEffectiveStatus(c) !== 'open') continue;
+    const at = Date.parse(c.timestamp);
+    if (!Number.isFinite(at) || !Number.isFinite(since) || at < since) continue;
+    if (isCommentSent(c.id, sentIds, sentKeys, repliedLast)) continue;
+    out.push({
+      commentId: c.id,
+      anchor: c.anchor,
+      text: c.text,
+      replies: (c.replies ?? [])
+        .filter((r) => !isAgentReply(r, c.author))
+        .map((r) => (typeof r.text === 'string' ? r.text : '')),
+    });
+    const key = repliedLast.get(c.id);
+    if (key) replyKeys.push(key);
+  }
+  return { comments: out, commentIds: out.map((c) => c.commentId), replyKeys };
+}
+
+/**
+ * After a restart, settle or reopen each deck whose send had stored its
+ * result. The file decides: if any of the deck's markers carries `decided`,
+ * the write happened and the stored result is delivered as is; otherwise the
+ * write never landed and the deck is pending again. Nothing is rebuilt from
+ * the markers.
+ */
+export async function reconcileRestoredSends(
+  store: ReviewSessionStore,
+  readFileText: (path: string) => Promise<string>,
+): Promise<void> {
+  for (const ask of store.listPendingAsks()) {
+    if (ask.kind !== 'focus' || !store.getSendRecord(ask.askId)) continue;
+    const ids = new Set(ask.questions.map((q) => q.commentId));
+    let written = false;
+    try {
+      const comments = parseComments(await readFileText(ask.questions[0].filePath)).comments;
+      written = comments.some((c) => ids.has(c.id) && c.decided !== undefined);
+    } catch (err) {
+      console.warn(`[focus] could not read the deck file for ${ask.askId} on restore:`, err);
+    }
+    if (written) store.settleSend(ask.askId);
+    else store.cancelSend(ask.askId);
+  }
 }

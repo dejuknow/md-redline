@@ -1,17 +1,54 @@
-import { describe, expect, it, beforeAll, afterAll, vi } from 'vitest';
+import { describe, expect, it, beforeAll, afterAll, afterEach, vi } from 'vitest';
 import { mkdtemp, readFile, realpath, rm, writeFile } from 'fs/promises';
+import { statSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { createAppFull } from '../index';
-import { buildDecidedResult } from './focus';
+import { buildDecidedResult, reconcileRestoredSends } from './focus';
 import {
+  addReply,
   insertComment,
   parseComments,
   setVerdict,
   transformCommentMarkers,
 } from '../../src/lib/comment-parser';
-import type { AskResult } from '../review-sessions';
-import type { MdComment } from '../../src/types';
+import { computeUserRepliedLast, isCommentSent } from '../../src/lib/answered-comments';
+import { ReviewSessionStore, type AskResult, type PersistedStoreState } from '../review-sessions';
+import type { MdComment, Verdict } from '../../src/types';
+
+// Seams around the server's file write and stat, so a test can hold a write
+// open, fail it, or order a stat against a later write. Hoisted because
+// vi.mock factories run before module-level declarations.
+const writeHook = vi.hoisted(() => ({
+  current: null as null | ((path: string, content: string) => Promise<void>),
+  after: null as null | (() => void),
+}));
+const statHook = vi.hoisted(() => ({
+  current: null as null | ((path: string) => Promise<void> | undefined),
+}));
+
+vi.mock('../fs-retry', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../fs-retry')>();
+  return {
+    ...actual,
+    atomicWriteFile: async (...args: Parameters<typeof actual.atomicWriteFile>) => {
+      await writeHook.current?.(String(args[0]), String(args[1]));
+      await actual.atomicWriteFile(...args);
+      writeHook.after?.();
+    },
+  };
+});
+
+vi.mock('fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fs/promises')>();
+  return {
+    ...actual,
+    stat: async (...args: Parameters<typeof actual.stat>) => {
+      await statHook.current?.(String(args[0]));
+      return actual.stat(...args);
+    },
+  };
+});
 
 let fakeHome: string;
 beforeAll(async () => {
@@ -507,6 +544,8 @@ describe('finish and agent-done while a close is held', () => {
 });
 
 describe('POST /api/review-sessions/:id/decisions/send', () => {
+  type Expected = Array<{ commentId: string; verdict: Verdict | null; note: string }>;
+
   async function deck() {
     const s = await setup();
     const res = await s.post({
@@ -519,60 +558,109 @@ describe('POST /api/review-sessions/:id/decisions/send', () => {
     });
     const { askId, commentIds } = (await res.json()) as { askId: string; commentIds: string[] };
     const waiter = s.reviewSessions.waitForAsk(askId)!;
-    const send = () =>
+    const send = (body: unknown) =>
       s.app.request(`/api/review-sessions/${s.sessionId}/decisions/send`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
       });
-    return { ...s, askId, commentIds, waiter, send };
+    // Q1 picks option 1 with a note, Q2 is Discuss, Q3 stays unanswered.
+    const answer = async () => {
+      let raw = await readFile(s.filePath, 'utf8');
+      raw = setVerdict(raw, commentIds[0], { option: 1, label: 'Raise' }, 'go to 5', 'Dennis');
+      raw = setVerdict(raw, commentIds[1], { discuss: true }, 'why optional?', 'Dennis');
+      await writeFile(s.filePath, raw, 'utf8');
+      return raw;
+    };
+    const expected: Expected = [
+      { commentId: commentIds[0], verdict: { option: 1, label: 'Raise' }, note: 'go to 5' },
+      { commentId: commentIds[1], verdict: { discuss: true }, note: 'why optional?' },
+      { commentId: commentIds[2], verdict: null, note: '' },
+    ];
+    const wait = () =>
+      s.app.request(`/api/review-sessions/${s.sessionId}/asks/${askId}/wait?timeout=30`);
+    return { ...s, askId, commentIds, waiter, send, answer, expected, wait };
   }
 
-  it('reports option, discuss, and skipped verdicts in deck order and clears expectsReply', async () => {
-    const { filePath, commentIds, waiter, send, reviewSessions, sessionId } = await deck();
-    let raw = await readFile(filePath, 'utf8');
-    raw = setVerdict(raw, commentIds[0], { option: 1, label: 'Raise' }, 'go to 5', 'Dennis');
-    raw = setVerdict(raw, commentIds[1], { discuss: true }, 'why optional?', 'Dennis');
-    await writeFile(filePath, raw, 'utf8');
+  /** Holds the next write of `path` until the returned `release` is called. */
+  function holdWrite(path: string) {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let reached!: () => void;
+    const hit = new Promise<void>((r) => (reached = r));
+    writeHook.current = async (p) => {
+      if (p !== path) return;
+      writeHook.current = null;
+      reached();
+      await gate;
+    };
+    return { hit, release };
+  }
 
-    const res = await send();
+  function failWrite(path: string) {
+    writeHook.current = async (p) => {
+      if (p !== path) return;
+      writeHook.current = null;
+      throw new Error('disk on fire');
+    };
+  }
+
+  afterEach(() => {
+    writeHook.current = null;
+  });
+
+  it('delivers the verdicts, compacts the markers and records the deck', async () => {
+    const { filePath, commentIds, waiter, send, answer, expected, reviewSessions, sessionId } =
+      await deck();
+    await answer();
+
+    const res = await send({
+      askId: (await reviewSessions.getPendingAsks(sessionId))[0].askId,
+      expected,
+    });
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ ok: true, decided: 2, skipped: 1 });
     const result = (await waiter) as Extract<AskResult, { status: 'decided' }>;
-    expect(result.status).toBe('decided');
-    expect(result.decisions).toEqual([
-      {
-        commentId: commentIds[0],
-        question: 'Q1',
-        verdict: { option: 1, label: 'Raise' },
-        note: 'go to 5',
-        matchesSuggestion: false,
-      },
-      {
-        commentId: commentIds[1],
-        question: 'Q2',
-        verdict: { discuss: true },
-        note: 'why optional?',
-      },
-      { commentId: commentIds[2], question: 'Q3', verdict: { skipped: true } },
-    ]);
+    expect(result).toEqual({
+      status: 'decided',
+      decisions: [
+        {
+          commentId: commentIds[0],
+          question: 'Q1',
+          verdict: { option: 1, label: 'Raise' },
+          note: 'go to 5',
+          matchesSuggestion: false,
+        },
+        {
+          commentId: commentIds[1],
+          question: 'Q2',
+          verdict: { discuss: true },
+          note: 'why optional?',
+        },
+        { commentId: commentIds[2], question: 'Q3', verdict: { skipped: true } },
+      ],
+      comments: [],
+    });
     const after = parseComments(await readFile(filePath, 'utf8')).comments;
-    expect(after.every((c) => c.expectsReply === undefined)).toBe(true);
-    expect(after.every((c) => c.decision !== undefined)).toBe(true);
-    // Every deck marker is stamped as sent, with one shared time.
-    const stamps = new Set(after.map((c) => c.decision?.sentAt));
-    expect(stamps.size).toBe(1);
-    expect(Number.isNaN(Date.parse([...stamps][0] ?? ''))).toBe(false);
-    // Marker order in the file follows anchor position in the document, not
-    // deck order, so look Q1's marker up by id rather than by array index.
-    const q1Marker = after.find((c) => c.id === commentIds[0]);
-    expect(q1Marker?.replies?.[0].verdict).toEqual({ option: 1, label: 'Raise' });
+    // The skipped decision had no replies, so it is gone; the others are compact threads.
+    expect(after.map((c) => c.id).sort()).toEqual([commentIds[0], commentIds[1]].sort());
+    for (const c of after) {
+      expect(c.decision).toBeUndefined();
+      expect(c.expectsReply).toBeUndefined();
+      expect(c.decided?.sentAt).toBeDefined();
+    }
+    const q1 = after.find((c) => c.id === commentIds[0])!;
+    expect(q1.status).toBe('resolved');
+    expect(q1.replies?.[0].text).toBe('Decided: Raise. go to 5');
     expect(reviewSessions.getPendingAsks(sessionId)).toEqual([]);
-    expect(reviewSessions.getSession(sessionId)?.status).toBe('open');
+    const session = reviewSessions.getSession(sessionId)!;
+    expect(session.status).toBe('open');
+    expect(session.lastDeck).toEqual({ sentAt: q1.decided!.sentAt, decided: 2, skipped: 1 });
   });
 
   it('reports a marker deleted by hand as skipped with reason removed', async () => {
-    const { filePath, commentIds, waiter, send } = await deck();
-    const raw = await readFile(filePath, 'utf8');
+    const { filePath, commentIds, waiter, send, answer, expected, askId } = await deck();
+    const raw = await answer();
     await writeFile(
       filePath,
       transformCommentMarkers(raw, (c) =>
@@ -580,7 +668,7 @@ describe('POST /api/review-sessions/:id/decisions/send', () => {
       ),
       'utf8',
     );
-    await send();
+    expect((await send({ askId, expected })).status).toBe(200);
     const result = (await waiter) as Extract<AskResult, { status: 'decided' }>;
     expect(result.decisions[2]).toEqual({
       commentId: commentIds[2],
@@ -589,30 +677,433 @@ describe('POST /api/review-sessions/:id/decisions/send', () => {
     });
   });
 
-  it('refuses the ask reply route and leaves the deck untouched', async () => {
-    // The inline-reply route resolves an ask with status 'reply' and strips
-    // its markers. A deck has to go out through /decisions/send, or the
-    // agent gets a shape it cannot read and the user loses the cards.
-    const { app, sessionId, askId, commentIds, filePath, reviewSessions } = await deck();
-    const before = await readFile(filePath, 'utf8');
-    const res = await app.request(`/api/review-sessions/${sessionId}/asks/${askId}/reply`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ replies: [{ commentId: commentIds[0], text: 'inline answer' }] }),
-    });
-    expect(res.status).toBe(409);
-    expect(((await res.json()) as { error: string }).error).toMatch(/decisions\/send/);
-    expect(await readFile(filePath, 'utf8')).toBe(before);
-    expect(reviewSessions.getPendingAsks(sessionId).map((a) => a.askId)).toEqual([askId]);
+  it('400 when askId is missing', async () => {
+    const { send, answer, expected } = await deck();
+    await answer();
+    const res = await send({ expected });
+    expect(res.status).toBe(400);
   });
 
-  it('returns 404 when the session has no pending deck', async () => {
-    const s = await setup();
-    const res = await s.app.request(`/api/review-sessions/${s.sessionId}/decisions/send`, {
+  it('400 for unknown, duplicate or missing ids', async () => {
+    const { send, answer, expected, askId, filePath } = await deck();
+    const raw = await answer();
+    const unknown = [...expected, { commentId: 'cmt_nope', verdict: null, note: '' }];
+    const dup = [...expected, expected[0]];
+    const missing = expected.slice(1);
+    for (const e of [unknown, dup, missing]) {
+      const res = await send({ askId, expected: e });
+      expect(res.status).toBe(400);
+    }
+    expect(await readFile(filePath, 'utf8')).toBe(raw);
+  });
+
+  it('expected with no answers is 400', async () => {
+    const { send, askId, commentIds, filePath, reviewSessions, sessionId } = await deck();
+    const before = await readFile(filePath, 'utf8');
+    const res = await send({
+      askId,
+      expected: commentIds.map((id) => ({ commentId: id, verdict: null, note: '' })),
+    });
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { error: string }).error).toBe('nothing to send');
+    expect(await readFile(filePath, 'utf8')).toBe(before);
+    expect(reviewSessions.getPendingAsks(sessionId)).toHaveLength(1);
+  });
+
+  it('409 when the askId names no pending deck', async () => {
+    const { send, answer, expected } = await deck();
+    await answer();
+    const res = await send({ askId: 'ask_nope', expected });
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { error: string }).error).toBe('that deck is no longer pending');
+  });
+
+  it('expected mismatch (a card answered in another tab that this tab saw unanswered): 409 retry, nothing written, ask still pending', async () => {
+    const { filePath, send, answer, expected, askId, commentIds, reviewSessions, sessionId } =
+      await deck();
+    let raw = await answer();
+    // Another tab answered Q3 after this tab built its payload.
+    raw = setVerdict(raw, commentIds[2], { option: 0, label: 'Keep' }, '', 'Dennis');
+    await writeFile(filePath, raw, 'utf8');
+    const res = await send({ askId, expected });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: 'answers still saving', retry: true });
+    expect(await readFile(filePath, 'utf8')).toBe(raw);
+    expect(reviewSessions.getPendingAsks(sessionId)).toHaveLength(1);
+    expect(reviewSessions.isSending(askId)).toBe(false);
+  });
+
+  it.each([
+    ['note', (e: Expected) => [{ ...e[0], note: 'go to 6' }, e[1], e[2]]],
+    ['label', (e: Expected) => [{ ...e[0], verdict: { option: 1, label: 'Lower' } }, e[1], e[2]]],
+    ['option', (e: Expected) => [{ ...e[0], verdict: { option: 0, label: 'Raise' } }, e[1], e[2]]],
+    ['kind', (e: Expected) => [e[0], { ...e[1], verdict: { option: 0, label: 'Keep' } }, e[2]]],
+    [
+      'a verdict the disk lacks',
+      (e: Expected) => [e[0], e[1], { ...e[2], verdict: { discuss: true } }],
+    ],
+  ] as const)('a %s that differs from disk is 409 retry', async (_n, mutate) => {
+    const { send, answer, expected, askId } = await deck();
+    await answer();
+    const res = await send({ askId, expected: mutate(expected) });
+    expect(res.status).toBe(409);
+  });
+
+  it('a note that differs only in surrounding whitespace matches', async () => {
+    const { send, answer, expected, askId } = await deck();
+    await answer();
+    const res = await send({
+      askId,
+      expected: [{ ...expected[0], note: '  go to 5 ' }, expected[1], expected[2]],
+    });
+    expect(res.status).toBe(200);
+  });
+
+  it('repeat send after success returns the same counts', async () => {
+    const { send, answer, expected, askId } = await deck();
+    await answer();
+    const first = await send({ askId, expected });
+    expect(await first.json()).toEqual({ ok: true, decided: 2, skipped: 1 });
+    const again = await send({ askId, expected });
+    expect(again.status).toBe(200);
+    expect(await again.json()).toEqual({ ok: true, decided: 2, skipped: 1 });
+  });
+
+  it('a re-poll during a slow write parks and gets decided', async () => {
+    const { filePath, send, answer, expected, askId, wait } = await deck();
+    await answer();
+    const held = holdWrite(filePath);
+    const sending = send({ askId, expected });
+    await held.hit;
+    const poll = Promise.resolve(wait());
+    // The poll must park, not answer pending or 404, while the write is held.
+    let polled = false;
+    void poll.then(() => (polled = true));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(polled).toBe(false);
+    held.release();
+    expect((await sending).status).toBe(200);
+    expect(await (await poll).json()).toMatchObject({ status: 'decided' });
+  });
+
+  it('release during the write is a no-op and the deck is delivered', async () => {
+    const { app, filePath, send, answer, expected, askId, sessionId, waiter } = await deck();
+    await answer();
+    const held = holdWrite(filePath);
+    const sending = send({ askId, expected });
+    await held.hit;
+    const rel = await app.request(`/api/review-sessions/${sessionId}/asks/${askId}/release`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
+      body: '{}',
     });
-    expect(res.status).toBe(404);
+    expect(rel.status).toBe(200);
+    expect(await rel.json()).toEqual({ sending: true });
+    held.release();
+    expect((await sending).status).toBe(200);
+    await expect(waiter).resolves.toMatchObject({ status: 'decided' });
+    const after = parseComments(await readFile(filePath, 'utf8')).comments;
+    expect(after.every((c) => c.decided !== undefined)).toBe(true);
+  });
+
+  it('End review during the write: delivered first, then the session closes', async () => {
+    const { app, filePath, send, answer, expected, askId, sessionId, reviewSessions, waiter } =
+      await deck();
+    await answer();
+    const held = holdWrite(filePath);
+    const sending = send({ askId, expected });
+    await held.hit;
+    const done = await app.request(`/api/review-sessions/${sessionId}/agent-done`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+    });
+    expect(done.status).toBe(200);
+    expect(reviewSessions.getSession(sessionId)?.status).toBe('open');
+    held.release();
+    expect((await sending).status).toBe(200);
+    await expect(waiter).resolves.toMatchObject({ status: 'decided' });
+    await vi.waitFor(() => expect(reviewSessions.getSession(sessionId)?.status).toBe('done'));
+    expect(reviewSessions.getSettledAsk(sessionId, askId)).toMatchObject({ status: 'decided' });
+    const after = parseComments(await readFile(filePath, 'utf8')).comments;
+    expect(after.every((c) => c.decided !== undefined)).toBe(true);
+  });
+
+  it('cancel during the write: delivered first, then the session aborts', async () => {
+    const { app, filePath, send, answer, expected, askId, sessionId, reviewSessions, waiter } =
+      await deck();
+    await answer();
+    const held = holdWrite(filePath);
+    const sending = send({ askId, expected });
+    await held.hit;
+    await app.request(`/api/review-sessions/${sessionId}/abort`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+    });
+    expect(reviewSessions.getSession(sessionId)?.status).toBe('open');
+    held.release();
+    expect((await sending).status).toBe(200);
+    await expect(waiter).resolves.toMatchObject({ status: 'decided' });
+    expect(reviewSessions.getSession(sessionId)?.status).toBe('aborted');
+  });
+
+  it('write failure: ask pending again, file unchanged', async () => {
+    const { filePath, send, answer, expected, askId, reviewSessions, sessionId } = await deck();
+    const raw = await answer();
+    failWrite(filePath);
+    const res = await send({ askId, expected });
+    expect(res.status).toBe(500);
+    expect(await readFile(filePath, 'utf8')).toBe(raw);
+    expect(reviewSessions.getPendingAsks(sessionId).map((a) => a.askId)).toEqual([askId]);
+    expect(reviewSessions.isSending(askId)).toBe(false);
+    expect(reviewSessions.getSendRecord(askId)).toBeNull();
+    // And it can be sent again.
+    expect((await send({ askId, expected })).status).toBe(200);
+  });
+
+  it('write failure with a deferred close: no_reply with that reason', async () => {
+    const { app, filePath, send, answer, expected, askId, sessionId, reviewSessions, waiter } =
+      await deck();
+    const raw = await answer();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let reached!: () => void;
+    const hit = new Promise<void>((r) => (reached = r));
+    writeHook.current = async (p) => {
+      if (p !== filePath) return;
+      writeHook.current = null;
+      reached();
+      await gate;
+      throw new Error('disk on fire');
+    };
+    const sending = send({ askId, expected });
+    await hit;
+    await app.request(`/api/review-sessions/${sessionId}/abort`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+    });
+    release();
+    expect((await sending).status).toBe(500);
+    await expect(waiter).resolves.toEqual({ status: 'no_reply', reason: 'cancelled' });
+    expect(reviewSessions.getSession(sessionId)?.status).toBe('aborted');
+    // The verdicts on disk were never compacted.
+    expect(parseComments(await readFile(filePath, 'utf8')).comments.map((c) => c.decided)).toEqual(
+      parseComments(raw).comments.map(() => undefined),
+    );
+  });
+
+  it('a failed persist writes nothing', async () => {
+    const { filePath, send, answer, expected, askId, reviewSessions, sessionId } = await deck();
+    const raw = await answer();
+    reviewSessions.setPersistNow(() => {
+      throw new Error('no space');
+    });
+    const res = await send({ askId, expected });
+    expect(res.status).toBe(500);
+    expect(await readFile(filePath, 'utf8')).toBe(raw);
+    expect(reviewSessions.getPendingAsks(sessionId).map((a) => a.askId)).toEqual([askId]);
+    expect(reviewSessions.getSendRecord(askId)).toBeNull();
+    reviewSessions.setPersistNow(null);
+  });
+
+  it('restart after the persist but before the file write: the ask is pending again', async () => {
+    const { filePath, send, answer, expected, askId, reviewSessions, sessionId } = await deck();
+    const raw = await answer();
+    let snapshot: PersistedStoreState | null = null;
+    reviewSessions.setPersistNow(() => {
+      snapshot = JSON.parse(JSON.stringify(reviewSessions.exportState()));
+    });
+    // The process "dies" in the write: the file never changes.
+    failWrite(filePath);
+    await send({ askId, expected });
+    expect(await readFile(filePath, 'utf8')).toBe(raw);
+    expect(snapshot).not.toBeNull();
+
+    const restarted = new ReviewSessionStore();
+    restarted.restoreState(snapshot!, { now: new Date(), savedAt: Date.now() });
+    expect(restarted.getSendRecord(askId)).not.toBeNull();
+    await reconcileRestoredSends(restarted, (p) => readFile(p, 'utf8'));
+    expect(restarted.getPendingAsks(sessionId).map((a) => a.askId)).toEqual([askId]);
+    expect(restarted.getSendRecord(askId)).toBeNull();
+    expect(restarted.getSettledAsk(sessionId, askId)).toBeUndefined();
+    restarted.dispose();
+  });
+
+  it('restart after the file write: settled with the stored result, byte-identical', async () => {
+    const { send, answer, expected, askId, reviewSessions, sessionId, waiter } = await deck();
+    await answer();
+    let snapshot: PersistedStoreState | null = null;
+    reviewSessions.setPersistNow(() => {
+      // Only the first persist (before the write); settleSend persists again.
+      snapshot ??= JSON.parse(JSON.stringify(reviewSessions.exportState()));
+    });
+    expect((await send({ askId, expected })).status).toBe(200);
+    const original = await waiter;
+
+    const restarted = new ReviewSessionStore();
+    restarted.restoreState(snapshot!, { now: new Date(), savedAt: Date.now() });
+    await reconcileRestoredSends(restarted, (p) => readFile(p, 'utf8'));
+    expect(restarted.getPendingAsks(sessionId)).toEqual([]);
+    expect(JSON.stringify(restarted.getSettledAsk(sessionId, askId))).toBe(
+      JSON.stringify(original),
+    );
+    expect(restarted.getSession(sessionId)?.lastDeck).toEqual(
+      reviewSessions.getSession(sessionId)?.lastDeck,
+    );
+    restarted.dispose();
+  });
+
+  describe('comments the reader left while deciding', () => {
+    async function withComments() {
+      const s = await deck();
+      const raw = await s.answer();
+      const createdAt = s.reviewSessions.getPendingAsks(s.sessionId)[0].createdAt;
+      const before = new Date(Date.parse(createdAt) - 1000).toISOString();
+      const stamp = (id: string, ts: string) => (cm: MdComment | null) =>
+        cm?.id === id
+          ? { type: 'replace' as const, comment: { ...cm, timestamp: ts } }
+          : { type: 'keep' as const };
+      let md = raw;
+      md = insertComment(
+        md,
+        'cap is 3 seats',
+        'Is 3 per org?',
+        'Dennis',
+        undefined,
+        undefined,
+        undefined,
+        'c_at',
+      );
+      md = transformCommentMarkers(md, stamp('c_at', createdAt));
+      md = addReply(md, 'c_at', 'per workspace, I mean', 'Dennis');
+      md = insertComment(
+        md,
+        'Invites are optional',
+        'Old note',
+        'Dennis',
+        undefined,
+        undefined,
+        undefined,
+        'c_old',
+      );
+      md = transformCommentMarkers(md, stamp('c_old', before));
+      md = insertComment(
+        md,
+        'Invites are optional',
+        'Agent note',
+        'Claude',
+        undefined,
+        undefined,
+        undefined,
+        'c_agent',
+        { agentInitiated: true },
+      );
+      md = insertComment(
+        md,
+        'Spec',
+        'Done already',
+        'Dennis',
+        undefined,
+        undefined,
+        undefined,
+        'c_resolved',
+      );
+      md = transformCommentMarkers(md, (cm) =>
+        cm?.id === 'c_resolved'
+          ? { type: 'replace', comment: { ...cm, status: 'resolved', resolved: true } }
+          : { type: 'keep' },
+      );
+      md = insertComment(
+        md,
+        'Spec',
+        'Already sent',
+        'Dennis',
+        undefined,
+        undefined,
+        undefined,
+        'c_sent',
+      );
+      await writeFile(s.filePath, md, 'utf8');
+      s.reviewSessions.markSent(s.sessionId, ['c_sent'], []);
+      return s;
+    }
+
+    it('carries open reader comments made since the deck, with their reply texts', async () => {
+      const { send, askId, expected, waiter } = await withComments();
+      expect((await send({ askId, expected })).status).toBe(200);
+      const result = (await waiter) as Extract<AskResult, { status: 'decided' }>;
+      expect(result.comments).toEqual([
+        {
+          commentId: 'c_at',
+          anchor: 'cap is 3 seats',
+          text: 'Is 3 per org?',
+          replies: ['per workspace, I mean'],
+        },
+      ]);
+    });
+
+    it('ordinary Send no longer offers a carried comment', async () => {
+      const { send, askId, expected, reviewSessions, sessionId, filePath } = await withComments();
+      expect((await send({ askId, expected })).status).toBe(200);
+      const session = reviewSessions.getSession(sessionId)!;
+      const comments = parseComments(await readFile(filePath, 'utf8')).comments;
+      const sent = isCommentSent(
+        'c_at',
+        new Set(session.sentCommentIds),
+        new Set(session.sentReplyIds),
+        computeUserRepliedLast(comments),
+      );
+      expect(sent).toBe(true);
+    });
+  });
+});
+
+describe('PUT /api/file', () => {
+  it('returns the mtime of its own write when another write follows it', async () => {
+    const { app, filePath } = await setup();
+    const put = (content: string) =>
+      app.request('/api/file', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ path: filePath, content }),
+      });
+    let mtimeA = 0;
+    let bWritten!: () => void;
+    const bDone = new Promise<void>((r) => (bWritten = r));
+    let pb: Promise<Response> | null = null;
+    writeHook.current = async (p, content) => {
+      if (p !== filePath) return;
+      if (content === 'A\n') {
+        // While A holds the lock, B queues behind it.
+        pb = Promise.resolve(put('B\n'));
+        writeHook.after = () => {
+          mtimeA = statSync(filePath).mtimeMs;
+          writeHook.after = null;
+          // The next stat of the file waits for B's write (or 300ms, when B
+          // is still queued behind this request's lock).
+          statHook.current = (target) => {
+            if (target !== filePath) return undefined;
+            statHook.current = null;
+            return Promise.race([bDone, new Promise<void>((r) => setTimeout(r, 300))]);
+          };
+        };
+      } else if (content === 'B\n') {
+        await new Promise((r) => setTimeout(r, 20));
+        writeHook.after = () => {
+          writeHook.after = null;
+          writeHook.current = null;
+          bWritten();
+        };
+      }
+    };
+    const resA = await put('A\n');
+    const bodyA = (await resA.json()) as { mtime: number };
+    await pb;
+    statHook.current = null;
+    expect(bodyA.mtime).toBe(mtimeA);
+    expect(statSync(filePath).mtimeMs).not.toBe(mtimeA);
   });
 });
 

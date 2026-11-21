@@ -491,7 +491,12 @@ async function until<T>(probe: () => Promise<T | null>, ceilingMs: number): Prom
             asks: Array<{ askId: string; kind?: string; commentIds: string[] }>;
           };
           const focus = body.asks.find((a) => a.kind === 'focus');
-          if (focus) return { sessionId: session.id, commentId: focus.commentIds[0] };
+          if (focus)
+            return {
+              sessionId: session.id,
+              askId: focus.askId,
+              commentId: focus.commentIds[0],
+            };
         }
         return null;
       }, 20_000);
@@ -513,6 +518,12 @@ async function until<T>(probe: () => Promise<T | null>, ceilingMs: number): Prom
       const send = await api(`/api/review-sessions/${ask!.sessionId}/decisions/send`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          askId: ask!.askId,
+          expected: [
+            { commentId: ask!.commentId, verdict: { option: 1, label: 'Raise' }, note: 'go to 5' },
+          ],
+        }),
       });
       expect(send.status).toBe(200);
 
@@ -534,9 +545,10 @@ async function until<T>(probe: () => Promise<T | null>, ceilingMs: number): Prom
       expect(text).toContain('"option": 1');
       expect(text).toContain('"label": "Raise"');
       expect(text).toContain('"note": "go to 5"');
-      // The marker keeps the user's verdict and stops being pending.
+      // The marker keeps the user's verdict, compacted into a sent record.
       const onDisk = readFileSync(file, 'utf8');
       expect(onDisk).toContain('"verdict":{"option":1,"label":"Raise"}');
+      expect(onDisk).toContain('"decided":{');
       expect(onDisk).not.toContain('"expectsReply":true');
     } finally {
       child.kill();

@@ -211,6 +211,113 @@ describe('loadPersistedState', () => {
     expect(result).toEqual({ state, savedAt: now.getTime() });
   });
 
+  it('round-trips a deck being sent, its stored result, lastDeck and carried comments', async () => {
+    const path = join(testDir, 'sessions-sending.json');
+    const result = {
+      status: 'decided' as const,
+      decisions: [
+        {
+          commentId: 'd1',
+          question: 'Cap at 3?',
+          verdict: { option: 0, label: 'Keep' },
+          matchesSuggestion: true,
+        },
+      ],
+      comments: [{ commentId: 'c1', anchor: 'cap', text: 'Why 3?', replies: ['really'] }],
+    };
+    const state: PersistedStoreState = {
+      sessions: [
+        makeSession({ lastDeck: { sentAt: '2026-11-20T10:00:00.000Z', decided: 1, skipped: 0 } }),
+      ],
+      pendingAsks: [
+        {
+          askId: 'ask_deck',
+          sessionId: 'rev_abc',
+          kind: 'focus',
+          questions: [{ commentId: 'd1', filePath: '/a.md', anchor: 'x', text: 'Cap at 3?' }],
+          createdAt: '2026-11-20T09:00:00.000Z',
+          sending: true,
+          sendResult: {
+            result,
+            sentAt: '2026-11-20T10:00:00.000Z',
+            sentCommentIds: ['c1'],
+            sentReplyIds: ['r1~x'],
+          },
+        },
+      ],
+      settledAsks: [{ askId: 'ask_old', sessionId: 'rev_abc', result, at: Date.now() }],
+    };
+    const now = new Date();
+    await writeRawFile(path, { version: 1, savedAt: now.getTime(), ...state });
+    expect(await loadPersistedState(path, now)).toEqual({ state, savedAt: now.getTime() });
+  });
+
+  it.each([
+    ['sending', { sending: 'yes' }],
+    ['sendResult', { sendResult: { result: { status: 'nope' } } }],
+    [
+      'sendResult ids',
+      {
+        sendResult: {
+          result: { status: 'decided', decisions: [] },
+          sentAt: 'x',
+          sentCommentIds: [1],
+          sentReplyIds: [],
+        },
+      },
+    ],
+  ])('rejects a pending ask with a malformed %s', async (_n, extra) => {
+    const path = join(testDir, 'sessions-bad-send.json');
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const now = new Date();
+    await writeRawFile(path, {
+      version: 1,
+      savedAt: now.getTime(),
+      sessions: [makeSession()],
+      pendingAsks: [
+        {
+          askId: 'ask_deck',
+          sessionId: 'rev_abc',
+          kind: 'focus',
+          questions: [],
+          ...extra,
+        },
+      ],
+      settledAsks: [],
+    });
+    expect(await loadPersistedState(path, now)).toBeNull();
+  });
+
+  it('rejects a malformed lastDeck or carried comments list', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const now = new Date();
+    const badDeck = join(testDir, 'bad-deck.json');
+    await writeRawFile(badDeck, {
+      version: 1,
+      savedAt: now.getTime(),
+      sessions: [makeSession({ lastDeck: { sentAt: 1 } as never })],
+      pendingAsks: [],
+      settledAsks: [],
+    });
+    expect(await loadPersistedState(badDeck, now)).toBeNull();
+    const badComments = join(testDir, 'bad-comments.json');
+    await writeRawFile(badComments, {
+      version: 1,
+      savedAt: now.getTime(),
+      sessions: [makeSession()],
+      pendingAsks: [],
+      settledAsks: [
+        {
+          askId: 'a',
+          sessionId: 'rev_abc',
+          result: { status: 'decided', decisions: [], comments: [{ commentId: 'c1' }] },
+          at: now.getTime(),
+        },
+      ],
+    });
+    expect(await loadPersistedState(badComments, now)).toBeNull();
+  });
+
   it('ignores a file whose savedAt is older than the restore window', async () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const path = join(testDir, 'sessions-1.json');
@@ -395,6 +502,21 @@ describe('createSessionSaver', () => {
 
     expect(() => saver.flushSync()).not.toThrow();
     expect(warnSpy).toHaveBeenCalledOnce();
+  });
+
+  it('flushSyncOrThrow writes immediately and throws when the write fails', () => {
+    const okPath = join(testDir, 'sessions-ok.json');
+    const ok = createSessionSaver({ path: okPath, getState: emptyState });
+    ok.flushSyncOrThrow();
+    expect(existsSync(okPath)).toBe(true);
+
+    const blockerFile = join(testDir, 'blocker2');
+    writeFileSync(blockerFile, 'not a directory');
+    const bad = createSessionSaver({
+      path: join(blockerFile, 'nested', 'sessions-1.json'),
+      getState: emptyState,
+    });
+    expect(() => bad.flushSyncOrThrow()).toThrow();
   });
 
   it('creates the directory at 0700 and the file at 0600 (POSIX only)', () => {

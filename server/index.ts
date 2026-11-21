@@ -25,7 +25,7 @@ import { atomicWriteFile } from './fs-retry';
 import { injectSvgDimensions } from './svg-dimensions';
 import { ReviewSessionStore, type PendingAsk } from './review-sessions';
 import { deliverInlineAskReplies, registerReviewSessionRoutes } from './routes/review-sessions';
-import { registerFocusRoutes } from './routes/focus';
+import { reconcileRestoredSends, registerFocusRoutes } from './routes/focus';
 import { BaselineStore } from './baselines';
 import { registerBaselineRoutes } from './routes/baselines';
 import {
@@ -892,6 +892,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
       const commentCount = (body.content.match(/@comment\{/g) ?? []).length;
       const prevLock = writeLocks.get(resolved) ?? Promise.resolve();
       let conflictResponse: Response | null = null;
+      let writtenMtime = 0;
       const currentWrite = prevLock
         // Settle, don't succeed. See withFileLock. A save that queued behind
         // a failing one used to inherit its rejection and answer 500 without
@@ -924,6 +925,10 @@ export function createAppFull(options: CreateAppOptions = {}) {
           }
 
           await atomicWriteFile(resolved, body.content);
+          // Read under the lock: once it is released a later write (a deck
+          // send's compaction, an agent comment) can land, and its mtime must
+          // not be reported as this save's.
+          writtenMtime = (await stat(resolved)).mtimeMs;
           lastWrittenContent.set(resolved, body.content);
           // LRU eviction: cap cache size to prevent unbounded memory growth
           if (lastWrittenContent.size > MAX_WRITTEN_CACHE) {
@@ -959,8 +964,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
       } catch (err) {
         console.warn(`[review-session] inline-reply sweep after save failed for ${resolved}:`, err);
       }
-      const newStat = await stat(resolved);
-      return c.json({ success: true, path: resolved, mtime: newStat.mtimeMs });
+      return c.json({ success: true, path: resolved, mtime: writtenMtime });
     } catch (err) {
       if (err instanceof Error && err.message.startsWith('Access denied')) {
         return c.json({ error: err.message }, 403);
@@ -1718,6 +1722,9 @@ if (isMainModule) {
           try {
             reviewSessions.restoreState(loaded.state, { now: new Date(), savedAt: loaded.savedAt });
             restored = true;
+            // A deck send cut short by the restart: settled if its markers were
+            // written, pending again if not.
+            await reconcileRestoredSends(reviewSessions, (p) => readFile(p, 'utf-8'));
           } catch (err) {
             // A file that passed the shape check but still can't be
             // restored must not keep the server from starting.
@@ -1745,6 +1752,7 @@ if (isMainModule) {
           getState: () => reviewSessions.exportState(),
         });
         reviewSessions.setOnChange(saver.schedule);
+        reviewSessions.setPersistNow(saver.flushSyncOrThrow);
         if (restored) {
           // Heartbeats are now part of what gets saved, and restoreState
           // just shifted every session's clock by the downtime; writing

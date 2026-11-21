@@ -147,7 +147,17 @@ function isPersistedSession(value: unknown): boolean {
     isTerminalReason(value.terminalReason) &&
     isNullableString(value.terminalAt) &&
     isReviewResult(value.terminalResult) &&
-    isQueuedBatch(value.queuedBatch)
+    isQueuedBatch(value.queuedBatch) &&
+    (value.lastDeck === undefined || isLastDeck(value.lastDeck))
+  );
+}
+
+function isLastDeck(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value.sentAt === 'string' &&
+    typeof value.decided === 'number' &&
+    typeof value.skipped === 'number'
   );
 }
 
@@ -171,7 +181,31 @@ function isPendingAsk(value: unknown): boolean {
     (value.kind === undefined || value.kind === 'ask' || value.kind === 'focus') &&
     (value.createdAt === undefined || typeof value.createdAt === 'string') &&
     Array.isArray(value.questions) &&
-    value.questions.every(isAskQuestion)
+    value.questions.every(isAskQuestion) &&
+    (value.sending === undefined || typeof value.sending === 'boolean') &&
+    (value.sendResult === undefined || isSendRecord(value.sendResult))
+  );
+}
+
+/** A deck send's stored result (SendRecord), saved before the file write. */
+function isSendRecord(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    isAskResult(value.result) &&
+    value.result.status === 'decided' &&
+    typeof value.sentAt === 'string' &&
+    isStringArray(value.sentCommentIds) &&
+    isStringArray(value.sentReplyIds)
+  );
+}
+
+function isCarriedComment(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value.commentId === 'string' &&
+    typeof value.anchor === 'string' &&
+    typeof value.text === 'string' &&
+    isStringArray(value.replies)
   );
 }
 
@@ -198,8 +232,11 @@ function isAskResult(value: unknown): value is AskResult {
           typeof d.commentId === 'string' &&
           typeof d.question === 'string' &&
           isRecord(d.verdict) &&
-          (d.note === undefined || typeof d.note === 'string'),
-      )
+          (d.note === undefined || typeof d.note === 'string') &&
+          (d.matchesSuggestion === undefined || typeof d.matchesSuggestion === 'boolean'),
+      ) &&
+      (value.comments === undefined ||
+        (Array.isArray(value.comments) && value.comments.every(isCarriedComment)))
     );
   }
   return false;
@@ -317,6 +354,12 @@ export interface SessionSaver {
    * may not survive long enough for an async write (or a setTimeout) to
    * run. Never throws. */
   flushSync(): void;
+  /**
+   * flushSync for a caller that must know the state reached disk (a deck
+   * send saves its result before writing the file): same ordering, but a
+   * failed write throws instead of being logged.
+   */
+  flushSyncOrThrow(): void;
 }
 
 /**
@@ -395,6 +438,16 @@ export function createSessionSaver(opts: {
     }
   }
 
+  function flushSyncOrThrow(): void {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    const mySeq = ++seq;
+    writeSyncNow(path, getState());
+    lastCompletedSeq = Math.max(lastCompletedSeq, mySeq);
+  }
+
   return {
     schedule() {
       if (timer) clearTimeout(timer);
@@ -410,20 +463,16 @@ export function createSessionSaver(opts: {
     },
 
     flushSync() {
-      if (timer) {
-        clearTimeout(timer);
-        timer = null;
-      }
-      const mySeq = ++seq;
       try {
-        writeSyncNow(path, getState());
-        lastCompletedSeq = Math.max(lastCompletedSeq, mySeq);
+        flushSyncOrThrow();
       } catch (err) {
         // The shutdown path that called this must still exit; losing the
         // last few hundred ms of state is far better than hanging on exit.
         console.warn(`[session-persistence] failed to flush sessions to ${path}:`, err);
       }
     },
+
+    flushSyncOrThrow,
   };
 }
 

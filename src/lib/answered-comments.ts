@@ -110,7 +110,7 @@ export function effectiveSentCommentIds(
  * colleague's reply, or the reader's own after a rename, for an agent's.
  * Replies written before the stamp existed fall back to that comparison.
  */
-function isAgentReply(
+export function isAgentReply(
   reply: NonNullable<MdComment['replies']>[number],
   commentAuthor: string,
 ): boolean {
