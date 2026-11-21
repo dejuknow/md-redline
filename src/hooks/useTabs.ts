@@ -601,6 +601,25 @@ export function useTabs(options?: {
     [updateTab, onSaveError],
   );
 
+  /**
+   * Resolves once every save queued so far, and any queued while waiting, has
+   * finished. Fails with the tab's error when the last save of `path` did not
+   * land, so a caller about to act on what is on disk knows it is not there.
+   */
+  const flushSaves = useCallback(
+    async (path: string): Promise<{ ok: true } | { ok: false; error: string }> => {
+      let tail: Promise<void>;
+      do {
+        tail = saveQueueRef.current;
+        await tail;
+      } while (tail !== saveQueueRef.current);
+      const key = findTabKey(tabDataRef.current, path) ?? path;
+      const error = tabDataRef.current.get(key)?.error;
+      return error ? { ok: false, error } : { ok: true };
+    },
+    [],
+  );
+
   const saveFile = useCallback(
     (content: string) => {
       if (!activeFilePath) return;
@@ -726,6 +745,7 @@ export function useTabs(options?: {
     saveFileAt,
     getSaveState,
     whenSaved,
+    flushSaves,
     getTabSnapshot,
     reloadFile,
     retryAllAccessDenied,

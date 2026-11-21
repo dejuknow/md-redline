@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type MutableRefObject } from 'react';
 import type { DecisionSpec, MdComment } from '../types';
 import { decisionVerdict, verdictLabel } from '../types';
 import { STAKES_LABEL } from '../lib/decisions';
@@ -19,6 +19,13 @@ export interface DecisionCardProps {
   onSkip: () => void;
   canPrev: boolean;
   canNext: boolean;
+  /** While a send is in flight: no picks, no note edits, no navigation. */
+  frozen?: boolean;
+  /**
+   * Set to this card's note commit while it is shown: the same write as
+   * leaving the note field, so a send can take a note still being typed.
+   */
+  noteCommitRef?: MutableRefObject<(() => void) | null>;
 }
 
 const STAKES_CLASS: Record<DecisionSpec['stakes'], string> = {
@@ -39,6 +46,7 @@ function ChoiceRow({
   ariaLabel,
   onClick,
   dataAttrs,
+  disabled,
 }: {
   keyLabel: string;
   checked: boolean;
@@ -48,6 +56,7 @@ function ChoiceRow({
   ariaLabel?: string;
   onClick: () => void;
   dataAttrs: Record<string, string | number>;
+  disabled?: boolean;
 }) {
   return (
     <button
@@ -56,6 +65,7 @@ function ChoiceRow({
       aria-checked={checked}
       aria-label={ariaLabel}
       onClick={onClick}
+      disabled={disabled}
       {...dataAttrs}
       className={`flex items-start gap-4 rounded-xl border px-4 py-3.5 text-left transition-colors ${
         checked
@@ -112,6 +122,8 @@ export function DecisionCard({
   onSkip,
   canPrev,
   canNext,
+  frozen = false,
+  noteCommitRef,
 }: DecisionCardProps) {
   const spec = decision.decision;
   const stored = decisionVerdict(decision);
@@ -150,6 +162,15 @@ export function DecisionCard({
       onPick(stored.verdict.option, verdictLabel(stored.verdict, spec) ?? '', note);
     } else onDiscuss(note);
   };
+
+  // Re-registered after every render so the commit sees the latest note.
+  useEffect(() => {
+    if (!noteCommitRef) return;
+    noteCommitRef.current = persistNote;
+    return () => {
+      if (noteCommitRef.current === persistNote) noteCommitRef.current = null;
+    };
+  });
 
   return (
     <div
@@ -202,6 +223,7 @@ export function DecisionCard({
             detail={o.detail}
             onClick={() => onPick(i, o.label, note)}
             dataAttrs={{ 'data-decision-option': i }}
+            disabled={frozen}
           />
         ))}
         <ChoiceRow
@@ -212,6 +234,7 @@ export function DecisionCard({
           ariaLabel="Discuss"
           onClick={chooseDiscuss}
           dataAttrs={{ 'data-decision-discuss': '' }}
+          disabled={frozen}
         />
       </div>
 
@@ -222,6 +245,7 @@ export function DecisionCard({
           data-decision-note
           rows={3}
           value={note}
+          readOnly={frozen}
           aria-label="Add a note for the agent"
           placeholder={
             discussing
@@ -237,7 +261,7 @@ export function DecisionCard({
           }}
           onBlur={persistNote}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !frozen) {
               e.preventDefault();
               persistNote();
               onNext();
@@ -259,7 +283,7 @@ export function DecisionCard({
           type="button"
           data-decision-prev
           onClick={onPrev}
-          disabled={!canPrev}
+          disabled={frozen || !canPrev}
           className="rounded-lg px-3 py-2 text-sm font-medium text-content-secondary hover:bg-surface-raised hover:text-content disabled:opacity-40 disabled:hover:bg-transparent"
         >
           Prev
@@ -269,7 +293,8 @@ export function DecisionCard({
             type="button"
             data-decision-skip
             onClick={onSkip}
-            className="rounded-lg px-3 py-2 text-sm font-medium text-content-secondary hover:bg-surface-raised hover:text-content"
+            disabled={frozen}
+            className="rounded-lg px-3 py-2 text-sm font-medium text-content-secondary hover:bg-surface-raised hover:text-content disabled:opacity-40 disabled:hover:bg-transparent"
           >
             Skip
           </button>
@@ -277,7 +302,7 @@ export function DecisionCard({
             type="button"
             data-decision-next
             onClick={onNext}
-            disabled={!canNext}
+            disabled={frozen || !canNext}
             className="rounded-lg bg-primary px-5 py-2 text-sm font-semibold text-on-primary hover:bg-primary-hover disabled:opacity-40"
           >
             Next

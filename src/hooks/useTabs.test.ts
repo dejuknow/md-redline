@@ -490,3 +490,98 @@ describe('useTabs save state', () => {
     expect(result.current.getSaveState(path)).toBe('failed');
   });
 });
+
+describe('useTabs: flushSaves', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  /** GET answers at once; each PUT waits until the test releases it. */
+  function stubHeldSaves() {
+    const held: Array<{ body: { content: string }; release: (status?: number) => void }> = [];
+    const fetchMock = vi.fn(async (url: string, init?: { method?: string; body?: string }) => {
+      if (init?.method === 'PUT') {
+        const body = JSON.parse(init.body ?? '{}') as { content: string };
+        const status = await new Promise<number>((resolve) => {
+          held.push({ body, release: (s = 200) => resolve(s) });
+        });
+        return {
+          ok: status === 200,
+          status,
+          text: async () =>
+            JSON.stringify(status === 200 ? { mtime: 2 } : { error: 'File was modified' }),
+        } as unknown as Response;
+      }
+      const path = decodeURIComponent(String(url).split('path=')[1] ?? '');
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ path, content: '# loaded\n', mtime: 1 }),
+      } as unknown as Response;
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    return held;
+  }
+
+  async function settle() {
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+  }
+
+  it('waits for a save queued during the flush', async () => {
+    const held = stubHeldSaves();
+    const { result } = renderHook(() => useTabs());
+    await act(async () => {
+      await result.current.openTab('/notes.md');
+    });
+
+    let flushed: unknown = null;
+    await act(async () => {
+      result.current.saveFileAt('/notes.md', 'one');
+      void result.current.flushSaves('/notes.md').then((r) => (flushed = r));
+      await settle();
+    });
+    expect(held).toHaveLength(1);
+
+    // A second save lands while the flush is waiting on the first.
+    await act(async () => {
+      result.current.saveFileAt('/notes.md', 'two');
+      held[0].release();
+      await settle();
+    });
+    expect(flushed).toBeNull();
+    expect(held).toHaveLength(2);
+    expect(held[1].body.content).toBe('two');
+
+    await act(async () => {
+      held[1].release();
+      await settle();
+    });
+    expect(flushed).toEqual({ ok: true });
+  });
+
+  it('fails with the tab error when the last save failed', async () => {
+    const held = stubHeldSaves();
+    const { result } = renderHook(() => useTabs());
+    await act(async () => {
+      await result.current.openTab('/notes.md');
+    });
+    let flushed: unknown = null;
+    await act(async () => {
+      result.current.saveFileAt('/notes.md', 'one');
+      void result.current.flushSaves('/notes.md').then((r) => (flushed = r));
+      await settle();
+      held[0].release(409);
+      await settle();
+    });
+    expect(flushed).toEqual({ ok: false, error: 'File was modified' });
+  });
+
+  it('answers at once with nothing queued', async () => {
+    stubHeldSaves();
+    const { result } = renderHook(() => useTabs());
+    await act(async () => {
+      await result.current.openTab('/notes.md');
+    });
+    await expect(result.current.flushSaves('/notes.md')).resolves.toEqual({ ok: true });
+  });
+});

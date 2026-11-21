@@ -246,4 +246,152 @@ test.describe('Focus', () => {
       .click();
     await expect(page.locator('[data-focus-deck]')).toBeVisible();
   });
+  test('a note typed then sent while its saves are still held arrives in the result', async ({
+    page,
+    request,
+    baseURL,
+  }) => {
+    fixtureDir = makeFixtureDir('held-save');
+    const file = resolve(fixtureDir, 'spec.md');
+    writeFileSync(file, DOC, 'utf8');
+    const create = await request.post(`${baseURL}/api/review-sessions`, {
+      data: { filePaths: [file], origin: 'agent' },
+    });
+    const { sessionId } = (await create.json()) as { sessionId: string };
+    const focus = await request.post(`${baseURL}/api/review-sessions/${sessionId}/focus`, {
+      data: {
+        filePath: file,
+        author: 'Claude',
+        decisions: [
+          {
+            anchor: 'capped at 3 seats',
+            question: 'Cap at 3?',
+            why: 'Only lever.',
+            stakes: 'blocks',
+            options: [{ label: 'Keep' }, { label: 'Raise' }],
+          },
+        ],
+      },
+    });
+    const { askId } = (await focus.json()) as { askId: string };
+    const waitPromise = request.get(
+      `${baseURL}/api/review-sessions/${sessionId}/asks/${askId}/wait`,
+    );
+
+    // Every save of the file is held for a while, longer than a send takes.
+    await page.route(
+      (url) => url.pathname === '/api/file',
+      async (route) => {
+        if (route.request().method() === 'PUT') await new Promise((r) => setTimeout(r, 2_500));
+        await route.continue();
+      },
+    );
+
+    await page.goto(`/?review=${encodeURIComponent(sessionId)}`);
+    await expect(page.locator('[data-focus-deck]')).toBeVisible({ timeout: 15_000 });
+    await page.keyboard.press('2');
+    await expect(page.getByRole('radio', { name: /Raise/ })).toBeChecked();
+    await page.locator('[data-decision-note]').fill('but make it 5');
+    // Leaving the field saves the note; that save queues behind the pick's.
+    await page.locator('[data-focus-progress]').click();
+    await page.getByRole('button', { name: 'Send 1 decision' }).click();
+
+    const waitRes = await waitPromise;
+    const result = (await waitRes.json()) as {
+      status: string;
+      decisions: Array<{ verdict: unknown; note?: string }>;
+    };
+    expect(result.status).toBe('decided');
+    expect(result.decisions[0].verdict).toEqual({ option: 1, label: 'Raise' });
+    expect(result.decisions[0].note).toBe('but make it 5');
+    await expect(page.locator('[data-focus-deck]')).toBeHidden();
+  });
+
+  test('two decks on one file: each row and card opens its own deck, and Send carries that deck', async ({
+    page,
+    request,
+    baseURL,
+  }) => {
+    fixtureDir = makeFixtureDir('two-decks');
+    const file = resolve(fixtureDir, 'spec.md');
+    writeFileSync(file, DOC, 'utf8');
+
+    const post = async (clientId: string, author: string, decision: Record<string, unknown>) => {
+      const create = await request.post(`${baseURL}/api/review-sessions`, {
+        data: { filePaths: [file], origin: 'agent', clientId },
+      });
+      const { sessionId } = (await create.json()) as { sessionId: string };
+      const res = await request.post(`${baseURL}/api/review-sessions/${sessionId}/focus`, {
+        data: { filePath: file, author, decisions: [decision] },
+      });
+      expect(res.status()).toBe(201);
+      const { askId } = (await res.json()) as { askId: string };
+      return { sessionId, askId };
+    };
+    // B is the older session, so it is not the one the file's "active
+    // session" picks: opening B has to follow the row or card, not the file.
+    const b = await post('agent-b', 'Codex', {
+      anchor: 'invite step is optional',
+      question: 'Require invites?',
+      why: 'Seeds teams.',
+      stakes: 'shapes',
+      options: [{ label: 'Optional' }, { label: 'Required' }],
+    });
+    const a = await post('agent-a', 'Claude', {
+      anchor: 'capped at 3 seats',
+      question: 'Cap at 3?',
+      why: 'Only lever.',
+      stakes: 'blocks',
+      options: [{ label: 'Keep' }, { label: 'Raise' }],
+    });
+    const waitB = request.get(`${baseURL}/api/review-sessions/${b.sessionId}/asks/${b.askId}/wait`);
+
+    await page.goto(`/?file=${encodeURIComponent(file)}`);
+    await expect(page.getByText('Codex is asking for your focus on 1 decision.')).toBeVisible({
+      timeout: 15_000,
+    });
+    await expect(page.getByText('Claude is asking for your focus on 1 decision.')).toBeVisible();
+
+    // From B's banner row.
+    await page.getByRole('button', { name: "Open Codex's decisions in focus" }).click();
+    await expect(page.locator('[data-focus-deck]')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Require invites?' })).toBeVisible();
+    await page.keyboard.press(withMod('.'));
+    await expect(page.locator('[data-focus-deck]')).toBeHidden();
+
+    // From B's card in the rail.
+    await page
+      .locator('[data-decision-rail-card]')
+      .filter({ hasText: 'Require invites?' })
+      .getByRole('button', { name: 'Open in focus' })
+      .click();
+    await expect(page.getByRole('heading', { name: 'Require invites?' })).toBeVisible();
+    await expect(page.locator('[data-focus-progress]')).toHaveText(/0 \/ 1 answered/);
+
+    await page.keyboard.press('1');
+    await expect(page.getByRole('radio', { name: /Optional/ })).toBeChecked();
+    await page.locator('[data-focus-progress]').click();
+    await page.getByRole('button', { name: 'Send 1 decision' }).click();
+
+    const result = (await (await waitB).json()) as {
+      status: string;
+      decisions: Array<{ question: string; verdict: unknown }>;
+    };
+    expect(result.status).toBe('decided');
+    expect(result.decisions).toEqual([
+      expect.objectContaining({
+        question: 'Require invites?',
+        verdict: { option: 0, label: 'Optional' },
+      }),
+    ]);
+    await expect(page.locator('[data-focus-deck]')).toBeHidden();
+
+    // A is untouched and still pending.
+    const asksA = (await (
+      await request.get(`${baseURL}/api/review-sessions/${a.sessionId}/asks`)
+    ).json()) as { asks: Array<{ askId: string }> };
+    expect(asksA.asks.map((x) => x.askId)).toEqual([a.askId]);
+    await expect(page.getByText('Claude is asking for your focus on 1 decision.')).toBeVisible();
+    expect(readFileSync(file, 'utf8')).toMatch(/"text":"Cap at 3\?"[^>]*"expectsReply":true/);
+  });
 });

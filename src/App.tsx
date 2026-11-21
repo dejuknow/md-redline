@@ -27,7 +27,7 @@ import {
 import { findHiddenHtmlComments } from './markdown/pipeline';
 import { getEffectiveStatus, decisionVerdict, isDecision } from './types';
 import type { MdComment, SelectionInfo } from './types';
-import { selectDecisions } from './lib/decisions';
+import { deckMembership } from './lib/decisions';
 import {
   MarkdownViewer,
   type MarkdownViewerHandle,
@@ -98,7 +98,14 @@ import { getParentDir, getPathBasename } from './lib/path-utils';
 import { buildTriagePrompt } from './lib/agent-prompts';
 import { useReviewSession, findActiveSessionForFile } from './hooks/useReviewSession';
 import { useOpenAddedReviewFiles } from './hooks/useOpenAddedReviewFiles';
-import { useFocusDeck } from './hooks/useFocusDeck';
+import {
+  deckExpected,
+  postDeck,
+  useFocusDeck,
+  usePendingDecks,
+  type PendingDeck,
+  type SendResult,
+} from './hooks/useFocusDeck';
 import {
   FocusDeck,
   FocusDivider,
@@ -228,6 +235,7 @@ export default function App() {
     saveFile,
     getSaveState,
     whenSaved,
+    flushSaves,
     getTabSnapshot,
     reloadFile,
     retryAllAccessDenied,
@@ -459,9 +467,15 @@ export default function App() {
   // --- Focus deck (mdr_focus) ---
   // A deck reuses focus mode's pane snapshot: entering hides the explorer and
   // rail exactly like Cmd+. does, and exiting restores them. The deck itself
-  // is derived from the markers (useFocusDeck below), so this is only "is the
-  // card column showing", plus the two view toggles inside it.
+  // comes from the server's ask and the markers (useFocusDeck below), so this
+  // is only "is the card column showing", which session's deck it shows, and
+  // the two view toggles inside it.
   const [focusDeckOpen, setFocusDeckOpen] = useState(false);
+  // The review session whose deck Focus shows. Every way in names it (the
+  // banner row, a marker's card, the toast, the ?review= link); Cmd+. uses
+  // the active file's session. Two agents can each have a deck on one file,
+  // so "the active session" alone cannot say which deck was asked for.
+  const [focusSessionId, setFocusSessionId] = useState<string | null>(null);
   const [fullDocument, setFullDocument] = useState(false);
   const [spotlight, setSpotlight] = useState(true);
   const [focusDocFraction, setFocusDocFraction] = useFocusDocFraction();
@@ -490,6 +504,7 @@ export default function App() {
     // The pane toggles (Cmd+B, Cmd+\) route through here, and a deck cannot
     // outlive the focus mode it sits in.
     setFocusDeckOpen(false);
+    setFocusSessionId(null);
     setFullDocument(false);
     const snap = focusSnapshotRef.current;
     if (snap) {
@@ -508,6 +523,7 @@ export default function App() {
 
   const exitFocusDeck = useCallback(() => {
     setFocusDeckOpen(false);
+    setFocusSessionId(null);
     setFullDocument(false);
     if (focusMode) exitFocusMode();
   }, [focusMode, exitFocusMode]);
@@ -1590,81 +1606,134 @@ export default function App() {
     return pending;
   }, [reviewSessions, comments, tabs, activeFilePath]);
 
-  // Total and answered decision-marker counts per session, across every open
-  // tab (not just the active file): mirrors agentNamesBySession above so the
-  // banner row, the toast, and the tab title can show a pending deck before
-  // its tab is even focused. `filePath` is the first of the session's files
-  // that actually holds decision markers (a session can review more than
-  // one file, and the markers need not be in the first one), so a click on
-  // the banner's Focus button knows which tab to switch to.
-  const decisionCountsBySession = useMemo(() => {
-    const map = new Map<
-      string,
-      { total: number; answered: number; filePath: string; decisions: MdComment[] }
-    >();
-    if (reviewSessions.length === 0) return map;
-
-    const commentsByFile = new Map<string, typeof comments>();
-    if (activeFilePath) commentsByFile.set(activeFilePath, comments);
+  // Each open tab's comments, parsed once, for the per-session deck counts
+  // below. Empty while no review is open, since nothing reads it then.
+  const anyReviewSession = reviewSessions.length > 0;
+  const commentsByFile = useMemo(() => {
+    const map = new Map<string, MdComment[]>();
+    if (!anyReviewSession) return map;
+    if (activeFilePath) map.set(activeFilePath, comments);
     for (const tab of tabs) {
-      if (commentsByFile.has(tab.filePath)) continue;
+      if (map.has(tab.filePath)) continue;
       try {
-        commentsByFile.set(tab.filePath, parseComments(tab.rawMarkdown).comments);
+        map.set(tab.filePath, parseComments(tab.rawMarkdown).comments);
       } catch {
         /* skip */
       }
     }
+    return map;
+  }, [anyReviewSession, comments, tabs, activeFilePath]);
 
-    for (const session of reviewSessions) {
-      let total = 0;
-      let answered = 0;
-      let filePath: string | undefined;
-      const sessionDecisions: MdComment[] = [];
-      for (const path of session.filePaths) {
-        const fileParsedComments = commentsByFile.get(path);
-        if (!fileParsedComments) continue;
-        const decisions = selectDecisions(fileParsedComments, session.id);
-        if (decisions.length === 0) continue;
-        if (filePath === undefined) filePath = path;
-        sessionDecisions.push(...decisions);
-        for (const c of decisions) {
-          total += 1;
-          if (decisionVerdict(c) !== null) answered += 1;
-        }
-      }
-      if (total > 0 && filePath)
-        map.set(session.id, { total, answered, filePath, decisions: sessionDecisions });
+  // Decision markers still asking, across the open tabs. The pending decks are
+  // re-read from the server the moment this changes (a deck posted, sent from
+  // another window, or let go by its agent), not only on the 5s poll.
+  const liveDecisionKey = useMemo(() => {
+    const ids: string[] = [];
+    for (const list of commentsByFile.values())
+      for (const c of list) if (isDecision(c) && c.expectsReply === true) ids.push(c.id);
+    return ids.sort().join(',');
+  }, [commentsByFile]);
+  const shownSessionIds = useMemo(
+    () => shownReviewSessions.map((s) => s.id),
+    [shownReviewSessions],
+  );
+  // The server's pending deck per shown session: which questions it holds, in
+  // what order, under which askId, on which file. The banner counts and opens
+  // decks from this rather than from the markers, so a deck whose markers were
+  // all removed from the file still shows, and can be sent or ended.
+  const { decks: pendingDecks, refresh: refreshPendingDecks } = usePendingDecks(
+    shownSessionIds,
+    liveDecisionKey,
+  );
+
+  // Total and answered counts per pending deck, for the banner row, the send
+  // confirm and the tab title. A removed card counts toward the total, as it
+  // is sent as skipped.
+  const decisionCountsBySession = useMemo(() => {
+    const map = new Map<string, { total: number; answered: number; filePath: string }>();
+    for (const [sessionId, deck] of pendingDecks) {
+      const { decisions } = deckMembership(deck.ids, commentsByFile.get(deck.filePath) ?? []);
+      const answered = decisions.filter((c) => decisionVerdict(c) !== null).length;
+      map.set(sessionId, { total: deck.ids.length, answered, filePath: deck.filePath });
     }
     return map;
-  }, [reviewSessions, comments, tabs, activeFilePath]);
+  }, [pendingDecks, commentsByFile]);
 
-  const { deck: focusDeck, send: sendFocusDeck } = useFocusDeck({
-    session: activeSession,
+  const focusSession = useMemo(
+    () => reviewSessions.find((s) => s.id === focusSessionId) ?? null,
+    [reviewSessions, focusSessionId],
+  );
+  const {
+    deck: focusDeck,
+    loaded: focusDeckLoaded,
+    send: sendFocusDeck,
+  } = useFocusDeck({
+    sessionId: focusSessionId,
     comments,
-    agentName: activeSession?.author ?? 'Agent',
+    agentName: focusSession?.author ?? 'Agent',
   });
-  const focusDeckAvailable = focusDeck !== null;
+  // The deck on screen: the one asked for, once the server has named it and
+  // its file is the one showing.
+  const shownDeck =
+    focusDeckOpen && focusDeck && focusDeck.filePath === activeFilePath ? focusDeck : null;
+  const shownAskIdRef = useRef<string | null>(null);
+  shownAskIdRef.current = shownDeck?.askId ?? null;
 
-  // Leave the deck view if the deck disappears under it (sent from another
-  // tab, session ended, file switched to one without decisions).
+  // Whether the active file's own session has a deck here: what Cmd+. and the
+  // palette open.
+  const activeDeckAvailable =
+    !!activeSession && pendingDecks.get(activeSession.id)?.filePath === activeFilePath;
+  const focusDeckAvailable = focusDeckOpen || activeDeckAvailable;
+
+  // Leave the deck view when the deck is gone (sent from another window, its
+  // agent let it go, the session ended) or the reader switched to another file.
   useEffect(() => {
-    if (focusDeckOpen && !focusDeckAvailable) exitFocusDeck();
-  }, [focusDeckOpen, focusDeckAvailable, exitFocusDeck]);
+    if (!focusDeckOpen) return;
+    if (focusDeckLoaded && !focusDeck) exitFocusDeck();
+    else if (focusDeck && focusDeck.filePath !== activeFilePath) exitFocusDeck();
+  }, [focusDeckOpen, focusDeckLoaded, focusDeck, activeFilePath, exitFocusDeck]);
+
+  // Open the deck of this session, switching first to the file that holds it
+  // (the server's ask names it; a session can review more than one file).
+  const requestEnterFocusDeck = useCallback(
+    (sessionId: string) => {
+      setFocusSessionId(sessionId);
+      const filePath = pendingDecks.get(sessionId)?.filePath;
+      if (!filePath || filePath === activeFilePath) {
+        enterFocusDeck();
+        return;
+      }
+      switchTab(filePath);
+      // Let the tab's comments render before the deck (drawn from them) opens.
+      setTimeout(() => enterFocusDeck(), 150);
+    },
+    [pendingDecks, activeFilePath, switchTab, enterFocusDeck],
+  );
+
+  // A marker's card (rail, drawer, popover) opens the deck its marker belongs to.
+  const openFocusForMarker = useCallback(
+    (commentId: string) => {
+      const sessionId = comments.find((c) => c.id === commentId)?.sessionId;
+      if (sessionId) requestEnterFocusDeck(sessionId);
+    },
+    [comments, requestEnterFocusDeck],
+  );
 
   // Cmd+. means "the best focus this file has": a deck when an agent has
   // asked for decisions, document-only focus otherwise.
   const toggleFocusMode = useCallback(() => {
     if (focusDeckOpen) exitFocusDeck();
     else if (focusMode) exitFocusMode();
-    else if (focusDeckAvailable) enterFocusDeck();
+    else if (activeDeckAvailable && activeSession) requestEnterFocusDeck(activeSession.id);
     else enterFocusMode();
   }, [
     focusDeckOpen,
     exitFocusDeck,
     focusMode,
     exitFocusMode,
-    focusDeckAvailable,
-    enterFocusDeck,
+    activeDeckAvailable,
+    activeSession,
+    requestEnterFocusDeck,
     enterFocusMode,
   ]);
 
@@ -1680,21 +1749,64 @@ export default function App() {
     },
     [updateAndSave, rawMarkdownRef, author],
   );
-  // Sending a background session's deck (the banner's Send now, or the
-  // palette, for a session that is not the one Focus currently shows) must
-  // not close the Focus view open on a different, unrelated session. Only
-  // exit when the sent deck is the one Focus is actually showing.
+  // A send can finish after the reader moved to another deck (from a banner
+  // row, say). Only the deck the send was for closes, read through a ref so a
+  // callback captured before the move does not close the deck shown now.
   const handleDeckSent = useCallback(
-    (decided: number, skipped: number, sessionId: string) => {
-      if (sessionId === focusDeck?.sessionId) exitFocusDeck();
+    (decided: number, skipped: number, askId: string) => {
+      if (askId === shownAskIdRef.current) exitFocusDeck();
       refreshReviewSessions();
+      refreshPendingDecks();
       showToast(
         `Sent ${decided} decision${decided === 1 ? '' : 's'}${skipped > 0 ? `, ${skipped} skipped` : ''}`,
         'success',
       );
     },
-    [focusDeck, exitFocusDeck, refreshReviewSessions, showToast],
+    [exitFocusDeck, refreshReviewSessions, refreshPendingDecks, showToast],
   );
+
+  // Set by the card Focus shows to the commit of its note field: the same
+  // write as leaving the field. Every send runs it first, so a note still
+  // being typed goes out with its verdict instead of being lost.
+  const focusNoteCommitRef = useRef<(() => void) | null>(null);
+  // The deck a send is running for; the deck is frozen while it is shown.
+  const [sendingAskId, setSendingAskId] = useState<string | null>(null);
+
+  /**
+   * The answer map for a deck, built once from what the reader sees: the
+   * shown note committed, then every question of the deck read from this
+   * window's copy of its file (`null` for an unanswered or removed card).
+   */
+  const buildDeckExpected = useCallback(
+    (deck: PendingDeck) => {
+      focusNoteCommitRef.current?.();
+      const raw =
+        deck.filePath === activeFilePath
+          ? rawMarkdownRef.current
+          : (getTabSnapshot(deck.filePath)?.rawMarkdown ?? '');
+      let markers: MdComment[] = [];
+      try {
+        markers = parseComments(raw).comments;
+      } catch {
+        /* nothing readable: every card goes out unanswered */
+      }
+      return deckExpected(deck.ids, markers);
+    },
+    [activeFilePath, rawMarkdownRef, getTabSnapshot],
+  );
+
+  // FocusDeck's Send: the shown deck, under its own askId.
+  const handleSendShownDeck = useCallback(async (): Promise<SendResult> => {
+    if (!focusDeck) return { ok: false, error: 'that deck is no longer pending' };
+    const { askId, filePath } = focusDeck;
+    const expected = buildDeckExpected(focusDeck);
+    setSendingAskId(askId);
+    try {
+      return await sendFocusDeck(expected, () => flushSaves(filePath));
+    } finally {
+      setSendingAskId((prev) => (prev === askId ? null : prev));
+    }
+  }, [focusDeck, buildDeckExpected, sendFocusDeck, flushSaves]);
 
   const [focusShownId, setFocusShownId] = useState<string | null>(null);
   const focusCitesRef = useRef<ReturnType<typeof paintCites> | null>(null);
@@ -1815,18 +1927,23 @@ export default function App() {
   // belong to the session named in the URL, and it has to show up while the
   // tab is still opening. Otherwise a later mdr_focus on a tab that
   // mdr_comment opened would take the layout away from what the user is
-  // reading. Its deck's ids are marked announced first, so the toast effect
-  // below never fires for a deck the tab is opening straight into.
+  // reading. It also waits for the file's markers, so the deck opens on its
+  // first card rather than on an empty summary. Its deck's ids are marked
+  // announced first, so the toast effect below never fires for a deck the
+  // tab is opening straight into.
   const autoEnteredRef = useRef(false);
   useEffect(() => {
-    if (autoEnteredRef.current || !focusDeck) return;
+    if (autoEnteredRef.current) return;
     const reviewParam = new URLSearchParams(window.location.search).get('review');
-    if (!reviewParam || reviewParam !== focusDeck.sessionId) return;
+    if (!reviewParam) return;
+    const deck = pendingDecks.get(reviewParam);
+    if (!deck || deck.filePath !== activeFilePath) return;
+    if (!deck.ids.some((id) => comments.some((c) => c.id === id))) return;
     if (Date.now() - mountedAtRef.current > FOCUS_AUTO_ENTER_WINDOW_MS) return;
     autoEnteredRef.current = true;
-    for (const d of focusDeck.decisions) announcedDecisionIdsRef.current.add(d.id);
-    enterFocusDeck();
-  }, [focusDeck, enterFocusDeck]);
+    for (const id of deck.ids) announcedDecisionIdsRef.current.add(id);
+    requestEnterFocusDeck(reviewParam);
+  }, [pendingDecks, activeFilePath, comments, requestEnterFocusDeck]);
 
   // Jump to a session's first pending agent question, switching tabs first
   // when the question lives on a non-active file.
@@ -1846,41 +1963,42 @@ export default function App() {
     [pendingAsksBySession, activeFilePath, switchTab, requestCommentFocus],
   );
 
-  // The banner row's Focus button acts on the session named in the row,
-  // which may not be the active file's. Entering Focus shows the active
-  // file's deck, so a click on another session's row switches first to the
-  // file that actually holds that session's decisions (decisionCountsBySession
-  // records it, since a session can review more than one file), the same way
-  // handleJumpToAsk switches tabs for a pending question.
-  const requestEnterFocusDeck = useCallback(
-    (sessionId: string) => {
-      if (sessionId === activeSession?.id) {
-        enterFocusDeck();
-        return;
-      }
-      const filePath = decisionCountsBySession.get(sessionId)?.filePath;
-      if (!filePath) return;
-      switchTab(filePath);
-      // Let the tab's comments render before the deck (derived from them) is
-      // asked to open.
-      setTimeout(() => enterFocusDeck(), 150);
-    },
-    [activeSession, decisionCountsBySession, switchTab, enterFocusDeck],
-  );
-
-  // Sending, unlike entering, needs no tab switch: sendFocusDeck takes the
-  // session and the markers this window shows for it, so it can send a deck
-  // that is not the active file's.
+  // The banner's Send now and the palette's Focus: send decisions, for a deck
+  // that need not be the one shown. The deck it is for is frozen while the
+  // send runs, if it is on screen. The shown note is committed first like any
+  // send, and the deck goes under the askId this window knows for it.
   const performSendFocusDeck = useCallback(
     (sessionId: string) => {
-      const decisions = decisionCountsBySession.get(sessionId)?.decisions ?? [];
-      void sendFocusDeck(sessionId, decisions).then((r) =>
-        r.ok
-          ? handleDeckSent(r.decided, r.skipped, sessionId)
-          : showToast(`Send failed: ${r.error}`, 'error'),
-      );
+      const target = shownDeck?.sessionId === sessionId ? shownDeck : pendingDecks.get(sessionId);
+      if (!target) {
+        showToast("Couldn't send: that deck is no longer pending", 'error');
+        return;
+      }
+      if (sendingAskId === target.askId) return;
+      const expected = buildDeckExpected(target);
+      setSendingAskId(target.askId);
+      void postDeck({
+        sessionId,
+        askId: target.askId,
+        expected,
+        flush: () => flushSaves(target.filePath),
+      })
+        .then((r) =>
+          r.ok
+            ? handleDeckSent(r.decided, r.skipped, target.askId)
+            : showToast(`Couldn't send: ${r.error}`, 'error'),
+        )
+        .finally(() => setSendingAskId((prev) => (prev === target.askId ? null : prev)));
     },
-    [sendFocusDeck, handleDeckSent, showToast, decisionCountsBySession],
+    [
+      shownDeck,
+      pendingDecks,
+      sendingAskId,
+      buildDeckExpected,
+      flushSaves,
+      handleDeckSent,
+      showToast,
+    ],
   );
 
   // Shared by the two out-of-card send paths: the banner's Send now and the
@@ -1943,18 +2061,34 @@ export default function App() {
   // it, and switching straight from one file's deck to a different file's
   // deck still announces the new one. Only fires while Focus is closed; the
   // auto-enter effect above seeds this same set for a deck it opens straight
-  // into, so the two never double up.
+  // into, so the two never double up. Each deck on the active file gets its
+  // own toast, whose Focus opens that deck.
   useEffect(() => {
-    if (!focusDeck || focusDeckOpen) return;
-    const unseen = focusDeck.decisions.filter((d) => !announcedDecisionIdsRef.current.has(d.id));
-    if (unseen.length === 0) return;
-    for (const d of unseen) announcedDecisionIdsRef.current.add(d.id);
-    showToast(
-      `${focusDeck.agentName} is asking for your focus on ${unseen.length} decision${unseen.length === 1 ? '' : 's'}`,
-      'info',
-      { label: 'Focus', onClick: enterFocusDeck },
-    );
-  }, [focusDeck, focusDeckOpen, showToast, enterFocusDeck]);
+    if (focusDeckOpen) return;
+    const present = new Set(comments.map((c) => c.id));
+    for (const [sessionId, deck] of pendingDecks) {
+      if (deck.filePath !== activeFilePath) continue;
+      const unseen = deck.ids.filter(
+        (id) => present.has(id) && !announcedDecisionIdsRef.current.has(id),
+      );
+      if (unseen.length === 0) continue;
+      for (const id of unseen) announcedDecisionIdsRef.current.add(id);
+      const agentName = reviewSessions.find((s) => s.id === sessionId)?.author ?? 'Agent';
+      showToast(
+        `${agentName} is asking for your focus on ${unseen.length} decision${unseen.length === 1 ? '' : 's'}`,
+        'info',
+        { label: 'Focus', onClick: () => requestEnterFocusDeck(sessionId) },
+      );
+    }
+  }, [
+    pendingDecks,
+    focusDeckOpen,
+    activeFilePath,
+    comments,
+    reviewSessions,
+    showToast,
+    requestEnterFocusDeck,
+  ]);
 
   // Toast on new agent ask (debounced). `lastSeenAskIdsRef` accumulates all
   // ask IDs seen for the entire browser-tab lifetime (across file tabs and
@@ -3245,14 +3379,19 @@ export default function App() {
               id: 'focus-resume',
               label: focusDeckOpen ? 'Focus: exit' : 'Focus: resume',
               section: 'View',
-              onExecute: () => (focusDeckOpen ? exitFocusDeck() : enterFocusDeck()),
+              onExecute: () => {
+                if (focusDeckOpen) exitFocusDeck();
+                else if (activeSession) requestEnterFocusDeck(activeSession.id);
+              },
             },
             {
               id: 'focus-send',
               label: 'Focus: send decisions',
               section: 'View',
               onExecute: () => {
-                if (activeSession) requestSendFocusDeck(activeSession.id);
+                // The deck on screen, else the active file's own.
+                const sessionId = shownDeck?.sessionId ?? activeSession?.id;
+                if (sessionId) requestSendFocusDeck(sessionId);
               },
             },
           ]
@@ -3389,9 +3528,10 @@ export default function App() {
     activeFilePath,
     focusDeckAvailable,
     focusDeckOpen,
-    enterFocusDeck,
+    requestEnterFocusDeck,
     exitFocusDeck,
     activeSession,
+    shownDeck?.sessionId,
     requestSendFocusDeck,
   ]);
 
@@ -4029,7 +4169,7 @@ export default function App() {
           pendingAskCountsBySession={pendingAskCountsBySession}
           onJumpToAsk={handleJumpToAsk}
           decisionCountsBySession={decisionCountsBySession}
-          openDeckSessionId={focusDeckOpen ? (focusDeck?.sessionId ?? null) : null}
+          openDeckSessionId={shownDeck?.sessionId ?? null}
           onOpenFocus={requestEnterFocusDeck}
           onSendDecisions={requestSendFocusDeck}
         />
@@ -4168,7 +4308,7 @@ export default function App() {
                   {/* One mounted deck for every layout, so the cursor, the
                       skip list and the note drafts survive Full document and
                       a window that crosses the narrow threshold. */}
-                  {focusDeckOpen && focusDeck && (
+                  {shownDeck && (
                     <div
                       className={
                         narrowWindow
@@ -4187,14 +4327,17 @@ export default function App() {
                       }
                     >
                       <FocusDeck
-                        deck={focusDeck}
+                        key={shownDeck.askId}
+                        deck={shownDeck}
                         missingAnchors={missingAnchors}
                         sectionLabelFor={focusSectionLabelFor}
                         onShowDecision={handleShowDecision}
                         onPick={handlePickVerdict}
                         onDiscuss={handleDiscussVerdict}
-                        onSend={sendFocusDeck}
+                        onSend={handleSendShownDeck}
                         onSent={handleDeckSent}
+                        frozen={sendingAskId === shownDeck.askId}
+                        noteCommitRef={focusNoteCommitRef}
                         onExit={exitFocusDeck}
                         fullDocument={fullDocument}
                         onToggleFullDocument={() => setFullDocument((v) => !v)}
@@ -4203,10 +4346,10 @@ export default function App() {
                       />
                     </div>
                   )}
-                  {focusDeckOpen && focusDeck && !fullDocument && !narrowWindow && (
+                  {shownDeck && !fullDocument && !narrowWindow && (
                     <FocusDivider onResize={setFocusDocFraction} containerRef={focusLayoutRef} />
                   )}
-                  {focusDeckOpen && focusDeck && !fullDocument && narrowWindow && (
+                  {shownDeck && !fullDocument && narrowWindow && (
                     <button
                       type="button"
                       data-focus-doc-tab
@@ -4225,7 +4368,7 @@ export default function App() {
                         : 'relative flex-1 min-h-0 min-w-0 flex flex-col'
                     }
                   >
-                    {focusDeckOpen && focusDeck && (
+                    {shownDeck && (
                       <FocusDocHeader
                         fileName={activeFilePath ? getPathBasename(activeFilePath) : ''}
                         sectionLabel={focusShownId ? focusSectionLabelFor(focusShownId) : ''}
@@ -4378,7 +4521,7 @@ export default function App() {
                                 requestedFocus={requestedCommentFocus}
                                 onFocusHandled={() => setRequestedCommentFocus(null)}
                                 unreadReplyIds={unreadReplyIds}
-                                onOpenFocus={() => enterFocusDeck()}
+                                onOpenFocus={openFocusForMarker}
                               />
                             )}
                             {popoverCommentId &&
@@ -4401,9 +4544,9 @@ export default function App() {
                                     onEdit={handleEdit}
                                     onEditReply={handleEditReply}
                                     onDeleteReply={handleDeleteReply}
-                                    onOpenFocus={() => {
+                                    onOpenFocus={(id) => {
                                       setPopoverCommentId(null);
-                                      enterFocusDeck();
+                                      openFocusForMarker(id);
                                     }}
                                   />
                                 );
@@ -4511,7 +4654,7 @@ export default function App() {
           onFocusHandled={() => setRequestedCommentFocus(null)}
           sentCommentIds={sentCommentIds}
           answeredCommentIds={answeredCommentIds}
-          onOpenFocus={() => enterFocusDeck()}
+          onOpenFocus={openFocusForMarker}
         />
 
         {/* Command palette */}
@@ -4676,9 +4819,7 @@ export default function App() {
               title="Exit focus mode"
               className="px-2 py-0.5 rounded-full bg-primary-bg text-primary-text text-[10px] font-medium hover:bg-primary-bg-strong transition-colors cursor-pointer"
             >
-              {focusDeckOpen && focusDeck
-                ? `Focus · ${focusDeck.answeredCount} / ${focusDeck.decisions.length}`
-                : 'Focus'}
+              {shownDeck ? `Focus · ${shownDeck.answeredCount} / ${shownDeck.ids.length}` : 'Focus'}
             </button>
           )}
           <span className="ml-auto">

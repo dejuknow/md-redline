@@ -30,15 +30,23 @@ export function selectDecisions(comments: MdComment[], sessionId: string | null)
 }
 
 /**
- * Deck order comes from the server's pending ask (stakes tier, then the
- * agent's order). Markers the server does not list (it restarted, or the
- * list is stale) go last in document order so nothing is hidden.
+ * The deck the server's ask describes: its question ids, in its order (stakes
+ * tier, then the agent's order). A listed id whose marker is gone, or is no
+ * longer a decision, is reported in `removedIds` (it is sent as skipped). A
+ * decision marker the ask does not list is not part of this deck, whatever
+ * its fields say: another deck on the same file, or one that already ended.
  */
-export function orderDeck(decisions: MdComment[], order: readonly string[]): MdComment[] {
-  const rank = new Map(order.map((id, i) => [id, i]));
-  const listed = decisions.filter((c) => rank.has(c.id));
-  const rest = decisions.filter((c) => !rank.has(c.id));
-  listed.sort((a, b) => (rank.get(a.id) ?? 0) - (rank.get(b.id) ?? 0));
-  rest.sort((a, b) => (a.cleanOffset ?? 0) - (b.cleanOffset ?? 0));
-  return [...listed, ...rest];
+export function deckMembership(
+  ids: readonly string[],
+  comments: MdComment[],
+): { decisions: MdComment[]; removedIds: string[] } {
+  const byId = new Map(comments.map((c) => [c.id, c]));
+  const decisions: MdComment[] = [];
+  const removedIds: string[] = [];
+  for (const id of ids) {
+    const marker = byId.get(id);
+    if (marker && isDecision(marker)) decisions.push(marker);
+    else removedIds.push(id);
+  }
+  return { decisions, removedIds };
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { MdComment } from '../types';
-import { orderDeck, selectDecisions, stakesRank, STAKES_LABEL } from './decisions';
+import { deckMembership, selectDecisions, stakesRank, STAKES_LABEL } from './decisions';
 import { selectAgentAsks } from './agent-asks';
 
 function decision(id: string, extra: Partial<MdComment> = {}): MdComment {
@@ -56,17 +56,34 @@ describe('selectDecisions', () => {
   });
 });
 
-describe('orderDeck', () => {
-  it('follows the given order and appends unknown ids by document offset', () => {
-    const out = orderDeck(
+describe('deckMembership', () => {
+  it("takes membership and order from the ask's ids, not from the markers", () => {
+    const out = deckMembership(
+      ['d3', 'gone', 'd1'],
       [
         decision('d1', { cleanOffset: 30 }),
         decision('d2', { cleanOffset: 10 }),
         decision('d3', { cleanOffset: 20 }),
       ],
-      ['d3', 'd1'],
     );
-    expect(out.map((c) => c.id)).toEqual(['d3', 'd1', 'd2']);
+    // d2 is a pending marker the ask does not list: not part of this deck.
+    expect(out.decisions.map((c) => c.id)).toEqual(['d3', 'd1']);
+    // A listed id with no marker is shown as removed.
+    expect(out.removedIds).toEqual(['gone']);
+  });
+
+  it('counts a listed marker that is no longer a decision as removed', () => {
+    const out = deckMembership(
+      ['d1', 'd2'],
+      [decision('d1'), decision('d2', { decision: undefined })],
+    );
+    expect(out.decisions.map((c) => c.id)).toEqual(['d1']);
+    expect(out.removedIds).toEqual(['d2']);
+  });
+
+  it('includes a listed marker whatever its fields say: the ask, not the marker, decides membership', () => {
+    const out = deckMembership(['d1'], [decision('d1', { sessionId: 'other' })]);
+    expect(out.decisions.map((c) => c.id)).toEqual(['d1']);
   });
 });
 

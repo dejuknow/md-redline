@@ -1,8 +1,16 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MutableRefObject,
+  type RefObject,
+} from 'react';
 import type { MdComment, DecisionSpec, DecisionStakes } from '../types';
 import { decisionVerdict, isDecision, verdictLabel } from '../types';
 import { STAKES_LABEL } from '../lib/decisions';
-import type { FocusDeck as Deck } from '../hooks/useFocusDeck';
+import type { FocusDeck as Deck, SendResult } from '../hooks/useFocusDeck';
 import type { ShowToast } from '../hooks/useToast';
 import { DecisionCard } from './DecisionCard';
 
@@ -13,10 +21,10 @@ export interface FocusDeckProps {
   onShowDecision: (commentId: string | null) => void;
   onPick: (commentId: string, option: number, label: string, note: string) => void;
   onDiscuss: (commentId: string, note: string) => void;
-  onSend: () => Promise<
-    { ok: true; decided: number; skipped: number } | { ok: false; error: string }
-  >;
-  onSent: (decided: number, skipped: number, sessionId: string) => void;
+  /** Commits the shown note, builds the answer map and sends it. */
+  onSend: () => Promise<SendResult>;
+  /** A send of this deck went out; `askId` names the deck it was for. */
+  onSent: (decided: number, skipped: number, askId: string) => void;
   onExit: () => void;
   fullDocument: boolean;
   onToggleFullDocument: () => void;
@@ -29,6 +37,12 @@ export interface FocusDeckProps {
    * to a card nobody can see. Defaults to true.
    */
   keysActive?: boolean;
+  /** Frozen from outside: a send of this deck started elsewhere (the banner). */
+  frozen?: boolean;
+  /** Open on the summary rather than the first unanswered card. */
+  initialSummary?: boolean;
+  /** Handed to the shown card, which sets it to the commit of its note. */
+  noteCommitRef?: MutableRefObject<(() => void) | null>;
 }
 
 function isTyping(): boolean {
@@ -59,6 +73,9 @@ export function FocusDeck({
   onToggleFullDocument,
   showToast,
   keysActive = true,
+  frozen: frozenOutside = false,
+  initialSummary = false,
+  noteCommitRef,
 }: FocusDeckProps) {
   // Skipped ids go to the end, in the order they were skipped.
   const [skipped, setSkipped] = useState<string[]>([]);
@@ -76,10 +93,13 @@ export function FocusDeck({
     ordered.findIndex((d) => decisionVerdict(d) === null),
   );
   const [cursor, setCursor] = useState(firstUnanswered);
-  const [summary, setSummary] = useState(false);
+  const [summary, setSummary] = useState(initialSummary);
   const [confirming, setConfirming] = useState(false);
   const [sending, setSending] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
+  // Picks, notes and navigation stop while a send is in flight, so what is
+  // sent is what the reader saw when they pressed Send.
+  const frozen = sending || frozenOutside;
 
   const total = ordered.length;
   const safeCursor = Math.min(cursor, Math.max(0, total - 1));
@@ -97,10 +117,14 @@ export function FocusDeck({
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
   }, [current?.id, summary, fullDocument]);
 
-  const goTo = useCallback((i: number) => {
-    setSummary(false);
-    setCursor(i);
-  }, []);
+  const goTo = useCallback(
+    (i: number) => {
+      if (frozen) return;
+      setSummary(false);
+      setCursor(i);
+    },
+    [frozen],
+  );
   const next = useCallback(() => {
     if (safeCursor >= total - 1) setSummary(true);
     else setCursor(safeCursor + 1);
@@ -118,7 +142,7 @@ export function FocusDeck({
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (!keysActive) return;
+      if (!keysActive || frozen) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === 'Escape') {
         if (fullDocument) {
@@ -177,20 +201,25 @@ export function FocusDeck({
     fullDocument,
     onToggleFullDocument,
     keysActive,
+    frozen,
   ]);
 
   const answered = ordered.filter((d) => decisionVerdict(d) !== null).length;
+  // Every question of the server's ask counts, a removed card included: it
+  // is sent as skipped.
+  const deckSize = deck.ids.length;
   const sendLabel = `Send ${answered} decision${answered === 1 ? '' : 's'}`;
 
   const doSend = async () => {
+    if (frozen) return;
     setSending(true);
     try {
       const r = await onSend();
       if (!r.ok) {
-        showToast(`Send failed: ${r.error}`, 'error');
+        showToast(`Couldn't send: ${r.error}`, 'error');
         return;
       }
-      onSent(r.decided, r.skipped, deck.sessionId);
+      onSent(r.decided, r.skipped, deck.askId);
     } finally {
       setSending(false);
       setConfirming(false);
@@ -219,8 +248,9 @@ export function FocusDeck({
         ) : summary || !current ? (
           <Summary
             ordered={ordered}
+            removedIds={deck.removedIds}
             skipped={new Set(skipped)}
-            drafts={drafts}
+            frozen={frozen}
             onOpen={(id) => goTo(ordered.findIndex((d) => d.id === id))}
           />
         ) : (
@@ -241,6 +271,8 @@ export function FocusDeck({
             onSkip={skip}
             canPrev={safeCursor > 0}
             canNext={true}
+            frozen={frozen}
+            noteCommitRef={noteCommitRef}
           />
         )}
       </div>
@@ -250,16 +282,17 @@ export function FocusDeck({
           data-testid="focus-progress"
           data-focus-progress
           onClick={() => setSummary(true)}
+          disabled={frozen}
           className="flex flex-1 items-center gap-3 text-left hover:text-content"
           title="Open the summary"
         >
           <span className="whitespace-nowrap">
-            {answered} / {total} answered
+            {answered} / {deckSize} answered
           </span>
           <span className="h-1 flex-1 overflow-hidden rounded bg-surface-inset">
             <span
               className="block h-full bg-primary"
-              style={{ width: `${total ? (answered / total) * 100 : 0}%` }}
+              style={{ width: `${deckSize ? (answered / deckSize) * 100 : 0}%` }}
             />
           </span>
         </button>
@@ -267,8 +300,8 @@ export function FocusDeck({
           <button
             type="button"
             data-focus-send
-            disabled={sending || answered === 0}
-            onClick={() => (answered < total ? setConfirming(true) : void doSend())}
+            disabled={frozen || answered === 0}
+            onClick={() => (answered < deckSize ? setConfirming(true) : void doSend())}
             className="rounded bg-primary px-3 py-1 font-medium text-on-primary disabled:opacity-40"
           >
             {sendLabel}
@@ -276,13 +309,18 @@ export function FocusDeck({
         )}
         {confirming && (
           <span className="flex items-center gap-2">
-            <span>{total - answered} unanswered will be reported as skipped.</span>
-            <button type="button" onClick={() => setConfirming(false)} className="underline">
+            <span>{deckSize - answered} unanswered will be reported as skipped.</span>
+            <button
+              type="button"
+              disabled={frozen}
+              onClick={() => setConfirming(false)}
+              className="underline disabled:opacity-40"
+            >
               Back
             </button>
             <button
               type="button"
-              disabled={sending}
+              disabled={frozen}
               onClick={() => void doSend()}
               className="rounded bg-primary px-3 py-1 font-medium text-on-primary disabled:opacity-40"
             >
@@ -371,13 +409,15 @@ function CompactCard({
 
 function Summary({
   ordered,
+  removedIds,
   skipped,
-  drafts,
+  frozen,
   onOpen,
 }: {
   ordered: MdComment[];
+  removedIds: readonly string[];
   skipped: ReadonlySet<string>;
-  drafts: Record<string, string>;
+  frozen: boolean;
   onOpen: (id: string) => void;
 }) {
   const tiers: DecisionStakes[] = ['blocks', 'shapes', 'minor'];
@@ -401,25 +441,22 @@ function Summary({
                     ? 'Discuss'
                     : 'Discuss · needs a note'
                 : 'Unanswered';
-              const note = v?.note || drafts[d.id] || '';
+              // Only a note saved with the verdict is sent; a draft on an
+              // unanswered card is not, so it is not shown here either.
+              const note = v?.note ?? '';
               return (
                 <button
                   key={d.id}
                   type="button"
                   data-testid={`focus-summary-row-${d.id}`}
                   data-focus-summary-row={d.id}
+                  disabled={frozen}
                   onClick={() => onOpen(d.id)}
                   className="flex items-start justify-between gap-3 rounded border border-border px-3 py-2 text-left text-sm hover:bg-surface-raised"
                 >
                   <span className="flex-1">
                     <span className="block">{d.text}</span>
-                    {note && (
-                      <span
-                        className={`block text-xs ${v ? 'text-content-secondary' : 'text-content-faint'}`}
-                      >
-                        {note}
-                      </span>
-                    )}
+                    {note && <span className="block text-xs text-content-secondary">{note}</span>}
                     {skipped.has(d.id) && (
                       <span className="block text-xs text-content-muted">Skipped earlier</span>
                     )}
@@ -435,6 +472,23 @@ function Summary({
           </section>
         );
       })}
+      {removedIds.length > 0 && (
+        <section className="flex flex-col gap-1">
+          <h3 className="text-[10px] uppercase tracking-wider text-content-muted">Removed</h3>
+          {removedIds.map((id) => (
+            <div
+              key={id}
+              data-testid={`focus-summary-removed-${id}`}
+              className="flex items-start justify-between gap-3 rounded border border-border px-3 py-2 text-sm text-content-secondary"
+            >
+              <span className="flex-1">Removed from the file</span>
+              <span className="shrink-0 rounded bg-surface-inset px-2 py-0.5 text-xs text-content-muted">
+                Skipped
+              </span>
+            </div>
+          ))}
+        </section>
+      )}
     </div>
   );
 }

@@ -29,19 +29,26 @@ function decision(
   };
 }
 
+function deckOf(decisions: MdComment[], removedIds: string[] = [], askId = 'ask_1') {
+  return {
+    sessionId: 's1',
+    askId,
+    filePath: '/spec.md',
+    ids: [...decisions.map((d) => d.id), ...removedIds],
+    agentName: 'Claude',
+    decisions,
+    removedIds,
+    answeredCount: decisions.filter((d) => (d.replies ?? []).some((r) => r.verdict)).length,
+  };
+}
+
 function props(over: Partial<React.ComponentProps<typeof FocusDeck>> = {}) {
   return {
-    deck: {
-      sessionId: 's1',
-      askId: 'ask_1',
-      agentName: 'Claude',
-      decisions: [
-        decision('d1', 'blocks'),
-        decision('d2', 'shapes', { option: 1, label: 'Raise' }),
-        decision('d3', 'minor'),
-      ],
-      answeredCount: 1,
-    },
+    deck: deckOf([
+      decision('d1', 'blocks'),
+      decision('d2', 'shapes', { option: 1, label: 'Raise' }),
+      decision('d3', 'minor'),
+    ]),
     missingAnchors: new Set<string>(),
     sectionLabelFor: () => '§4',
     onShowDecision: vi.fn(),
@@ -135,7 +142,7 @@ describe('FocusDeck', () => {
     expect(screen.getByText('2 unanswered will be reported as skipped.')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Send anyway' }));
     await waitFor(() => expect(p.onSend).toHaveBeenCalled());
-    await waitFor(() => expect(p.onSent).toHaveBeenCalledWith(2, 1, 's1'));
+    await waitFor(() => expect(p.onSent).toHaveBeenCalledWith(2, 1, 'ask_1'));
   });
 
   it('a failed send keeps the deck open and toasts the error', async () => {
@@ -144,9 +151,12 @@ describe('FocusDeck', () => {
     fireEvent.click(screen.getByTestId('focus-progress'));
     fireEvent.click(screen.getByRole('button', { name: 'Send 1 decision' }));
     fireEvent.click(screen.getByRole('button', { name: 'Send anyway' }));
-    await waitFor(() => expect(p.showToast).toHaveBeenCalledWith('Send failed: boom', 'error'));
+    await waitFor(() => expect(p.showToast).toHaveBeenCalledWith("Couldn't send: boom", 'error'));
     expect(p.onSent).not.toHaveBeenCalled();
     expect(screen.getByTestId('focus-summary')).toBeInTheDocument();
+    // Unfrozen again: the rows reopen their cards.
+    fireEvent.click(screen.getByTestId('focus-summary-row-d1'));
+    expect(screen.getByRole('heading', { name: 'Q d1' })).toBeInTheDocument();
   });
 
   it('opens the next card at its top, not at the scroll offset of the last one', () => {
@@ -199,10 +209,104 @@ describe('useFocusDocFraction', () => {
 describe('FocusDeck summary label', () => {
   it('shows the label stored at pick time, not the current option text', () => {
     const d = decision('d1', 'blocks', { option: 1, label: 'Raise (picked)' });
-    render(
-      <FocusDeck {...props({ deck: { ...props().deck, decisions: [d], answeredCount: 1 } })} />,
-    );
+    render(<FocusDeck {...props({ deck: deckOf([d]) })} />);
     fireEvent.click(screen.getByTestId('focus-progress'));
     expect(screen.getByText('Raise (picked)')).toBeInTheDocument();
+  });
+});
+
+describe('FocusDeck send integrity', () => {
+  it('freezes picks, notes and navigation while sending', async () => {
+    let finish!: (r: { ok: false; error: string }) => void;
+    const onSend = vi.fn(
+      () => new Promise<{ ok: false; error: string }>((resolve) => (finish = resolve)),
+    );
+    const d = decision('d1', 'blocks', { option: 0, label: 'Keep' });
+    const p = props({ deck: deckOf([d]), onSend });
+    render(<FocusDeck {...p} />);
+    fireEvent.click(screen.getByTestId('focus-progress'));
+    fireEvent.click(screen.getByRole('button', { name: 'Send 1 decision' }));
+    expect(onSend).toHaveBeenCalledTimes(1);
+    // Frozen: the row does not reopen its card, the keys do nothing.
+    fireEvent.click(screen.getByTestId('focus-summary-row-d1'));
+    fireEvent.keyDown(document, { key: 'p' });
+    expect(screen.getByTestId('focus-summary')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Send 1 decision' })).toBeDisabled();
+    await act(async () => finish({ ok: false, error: 'boom' }));
+    fireEvent.keyDown(document, { key: 'p' });
+    expect(screen.getByRole('heading', { name: 'Q d1' })).toBeInTheDocument();
+  });
+
+  it('a frozen card takes no picks and its note is read-only', () => {
+    const p = props({ frozen: true });
+    render(<FocusDeck {...p} />);
+    fireEvent.keyDown(document, { key: '1' });
+    fireEvent.click(screen.getByRole('radio', { name: /Keep/ }));
+    expect(p.onPick).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('Add a note for the agent')).toHaveAttribute('readonly');
+    expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
+  });
+
+  it('resets its cursor, skips and drafts for a new askId', () => {
+    const p = props();
+    const { rerender } = render(<FocusDeck key="ask_1" {...p} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Skip' }));
+    expect(screen.getByRole('heading', { name: 'Q d2' })).toBeInTheDocument();
+    const next = deckOf([decision('d1', 'blocks'), decision('d3', 'minor')], [], 'ask_2');
+    rerender(<FocusDeck key="ask_2" {...p} deck={next} />);
+    expect(screen.getByRole('heading', { name: 'Q d1' })).toBeInTheDocument();
+    expect(screen.queryByText('Skipped earlier')).not.toBeInTheDocument();
+  });
+
+  it('the summary shows a note only when the stored verdict carries it', () => {
+    render(<FocusDeck {...props()} />);
+    // A draft on an unanswered card is not sent, so the summary does not show it.
+    fireEvent.change(screen.getByLabelText('Add a note for the agent'), {
+      target: { value: 'just a draft' },
+    });
+    fireEvent.click(screen.getByTestId('focus-progress'));
+    expect(screen.queryByText('just a draft')).not.toBeInTheDocument();
+    // d2's stored verdict carries the note 'n'.
+    expect(screen.getByTestId('focus-summary-row-d2')).toHaveTextContent('n');
+  });
+
+  it('lists a removed card in the summary and counts it as unanswered', () => {
+    const p = props({
+      deck: deckOf([decision('d1', 'blocks', { option: 0, label: 'Keep' })], ['gone']),
+    });
+    render(<FocusDeck {...p} />);
+    expect(screen.getByTestId('focus-progress')).toHaveTextContent('1 / 2 answered');
+    fireEvent.click(screen.getByTestId('focus-progress'));
+    expect(screen.getByTestId('focus-summary-removed-gone')).toHaveTextContent(
+      'Removed from the file',
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Send 1 decision' }));
+    expect(screen.getByText('1 unanswered will be reported as skipped.')).toBeInTheDocument();
+  });
+
+  it('a deck with every marker removed opens on its summary', () => {
+    render(<FocusDeck {...props({ deck: deckOf([], ['g1', 'g2']) })} />);
+    expect(screen.getByTestId('focus-summary')).toBeInTheDocument();
+    expect(screen.getByTestId('focus-progress')).toHaveTextContent('0 / 2 answered');
+  });
+
+  it('initialSummary opens on the summary', () => {
+    render(<FocusDeck {...props({ initialSummary: true })} />);
+    expect(screen.getByTestId('focus-summary')).toBeInTheDocument();
+  });
+
+  it('the shown card registers a commit of its note with the parent', async () => {
+    // The parent calls it before building a send, so a note still in the
+    // field goes out with its verdict.
+    const commit = { current: null as (() => void) | null };
+    const d = decision('d1', 'blocks', { option: 0, label: 'Keep' });
+    const p = props({ deck: deckOf([d]), noteCommitRef: commit });
+    render(<FocusDeck {...p} />);
+    expect(commit.current).toBeTypeOf('function');
+    fireEvent.change(screen.getByLabelText('Add a note for the agent'), {
+      target: { value: 'but make it 14 days' },
+    });
+    act(() => commit.current!());
+    expect(p.onPick).toHaveBeenCalledWith('d1', 0, 'Keep', 'but make it 14 days');
   });
 });
