@@ -253,6 +253,44 @@ describe('validateAskInput', () => {
     if (!res.ok) expect(res.error).toMatch(/anchor/);
   });
 
+  it('accepts a question on an existing thread (commentId instead of anchor)', () => {
+    const res = validateAskInput({
+      sessionId: 'rev_x',
+      questions: [{ filePath: '/tmp/a.md', commentId: 'cmt_1', text: 'q?' }],
+    });
+    expect(res.ok).toBe(true);
+    if (res.ok) expect(res.value.questions[0].commentId).toBe('cmt_1');
+  });
+
+  it('rejects a question with both anchor and commentId', () => {
+    const res = validateAskInput({
+      sessionId: 'rev_x',
+      questions: [validQuestion, { ...validQuestion, commentId: 'cmt_1' }],
+    });
+    expect(res).toEqual({
+      ok: false,
+      error: 'questions[1] needs either anchor or commentId, not both',
+    });
+  });
+
+  it('rejects a question with neither anchor nor commentId', () => {
+    const res = validateAskInput({
+      sessionId: 'rev_x',
+      questions: [{ filePath: '/tmp/a.md', text: 'q?' }],
+    });
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.error).toMatch(/anchor or commentId/);
+  });
+
+  it('rejects an empty commentId', () => {
+    const res = validateAskInput({
+      sessionId: 'rev_x',
+      questions: [{ filePath: '/tmp/a.md', commentId: '', text: 'q?' }],
+    });
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.error).toMatch(/commentId/);
+  });
+
   it('rejects non-string author', () => {
     const res = validateAskInput({
       sessionId: 'rev_x',

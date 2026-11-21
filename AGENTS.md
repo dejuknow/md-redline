@@ -248,7 +248,7 @@ chooses, not about every byte that can reach disk during a request.
 - `POST /api/review-sessions/:id/agent-comments` — agent posts comments and/or replies.
   Body accepts:
   - `mode: 'ask' | 'review'` — explicit intent. Without it, mode is inferred from shape (`questions[]` alone → ask; `comments[]` alone → review); contradictory combinations are rejected with specific 400s.
-  - `comments[]` (review mode) or `questions[]` (ask mode) — top-level anchored comments
+  - `comments[]` (review mode) or `questions[]` (ask mode) — top-level anchored comments. An ask-mode question may give `commentId` instead of `anchor` (exactly one; both is a 400) to ask on an existing thread; see `mdr_ask` below.
   - `replies[]` — `{ filePath, commentId, text }` objects to append to existing comments (review mode)
   - Ask mode works on BOTH session origins; asking about the user's own review comments (a `mdr_request_review` handoff) is the flagship case.
   - Length caps enforced server-side: anchor and context 8 KB, text 64 KB.
@@ -737,6 +737,23 @@ the sessionId from a `mdr_request_review` handoff. Question markers are inserted
 Answered markers keep the question and the reply as a thread; unanswered markers
 are preserved with `expectsReply` cleared (a record of "asked, no answer").
 Only one ask can be pending per session at a time.
+
+A question may give `commentId` instead of `anchor` to ask on an existing thread,
+e.g. to answer a Discuss verdict from `mdr_focus`. v1 accepts only an agent-authored
+(`agentInitiated`) top-level comment that is not an unsent decision (400
+`commentId must name an agent comment`); a resolved one is reopened. The server
+appends the question as an agent reply (`agent: true`), records its id as the
+question's `afterReplyId` (the ownership token), and sets `expectsReply` and
+`sessionId` on the marker. Only replies after that reply that are not the agent's
+answer it (a deleted question reply means no answer). One live question per thread
+across all sessions, checked under the file lock (409
+`that thread already has a pending question`). Every way such an ask ends (reply,
+release, End review, finish, abort, `/reply`, an `mdr_comment` reply) keeps the
+thread and its replies and only drops `expectsReply` and `sessionId`, and only while
+the marker's `sessionId` and token still match the ask. A failed registration
+removes the appended reply and restores the marker's previous flags and status.
+The inline-reply sweep also runs once right after registration and on restore, so
+a reply saved before the ask existed is delivered.
 
 **`mdr_comment`** — Agent-initiated review; the reverse direction of
 `mdr_request_review`. The agent calls it with:

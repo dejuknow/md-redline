@@ -1,7 +1,12 @@
 import { randomUUID } from 'crypto';
 import type { Hono } from 'hono';
 import { extname } from 'path';
-import type { PendingAsk, ReviewSessionStore, SessionOrigin } from '../review-sessions';
+import type {
+  AskQuestion,
+  PendingAsk,
+  ReviewSessionStore,
+  SessionOrigin,
+} from '../review-sessions';
 import {
   appendReply,
   insertComment,
@@ -10,6 +15,8 @@ import {
   removeReply,
   transformCommentMarkers,
 } from '../../src/lib/comment-parser';
+import { isAgentThreadReply } from '../../src/lib/agent-asks';
+import { getEffectiveStatus, type MdComment } from '../../src/types';
 
 /**
  * Deliver inline replies to pending asks.
@@ -40,11 +47,86 @@ import {
  * their markers still carry expectsReply:true on disk and bypass the
  * onAsksClosedOnDone cleanup (resolveReplies already removed the ask), so
  * the caller is responsible for clearing those flags.
+ *
+ * A question asked on an existing thread (`afterReplyId` set) is answered
+ * only by replies after its question reply that are not the agent's; if the
+ * question reply is gone, nothing answers it.
  */
 export interface DeliveredAsk {
   askId: string;
   sessionId: string;
   unanswered: PendingAsk['questions'];
+  /** Every question of the ask, answered or not. */
+  questions: PendingAsk['questions'];
+}
+
+/** The replies on a marker that can answer this question. */
+function answerReplies(marker: MdComment | undefined, q: AskQuestion): MdComment['replies'] {
+  const replies = marker?.replies ?? [];
+  if (q.afterReplyId === undefined) return replies;
+  const at = replies.findIndex((r) => r.id === q.afterReplyId);
+  if (at < 0) return [];
+  return replies.slice(at + 1).filter((r) => !isAgentThreadReply(r));
+}
+
+/** True for a question asked on an existing thread rather than a new marker. */
+export function isFollowUp(q: AskQuestion): boolean {
+  return q.afterReplyId !== undefined;
+}
+
+export interface AskMarkerDeps {
+  reviewSessions: ReviewSessionStore;
+  transformFile: ReviewSessionRoutesDeps['transformFile'];
+  notifyFileChanged: (resolvedPath: string) => void;
+}
+
+/**
+ * Take the pending flags off the markers of asks that ended, keeping every
+ * marker and every reply. A question's own marker loses `expectsReply`. A
+ * question asked on an existing thread loses `expectsReply` and `sessionId`,
+ * and only while the marker is still this ask's: its `sessionId` is the ask's
+ * session, the question reply (the token) is still on it, and no live ask has
+ * taken the thread since. Best-effort per file; failures are logged.
+ */
+export async function releaseAskMarkers(
+  deps: AskMarkerDeps,
+  asks: ReadonlyArray<{ sessionId: string; questions: readonly AskQuestion[] }>,
+): Promise<void> {
+  type Target = { sessionId: string; afterReplyId?: string };
+  const byFile = new Map<string, Map<string, Target>>();
+  for (const ask of asks) {
+    for (const q of ask.questions) {
+      const targets = byFile.get(q.filePath) ?? new Map<string, Target>();
+      targets.set(q.commentId, { sessionId: ask.sessionId, afterReplyId: q.afterReplyId });
+      byFile.set(q.filePath, targets);
+    }
+  }
+  for (const [filePath, targets] of byFile) {
+    try {
+      const { original, updated } = await deps.transformFile(filePath, (current) =>
+        transformCommentMarkers(current, (cm) => {
+          const target = cm?.id ? targets.get(cm.id) : undefined;
+          if (!cm || !target) return { type: 'keep' };
+          const cleared = { ...cm };
+          if (target.afterReplyId === undefined) {
+            if (!cm.expectsReply) return { type: 'keep' };
+            delete cleared.expectsReply;
+            return { type: 'replace', comment: cleared };
+          }
+          if (cm.sessionId !== target.sessionId) return { type: 'keep' };
+          if (!(cm.replies ?? []).some((r) => r.id === target.afterReplyId))
+            return { type: 'keep' };
+          if (deps.reviewSessions.isThreadAsked(filePath, cm.id)) return { type: 'keep' };
+          delete cleared.expectsReply;
+          delete cleared.sessionId;
+          return { type: 'replace', comment: cleared };
+        }),
+      );
+      if (updated !== null && updated !== original) deps.notifyFileChanged(filePath);
+    } catch (err) {
+      console.warn(`[review-session] ask marker cleanup failed for ${filePath}:`, err);
+    }
+  }
 }
 
 export async function deliverInlineAskReplies(opts: {
@@ -54,6 +136,10 @@ export async function deliverInlineAskReplies(opts: {
   sessionId?: string;
   /** Limit to asks with at least one question in this file (the save path). */
   filePath?: string;
+  /** Limit to one ask (the sweep right after an ask is registered). */
+  askId?: string;
+  /** Limit to asks with a question on an existing thread (the restore sweep). */
+  followUpsOnly?: boolean;
   /** Pre-read contents, keyed by resolved path. Avoids re-reading a file the caller just wrote. */
   knownContent?: ReadonlyMap<string, string>;
   requireComplete: boolean;
@@ -63,7 +149,11 @@ export async function deliverInlineAskReplies(opts: {
     ? reviewSessions.getPendingAsks(sessionId)
     : reviewSessions.listPendingAsks();
   const candidates = asks.filter(
-    (a) => a.kind !== 'focus' && (!filePath || a.questions.some((q) => q.filePath === filePath)),
+    (a) =>
+      a.kind !== 'focus' &&
+      (!filePath || a.questions.some((q) => q.filePath === filePath)) &&
+      (!opts.askId || a.askId === opts.askId) &&
+      (!opts.followUpsOnly || a.questions.some(isFollowUp)),
   );
   if (candidates.length === 0) return [];
 
@@ -91,7 +181,7 @@ export async function deliverInlineAskReplies(opts: {
         break;
       }
       const marker = comments.find((c) => c.id === q.commentId);
-      const replyTexts = (marker?.replies ?? [])
+      const replyTexts = (answerReplies(marker, q) ?? [])
         .map((r) => r.text)
         .filter((t) => t.trim().length > 0);
       if (replyTexts.length > 0) {
@@ -106,7 +196,12 @@ export async function deliverInlineAskReplies(opts: {
       console.log(
         `[review-session] delivered ${replies.length}/${ask.questions.length} inline reply(ies) for ask ${ask.askId} (session ${ask.sessionId})`,
       );
-      delivered.push({ askId: ask.askId, sessionId: ask.sessionId, unanswered });
+      delivered.push({
+        askId: ask.askId,
+        sessionId: ask.sessionId,
+        unanswered,
+        questions: ask.questions,
+      });
     }
   }
   return delivered;
@@ -213,38 +308,25 @@ export function registerReviewSessionRoutes(
     getDefaultEnableResolve,
   } = deps;
 
+  const markerDeps: AskMarkerDeps = { reviewSessions, transformFile, notifyFileChanged };
+
   /**
-   * Clear the on-disk `expectsReply` flag on the given questions' markers,
-   * preserving the markers themselves (Done/Finish semantics: the question
-   * stays in the file as a record of "asked, no answer", but must stop
-   * reading as pending). Best-effort per file; failures are logged.
+   * Clear the pending flags on the markers of questions that ended unanswered
+   * (and of every question asked on an existing thread), preserving the
+   * markers themselves (Done/Finish semantics: the question stays in the file
+   * as a record of "asked, no answer", but must stop reading as pending).
    */
-  async function clearExpectsReplyFlags(
-    questions: ReadonlyArray<{ filePath: string; commentId: string }>,
+  async function closeEndedQuestions(
+    asks: ReadonlyArray<{ sessionId: string; questions: readonly AskQuestion[] }>,
   ): Promise<void> {
-    const byFile = new Map<string, Set<string>>();
-    for (const q of questions) {
-      const ids = byFile.get(q.filePath) ?? new Set<string>();
-      ids.add(q.commentId);
-      byFile.set(q.filePath, ids);
-    }
-    for (const [filePath, ids] of byFile) {
-      try {
-        const { original, updated } = await transformFile(filePath, (current) =>
-          transformCommentMarkers(current, (cm) => {
-            if (!cm?.id || !ids.has(cm.id)) return { type: 'keep' };
-            if (!cm.expectsReply) return { type: 'keep' };
-            const cleared = { ...cm };
-            delete cleared.expectsReply;
-            return { type: 'replace', comment: cleared };
-          }),
-        );
-        if (updated !== null && updated !== original) notifyFileChanged(filePath);
-      } catch (err) {
-        console.warn(`[review-session] expectsReply-cleanup failed for ${filePath}:`, err);
-      }
-    }
+    await releaseAskMarkers(markerDeps, asks);
   }
+
+  /** The questions of a delivered ask whose markers still need closing. */
+  const endedQuestionsOf = (d: DeliveredAsk) => ({
+    sessionId: d.sessionId,
+    questions: [...d.unanswered, ...d.questions.filter((q) => isFollowUp(q))],
+  });
   /**
    * Canonicalize and access-check the markdown paths a session covers. Shared
    * by creating a session and adding files to one (#117), so the two cannot
@@ -522,9 +604,9 @@ export function registerReviewSessionRoutes(
             sessionId: id,
             requireComplete: false,
           });
-          await clearExpectsReplyFlags(delivered.flatMap((d) => d.unanswered));
+          await closeEndedQuestions(delivered.map(endedQuestionsOf));
           const closed = reviewSessions.abortAsks(id, 'done_without_reply');
-          await clearExpectsReplyFlags(closed.flatMap((a) => a.questions));
+          await closeEndedQuestions(closed);
         } catch (err) {
           console.warn(`[review-session] inline-reply delivery on finish failed for ${id}:`, err);
         }
@@ -748,15 +830,77 @@ export function registerReviewSessionRoutes(
       contextAfter?: string;
     };
     const resolvedComments: ResolvedComment[] = [];
+    /**
+     * A question asked on an existing thread (mdr_ask with `commentId`): it is
+     * appended to that thread as an agent reply, whose id becomes the ask's
+     * token (`afterReplyId`). `anchor` and `prev` are filled in under the lock.
+     */
+    type ResolvedFollowUp = {
+      originalIndex: number;
+      filePath: string;
+      commentId: string;
+      text: string;
+      author?: string;
+      replyId: string;
+      anchor: string;
+      /** The marker's own fields this write changes, for rollback. */
+      prev: Pick<MdComment, 'expectsReply' | 'sessionId' | 'status' | 'resolved'> | null;
+    };
+    const resolvedFollowUps: ResolvedFollowUp[] = [];
     for (let i = 0; i < commentsArr.length; i++) {
       const q = commentsArr[i] as {
         filePath?: unknown;
         anchor?: unknown;
+        commentId?: unknown;
         text?: unknown;
         author?: unknown;
         contextBefore?: unknown;
         contextAfter?: unknown;
       };
+      if (isAskRequest && q.commentId !== undefined) {
+        if (q.anchor !== undefined) {
+          return c.json(
+            { error: `questions[${i}] needs either anchor or commentId, not both` },
+            400,
+          );
+        }
+        if (
+          typeof q.filePath !== 'string' ||
+          typeof q.commentId !== 'string' ||
+          q.commentId.length === 0 ||
+          typeof q.text !== 'string'
+        ) {
+          return c.json({ error: `comment ${i}: filePath, commentId, text must be strings` }, 400);
+        }
+        const oversizeFollowUp =
+          fieldTooLong(`comment ${i}: commentId`, q.commentId, MAX_ANCHOR_LEN) ||
+          fieldTooLong(`comment ${i}: text`, q.text, MAX_TEXT_LEN);
+        if (oversizeFollowUp) return c.json({ error: oversizeFollowUp }, 400);
+        let followUpPath: string;
+        try {
+          followUpPath = await resolveAndValidate(q.filePath);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'invalid path';
+          return c.json({ error: `comment ${i}: ${msg}` }, 400);
+        }
+        if (!session.filePaths.includes(followUpPath)) {
+          return c.json({ error: `comment ${i}: filePath not part of this session` }, 400);
+        }
+        resolvedFollowUps.push({
+          originalIndex: i,
+          filePath: followUpPath,
+          commentId: q.commentId,
+          text: q.text,
+          author:
+            typeof q.author === 'string' && q.author.trim().length > 0
+              ? q.author.trim()
+              : undefined,
+          replyId: `rep_${randomUUID()}`,
+          anchor: '',
+          prev: null,
+        });
+        continue;
+      }
       if (
         typeof q.filePath !== 'string' ||
         typeof q.anchor !== 'string' ||
@@ -849,7 +993,7 @@ export function registerReviewSessionRoutes(
     // `agentInitiated: true` markers in the file that the agent may not
     // retry-clean up.
     if (expectsReply) {
-      if (resolvedComments.length === 0) {
+      if (resolvedComments.length === 0 && resolvedFollowUps.length === 0) {
         // Ask mode with no new comments would create a pendingAsk on an
         // empty question set — the waiter would never resolve via the
         // normal reply path (since there's nothing to reply to). Reject so
@@ -871,6 +1015,7 @@ export function registerReviewSessionRoutes(
     // Collect all unique file paths that need to be read and written.
     const allFilePaths = new Set<string>([
       ...resolvedComments.map((rc) => rc.filePath),
+      ...resolvedFollowUps.map((f) => f.filePath),
       ...resolvedReplies.map((r) => r.filePath),
     ]);
 
@@ -896,8 +1041,20 @@ export function registerReviewSessionRoutes(
        * from the ask UI (selectAgentAsks filters on expectsReply===true).
        */
       restoredExpectsReply: string[];
+      /** Questions appended to existing threads. */
+      followUps: ResolvedFollowUp[];
     };
     const completedWrites: CommittedWrite[] = [];
+    // Threads this request claimed for its questions. Held until the ask is
+    // registered or the request gives up, so a second asker sees them.
+    const threadClaims: Array<() => void> = [];
+    const releaseClaims = () => {
+      for (const release of threadClaims.splice(0)) release();
+    };
+    // Set inside a file transform; read once the transform returns.
+    const followUpFailure: { current: { status: 400 | 409; error: string } | null } = {
+      current: null,
+    };
     const failedComments: number[] = [];
     const failedReplies: number[] = [];
 
@@ -923,6 +1080,20 @@ export function registerReviewSessionRoutes(
             // removes the specific reply we added, leaving any other replies
             // (including user ones) intact.
             for (const r of w.appendedReplies) next = removeReply(next, r.commentId, r.replyId);
+            // A question on an existing thread: remove only its reply and put
+            // back the marker's flags, while the marker is still this session's.
+            for (const f of w.followUps) {
+              next = removeReply(next, f.commentId, f.replyId);
+              const prev = f.prev ?? {};
+              next = transformCommentMarkers(next, (c) => {
+                if (!c?.id || c.id !== f.commentId || c.sessionId !== id) return { type: 'keep' };
+                const restored: MdComment = { ...c, ...prev };
+                for (const key of ['expectsReply', 'sessionId', 'status', 'resolved'] as const) {
+                  if (prev[key] === undefined) delete restored[key];
+                }
+                return { type: 'replace', comment: restored };
+              });
+            }
             // Restore expectsReply on any marker we cleared via appendReply.
             // appendReply (in comment-parser) clears the flag whenever it
             // lands; if the rollback removed our reply, the question is
@@ -949,6 +1120,7 @@ export function registerReviewSessionRoutes(
     try {
       for (const filePath of allFilePaths) {
         const fileComments = resolvedComments.filter((rc) => rc.filePath === filePath);
+        const fileFollowUps = resolvedFollowUps.filter((f) => f.filePath === filePath);
         const fileReplies = resolvedReplies.filter((r) => r.filePath === filePath);
         const localFailedComments: number[] = [];
         const localFailedReplies: number[] = [];
@@ -986,6 +1158,66 @@ export function registerReviewSessionRoutes(
               localFailedComments.push(q.originalIndex);
             }
           }
+          for (const f of fileFollowUps) {
+            const target = parseComments(next).comments.find((cm) => cm.id === f.commentId);
+            if (!target) {
+              followUpFailure.current = {
+                status: 400,
+                error: `comment ${f.originalIndex}: no comment with that commentId in this file`,
+              };
+              return null;
+            }
+            // v1 scope: the agent's own threads (a sent decision, an earlier
+            // question or comment). A decision still in a deck is answered by
+            // sending the deck, not by a question on its card.
+            if (target.agentInitiated !== true || target.decision !== undefined) {
+              followUpFailure.current = {
+                status: 400,
+                error: 'commentId must name an agent comment',
+              };
+              return null;
+            }
+            const release = reviewSessions.claimThread(filePath, f.commentId);
+            if (!release) {
+              followUpFailure.current = {
+                status: 409,
+                error: 'that thread already has a pending question',
+              };
+              return null;
+            }
+            threadClaims.push(release);
+            f.anchor = target.anchor;
+            f.prev = {
+              expectsReply: target.expectsReply,
+              sessionId: target.sessionId,
+              status: target.status,
+              resolved: target.resolved,
+            };
+            next = transformCommentMarkers(next, (cm) => {
+              if (!cm || cm.id !== f.commentId) return { type: 'keep' };
+              const asked: MdComment = {
+                ...cm,
+                replies: [
+                  ...(cm.replies ?? []),
+                  {
+                    id: f.replyId,
+                    text: f.text,
+                    author: f.author ?? 'Agent',
+                    timestamp: new Date().toISOString(),
+                    agent: true,
+                  },
+                ],
+                expectsReply: true,
+                sessionId: id,
+              };
+              // A resolved thread has no reply field; reopen it.
+              if (getEffectiveStatus(cm) === 'resolved') {
+                asked.status = 'open';
+                delete asked.resolved;
+              }
+              return { type: 'replace', comment: asked };
+            });
+          }
           for (const r of fileReplies) {
             const before = next;
             const replyId = `rep_${randomUUID()}`;
@@ -1021,6 +1253,13 @@ export function registerReviewSessionRoutes(
         failedComments.push(...localFailedComments);
         failedReplies.push(...localFailedReplies);
 
+        const failure = followUpFailure.current;
+        if (failure) {
+          await rollbackCompletedWrites();
+          releaseClaims();
+          return c.json({ error: failure.error }, failure.status);
+        }
+
         if (localFailedComments.length > 0 || localFailedReplies.length > 0) {
           // Anchor failure: rollback prior successes and abort the batch.
           // We DON'T continue iterating — surfacing all failures across
@@ -1030,6 +1269,7 @@ export function registerReviewSessionRoutes(
           // the first file that fails"; the agent retries with anchors
           // re-derived against the current file contents.
           await rollbackCompletedWrites();
+          releaseClaims();
           return c.json(
             {
               error: 'one or more anchors or reply targets could not be located',
@@ -1046,12 +1286,14 @@ export function registerReviewSessionRoutes(
             insertedCommentIds: fileComments.map((c) => c.commentId),
             appendedReplies,
             restoredExpectsReply,
+            followUps: fileFollowUps,
           });
           notifyFileChanged(filePath);
         }
       }
     } catch (err) {
       await rollbackCompletedWrites();
+      releaseClaims();
       const msg = err instanceof Error ? err.message : 'agent batch write failed';
       return c.json({ error: `agent batch write failed and was rolled back: ${msg}` }, 500);
     }
@@ -1060,8 +1302,10 @@ export function registerReviewSessionRoutes(
     // this session for being silent — the agent has clearly started working.
     // Reply-only posts still count as agent activity for spinner UX, but
     // don't bump the comment count (so the gc threshold logic stays accurate).
-    if (resolvedComments.length > 0) {
-      reviewSessions.recordAgentComments(id, resolvedComments.length);
+    // A question on an existing thread is the agent posting, so it counts.
+    const agentPosts = resolvedComments.length + resolvedFollowUps.length;
+    if (agentPosts > 0) {
+      reviewSessions.recordAgentComments(id, agentPosts);
     } else if (resolvedReplies.length > 0) {
       reviewSessions.recordAgentComments(id, 0);
     }
@@ -1072,7 +1316,8 @@ export function registerReviewSessionRoutes(
     const recordAuthor = () =>
       reviewSessions.recordAgentAuthor(
         id,
-        [...resolvedComments, ...resolvedReplies].find((e) => e.author)?.author,
+        [...resolvedComments, ...resolvedFollowUps, ...resolvedReplies].find((e) => e.author)
+          ?.author,
       );
 
     // If any of these replies target a pending mdr_ask's commentId, resolve
@@ -1085,6 +1330,8 @@ export function registerReviewSessionRoutes(
       const pendingAsks = reviewSessions.getPendingAsks(id);
       type AskCleanup = { filePath: string; toRemove: string[]; toCloseFlag: string[] };
       const cleanupByFile = new Map<string, AskCleanup>();
+      // Questions asked on existing threads: never removed, flags only.
+      const endedFollowUps: Array<{ sessionId: string; questions: AskQuestion[] }> = [];
       for (const ask of pendingAsks) {
         // An agent reply on a decision (a Discuss round-trip) threads under
         // the card; it is not an answer to the deck.
@@ -1097,7 +1344,9 @@ export function registerReviewSessionRoutes(
         if (matchingReplies.length === 0) continue;
         const repliedSet = new Set(matchingReplies.map((m) => m.commentId));
         reviewSessions.resolveReplies(id, ask.askId, matchingReplies);
+        endedFollowUps.push({ sessionId: id, questions: ask.questions.filter(isFollowUp) });
         for (const q of ask.questions) {
+          if (isFollowUp(q)) continue;
           const group = cleanupByFile.get(q.filePath) ?? {
             filePath: q.filePath,
             toRemove: [],
@@ -1133,6 +1382,7 @@ export function registerReviewSessionRoutes(
           console.warn(`[review-session] mdr_comment ask-cleanup failed for ${filePath}:`, err);
         }
       }
+      await closeEndedQuestions(endedFollowUps);
     }
 
     // When expectsReply=false (fire-and-forget mode), skip addAsk entirely.
@@ -1159,27 +1409,60 @@ export function registerReviewSessionRoutes(
     // agentCommentCount: rollback removes the markers from disk, so the counter
     // must reflect that, or the next addAsk on this session would pass the
     // "agent has posted" guard against a session that no longer has markers.
-    let askId: string;
-    try {
-      askId = reviewSessions.addAsk(
-        id,
-        resolvedComments.map((q) => ({
+    // Questions keep the order the agent gave them in, anchored or not.
+    const askQuestions: AskQuestion[] = [
+      ...resolvedComments.map((q) => ({
+        index: q.originalIndex,
+        question: {
           commentId: q.commentId,
           filePath: q.filePath,
           anchor: q.anchor,
           text: q.text,
           contextBefore: q.contextBefore,
           contextAfter: q.contextAfter,
-        })),
-      ).askId;
+        },
+      })),
+      ...resolvedFollowUps.map((f) => ({
+        index: f.originalIndex,
+        question: {
+          commentId: f.commentId,
+          filePath: f.filePath,
+          anchor: f.anchor,
+          text: f.text,
+          afterReplyId: f.replyId,
+        },
+      })),
+    ]
+      .sort((a, b) => a.index - b.index)
+      .map((e) => e.question);
+    let askId: string;
+    try {
+      askId = reviewSessions.addAsk(id, askQuestions).askId;
     } catch (err) {
       await rollbackCompletedWrites();
-      if (resolvedComments.length > 0) {
-        reviewSessions.unrecordAgentComments(id, resolvedComments.length);
+      releaseClaims();
+      if (agentPosts > 0) {
+        reviewSessions.unrecordAgentComments(id, agentPosts);
       }
       return c.json({ error: err instanceof Error ? err.message : 'addAsk failed' }, 409);
     }
+    releaseClaims();
     recordAuthor();
+    // A reply the reader saved between the write and the registration found
+    // no ask to resolve, so look once now.
+    if (resolvedFollowUps.length > 0) {
+      try {
+        const delivered = await deliverInlineAskReplies({
+          reviewSessions,
+          readFileText,
+          askId,
+          requireComplete: true,
+        });
+        await closeEndedQuestions(delivered.map(endedQuestionsOf));
+      } catch (err) {
+        console.warn(`[review-session] inline-reply sweep after ask failed for ${id}:`, err);
+      }
+    }
     return c.json(
       {
         askId,
@@ -1326,6 +1609,8 @@ export function registerReviewSessionRoutes(
     type FileGroup = { filePath: string; toRemove: string[]; toCloseFlag: string[] };
     const byFile = new Map<string, FileGroup>();
     for (const q of pending.questions) {
+      // A question on an existing thread keeps the thread; see below.
+      if (isFollowUp(q)) continue;
       const group = byFile.get(q.filePath) ?? {
         filePath: q.filePath,
         toRemove: [],
@@ -1359,6 +1644,9 @@ export function registerReviewSessionRoutes(
         console.warn(`[review-session] reply marker cleanup failed for ${filePath}:`, err);
       }
     }
+    await closeEndedQuestions([
+      { sessionId, questions: pending.questions.filter((q) => isFollowUp(q)) },
+    ]);
 
     return c.json({ ok: true });
   });
@@ -1389,39 +1677,14 @@ export function registerReviewSessionRoutes(
     }
     console.log(`[review-session] ask ${askId} released by user (session ${sessionId})`);
 
-    // Clear expectsReply on the now-released markers so they don't keep
+    // Clear the pending flags on the now-released markers so they don't keep
     // surfacing in the agent-asks UI with no live resolution channel.
     // Markers are PRESERVED (a record that the question was asked) — only
-    // the pending flag is cleared. Mirrors setOnAsksClosedOnDone's behaviour
-    // for the user-Done path. Best-effort: failures are logged but don't
-    // fail the request.
+    // the flags are cleared. Mirrors setOnAsksClosedOnDone's behaviour for
+    // the user-Done path. Best-effort: failures are logged but don't fail
+    // the request.
     if (ask && ask.questions.length > 0) {
-      const byFile = new Map<string, string[]>();
-      for (const q of ask.questions) {
-        const ids = byFile.get(q.filePath) ?? [];
-        ids.push(q.commentId);
-        byFile.set(q.filePath, ids);
-      }
-      for (const [filePath, commentIds] of byFile) {
-        try {
-          const targetIds = new Set(commentIds);
-          const { original, updated } = await transformFile(filePath, (current) => {
-            return transformCommentMarkers(current, (cm) => {
-              if (!cm?.id || !targetIds.has(cm.id)) return { type: 'keep' };
-              if (!cm.expectsReply) return { type: 'keep' };
-              const cleared = { ...cm };
-              delete cleared.expectsReply;
-              return { type: 'replace', comment: cleared };
-            });
-          });
-          if (updated !== null && updated !== original) notifyFileChanged(filePath);
-        } catch (err) {
-          console.warn(
-            `[review-session] release expectsReply-cleanup failed for ${filePath}:`,
-            err,
-          );
-        }
-      }
+      await closeEndedQuestions([ask]);
     }
     return c.json({ ok: true });
   });
@@ -1596,7 +1859,7 @@ export function registerReviewSessionRoutes(
         // onAsksClosedOnDone cleanup (resolveReplies already removed the ask
         // before setSessionDone runs), so clear their on-disk expectsReply
         // flags here. Answered markers were already cleared by addReply.
-        await clearExpectsReplyFlags(delivered.flatMap((d) => d.unanswered));
+        await closeEndedQuestions(delivered.map(endedQuestionsOf));
       } catch (err) {
         console.warn(`[review-session] inline-reply delivery on agent-done failed for ${id}:`, err);
       }

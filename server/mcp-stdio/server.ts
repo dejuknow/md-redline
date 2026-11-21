@@ -94,6 +94,9 @@ export const MDR_TOOLS = [
       'concluding the user did not answer. Use this when a comment is unclear, or when ' +
       'you hit a planning fork while editing. Prefer asking over guessing when the right ' +
       'answer would meaningfully change your edit.\n\n' +
+      'To ask on a thread that already exists (e.g. to answer a Discuss verdict from ' +
+      'mdr_focus), give its `commentId` instead of `anchor`: your question is added to ' +
+      'that thread as your reply, and the reply the user writes after it comes back here.\n\n' +
       'Only one mdr_ask can be pending per session at a time. If this returns ' +
       '"a previous mdr_ask is still pending", post a reply to the prior question ' +
       'via mdr_comment — pass this same `sessionId` plus a `replies:` payload ' +
@@ -116,7 +119,7 @@ export const MDR_TOOLS = [
           minItems: 1,
           items: {
             type: 'object',
-            required: ['filePath', 'anchor', 'text'],
+            required: ['filePath', 'text'],
             properties: {
               filePath: {
                 type: 'string',
@@ -124,7 +127,13 @@ export const MDR_TOOLS = [
               },
               anchor: {
                 type: 'string',
-                description: 'Exact text in the file the question refers to.',
+                description:
+                  'Exact text in the file the question refers to. Give this or commentId, not both.',
+              },
+              commentId: {
+                type: 'string',
+                description:
+                  'Ask on an existing comment thread, e.g. to answer a Discuss verdict from mdr_focus.',
               },
               text: { type: 'string', description: 'Your question.' },
               author: {

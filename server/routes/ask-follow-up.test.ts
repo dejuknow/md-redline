@@ -1,0 +1,562 @@
+import { describe, expect, it, beforeAll, afterAll, afterEach, vi } from 'vitest';
+import { mkdtemp, readFile, realpath, rm, writeFile } from 'fs/promises';
+import { readFileSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { createAppFull } from '../index';
+import { deliverInlineAskReplies } from './review-sessions';
+import {
+  addReply,
+  appendReply,
+  insertComment,
+  parseComments,
+  removeReply,
+  setVerdict,
+  transformCommentMarkers,
+} from '../../src/lib/comment-parser';
+import { ReviewSessionStore, type AskResult, type PersistedStoreState } from '../review-sessions';
+import type { MdComment } from '../../src/types';
+
+// A seam after the server's file write, so a test can act between an ask's
+// write and its registration.
+const writeHook = vi.hoisted(() => ({
+  after: null as null | ((path: string) => void),
+}));
+
+vi.mock('../fs-retry', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../fs-retry')>();
+  return {
+    ...actual,
+    atomicWriteFile: async (...args: Parameters<typeof actual.atomicWriteFile>) => {
+      await actual.atomicWriteFile(...args);
+      writeHook.after?.(String(args[0]));
+    },
+  };
+});
+
+afterEach(() => {
+  writeHook.after = null;
+});
+
+let fakeHome: string;
+beforeAll(async () => {
+  fakeHome = await realpath(await mkdtemp(join(tmpdir(), 'mdr-followup-home-')));
+});
+afterAll(async () => {
+  await rm(fakeHome, { recursive: true, force: true });
+});
+
+const json = (body: unknown) => ({
+  method: 'POST',
+  headers: { 'content-type': 'application/json' },
+  body: JSON.stringify(body),
+});
+
+/**
+ * A sent deck: Q1 decided on an option (a resolved compact thread) and Q2
+ * sent as Discuss (an open compact thread the agent must answer).
+ */
+async function sentDeck() {
+  const tmp = await realpath(await mkdtemp(join(tmpdir(), 'mdr-followup-')));
+  const filePath = join(tmp, 'spec.md');
+  await writeFile(
+    filePath,
+    '# Spec\n\nThe cap is 3 seats.\n\nInvites are optional.\n\nA reader note here.\n',
+    'utf8',
+  );
+  const { app, reviewSessions } = createAppFull({
+    cwd: tmp,
+    homeDir: fakeHome,
+    platformName: 'linux',
+  });
+  const createSession = async (clientId?: string) => {
+    const res = await app.request(
+      '/api/review-sessions',
+      json({ filePaths: [filePath], origin: 'agent', ...(clientId ? { clientId } : {}) }),
+    );
+    return ((await res.json()) as { sessionId: string }).sessionId;
+  };
+  const sessionId = await createSession();
+  const option = (label: string) => ({ label });
+  const deck = await app.request(
+    `/api/review-sessions/${sessionId}/focus`,
+    json({
+      filePath,
+      author: 'Claude',
+      decisions: [
+        {
+          anchor: 'cap is 3 seats',
+          question: 'Cap at 3?',
+          why: 'Only lever.',
+          stakes: 'blocks',
+          options: [option('Keep'), option('Raise')],
+        },
+        {
+          anchor: 'Invites are optional',
+          question: 'Optional invites?',
+          why: 'Day one.',
+          stakes: 'shapes',
+          options: [option('Yes'), option('No')],
+        },
+      ],
+    }),
+  );
+  expect(deck.status).toBe(201);
+  const { askId, commentIds } = (await deck.json()) as { askId: string; commentIds: string[] };
+  const [decidedId, discussId] = commentIds;
+  let raw = await readFile(filePath, 'utf8');
+  raw = setVerdict(raw, decidedId, { option: 1, label: 'Raise' }, '', 'Dennis');
+  raw = setVerdict(raw, discussId, { discuss: true }, 'why optional?', 'Dennis');
+  await writeFile(filePath, raw, 'utf8');
+  const sent = await app.request(
+    `/api/review-sessions/${sessionId}/decisions/send`,
+    json({
+      askId,
+      expected: [
+        { commentId: decidedId, verdict: { option: 1, label: 'Raise' }, note: '' },
+        { commentId: discussId, verdict: { discuss: true }, note: 'why optional?' },
+      ],
+    }),
+  );
+  expect(sent.status).toBe(200);
+
+  const marker = async (id: string): Promise<MdComment | undefined> =>
+    parseComments(await readFile(filePath, 'utf8')).comments.find((c) => c.id === id);
+  const ask = (questions: unknown[], sid = sessionId) =>
+    app.request(`/api/review-sessions/${sid}/agent-comments`, json({ mode: 'ask', questions }));
+  const askOn = (commentId: string, sid = sessionId, text = 'Because invites drive growth. OK?') =>
+    ask([{ filePath, commentId, text, author: 'Claude' }], sid);
+  /** Save through PUT /api/file, as the app does, so the inline-reply sweep runs. */
+  const save = async (content: string) => {
+    const res = await app.request('/api/file', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ path: filePath, content }),
+    });
+    expect(res.status).toBe(200);
+  };
+  const pendingAsk = (sid = sessionId) => reviewSessions.getPendingAsks(sid)[0];
+  return {
+    app,
+    reviewSessions,
+    filePath,
+    sessionId,
+    decidedId,
+    discussId,
+    marker,
+    ask,
+    askOn,
+    save,
+    pendingAsk,
+    createSession,
+  };
+}
+
+/** Wait for a best-effort, unawaited file cleanup to land. */
+async function eventually(check: () => Promise<boolean>, timeoutMs = 2000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!(await check())) {
+    if (Date.now() > deadline) throw new Error('condition never held');
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
+describe('mdr_ask on an existing thread (commentId)', () => {
+  it('appends the question as an agent reply on a compacted Discuss thread', async () => {
+    const s = await sentDeck();
+    const before = (await s.marker(s.discussId))!;
+    expect(before.agentInitiated).toBe(true);
+    expect(before.decided?.verdict).toBe('discuss');
+
+    const res = await s.askOn(s.discussId);
+    expect(res.status).toBe(201);
+    const { askId } = (await res.json()) as { askId: string };
+
+    const after = (await s.marker(s.discussId))!;
+    expect(after.replies).toHaveLength(before.replies!.length + 1);
+    const question = after.replies!.at(-1)!;
+    expect(question).toMatchObject({
+      text: 'Because invites drive growth. OK?',
+      author: 'Claude',
+      agent: true,
+    });
+    expect(after.expectsReply).toBe(true);
+    expect(after.sessionId).toBe(s.sessionId);
+    expect(after.decided).toEqual(before.decided);
+    expect(after.replies!.slice(0, -1)).toEqual(before.replies);
+
+    const pending = s.pendingAsk();
+    expect(pending.askId).toBe(askId);
+    expect(pending.questions).toEqual([
+      expect.objectContaining({
+        commentId: s.discussId,
+        filePath: s.filePath,
+        anchor: before.anchor,
+        text: 'Because invites drive growth. OK?',
+        afterReplyId: question.id,
+      }),
+    ]);
+  });
+
+  it('reopens a resolved target so it has a reply field', async () => {
+    const s = await sentDeck();
+    expect((await s.marker(s.decidedId))!.status).toBe('resolved');
+    expect((await s.askOn(s.decidedId)).status).toBe(201);
+    const after = (await s.marker(s.decidedId))!;
+    expect(after.status).toBe('open');
+    expect(after.resolved).toBeUndefined();
+  });
+
+  it('is not answered by the reader verdict reply that came before the question', async () => {
+    const s = await sentDeck();
+    expect((await s.askOn(s.discussId)).status).toBe(201);
+    await s.save(await readFile(s.filePath, 'utf8'));
+    expect(s.pendingAsk()).toBeDefined();
+  });
+
+  it('is answered by a reader reply after the question, and only with that reply', async () => {
+    const s = await sentDeck();
+    expect((await s.askOn(s.discussId)).status).toBe(201);
+    const waiter = s.reviewSessions.waitForAsk(s.pendingAsk().askId)!;
+    await s.save(
+      addReply(await readFile(s.filePath, 'utf8'), s.discussId, 'Fine, ship it', 'Dennis'),
+    );
+    expect(await waiter).toEqual({
+      status: 'reply',
+      replies: [{ questionIndex: 0, text: 'Fine, ship it' }],
+      totalQuestions: 1,
+    });
+    expect(s.reviewSessions.getPendingAsks(s.sessionId)).toEqual([]);
+    // The thread stays: verdict, question and answer.
+    const after = (await s.marker(s.discussId))!;
+    expect(after.replies!.map((r) => r.text)).toEqual([
+      'Discuss: why optional?',
+      'Because invites drive growth. OK?',
+      'Fine, ship it',
+    ]);
+    expect(after.expectsReply).toBeUndefined();
+  });
+
+  it("is not answered by the agent's own later reply", async () => {
+    const s = await sentDeck();
+    expect((await s.askOn(s.discussId)).status).toBe(201);
+    const raw = appendReply(await readFile(s.filePath, 'utf8'), s.discussId, {
+      id: 'rep_agent_more',
+      text: 'One more thought.',
+      author: 'Claude',
+      timestamp: new Date().toISOString(),
+      agent: true,
+    });
+    await s.save(raw);
+    expect(s.pendingAsk()).toBeDefined();
+  });
+
+  it('is not answered when the question reply was deleted (the token is gone)', async () => {
+    const s = await sentDeck();
+    expect((await s.askOn(s.discussId)).status).toBe(201);
+    const token = s.pendingAsk().questions[0].afterReplyId!;
+    let raw = removeReply(await readFile(s.filePath, 'utf8'), s.discussId, token);
+    raw = addReply(raw, s.discussId, 'an answer to nothing', 'Dennis');
+    await s.save(raw);
+    expect(s.pendingAsk()).toBeDefined();
+  });
+
+  it('rejects a question with both anchor and commentId', async () => {
+    const s = await sentDeck();
+    const before = await readFile(s.filePath, 'utf8');
+    const res = await s.ask([
+      { filePath: s.filePath, anchor: 'cap is 3 seats', commentId: s.discussId, text: 'q' },
+    ]);
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { error: string }).error).toBe(
+      'questions[0] needs either anchor or commentId, not both',
+    );
+    expect(await readFile(s.filePath, 'utf8')).toBe(before);
+  });
+
+  it('400 for a reader-authored thread, with nothing written', async () => {
+    const s = await sentDeck();
+    let raw = await readFile(s.filePath, 'utf8');
+    raw = insertComment(raw, 'A reader note', 'my own note', 'Dennis');
+    await writeFile(s.filePath, raw, 'utf8');
+    const readerId = parseComments(raw).comments.find((c) => c.text === 'my own note')!.id;
+    const res = await s.askOn(readerId);
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { error: string }).error).toBe(
+      'commentId must name an agent comment',
+    );
+    expect(await readFile(s.filePath, 'utf8')).toBe(raw);
+    expect(s.reviewSessions.getPendingAsks(s.sessionId)).toEqual([]);
+  });
+
+  it('400 for an unknown commentId, with nothing written', async () => {
+    const s = await sentDeck();
+    const before = await readFile(s.filePath, 'utf8');
+    const res = await s.askOn('cmt_nope');
+    expect(res.status).toBe(400);
+    expect(await readFile(s.filePath, 'utf8')).toBe(before);
+    expect(s.reviewSessions.getPendingAsks(s.sessionId)).toEqual([]);
+  });
+
+  it('409 when another session already has a question pending on the thread', async () => {
+    const s = await sentDeck();
+    expect((await s.askOn(s.discussId)).status).toBe(201);
+    const other = await s.createSession('second-agent');
+    expect(other).not.toBe(s.sessionId);
+    const before = await readFile(s.filePath, 'utf8');
+    const res = await s.askOn(s.discussId, other, 'me too?');
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { error: string }).error).toBe(
+      'that thread already has a pending question',
+    );
+    expect(await readFile(s.filePath, 'utf8')).toBe(before);
+    expect(s.reviewSessions.getPendingAsks(other)).toEqual([]);
+  });
+
+  it('abort keeps the thread and its replies, and clears only the flags', async () => {
+    const s = await sentDeck();
+    expect((await s.askOn(s.discussId)).status).toBe(201);
+    const asked = (await s.marker(s.discussId))!;
+    const waiter = s.reviewSessions.waitForAsk(s.pendingAsk().askId)!;
+    const res = await s.app.request(`/api/review-sessions/${s.sessionId}/abort`, json({}));
+    expect(res.status).toBe(200);
+    expect(await waiter).toEqual({ status: 'no_reply', reason: 'cancelled' });
+    await eventually(async () => (await s.marker(s.discussId))?.expectsReply === undefined);
+    const after = (await s.marker(s.discussId))!;
+    expect(after.replies).toEqual(asked.replies);
+    expect(after.sessionId).toBeUndefined();
+    expect(after.decided).toEqual(asked.decided);
+  });
+
+  it('End review keeps the thread and its replies, and clears only the flags', async () => {
+    const s = await sentDeck();
+    expect((await s.askOn(s.discussId)).status).toBe(201);
+    const asked = (await s.marker(s.discussId))!;
+    const waiter = s.reviewSessions.waitForAsk(s.pendingAsk().askId)!;
+    const res = await s.app.request(`/api/review-sessions/${s.sessionId}/agent-done`, json({}));
+    expect(res.status).toBe(200);
+    expect(await waiter).toEqual({ status: 'no_reply', reason: 'done_without_reply' });
+    await eventually(async () => (await s.marker(s.discussId))?.expectsReply === undefined);
+    const after = (await s.marker(s.discussId))!;
+    expect(after.replies).toEqual(asked.replies);
+    expect(after.sessionId).toBeUndefined();
+  });
+
+  it('End review delivers a reply sitting after the question and keeps the thread', async () => {
+    const s = await sentDeck();
+    expect((await s.askOn(s.discussId)).status).toBe(201);
+    const waiter = s.reviewSessions.waitForAsk(s.pendingAsk().askId)!;
+    // Written outside the app, so no save sweep ran.
+    await writeFile(
+      s.filePath,
+      addReply(await readFile(s.filePath, 'utf8'), s.discussId, 'late answer', 'Dennis'),
+      'utf8',
+    );
+    await s.app.request(`/api/review-sessions/${s.sessionId}/agent-done`, json({}));
+    expect(await waiter).toEqual({
+      status: 'reply',
+      replies: [{ questionIndex: 0, text: 'late answer' }],
+      totalQuestions: 1,
+    });
+    expect((await s.marker(s.discussId))!.replies!.map((r) => r.text)).toEqual([
+      'Discuss: why optional?',
+      'Because invites drive growth. OK?',
+      'late answer',
+    ]);
+  });
+
+  it('release keeps the thread and clears only the flags', async () => {
+    const s = await sentDeck();
+    expect((await s.askOn(s.discussId)).status).toBe(201);
+    const asked = (await s.marker(s.discussId))!;
+    const { askId } = s.pendingAsk();
+    const res = await s.app.request(
+      `/api/review-sessions/${s.sessionId}/asks/${askId}/release`,
+      json({}),
+    );
+    expect(res.status).toBe(200);
+    const after = (await s.marker(s.discussId))!;
+    expect(after.replies).toEqual(asked.replies);
+    expect(after.expectsReply).toBeUndefined();
+    expect(after.sessionId).toBeUndefined();
+  });
+
+  it('/reply resolves the ask but never removes the thread', async () => {
+    const s = await sentDeck();
+    expect((await s.askOn(s.discussId)).status).toBe(201);
+    const asked = (await s.marker(s.discussId))!;
+    const { askId } = s.pendingAsk();
+    const res = await s.app.request(
+      `/api/review-sessions/${s.sessionId}/asks/${askId}/reply`,
+      json({ replies: [{ commentId: s.discussId, text: 'ok' }] }),
+    );
+    expect(res.status).toBe(200);
+    const after = (await s.marker(s.discussId))!;
+    expect(after.replies).toEqual(asked.replies);
+    expect(after.expectsReply).toBeUndefined();
+    expect(after.sessionId).toBeUndefined();
+  });
+
+  it('an mdr_comment reply on the thread ends the ask without removing the thread', async () => {
+    const s = await sentDeck();
+    expect((await s.askOn(s.discussId)).status).toBe(201);
+    const asked = (await s.marker(s.discussId))!;
+    const res = await s.app.request(
+      `/api/review-sessions/${s.sessionId}/agent-comments`,
+      json({
+        mode: 'review',
+        replies: [{ filePath: s.filePath, commentId: s.discussId, text: 'never mind' }],
+      }),
+    );
+    expect(res.status).toBe(201);
+    expect(s.reviewSessions.getPendingAsks(s.sessionId)).toEqual([]);
+    const after = (await s.marker(s.discussId))!;
+    expect(after.replies!.slice(0, asked.replies!.length)).toEqual(asked.replies);
+    expect(after.replies!.at(-1)!.text).toBe('never mind');
+    expect(after.expectsReply).toBeUndefined();
+    expect(after.sessionId).toBeUndefined();
+  });
+
+  it('a terminal path leaves the flags alone once another session owns the thread', async () => {
+    const s = await sentDeck();
+    expect((await s.askOn(s.discussId)).status).toBe(201);
+    const { askId } = s.pendingAsk();
+    // Someone re-pointed the marker at another session (a later follow-up).
+    const raw = transformCommentMarkers(await readFile(s.filePath, 'utf8'), (c) =>
+      c?.id === s.discussId
+        ? { type: 'replace', comment: { ...c, sessionId: 'rev_someone_else' } }
+        : { type: 'keep' },
+    );
+    await writeFile(s.filePath, raw, 'utf8');
+    await s.app.request(`/api/review-sessions/${s.sessionId}/asks/${askId}/release`, json({}));
+    const after = (await s.marker(s.discussId))!;
+    expect(after.expectsReply).toBe(true);
+    expect(after.sessionId).toBe('rev_someone_else');
+  });
+
+  it('rollback restores the previous flags and removes only the appended reply', async () => {
+    const s = await sentDeck();
+    // A second agent asks on the resolved thread; its registration then fails.
+    const other = await s.createSession('second-agent');
+    const before = (await s.marker(s.decidedId))!;
+    expect(before.sessionId).toBe(s.sessionId);
+    expect(before.expectsReply).toBeUndefined();
+    let reservation: ReturnType<typeof s.reviewSessions.reserveAsk> = null;
+    writeHook.after = (p) => {
+      if (p !== s.filePath || reservation) return;
+      reservation = s.reviewSessions.reserveAsk(other);
+    };
+    const res = await s.askOn(s.decidedId, other);
+    writeHook.after = null;
+    (reservation as ReturnType<typeof s.reviewSessions.reserveAsk>)?.release();
+    expect(res.status).toBe(409);
+    const after = (await s.marker(s.decidedId))!;
+    expect(after.replies).toEqual(before.replies);
+    expect(after.sessionId).toBe(s.sessionId);
+    expect(after.expectsReply).toBeUndefined();
+    expect(after.status).toBe('resolved');
+    // The thread is free again.
+    expect((await s.askOn(s.decidedId, other)).status).toBe(201);
+  });
+
+  it('delivers a reply written between the write and the registration', async () => {
+    const s = await sentDeck();
+    writeHook.after = (p) => {
+      if (p !== s.filePath) return;
+      writeHook.after = null;
+      // The reader answers before the ask exists, so no save sweep can see it.
+      const current = readFileSync(p, 'utf8');
+      writeFileSync(p, addReply(current, s.discussId, 'already answered', 'Dennis'), 'utf8');
+    };
+    const res = await s.askOn(s.discussId);
+    expect(res.status).toBe(201);
+    const { askId } = (await res.json()) as { askId: string };
+    expect(s.reviewSessions.getPendingAsks(s.sessionId)).toEqual([]);
+    expect(s.reviewSessions.getSettledAsk(s.sessionId, askId)).toEqual({
+      status: 'reply',
+      replies: [{ questionIndex: 0, text: 'already answered' }],
+      totalQuestions: 1,
+    });
+  });
+
+  it('counts as agent activity for the silence guard on a fresh session', async () => {
+    const s = await sentDeck();
+    const other = await s.createSession('second-agent');
+    expect((await s.askOn(s.discussId, other)).status).toBe(201);
+    expect(s.reviewSessions.getPendingAsks(other)).toHaveLength(1);
+    expect(s.reviewSessions.getSession(other)!.lastAgentActivityAt).not.toBeNull();
+  });
+});
+
+describe('restoring a follow-up ask', () => {
+  it('delivers a reply that landed while the server was down', async () => {
+    const tmp = await realpath(await mkdtemp(join(tmpdir(), 'mdr-followup-restore-')));
+    const filePath = join(tmp, 'spec.md');
+    let raw = insertComment('# T\n\nSome text.\n', 'Some text', 'Discuss this?', 'Claude');
+    const id = parseComments(raw).comments[0].id;
+    raw = appendReply(raw, id, {
+      id: 'rep_q',
+      text: 'My answer, OK?',
+      author: 'Claude',
+      timestamp: '2026-11-20T00:00:00.000Z',
+      agent: true,
+    });
+    raw = addReply(raw, id, 'yes', 'Dennis');
+    await writeFile(filePath, raw, 'utf8');
+    const now = new Date();
+    const state: PersistedStoreState = {
+      sessions: [
+        {
+          id: 'rev_r',
+          filePaths: [filePath],
+          originalFilePaths: [filePath],
+          enableResolve: true,
+          origin: 'agent',
+          createdAt: now.toISOString(),
+          lastHeartbeatAt: now.toISOString(),
+          lastAgentActivityAt: now.toISOString(),
+          status: 'open',
+          sentCommentIds: [],
+          sentReplyIds: [],
+          waitingForAgent: false,
+          waitingForAgentSince: null,
+          agentCommentCount: 1,
+          livenessShiftMs: 0,
+          sessionDoneAt: null,
+          terminalReason: null,
+          terminalAt: null,
+          terminalResult: null,
+          queuedBatch: null,
+        } as PersistedStoreState['sessions'][number],
+      ],
+      pendingAsks: [
+        {
+          askId: 'ask_r',
+          sessionId: 'rev_r',
+          kind: 'ask',
+          createdAt: now.toISOString(),
+          questions: [
+            { commentId: id, filePath, anchor: 'Some text', text: 'x', afterReplyId: 'rep_q' },
+          ],
+        },
+      ],
+      settledAsks: [],
+    } as PersistedStoreState;
+    const store = new ReviewSessionStore();
+    store.restoreState(state, { now, savedAt: now.getTime() });
+    expect(store.getPendingAsks('rev_r')).toHaveLength(1);
+    const delivered = await deliverInlineAskReplies({
+      reviewSessions: store,
+      readFileText: (p) => readFile(p, 'utf8'),
+      followUpsOnly: true,
+      requireComplete: true,
+    });
+    expect(delivered).toHaveLength(1);
+    expect(store.getSettledAsk('rev_r', 'ask_r')).toEqual({
+      status: 'reply',
+      replies: [{ questionIndex: 0, text: 'yes' }],
+      totalQuestions: 1,
+    } satisfies AskResult);
+    store.dispose();
+  });
+});

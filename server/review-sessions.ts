@@ -68,6 +68,15 @@ export interface AskQuestion {
   text: string;
   contextBefore?: string;
   contextAfter?: string;
+  /**
+   * Set when the question was asked on an existing thread (mdr_ask with a
+   * commentId): the id of the agent reply the server appended as the
+   * question. It is the ask's ownership token. Only replies after it that are
+   * not the agent's answer the question, and the ask's end touches the
+   * marker's flags only while this reply is still on it. Such a marker is
+   * never deleted by an ask path.
+   */
+  afterReplyId?: string;
 }
 
 /**
@@ -1283,6 +1292,41 @@ export class ReviewSessionStore {
         return { askId };
       },
       release: end,
+    };
+  }
+
+  /** Threads being asked on by a write whose ask is not registered yet. */
+  private threadClaims = new Set<string>();
+
+  /**
+   * True when a pending ask (any session) has a question on this marker, or
+   * a write in flight has claimed it. One live question per thread.
+   */
+  isThreadAsked(filePath: string, commentId: string): boolean {
+    if (this.threadClaims.has(`${filePath}\0${commentId}`)) return true;
+    for (const ask of this.pendingAsks.values()) {
+      if (ask.questions.some((q) => q.commentId === commentId && q.filePath === filePath)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Claim a thread for a question about to be written, under the file lock,
+   * so a second asker checking under the same lock sees it before the first
+   * ask is registered. Null when the thread is already asked. The returned
+   * release is idempotent; call it once the ask is registered or abandoned.
+   */
+  claimThread(filePath: string, commentId: string): (() => void) | null {
+    if (this.isThreadAsked(filePath, commentId)) return null;
+    const key = `${filePath}\0${commentId}`;
+    this.threadClaims.add(key);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.threadClaims.delete(key);
     };
   }
 

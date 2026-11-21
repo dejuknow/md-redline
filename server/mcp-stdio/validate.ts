@@ -280,6 +280,7 @@ export function validateAskInput(raw: unknown): ValidationResult<AskInput> {
     const q = raw as {
       filePath?: unknown;
       anchor?: unknown;
+      commentId?: unknown;
       text?: unknown;
       author?: unknown;
       contextBefore?: unknown;
@@ -288,7 +289,15 @@ export function validateAskInput(raw: unknown): ValidationResult<AskInput> {
     if (typeof q.filePath !== 'string' || q.filePath.length === 0) {
       return { ok: false, error: `questions[${i}].filePath must be a non-empty string` };
     }
-    if (typeof q.anchor !== 'string' || q.anchor.length === 0) {
+    // Exactly one target: new anchored text, or an existing thread.
+    if ((q.anchor === undefined) === (q.commentId === undefined)) {
+      return { ok: false, error: `questions[${i}] needs either anchor or commentId, not both` };
+    }
+    if (q.commentId !== undefined) {
+      if (typeof q.commentId !== 'string' || q.commentId.length === 0) {
+        return { ok: false, error: `questions[${i}].commentId must be a non-empty string` };
+      }
+    } else if (typeof q.anchor !== 'string' || q.anchor.length === 0) {
       return { ok: false, error: `questions[${i}].anchor must be a non-empty string` };
     }
     if (typeof q.text !== 'string' || q.text.length === 0) {
@@ -304,7 +313,10 @@ export function validateAskInput(raw: unknown): ValidationResult<AskInput> {
       return { ok: false, error: `questions[${i}].contextAfter must be a string if present` };
     }
     const tooLong =
-      bounded(`questions[${i}].anchor`, q.anchor as string, MAX_ANCHOR_LEN) ||
+      (typeof q.anchor === 'string' &&
+        bounded(`questions[${i}].anchor`, q.anchor, MAX_ANCHOR_LEN)) ||
+      (typeof q.commentId === 'string' &&
+        bounded(`questions[${i}].commentId`, q.commentId, MAX_ANCHOR_LEN)) ||
       bounded(`questions[${i}].text`, q.text as string, MAX_TEXT_LEN) ||
       (typeof q.contextBefore === 'string' &&
         bounded(`questions[${i}].contextBefore`, q.contextBefore, MAX_CONTEXT_LEN)) ||

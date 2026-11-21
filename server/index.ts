@@ -24,7 +24,12 @@ import {
 import { atomicWriteFile } from './fs-retry';
 import { injectSvgDimensions } from './svg-dimensions';
 import { ReviewSessionStore, type PendingAsk } from './review-sessions';
-import { deliverInlineAskReplies, registerReviewSessionRoutes } from './routes/review-sessions';
+import {
+  deliverInlineAskReplies,
+  isFollowUp,
+  registerReviewSessionRoutes,
+  releaseAskMarkers,
+} from './routes/review-sessions';
 import { reconcileRestoredSends, registerFocusRoutes } from './routes/focus';
 import { BaselineStore } from './baselines';
 import { registerBaselineRoutes } from './routes/baselines';
@@ -493,70 +498,46 @@ export function createAppFull(options: CreateAppOptions = {}) {
   // user's verdicts, which are the user's own work. Deleting those on an
   // abort would silently eat answers the user typed, so a deck gets the
   // same treatment as the Done path: keep the markers, drop the pending
-  // flag.
+  // flag. A question asked on an existing thread is not the asker's marker
+  // either: the thread stays, only its flags go.
   reviewSessions.setOnSessionAborted((_sessionId, asks) => {
     const plain = asks.filter((a) => a.kind !== 'focus');
-    const decks = asks.filter((a) => a.kind === 'focus');
-    if (plain.length > 0) {
+    if (plain.some((a) => a.questions.some((q) => !isFollowUp(q)))) {
       void cleanupAgentMarkers(plain).catch((err) => {
         console.warn('[review-session] agent marker cleanup failed:', err);
       });
     }
-    if (decks.length > 0) clearExpectsReply(decks);
+    const kept = asks
+      .map((a) =>
+        a.kind === 'focus' ? a : { ...a, questions: a.questions.filter((q) => isFollowUp(q)) },
+      )
+      .filter((a) => a.questions.length > 0);
+    if (kept.length > 0) releaseMarkers(kept);
   });
 
   // On the Done-without-reply path, preserve the markers but clear the
-  // expectsReply flag so the on-disk JSON accurately reflects "asked,
-  // closed without reply" rather than "still pending."
+  // pending flags so the on-disk JSON accurately reflects "asked, closed
+  // without reply" rather than "still pending."
   reviewSessions.setOnAsksClosedOnDone((_sessionId, asks) => {
-    clearExpectsReply(asks);
+    releaseMarkers(asks);
   });
 
   /**
-   * Strip `expectsReply` from the markers of the given asks, leaving the
+   * Take the pending flags off the markers of the given asks, leaving the
    * markers (and any replies or verdicts on them) in place. Used by both
    * ask-closing paths that preserve the record: Done-without-reply, and a
-   * focus deck whose session ended before the user sent it.
+   * focus deck or a question on an existing thread whose session ended.
    */
-  function clearExpectsReply(asks: PendingAsk[]): void {
-    const byFile = new Map<string, string[]>();
-    for (const ask of asks) {
-      for (const q of ask.questions) {
-        const ids = byFile.get(q.filePath) ?? [];
-        ids.push(q.commentId);
-        byFile.set(q.filePath, ids);
-      }
-    }
-    void Promise.all(
-      Array.from(byFile, async ([filePath, commentIds]) => {
-        try {
-          const targetIds = new Set(commentIds);
-          const result = await withFileLock(filePath, async () => {
-            const original = await fsPromises.readFile(filePath, 'utf8');
-            const updated = transformCommentMarkers(original, (c) => {
-              if (!c?.id || !targetIds.has(c.id)) return { type: 'keep' };
-              if (!c.expectsReply) return { type: 'keep' };
-              const next = { ...c };
-              delete next.expectsReply;
-              return { type: 'replace', comment: next };
-            });
-            if (updated !== original) await atomicWriteFile(filePath, updated);
-            return { original, updated };
-          });
-          if (result.updated !== result.original) notifyFileChanged(filePath);
-        } catch (err) {
-          console.warn(`[review-session] clear expectsReply failed for ${filePath}:`, err);
-        }
-      }),
-    ).catch(() => {
-      /* per-file errors already logged */
-    });
+  function releaseMarkers(asks: PendingAsk[]): void {
+    void releaseAskMarkers({ reviewSessions, transformFile, notifyFileChanged }, asks);
   }
 
   async function cleanupAgentMarkers(asks: PendingAsk[]): Promise<void> {
     const byFile = new Map<string, string[]>();
     for (const ask of asks) {
       for (const q of ask.questions) {
+        // Never the thread a question was asked on.
+        if (isFollowUp(q)) continue;
         const ids = byFile.get(q.filePath) ?? [];
         ids.push(q.commentId);
         byFile.set(q.filePath, ids);
@@ -957,6 +938,9 @@ export function createAppFull(options: CreateAppOptions = {}) {
       // the user may still be typing the remaining replies, and /agent-done
       // delivers partials when they explicitly finish.
       try {
+        // No marker write follows: the reply this save carries already
+        // cleared `expectsReply`, and a second write right behind the
+        // reader's own save would only race their next one.
         await deliverInlineAskReplies({
           reviewSessions,
           readFileText: (p) => readFile(p, 'utf-8'),
@@ -1728,6 +1712,14 @@ if (isMainModule) {
             // A deck send cut short by the restart: settled if its markers were
             // written, pending again if not.
             await reconcileRestoredSends(reviewSessions, (p) => readFile(p, 'utf-8'));
+            // A reply on a thread the agent asked on may have landed while
+            // the server was down, when no sweep could see it.
+            await deliverInlineAskReplies({
+              reviewSessions,
+              readFileText: (p) => readFile(p, 'utf-8'),
+              followUpsOnly: true,
+              requireComplete: true,
+            });
           } catch (err) {
             // A file that passed the shape check but still can't be
             // restored must not keep the server from starting.

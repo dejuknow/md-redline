@@ -54,7 +54,13 @@ export interface CreateSessionInput {
 
 export interface AskQuestion {
   filePath: string;
-  anchor: string;
+  /** Exact text the question refers to. Give this or `commentId`, not both. */
+  anchor?: string;
+  /**
+   * Ask on an existing comment thread instead of a new anchored marker, e.g.
+   * to answer a Discuss verdict from mdr_focus.
+   */
+  commentId?: string;
   text: string;
   /** Agent name shown in the mdr UI for this question (e.g. "Claude", "Codex").
    *  Falls back to "Agent" when absent. */
