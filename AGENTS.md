@@ -51,8 +51,7 @@ An optional MCP stdio server lets AI agents request human review and wait for fe
   transient-error retry both the document save paths and preferences write through. Windows
   bounces filesystem calls with EPERM/EACCES/EBUSY while a scanner or indexer holds a handle;
   every write of a user-visible file should go through `atomicWriteFile` rather than a bare rename.
-  It also carries the destination's mode onto the replacement, so a save never relaxes 0600 to
-  0644. The retry gate is per-errno, NOT per-platform: EBUSY is contention everywhere (SMB, NFS,
+  It also carries the destination's mode onto the replacement, so a save never relaxes 0600 to 0644. The retry gate is per-errno, NOT per-platform: EBUSY is contention everywhere (SMB, NFS,
   and the FUSE/FileProvider mounts behind Dropbox, Google Drive and iCloud all return it), while
   EPERM/EACCES are retried only on `win32`, because on POSIX they mean a permanent permission
   condition. It also exports `errorCode`, the one place the unchecked cast from a caught
@@ -109,7 +108,7 @@ Some text <!-- @comment{"id":"uuid","anchor":"highlighted text","text":"comment 
   agent, which is the accepted cost. `CommentCard` reads the stamp too: a reply
   stamped `true` gets no Edit, though it keeps its trash. It does not fall back on
   names, so an unstamped reply keeps both.
-- `status` — `open` or `resolved`, written by the resolve workflow. A `resolved` marker counts as resolved whether or not the reader has the workflow on (#159): the workflow only decides what happens to a comment once it is addressed, marked resolved or removed from the file; a comment is an **orphan** when its `anchor` can no longer be located in the current document *and* position recovery found nothing to attach it to
+- `status` — `open` or `resolved`, written by the resolve workflow. A `resolved` marker counts as resolved whether or not the reader has the workflow on (#159): the workflow only decides what happens to a comment once it is addressed, marked resolved or removed from the file; a comment is an **orphan** when its `anchor` can no longer be located in the current document _and_ position recovery found nothing to attach it to
 - `contextBefore` / `contextAfter` — surrounding text for fuzzy re-matching when anchor is edited
 - `agentInitiated` — `true` when the marker was created by an agent (via `mdr_ask` or `mdr_comment`). Like a reply stamped `agent: true`, such a comment gets no Edit, on its card or in the highlight's context menu; Delete and the reply field stay.
 - `expectsReply` — `true` while an `mdr_ask` question is awaiting the user's answer. Cleared when the user replies (addReply/appendReply), when the session ends (End review / Finish review), or by the stranded-marker sweep after a server restart. A marker with `agentInitiated: true` but no `expectsReply` is "asked, closed": a record, not a pending question.
@@ -149,13 +148,13 @@ Some containers can't hold an inline marker, so `insertComment` relocates one th
 resolves inside them. The `anchor` is never rewritten: it stays the real text, so
 highlighting, orphan detection, and agent handoff are unaffected.
 
-| Container | Where the marker goes | Why |
-|---|---|---|
-| Fenced code block | Before the opening fence, own line | A marker inside is literal text |
+| Container                                                                                        | Where the marker goes                                                                               | Why                                                                                                                                                         |
+| ------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Fenced code block                                                                                | Before the opening fence, own line                                                                  | A marker inside is literal text                                                                                                                             |
 | Code block the regex misses: a fence in a blockquote or list item, an indented code block (#136) | Before the top-level block holding it (the code block itself, or its whole list or quote), own line | Literal text too; a marker line right before a nested fence would split the container, and one before a single list item would restart the list's numbering |
-| YAML/TOML frontmatter (offset 0 only) | After the closing fence, own line | It can't go before, and a comment body containing `: ` breaks the YAML parse |
-| HTML comment | Before the block; own line only when the comment owns its line | Nested comments don't exist: the first `-->` closes the outer one and the rest becomes visible text |
-| Inline code span | Before the opening backticks, inline | Inside, every other renderer shows the marker as literal code (#123) |
+| YAML/TOML frontmatter (offset 0 only)                                                            | After the closing fence, own line                                                                   | It can't go before, and a comment body containing `: ` breaks the YAML parse                                                                                |
+| HTML comment                                                                                     | Before the block; own line only when the comment owns its line                                      | Nested comments don't exist: the first `-->` closes the outer one and the rest becomes visible text                                                         |
+| Inline code span                                                                                 | Before the opening backticks, inline                                                                | Inside, every other renderer shows the marker as literal code (#123)                                                                                        |
 
 Placement protects the union of detection's regex fences and every code block
 the parser finds (`getParsedCode`: nested in a blockquote or list item,
@@ -214,6 +213,7 @@ insertion knows about and detection does not, is what silently loses comments.
 ## API endpoints
 
 **Files**
+
 - `GET /api/file?path=` — read markdown file
 - `PUT /api/file` — write markdown file (supports optimistic concurrency via `expectedMtime`)
 - `GET /api/files?dir=` — list markdown files in a directory
@@ -246,6 +246,7 @@ and it only ever removes a stale flag. The rule above is about writes a caller
 chooses, not about every byte that can reach disk during a request.
 
 **Review sessions**
+
 - `POST /api/review-sessions` — create a session (`{ filePaths, enableResolve?, origin?: 'user' | 'agent', clientId? }`). `enableResolve` defaults to the READER's saved setting, falling back to `DEFAULT_ENABLE_RESOLVE` in `src/lib/settings.ts` (currently resolve mode) when none is saved; an explicit boolean from the caller still wins. The two used to be independent, which let the sidebar show Open/Resolved while the agent had been handed remove-mode instructions telling it to delete every marker it addressed, destroying any comment that was a question. `origin` defaults to `'user'`; the `mdr_comment` MCP tool passes `'agent'` to enable agent-specific banner states and GC behavior. `clientId` is an opaque caller identity that scopes dedupe: two different agents on the same files get distinct sessions, while the same agent batching successive calls reuses its own. Reuse needs an exact match on the requested file set, compared against both the session's current files and the files it started with, so a session widened by `mdr_add_files` is found again when its original files are asked for (#117). A larger session is never joined for a smaller request, since one Done would then end both reviews. The MCP client sends a process-scoped UUID, or `MD_REDLINE_CLIENT_ID` when set (`resolveClientId` in `server/mcp-stdio/client.ts`), for clients that start a fresh `mdr mcp` per tool call and would otherwise never match their own session. It must be at most 256 characters, checked when `mdr mcp` starts.
 - `GET /api/review-sessions` — list open sessions. Each carries `hasQueuedBatch`, true while a batch sent during a busy agent waits for delivery (a finish folds it in).
 - `GET /api/review-sessions/:id` — get session details
@@ -264,12 +265,12 @@ chooses, not about every byte that can reach disk during a request.
   - `replies[]` — `{ filePath, commentId, text }` objects to append to existing comments (review mode)
   - Ask mode works on BOTH session origins; asking about the user's own review comments (a `mdr_request_review` handoff) is the flagship case.
   - Length caps enforced server-side: anchor and context 8 KB, text 64 KB.
-  Response includes `failedComments[]` and `failedReplies[]`.
+    Response includes `failedComments[]` and `failedReplies[]`.
 - `POST /api/review-sessions/:id/focus`: the `mdr_focus` tool's write path. Body:
   `{ filePath, decisions[], author? }`, one entry in `decisions` per card
   (`{ anchor, question, why, stakes, options[], suggested?, unless?, cites?, contextBefore?, contextAfter? }`,
   1 to 30 entries). A `suggested` index requires a non-blank `unless` (400 `decisions[i].unless is
-  required when suggested is set`; capped at 8 KB), and `cites` holds at most 5 entries. Writes one decision marker per entry, ordered by stakes tier (`blocks` then
+required when suggested is set`; capped at 8 KB), and `cites` holds at most 5 entries. Writes one decision marker per entry, ordered by stakes tier (`blocks` then
   `shapes` then `minor`) and the agent's order within a tier, and opens one ask of `kind: 'focus'`
   for the whole deck. The route reserves the session's ask slot before writing anything (409 when an
   ask or deck is already pending or reserved on the session, or when `/agent-comments` holds the
@@ -280,7 +281,7 @@ chooses, not about every byte that can reach disk during a request.
   plain comment instead). A marker whose `sessionId` this store has never seen that still has
   `expectsReply` is kept, since it may be another mdr server's live deck on the same file; once
   its flag is cleared it counts as dead). 201 `{ askId, commentIds, warnings,
-  superseded }`; `superseded` counts the markers removed or stripped (nonzero also adds a warning),
+superseded }`; `superseded` counts the markers removed or stripped (nonzero also adds a warning),
   and `warnings` names any `cites[].anchor` not found in
   the document (the citation is dropped, the decision is still written). Answers 403 while the
   `enableFocus` setting is off.
@@ -293,9 +294,9 @@ chooses, not about every byte that can reach disk during a request.
   and every session close (End review, finish, cancel, tab close, heartbeat expiry) is held until the
   send ends. Under the file lock, every expected entry is compared with its marker (verdict kind,
   option index, label, trimmed note); any difference answers 409 `{ error: 'answers still saving',
-  retry: true }` with nothing written. The client flushes its save queue and resends once with
+retry: true }` with nothing written. The client flushes its save queue and resends once with
   `retry: true` in the body; a mismatch on that flagged resend answers 409 `{ error: 'your answers
-  changed in another window. Reopen the deck and send again.' }` with no `retry`. Otherwise the result (labels, `matchesSuggestion`, and
+changed in another window. Reopen the deck and send again.' }` with no `retry`. Otherwise the result (labels, `matchesSuggestion`, and
   `comments`: open reader comments in the file written since the deck was posted and not already
   sent, with the reader's reply texts; none are carried while another open session covers the
   file, since they may be meant for that session's ordinary Send) is stored on the ask and saved with `flushDurable` (waits out any async save in flight, then
@@ -306,9 +307,10 @@ chooses, not about every byte that can reach disk during a request.
   with that reason). After a restart, a deck whose stored result was saved is settled with exactly
   that result if any of its markers carries `decided`, otherwise it is pending again
   (`reconcileRestoredSends`); a deck whose markers carry `decided` with no stored result ends
-  `no_reply` with reason `send_state_lost`. A repeat send of a delivered deck answers 200 with the same counts;
+  `no_reply` with reason `send_state_lost`, as does a deck with a stored result whose file cannot
+  be read at restart (whether the write landed is unknown, so it is never reopened). A repeat send of a delivered deck answers 200 with the same counts;
   409 `that deck is no longer pending` otherwise. 200 `{ ok: true, decided, skipped }`. `PUT
-  /api/file` stats the file inside its own lock and returns that mtime, so a save that races a send
+/api/file` stats the file inside its own lock and returns that mtime, so a save that races a send
   cannot report the other writer's mtime. Never gated by `enableFocus`.
 - `GET /api/review-sessions/:id/asks/:askId/wait?timeout=<seconds>` — agent long-polls for the user's reply. With `timeout` it returns `{ status: 'pending' }` when the time runs out, and the MCP handler re-polls every 90s until the ask ends; without it the request parks until the reply. An ask that already ended (reply, release, session abort) returns its result from `getSettledAsk`, even after its session ended, because the reply can land between two polls (#131). A settled result is only returned to its own session, and kept for `TERMINAL_RETENTION_MS` (the agent re-polls within 90s). `timeout` is capped at 240, below Node fetch's 300s header timeout, since a longer poll would fail on the client before the server answered `pending`. A client that drops mid-poll releases the request early; nothing is lost, since the result waits in `getSettledAsk`. For a deck, the result is the sent verdicts: `{ status: 'decided', decisions: [{ commentId, question, verdict, note?, matchesSuggestion? }], comments: [{ commentId, anchor, text, replies }] }`.
 - `POST /api/review-sessions/:id/asks/:askId/reply` — structured reply channel; resolves the ask. The web UI no longer uses it (users reply inline on the comment card; the file-save sweep resolves the ask), but it remains for programmatic callers.
@@ -319,6 +321,7 @@ chooses, not about every byte that can reach disk during a request.
   for a deck; a session holds at most one pending ask of either kind at a time.
 
 **Baselines (agent before copies)**
+
 - `POST /api/baselines` — `{ filePaths, agentName?, onlyIfMissing? }`, at most 64 paths (400 above that). With `onlyIfMissing: true`, a path whose copy the store already holds is left alone and reported in `kept` instead of being re-read; every other check still applies to it. A non-boolean `onlyIfMissing` is 400. Checks each path with the same allowed-roots rule as session creation, then stats and reads it. A path that does not exist yet (its parent does) is captured as an empty copy, so a file the agent is about to create diffs as fully added. All-or-nothing: 403 outside the roots, for a missing parent directory, or on a permission error; 400 for a malformed body or `agentName` (non-string, empty, or over 64 characters), non-`.md`, a directory, or another read error; 413 over 2 MiB (checked from the stat, before reading). Nothing is stored on any failure. 201 `{ baselines: [{ path, capturedAt, agentName?, bytes }], kept: [path] }`.
 - `GET /api/baselines` — metadata only, newest first. The browser polls this every 5s.
 - `GET /api/baselines/content?path=` — one full record `{ path, content, capturedAt, agentName?, bytes }`; 400 without a path or for non-`.md`, 403 outside the roots, 404 when nothing is held.
@@ -444,6 +447,7 @@ the client talks to Vite, whose proxy answers a dead backend with an HTTP 500,
 so the dev setup still sees a plain HTTP error.
 
 **Config and system**
+
 - `GET /api/config` — initial file, directory, home dir
 - `GET /api/version`: `{ version, latest?, updateCheckPending? }`; `latest` is
   present only when the update checker knows a published version strictly
@@ -459,7 +463,7 @@ so the dev setup still sees a plain HTTP error.
   `parseSettings`), then add its one-line sanitizer to `SETTING_SANITIZERS`.
   A round-trip test in `server/preferences.test.ts` backstops the whitelist.
   Two keys sit outside that whitelist: `updateCheck` (`{ latestKnown,
-  checkedAt }`) is the server-owned npm registry cache, written only by the
+checkedAt }`) is the server-owned npm registry cache, written only by the
   update checker, and `PUT /api/preferences` strips it from any client body;
   `updateDismissedVersion` is the viewer's per-version dismissal of the
   update notice and is written by the client like any other setting.
@@ -779,7 +783,8 @@ across all sessions, checked under the file lock (409
 release, End review, finish, abort, `/reply`, an `mdr_comment` reply) keeps the
 thread and its replies and only drops `expectsReply` and puts back the `sessionId` the marker
 had before (dropping it when there was none), and only while the marker's `sessionId` and token
-still match the ask. A failed registration
+still match the ask. The same release runs when the ask is answered through the inline-reply
+sweep, whether from `PUT /api/file` or the restore sweep. A failed registration
 removes the appended reply and restores the marker's previous flags and status.
 The inline-reply sweep also runs once right after registration and on restore, so
 a reply saved before the ask existed is delivered.
@@ -959,7 +964,7 @@ returns:
   once you have acted on the rest.
 - `no_reply` (+ `reason`): the same reasons `mdr_ask`'s wait uses (`released`, `tab_closed`,
   `cancelled`, `done_without_reply`, `timeout`, `agent_silent`, plus `send_state_lost` when a
-  restart found a sent deck's markers compacted but its stored result gone). Verdicts the user
+  restart found a sent deck's markers compacted but its stored result gone, or its file unreadable). Verdicts the user
   picked before the session ended were never sent: they are drafts, still on disk in the decision
   markers (a reply carrying `verdict`), and the user may act on them in the file; re-read it rather
   than assuming nothing was decided.
@@ -974,9 +979,22 @@ The `AskWaitResult` type returned by `mdr_ask`'s wait:
 
 ```ts
 type AskWaitResult =
-  | { status: 'reply'; replies: Array<{ questionIndex: number; text: string }>; totalQuestions: number }
-  | { status: 'no_reply'; reason: 'released' | 'tab_closed' | 'cancelled' | 'done_without_reply' | 'timeout' | 'agent_silent' }
-  | { status: 'pending' } // a bounded poll ran out; the handler polls again and never returns it
+  | {
+      status: 'reply';
+      replies: Array<{ questionIndex: number; text: string }>;
+      totalQuestions: number;
+    }
+  | {
+      status: 'no_reply';
+      reason:
+        | 'released'
+        | 'tab_closed'
+        | 'cancelled'
+        | 'done_without_reply'
+        | 'timeout'
+        | 'agent_silent';
+    }
+  | { status: 'pending' }; // a bounded poll ran out; the handler polls again and never returns it
 ```
 
 `mdr_ask` polls in 90-second rounds rather than one request that parks until the
@@ -1001,6 +1019,7 @@ to re-read the file(s) since the user may have replied inline or edited the doc.
 - `mdr sessions [--json] [--kill ID]` — list the review sessions the running server holds open, oldest first: id, origin, caller (the first 12 characters of `clientId`), age, time since the last heartbeat, and file paths with the home directory shortened to `~`. The caller column is how to tell one agent's sessions from per-process callers that each mint their own (#121). `--json` prints the `GET /api/review-sessions` array unchanged, for scripts. `--kill ID` ends one through `POST /api/review-sessions/:id/abort`, the same route as the banner's cancel button, and exits 1 for an unknown or already-ended ID. It never starts a server: with none running it says so and exits 0 (or prints `[]` under `--json`), except under `--kill`, which exits 1. Formatting lives in `bin/sessions.js`.
 
 Install commands:
+
 - `mdr mcp install` — install for Claude Code (writes to `.mcp.json`)
 - `mdr mcp install --claude-desktop` — install for Claude Desktop
 - `mdr mcp install --claude-code` — explicit Claude Code install
@@ -1016,6 +1035,7 @@ the server waits 60s before clearing `waitingForAgent`.
 ## UI features
 
 ### Title row
+
 The toolbar and the tab bar share one 44px row (`h-11`) instead of stacking as two
 separate rows. The app icon still anchors the left side, but the "md-redline"
 wordmark text next to it was dropped to make room; tabs render inline via
@@ -1030,6 +1050,7 @@ above that button's `w-9`, otherwise the browser parks the active tab underneath
 it when scrolling the tab into view.
 
 ### Folder permission requests
+
 Opening a file outside the allowed roots is a consent moment, not a failure, and
 `AccessRequest.tsx` is the only place that says so. The document area renders it
 over the sheet (`variant="page"`), the explorer renders the quieter
@@ -1050,6 +1071,7 @@ kept the previous document's count over a card with no text. Both are pinned by
 the resize assertion in `e2e/error-states.spec.ts`.
 
 Two conditions gate it, and they are not the same one:
+
 - `showAccessRequest` (App) is `errorKind === 'access-denied' && !rawMarkdown`.
   The `!rawMarkdown` term is load-bearing: `reloadFile` keeps the loaded content
   on failure, so a directory that rotates out from under an open file 403s a tab
@@ -1079,6 +1101,7 @@ to allow more at once.
 
 `handleTrustFolder` owns that call for every surface, and three things follow
 from the fact that two cards can be on screen at once:
+
 - It resolves `true` only on an actual grant. Callers refetch on `true` alone,
   so a cancelled dialog does not spend a retry on a folder that is still
   refused, and the re-entrancy guard reports `false` rather than a phantom
@@ -1101,6 +1124,7 @@ dot cannot. Background tabs opened by session restore never render the card at
 all, so that dot is their only signal.
 
 ### Review banner
+
 When a review session is active, a sticky banner appears at the top with one row
 per session:
 
@@ -1146,6 +1170,7 @@ file.md") with a **View** action that jumps to the card, and the tab title gains
 "(N questions)" prefix until all questions are answered.
 
 ### Selection pill
+
 Selecting text in the rendered view shows a compact pill near the selection instead
 of the full comment form. The pill has a **Comment** button, one button per each of
 the first two templates from Settings for one-tap prefill, and a **More templates**
@@ -1548,6 +1573,7 @@ browser's live range with it, and the mouseup of a click on the item dropped a
 committed selection, so the item left the list before the click landed.
 
 ### Copying a document selection
+
 The rendered view paints the pending selection as `mark.selection-highlight`
 (`MarkdownViewer.tsx`), which replaces the selected text nodes and collapses the
 browser's own range, so a plain Cmd/Ctrl+C would copy nothing. The document-level
@@ -1578,7 +1604,7 @@ browser's own range, so a plain Cmd/Ctrl+C would copy nothing. The document-leve
   from matching item text). Modelling this as a fixed outer/inner pair looks
   sufficient and is not: nesting is arbitrarily deep, and any list between the
   two ends up silently renumbered from 1. Separately, `owningList` picks the
-  list whose items are the fragment's *top-level* nodes, which is the one
+  list whose items are the fragment's _top-level_ nodes, which is the one
   `wrapLooseListItems` may have to rebuild because the list element itself was
   never inside the range.
 
@@ -1613,7 +1639,9 @@ own `text/html` would carry every block's offsets. Text selected in a field,
 the raw view, and anything that touches no `.prose` keep the native copy. If
 serializing fails, the app still owns the copy and writes only the plain text,
 so the offsets never leak by fallback.
+
 #### Touch and pen selections
+
 Selections made by touch or pen route through a pending flow instead of the
 mouseup path (`useSelection.ts`): touch selection never fires `mouseup`, and
 native selection-handle drags emit no pointer events the page can see, so
@@ -1718,6 +1746,7 @@ anchor handles: real CDP touch input, a cancelled drag, and a mouse regression
 check.
 
 ### Comments rail
+
 The single comment surface for the rendered view: a fixed-width column at the
 right edge of the document page, inside the same width-managed page unit as
 the prose column (`src/lib/page-geometry.ts`, `CommentsRail.tsx`). Two
@@ -1940,6 +1969,7 @@ accent:
   Geometry comes from `useMarginLayout`; card and connector position changes
   animate over 150ms via `.margin-note-pos`, disabled under
   `prefers-reduced-motion`.
+
 - **List**: a pinned instance of `CommentListSurface`, with full search, status
   filter (All / Open / Resolved; with the resolve workflow off, only while the
   file has a resolved comment), sort, and bulk actions. Filters and search
@@ -2020,6 +2050,7 @@ one is hiding it, so the newly active comment's card is visible. Implemented
 once in `CommentListSurface`, shared by both surfaces.
 
 #### Needs re-anchoring
+
 When a comment's anchor text can no longer be found in the document (e.g. after an
 agent rewrites the surrounding paragraph), the comment becomes an **orphan**. In
 List density and the drawer, orphans appear in a dedicated "Needs re-anchoring (N)"
@@ -2032,6 +2063,7 @@ new position. When comments first become orphaned, a debounced toast fires after
 500 ms: `"N comment(s) lost their anchor. See "Needs re-anchoring" in Comments."`
 
 #### Anchor recovery after a rewrite
+
 A comment only reaches "Needs re-anchoring" once **recovery** has failed. A
 marker is written immediately before the text it anchors to, so when an edit
 rewrites that text but leaves the marker in place, the marker's own position
@@ -2116,6 +2148,7 @@ selection crossing a table would otherwise be flagged as an orphan the instant
 it was saved, even though the viewer highlighted it correctly.
 
 #### Anchor matching tiers
+
 `findMatchRange` (`MarkdownViewer.tsx`) locates an anchor in the concatenated
 visible text nodes, in order:
 
@@ -2141,6 +2174,7 @@ variant first either anchors to "Current Strategy" and silently drops the number
 from the highlight, or fails outright and reports the anchor as lost.
 
 #### Agent questions
+
 When the agent calls `mdr_ask`, the questions render as standard comment cards
 (agent name in the author field) in whichever surface is currently active. Reply
 on the card like any other comment: the reply is stored in the marker, and as
@@ -2159,6 +2193,7 @@ Focus above). `selectAgentAsks` (`src/lib/agent-asks.ts`) selects the plain asks
 membership comes from its server ask (`deckMembership` in `src/lib/decisions.ts`).
 
 ### Density strip
+
 A thin overview ruler (`data-density-strip`) pinned to the document panel's right
 edge, with one tick (`data-tick-id`) per anchored comment at its proportional
 scroll position. Ticks are 4px tall (`h-1`) and scale up on hover. Tick color
@@ -2174,6 +2209,7 @@ card. Hidden when there are no anchored comments, in raw view, or while the
 diff overlay is showing.
 
 ### Section breadcrumb
+
 An inline breadcrumb (`data-section-breadcrumb`) rendered in the panel
 toolbar's middle slot (the `breadcrumb` prop on `PanelToolbar`) once the
 reader scrolls past the document's first heading. It names the current section
@@ -2183,6 +2219,7 @@ jumps to that heading. Hidden in raw view and while the diff overlay is
 showing, and disappears again once scrolled back above the first heading.
 
 ### Reading position
+
 The reader's place is kept as a block, not a pixel offset
 (`src/lib/viewport-anchor.ts`): the topmost top-level block still in view,
 identified by content (tag, text length, text prefix) and, for identical
@@ -2201,6 +2238,7 @@ scrolls it back afterwards, so an edit above the reader (an agent's change, a
 diagram landing, an image that refetches as the rebuild re-inserts it) leaves
 them on the same text. App passes the viewer a `documentKey` (the file path),
 and the viewer compares each pass with the last one that showed content:
+
 - A document arriving (a fresh mount, a switch to another file, or the first
   pass with content after a first load) is not corrected and reads no layout
   before it is filled: App's restore owns its position, and measuring an empty
@@ -2216,12 +2254,12 @@ and the viewer compares each pass with the last one that showed content:
   no query is not a search move.
 - Every other pass corrects, including a repaint of only the selection or the
   sent marks.
-The search pass scrolls to the active match only on a search move or an
-arrival, so an agent edit with the find bar open leaves the reader where they
-are rather than sending them back to the match. A pass that lands while a jump
-is still in flight (diagrams finishing, an agent edit) still cuts it short.
-App renders the same viewer element for every document, with or without
-diagrams, so a document's first Mermaid fence edits it rather than remounting.
+  The search pass scrolls to the active match only on a search move or an
+  arrival, so an agent edit with the find bar open leaves the reader where they
+  are rather than sending them back to the match. A pass that lands while a jump
+  is still in flight (diagrams finishing, an agent edit) still cuts it short.
+  App renders the same viewer element for every document, with or without
+  diagrams, so a document's first Mermaid fence edits it rather than remounting.
 
 `useScrollMemory` saves one position per file visited and per view, for the
 life of the browser tab, in sessionStorage: rendered positions under
@@ -2282,6 +2320,7 @@ once (`overlayOpen`) for both this reveal and the Escape guard that keeps a
 selection when Escape closes an overlay (#100).
 
 ### Handoff button
+
 `src/components/HandOffButton.tsx` (in the panel toolbar) is md-redline's
 "submit review": it copies the agent prompt for the review comments so they
 can be handed back to the agent. Its scope follows the **active tab**, never
@@ -2292,6 +2331,7 @@ stranded: comments live in the file markers and every tab carries its own
 count badge (`tabCommentCounts`), so pending work is surfaced by the tab.
 
 States, driven by the active file's sendable-comment count:
+
 - **Active tab has no sendable comments**: quiet disabled icon with an
   explanatory tooltip, even if other tabs do have comments.
 - **Active tab has comments, no other tab does**: labeled CTA; clicking hands
@@ -2361,6 +2401,7 @@ the handoff button sends the user's comments to the agent, while triage asks
 the agent to hand the user a deck of decisions to answer.
 
 ### Diff overlay
+
 After a review handoff, or after an agent saves a before copy with `mdr_baseline`,
 a diff overlay shows what changed since that reference,
 available in both rendered and raw views via the panel toolbar. The handoff
@@ -2422,6 +2463,7 @@ Reference store + migration live in `src/hooks/useDiffSnapshot.ts`; the pure
 advance decision and label formatter in `src/lib/review-frontier.ts`.
 
 ### Raw view comment markers
+
 Comment markers in raw view fold to a one-line pill by default: author plus
 the first words of the comment (`.raw-marker-pill`). The full marker JSON
 (`.raw-marker-json`) stays hidden until the marker is clicked, then renders
@@ -2433,6 +2475,7 @@ the scroll-to jump flash still target the marker span itself, so both keep
 working regardless of fold state.
 
 ### Frontmatter
+
 YAML and TOML frontmatter renders as document content above the first heading
 (`.doc-frontmatter`), not hidden the way most renderers treat it. In a review
 tool it is content: a skill file's `description` is the text an agent reads to
@@ -2478,6 +2521,7 @@ plain space and are absent from the DOM, and the creation path resolves
 correctly either way.
 
 ### HTML comments
+
 Ordinary (non-`@comment`) HTML comments render in the rendered view as muted
 content (`.doc-html-comment`) instead of being dropped: in a review tool a
 comment is often the thing a reviewer needs to answer. `rehypeSanitize` drops
@@ -2549,11 +2593,13 @@ comments, next to the other display settings. Expanded, it is one grid:
 a checkbox per tool, the tool's words beside it, and a final "Your own" row.
 
 ### Mermaid fullscreen view
+
 Click the expand button (top-right of any Mermaid diagram on hover) to open the
 diagram in a fullscreen modal with pan/zoom and a docked comment panel. The modal
 preserves full commenting parity (read, create, reply, resolve).
 
 ### Inline editing
+
 A per-document Edit toggle on the content-area toolbar (`E`, or the pencil
 button, rendered view only; default off). When on, clicking a block opens it in
 place in a CodeMirror 6 live-preview editor: markdown syntax is hidden off the
@@ -2572,7 +2618,7 @@ in `livePreview.ts`, marker chips in `markerChips.ts`). `MarkdownViewer` suspend
 its imperative DOM rebuild while a block is open and portals the editor into an
 in-flow host beside the hidden block(s). Code fences, tables, and Mermaid
 diagrams edit as source text (the rendered Mermaid block carries the source
-offsets, so clicking the diagram opens its ```mermaid``` source; the fullscreen
+offsets, so clicking the diagram opens its `mermaid` source; the fullscreen
 button still works in edit mode). Frontmatter renders (see Frontmatter above) but is not an
 inline edit target; edit it via the raw view.
 
@@ -2592,6 +2638,7 @@ instead of reloading. The pending edit's save keeps the un-bumped mtime, so a re
 conflict still 409s; Reload discards the open edit and loads the disk content.
 
 ### Left sidebar (full height)
+
 The sidebar owns the window's full left edge, top to bottom; the chrome row
 (tabs, author, comments toggle) starts to its right. Two states:
 
@@ -2607,6 +2654,7 @@ There is no explorer toggle in the toolbar anymore; `Cmd+B` still toggles
 The app logo and the settings gear live only in the sidebar.
 
 ### File explorer
+
 Sidebar view (`Cmd+B`) for browsing and opening markdown files. The panel sizes
 itself `flex-1 min-h-0` so a long listing scrolls inside the panel instead of
 pushing the settings button out of the sidebar's bottom corner.
@@ -2640,9 +2688,11 @@ good. A row that is both the reveal target and the active file claims both refs,
 so the active-file scroll keeps working after the reveal is spent.
 
 ### Document outline
+
 Sidebar view (`Cmd+Shift+O`) showing heading structure for quick navigation.
 
 ### Focus
+
 `Cmd+.` means "the best focus this file has": a deck when an agent has asked
 for decisions on the active file, document-only focus otherwise. The palette
 command is "Toggle focus mode" either way; `toggleFocusMode` picks the state
@@ -2651,6 +2701,7 @@ enter second (a deck if one is available, otherwise plain focus mode), so the
 same shortcut always does the one useful thing.
 
 #### Document-only
+
 The file explorer and the comments rail both hide (their prior visibility is
 snapshotted first), leaving just the document. A "Focus" status chip
 (`data-focus-chip`) appears in the bottom hint bar; click it, or press `Cmd+.`
@@ -2670,6 +2721,7 @@ with no focus chip present to explain why or restore them. Toggle the explorer
 (`Cmd+B`) and rail (`Cmd+\`) back on individually to recover.
 
 #### The deck
+
 When an agent calls `mdr_focus`, the pending deck's cards render beside the
 document rather than as ordinary comment cards, one at a time
 (`data-focus-deck`). Entry points:
@@ -2808,38 +2860,38 @@ k / n` while a deck is open.
 
 ### Keyboard shortcuts
 
-| Keys | Action |
-|------|--------|
-| `E` | Toggle inline edit mode (rendered view) |
-| `N` / `J` | Next comment |
-| `P` / `K` | Previous comment |
-| `Cmd+Enter` | Start commenting on selection (or commit the open block when editing) |
-| `Cmd+Shift+M` | Lock selection for commenting |
-| `D` | Delete active comment (undo from the toast or `Cmd+Z` while the file is unchanged) |
-| `Cmd+Z` | Undo what the last Undo toast offered: a delete or a diff reset (outside text fields) |
-| `A` / `X` | Resolve active comment |
-| `U` | Reopen active comment |
-| `1`-`4` *(deck open)* | Pick that option on the current card |
-| `N` / `J` *(deck open)* | Next card (or open the summary from the last card) |
-| `P` / `K` *(deck open)* | Previous card (or back out of the summary) |
-| `S` *(deck open)* | Skip the current card |
-| `D` *(deck open)* | Focus the card's note field |
-| `O` *(deck open)* | Toggle Full document (in the narrow document drawer, return to the card) |
-| `Esc` *(deck open)* | Back out of Full document, else blur a focused field (in the narrow document drawer, return to the card) |
-| `Cmd+F` | Find in document |
-| `Cmd+K` | Command palette |
-| `Cmd+\` | Toggle comments rail (drawer when the rail can't fit) |
-| `Cmd+B` | Toggle file explorer |
-| `Cmd+Shift+O` | Toggle document outline |
-| `Cmd+.` | Toggle focus mode |
-| `Cmd+O` | Open file |
-| `Cmd+,` | Open settings |
-| `Cmd+Shift+[` / `]` | Previous / next tab (outside text fields, and from the comment form's field) |
-| `?` | Keyboard shortcuts help |
-| `Esc` | Close fullscreen modal (Mermaid diagrams) |
-| `+` / `-` | Zoom in / out (Mermaid fullscreen) |
-| `0` | Fit to screen (Mermaid fullscreen) |
-| Arrow keys | Pan diagram (Mermaid fullscreen) |
+| Keys                    | Action                                                                                                   |
+| ----------------------- | -------------------------------------------------------------------------------------------------------- |
+| `E`                     | Toggle inline edit mode (rendered view)                                                                  |
+| `N` / `J`               | Next comment                                                                                             |
+| `P` / `K`               | Previous comment                                                                                         |
+| `Cmd+Enter`             | Start commenting on selection (or commit the open block when editing)                                    |
+| `Cmd+Shift+M`           | Lock selection for commenting                                                                            |
+| `D`                     | Delete active comment (undo from the toast or `Cmd+Z` while the file is unchanged)                       |
+| `Cmd+Z`                 | Undo what the last Undo toast offered: a delete or a diff reset (outside text fields)                    |
+| `A` / `X`               | Resolve active comment                                                                                   |
+| `U`                     | Reopen active comment                                                                                    |
+| `1`-`4` _(deck open)_   | Pick that option on the current card                                                                     |
+| `N` / `J` _(deck open)_ | Next card (or open the summary from the last card)                                                       |
+| `P` / `K` _(deck open)_ | Previous card (or back out of the summary)                                                               |
+| `S` _(deck open)_       | Skip the current card                                                                                    |
+| `D` _(deck open)_       | Focus the card's note field                                                                              |
+| `O` _(deck open)_       | Toggle Full document (in the narrow document drawer, return to the card)                                 |
+| `Esc` _(deck open)_     | Back out of Full document, else blur a focused field (in the narrow document drawer, return to the card) |
+| `Cmd+F`                 | Find in document                                                                                         |
+| `Cmd+K`                 | Command palette                                                                                          |
+| `Cmd+\`                 | Toggle comments rail (drawer when the rail can't fit)                                                    |
+| `Cmd+B`                 | Toggle file explorer                                                                                     |
+| `Cmd+Shift+O`           | Toggle document outline                                                                                  |
+| `Cmd+.`                 | Toggle focus mode                                                                                        |
+| `Cmd+O`                 | Open file                                                                                                |
+| `Cmd+,`                 | Open settings                                                                                            |
+| `Cmd+Shift+[` / `]`     | Previous / next tab (outside text fields, and from the comment form's field)                             |
+| `?`                     | Keyboard shortcuts help                                                                                  |
+| `Esc`                   | Close fullscreen modal (Mermaid diagrams)                                                                |
+| `+` / `-`               | Zoom in / out (Mermaid fullscreen)                                                                       |
+| `0`                     | Fit to screen (Mermaid fullscreen)                                                                       |
+| Arrow keys              | Pan diagram (Mermaid fullscreen)                                                                         |
 
 While a deck is open, the plain `N` / `P` / `J` / `K` / `D` / `A` / `X` / `U` bindings above are
 suspended entirely (the deck's own handler owns the letter keys instead, so they do not delete
@@ -2897,12 +2949,12 @@ than in the sans-set readers that ship weight-only emphasis, since a serif at 60
 its stems but leaves hairlines thin. Dark themes therefore split the difference across both
 channels rather than pushing either hard, via four tokens set in each theme's own block:
 
-| Token | Default when unset | Dark themes |
-| --- | --- | --- |
-| `--theme-prose-bold` | `--theme-text` | one step brighter than `--theme-text` |
-| `--theme-prose-body-weight` | 400 | 350 |
-| `--theme-prose-bold-weight` | 600 | 780 |
-| `--theme-raw-bold-weight` | 600 | 700 |
+| Token                       | Default when unset | Dark themes                           |
+| --------------------------- | ------------------ | ------------------------------------- |
+| `--theme-prose-bold`        | `--theme-text`     | one step brighter than `--theme-text` |
+| `--theme-prose-body-weight` | 400                | 350                                   |
+| `--theme-prose-bold-weight` | 600                | 780                                   |
+| `--theme-raw-bold-weight`   | 600                | 700                                   |
 
 Measured ink coverage is 1.68x body against 1.19x for stock. Source Serif 4 is a variable
 face, so the off-scale weights cost no extra file. Adding a theme therefore needs no changes
@@ -2925,13 +2977,13 @@ italic phrases heavier than the roman text around them.
 Headings are the only block with a `strong` ladder of its own in the plugin (h1 900 down
 through h4 700), so `strong` inside `h1`–`h4` is excluded from the body bold weight and
 keeps that ladder; applied flat, the rule drags `# Title **bold**` down to 600 inside a 700
-heading and renders emphasis *lighter* than the text around it. Blockquotes and `thead th`
+heading and renders emphasis _lighter_ than the text around it. Blockquotes and `thead th`
 are deliberately **not** excluded even though the plugin has `strong` rules for them: those
 rules set `color: inherit` only, with no weight, so there is no ladder to defer to and
 excluding them leaves bold in a quote or a table header identical to its surroundings.
 
 Comment and selection highlights pin their text to `--theme-text` so it stays legible on the
-amber fill. Because bold now sits a step *above* full ink on the dark themes, that pin is
+amber fill. Because bold now sits a step _above_ full ink on the dark themes, that pin is
 scoped back off `strong`: an anchor covering exactly a bold run nests the `mark` inside the
 `<strong>` where the pin would win, while an anchor spilling past it nests the other way, so
 without the exception the same phrase renders two different colors depending on how far the
@@ -3034,6 +3086,7 @@ for a file whose comments are all resolved. Delete-all opens the same
 firing immediately.
 
 ### Update notice
+
 A quiet, persistent pill (`UpdateNotice.tsx`, `data-update-notice`) sits
 bottom-right, stacked above the toast slot, when `GET /api/version` reports a
 `latest` the user has not already dismissed (`useUpdateNotice.ts`). It shows
@@ -3172,6 +3225,7 @@ which bans constructor parameter properties, enums, and namespaces even in
 test files.
 
 Key E2E specs in `e2e/`:
+
 - `orphan-comments.spec.ts` — orphan detection surface + Re-anchor to selection recovery flow
 
 To exercise the diff/handoff workflow without spinning up a real agent,

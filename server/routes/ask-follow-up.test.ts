@@ -285,6 +285,21 @@ describe('mdr_ask on an existing thread (commentId)', () => {
     expect(after.expectsReply).toBeUndefined();
   });
 
+  it('an answer through a save hands the thread back to its prior owner', async () => {
+    const s = await sentDeck();
+    const other = await s.createSession('second-agent');
+    await s.app.request(`/api/review-sessions/${s.sessionId}/agent-done`, json({}));
+    expect((await s.askOn(s.discussId, other)).status).toBe(201);
+    expect((await s.marker(s.discussId))!.sessionId).toBe(other);
+    const waiter = s.reviewSessions.waitForAsk(s.pendingAsk(other).askId)!;
+    await s.save(addReply(await readFile(s.filePath, 'utf8'), s.discussId, 'Ship it', 'Dennis'));
+    expect((await waiter).status).toBe('reply');
+    await s.drainFileLock();
+    const after = (await s.marker(s.discussId))!;
+    expect(after.sessionId).toBe(s.sessionId);
+    expect(after.expectsReply).toBeUndefined();
+  });
+
   it("is not answered by the agent's own later reply", async () => {
     const s = await sentDeck();
     expect((await s.askOn(s.discussId)).status).toBe(201);
@@ -788,5 +803,84 @@ describe('restoring a follow-up ask', () => {
       totalQuestions: 1,
     } satisfies AskResult);
     store.dispose();
+  });
+
+  it('the restore sweep hands the thread back to its prior owner', async () => {
+    const tmp = await realpath(await mkdtemp(join(tmpdir(), 'mdr-followup-restore-')));
+    teardowns.push(() => rm(tmp, { recursive: true, force: true }));
+    const filePath = join(tmp, 'spec.md');
+    let raw = insertComment('# T\n\nSome text.\n', 'Some text', 'Discuss this?', 'Claude');
+    const id = parseComments(raw).comments[0].id;
+    raw = transformCommentMarkers(raw, (c) =>
+      c?.id === id
+        ? { type: 'replace', comment: { ...c, sessionId: 'rev_r', expectsReply: true } }
+        : { type: 'keep' },
+    );
+    raw = appendReply(raw, id, {
+      id: 'rep_q',
+      text: 'My answer, OK?',
+      author: 'Claude',
+      timestamp: '2026-11-20T00:00:00.000Z',
+      agent: true,
+    });
+    raw = addReply(raw, id, 'yes', 'Dennis');
+    await writeFile(filePath, raw, 'utf8');
+    const now = new Date();
+    const state = {
+      sessions: [
+        {
+          id: 'rev_r',
+          filePaths: [filePath],
+          originalFilePaths: [filePath],
+          enableResolve: true,
+          origin: 'agent',
+          createdAt: now.toISOString(),
+          lastHeartbeatAt: now.toISOString(),
+          lastAgentActivityAt: now.toISOString(),
+          status: 'open',
+          sentCommentIds: [],
+          sentReplyIds: [],
+          waitingForAgent: false,
+          waitingForAgentSince: null,
+          agentCommentCount: 1,
+          livenessShiftMs: 0,
+          sessionDoneAt: null,
+          terminalReason: null,
+          terminalAt: null,
+          terminalResult: null,
+          queuedBatch: null,
+        },
+      ],
+      pendingAsks: [
+        {
+          askId: 'ask_r',
+          sessionId: 'rev_r',
+          kind: 'ask',
+          createdAt: now.toISOString(),
+          questions: [
+            {
+              commentId: id,
+              filePath,
+              anchor: 'Some text',
+              text: 'x',
+              afterReplyId: 'rep_q',
+              prevSessionId: 'rev_prior',
+            },
+          ],
+        },
+      ],
+      settledAsks: [],
+    } as unknown as PersistedStoreState;
+    const { reviewSessions, sweepRestoredFollowUps } = createAppFull({
+      cwd: tmp,
+      homeDir: fakeHome,
+      platformName: 'linux',
+    });
+    teardowns.push(async () => reviewSessions.dispose());
+    reviewSessions.restoreState(state, { now, savedAt: now.getTime() });
+    await sweepRestoredFollowUps();
+    const marker = parseComments(await readFile(filePath, 'utf8')).comments[0];
+    expect(marker.sessionId).toBe('rev_prior');
+    expect(marker.expectsReply).toBeUndefined();
   });
 });

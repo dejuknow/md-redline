@@ -28,6 +28,7 @@ import {
   deliverInlineAskReplies,
   isFollowUp,
   registerReviewSessionRoutes,
+  endedQuestionsOf,
   releaseAskMarkers,
 } from './routes/review-sessions';
 import { reconcileRestoredSends, registerFocusRoutes } from './routes/focus';
@@ -950,16 +951,20 @@ export function createAppFull(options: CreateAppOptions = {}) {
       // the user may still be typing the remaining replies, and /agent-done
       // delivers partials when they explicitly finish.
       try {
-        // No marker write follows: the reply this save carries already
-        // cleared `expectsReply`, and a second write right behind the
-        // reader's own save would only race their next one.
-        await deliverInlineAskReplies({
+        // A plain question's marker needs no write here: the reply this save
+        // carries already cleared `expectsReply`. A follow-up's thread still
+        // names the asking session, so it is handed back to its prior owner.
+        const delivered = await deliverInlineAskReplies({
           reviewSessions,
           readFileText: (p) => readFile(p, 'utf-8'),
           filePath: resolved,
           knownContent: new Map([[resolved, body.content]]),
           requireComplete: true,
         });
+        await releaseAskMarkers(
+          { reviewSessions, transformFile, notifyFileChanged },
+          delivered.map(endedQuestionsOf),
+        );
       } catch (err) {
         console.warn(`[review-session] inline-reply sweep after save failed for ${resolved}:`, err);
       }
@@ -1562,7 +1567,24 @@ export function createAppFull(options: CreateAppOptions = {}) {
     });
   }
 
-  return { app, reviewSessions, baselines };
+  /**
+   * After a restore: deliver a reply that landed on a follow-up thread while
+   * the server was down, and give the thread back to its prior owner.
+   */
+  async function sweepRestoredFollowUps(): Promise<void> {
+    const delivered = await deliverInlineAskReplies({
+      reviewSessions,
+      readFileText: (p) => readFile(p, 'utf-8'),
+      followUpsOnly: true,
+      requireComplete: true,
+    });
+    await releaseAskMarkers(
+      { reviewSessions, transformFile, notifyFileChanged },
+      delivered.map(endedQuestionsOf),
+    );
+  }
+
+  return { app, reviewSessions, baselines, sweepRestoredFollowUps };
 }
 
 export function createApp(options: CreateAppOptions = {}) {
@@ -1597,7 +1619,7 @@ const updateChecker = createUpdateChecker({
 // createApp/createAppFull directly (never through this module-scope call, and
 // never through the isMainModule block that follows), so persistence stays
 // opt-in to a real server process.
-const { app, reviewSessions, baselines } = createAppFull({
+const { app, reviewSessions, baselines, sweepRestoredFollowUps } = createAppFull({
   staticDir: detectStaticDir(),
   defaultTrustHome: true,
   getLatestVersion: updatesEnabled ? updateChecker.getLatest : undefined,
@@ -1726,12 +1748,7 @@ if (isMainModule) {
             await reconcileRestoredSends(reviewSessions, (p) => readFile(p, 'utf-8'));
             // A reply on a thread the agent asked on may have landed while
             // the server was down, when no sweep could see it.
-            await deliverInlineAskReplies({
-              reviewSessions,
-              readFileText: (p) => readFile(p, 'utf-8'),
-              followUpsOnly: true,
-              requireComplete: true,
-            });
+            await sweepRestoredFollowUps();
           } catch (err) {
             // A file that passed the shape check but still can't be
             // restored must not keep the server from starting.

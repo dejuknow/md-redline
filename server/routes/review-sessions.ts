@@ -74,6 +74,12 @@ export function isFollowUp(q: AskQuestion): boolean {
   return q.afterReplyId !== undefined;
 }
 
+/** The questions of a delivered ask whose markers still need closing. */
+export const endedQuestionsOf = (d: DeliveredAsk) => ({
+  sessionId: d.sessionId,
+  questions: [...d.unanswered, ...d.questions.filter((q) => isFollowUp(q))],
+});
+
 export interface AskMarkerDeps {
   reviewSessions: ReviewSessionStore;
   transformFile: ReviewSessionRoutesDeps['transformFile'];
@@ -364,11 +370,6 @@ export function registerReviewSessionRoutes(
     return next;
   }
 
-  /** The questions of a delivered ask whose markers still need closing. */
-  const endedQuestionsOf = (d: DeliveredAsk) => ({
-    sessionId: d.sessionId,
-    questions: [...d.unanswered, ...d.questions.filter((q) => isFollowUp(q))],
-  });
   /**
    * Canonicalize and access-check the markdown paths a session covers. Shared
    * by creating a session and adding files to one (#117), so the two cannot
