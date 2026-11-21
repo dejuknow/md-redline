@@ -964,7 +964,10 @@ function describeVerdict(d: DecidedDecision): string {
       : d.matchesSuggestion
         ? ' (matches your suggestion)'
         : ' (overrides your suggestion)';
-  if ('option' in v) return `${v.label}${match}${note}`;
+  if ('option' in v) {
+    const label = v.label?.trim() ? v.label : `Option ${v.option + 1}`;
+    return `${label}${match}${note}`;
+  }
   if ('discuss' in v) return `Discuss${note}`;
   return v.reason === 'removed' ? 'skipped (marker removed from the file)' : `skipped${note}`;
 }
@@ -1108,6 +1111,9 @@ export async function handleFocusToolCall(
             `Session ID: ${session.sessionId}.${warn}\n\n` +
             lines.join('\n') +
             commentsBlock +
+            (carried.length > 0
+              ? '\n\nHandle the comments above like any review comment: make the change, or reply with mdr_comment. They will not be sent to you again.'
+              : '') +
             '\n\n```json\n' +
             JSON.stringify(result.decisions, null, 2) +
             '\n```\n\n' +

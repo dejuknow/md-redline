@@ -110,7 +110,7 @@ export const MDR_TOOLS = [
           type: 'string',
           description:
             'Session ID from a previous mdr_comment call, or the sessionId of an ' +
-            'active mdr_request_review handoff. Both work: asking a clarifying ' +
+            'active mdr_request_review handoff, or the Session ID returned by mdr_focus. All work: asking a clarifying ' +
             'question about a comment the user left during their own review is ' +
             'the primary use case.',
         },

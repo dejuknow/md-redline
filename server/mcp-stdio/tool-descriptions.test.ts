@@ -116,4 +116,9 @@ describe('mdr_focus', () => {
     expect(d).toContain('commentId');
     expect(d).not.toContain('mdr_comment');
   });
+  it('says the mdr_focus Session ID works for mdr_ask', () => {
+    const tool = MDR_TOOLS.find((t) => t.name === 'mdr_ask')!;
+    const props = tool.inputSchema.properties as unknown as Record<string, { description: string }>;
+    expect(props.sessionId.description).toContain('mdr_focus');
+  });
 });

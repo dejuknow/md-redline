@@ -1397,10 +1397,14 @@ describe('handleFocusToolCall', () => {
     expect(text).toContain('(overrides your suggestion)');
     expect(text).toContain('Comments the user left while deciding:');
     expect(text).toContain('also check this');
+    expect(text).toContain(
+      'Handle the comments above like any review comment: make the change, or reply with mdr_comment. They will not be sent to you again.',
+    );
     expect(text).toContain('Answered decisions are resolved in the file');
     expect(text).toMatch(/mdr_ask.*commentId.*Session ID/s);
     expect(text).toMatch(/do not re-ask skipped decisions unless they matter/i);
-    expect(text).not.toContain('mdr_comment');
+    // mdr_comment is only for the carried comments, never for Discuss verdicts.
+    expect(text.split('Answered decisions are resolved')[1]).not.toContain('mdr_comment');
   });
 
   it('omits the comments block when the reader left none', async () => {
@@ -1417,7 +1421,25 @@ describe('handleFocusToolCall', () => {
     });
     const text = result.content[0].text;
     expect(text).not.toContain('Comments the user left while deciding:');
+    expect(text).not.toContain('Handle the comments above');
     expect(text).not.toContain('suggestion)');
+  });
+
+  it('prints a fallback label for a legacy option verdict without one', async () => {
+    const client = makeClient({
+      waitForAsk: vi.fn().mockResolvedValue({
+        status: 'decided',
+        decisions: [{ commentId: 'c1', question: 'Cap?', verdict: { option: 1 } }],
+      }),
+    });
+    const result = await handleFocusToolCall(input, {
+      client,
+      openInBrowser: vi.fn(),
+      baseUrl: 'http://x',
+    });
+    const text = result.content[0].text;
+    expect(text).toContain('1. Cap? -> Option 2');
+    expect(text).not.toContain('undefined');
   });
 
   it('calls unsent verdicts drafts on a no_reply', async () => {
