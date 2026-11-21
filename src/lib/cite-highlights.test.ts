@@ -15,6 +15,21 @@ describe('findTextRanges', () => {
     expect(hit?.toString()).toBe('invite step is');
     expect(miss).toBeNull();
   });
+
+  it('finds a cite written with markdown formatting and sizes the range to the match', () => {
+    const r = document.createElement('div');
+    r.innerHTML = '<p>Ship the <strong>bold</strong> plan, and <em>later</em> more.</p>';
+    const [bold, link] = findTextRanges(r, ['the **bold** plan', 'a `nope` cite']);
+    expect(bold?.toString()).toBe('the bold plan');
+    expect(link).toBeNull();
+  });
+
+  it('prefers the needle as written when it is found verbatim', () => {
+    const r = document.createElement('div');
+    r.innerHTML = '<p>Use *.md files, not *.txt.</p>';
+    const [hit] = findTextRanges(r, ['*.md files']);
+    expect(hit?.toString()).toBe('*.md files');
+  });
 });
 
 describe('paintCites', () => {

@@ -1,3 +1,5 @@
+import { stripInlineFormatting } from './comment-parser';
+
 const HIGHLIGHT_NAME = 'focus-cite';
 
 type HighlightRegistry = { set(name: string, h: unknown): void; delete(name: string): void };
@@ -31,11 +33,19 @@ export function findTextRanges(root: HTMLElement, needles: readonly string[]): A
     return [nodes[i], offset - starts[i]];
   };
   return needles.map((needle) => {
-    const at = needle.length > 0 ? text.indexOf(needle) : -1;
-    if (at < 0 || nodes.length === 0) return null;
+    if (needle.length === 0 || nodes.length === 0) return null;
+    // Cites may be written as markdown (`**bold**`) while the rendered text
+    // has no markers, so fall back to the stripped form.
+    let hit = needle;
+    let at = text.indexOf(hit);
+    if (at < 0) {
+      hit = stripInlineFormatting(needle).plain;
+      at = hit.length > 0 ? text.indexOf(hit) : -1;
+    }
+    if (at < 0) return null;
     const range = document.createRange();
     const [sn, so] = locate(at);
-    const [en, eo] = locate(at + needle.length - 1);
+    const [en, eo] = locate(at + hit.length - 1);
     range.setStart(sn, so);
     range.setEnd(en, eo + 1);
     return range;

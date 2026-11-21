@@ -52,13 +52,27 @@ export function clearSpotlight(root: HTMLElement): void {
   for (const el of root.querySelectorAll('.focus-dim')) el.classList.remove('focus-dim');
 }
 
-/** Dim every top-level block outside the target's section. Null clears. */
-export function applySpotlight(root: HTMLElement, target: Element | null): void {
+/**
+ * Dim every top-level block outside the target's section, except blocks
+ * holding a kept range. Null clears.
+ */
+export function applySpotlight(
+  root: HTMLElement,
+  target: Element | null,
+  keep: readonly Range[] = [],
+): void {
   clearSpotlight(root);
   if (!target) return;
-  const keep = new Set(sectionOf(root, target).blocks);
-  if (keep.size === 0) return;
+  const lit = new Set(sectionOf(root, target).blocks);
+  if (lit.size === 0) return;
+  // A cited passage outside the section keeps its whole block undimmed.
+  for (const range of keep) {
+    for (const node of [range.startContainer, range.endContainer]) {
+      const owner = [...root.children].find((b) => b === node || b.contains(node));
+      if (owner) lit.add(owner as HTMLElement);
+    }
+  }
   for (const block of root.children) {
-    if (!keep.has(block as HTMLElement)) block.classList.add('focus-dim');
+    if (!lit.has(block as HTMLElement)) block.classList.add('focus-dim');
   }
 }

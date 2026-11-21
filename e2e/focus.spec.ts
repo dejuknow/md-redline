@@ -41,6 +41,54 @@ test.describe('Focus', () => {
     fixtureDir = '';
   });
 
+  test('a cite written in markdown is painted and its block stays undimmed', async ({
+    page,
+    request,
+    baseURL,
+  }) => {
+    fixtureDir = makeFixtureDir('cite-md');
+    const file = resolve(fixtureDir, 'spec.md');
+    writeFileSync(
+      file,
+      '# Spec\n\n## 4. Pricing\n\nThe free tier is capped at 3 seats.\n\n## 5. Onboarding\n\nThe **invite step** is optional.\n',
+      'utf8',
+    );
+    const create = await request.post(`${baseURL}/api/review-sessions`, {
+      data: { filePaths: [file], origin: 'agent' },
+    });
+    const { sessionId } = (await create.json()) as { sessionId: string };
+    const focus = await request.post(`${baseURL}/api/review-sessions/${sessionId}/focus`, {
+      data: {
+        filePath: file,
+        author: 'Claude',
+        decisions: [
+          {
+            anchor: 'capped at 3 seats',
+            question: 'Cap at 3?',
+            why: 'Only lever.',
+            stakes: 'blocks',
+            options: [{ label: 'Keep' }, { label: 'Raise' }],
+            cites: [{ anchor: 'The **invite step** is optional', note: 'day-1 invites' }],
+          },
+        ],
+      },
+    });
+    expect(focus.status()).toBe(201);
+
+    await page.goto(`/?review=${encodeURIComponent(sessionId)}`);
+    await expect(page.getByRole('heading', { name: 'Cap at 3?' })).toBeVisible({
+      timeout: 15_000,
+    });
+    // Found in the rendered text (the chip is not flagged as missing).
+    await expect(page.getByRole('button', { name: 'day-1 invites' })).toBeEnabled();
+    const pane = page.locator('[data-focus-doc-pane]');
+    await expect(pane.locator('p', { hasText: 'The invite step is optional.' })).not.toHaveClass(
+      /focus-dim/,
+    );
+    await expect(pane.locator('p', { hasText: 'free tier' })).not.toHaveClass(/focus-dim/);
+    await expect(pane.locator('h2', { hasText: '5. Onboarding' })).toHaveClass(/focus-dim/);
+  });
+
   test('a deck is answered card by card and sent back as one batch', async ({
     page,
     request,

@@ -60,4 +60,16 @@ describe('applySpotlight', () => {
     clearSpotlight(r);
     expect(r.querySelectorAll('.focus-dim')).toHaveLength(0);
   });
+
+  it('does not dim a block that holds a kept range', () => {
+    const r = root();
+    const later = r.querySelectorAll('p')[3];
+    const range = document.createRange();
+    range.selectNodeContents(later);
+    applySpotlight(r, r.querySelector('#m'), [range]);
+    const dimmed = [...r.children]
+      .filter((c) => c.classList.contains('focus-dim'))
+      .map((c) => c.textContent);
+    expect(dimmed).toEqual(['Spec', 'intro', '5. Onboarding']);
+  });
 });

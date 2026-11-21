@@ -1901,17 +1901,24 @@ export default function App() {
       return;
     }
     const mark = findCommentMark(root, focusShownId);
-    applySpotlight(root, spotlight ? mark : null);
     // Straight off the marker, which is hand-editable JSON: isDecision is
     // what says the cites array is an array of anchors and not, say, a
     // string that would throw on .map below.
     const marker = comments.find((c) => c.id === focusShownId);
     const cites = marker && isDecision(marker) ? (marker.decision.cites ?? []) : [];
-    if (cites.length > 0) {
-      const painted = paintCites(
-        root,
-        cites.map((c) => c.anchor),
-      );
+    const painted =
+      cites.length > 0
+        ? paintCites(
+            root,
+            cites.map((c) => c.anchor),
+          )
+        : null;
+    applySpotlight(
+      root,
+      spotlight ? mark : null,
+      painted ? painted.ranges.filter((r): r is Range => r !== null) : [],
+    );
+    if (painted) {
       focusCitesRef.current = painted;
       setFocusCites(cites.map((c, i) => ({ note: c.note, found: painted.ranges[i] !== null })));
     } else {
