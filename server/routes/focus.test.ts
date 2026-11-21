@@ -3,6 +3,7 @@ import { mkdtemp, readFile, realpath, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { createAppFull } from '../index';
+import { buildDecidedResult } from './focus';
 import {
   insertComment,
   parseComments,
@@ -10,6 +11,7 @@ import {
   transformCommentMarkers,
 } from '../../src/lib/comment-parser';
 import type { AskResult } from '../review-sessions';
+import type { MdComment } from '../../src/types';
 
 let fakeHome: string;
 beforeAll(async () => {
@@ -543,6 +545,7 @@ describe('POST /api/review-sessions/:id/decisions/send', () => {
         question: 'Q1',
         verdict: { option: 1, label: 'Raise' },
         note: 'go to 5',
+        matchesSuggestion: false,
       },
       {
         commentId: commentIds[1],
@@ -610,5 +613,61 @@ describe('POST /api/review-sessions/:id/decisions/send', () => {
       headers: { 'content-type': 'application/json' },
     });
     expect(res.status).toBe(404);
+  });
+});
+
+describe('buildDecidedResult', () => {
+  function marker(extra: Partial<MdComment['decision']> = {}, replyVerdict?: object): MdComment {
+    return {
+      id: 'd1',
+      anchor: 'a',
+      text: 'Cap?',
+      author: 'Claude',
+      timestamp: 't',
+      agentInitiated: true,
+      expectsReply: true,
+      sessionId: 's1',
+      decision: {
+        why: 'w',
+        stakes: 'blocks',
+        options: [{ label: 'Keep 3' }, { label: 'Raise 5' }, { label: 'No cap' }],
+        ...extra,
+      },
+      replies: replyVerdict
+        ? [
+            {
+              id: 'r1',
+              text: '',
+              author: 'U',
+              timestamp: 't',
+              verdict: replyVerdict as never,
+            },
+          ]
+        : [],
+    };
+  }
+  const q = [{ commentId: 'd1', filePath: 'f', anchor: 'a', text: 'Cap?' }];
+
+  it('reports the stored label when the current option text differs', () => {
+    const m = marker({}, { option: 1, label: 'Raise to five' });
+    const [d] = buildDecidedResult(q, [m]);
+    expect(d.verdict).toEqual({ option: 1, label: 'Raise to five' });
+  });
+
+  it('sets matchesSuggestion by index, and omits it without a suggestion', () => {
+    const hit = buildDecidedResult(q, [
+      marker({ suggested: 1, unless: 'u' }, { option: 1, label: 'Raise 5' }),
+    ]);
+    expect(hit[0].matchesSuggestion).toBe(true);
+    const miss = buildDecidedResult(q, [
+      marker({ suggested: 1, unless: 'u' }, { option: 0, label: 'Keep 3' }),
+    ]);
+    expect(miss[0].matchesSuggestion).toBe(false);
+    const none = buildDecidedResult(q, [marker({}, { option: 0, label: 'Keep 3' })]);
+    expect('matchesSuggestion' in none[0]).toBe(false);
+    const discuss = buildDecidedResult(q, [
+      marker({ suggested: 1, unless: 'u' }, { discuss: true }),
+    ]);
+    expect('matchesSuggestion' in discuss[0]).toBe(false);
   });
 });

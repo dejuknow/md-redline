@@ -4737,3 +4737,19 @@ describe('decision markers and replies', () => {
     expect(parseComments(out).comments[0].expectsReply).toBeUndefined();
   });
 });
+
+describe('moveComment carries decided', () => {
+  it('keeps the decided record when the anchor moves', () => {
+    const marker =
+      '<!-- @comment{"id":"c1","anchor":"first","text":"t","author":"Claude","timestamp":"2026-01-01T00:00:00Z","decided":{"sentAt":"2026-11-20T10:00:00.000Z","stakes":"blocks","verdict":"option"}} -->';
+    const doc = `# Doc\n\n${marker}first part and second part.\n`;
+    const out = moveComment(doc, 'c1', 'second part');
+    const c = parseComments(out).comments[0];
+    expect(c.anchor).toBe('second part');
+    expect(c.decided).toEqual({
+      sentAt: '2026-11-20T10:00:00.000Z',
+      stakes: 'blocks',
+      verdict: 'option',
+    });
+  });
+});

@@ -165,11 +165,13 @@ export function buildDecidedResult(
       return { commentId: q.commentId, question: q.text, verdict: { discuss: true }, ...note };
     }
     const label = verdictLabel(v.verdict, marker.decision) ?? '';
+    const suggested = marker.decision.suggested;
     return {
       commentId: q.commentId,
       question: q.text,
       verdict: { option: v.verdict.option, label },
       ...note,
+      ...(suggested !== undefined ? { matchesSuggestion: v.verdict.option === suggested } : {}),
     };
   });
 }

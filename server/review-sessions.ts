@@ -103,6 +103,11 @@ export interface DecidedDecision {
   question: string;
   verdict: DecidedVerdict;
   note?: string;
+  /**
+   * Present when the decision carried a `suggested` option: whether the reader
+   * picked it. Compared by index, since the reader saw that card's options.
+   */
+  matchesSuggestion?: boolean;
 }
 
 export type AskResult =

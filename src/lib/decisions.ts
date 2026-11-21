@@ -20,6 +20,8 @@ export function selectDecisions(comments: MdComment[], sessionId: string | null)
   return comments.filter(
     (c) =>
       isDecision(c) &&
+      // A legacy marker that was already sent is a record, never a live deck.
+      !c.decision.sentAt &&
       c.agentInitiated === true &&
       c.expectsReply === true &&
       c.sessionId === sessionId &&

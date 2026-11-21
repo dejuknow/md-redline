@@ -5,6 +5,7 @@ import {
   type ParseResult,
   type CommentReply,
   type DecisionSpec,
+  type DecidedRecord,
   type Verdict,
 } from '../types';
 import { randomId } from './random-id';
@@ -1101,6 +1102,8 @@ export interface InsertCommentExtras {
   sessionId?: string;
   /** Present on mdr_focus decision markers. Stored verbatim. */
   decision?: DecisionSpec;
+  /** Present on a sent decision that was compacted into an ordinary thread. */
+  decided?: DecidedRecord;
   /**
    * For a selection made in the rendered view, the source ranges of the HTML
    * comments that view hides (findHiddenHtmlComments); see
@@ -1255,6 +1258,7 @@ export function insertComment(
     ...(extras?.expectsReply ? { expectsReply: true } : {}),
     ...(extras?.sessionId ? { sessionId: extras.sessionId } : {}),
     ...(extras?.decision ? { decision: extras.decision } : {}),
+    ...(extras?.decided ? { decided: extras.decided } : {}),
   };
 
   // Find the anchor text in the CLEAN markdown (no comment markers),
@@ -1586,6 +1590,7 @@ export function moveComment(
       expectsReply: existing.expectsReply,
       sessionId: existing.sessionId,
       decision: existing.decision,
+      decided: existing.decided,
     },
   );
 

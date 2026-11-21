@@ -77,6 +77,18 @@ export interface MdComment {
   /** Review session that owns this agent comment. Used for reply routing. */
   sessionId?: string;
   decision?: DecisionSpec;
+  /**
+   * What a sent decision leaves behind once its `decision` object is dropped:
+   * the thread is an ordinary comment, and this records that it began as a
+   * decision, when it was sent, and how it was answered.
+   */
+  decided?: DecidedRecord;
+}
+
+export interface DecidedRecord {
+  sentAt: string;
+  stakes: DecisionStakes;
+  verdict: 'option' | 'discuss';
 }
 
 /**
