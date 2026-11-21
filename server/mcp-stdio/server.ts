@@ -329,17 +329,18 @@ export const MDR_TOOLS = [
     name: 'mdr_focus',
     description:
       'Hand the user a deck of DECISIONS about one markdown file and block until they send ' +
-      'their verdicts. Use this when the user asks you to triage, review, or find the open ' +
-      'decisions in a long document (a PRD, a spec, a plan) so they can decide without reading ' +
+      'their verdicts. Use this when the user asks you to triage a long document or find the decisions they need to make ' +
+      '(a PRD, a spec, a plan) so they can decide without reading ' +
       'every sentence. Read the file first, then post one decision per card: a question a reader ' +
       'can answer without reading the whole document, 2 to 4 options that are genuinely different, ' +
       "a suggested option only when you have a reason (put the reason in that option's detail), a " +
       '"why" written for someone who has not read the section, and honest stakes (most decisions ' +
       'are not "blocks"). Set each decision\'s anchor to the exact text it is about; "cites" may name other ' +
-      'passages it rests on. At most 30 decisions per deck. The user sees the cards one at a time in ' +
+      'passages it rests on (at most 5). A suggested option also needs "unless": what would make it the wrong call. At most 30 decisions per deck. The user sees the cards one at a time in ' +
       'md-redline and sends the whole deck at once; the result lists each verdict (an option, Discuss ' +
-      'with a note, or skipped). Only one deck or mdr_ask can be pending per session. For a Discuss ' +
-      'verdict, reply on that comment with mdr_comment and the returned Session ID.',
+      'with a note, or skipped). Only one deck or mdr_ask can be pending per session. Answered ' +
+      'decisions are resolved in the file. Answer each Discuss verdict after this call with mdr_ask, ' +
+      "passing that decision's commentId and the returned Session ID.",
     inputSchema: {
       type: 'object',
       required: ['filePath', 'decisions'],
@@ -388,11 +389,11 @@ export const MDR_TOOLS = [
               },
               unless: {
                 type: 'string',
-                description:
-                  'What would make the suggested option the wrong call. Required when suggested is set.',
+                description: 'Required with suggested: what would make the suggestion wrong.',
               },
               cites: {
                 type: 'array',
+                maxItems: 5,
                 items: {
                   type: 'object',
                   required: ['anchor'],

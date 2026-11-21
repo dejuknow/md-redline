@@ -958,7 +958,13 @@ export async function handleBaselineToolCall(
 function describeVerdict(d: DecidedDecision): string {
   const v = d.verdict;
   const note = d.note ? ` (note: ${d.note})` : '';
-  if ('option' in v) return `${v.label}${note}`;
+  const match =
+    d.matchesSuggestion === undefined
+      ? ''
+      : d.matchesSuggestion
+        ? ' (matches your suggestion)'
+        : ' (overrides your suggestion)';
+  if ('option' in v) return `${v.label}${match}${note}`;
   if ('discuss' in v) return `Discuss${note}`;
   return v.reason === 'removed' ? 'skipped (marker removed from the file)' : `skipped${note}`;
 }
@@ -1056,9 +1062,10 @@ export async function handleFocusToolCall(
                 type: 'text',
                 text:
                   `mdr_focus: lost the connection while waiting for the user to send the deck ` +
-                  `and could not reconnect. The deck is still in the file: do not call ` +
-                  `mdr_focus again for it. Re-read the file later; each decision's reply ` +
-                  `carrying "verdict" is the user's answer.`,
+                  `and could not reconnect. Whether the send was delivered is unknown. ` +
+                  `The deck is still in the file: do not call mdr_focus again for it. ` +
+                  `Re-read the file later: if its markers now carry "decided", those are the ` +
+                  `answers the user sent; otherwise any verdicts in the file are drafts, not decisions.`,
               },
             ],
           };
@@ -1080,6 +1087,18 @@ export async function handleFocusToolCall(
     const lines = result.decisions.map(
       (d, i) => `${i + 1}. ${d.question} -> ${describeVerdict(d)}`,
     );
+    const carried = result.comments ?? [];
+    const commentsBlock =
+      carried.length > 0
+        ? '\n\nComments the user left while deciding:\n' +
+          carried
+            .map(
+              (c) =>
+                `- on "${c.anchor}" (commentId ${c.commentId}): ${c.text}` +
+                c.replies.map((r) => `\n    reply: ${r}`).join(''),
+            )
+            .join('\n')
+        : '';
     return {
       content: [
         {
@@ -1088,11 +1107,12 @@ export async function handleFocusToolCall(
             `mdr_focus: user decided ${decided} of ${result.decisions.length} decision(s). ` +
             `Session ID: ${session.sessionId}.${warn}\n\n` +
             lines.join('\n') +
+            commentsBlock +
             '\n\n```json\n' +
             JSON.stringify(result.decisions, null, 2) +
             '\n```\n\n' +
-            'A Discuss verdict wants a reply: post one with mdr_comment (sessionId plus a replies entry on that commentId), ' +
-            'or open a follow-up deck with mdr_focus once you have acted on the rest. Skipped decisions were not answered.',
+            'Answered decisions are resolved in the file. Answer each Discuss verdict after this call with mdr_ask, ' +
+            "passing that decision's commentId and this Session ID. Do not re-ask skipped decisions unless they matter.",
         },
       ],
     };
@@ -1115,15 +1135,30 @@ export async function handleFocusToolCall(
     done_without_reply: 'the user ended the review without sending the deck',
     timeout: 'the review session timed out',
     agent_silent: 'the session was closed because nothing was posted in time',
+    send_state_lost:
+      'the server lost track of whether the send was delivered across a restart, so delivery is unknown',
   };
+  if (result.reason === 'send_state_lost') {
+    return {
+      content: [
+        {
+          type: 'text',
+          text:
+            `mdr_focus: no verdicts received. Reason: ${reasons.send_state_lost}; ` +
+            'do not call mdr_focus again for this deck. Re-read the file: if its markers now carry "decided", ' +
+            'those are the answers the user sent; otherwise any verdicts in the file are drafts, not decisions.',
+        },
+      ],
+    };
+  }
   return {
     content: [
       {
         type: 'text',
         text:
           `mdr_focus: no verdicts received. Reason: ${reasons[result.reason] ?? result.reason}. ` +
-          'Any verdicts the user already chose are on disk in the decision markers (a reply carrying "verdict"); ' +
-          're-read the file before concluding nothing was decided, then continue with your plan.',
+          "Verdicts left in the file were never sent: they are the user's drafts, not decisions. Do not act on them. " +
+          'Continue with your plan.',
       },
     ],
   };

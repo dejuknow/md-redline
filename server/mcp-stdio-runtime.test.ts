@@ -1363,6 +1363,95 @@ describe('handleFocusToolCall', () => {
     expect(text).toMatch(/Invite\?.*skipped/);
   });
 
+  it('reports suggestion matches, carried comments, and the Discuss follow-up', async () => {
+    const client = makeClient({
+      waitForAsk: vi.fn().mockResolvedValue({
+        status: 'decided',
+        decisions: [
+          {
+            commentId: 'c1',
+            question: 'Cap?',
+            verdict: { option: 0, label: 'Keep' },
+            matchesSuggestion: true,
+          },
+          {
+            commentId: 'c2',
+            question: 'Invite?',
+            verdict: { option: 1, label: 'Drop' },
+            matchesSuggestion: false,
+          },
+          { commentId: 'c3', question: 'Tier?', verdict: { discuss: true }, note: 'why?' },
+        ],
+        comments: [
+          { commentId: 'k1', anchor: 'the cap', text: 'also check this', replies: ['r1'] },
+        ],
+      }),
+    });
+    const result = await handleFocusToolCall(input, {
+      client,
+      openInBrowser: vi.fn(),
+      baseUrl: 'http://x',
+    });
+    const text = result.content[0].text;
+    expect(text).toContain('(matches your suggestion)');
+    expect(text).toContain('(overrides your suggestion)');
+    expect(text).toContain('Comments the user left while deciding:');
+    expect(text).toContain('also check this');
+    expect(text).toContain('Answered decisions are resolved in the file');
+    expect(text).toMatch(/mdr_ask.*commentId.*Session ID/s);
+    expect(text).toMatch(/do not re-ask skipped decisions unless they matter/i);
+    expect(text).not.toContain('mdr_comment');
+  });
+
+  it('omits the comments block when the reader left none', async () => {
+    const client = makeClient({
+      waitForAsk: vi.fn().mockResolvedValue({
+        status: 'decided',
+        decisions: [{ commentId: 'c1', question: 'Cap?', verdict: { option: 0, label: 'Keep' } }],
+      }),
+    });
+    const result = await handleFocusToolCall(input, {
+      client,
+      openInBrowser: vi.fn(),
+      baseUrl: 'http://x',
+    });
+    const text = result.content[0].text;
+    expect(text).not.toContain('Comments the user left while deciding:');
+    expect(text).not.toContain('suggestion)');
+  });
+
+  it('calls unsent verdicts drafts on a no_reply', async () => {
+    const client = makeClient({
+      waitForAsk: vi.fn().mockResolvedValue({ status: 'no_reply', reason: 'tab_closed' }),
+    });
+    const result = await handleFocusToolCall(input, {
+      client,
+      openInBrowser: vi.fn(),
+      baseUrl: 'http://x',
+    });
+    const text = result.content[0].text;
+    expect(text).toContain(
+      "Verdicts left in the file were never sent: they are the user's drafts, not decisions. Do not act on them.",
+    );
+    expect(text).not.toMatch(/on disk/);
+  });
+
+  it('explains send_state_lost as an unknown delivery', async () => {
+    const client = makeClient({
+      waitForAsk: vi.fn().mockResolvedValue({ status: 'no_reply', reason: 'send_state_lost' }),
+    });
+    const result = await handleFocusToolCall(input, {
+      client,
+      openInBrowser: vi.fn(),
+      baseUrl: 'http://x',
+    });
+    const text = result.content[0].text;
+    expect(text).toMatch(/delivery is unknown/i);
+    expect(text).toContain('do not call mdr_focus again');
+    expect(text).toContain('decided');
+    expect(text).toMatch(/drafts/);
+  });
+
   it('surfaces a refused deck as an error with the failed index', async () => {
     const err = Object.assign(new Error('decisions[1]: anchor not found: "x"'), {
       failedDecisions: [1],
@@ -1389,7 +1478,7 @@ describe('handleFocusToolCall', () => {
     });
     expect(result.content[0].text).toContain('mdr_focus: no verdicts received');
     expect(result.content[0].text).toContain('tab was closed');
-    expect(result.content[0].text).toMatch(/verdict.*on disk|re-read/i);
+    expect(result.content[0].text).toMatch(/drafts/i);
   });
 
   it('releases the ask when the tool call is cancelled', async () => {
@@ -1449,6 +1538,7 @@ describe('handleFocusToolCall', () => {
     });
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toContain('do not call mdr_focus again');
+    expect(result.content[0].text).toMatch(/decided/);
     expect(client.releaseAsk).not.toHaveBeenCalled();
     expect(client.postFocus).toHaveBeenCalledTimes(1);
   });

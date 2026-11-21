@@ -541,7 +541,7 @@ async function until<T>(probe: () => Promise<T | null>, ceilingMs: number): Prom
         .map((c) => c.text)
         .join('\n');
       expect(text).toContain('mdr_focus: user decided 1 of 1 decision(s)');
-      expect(text).toContain('1. Cap at 3? -> Raise (note: go to 5)');
+      expect(text).toContain('1. Cap at 3? -> Raise (overrides your suggestion) (note: go to 5)');
       expect(text).toContain('"option": 1');
       expect(text).toContain('"label": "Raise"');
       expect(text).toContain('"note": "go to 5"');

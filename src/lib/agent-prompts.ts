@@ -141,6 +141,13 @@ If a comment is ambiguous, or you encounter a planning fork while editing where 
 `
     : '';
 
+  // Focus decks (mdr_focus) put decision markers in the file. One that still
+  // carries a `decision` object belongs to the reader's deck, whether or not
+  // the reader has picked a verdict, so it is never part of this review. After
+  // a send, the same decision is an ordinary compact thread with `decided`.
+  const decisionRule =
+    'Leave every marker that has a `decision` object alone, whether its deck is pending or unsent and whether or not it has a verdict: those belong to a decision deck I am still working through, not to this review. A thread that carries `decided` was already sent; treat it like any other comment thread.';
+
   const isSingle = filePaths.length === 1;
   const fileRef = isSingle ? filePaths[0] : 'the files listed below';
   const fileList = isSingle
@@ -186,7 +193,7 @@ You MUST edit the files at the exact paths listed above. Do NOT copy them to a d
 ## What to do
 ${scopeInstruction ? `\n${scopeInstruction}\n` : ''}
 1. ${isSingle ? `Read ${filePaths[0]}` : 'For each file listed above,'} ${scopedIds ? 'find the `<!-- @comment{...} -->` markers with the IDs listed above' : 'find all `<!-- @comment{...} -->` markers'}
-2. For each comment, read the \`text\` field and address the feedback by editing the document or answering the question. ${settledRule}
+2. For each comment, read the \`text\` field and address the feedback by editing the document or answering the question. ${settledRule} ${decisionRule}
 3. ${replyStep}
 4. ${afterAction}
 5. If a comment is unclear or you are unsure how to address it, leave the marker in place and ask me about it
@@ -214,7 +221,8 @@ Then call the \`mdr_focus\` tool with \`filePath\` set to that exact path, \`aut
 - \`stakes\`: \`"blocks"\` (must be settled before this ships), \`"shapes"\` (changes scope or design), or \`"minor"\` (nice to settle); be honest, most decisions are not blocks
 - \`options\`: 2 to 4 entries of \`{ "label", "detail"? }\` that are genuinely different choices
 - \`suggested\`: the index of the option you recommend, only when you have a reason, and put the reason in that option's \`detail\`
-- \`cites\`: optional list of \`{ "anchor", "note"? }\` naming other passages the decision rests on
+- \`unless\`: required whenever you set \`suggested\`: what would make your suggestion the wrong call
+- \`cites\`: optional list of \`{ "anchor", "note"? }\` naming other passages the decision rests on, at most 5 per decision
 
-One decision per card. The tool opens the document in md-redline, shows me the decisions one at a time, and returns my verdicts when I send them. For any verdict marked Discuss, reply on that comment with \`mdr_comment\` using the returned Session ID, then continue.`;
+One decision per card. The tool opens the document in md-redline, shows me the decisions one at a time, and returns my verdicts when I send them. Answered decisions are resolved in the file. For any verdict marked Discuss, answer after the call with \`mdr_ask\`, passing that decision's \`commentId\` and the returned Session ID, then continue.`;
 }

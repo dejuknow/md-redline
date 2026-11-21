@@ -347,4 +347,29 @@ describe('buildTriagePrompt', () => {
     expect(p).toMatch(/at most 30/i);
     expect(p).not.toMatch(/—/);
   });
+  it('documents unless and the five-cite cap, and routes Discuss to mdr_ask', () => {
+    const p = buildTriagePrompt({ filePath: '/abs/prd.md' });
+    expect(p).toContain('`unless`');
+    expect(p).toMatch(/at most 5/i);
+    expect(p).toContain('mdr_ask');
+    expect(p).toContain('commentId');
+    expect(p).not.toContain('mdr_comment');
+  });
+});
+
+describe('buildAddressCommentsPrompt - focus decks', () => {
+  it.each([true, false])(
+    'leaves decision markers alone, decided threads normal (resolve=%s)',
+    (enableResolve) => {
+      const p = buildAddressCommentsPrompt({
+        filePaths: ['/tmp/spec.md'],
+        commentCounts: new Map([['/tmp/spec.md', 1]]),
+        enableResolve,
+      });
+      expect(p).toMatch(/`decision` object/);
+      expect(p).toMatch(/pending or unsent/i);
+      expect(p).toContain('`decided`');
+      expect(p).toMatch(/like any (other )?comment thread/);
+    },
+  );
 });

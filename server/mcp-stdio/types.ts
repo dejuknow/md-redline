@@ -74,8 +74,8 @@ export interface AskInput {
   questions: AskQuestion[];
 }
 
-import type { AskNoReplyReason, DecidedDecision } from '../review-sessions';
-export type { AskNoReplyReason, DecidedDecision };
+import type { AskNoReplyReason, CarriedComment, DecidedDecision } from '../review-sessions';
+export type { AskNoReplyReason, CarriedComment, DecidedDecision };
 
 export type AskWaitResult =
   | {
@@ -86,7 +86,7 @@ export type AskWaitResult =
   | { status: 'no_reply'; reason: AskNoReplyReason }
   /** The long-poll timeout elapsed with the ask still open; poll again. */
   | { status: 'pending' }
-  | { status: 'decided'; decisions: DecidedDecision[] };
+  | { status: 'decided'; decisions: DecidedDecision[]; comments?: CarriedComment[] };
 
 export interface FocusDecisionInput {
   anchor: string;

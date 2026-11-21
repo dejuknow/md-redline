@@ -92,4 +92,28 @@ describe('mdr_focus', () => {
     const tool = MDR_TOOLS.find((t) => t.name === 'mdr_focus')!;
     expect(Object.keys(tool.inputSchema.properties)).toEqual(['filePath', 'author', 'decisions']);
   });
+  it('triggers on triage only, never on a plain review request', () => {
+    const d = describeOf('mdr_focus');
+    expect(d).toContain(
+      'when the user asks you to triage a long document or find the decisions they need to make',
+    );
+    expect(d.replace(/md-redline/g, '')).not.toMatch(/\breview\b/i);
+  });
+  it('documents unless and the five-cite cap in the schema', () => {
+    const tool = MDR_TOOLS.find((t) => t.name === 'mdr_focus')!;
+    const props = tool.inputSchema.properties as unknown as {
+      decisions: {
+        items: { properties: Record<string, { description: string; maxItems: number }> };
+      };
+    };
+    const items = props.decisions.items.properties;
+    expect(items.unless.description).toContain('Required with suggested');
+    expect(items.cites.maxItems).toBe(5);
+  });
+  it('answers Discuss with mdr_ask on the commentId, not mdr_comment', () => {
+    const d = describeOf('mdr_focus');
+    expect(d).toContain('mdr_ask');
+    expect(d).toContain('commentId');
+    expect(d).not.toContain('mdr_comment');
+  });
 });
