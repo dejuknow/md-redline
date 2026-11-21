@@ -639,7 +639,8 @@ export function useTabs(options?: {
   const whenSaved = useCallback((): Promise<void> => saveQueueRef.current, []);
 
   const getTabSnapshot = useCallback((path: string): TabState | undefined => {
-    return tabDataRef.current.get(path);
+    // Resolved like updateTab, so a tab keyed apart from its filePath is found.
+    return tabDataRef.current.get(findTabKey(tabDataRef.current, path) ?? path);
   }, []);
 
   const reloadFile = useCallback(async () => {

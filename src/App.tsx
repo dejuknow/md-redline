@@ -1667,6 +1667,7 @@ export default function App() {
     deck: focusDeck,
     loaded: focusDeckLoaded,
     send: sendFocusDeck,
+    refresh: refreshFocusDeck,
   } = useFocusDeck({
     sessionId: focusSessionId,
     comments,
@@ -1795,6 +1796,14 @@ export default function App() {
     [activeFilePath, rawMarkdownRef, getTabSnapshot],
   );
 
+  // A refused send may mean the deck is gone (sent from another window, let
+  // go by its agent): ask the server now rather than on the next poll, so a
+  // dead deck leaves the banner and the deck view at once.
+  const refreshDecksAfterFailedSend = useCallback(() => {
+    refreshPendingDecks();
+    refreshFocusDeck();
+  }, [refreshPendingDecks, refreshFocusDeck]);
+
   // FocusDeck's Send: the shown deck, under its own askId.
   const handleSendShownDeck = useCallback(async (): Promise<SendResult> => {
     if (!focusDeck) return { ok: false, error: 'that deck is no longer pending' };
@@ -1802,11 +1811,13 @@ export default function App() {
     const expected = buildDeckExpected(focusDeck);
     setSendingAskId(askId);
     try {
-      return await sendFocusDeck(expected, () => flushSaves(filePath));
+      const r = await sendFocusDeck(expected, () => flushSaves(filePath));
+      if (!r.ok) refreshDecksAfterFailedSend();
+      return r;
     } finally {
       setSendingAskId((prev) => (prev === askId ? null : prev));
     }
-  }, [focusDeck, buildDeckExpected, sendFocusDeck, flushSaves]);
+  }, [focusDeck, buildDeckExpected, sendFocusDeck, flushSaves, refreshDecksAfterFailedSend]);
 
   const [focusShownId, setFocusShownId] = useState<string | null>(null);
   const focusCitesRef = useRef<ReturnType<typeof paintCites> | null>(null);
@@ -1983,11 +1994,14 @@ export default function App() {
         expected,
         flush: () => flushSaves(target.filePath),
       })
-        .then((r) =>
-          r.ok
-            ? handleDeckSent(r.decided, r.skipped, target.askId)
-            : showToast(`Couldn't send: ${r.error}`, 'error'),
-        )
+        .then((r) => {
+          if (r.ok) {
+            handleDeckSent(r.decided, r.skipped, target.askId);
+            return;
+          }
+          refreshDecksAfterFailedSend();
+          showToast(`Couldn't send: ${r.error}`, 'error');
+        })
         .finally(() => setSendingAskId((prev) => (prev === target.askId ? null : prev)));
     },
     [
@@ -1997,6 +2011,7 @@ export default function App() {
       buildDeckExpected,
       flushSaves,
       handleDeckSent,
+      refreshDecksAfterFailedSend,
       showToast,
     ],
   );
@@ -3389,8 +3404,9 @@ export default function App() {
               label: 'Focus: send decisions',
               section: 'View',
               onExecute: () => {
-                // The deck on screen, else the active file's own.
-                const sessionId = shownDeck?.sessionId ?? activeSession?.id;
+                // The deck on screen, else the one being opened (its ask may
+                // still be loading), else the active file's own.
+                const sessionId = shownDeck?.sessionId ?? focusSessionId ?? activeSession?.id;
                 if (sessionId) requestSendFocusDeck(sessionId);
               },
             },
@@ -3532,6 +3548,7 @@ export default function App() {
     exitFocusDeck,
     activeSession,
     shownDeck?.sessionId,
+    focusSessionId,
     requestSendFocusDeck,
   ]);
 

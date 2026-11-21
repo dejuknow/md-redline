@@ -247,6 +247,18 @@ describe('FocusDeck send integrity', () => {
     expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
   });
 
+  it('the full-document compact card is frozen too', () => {
+    const p = props({ frozen: true, fullDocument: true });
+    render(<FocusDeck {...p} />);
+    const compact = document.querySelector('[data-decision-compact]')!;
+    expect(compact).toHaveTextContent('Q d1');
+    const next = screen.getByRole('button', { name: 'Next' });
+    expect(next).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Prev' })).toBeDisabled();
+    fireEvent.click(next);
+    expect(compact).toHaveTextContent('Q d1');
+  });
+
   it('resets its cursor, skips and drafts for a new askId', () => {
     const p = props();
     const { rerender } = render(<FocusDeck key="ask_1" {...p} />);

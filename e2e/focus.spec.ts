@@ -307,6 +307,126 @@ test.describe('Focus', () => {
     await expect(page.locator('[data-focus-deck]')).toBeHidden();
   });
 
+  test('a note still in the focused field when Send now fires goes out with its verdict', async ({
+    page,
+    request,
+    baseURL,
+  }) => {
+    fixtureDir = makeFixtureDir('focused-note');
+    const file = resolve(fixtureDir, 'spec.md');
+    writeFileSync(file, DOC, 'utf8');
+    const create = await request.post(`${baseURL}/api/review-sessions`, {
+      data: { filePaths: [file], origin: 'agent' },
+    });
+    const { sessionId } = (await create.json()) as { sessionId: string };
+    const focus = await request.post(`${baseURL}/api/review-sessions/${sessionId}/focus`, {
+      data: {
+        filePath: file,
+        author: 'Claude',
+        decisions: [
+          {
+            anchor: 'capped at 3 seats',
+            question: 'Cap at 3?',
+            why: 'Only lever.',
+            stakes: 'blocks',
+            options: [{ label: 'Keep' }, { label: 'Raise' }],
+          },
+        ],
+      },
+    });
+    const { askId } = (await focus.json()) as { askId: string };
+    const waitPromise = request.get(
+      `${baseURL}/api/review-sessions/${sessionId}/asks/${askId}/wait`,
+    );
+    await page.route(
+      (url) => url.pathname === '/api/file',
+      async (route) => {
+        if (route.request().method() === 'PUT') await new Promise((r) => setTimeout(r, 2_500));
+        await route.continue();
+      },
+    );
+
+    await page.goto(`/?review=${encodeURIComponent(sessionId)}`);
+    await expect(page.locator('[data-focus-deck]')).toBeVisible({ timeout: 15_000 });
+    await page.keyboard.press('2');
+    await expect(page.getByRole('radio', { name: /Raise/ })).toBeChecked();
+    const note = page.locator('[data-decision-note]');
+    await note.fill('but make it 5');
+    await expect(note).toBeFocused();
+    // A click event with no pointer down, so the note field never loses focus
+    // and nothing but the send itself can save the note.
+    await page
+      .getByRole('button', { name: 'Send Claude your decisions now' })
+      .dispatchEvent('click');
+
+    const result = (await (await waitPromise).json()) as {
+      status: string;
+      decisions: Array<{ verdict: unknown; note?: string }>;
+    };
+    expect(result.status).toBe('decided');
+    expect(result.decisions[0].verdict).toEqual({ option: 1, label: 'Raise' });
+    expect(result.decisions[0].note).toBe('but make it 5');
+  });
+
+  test('the palette sends the deck being opened, even before its ask has loaded', async ({
+    page,
+    request,
+    baseURL,
+  }) => {
+    fixtureDir = makeFixtureDir('palette-loading');
+    const file = resolve(fixtureDir, 'spec.md');
+    writeFileSync(file, DOC, 'utf8');
+    const post = async (clientId: string, author: string, decision: Record<string, unknown>) => {
+      const create = await request.post(`${baseURL}/api/review-sessions`, {
+        data: { filePaths: [file], origin: 'agent', clientId },
+      });
+      const { sessionId } = (await create.json()) as { sessionId: string };
+      const res = await request.post(`${baseURL}/api/review-sessions/${sessionId}/focus`, {
+        data: { filePath: file, author, decisions: [decision] },
+      });
+      expect(res.status()).toBe(201);
+      return sessionId;
+    };
+    // B is older, so the file's active session is A.
+    const b = await post('agent-b', 'Codex', {
+      anchor: 'invite step is optional',
+      question: 'Require invites?',
+      why: 'w',
+      stakes: 'shapes',
+      options: [{ label: 'Optional' }, { label: 'Required' }],
+    });
+    await post('agent-a', 'Claude', {
+      anchor: 'capped at 3 seats',
+      question: 'Cap at 3?',
+      why: 'w',
+      stakes: 'blocks',
+      options: [{ label: 'Keep' }, { label: 'Raise' }],
+    });
+
+    await page.goto(`/?file=${encodeURIComponent(file)}`);
+    await expect(page.getByText('Codex is asking for your focus on 1 decision.')).toBeVisible({
+      timeout: 15_000,
+    });
+    // From here B's ask answers slowly, so its deck is still loading when the
+    // palette sends.
+    await page.route(
+      (url) => url.pathname === `/api/review-sessions/${b}/asks`,
+      async (route) => {
+        await new Promise((r) => setTimeout(r, 5_000));
+        await route.continue().catch(() => {});
+      },
+    );
+    await page.getByRole('button', { name: "Open Codex's decisions in focus" }).click();
+    await expect(page.getByRole('heading', { name: 'Require invites?' })).toBeHidden();
+
+    const sendRequest = page.waitForRequest((r) => r.url().includes('/decisions/send'));
+    await page.keyboard.press(withMod('k'));
+    await page.getByPlaceholder('Type a command...').fill('Focus: send decisions');
+    await page.keyboard.press('Enter');
+    await page.getByRole('button', { name: 'Send anyway' }).click();
+    expect((await sendRequest).url()).toContain(`/api/review-sessions/${b}/decisions/send`);
+  });
+
   test('two decks on one file: each row and card opens its own deck, and Send carries that deck', async ({
     page,
     request,

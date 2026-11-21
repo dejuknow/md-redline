@@ -191,6 +191,17 @@ describe('useFocusDeck', () => {
     await waitFor(() => expect(result.current.deck?.askId).toBe('ask_2'));
   });
 
+  it('refresh re-asks the server at once', async () => {
+    fetchMock.mockResolvedValue(asksResponse([{ askId: 'ask_1', commentIds: ['d1'] }]));
+    const { result } = renderHook(() =>
+      useFocusDeck({ sessionId: 's1', comments: [decision('d1', 1)], agentName: 'Claude' }),
+    );
+    await waitFor(() => expect(result.current.deck?.askId).toBe('ask_1'));
+    fetchMock.mockResolvedValue(asksResponse([]));
+    act(() => result.current.refresh());
+    await waitFor(() => expect(result.current.deck).toBeNull());
+  });
+
   it("send posts the deck's askId and the given map", async () => {
     fetchMock
       .mockResolvedValueOnce(asksResponse([{ askId: 'ask_1', commentIds: ['d1'] }]))

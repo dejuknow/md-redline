@@ -125,20 +125,24 @@ export function FocusDeck({
     },
     [frozen],
   );
+  // Every way to move through the deck stops while it is frozen, whichever
+  // view (card, compact card, summary) calls it.
   const next = useCallback(() => {
+    if (frozen) return;
     if (safeCursor >= total - 1) setSummary(true);
     else setCursor(safeCursor + 1);
-  }, [safeCursor, total]);
+  }, [frozen, safeCursor, total]);
   const prev = useCallback(() => {
+    if (frozen) return;
     if (summary) setSummary(false);
     else if (safeCursor > 0) setCursor(safeCursor - 1);
-  }, [safeCursor, summary]);
+  }, [frozen, safeCursor, summary]);
   const skip = useCallback(() => {
-    if (!current) return;
+    if (frozen || !current) return;
     setSkipped((s) => [...s.filter((id) => id !== current.id), current.id]);
     // The card leaves this position; the cursor stays and now shows the next one.
     if (safeCursor >= total - 1) setSummary(true);
-  }, [current, safeCursor, total]);
+  }, [frozen, current, safeCursor, total]);
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -244,6 +248,7 @@ export function FocusDeck({
             onPrev={prev}
             onNext={next}
             onBack={onToggleFullDocument}
+            frozen={frozen}
           />
         ) : summary || !current ? (
           <Summary
@@ -346,6 +351,7 @@ function CompactCard({
   onPrev,
   onNext,
   onBack,
+  frozen,
 }: {
   decision: MdComment & { decision: DecisionSpec };
   index: number;
@@ -354,6 +360,7 @@ function CompactCard({
   onPrev: () => void;
   onNext: () => void;
   onBack: () => void;
+  frozen: boolean;
 }) {
   const v = decisionVerdict(decision);
   const answer = v
@@ -383,7 +390,7 @@ function CompactCard({
         <button
           type="button"
           onClick={onPrev}
-          disabled={!canPrev}
+          disabled={frozen || !canPrev}
           className="flex-1 rounded-lg border border-border px-3 py-1.5 text-sm hover:bg-surface-raised disabled:opacity-40"
         >
           Prev
@@ -391,7 +398,8 @@ function CompactCard({
         <button
           type="button"
           onClick={onNext}
-          className="flex-1 rounded-lg border border-border px-3 py-1.5 text-sm hover:bg-surface-raised"
+          disabled={frozen}
+          className="flex-1 rounded-lg border border-border px-3 py-1.5 text-sm hover:bg-surface-raised disabled:opacity-40"
         >
           Next
         </button>

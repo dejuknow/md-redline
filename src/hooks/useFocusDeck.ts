@@ -143,6 +143,7 @@ export function useFocusDeck(args: {
   // The last answer, tagged with the session it answers for, so an answer
   // for a previous session is never read as this one's.
   const [state, setState] = useState<{ sessionId: string; deck: PendingDeck | null } | null>(null);
+  const [tick, setTick] = useState(0);
 
   // Ask again at once when one of the session's markers stops asking (sent
   // from another window, or the agent let the deck go), instead of showing a
@@ -179,7 +180,7 @@ export function useFocusDeck(args: {
       cancelled = true;
       clearInterval(id);
     };
-  }, [sessionId, liveKey]);
+  }, [sessionId, liveKey, tick]);
 
   const current = state && sessionId && state.sessionId === sessionId ? state : null;
   const pending = current?.deck ?? null;
@@ -205,7 +206,10 @@ export function useFocusDeck(args: {
     [pending],
   );
 
-  return { deck, loaded: current !== null, send };
+  /** Ask the server again now, e.g. after a send it refused. */
+  const refresh = useCallback(() => setTick((t) => t + 1), []);
+
+  return { deck, loaded: current !== null, send, refresh };
 }
 
 function sameDecks(a: Map<string, PendingDeck>, b: Map<string, PendingDeck>): boolean {
