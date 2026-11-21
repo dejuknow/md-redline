@@ -737,6 +737,38 @@ describe('POST /api/review-sessions/:id/decisions/send', () => {
     expect(reviewSessions.isSending(askId)).toBe(false);
   });
 
+  it("a mismatch on the client's one resend is final: 409 without retry, nothing written", async () => {
+    const { filePath, send, answer, expected, askId, commentIds, reviewSessions, sessionId } =
+      await deck();
+    let raw = await answer();
+    raw = setVerdict(raw, commentIds[2], { option: 0, label: 'Keep' }, '', 'Dennis');
+    await writeFile(filePath, raw, 'utf8');
+    const res = await send({ askId, expected, retry: true });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({
+      error: 'your answers changed in another window. Reopen the deck and send again.',
+    });
+    expect(await readFile(filePath, 'utf8')).toBe(raw);
+    expect(reviewSessions.getPendingAsks(sessionId)).toHaveLength(1);
+    expect(reviewSessions.isSending(askId)).toBe(false);
+  });
+
+  it('a resend that matches disk is delivered', async () => {
+    const { send, answer, expected, askId } = await deck();
+    await answer();
+    const res = await send({ askId, expected, retry: true });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true, decided: 2, skipped: 1 });
+  });
+
+  it('GET /asks lists the deck with its question ids in order and its file', async () => {
+    const { app, sessionId, askId, commentIds, filePath } = await deck();
+    const res = await app.request(`/api/review-sessions/${sessionId}/asks`);
+    expect(await res.json()).toEqual({
+      asks: [{ askId, kind: 'focus', commentIds, filePath }],
+    });
+  });
+
   it.each([
     ['note', (e: Expected) => [{ ...e[0], note: 'go to 6' }, e[1], e[2]]],
     ['label', (e: Expected) => [{ ...e[0], verdict: { option: 1, label: 'Lower' } }, e[1], e[2]]],

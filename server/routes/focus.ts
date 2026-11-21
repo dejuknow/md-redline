@@ -396,7 +396,7 @@ export function registerFocusRoutes(
     const id = c.req.param('id');
     const session = reviewSessions.getSession(id);
     if (!session) return c.json({ error: 'Session not found' }, 404);
-    let body: { askId?: unknown; expected?: unknown };
+    let body: { askId?: unknown; expected?: unknown; retry?: unknown };
     try {
       body = await c.req.json();
     } catch {
@@ -472,6 +472,13 @@ export function registerFocusRoutes(
     }
     if (mismatch) {
       await cancelSend();
+      // The client flushes its saves before each attempt, so a mismatch on
+      // its one resend is not a save in flight: the file changed elsewhere.
+      if (body.retry === true)
+        return c.json(
+          { error: 'your answers changed in another window. Reopen the deck and send again.' },
+          409,
+        );
       return c.json({ error: 'answers still saving', retry: true }, 409);
     }
     if (wrote) notifyFileChanged(filePath);

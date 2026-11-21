@@ -3109,7 +3109,9 @@ describe('POST /api/review-sessions/:id/agent-comments', () => {
     expect(save.status).toBe(200);
     expect(reviewSessions.getPendingAsks(sessionId).map((a) => a.askId)).toEqual([askId]);
     const asks = await testApp.request(`/api/review-sessions/${sessionId}/asks`);
-    expect(await asks.json()).toEqual({ asks: [{ askId, kind: 'focus', commentIds: ['d1'] }] });
+    expect(await asks.json()).toEqual({
+      asks: [{ askId, kind: 'focus', commentIds: ['d1'], filePath }],
+    });
   });
 
   it('keeps a deck and its verdicts when the session is aborted, and still drops a plain ask', async () => {

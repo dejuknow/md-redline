@@ -1728,6 +1728,9 @@ export function registerReviewSessionRoutes(
       askId: a.askId,
       kind: a.kind,
       commentIds: a.questions.map((q) => q.commentId),
+      // The file the client opens to answer it. A deck is one file; a plain
+      // ask names its first question's file.
+      filePath: a.questions[0]?.filePath,
     }));
     return c.json({ asks });
   });
