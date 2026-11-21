@@ -182,13 +182,62 @@ describe('FocusDeck', () => {
     expect(p.onToggleFullDocument).toHaveBeenCalledTimes(2);
   });
 
-  it('keysActive false ignores every key, including Escape and o', () => {
-    const p = props({ fullDocument: true, keysActive: false });
+  it('document mode returns to the card on Escape and o while 2 and n do nothing', () => {
+    const p = props({ fullDocument: true, keyMode: 'document' });
+    render(<FocusDeck {...p} />);
+    fireEvent.keyDown(document, { key: '2' });
+    fireEvent.keyDown(document, { key: 'n' });
+    fireEvent.keyDown(document, { key: 's' });
+    expect(p.onPick).not.toHaveBeenCalled();
+    expect(p.onToggleFullDocument).not.toHaveBeenCalled();
+    expect(screen.getByRole('heading', { name: 'Q d1' })).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(p.onToggleFullDocument).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(document, { key: 'o' });
+    expect(p.onToggleFullDocument).toHaveBeenCalledTimes(2);
+  });
+
+  it('document mode ignores Escape while typing', () => {
+    const p = props({ fullDocument: true, keyMode: 'document' });
+    render(
+      <>
+        <FocusDeck {...p} />
+        <textarea data-testid="doc-field" />
+      </>,
+    );
+    const field = screen.getByTestId('doc-field');
+    field.focus();
+    fireEvent.keyDown(field, { key: 'Escape' });
+    fireEvent.keyDown(field, { key: 'o' });
+    expect(p.onToggleFullDocument).not.toHaveBeenCalled();
+  });
+
+  it('off mode ignores every key, including Escape and o', () => {
+    const p = props({ fullDocument: true, keyMode: 'off' });
     render(<FocusDeck {...p} />);
     fireEvent.keyDown(document, { key: '2' });
     fireEvent.keyDown(document, { key: 'n' });
     fireEvent.keyDown(document, { key: 'Escape' });
     fireEvent.keyDown(document, { key: 'o' });
+    expect(p.onPick).not.toHaveBeenCalled();
+    expect(p.onToggleFullDocument).not.toHaveBeenCalled();
+    expect(screen.getByRole('heading', { name: 'Q d1' })).toBeInTheDocument();
+  });
+
+  it.each(['dialog', 'alertdialog'])('a number typed inside a %s does not pick', (role) => {
+    const p = props();
+    render(
+      <>
+        <FocusDeck {...p} />
+        <div role={role}>
+          <button data-testid="in-dialog">ok</button>
+        </div>
+      </>,
+    );
+    const btn = screen.getByTestId('in-dialog');
+    fireEvent.keyDown(btn, { key: '2' });
+    fireEvent.keyDown(btn, { key: 'n' });
+    fireEvent.keyDown(btn, { key: 'Escape' });
     expect(p.onPick).not.toHaveBeenCalled();
     expect(p.onToggleFullDocument).not.toHaveBeenCalled();
     expect(screen.getByRole('heading', { name: 'Q d1' })).toBeInTheDocument();

@@ -30,13 +30,13 @@ export interface FocusDeckProps {
   onToggleFullDocument: () => void;
   showToast: ShowToast;
   /**
-   * False suspends the deck's document keydown listener. The narrow drawer
-   * keeps this column mounted (so its cursor and drafts survive) but hides it
-   * behind the document tab; without this gate the hidden column still owns
-   * the letter keys, and typing while reading the document writes a verdict
-   * to a card nobody can see. Defaults to true.
+   * Which surface owns the keys. 'card' is the deck itself. 'document' is the
+   * narrow window with the document showing: the deck column stays mounted
+   * (its cursor and drafts survive) but hidden, so only Escape and O act, to
+   * go back to the card. 'off' is an overlay of App's being open. Defaults to
+   * 'card'.
    */
-  keysActive?: boolean;
+  keyMode?: 'card' | 'document' | 'off';
   /** Frozen from outside: a send of this deck started elsewhere (the banner). */
   frozen?: boolean;
   /** Open on the summary rather than the first unanswered card. */
@@ -49,6 +49,7 @@ function isTyping(): boolean {
   const el = document.activeElement;
   return (
     el instanceof HTMLInputElement ||
+    el instanceof HTMLSelectElement ||
     el instanceof HTMLTextAreaElement ||
     (el instanceof HTMLElement && el.isContentEditable)
   );
@@ -72,7 +73,7 @@ export function FocusDeck({
   fullDocument,
   onToggleFullDocument,
   showToast,
-  keysActive = true,
+  keyMode = 'card',
   frozen: frozenOutside = false,
   initialSummary = false,
   noteCommitRef,
@@ -146,8 +147,23 @@ export function FocusDeck({
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (!keysActive || frozen) return;
+      if (keyMode === 'off' || frozen) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
+      // A dialog's own keys are the dialog's, in every mode.
+      if (
+        e.target instanceof Element &&
+        e.target.closest('[role="dialog"], [role="alertdialog"]')
+      ) {
+        return;
+      }
+      if (keyMode === 'document') {
+        if (isTyping()) return;
+        if (e.key === 'Escape' || e.key.toLowerCase() === 'o') {
+          e.preventDefault();
+          onToggleFullDocument();
+        }
+        return;
+      }
       if (e.key === 'Escape') {
         if (fullDocument) {
           e.preventDefault();
@@ -204,7 +220,7 @@ export function FocusDeck({
     onPick,
     fullDocument,
     onToggleFullDocument,
-    keysActive,
+    keyMode,
     frozen,
   ]);
 

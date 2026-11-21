@@ -514,4 +514,65 @@ test.describe('Focus', () => {
     await expect(page.getByText('Claude is asking for your focus on 1 decision.')).toBeVisible();
     expect(readFileSync(file, 'utf8')).toMatch(/"text":"Cap at 3\?"[^>]*"expectsReply":true/);
   });
+
+  test('keys belong to the surface showing: the palette and a narrow document take them', async ({
+    page,
+    request,
+    baseURL,
+  }) => {
+    fixtureDir = makeFixtureDir('keys');
+    const file = resolve(fixtureDir, 'spec.md');
+    writeFileSync(file, DOC, 'utf8');
+    const create = await request.post(`${baseURL}/api/review-sessions`, {
+      data: { filePaths: [file], origin: 'agent' },
+    });
+    const { sessionId } = (await create.json()) as { sessionId: string };
+    const focus = await request.post(`${baseURL}/api/review-sessions/${sessionId}/focus`, {
+      data: {
+        filePath: file,
+        author: 'Claude',
+        decisions: [
+          {
+            anchor: 'capped at 3 seats',
+            question: 'Cap at 3?',
+            why: 'Only lever.',
+            stakes: 'blocks',
+            options: [{ label: 'Keep' }, { label: 'Raise' }],
+          },
+          {
+            anchor: 'invite step is optional',
+            question: 'Require invites?',
+            why: 'Seeds teams.',
+            stakes: 'shapes',
+            options: [{ label: 'Optional' }, { label: 'Required' }],
+          },
+        ],
+      },
+    });
+    expect(focus.status()).toBe(201);
+
+    await page.goto(`/?review=${encodeURIComponent(sessionId)}`);
+    await expect(page.getByRole('heading', { name: 'Cap at 3?' })).toBeVisible({
+      timeout: 15_000,
+    });
+
+    // With the palette open, a number goes to the palette, never to the card.
+    await page.keyboard.press(withMod('k'));
+    const input = page.getByPlaceholder('Type a command...');
+    await expect(input).toBeVisible();
+    await input.blur();
+    await page.keyboard.press('2');
+    await expect(page.getByRole('radio', { name: /Raise/ })).not.toBeChecked();
+    await page.keyboard.press('Escape');
+    await expect(input).toBeHidden();
+
+    // Narrow, with the document showing: 2 does nothing, Escape returns.
+    await page.setViewportSize({ width: 600, height: 800 });
+    await page.keyboard.press('o');
+    await page.keyboard.press('2');
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('radio', { name: /Raise/ })).not.toBeChecked();
+    await page.keyboard.press('2');
+    await expect(page.getByRole('radio', { name: /Raise/ })).toBeChecked();
+  });
 });

@@ -4359,7 +4359,9 @@ export default function App() {
                         fullDocument={fullDocument}
                         onToggleFullDocument={() => setFullDocument((v) => !v)}
                         showToast={showToast}
-                        keysActive={!(narrowWindow && fullDocument)}
+                        keyMode={
+                          overlayOpen ? 'off' : narrowWindow && fullDocument ? 'document' : 'card'
+                        }
                       />
                     </div>
                   )}
