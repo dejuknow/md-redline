@@ -1,4 +1,14 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from 'vitest';
 import {
   mkdtemp,
   mkdir,
@@ -3120,6 +3130,10 @@ describe('POST /api/review-sessions/:id/agent-comments', () => {
     // heartbeat sweep, Cancel) must not take those out of the file the way
     // it takes out a plain ask's throwaway question.
     const tmp = await realpath(await mkdtemp(join(tmpdir(), 'mdr-focus-abort-')));
+    // Decks are gated behind the beta setting; this test posts one.
+    const prefsPath = join(fakeHome, '.md-redline.json');
+    await writeFile(prefsPath, JSON.stringify({ settings: { enableFocus: true } }), 'utf8');
+    onTestFinished(() => rm(prefsPath, { force: true }));
     const deckFile = join(tmp, 'deck.md');
     const askFile = join(tmp, 'ask.md');
     await writeFile(deckFile, '# Title\n\nThe cap is 3 seats.\n', 'utf8');

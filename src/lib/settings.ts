@@ -22,6 +22,8 @@ export interface AppSettings {
   showTemplatesByDefault: boolean;
   /** Enable resolve/reopen workflow for human-to-human review. When off, comments are simply deleted after being addressed. */
   enableResolve: boolean;
+  /** Beta: lets agents hand the reader a deck of decisions with mdr_focus. Off by default. */
+  enableFocus: boolean;
   /** Skip the "Comment" button and go straight to the comment form when text is selected. */
   quickComment: boolean;
   /** When true, the comment thread panel in the Mermaid fullscreen view starts collapsed. Persists across sessions. */
@@ -329,6 +331,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   commentMaxLength: 1000,
   showTemplatesByDefault: true,
   enableResolve: DEFAULT_ENABLE_RESOLVE,
+  enableFocus: false,
   quickComment: false,
   mermaidFullscreenPanelCollapsed: false,
   proseFont: 'serif',
@@ -379,6 +382,8 @@ export function parseSettings(input: unknown): AppSettings {
       typeof parsed.enableResolve === 'boolean'
         ? parsed.enableResolve
         : DEFAULT_SETTINGS.enableResolve,
+    enableFocus:
+      typeof parsed.enableFocus === 'boolean' ? parsed.enableFocus : DEFAULT_SETTINGS.enableFocus,
     quickComment:
       typeof parsed.quickComment === 'boolean'
         ? parsed.quickComment

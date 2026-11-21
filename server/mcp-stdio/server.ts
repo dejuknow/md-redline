@@ -16,6 +16,8 @@ import {
   handleReviewToolCall,
   handleWaitToolCall,
 } from './handler';
+import { readPreferencesSync } from '../preferences';
+import { resolveHomeDir } from '../env';
 import type { RunMcpServerOptions } from './types';
 import {
   validateAskInput,
@@ -408,6 +410,18 @@ export const MDR_TOOLS = [
   },
 ];
 
+const FOCUS_TOOL = 'mdr_focus';
+
+/**
+ * The tools this agent may see right now. Reads the reader's saved preference
+ * straight from disk on every call: no server start, no HTTP, no writes. The
+ * beta tool is advertised only while "Focus decisions (beta)" is on.
+ */
+export function listTools(homeDir: string): typeof MDR_TOOLS {
+  const on = readPreferencesSync(homeDir).settings?.enableFocus === true;
+  return on ? MDR_TOOLS : MDR_TOOLS.filter((t) => t.name !== FOCUS_TOOL);
+}
+
 /**
  * Wire the MCP SDK Server with stdio transport and register the
  * `mdr_request_review` tool. This is the only module that imports
@@ -415,12 +429,13 @@ export const MDR_TOOLS = [
  * SDK-agnostic for testability.
  */
 export async function runMcpServer(opts: RunMcpServerOptions): Promise<void> {
+  const homeDir = opts.homeDir ?? resolveHomeDir();
   const server = new Server(
     { name: 'md-redline', version: '0.0.0' },
     { capabilities: { tools: {} } },
   );
 
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: MDR_TOOLS }));
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: listTools(homeDir) }));
 
   server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
     await opts.ensureServerRunning();
@@ -526,6 +541,7 @@ export async function runMcpServer(opts: RunMcpServerOptions): Promise<void> {
         baseUrl,
         sendProgress,
         signal,
+        focusEnabled: () => readPreferencesSync(homeDir).settings?.enableFocus === true,
       })) as CallToolResult;
     }
 

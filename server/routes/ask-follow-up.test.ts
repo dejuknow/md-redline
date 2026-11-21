@@ -49,6 +49,11 @@ afterEach(async () => {
 let fakeHome: string;
 beforeAll(async () => {
   fakeHome = await realpath(await mkdtemp(join(tmpdir(), 'mdr-followup-home-')));
+  await writeFile(
+    join(fakeHome, '.md-redline.json'),
+    JSON.stringify({ settings: { enableFocus: true } }),
+    'utf8',
+  );
 });
 afterAll(async () => {
   await rm(fakeHome, { recursive: true, force: true });

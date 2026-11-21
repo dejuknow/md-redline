@@ -60,7 +60,10 @@ export interface FocusDecisionBody {
 type Deps = Pick<
   ReviewSessionRoutesDeps,
   'resolveAndValidate' | 'readFileText' | 'transformFile' | 'notifyFileChanged'
->;
+> & {
+  /** The "Focus decisions (beta)" setting, read fresh on each deck post. */
+  isFocusEnabled: () => Promise<boolean>;
+};
 
 function str(v: unknown, max = MAX_TEXT): v is string {
   return typeof v === 'string' && v.length > 0 && v.length <= max;
@@ -196,6 +199,14 @@ export function registerFocusRoutes(
   const { resolveAndValidate, transformFile, notifyFileChanged } = deps;
 
   app.post('/api/review-sessions/:id/focus', async (c) => {
+    if (!(await deps.isFocusEnabled()))
+      return c.json(
+        {
+          error:
+            'Focus decisions are off. Turn on "Focus decisions (beta)" in md-redline settings.',
+        },
+        403,
+      );
     const id = c.req.param('id');
     const session = reviewSessions.getSession(id);
     if (!session) return c.json({ error: 'Session not found' }, 404);

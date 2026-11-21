@@ -317,4 +317,6 @@ export interface RunMcpServerOptions {
   getBaseUrl: () => string;
   openInBrowser: (url: string) => Promise<void>;
   ensureServerRunning: () => Promise<void>;
+  /** Where the reader's preferences live. Defaults to the resolved home directory. */
+  homeDir?: string;
 }

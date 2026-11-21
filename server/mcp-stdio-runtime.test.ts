@@ -1322,6 +1322,7 @@ describe('handleFocusToolCall', () => {
       client,
       openInBrowser,
       baseUrl: 'http://localhost:1',
+      focusEnabled: () => true,
     });
     expect(client.grantAccess).toHaveBeenCalledWith(['/abs/spec.md']);
     expect(client.createSession).toHaveBeenCalledWith({
@@ -1356,6 +1357,7 @@ describe('handleFocusToolCall', () => {
       client,
       openInBrowser: vi.fn(),
       baseUrl: 'http://x',
+      focusEnabled: () => true,
     });
     const text = result.content[0].text;
     expect(text).toContain('user decided 1 of 2');
@@ -1391,6 +1393,7 @@ describe('handleFocusToolCall', () => {
       client,
       openInBrowser: vi.fn(),
       baseUrl: 'http://x',
+      focusEnabled: () => true,
     });
     const text = result.content[0].text;
     expect(text).toContain('(matches your suggestion)');
@@ -1418,6 +1421,7 @@ describe('handleFocusToolCall', () => {
       client,
       openInBrowser: vi.fn(),
       baseUrl: 'http://x',
+      focusEnabled: () => true,
     });
     const text = result.content[0].text;
     expect(text).not.toContain('Comments the user left while deciding:');
@@ -1436,6 +1440,7 @@ describe('handleFocusToolCall', () => {
       client,
       openInBrowser: vi.fn(),
       baseUrl: 'http://x',
+      focusEnabled: () => true,
     });
     const text = result.content[0].text;
     expect(text).toContain('1. Cap? -> Option 2');
@@ -1450,6 +1455,7 @@ describe('handleFocusToolCall', () => {
       client,
       openInBrowser: vi.fn(),
       baseUrl: 'http://x',
+      focusEnabled: () => true,
     });
     const text = result.content[0].text;
     expect(text).toContain(
@@ -1466,6 +1472,7 @@ describe('handleFocusToolCall', () => {
       client,
       openInBrowser: vi.fn(),
       baseUrl: 'http://x',
+      focusEnabled: () => true,
     });
     const text = result.content[0].text;
     expect(text).toMatch(/delivery is unknown/i);
@@ -1483,6 +1490,7 @@ describe('handleFocusToolCall', () => {
       client,
       openInBrowser: vi.fn(),
       baseUrl: 'http://x',
+      focusEnabled: () => true,
     });
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toContain('mdr_focus: decisions[1]: anchor not found');
@@ -1497,6 +1505,7 @@ describe('handleFocusToolCall', () => {
       client,
       openInBrowser: vi.fn(),
       baseUrl: 'http://x',
+      focusEnabled: () => true,
     });
     expect(result.content[0].text).toContain('mdr_focus: no verdicts received');
     expect(result.content[0].text).toContain('tab was closed');
@@ -1519,6 +1528,7 @@ describe('handleFocusToolCall', () => {
       client,
       openInBrowser: vi.fn(),
       baseUrl: 'http://x',
+      focusEnabled: () => true,
       signal: controller.signal,
     });
     controller.abort();
@@ -1539,6 +1549,7 @@ describe('handleFocusToolCall', () => {
       client,
       openInBrowser: vi.fn(),
       baseUrl: 'http://x',
+      focusEnabled: () => true,
     });
     expect(waitForAsk).toHaveBeenCalledTimes(3);
     // Bounded polls: every request names a timeout, so none outlives the
@@ -1557,6 +1568,7 @@ describe('handleFocusToolCall', () => {
       client,
       openInBrowser: vi.fn(),
       baseUrl: 'http://x',
+      focusEnabled: () => true,
     });
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toContain('do not call mdr_focus again');

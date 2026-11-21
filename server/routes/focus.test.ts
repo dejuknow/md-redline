@@ -61,12 +61,20 @@ afterEach(() => {
 let fakeHome: string;
 beforeAll(async () => {
   fakeHome = await realpath(await mkdtemp(join(tmpdir(), 'mdr-focus-home-')));
+  await writeFile(
+    join(fakeHome, '.md-redline.json'),
+    JSON.stringify({ settings: { enableFocus: true } }),
+    'utf8',
+  );
 });
 afterAll(async () => {
   await rm(fakeHome, { recursive: true, force: true });
 });
 
-async function setup(content = '# Spec\n\nThe cap is 3 seats.\n\nInvites are optional.\n') {
+async function setup(
+  content = '# Spec\n\nThe cap is 3 seats.\n\nInvites are optional.\n',
+  homeDir = fakeHome,
+) {
   const tmp = await realpath(await mkdtemp(join(tmpdir(), 'mdr-focus-')));
   const filePath = join(tmp, 'spec.md');
   await writeFile(filePath, content, 'utf8');
@@ -77,7 +85,7 @@ async function setup(content = '# Spec\n\nThe cap is 3 seats.\n\nInvites are opt
   await writeFile(otherFilePath, '# Other\n', 'utf8');
   const { app, reviewSessions } = createAppFull({
     cwd: tmp,
-    homeDir: fakeHome,
+    homeDir,
     platformName: 'linux',
   });
   const create = await app.request('/api/review-sessions', {
@@ -549,6 +557,83 @@ describe('finish and agent-done while a close is held', () => {
       });
     },
   );
+});
+
+describe('the focus beta gate', () => {
+  const OFF = 'Focus decisions are off. Turn on "Focus decisions (beta)" in md-redline settings.';
+
+  it('answers 403 and writes nothing when the setting is off', async () => {
+    const offHome = await realpath(await mkdtemp(join(tmpdir(), 'mdr-focus-off-')));
+    try {
+      const s = await setup(undefined, offHome);
+      const before = await readFile(s.filePath, 'utf8');
+      const res = await s.post({ filePath: s.filePath, decisions: [d()] });
+      expect(res.status).toBe(403);
+      expect(await res.json()).toEqual({ error: OFF });
+      expect(await readFile(s.filePath, 'utf8')).toBe(before);
+    } finally {
+      await rm(offHome, { recursive: true, force: true });
+    }
+  });
+
+  it('answers 403 when the setting is explicitly false', async () => {
+    const offHome = await realpath(await mkdtemp(join(tmpdir(), 'mdr-focus-off-')));
+    try {
+      await writeFile(
+        join(offHome, '.md-redline.json'),
+        JSON.stringify({ settings: { enableFocus: false } }),
+        'utf8',
+      );
+      const s = await setup(undefined, offHome);
+      const res = await s.post({ filePath: s.filePath, decisions: [d()] });
+      expect(res.status).toBe(403);
+    } finally {
+      await rm(offHome, { recursive: true, force: true });
+    }
+  });
+
+  it('still delivers Send on an existing deck after the setting is turned off', async () => {
+    const liveHome = await realpath(await mkdtemp(join(tmpdir(), 'mdr-focus-live-')));
+    try {
+      await writeFile(
+        join(liveHome, '.md-redline.json'),
+        JSON.stringify({ settings: { enableFocus: true } }),
+        'utf8',
+      );
+      const s = await setup(undefined, liveHome);
+      const res = await s.post({ filePath: s.filePath, decisions: [d()] });
+      expect(res.status).toBe(201);
+      const { askId, commentIds } = (await res.json()) as { askId: string; commentIds: string[] };
+      const waiter = s.reviewSessions.waitForAsk(askId)!;
+      await writeFile(
+        join(liveHome, '.md-redline.json'),
+        JSON.stringify({ settings: { enableFocus: false } }),
+        'utf8',
+      );
+      const raw = setVerdict(
+        await readFile(s.filePath, 'utf8'),
+        commentIds[0],
+        { option: 1, label: 'Raise' },
+        '',
+        'Dennis',
+      );
+      await writeFile(s.filePath, raw, 'utf8');
+      const send = await s.app.request(`/api/review-sessions/${s.sessionId}/decisions/send`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          askId,
+          expected: [
+            { commentId: commentIds[0], verdict: { option: 1, label: 'Raise' }, note: '' },
+          ],
+        }),
+      });
+      expect(send.status).toBe(200);
+      expect(((await waiter) as { status: string }).status).toBe('decided');
+    } finally {
+      await rm(liveHome, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('POST /api/review-sessions/:id/decisions/send', () => {

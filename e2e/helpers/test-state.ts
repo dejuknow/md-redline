@@ -33,3 +33,17 @@ export async function resetTestAppState(page: Page) {
 export function clearPersistedPreferences() {
   rmSync(prefsFile, { force: true });
 }
+
+/**
+ * Write the persisted settings for a spec that needs a non-baseline value,
+ * such as the Focus beta gate. Call before `page.goto` so the app boots into
+ * it, and restore with `resetTestAppState` or `clearPersistedPreferences`.
+ */
+export function setPersistedSettings(settings: Record<string, unknown>) {
+  mkdirSync(e2eHomeDir, { recursive: true });
+  writeFileSync(
+    prefsFile,
+    JSON.stringify({ settings: { ...E2E_BASELINE_PREFS.settings, ...settings } }),
+    'utf8',
+  );
+}

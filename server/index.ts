@@ -735,6 +735,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
     readFileText: (p) => fsPromises.readFile(p, 'utf8'),
     transformFile,
     notifyFileChanged,
+    isFocusEnabled: async () => (await readPreferences(homeDir)).settings?.enableFocus === true,
   });
 
   app.get('/api/config', (c) => {

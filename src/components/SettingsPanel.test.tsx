@@ -51,6 +51,20 @@ afterEach(() => {
 });
 
 describe('SettingsPanel', () => {
+  it('has a Focus decisions (beta) switch, off by default, with its help text', () => {
+    renderPanel({ open: true });
+    expect(screen.getByText('Focus decisions (beta)')).not.toBeNull();
+    expect(
+      screen.getByText(
+        'Lets agents hand you a deck of decisions with mdr_focus. Agents see the tool after their next restart.',
+      ),
+    ).not.toBeNull();
+    const sw = screen.getByRole('switch', { name: /Focus decisions \(beta\)/ });
+    expect(sw.getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(sw);
+    expect(sw.getAttribute('aria-checked')).toBe('true');
+  });
+
   it('renders General settings when open=true', () => {
     renderPanel({ open: true });
     expect(screen.getByText(/general/i)).not.toBeNull();

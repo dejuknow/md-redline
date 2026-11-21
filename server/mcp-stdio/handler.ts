@@ -980,8 +980,26 @@ function describeVerdict(d: DecidedDecision): string {
  */
 export async function handleFocusToolCall(
   input: FocusInput,
-  ctx: ToolCallContext,
+  ctx: ToolCallContext & {
+    /**
+     * Whether the "Focus decisions (beta)" setting is on, read from the saved
+     * preferences at call time. Required: a caller that forgets it must not post.
+     */
+    focusEnabled: () => boolean;
+  },
 ): Promise<ToolCallResult> {
+  // First, before any access grant, session or browser window: the beta gate.
+  if (!ctx.focusEnabled()) {
+    return {
+      isError: true,
+      content: [
+        {
+          type: 'text',
+          text: 'Focus decisions are off. Turn on "Focus decisions (beta)" in md-redline settings.',
+        },
+      ],
+    };
+  }
   await ctx.client.grantAccess([input.filePath]);
   // No enableResolve: nothing in a deck reads it, so the session takes the
   // reader's own resolve setting, the server's default for a new session.

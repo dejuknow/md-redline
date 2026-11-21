@@ -152,9 +152,15 @@ async function until<T>(probe: () => Promise<T | null>, ceilingMs: number): Prom
 // `vitest run` may not. Skip cleanly so local dev isn't blocked.
 (HAS_DIST ? describe : describe.skip)('mdr mcp stdio (subprocess)', () => {
   it('exposes both mdr_request_review and mdr_ask in ListTools', async () => {
+    const focusHome = mkdtempSync(join(tmpdir(), 'mdr-list-home-'));
+    writeFileSync(
+      join(focusHome, '.md-redline.json'),
+      JSON.stringify({ settings: { enableFocus: true } }),
+      'utf8',
+    );
     const child = spawn('node', [BIN, 'mcp'], {
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: { ...process.env, NODE_ENV: 'test' },
+      env: { ...process.env, NODE_ENV: 'test', MD_REDLINE_HOME: focusHome },
     });
 
     const stdoutRef = { current: '' };
@@ -202,6 +208,37 @@ async function until<T>(probe: () => Promise<T | null>, ceilingMs: number): Prom
       ]);
     } finally {
       child.kill();
+    }
+  }, 15_000);
+
+  it('omits mdr_focus from ListTools while the beta setting is off', async () => {
+    const offHome = mkdtempSync(join(tmpdir(), 'mdr-list-off-'));
+    const child = spawn('node', [BIN, 'mcp'], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, NODE_ENV: 'test', MD_REDLINE_HOME: offHome },
+    });
+    const stdoutRef = { current: '' };
+    child.stdout.on('data', (chunk: Buffer) => {
+      stdoutRef.current += chunk.toString('utf8');
+    });
+    try {
+      child.stdin.write(
+        rpcRequest(1, 'initialize', {
+          protocolVersion: '2024-11-05',
+          capabilities: {},
+          clientInfo: { name: 'test', version: '0' },
+        }),
+      );
+      await waitFor(stdoutRef, (parsed) => parsed.some((r) => r.id === 1), 5_000);
+      child.stdin.write(rpcRequest(2, 'tools/list'));
+      const after = await waitFor(stdoutRef, (parsed) => parsed.some((r) => r.id === 2), 5_000);
+      const tools = (after.find((r) => r.id === 2)?.result as { tools: Array<{ name: string }> })
+        .tools;
+      expect(tools.map((t) => t.name)).not.toContain('mdr_focus');
+      expect(tools.map((t) => t.name)).toContain('mdr_request_review');
+    } finally {
+      child.kill();
+      rmSync(offHome, { recursive: true, force: true });
     }
   }, 15_000);
 
@@ -406,6 +443,11 @@ async function until<T>(probe: () => Promise<T | null>, ceilingMs: number): Prom
     const file = join(tmp, 'spec.md');
     writeFileSync(file, '# Spec\n\nThe free tier is capped at 3 seats.\n', 'utf8');
 
+    writeFileSync(
+      join(home, '.md-redline.json'),
+      JSON.stringify({ settings: { enableFocus: true } }),
+      'utf8',
+    );
     const { app } = createAppFull({ cwd: tmp, homeDir: home });
     // What findClientPort looks for. The production server answers it next to
     // its static files; this one has no static dir, so add it by hand.

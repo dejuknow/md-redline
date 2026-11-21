@@ -862,6 +862,14 @@ A review handoff also reports back: when the store held no copy for a file in th
 session, the `mdr_request_review` result ends with a note naming those files, which is
 the only signal an agent gets that it skipped the call.
 
+**`mdr_focus` is a beta feature behind the `enableFocus` setting** ("Focus decisions (beta)",
+default off). While it is off, ListTools omits the tool (it reads the saved preferences straight
+from disk: no server start, no HTTP, no writes, so agents see a change after their next restart),
+`handleFocusToolCall` returns an `isError` result before any grant, session or browser window,
+`POST /api/review-sessions/:id/focus` answers 403, and the Triage toolbar button and palette
+command are hidden. Rendering and Send are never gated: a reader with an existing deck can always
+see and send it.
+
 **`mdr_focus`**: Hands the user a deck of decisions about one file and blocks until they
 send their verdicts, for "triage this document" style requests rather than a line-by-line
 review. Called with:

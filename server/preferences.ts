@@ -93,6 +93,7 @@ const SETTING_SANITIZERS: {
   commentMaxLength: (v) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined),
   showTemplatesByDefault: sanitizeBoolean,
   enableResolve: sanitizeBoolean,
+  enableFocus: sanitizeBoolean,
   quickComment: sanitizeBoolean,
   mermaidFullscreenPanelCollapsed: sanitizeBoolean,
   proseFont: (v) => sanitizeEnum(PROSE_FONTS, v),

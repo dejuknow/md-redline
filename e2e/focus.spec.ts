@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { withMod } from './helpers/shortcuts';
+import { clearPersistedPreferences, setPersistedSettings } from './helpers/test-state';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const TEMP_FIXTURE_DIR = resolve(__dirname, 'fixtures', 'focus-tmp');
@@ -34,8 +35,16 @@ const DOC =
 test.describe('Focus', () => {
   let fixtureDir = '';
   test.beforeAll(() => mkdirSync(TEMP_FIXTURE_DIR, { recursive: true }));
-  test.afterAll(() => rmSync(TEMP_FIXTURE_DIR, { recursive: true, force: true }));
-  test.beforeEach(async ({ request, baseURL }) => abortAllSessions(baseURL!, request));
+  test.afterAll(() => {
+    rmSync(TEMP_FIXTURE_DIR, { recursive: true, force: true });
+    // The prefs file is shared across specs; leave it as the default.
+    clearPersistedPreferences();
+  });
+  test.beforeEach(async ({ request, baseURL }) => {
+    // The beta gate: decks need "Focus decisions (beta)" on.
+    setPersistedSettings({ enableFocus: true });
+    await abortAllSessions(baseURL!, request);
+  });
   test.afterEach(() => {
     if (fixtureDir) rmSync(fixtureDir, { recursive: true, force: true });
     fixtureDir = '';
@@ -713,5 +722,41 @@ test.describe('Focus', () => {
     await expect(page.getByRole('radio', { name: /Raise/ })).not.toBeChecked();
     await page.keyboard.press('2');
     await expect(page.getByRole('radio', { name: /Raise/ })).toBeChecked();
+  });
+});
+
+test.describe('Focus beta gate', () => {
+  let fixtureDir = '';
+  test.afterAll(() => clearPersistedPreferences());
+  test.afterEach(() => {
+    if (fixtureDir) rmSync(fixtureDir, { recursive: true, force: true });
+    fixtureDir = '';
+  });
+
+  async function openDoc(page: import('@playwright/test').Page) {
+    mkdirSync(TEMP_FIXTURE_DIR, { recursive: true });
+    fixtureDir = makeFixtureDir('gate');
+    const file = resolve(fixtureDir, 'spec.md');
+    writeFileSync(file, DOC, 'utf8');
+    await page.goto(`/?file=${encodeURIComponent(file)}`);
+    await expect(page.getByText('The free tier is capped at 3 seats.')).toBeVisible();
+  }
+
+  test('Triage is hidden in the toolbar and palette while the setting is off', async ({ page }) => {
+    setPersistedSettings({ enableFocus: false });
+    await openDoc(page);
+    await expect(page.locator('[data-triage-button]')).toHaveCount(0);
+    await page.keyboard.press(withMod('k'));
+    await page.getByPlaceholder('Type a command...').fill('Triage');
+    await expect(page.getByText('Triage this document')).toHaveCount(0);
+  });
+
+  test('Triage shows in the toolbar and palette once the setting is on', async ({ page }) => {
+    setPersistedSettings({ enableFocus: true });
+    await openDoc(page);
+    await expect(page.locator('[data-triage-button]')).toHaveCount(1);
+    await page.keyboard.press(withMod('k'));
+    await page.getByPlaceholder('Type a command...').fill('Triage');
+    await expect(page.getByText('Triage this document')).toBeVisible();
   });
 });

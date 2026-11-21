@@ -3339,7 +3339,7 @@ export default function App() {
         section: 'View',
         onExecute: () => toggleFocusMode(),
       },
-      ...(activeFilePath
+      ...(activeFilePath && settings.enableFocus
         ? [
             {
               id: 'triage-document',
@@ -3502,6 +3502,7 @@ export default function App() {
     toggleExplorerPane,
     toggleCommentsSurface,
     handleTriage,
+    settings.enableFocus,
     activeFilePath,
     focusDeckAvailable,
     focusDeckOpen,
@@ -4220,7 +4221,7 @@ export default function App() {
                   commentCounts={handoffCounts}
                   activeFilePath={activeFilePath}
                   onCopyAgentPrompt={handleHandoff}
-                  onTriage={activeFilePath ? handleTriage : undefined}
+                  onTriage={activeFilePath && settings.enableFocus ? handleTriage : undefined}
                   hasDiffSnapshot={currentSnapshot != null}
                   diffEnabled={diffEnabled}
                   diffPending={diffPending}
