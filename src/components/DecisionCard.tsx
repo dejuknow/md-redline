@@ -179,6 +179,7 @@ export function DecisionCard({
 }: DecisionCardProps) {
   const spec = decision.decision;
   const stored = decisionVerdict(decision);
+  const thread = (decision.replies ?? []).filter((r) => !r.verdict);
   const [note, setNote] = useState(stored?.note ?? draftNote);
   const noteRef = useRef<HTMLTextAreaElement>(null);
   // True once the reader typed in this field since it last matched the stored
@@ -290,6 +291,19 @@ export function DecisionCard({
         <div className={SECTION_LABEL}>Why this matters</div>
         <p className="whitespace-pre-line text-base leading-relaxed text-content">{spec.why}</p>
       </div>
+
+      {thread.length > 0 && (
+        <div data-decision-replies className="flex flex-col gap-2">
+          <div className={SECTION_LABEL}>Replies</div>
+          <ul className="flex flex-col gap-1.5 text-sm text-content-secondary">
+            {thread.map((r) => (
+              <li key={r.id} className="whitespace-pre-line leading-snug">
+                <span className="font-medium text-content">{r.author}</span> {r.text}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       <div role="radiogroup" aria-label="Your call" className="flex flex-col gap-2.5">
         <span className={`mb-0.5 ${SECTION_LABEL}`}>Your call</span>

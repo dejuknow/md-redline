@@ -416,4 +416,29 @@ describe('DecisionCard', () => {
     expect(screen.getByText('Suggested')).toBeInTheDocument();
     expect(screen.queryByText(/unless/)).not.toBeInTheDocument();
   });
+
+  it('shows the replies that are not the verdict', () => {
+    renderCard({
+      decision: make({
+        replies: [
+          { id: 'v', text: '', author: 'U', timestamp: 't', verdict: { discuss: true } },
+          { id: 'a', text: 'Answer', author: 'Claude', timestamp: 't' },
+        ],
+      }),
+    });
+    const section = document.querySelector('[data-decision-replies]') as HTMLElement;
+    expect(section).toHaveTextContent('Replies');
+    expect(section).toHaveTextContent('Claude');
+    expect(section).toHaveTextContent('Answer');
+  });
+
+  it('shows no replies section when only the verdict exists', () => {
+    renderCard({
+      decision: make({
+        replies: [{ id: 'v', text: '', author: 'U', timestamp: 't', verdict: { discuss: true } }],
+      }),
+    });
+    expect(screen.queryByText('Replies')).not.toBeInTheDocument();
+    expect(document.querySelector('[data-decision-replies]')).toBeNull();
+  });
 });
