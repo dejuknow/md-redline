@@ -114,7 +114,7 @@ Some text <!-- @comment{"id":"uuid","anchor":"highlighted text","text":"comment 
 - `agentInitiated` — `true` when the marker was created by an agent (via `mdr_ask` or `mdr_comment`). Like a reply stamped `agent: true`, such a comment gets no Edit, on its card or in the highlight's context menu; Delete and the reply field stay.
 - `expectsReply` — `true` while an `mdr_ask` question is awaiting the user's answer. Cleared when the user replies (addReply/appendReply), when the session ends (End review / Finish review), or by the stranded-marker sweep after a server restart. A marker with `agentInitiated: true` but no `expectsReply` is "asked, closed": a record, not a pending question.
 - `sessionId` — links an agent-initiated marker to a review session for reply routing.
-- `decision`: present on a marker created by `mdr_focus` (a card in a Focus deck). An object
+- `decision`: present on a marker created by `mdr_request_decisions` (a decision card). An object
   `{ why, stakes, options[], suggested?, unless?, cites? }`: `why` is the agent's rationale, `stakes` is
   `"blocks"` | `"shapes"` | `"minor"`, `options` is 2 to 4 `{ label, detail? }` entries, `suggested?`
   indexes the option the agent recommends, `unless?` says what would make that suggestion the wrong
@@ -265,7 +265,7 @@ chooses, not about every byte that can reach disk during a request.
   - Ask mode works on BOTH session origins; asking about the user's own review comments (a `mdr_request_review` handoff) is the flagship case.
   - Length caps enforced server-side: anchor and context 8 KB, text 64 KB.
   Response includes `failedComments[]` and `failedReplies[]`.
-- `POST /api/review-sessions/:id/focus`: the `mdr_focus` tool's write path. Body:
+- `POST /api/review-sessions/:id/focus`: the `mdr_request_decisions` tool's write path. Body:
   `{ filePath, decisions[], author? }`, one entry in `decisions` per card
   (`{ anchor, question, why, stakes, options[], suggested?, unless?, cites?, contextBefore?, contextAfter? }`,
   1 to 30 entries). A `suggested` index requires a non-blank `unless` (400 `decisions[i].unless is
@@ -285,7 +285,7 @@ chooses, not about every byte that can reach disk during a request.
   the document (the citation is dropped, the decision is still written). Answers 403 while the
   `enableFocus` setting is off.
 - `POST /api/review-sessions/:id/decisions/send`: sends the deck's verdicts back to the agent, the
-  way `Send N decisions` / `Send now` / `Focus: send decisions` all end up here. Body
+  way `Send N decisions` / `Send now` both end up here. Body
   `{ askId, expected }`, where `expected` is the complete answer map as the reader sees it: one
   `{ commentId, verdict: { option, label } | { discuss: true } | null, note }` per question of the
   deck (400 for a missing `askId`, an unknown, duplicate or missing id, or `nothing to send` when every
@@ -768,7 +768,7 @@ are preserved with `expectsReply` cleared (a record of "asked, no answer").
 Only one ask can be pending per session at a time.
 
 A question may give `commentId` instead of `anchor` to ask on an existing thread,
-e.g. to answer a Discuss verdict from `mdr_focus`. v1 accepts only an agent-authored
+e.g. to answer a Discuss verdict from `mdr_request_decisions`. v1 accepts only an agent-authored
 (`agentInitiated`) top-level comment that is not an unsent decision (400
 `commentId must name an agent comment`); a marker whose `sessionId` names a different session that is still open is refused (400 `commentId must name a thread from this session`); a resolved one is reopened. The server
 appends the question as an agent reply (`agent: true`), records its id as the
@@ -893,15 +893,15 @@ A review handoff also reports back: when the store held no copy for a file in th
 session, the `mdr_request_review` result ends with a note naming those files, which is
 the only signal an agent gets that it skipped the call.
 
-**`mdr_focus` is a beta feature behind the `enableFocus` setting** ("Focus decisions (beta)",
+**`mdr_request_decisions` is a beta feature behind the `enableFocus` setting** ("Decision cards (beta)",
 default off). While it is off, ListTools omits the tool (it reads the saved preferences straight
 from disk: no server start, no HTTP, no writes, so agents see a change after their next restart),
 `handleFocusToolCall` returns an `isError` result before any grant, session or browser window,
-`POST /api/review-sessions/:id/focus` answers 403, and the Triage toolbar button and palette
-command are hidden. Rendering and Send are never gated: a reader with an existing deck can always
+`POST /api/review-sessions/:id/focus` answers 403, and the **Ask your agent for decisions** toolbar
+button and palette command are hidden. Rendering and Send are never gated: a reader with an existing deck can always
 see and send it.
 
-**`mdr_focus`**: Hands the user a deck of decisions about one file and blocks until they
+**`mdr_request_decisions`**: Hands the user a deck of decisions about one file and blocks until they
 send their verdicts, for "triage this document" style requests rather than a line-by-line
 review. Called with:
 
@@ -936,16 +936,16 @@ Validation mirrors the schema above (`anchor`/`question`/`why` non-empty, `optio
 and is enforced twice: the input schema, then the server route, which additionally requires
 every `anchor` to actually be found in the file. A failed anchor leaves the file untouched:
 the deck is one write, so nothing lands unless all of it does. Only one ask or deck can be
-pending per session; call `mdr_focus` again once the current one is sent or closed.
+pending per session; call `mdr_request_decisions` again once the current one is sent or closed.
 
 The user sees the cards one at a time in md-redline (`Cmd+.` opens the deck, or the banner's
-**Open in focus**) and sends the whole deck at once. The tool call blocks on that send, polling
+**Open decisions**) and sends the whole deck at once. The tool call blocks on that send, polling
 `/asks/:askId/wait` in bounded requests exactly as `mdr_ask` does (a deck can take far longer
 than one request may stay open). A successful `/focus` also names the session after `author`,
 which is what the banner shows. If the server stays unreachable while waiting, the tool returns
 an error saying the deck is still in the file and must not be posted again. Any other poll
 failure (an HTTP 500, say) releases the deck and returns an error saying it was withdrawn and
-`mdr_focus` can be called again, so a failed poll never leaves the session's ask slot held. Otherwise it
+`mdr_request_decisions` can be called again, so a failed poll never leaves the session's ask slot held. Otherwise it
 returns:
 
 - `decided`: the deck was sent. The result lists every decision's verdict: `{ option, label }`
@@ -957,7 +957,7 @@ returns:
   sent verdicts count: ones left in the file but never sent are drafts. A Discuss verdict wants a
   reply: ask on its thread with `mdr_ask`, passing that decision's `commentId` and the returned
   Session ID (see `mdr_ask` above); the reader answers in the card's reply field and the answer
-  comes back through the ordinary inline-reply sweep. Or open a follow-up deck with `mdr_focus`
+  comes back through the ordinary inline-reply sweep. Or open a follow-up deck with `mdr_request_decisions`
   once you have acted on the rest.
 - `no_reply` (+ `reason`): the same reasons `mdr_ask`'s wait uses (`released`, `tab_closed`,
   `cancelled`, `done_without_reply`, `timeout`, `agent_silent`, plus `send_state_lost` when a
@@ -967,7 +967,7 @@ returns:
   than assuming nothing was decided.
 
 `warnings` in the write's response names any `cites[].anchor` not found in the document; that
-citation is dropped and the decision is written anyway. `mdr_focus` never delivers through the
+citation is dropped and the decision is written anyway. `mdr_request_decisions` never delivers through the
 inline-reply sweep that `mdr_ask` uses (a verdict sitting in a marker does not resolve the deck
 early): only `POST /decisions/send` resolves it, because the deck is sent as one batch, not
 question by question.
@@ -2154,7 +2154,7 @@ Ending the review with unanswered questions (after the confirm dialog) reports
 them back to the agent as unanswered and keeps the markers as a record with
 `expectsReply` cleared.
 
-Decision markers (`mdr_focus`) are excluded from all of this: they never count
+Decision markers (`mdr_request_decisions`) are excluded from all of this: they never count
 toward the pending-questions chip or fire the "has a question" toast, since a
 deck has its own banner state, toast, rail cards, and tab-title count (see
 Focus above). `selectAgentAsks` (`src/lib/agent-asks.ts`) selects the plain asks; a deck's
@@ -2352,16 +2352,18 @@ What a click does (`src/hooks/useHandoff.ts`):
   its selection, and a selected file whose comments went away while the picker
   was open drops out of it.
 
-Beside it, `PanelToolbar` renders a **Triage this document** icon button
-(`data-triage-button`), shown whenever a file is active, and the command
-palette carries the same command under its View section. Both call
+Beside it, `PanelToolbar` renders an icon button whose tooltip reads **Ask
+your agent for decisions (copies a prompt)** (`data-triage-button`), shown
+whenever a file is active, and the command palette carries the same command
+under its View section as **Ask agent for decisions**; the copy toasts
+`Prompt copied. Paste it to your agent.` Both call
 `handleTriage`, which copies `buildTriagePrompt` (`src/lib/agent-prompts.ts`)
 to the clipboard: the prompt asks the agent to read the active file, pick out
 the decisions that would change what gets built (gaps, contradictions,
-unstated choices, scope calls; at most 30), and call `mdr_focus` with one
+unstated choices, scope calls; at most 30), and call `mdr_request_decisions` with one
 entry per decision (`anchor`, `question`, `why`, `stakes`, `options`,
-optional `suggested` with the `unless` it requires, and optional `cites`, at most 5). The Triage
-button and the palette command are hidden unless the `enableFocus` setting is on. This is the user-driven way into Focus:
+optional `suggested` with the `unless` it requires, and optional `cites`, at most 5). The button
+and the palette command are hidden unless the `enableFocus` setting is on. This is the user-driven way into decision cards:
 the handoff button sends the user's comments to the agent, while triage asks
 the agent to hand the user a deck of decisions to answer.
 
@@ -2647,10 +2649,12 @@ so the active-file scroll keeps working after the reveal is spent.
 ### Document outline
 Sidebar view (`Cmd+Shift+O`) showing heading structure for quick navigation.
 
-### Focus
-`Cmd+.` means "the best focus this file has": a deck when an agent has asked
+### Focus mode and decision cards
+The user-facing name is **Decisions** (setting: **Decision cards (beta)**); code
+keeps the older `focus` / `FocusDeck` names. `Cmd+.` means "the best focus this file has": a deck when an agent has asked
 for decisions on the active file, document-only focus otherwise. The palette
-command is "Toggle focus mode" either way; `toggleFocusMode` picks the state
+command is "Toggle focus mode" either way (the Shortcuts panel lists `Cmd+.`
+under Decisions as "Open or leave decisions"); `toggleFocusMode` picks the state
 to leave from first (exit the deck, then plain focus mode) and the state to
 enter second (a deck if one is available, otherwise plain focus mode), so the
 same shortcut always does the one useful thing.
@@ -2675,36 +2679,36 @@ with no focus chip present to explain why or restore them. Toggle the explorer
 (`Cmd+B`) and rail (`Cmd+\`) back on individually to recover.
 
 #### The deck
-When an agent calls `mdr_focus`, the pending deck's cards render beside the
+When an agent calls `mdr_request_decisions`, the pending deck's cards render beside the
 document rather than as ordinary comment cards, one at a time
 (`data-focus-deck`). Entry points:
 
-- A tab opened straight from the `mdr_focus` call (`?review=<id>` in the URL)
+- A tab opened straight from the `mdr_request_decisions` call (`?review=<id>` in the URL)
   lands in the deck immediately, no click needed. Only that deck: it has to
   belong to the session the URL names and arrive within ten seconds of the
   tab loading, so a later deck in a long-open tab is offered instead.
 - A deck that arrives while the file is already open instead **offers** the
   deck rather than forcing it: the review banner's row switches to
-  `"{Agent} is asking for your focus on N decisions."` with a **Focus**
-  button, a toast fires the same line with a Focus action, and the rail
+  `"{Agent} has N decisions for you."` with an **Open decisions**
+  button, a toast fires the same line with an **Open** action, and the rail
   (with the deck's markers rendered as `DecisionRailCard`, `data-decision-rail-card`)
-  shows an inline **Open in focus** button on each pending card. All three
+  shows an inline **Open decision** button on each pending card. All three
   call the same `enterFocusDeck`, switching tabs first if the deck belongs to
   a session on a different file. After Send a decision is a compact ordinary
   thread (`decided`, no `decision`) and renders as a standard `ThreadCard` tagged
   `Decision · sent <time>`; the always-on reply field answers a follow-up
   `mdr_ask` on its `commentId`. `DecisionRailCard` only shows pending and
   ended-unsent markers, plus legacy `decision.sentAt` markers as a read-only record.
-- The command palette's **Focus: resume** / **Focus: exit** (only listed once
-  a deck exists) and **Focus: review and send**.
+- The command palette's **Decisions: open** / **Decisions: leave** (only listed
+  once a deck exists) and **Decisions: review and send**.
 - The banner's row for a pending deck reads
   `"{Agent} is waiting on N decisions · k answered."` with **Review and send**;
   **End review** on a deck confirms first, saying that ending tells the agent
   nothing about the answers (they stay in the file as drafts) and pointing at
   **Review and send**.
 
-The Triage toolbar button and the palette's Triage command only appear while the
-`enableFocus` setting ("Focus decisions (beta)", off by default) is on. Rendering
+The **Ask your agent for decisions** toolbar button and its palette command only appear
+while the `enableFocus` setting ("Decision cards (beta)", off by default) is on. Rendering
 and Send are never gated: an existing deck always opens and sends.
 
 **Layout.** The document area splits into two panes: the card column and the
@@ -2762,7 +2766,7 @@ ignores every key as well.
 
 **Summary and send.** The summary is the only place a deck is sent from.
 Pressing Next on the last card, clicking the progress bar (`data-focus-progress`,
-"k / n answered"), the banner's **Review and send**, or the palette's **Focus:
+"k / n answered"), the banner's **Review and send**, or the palette's **Decisions:
 review and send** opens it (`data-focus-summary`; from outside the deck it opens
 the deck on its summary, or jumps an already open deck there without losing its
 skips; a note still in the focused field is committed first): every card
@@ -2782,14 +2786,14 @@ window's copy of the file (see `/decisions/send`); a note still being typed goes
 its verdict. While a send runs the whole deck is frozen (keys, rows, progress, Send, Back,
 Prev/Skip/Next, note field), and a failure toasts `Couldn't send: <error>`, keeps the deck
 open and unfreezes it. A successful send toasts `"Sent N decisions, K skipped"`, closes
-Focus if the sent deck is the one currently shown, and compacts the sent markers into
+the deck if the sent deck is the one currently shown, and compacts the sent markers into
 ordinary threads (see `decided` in the comment format), which takes the pending deck off
 the banner. A sent decision then renders as a standard `ThreadCard` tagged `Decision · sent
-<time>`. Outside Focus a still-pending decision renders as a decision record wherever it
+<time>`. Outside the deck a still-pending decision renders as a decision record wherever it
 appears (rail, popover, mermaid thread panel, via `ThreadOrDecisionCard`):
 the question, **Your answer** (the option label, `Discuss`, or `Not
 answered`), the note, the agent's replies, and a status line. The status reads
-`Waiting for you to send` with **Open in focus** while the deck is pending,
+`Waiting for you to send` with **Open decision** while the deck is pending,
 `Sent to <agent> · <time>` for a legacy `decision.sentAt` marker, and `Not sent,
 review ended` for a deck that ended any other way. Resolve and Delete appear
 only once the deck is no longer pending.
@@ -2808,8 +2812,8 @@ offered stays offered, and opens from its own entry points above, not from
 this shortcut. Else a deck is available -> open it (entering document-only
 focus underneath, in the same press, since the deck is drawn inside it).
 Else -> enter document-only focus. The hint-bar chip reflects the same
-states: hidden outside focus mode, `Focus` in document-only focus, `Focus ·
-k / n` while a deck is open.
+states: hidden outside focus mode, `Focus` in document-only focus, `Decisions ·
+k of n answered` while a deck is open (tooltip `Leave decisions`).
 
 ### Keyboard shortcuts
 
@@ -2836,7 +2840,7 @@ k / n` while a deck is open.
 | `Cmd+\` | Toggle comments rail (drawer when the rail can't fit) |
 | `Cmd+B` | Toggle file explorer |
 | `Cmd+Shift+O` | Toggle document outline |
-| `Cmd+.` | Toggle focus mode |
+| `Cmd+.` | Toggle focus mode (opens or leaves decision cards when a deck is available) |
 | `Cmd+O` | Open file |
 | `Cmd+,` | Open settings |
 | `Cmd+Shift+[` / `]` | Previous / next tab (outside text fields, and from the comment form's field) |
@@ -2857,7 +2861,7 @@ is not on screen.
 
 - **Author name** — name attached to comments and replies
 - **Enable resolve workflow** — adds the Resolve action and the open/resolved split, and has agents mark addressed comments resolved instead of removing them (off for AI agent workflows). Reopen and the resolved display work in both modes (#159)
-- **Focus decisions (beta)**: boolean `enableFocus`, default `false`. Lets agents hand you a deck of decisions with `mdr_focus`. Agents see the tool after their next restart (see the `mdr_focus` gate paragraph above).
+- **Decision cards (beta)**: boolean `enableFocus`, default `false`. Lets agents show you choices from a document, one card at a time, with `mdr_request_decisions`. Agents see the tool after their next restart (see the `mdr_request_decisions` gate paragraph above).
 - **Quick comment**: skip the selection pill and open the comment form immediately on text selection
 - **Comment max length** — character limit per comment (long markers confuse AI parsers)
 - **Show templates by default** — when Quick comment opens the form immediately, also show the template picker. When the selection pill is used, the form opens with the grid hidden; toggle it with the footer button to show templates.

@@ -142,7 +142,7 @@ const FOCUS_NARROW_QUERY = '(max-width: 900px)';
 
 /**
  * How long after the tab opens a deck still counts as the one the tab was
- * opened for. mdr_focus writes the deck and hands the user the URL in the
+ * opened for. mdr_request_decisions writes the deck and hands the user the URL in the
  * same call, so it lands within a poll or two; a deck arriving later is a
  * second one, and it gets offered rather than thrown over what is on screen.
  */
@@ -463,7 +463,7 @@ export default function App() {
     null,
   );
 
-  // --- Focus deck (mdr_focus) ---
+  // --- Focus deck (mdr_request_decisions) ---
   // A deck reuses focus mode's pane snapshot: entering hides the explorer and
   // rail exactly like Cmd+. does, and exiting restores them. The deck itself
   // comes from the server's ask and the markers (useFocusDeck below), so this
@@ -1549,11 +1549,11 @@ export default function App() {
   });
 
   // The user-driven way into Focus: copies a prompt asking an agent to read
-  // the active file and call mdr_focus with a deck of decisions.
+  // the active file and call mdr_request_decisions with a deck of decisions.
   const handleTriage = useCallback(() => {
     if (!activeFilePath) return;
     navigator.clipboard.writeText(buildTriagePrompt({ filePath: activeFilePath })).then(
-      () => showToast('Triage prompt copied. Paste it to your agent.', 'success'),
+      () => showToast('Prompt copied. Paste it to your agent.', 'success'),
       () => showToast("Couldn't copy to clipboard. Needs https:// or localhost.", 'error'),
     );
   }, [activeFilePath, showToast]);
@@ -1945,11 +1945,11 @@ export default function App() {
   // apart from the one the tab was opened for.
   const mountedAtRef = useRef(Date.now());
 
-  // A tab opened by mdr_focus (?review=<id> in the URL) lands straight in
+  // A tab opened by mdr_request_decisions (?review=<id> in the URL) lands straight in
   // Focus. Any other route to a deck (already-open file, banner, rail) is an
   // explicit click. Two gates keep it to the opening case: the deck has to
   // belong to the session named in the URL, and it has to show up while the
-  // tab is still opening. Otherwise a later mdr_focus on a tab that
+  // tab is still opening. Otherwise a later mdr_request_decisions on a tab that
   // mdr_comment opened would take the layout away from what the user is
   // reading. It also waits for the file's markers, so the deck opens on its
   // first card rather than on an empty summary. Its deck's ids are marked
@@ -1987,7 +1987,7 @@ export default function App() {
     [pendingAsksBySession, activeFilePath, switchTab, requestCommentFocus],
   );
 
-  // The banner's Review and send and the palette's Focus: review and send open
+  // The banner's Review and send and the palette's Decisions: review and send open
   // the deck on its summary: the one place a deck is sent from. A deck that is
   // already open is moved to its summary in place, keeping what was skipped.
   const requestReviewAndSend = useCallback(
@@ -2051,9 +2051,9 @@ export default function App() {
       for (const id of unseen) announcedDecisionIdsRef.current.add(id);
       const agentName = reviewSessions.find((s) => s.id === sessionId)?.author ?? 'Agent';
       showToast(
-        `${agentName} is asking for your focus on ${unseen.length} decision${unseen.length === 1 ? '' : 's'}`,
+        `${agentName} has ${unseen.length} decision${unseen.length === 1 ? '' : 's'} for you`,
         'info',
-        { label: 'Focus', onClick: () => requestEnterFocusDeck(sessionId) },
+        { label: 'Open', onClick: () => requestEnterFocusDeck(sessionId) },
       );
     }
   }, [
@@ -3343,7 +3343,7 @@ export default function App() {
         ? [
             {
               id: 'triage-document',
-              label: 'Triage this document',
+              label: 'Ask agent for decisions',
               section: 'View',
               onExecute: handleTriage,
             },
@@ -3353,7 +3353,7 @@ export default function App() {
         ? [
             {
               id: 'focus-resume',
-              label: focusDeckOpen ? 'Focus: exit' : 'Focus: resume',
+              label: focusDeckOpen ? 'Decisions: leave' : 'Decisions: open',
               section: 'View',
               onExecute: () => {
                 if (focusDeckOpen) exitFocusDeck();
@@ -3362,7 +3362,7 @@ export default function App() {
             },
             {
               id: 'focus-send',
-              label: 'Focus: review and send',
+              label: 'Decisions: review and send',
               section: 'View',
               onExecute: () => {
                 // The deck on screen, else the one being opened (its ask may
@@ -4788,10 +4788,12 @@ export default function App() {
               type="button"
               data-focus-chip
               onClick={focusDeckOpen ? exitFocusDeck : exitFocusMode}
-              title="Exit focus mode"
+              title={focusDeckOpen ? 'Leave decisions' : 'Exit focus mode'}
               className="px-2 py-0.5 rounded-full bg-primary-bg text-primary-text text-[10px] font-medium hover:bg-primary-bg-strong transition-colors cursor-pointer"
             >
-              {shownDeck ? `Focus · ${shownDeck.answeredCount} / ${shownDeck.ids.length}` : 'Focus'}
+              {shownDeck
+                ? `Decisions · ${shownDeck.answeredCount} of ${shownDeck.ids.length} answered`
+                : 'Focus'}
             </button>
           )}
           <span className="ml-auto">

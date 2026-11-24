@@ -61,7 +61,7 @@ type Deps = Pick<
   ReviewSessionRoutesDeps,
   'resolveAndValidate' | 'readFileText' | 'transformFile' | 'notifyFileChanged'
 > & {
-  /** The "Focus decisions (beta)" setting, read fresh on each deck post. */
+  /** The "Decision cards (beta)" setting, read fresh on each deck post. */
   isFocusEnabled: () => Promise<boolean>;
 };
 
@@ -202,8 +202,7 @@ export function registerFocusRoutes(
     if (!(await deps.isFocusEnabled()))
       return c.json(
         {
-          error:
-            'Focus decisions are off. Turn on "Focus decisions (beta)" in md-redline settings.',
+          error: 'Decision cards are off. Turn on "Decision cards (beta)" in md-redline settings.',
         },
         403,
       );

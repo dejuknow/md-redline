@@ -671,19 +671,19 @@ export function SettingsPanel({ open, onClose, author, onAuthorChange }: Props) 
                   </label>
                 </div>
 
-                {/* Focus decisions (beta) */}
+                {/* Decision cards (beta) */}
                 <div>
                   <label className="flex items-center justify-between gap-4">
                     <div>
-                      <h3 className="text-sm font-semibold text-content">Focus decisions (beta)</h3>
+                      <h3 className="text-sm font-semibold text-content">Decision cards (beta)</h3>
                       <p className="text-xs text-content-muted mt-0.5">
-                        Lets agents hand you a deck of decisions with mdr_focus. Agents see the tool
-                        after their next restart.
+                        Lets agents show you choices from a document, one card at a time. Restart
+                        your agent after turning this on.
                       </p>
                     </div>
                     <button
                       role="switch"
-                      aria-label="Focus decisions (beta)"
+                      aria-label="Decision cards (beta)"
                       aria-checked={settings.enableFocus}
                       onClick={() => updateEnableFocus(!settings.enableFocus)}
                       className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${

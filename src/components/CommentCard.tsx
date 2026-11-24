@@ -425,7 +425,7 @@ export const CommentCard = memo(function CommentCard({
           {comment.decided && (
             <span
               className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full whitespace-nowrap ${QUIET_BADGE}`}
-              title="This thread began as a Focus decision and was sent to the agent"
+              title="This thread began as a decision card and was sent to the agent"
             >
               {decidedAgo ? `Decision · sent ${decidedAgo}` : 'Decision'}
             </span>

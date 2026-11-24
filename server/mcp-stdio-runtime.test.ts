@@ -1338,7 +1338,7 @@ describe('handleFocusToolCall', () => {
     });
     const text = result.content[0].text;
     expect(result.isError).toBeUndefined();
-    expect(text).toContain('mdr_focus: user decided 1 of 1');
+    expect(text).toContain('mdr_request_decisions: user decided 1 of 1');
     expect(text).toContain('"label": "Raise"');
     expect(text).toContain('rev_f');
   });
@@ -1482,7 +1482,7 @@ describe('handleFocusToolCall', () => {
     expect(text).toContain('lost track of the deck');
     expect(text).toContain('HTTP 500: boom');
     expect(text).toContain('It was withdrawn');
-    expect(text).toContain('You can call mdr_focus again');
+    expect(text).toContain('You can call mdr_request_decisions again');
   });
 
   it('explains send_state_lost as an unknown delivery', async () => {
@@ -1497,7 +1497,7 @@ describe('handleFocusToolCall', () => {
     });
     const text = result.content[0].text;
     expect(text).toMatch(/delivery is unknown/i);
-    expect(text).toContain('do not call mdr_focus again');
+    expect(text).toContain('do not call mdr_request_decisions again');
     expect(text).toContain('decided');
     expect(text).toMatch(/drafts/);
   });
@@ -1514,7 +1514,9 @@ describe('handleFocusToolCall', () => {
       focusEnabled: () => true,
     });
     expect(result.isError).toBe(true);
-    expect(result.content[0].text).toContain('mdr_focus: decisions[1]: anchor not found');
+    expect(result.content[0].text).toContain(
+      'mdr_request_decisions: decisions[1]: anchor not found',
+    );
     expect(result.content[0].text).toContain('failedDecisions: [1]');
   });
 
@@ -1528,7 +1530,7 @@ describe('handleFocusToolCall', () => {
       baseUrl: 'http://x',
       focusEnabled: () => true,
     });
-    expect(result.content[0].text).toContain('mdr_focus: no verdicts received');
+    expect(result.content[0].text).toContain('mdr_request_decisions: no verdicts received');
     expect(result.content[0].text).toContain('tab was closed');
     expect(result.content[0].text).toMatch(/drafts/i);
   });
@@ -1576,7 +1578,7 @@ describe('handleFocusToolCall', () => {
     // Bounded polls: every request names a timeout, so none outlives the
     // client's header timeout while the reader works through the deck.
     for (const call of waitForAsk.mock.calls) expect(call[2]).toBe(90);
-    expect(result.content[0].text).toContain('mdr_focus: user decided 1 of 1');
+    expect(result.content[0].text).toContain('mdr_request_decisions: user decided 1 of 1');
   });
 
   it('reports a lost server without releasing or re-posting the deck', async () => {
@@ -1592,7 +1594,7 @@ describe('handleFocusToolCall', () => {
       focusEnabled: () => true,
     });
     expect(result.isError).toBe(true);
-    expect(result.content[0].text).toContain('do not call mdr_focus again');
+    expect(result.content[0].text).toContain('do not call mdr_request_decisions again');
     expect(result.content[0].text).toMatch(/decided/);
     expect(client.releaseAsk).not.toHaveBeenCalled();
     expect(client.postFocus).toHaveBeenCalledTimes(1);

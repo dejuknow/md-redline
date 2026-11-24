@@ -324,11 +324,11 @@ export function PanelToolbar({
             no existing comments), just left of the divider that sets the
             primary CTA apart. */}
         {onTriage && (
-          <Tooltip text="Triage this document">
+          <Tooltip text="Ask your agent for decisions (copies a prompt)">
             <IconButton
               data-triage-button
-              title="Triage this document"
-              aria-label="Triage this document"
+              title="Ask your agent for decisions (copies a prompt)"
+              aria-label="Ask your agent for decisions"
               onClick={onTriage}
             >
               {triageIcon}

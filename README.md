@@ -160,9 +160,9 @@ This shines during hand-offs. Leave a comment like "this conflicts with what we 
 
 Questions and reviews survive in the file as ordinary comment markers, so nothing is lost if a session ends early: the agent is always told to re-read the file.
 
-### Optional: Focus decisions (beta)
+### Optional: decision cards (beta)
 
-For "what do I need to decide here?" rather than a line-by-line review, turn on **Focus decisions (beta)** in Settings, then restart your agent so it picks up the `mdr_focus` tool. Ask it to triage a document, or use the Triage button, and it hands you a deck of decisions to answer one card at a time:
+For "what do I need to decide here?" rather than a line-by-line review, turn on **Decision cards (beta)** in Settings, then restart your agent so it picks up the `mdr_request_decisions` tool. Ask it to triage a document, or use the **Ask your agent for decisions** button, and it hands you the decisions to answer one card at a time:
 
 - Each card has a question, why it matters, two to four options, and often a suggestion along with what would make that suggestion the wrong call.
 - Pick an option, add a note, skip a card, or choose **Discuss** to talk it through first.

@@ -1100,7 +1100,7 @@ export interface InsertCommentExtras {
    *  the marker is a fire-and-forget mdr_comment comment with no toast. */
   expectsReply?: boolean;
   sessionId?: string;
-  /** Present on mdr_focus decision markers. Stored verbatim. */
+  /** Present on mdr_request_decisions decision markers. Stored verbatim. */
   decision?: DecisionSpec;
   /** Present on a sent decision that was compacted into an ordinary thread. */
   decided?: DecidedRecord;

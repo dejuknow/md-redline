@@ -471,7 +471,7 @@ function validateDecision(raw: unknown, i: number): FocusDecisionInput | string 
   return out as unknown as FocusDecisionInput;
 }
 
-/** Validate a raw mdr_focus argument object. The server re-checks anchors. */
+/** Validate a raw mdr_request_decisions argument object. The server re-checks anchors. */
 export function validateFocusInput(raw: unknown): ValidationResult<FocusInput> {
   if (typeof raw !== 'object' || raw === null)
     return { ok: false, error: 'input must be an object' };

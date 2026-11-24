@@ -348,7 +348,7 @@ describe('buildTriagePrompt', () => {
   it('names the file, the tool, every field, and the framing rules', () => {
     const p = buildTriagePrompt({ filePath: '/abs/prd.md' });
     expect(p).toContain('/abs/prd.md');
-    expect(p).toContain('mdr_focus');
+    expect(p).toContain('mdr_request_decisions');
     for (const f of [
       'anchor',
       'question',

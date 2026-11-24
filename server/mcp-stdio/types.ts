@@ -58,7 +58,7 @@ export interface AskQuestion {
   anchor?: string;
   /**
    * Ask on an existing comment thread instead of a new anchored marker, e.g.
-   * to answer a Discuss verdict from mdr_focus.
+   * to answer a Discuss verdict from mdr_request_decisions.
    */
   commentId?: string;
   text: string;

@@ -37,15 +37,15 @@ function renderPanel(onOpenFocus?: (id: string) => void) {
 }
 
 describe('MermaidThreadPanel', () => {
-  it('offers Open in focus on a pending decision and reports its id', () => {
+  it('offers Open decision on a pending decision and reports its id', () => {
     const onOpenFocus = vi.fn();
     renderPanel(onOpenFocus);
-    fireEvent.click(screen.getByRole('button', { name: 'Open in focus' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open decision' }));
     expect(onOpenFocus).toHaveBeenCalledWith('d1');
   });
 
-  it('shows no Open in focus button without a handler', () => {
+  it('shows no Open decision button without a handler', () => {
     renderPanel();
-    expect(screen.queryByRole('button', { name: 'Open in focus' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Open decision' })).toBeNull();
   });
 });

@@ -22,7 +22,7 @@ export interface AppSettings {
   showTemplatesByDefault: boolean;
   /** Enable resolve/reopen workflow for human-to-human review. When off, comments are simply deleted after being addressed. */
   enableResolve: boolean;
-  /** Beta: lets agents hand the reader a deck of decisions with mdr_focus. Off by default. */
+  /** Beta: lets agents hand the reader a deck of decisions with mdr_request_decisions. Off by default. */
   enableFocus: boolean;
   /** Skip the "Comment" button and go straight to the comment form when text is selected. */
   quickComment: boolean;

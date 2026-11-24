@@ -51,15 +51,15 @@ afterEach(() => {
 });
 
 describe('SettingsPanel', () => {
-  it('has a Focus decisions (beta) switch, off by default, with its help text', () => {
+  it('has a Decision cards (beta) switch, off by default, with its help text', () => {
     renderPanel({ open: true });
-    expect(screen.getByText('Focus decisions (beta)')).not.toBeNull();
+    expect(screen.getByText('Decision cards (beta)')).not.toBeNull();
     expect(
       screen.getByText(
-        'Lets agents hand you a deck of decisions with mdr_focus. Agents see the tool after their next restart.',
+        'Lets agents show you choices from a document, one card at a time. Restart your agent after turning this on.',
       ),
     ).not.toBeNull();
-    const sw = screen.getByRole('switch', { name: /Focus decisions \(beta\)/ });
+    const sw = screen.getByRole('switch', { name: /Decision cards \(beta\)/ });
     expect(sw.getAttribute('aria-checked')).toBe('false');
     fireEvent.click(sw);
     expect(sw.getAttribute('aria-checked')).toBe('true');

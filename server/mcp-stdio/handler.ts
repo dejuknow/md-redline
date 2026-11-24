@@ -973,7 +973,7 @@ function describeVerdict(d: DecidedDecision): string {
 }
 
 /**
- * mdr_focus: open a session for one file, write a deck of decision markers,
+ * mdr_request_decisions: open a session for one file, write a deck of decision markers,
  * and block until the user sends their verdicts (or the deck ends another
  * way). Mirrors handleAskToolCall's cancel handling: cancelling releases
  * just this ask, never the session.
@@ -982,7 +982,7 @@ export async function handleFocusToolCall(
   input: FocusInput,
   ctx: ToolCallContext & {
     /**
-     * Whether the "Focus decisions (beta)" setting is on, read from the saved
+     * Whether the "Decision cards (beta)" setting is on, read from the saved
      * preferences at call time. Required: a caller that forgets it must not post.
      */
     focusEnabled: () => boolean;
@@ -995,7 +995,7 @@ export async function handleFocusToolCall(
       content: [
         {
           type: 'text',
-          text: 'Focus decisions are off. Turn on "Focus decisions (beta)" in md-redline settings.',
+          text: 'Decision cards are off. Turn on "Decision cards (beta)" in md-redline settings.',
         },
       ],
     };
@@ -1022,7 +1022,10 @@ export async function handleFocusToolCall(
     const detail = e.failedDecisions?.length
       ? ` failedDecisions: ${JSON.stringify(e.failedDecisions)}`
       : '';
-    return { isError: true, content: [{ type: 'text', text: `mdr_focus: ${e.message}${detail}` }] };
+    return {
+      isError: true,
+      content: [{ type: 'text', text: `mdr_request_decisions: ${e.message}${detail}` }],
+    };
   }
   const warn = posted.warnings.length > 0 ? ` Warnings: ${posted.warnings.join('; ')}.` : '';
   ctx.sendProgress?.(
@@ -1082,9 +1085,9 @@ export async function handleFocusToolCall(
               {
                 type: 'text',
                 text:
-                  `mdr_focus: lost the connection while waiting for the user to send the deck ` +
+                  `mdr_request_decisions: lost the connection while waiting for the user to send the deck ` +
                   `and could not reconnect. Whether the send was delivered is unknown. ` +
-                  `The deck is still in the file: do not call mdr_focus again for it. ` +
+                  `The deck is still in the file: do not call mdr_request_decisions again for it. ` +
                   `Re-read the file later: if its markers now carry "decided", those are the ` +
                   `answers the user sent; otherwise any verdicts in the file are drafts, not decisions.`,
               },
@@ -1101,9 +1104,9 @@ export async function handleFocusToolCall(
             {
               type: 'text',
               text:
-                `mdr_focus: lost track of the deck (${reason}). It was withdrawn. ` +
+                `mdr_request_decisions: lost track of the deck (${reason}). It was withdrawn. ` +
                 `Verdicts left in the file were never sent: they are the user's drafts, not decisions. ` +
-                `You can call mdr_focus again.`,
+                `You can call mdr_request_decisions again.`,
             },
           ],
         };
@@ -1140,7 +1143,7 @@ export async function handleFocusToolCall(
         {
           type: 'text',
           text:
-            `mdr_focus: user decided ${decided} of ${result.decisions.length} decision(s). ` +
+            `mdr_request_decisions: user decided ${decided} of ${result.decisions.length} decision(s). ` +
             `Session ID: ${session.sessionId}.${warn}\n\n` +
             lines.join('\n') +
             commentsBlock +
@@ -1162,7 +1165,7 @@ export async function handleFocusToolCall(
       content: [
         {
           type: 'text',
-          text: 'mdr_focus: server returned a reply result for a deck. This is a server bug.',
+          text: 'mdr_request_decisions: server returned a reply result for a deck. This is a server bug.',
         },
       ],
     };
@@ -1183,8 +1186,8 @@ export async function handleFocusToolCall(
         {
           type: 'text',
           text:
-            `mdr_focus: no verdicts received. Reason: ${reasons.send_state_lost}; ` +
-            'do not call mdr_focus again for this deck. Re-read the file: if its markers now carry "decided", ' +
+            `mdr_request_decisions: no verdicts received. Reason: ${reasons.send_state_lost}; ` +
+            'do not call mdr_request_decisions again for this deck. Re-read the file: if its markers now carry "decided", ' +
             'those are the answers the user sent; otherwise any verdicts in the file are drafts, not decisions.',
         },
       ],
@@ -1195,7 +1198,7 @@ export async function handleFocusToolCall(
       {
         type: 'text',
         text:
-          `mdr_focus: no verdicts received. Reason: ${reasons[result.reason] ?? result.reason}. ` +
+          `mdr_request_decisions: no verdicts received. Reason: ${reasons[result.reason] ?? result.reason}. ` +
           "Verdicts left in the file were never sent: they are the user's drafts, not decisions. Do not act on them. " +
           'Continue with your plan.',
       },

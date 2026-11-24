@@ -49,7 +49,7 @@ const sections: Section[] = [
     note: 'While a deck is open, D, A, X act on the card, not the comment.',
   },
   {
-    title: 'Focus',
+    title: 'Decisions',
     shortcuts: [
       { keys: '1 to 4', label: 'Pick an option' },
       { keys: 'D', label: 'Discuss' },
@@ -59,7 +59,7 @@ const sections: Section[] = [
       { keys: 'O', label: 'Full document' },
       { keys: 'Esc', label: 'Close full document' },
       { keys: `${mod}Enter`, label: 'Save and advance (in the note)' },
-      { keys: `${mod}.`, label: 'Leave Focus' },
+      { keys: `${mod}.`, label: 'Open or leave decisions' },
     ],
   },
   {

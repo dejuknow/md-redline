@@ -126,7 +126,7 @@ export function DecisionRailCard({
               onClick={stop(() => onOpenFocus(comment.id))}
               className="rounded px-1.5 py-0.5 text-xs font-medium text-primary-text hover:bg-primary-bg"
             >
-              Open in focus
+              Open decision
             </button>
           )}
           {state !== 'pending' && !resolved && onResolve && (

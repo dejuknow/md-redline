@@ -20,7 +20,7 @@ const base = {
 } as MdComment & { decision: DecisionSpec };
 
 describe('DecisionRailCard', () => {
-  it('shows question, stakes, Unanswered, and Open in focus', () => {
+  it('shows question, stakes, Unanswered, and Open decision', () => {
     const onOpenFocus = vi.fn();
     render(
       <DecisionRailCard
@@ -38,7 +38,7 @@ describe('DecisionRailCard', () => {
     expect(document.querySelector('[data-decision-rail-card]')).toHaveAttribute('tabindex', '0');
     const card = screen.getByRole('article', { name: 'Cap at 3?' });
     expect(card).toBe(document.querySelector('[data-decision-rail-card]'));
-    fireEvent.click(screen.getByRole('button', { name: 'Open in focus' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open decision' }));
     expect(onOpenFocus).toHaveBeenCalledWith('d1');
   });
 
@@ -60,7 +60,7 @@ describe('DecisionRailCard', () => {
     expect(screen.getByText('Raise')).toBeInTheDocument();
     expect(screen.getByText('to 5')).toBeInTheDocument();
     expect(screen.getByText('Understood, raising it.')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Open in focus' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Open decision' })).toBeNull();
   });
 
   it('after Send now it says the agent received it, and offers Resolve and Delete', () => {
@@ -92,7 +92,7 @@ describe('DecisionRailCard', () => {
     );
     expect(screen.getByText('Keep')).toBeInTheDocument();
     expect(screen.getByText(/^Sent to Claude/)).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Open in focus' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Open decision' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Resolve' }));
     expect(onResolve).toHaveBeenCalledWith('d1');
     fireEvent.click(screen.getByRole('button', { name: 'Delete this decision' }));
@@ -121,7 +121,7 @@ describe('DecisionRailCard', () => {
     );
     expect(screen.getByText(/^Sent to Claude/)).toBeInTheDocument();
     expect(screen.getByText('Raise')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Open in focus' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Open decision' })).toBeNull();
     expect(screen.queryByRole('radio')).toBeNull();
     expect(screen.queryByText('Waiting for you to send')).toBeNull();
   });
