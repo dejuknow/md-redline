@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { withMod } from './helpers/shortcuts';
-import { selectText } from './helpers/comments';
+import { commentsDrawer, openCommentsDrawer, selectText } from './helpers/comments';
 import { clearPersistedPreferences, setPersistedSettings } from './helpers/test-state';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -883,6 +883,339 @@ test.describe('Focus', () => {
     await expect(page.getByRole('radio', { name: /Raise/ })).not.toBeChecked();
     await page.keyboard.press('2');
     await expect(page.getByRole('radio', { name: /Raise/ })).toBeChecked();
+  });
+  test.describe('Resume critique', () => {
+    test.beforeEach(async ({ context }) => {
+      await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    });
+
+    const railCard = (page: import('@playwright/test').Page, question: string) =>
+      page.locator('[data-decision-rail-card]').filter({ hasText: question });
+    const readClipboard = (page: import('@playwright/test').Page) =>
+      page.evaluate(() => navigator.clipboard.readText());
+    const tab = (page: import('@playwright/test').Page, name: string) =>
+      page.locator('.h-11 button', { hasText: name }).first();
+
+    /** Rewrite one marker in the file on disk, as an agent editing it would. */
+    function editMarker(file: string, id: string, edit: (m: Record<string, unknown>) => void) {
+      const text = readFileSync(file, 'utf8');
+      const out = text.replace(/<!-- @comment(\{.*?\}) -->/g, (whole, json: string) => {
+        const marker = JSON.parse(json) as Record<string, unknown>;
+        if (marker.id !== id) return whole;
+        edit(marker);
+        return `<!-- @comment${JSON.stringify(marker)} -->`;
+      });
+      expect(out).not.toBe(text);
+      writeFileSync(file, out, 'utf8');
+    }
+
+    /**
+     * A 3-card deck (blocks, shapes, minor) on spec.md with the first card
+     * answered, ended unsent (End review), then the page reloaded on spec.md
+     * with other.md open in a second tab.
+     */
+    async function endedDeck(
+      page: import('@playwright/test').Page,
+      request: import('@playwright/test').APIRequestContext,
+      baseURL: string,
+    ) {
+      fixtureDir = makeFixtureDir('resume');
+      const file = resolve(fixtureDir, 'spec.md');
+      const other = resolve(fixtureDir, 'other.md');
+      writeFileSync(file, DOC, 'utf8');
+      writeFileSync(other, '# Other\n\nNothing to decide here.\n', 'utf8');
+      const create = await request.post(`${baseURL}/api/review-sessions`, {
+        data: { filePaths: [file], origin: 'agent' },
+      });
+      const { sessionId } = (await create.json()) as { sessionId: string };
+      const focus = await request.post(`${baseURL}/api/review-sessions/${sessionId}/focus`, {
+        data: {
+          filePath: file,
+          author: 'Claude',
+          decisions: [
+            {
+              anchor: 'capped at 3 seats',
+              question: 'Cap at 3?',
+              why: 'Only lever.',
+              stakes: 'blocks',
+              options: [{ label: 'Keep' }, { label: 'Raise' }],
+            },
+            {
+              anchor: 'invite step is optional',
+              question: 'Require invites?',
+              why: 'Seeds teams.',
+              stakes: 'shapes',
+              options: [{ label: 'Optional' }, { label: 'Required' }],
+            },
+            {
+              anchor: 'Spec',
+              question: 'Rename the doc?',
+              why: 'Cosmetic.',
+              stakes: 'minor',
+              options: [{ label: 'No' }, { label: 'Yes' }],
+            },
+          ],
+        },
+      });
+      expect(focus.status()).toBe(201);
+      const { commentIds } = (await focus.json()) as { commentIds: string[] };
+
+      await page.goto(`/?review=${encodeURIComponent(sessionId)}`);
+      await expect(page.getByRole('heading', { name: 'Cap at 3?' })).toBeVisible({
+        timeout: 15_000,
+      });
+      await page.keyboard.press('2');
+      await expect
+        .poll(() => readFileSync(file, 'utf8'))
+        .toContain('"verdict":{"option":1,"label":"Raise"}');
+
+      // Leave the deck so the panes it hid come back, then End review: the
+      // deck's markers stay as records, no longer asking.
+      await page.keyboard.press(withMod('.'));
+      await expect(page.locator('[data-focus-deck]')).toBeHidden();
+      await request.post(`${baseURL}/api/review-sessions/${sessionId}/abort`, {
+        headers: { 'content-type': 'application/json' },
+      });
+      await expect.poll(() => readFileSync(file, 'utf8')).not.toContain('"expectsReply":true');
+
+      // Reload on spec.md, with other.md restored in a second tab.
+      await page.evaluate(
+        ([a, b]) =>
+          localStorage.setItem(
+            'md-redline-session',
+            JSON.stringify({ openTabs: [a, b], activeFilePath: a }),
+          ),
+        [file, other],
+      );
+      await page.goto(`/?file=${encodeURIComponent(file)}`);
+      await expect(railCard(page, 'Rename the doc?')).toBeVisible({ timeout: 15_000 });
+      await expect(tab(page, 'other.md')).toBeVisible();
+      const [cap, invites, rename] = commentIds;
+      return { file, other, cap, invites, rename };
+    }
+
+    /** Resume on the last card, ask before deciding, and reach the summary by its key. */
+    async function discussLastCard(page: import('@playwright/test').Page, note: string) {
+      await railCard(page, 'Rename the doc?')
+        .getByRole('button', { name: 'Resume critique' })
+        .click();
+      await expect(page.locator('[data-focus-deck]')).toBeVisible();
+      await expect(page.getByRole('heading', { name: 'Rename the doc?' })).toBeVisible();
+      await page.keyboard.press('a');
+      const field = page.locator('[data-decision-note]');
+      await field.fill(note);
+      await expect(field).toBeFocused();
+      // Next on the last card, by its key, so no blur saves the note for us.
+      await page.keyboard.press(withMod('Enter'));
+      await expect(page.locator('[data-focus-summary]')).toBeVisible();
+    }
+
+    test('an ended deck resumes, answers and copies', async ({ page, request, baseURL }) => {
+      const { file, cap, rename } = await endedDeck(page, request, baseURL!);
+      const card = railCard(page, 'Rename the doc?');
+      await expect(card).toContainText('Not sent, review ended');
+      await discussLastCard(page, 'what would we call it?');
+
+      await page.getByRole('button', { name: 'Copy 2 decisions for an agent' }).click();
+      await expect(page.getByText('Copied 2 decisions. Paste them into your agent.')).toBeVisible();
+      await expect(page.locator('[data-focus-copied]')).toContainText('Copied 2');
+      const clip = await readClipboard(page);
+      expect(clip).toContain(cap);
+      expect(clip).toContain(rename);
+      expect(clip).toMatch(/act only on the listed decision IDs/i);
+      expect(clip).toContain('what would we call it?');
+      // The copy is not a delivery: the deck stays open on its summary.
+      await expect(page.locator('[data-focus-summary]')).toBeVisible();
+      const disk = readFileSync(file, 'utf8');
+      expect(disk).toContain('what would we call it?');
+      expect(disk).not.toContain('sentAt');
+    });
+
+    test('copy waits for the save', async ({ page, request, baseURL }) => {
+      const { file } = await endedDeck(page, request, baseURL!);
+      let holding = false;
+      const held: Array<() => void> = [];
+      await page.route(
+        (url) => url.pathname === '/api/file',
+        async (route) => {
+          if (route.request().method() === 'PUT' && holding)
+            await new Promise<void>((r) => held.push(r));
+          await route.continue().catch(() => {});
+        },
+      );
+      const release = () => {
+        holding = false;
+        for (const r of held.splice(0)) r();
+      };
+
+      await page.evaluate(() => navigator.clipboard.writeText('before'));
+      holding = true;
+      await discussLastCard(page, 'held note');
+      await page.getByRole('button', { name: 'Copy 2 decisions for an agent' }).click();
+      await page.waitForTimeout(500);
+      expect(held.length).toBeGreaterThan(0);
+      expect(await readClipboard(page)).toBe('before');
+      release();
+      await expect.poll(() => readClipboard(page)).toContain('held note');
+      expect(readFileSync(file, 'utf8')).toContain('held note');
+
+      // Again, but the reader switches tabs while the save is held.
+      await page.evaluate(() => navigator.clipboard.writeText('before'));
+      await page.keyboard.press('p');
+      await expect(page.getByRole('heading', { name: 'Rename the doc?' })).toBeVisible();
+      holding = true;
+      const field = page.locator('[data-decision-note]');
+      await field.click();
+      await field.fill('second note');
+      await page.keyboard.press(withMod('Enter'));
+      await expect(page.locator('[data-focus-summary]')).toBeVisible();
+      await page.getByRole('button', { name: 'Copy 2 decisions for an agent' }).click();
+      await page.waitForTimeout(300);
+      await tab(page, 'other.md').click();
+      await expect(page.getByText('Nothing to decide here.')).toBeVisible();
+      release();
+      await expect.poll(() => readFileSync(file, 'utf8')).toContain('second note');
+      await page.waitForTimeout(500);
+      expect(await readClipboard(page)).toBe('before');
+      // Dropped without a word: no error toast either (counted once, not
+      // waited on, since a toast would go away by itself).
+      expect(await page.getByText(/Couldn't copy/).count()).toBe(0);
+      await expect(page.locator('[data-focus-deck]')).toBeHidden();
+    });
+
+    test('cards an agent closed drop out', async ({ page, request, baseURL }) => {
+      const { file, cap, rename } = await endedDeck(page, request, baseURL!);
+      await discussLastCard(page, 'what would we call it?');
+      await expect(
+        page.getByRole('button', { name: 'Copy 2 decisions for an agent' }),
+      ).toBeEnabled();
+      await expect.poll(() => readFileSync(file, 'utf8')).toContain('what would we call it?');
+
+      editMarker(file, cap, (m) => {
+        m.status = 'resolved';
+      });
+      editMarker(file, rename, (m) => {
+        (m.replies as unknown[]).push({
+          id: 'r_agent1',
+          author: 'Claude',
+          text: 'Answer',
+          timestamp: '2026-11-24T00:00:00Z',
+        });
+      });
+
+      const copy = page.locator('[data-focus-copy]');
+      await expect(copy).toHaveText('Copy 0 decisions for an agent', { timeout: 15_000 });
+      await expect(copy).toBeDisabled();
+      // The resolved card left the deck; the rest stay.
+      await expect(page.locator('[data-focus-progress]')).toHaveText(/1 \/ 2 answered/);
+      await page.keyboard.press('p');
+      await expect(page.getByRole('heading', { name: 'Rename the doc?' })).toBeVisible();
+      await expect(page.locator('[data-decision-replies]')).toContainText('Answer');
+    });
+
+    test('switching files closes the resumed deck', async ({ page, request, baseURL }) => {
+      await endedDeck(page, request, baseURL!);
+      await railCard(page, 'Require invites?')
+        .getByRole('button', { name: 'Resume critique' })
+        .click();
+      await expect(page.getByRole('heading', { name: 'Require invites?' })).toBeVisible();
+      await tab(page, 'other.md').click();
+      await expect(page.locator('[data-focus-deck]')).toBeHidden();
+      await expect(page.getByText('Nothing to decide here.')).toBeVisible();
+      await tab(page, 'spec.md').click();
+      await expect(railCard(page, 'Require invites?')).toBeVisible();
+      await page.waitForTimeout(500);
+      await expect(page.locator('[data-focus-deck]')).toBeHidden();
+      await railCard(page, 'Require invites?')
+        .getByRole('button', { name: 'Resume critique' })
+        .click();
+      await expect(page.getByRole('heading', { name: 'Require invites?' })).toBeVisible();
+    });
+
+    test('resume from the drawer and resume twice', async ({ page, request, baseURL }) => {
+      await endedDeck(page, request, baseURL!);
+      // Too narrow for the rail: the drawer is the comment surface.
+      await page.setViewportSize({ width: 800, height: 900 });
+      await openCommentsDrawer(page);
+      await commentsDrawer(page)
+        .locator('[data-decision-rail-card]')
+        .filter({ hasText: 'Require invites?' })
+        .getByRole('button', { name: 'Resume critique' })
+        .click();
+      await expect(commentsDrawer(page)).toBeHidden();
+      await expect(page.getByRole('heading', { name: 'Require invites?' })).toBeVisible();
+      await page.keyboard.press('1');
+      await expect(page.getByRole('radio', { name: /Optional/ })).toBeChecked();
+
+      // On the summary, with the document beside it, resume from another record.
+      await page.setViewportSize({ width: 1400, height: 900 });
+      await page.locator('[data-focus-progress]').click();
+      await expect(page.locator('[data-focus-summary]')).toBeVisible();
+      await page
+        .locator('[data-focus-doc-pane] mark.comment-highlight', { hasText: 'capped at 3 seats' })
+        .first()
+        .click();
+      await page
+        .locator('[data-decision-rail-card]')
+        .filter({ hasText: 'Cap at 3?' })
+        .getByRole('button', { name: 'Resume critique' })
+        .click();
+      await expect(page.getByRole('heading', { name: 'Cap at 3?' })).toBeVisible();
+      await expect(page.locator('[data-focus-summary]')).toBeHidden();
+    });
+
+    test('the palette resumes on the first unanswered card', async ({ page, request, baseURL }) => {
+      await endedDeck(page, request, baseURL!);
+      await page.keyboard.press(withMod('k'));
+      await page.getByPlaceholder('Type a command...').fill('Critique: resume unsent decisions');
+      await page.keyboard.press('Enter');
+      // Cap at 3? was answered before the review ended.
+      await expect(page.getByRole('heading', { name: 'Require invites?' })).toBeVisible();
+      await expect(page.locator('[data-focus-chip]')).toHaveText('Critique · 1 of 3 answered');
+      // A resumed deck is never sent, so the palette offers no send for it.
+      await page.keyboard.press(withMod('k'));
+      await page.getByPlaceholder('Type a command...').fill('Critique');
+      await expect(page.getByText('Critique: leave')).toBeVisible();
+      await expect(page.getByText('Critique: review and send')).toHaveCount(0);
+      await expect(page.getByText('Critique: resume unsent decisions')).toHaveCount(0);
+    });
+
+    test('a new critique keeps the ended cards', async ({ page, request, baseURL }) => {
+      const { file, cap, invites, rename } = await endedDeck(page, request, baseURL!);
+      const create = await request.post(`${baseURL}/api/review-sessions`, {
+        data: { filePaths: [file], origin: 'agent' },
+      });
+      const { sessionId } = (await create.json()) as { sessionId: string };
+      const focus = await request.post(`${baseURL}/api/review-sessions/${sessionId}/focus`, {
+        data: {
+          filePath: file,
+          author: 'Claude',
+          decisions: [
+            {
+              anchor: 'free tier',
+              question: 'Drop the invite step?',
+              why: 'Fewer steps.',
+              stakes: 'shapes',
+              options: [{ label: 'Keep' }, { label: 'Drop' }],
+            },
+          ],
+        },
+      });
+      expect(focus.status()).toBe(201);
+      const disk = readFileSync(file, 'utf8');
+      for (const id of [cap, invites, rename]) expect(disk).toContain(id);
+
+      // The new deck opens on its own; leave it to see the records.
+      await expect(page.getByRole('heading', { name: 'Drop the invite step?' })).toBeVisible({
+        timeout: 15_000,
+      });
+      await page.keyboard.press(withMod('.'));
+      await expect(page.locator('[data-focus-deck]')).toBeHidden();
+      await expect(page.locator('[data-decision-resume]')).toHaveCount(3);
+      await expect(
+        railCard(page, 'Drop the invite step?').getByRole('button', { name: 'Open decision' }),
+      ).toBeVisible();
+    });
   });
 });
 

@@ -19,7 +19,9 @@ const ACTION =
  * thread panel. Answering happens in Focus, so while the deck is pending the
  * card offers a way in. Afterwards it is a record: the question, the answer
  * and note, whether the agent received it, the agent's replies, and the
- * usual Resolve and Delete for tidying up.
+ * usual Resolve and Delete for tidying up. A record whose review ended
+ * unsent, and is still open, also offers Resume critique, which reopens it
+ * in a deck of the file's ended decisions.
  */
 export function DecisionRailCard({
   comment,
@@ -131,6 +133,16 @@ export function DecisionRailCard({
               className="rounded px-1.5 py-0.5 text-xs font-medium text-primary-text hover:bg-primary-bg"
             >
               Open decision
+            </button>
+          )}
+          {state === 'ended' && !resolved && onOpenFocus && (
+            <button
+              type="button"
+              data-decision-resume
+              onClick={stop(() => onOpenFocus(comment.id))}
+              className="rounded px-1.5 py-0.5 text-xs font-medium text-primary-text hover:bg-primary-bg"
+            >
+              Resume critique
             </button>
           )}
           {state !== 'pending' && !resolved && onResolve && (

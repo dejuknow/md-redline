@@ -26,9 +26,9 @@ import {
   clearVerdict,
 } from './lib/comment-parser';
 import { findHiddenHtmlComments } from './markdown/pipeline';
-import { getEffectiveStatus, decisionVerdict, isDecision } from './types';
-import type { MdComment, SelectionInfo } from './types';
-import { deckMembership } from './lib/decisions';
+import { getEffectiveStatus, decisionVerdict, isDecision, verdictNeedsNote } from './types';
+import type { DecisionSpec, MdComment, SelectionInfo } from './types';
+import { deckMembership, isCopyable, isResumable, resumableIds } from './lib/decisions';
 import {
   MarkdownViewer,
   type MarkdownViewerHandle,
@@ -96,14 +96,16 @@ import {
   resolveSelectionMarkdown,
 } from './lib/copy-as-markdown';
 import { getParentDir, getPathBasename } from './lib/path-utils';
-import { buildTriagePrompt } from './lib/agent-prompts';
+import { buildResumedDecisionsPrompt, buildTriagePrompt } from './lib/agent-prompts';
 import { useReviewSession, findActiveSessionForFile } from './hooks/useReviewSession';
 import { useOpenAddedReviewFiles } from './hooks/useOpenAddedReviewFiles';
 import {
   deckExpected,
   useFocusDeck,
   usePendingDecks,
+  type AnyDeck,
   type PendingDeck,
+  type ResumedDeck,
   type SendResult,
 } from './hooks/useFocusDeck';
 import {
@@ -493,6 +495,17 @@ export default function App() {
   // the active file's session. Two agents can each have a deck on one file,
   // so "the active session" alone cannot say which deck was asked for.
   const [focusSessionId, setFocusSessionId] = useState<string | null>(null);
+  // A resumed deck: the decisions an ended review left in a file, reopened
+  // with no session or ask behind them. Its members are snapshotted when it
+  // opens; `startId` is the card it opens on (null: its summary), and
+  // `nonce` tells one opening from the next, so the deck remounts each time.
+  const [resumedDeck, setResumedDeck] = useState<{
+    filePath: string;
+    ids: string[];
+    startId: string | null;
+    nonce: number;
+  } | null>(null);
+  const resumedNonceRef = useRef(0);
   // Whether the deck being opened lands on its summary (Review and send), and
   // a counter that sends an already-open deck there.
   const [focusInitialSummary, setFocusInitialSummary] = useState(false);
@@ -526,6 +539,7 @@ export default function App() {
     // outlive the focus mode it sits in.
     setFocusDeckOpen(false);
     setFocusSessionId(null);
+    setResumedDeck(null);
     setFocusInitialSummary(false);
     setFullDocument(false);
     const snap = focusSnapshotRef.current;
@@ -546,6 +560,7 @@ export default function App() {
   const exitFocusDeck = useCallback(() => {
     setFocusDeckOpen(false);
     setFocusSessionId(null);
+    setResumedDeck(null);
     setFocusInitialSummary(false);
     setFullDocument(false);
     if (focusMode) exitFocusMode();
@@ -1557,7 +1572,11 @@ export default function App() {
     [],
   );
 
-  const { handOff: handleHandoff, prepareSend: prepareBannerSend } = useHandoff({
+  const {
+    handOff: handleHandoff,
+    prepareSend: prepareBannerSend,
+    ensureSaved,
+  } = useHandoff({
     activeFilePath,
     rawMarkdownRef,
     tabs,
@@ -1698,10 +1717,47 @@ export default function App() {
     comments,
     agentName: focusSession?.author ?? 'Agent',
   });
-  // The deck on screen: the one asked for, once the server has named it and
-  // its file is the one showing.
-  const shownDeck =
-    focusDeckOpen && focusDeck && focusDeck.filePath === activeFilePath ? focusDeck : null;
+  // Every question id of this server's pending decks. A marker listed here
+  // belongs to a live deck even when its flag was cleared, so it is never
+  // resumed or copied.
+  const liveDeckIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const deck of pendingDecks.values()) for (const id of deck.ids) ids.add(id);
+    return ids;
+  }, [pendingDecks]);
+  const liveDeckIdsRef = useRef(liveDeckIds);
+  liveDeckIdsRef.current = liveDeckIds;
+
+  // The resumed deck on screen: its snapshot's members that are still
+  // resumable (one an agent resolved or deleted drops out), in snapshot order.
+  const shownResumedDeck = useMemo<ResumedDeck | null>(() => {
+    if (!focusDeckOpen || !resumedDeck || resumedDeck.filePath !== activeFilePath) return null;
+    const byId = new Map(comments.map((c) => [c.id, c]));
+    const decisions: MdComment[] = [];
+    for (const id of resumedDeck.ids) {
+      const marker = byId.get(id);
+      if (marker && isResumable(marker, liveDeckIds)) decisions.push(marker);
+    }
+    return {
+      kind: 'resumed',
+      filePath: resumedDeck.filePath,
+      ids: decisions.map((c) => c.id),
+      decisions,
+      removedIds: [],
+      answeredCount: decisions.filter((c) => decisionVerdict(c) !== null).length,
+      askId: `resumed:${resumedDeck.filePath}:${resumedDeck.nonce}`,
+    };
+  }, [focusDeckOpen, resumedDeck, activeFilePath, comments, liveDeckIds]);
+
+  // The deck on screen: a resumed deck, else the one asked for, once the
+  // server has named it and its file is the one showing.
+  const shownDeck: AnyDeck | null =
+    shownResumedDeck ??
+    (focusDeckOpen && !resumedDeck && focusDeck && focusDeck.filePath === activeFilePath
+      ? focusDeck
+      : null);
+  // The shown deck when it is a live one: only that has a session to name.
+  const shownLiveDeck = shownDeck?.kind === 'resumed' ? null : shownDeck;
   const shownAskIdRef = useRef<string | null>(null);
   shownAskIdRef.current = shownDeck?.askId ?? null;
 
@@ -1713,16 +1769,32 @@ export default function App() {
 
   // Leave the deck view when the deck is gone (sent from another window, its
   // agent let it go, the session ended) or the reader switched to another file.
+  // A resumed deck has no server ask to lose: it closes when the reader
+  // switches files or its last member is resolved or deleted.
   useEffect(() => {
     if (!focusDeckOpen) return;
+    if (resumedDeck) {
+      if (resumedDeck.filePath !== activeFilePath || shownResumedDeck?.ids.length === 0)
+        exitFocusDeck();
+      return;
+    }
     if (focusDeckLoaded && !focusDeck) exitFocusDeck();
     else if (focusDeck && focusDeck.filePath !== activeFilePath) exitFocusDeck();
-  }, [focusDeckOpen, focusDeckLoaded, focusDeck, activeFilePath, exitFocusDeck]);
+  }, [
+    focusDeckOpen,
+    resumedDeck,
+    shownResumedDeck,
+    focusDeckLoaded,
+    focusDeck,
+    activeFilePath,
+    exitFocusDeck,
+  ]);
 
   // Open the deck of this session, switching first to the file that holds it
   // (the server's ask names it; a session can review more than one file).
   const requestEnterFocusDeck = useCallback(
     (sessionId: string, onSummary = false) => {
+      setResumedDeck(null);
       setFocusSessionId(sessionId);
       setFocusInitialSummary(onSummary);
       const filePath = pendingDecks.get(sessionId)?.filePath;
@@ -1741,13 +1813,54 @@ export default function App() {
     [pendingDecks, activeFilePath, switchTab, enterFocusDeck, activeFilePathRef],
   );
 
-  // A marker's card (rail, drawer, popover) opens the deck its marker belongs to.
+  // Reopen the active file's ended decisions as a deck, on `startId` (null:
+  // the summary). Its members are the file's resumable markers now; it takes
+  // the place of any deck showing, and the drawer closes so the deck has keys.
+  const openResumedDeck = useCallback(
+    (filePath: string, startId: string | null) => {
+      if (filePath !== activeFilePath) return;
+      const ids = resumableIds(comments, liveDeckIds);
+      if (ids.length === 0) return;
+      // A note still in the shown card's field is saved before the deck goes.
+      focusNoteCommitRef.current?.();
+      resumedNonceRef.current += 1;
+      setResumedDeck({ filePath, ids, startId, nonce: resumedNonceRef.current });
+      setFocusSessionId(null);
+      setFocusInitialSummary(startId === null);
+      setDrawerOpen(false);
+      enterFocusDeck();
+    },
+    [activeFilePath, comments, liveDeckIds, enterFocusDeck],
+  );
+
+  // Where the palette's resume opens: the first unanswered resumable card,
+  // null (the summary) when every one is answered, undefined when the active
+  // file has none.
+  const resumeStartId = useMemo(() => {
+    const ids = resumableIds(comments, liveDeckIds);
+    if (ids.length === 0) return undefined;
+    const byId = new Map(comments.map((c) => [c.id, c]));
+    return (
+      ids.find((id) => {
+        const c = byId.get(id);
+        return !!c && decisionVerdict(c) === null;
+      }) ?? null
+    );
+  }, [comments, liveDeckIds]);
+
+  // A marker's card (rail, drawer, popover) opens the deck its marker belongs
+  // to: an ended decision opens the resumed deck on it, a live one its own deck.
   const openFocusForMarker = useCallback(
     (commentId: string) => {
-      const sessionId = comments.find((c) => c.id === commentId)?.sessionId;
-      if (sessionId) requestEnterFocusDeck(sessionId);
+      const marker = comments.find((c) => c.id === commentId);
+      if (!marker) return;
+      if (activeFilePath && isResumable(marker, liveDeckIds)) {
+        openResumedDeck(activeFilePath, commentId);
+        return;
+      }
+      if (marker.sessionId) requestEnterFocusDeck(marker.sessionId);
     },
-    [comments, requestEnterFocusDeck],
+    [comments, activeFilePath, liveDeckIds, openResumedDeck, requestEnterFocusDeck],
   );
 
   // Cmd+. means "the best focus this file has": a deck when an agent has
@@ -1870,6 +1983,63 @@ export default function App() {
       setSendingAskId((prev) => (prev === askId ? null : prev));
     }
   }, [focusDeck, buildDeckExpected, sendFocusDeck, flushSaves, refreshDecksAfterFailedSend]);
+
+  // The resumed deck's Copy. Bound at the click to the file, the deck's
+  // members and the deck itself: the shown note is committed, every write of
+  // the file waited out (one queued during the wait included), and the copy
+  // dropped without a word if the reader moved to another file or deck
+  // meanwhile. The markers are then read again from the saved text, so what
+  // is copied is what the agent will find on disk. Nothing is written: a copy
+  // is not a delivery.
+  const handleCopyResumed = useCallback(async (): Promise<number | null> => {
+    if (!shownDeck || shownDeck.kind !== 'resumed') return null;
+    const { filePath, askId } = shownDeck;
+    const memberIds = [...shownDeck.ids];
+    focusNoteCommitRef.current?.();
+    do {
+      if (!(await ensureSaved([filePath]))) return null;
+    } while (getSaveState(filePath) === 'saving');
+    if (activeFilePathRef.current !== filePath || shownAskIdRef.current !== askId) return null;
+
+    let markers: MdComment[];
+    try {
+      markers = parseComments(rawMarkdownRef.current ?? '').comments;
+    } catch {
+      showToast("Couldn't copy: the file's comments could not be read.", 'error');
+      return null;
+    }
+    const byId = new Map(markers.map((c) => [c.id, c]));
+    const decisions = memberIds
+      .map((id) => byId.get(id))
+      .filter(
+        (c): c is MdComment & { decision: DecisionSpec } =>
+          !!c && isDecision(c) && isCopyable(c, liveDeckIdsRef.current),
+      );
+    if (decisions.length === 0) {
+      showToast("Couldn't copy: none of these decisions is ready to copy any more.", 'error');
+      return null;
+    }
+    const wordless = decisions.filter((c) => {
+      const v = decisionVerdict(c);
+      return !!v && verdictNeedsNote(v.verdict) && v.note.trim().length === 0;
+    }).length;
+    if (wordless > 0) {
+      showToast(
+        `Couldn't copy: ${wordless === 1 ? '1 answer needs' : `${wordless} answers need`} your words.`,
+        'error',
+      );
+      return null;
+    }
+    try {
+      await navigator.clipboard.writeText(buildResumedDecisionsPrompt({ filePath, decisions }));
+    } catch {
+      showToast("Couldn't copy to clipboard. Needs https:// or localhost.", 'error');
+      return null;
+    }
+    const n = decisions.length;
+    showToast(`Copied ${n} decision${n === 1 ? '' : 's'}. Paste them into your agent.`, 'success');
+    return n;
+  }, [shownDeck, ensureSaved, getSaveState, activeFilePathRef, rawMarkdownRef, showToast]);
 
   const [focusShownId, setFocusShownId] = useState<string | null>(null);
   const focusCitesRef = useRef<ReturnType<typeof paintCites> | null>(null);
@@ -2087,7 +2257,7 @@ export default function App() {
   // already open is moved to its summary in place, keeping what was skipped.
   const requestReviewAndSend = useCallback(
     (sessionId: string) => {
-      if (focusDeckOpen && shownDeck?.sessionId === sessionId) {
+      if (focusDeckOpen && shownLiveDeck?.sessionId === sessionId) {
         // The card is replaced by the summary: save a note still in its field.
         focusNoteCommitRef.current?.();
         setFocusSummaryRequest((n) => n + 1);
@@ -2095,7 +2265,7 @@ export default function App() {
       }
       requestEnterFocusDeck(sessionId, true);
     },
-    [focusDeckOpen, shownDeck, requestEnterFocusDeck],
+    [focusDeckOpen, shownLiveDeck, requestEnterFocusDeck],
   );
 
   // Pending-question count per session for the banner; total for the title.
@@ -3445,6 +3615,18 @@ export default function App() {
             },
           ]
         : []),
+      // The active file's ended decisions, reopened as a deck: on the first
+      // unanswered card, else on the summary.
+      ...(!focusDeckOpen && activeFilePath && resumeStartId !== undefined
+        ? [
+            {
+              id: 'focus-resume-unsent',
+              label: 'Critique: resume unsent decisions',
+              section: 'View',
+              onExecute: () => openResumedDeck(activeFilePath, resumeStartId),
+            },
+          ]
+        : []),
       ...(focusDeckAvailable
         ? [
             {
@@ -3458,17 +3640,23 @@ export default function App() {
                 } else if (activeSession) requestEnterFocusDeck(activeSession.id);
               },
             },
-            {
-              id: 'focus-send',
-              label: 'Critique: review and send',
-              section: 'View',
-              onExecute: () => {
-                // The deck on screen, else the one being opened (its ask may
-                // still be loading), else the active file's own.
-                const sessionId = shownDeck?.sessionId ?? focusSessionId ?? activeSession?.id;
-                if (sessionId) requestReviewAndSend(sessionId);
-              },
-            },
+            // A resumed deck is never sent: this reaches a live deck only.
+            ...(shownDeck?.kind !== 'resumed' || activeDeckAvailable
+              ? [
+                  {
+                    id: 'focus-send',
+                    label: 'Critique: review and send',
+                    section: 'View',
+                    onExecute: () => {
+                      // The deck on screen, else the one being opened (its ask may
+                      // still be loading), else the active file's own.
+                      const sessionId =
+                        shownLiveDeck?.sessionId ?? focusSessionId ?? activeSession?.id;
+                      if (sessionId) requestReviewAndSend(sessionId);
+                    },
+                  },
+                ]
+              : []),
           ]
         : []),
       {
@@ -3607,9 +3795,13 @@ export default function App() {
     requestEnterFocusDeck,
     exitFocusDeck,
     activeSession,
-    shownDeck?.sessionId,
+    shownLiveDeck?.sessionId,
+    shownDeck?.kind,
+    activeDeckAvailable,
     focusSessionId,
     requestReviewAndSend,
+    resumeStartId,
+    openResumedDeck,
   ]);
 
   const fileCommands = useMemo((): Command[] => {
@@ -4247,7 +4439,7 @@ export default function App() {
           pendingAskCountsBySession={pendingAskCountsBySession}
           onJumpToAsk={handleJumpToAsk}
           decisionCountsBySession={decisionCountsBySession}
-          openDeckSessionId={shownDeck?.sessionId ?? null}
+          openDeckSessionId={shownLiveDeck?.sessionId ?? null}
           onOpenFocus={requestEnterFocusDeck}
           onReviewAndSend={requestReviewAndSend}
         />
@@ -4420,6 +4612,12 @@ export default function App() {
                         onSent={handleDeckSent}
                         frozen={sendingAskId === shownDeck.askId}
                         noteCommitRef={focusNoteCommitRef}
+                        onCopy={shownDeck.kind === 'resumed' ? handleCopyResumed : undefined}
+                        initialCardId={
+                          shownDeck.kind === 'resumed'
+                            ? (resumedDeck?.startId ?? undefined)
+                            : undefined
+                        }
                         onExit={exitFocusDeck}
                         fullDocument={fullDocument}
                         onToggleFullDocument={() => setFullDocument((v) => !v)}

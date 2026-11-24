@@ -181,4 +181,66 @@ describe('DecisionRailCard', () => {
     expect(screen.getByText('Ask before deciding')).toBeInTheDocument();
     expect(screen.getByText(/No question yet/)).toBeInTheDocument();
   });
+  describe('Resume critique', () => {
+    const ended = { ...base, expectsReply: undefined } as MdComment & { decision: DecisionSpec };
+
+    it('an ended unresolved marker offers Resume critique and opens it by id', () => {
+      const onOpenFocus = vi.fn();
+      render(
+        <DecisionRailCard
+          comment={ended}
+          active={false}
+          onActivate={vi.fn()}
+          onOpenFocus={onOpenFocus}
+        />,
+      );
+      expect(screen.queryByRole('button', { name: 'Open decision' })).toBeNull();
+      const resume = screen.getByRole('button', { name: 'Resume critique' });
+      expect(resume).toHaveAttribute('data-decision-resume');
+      fireEvent.click(resume);
+      expect(onOpenFocus).toHaveBeenCalledWith('d1');
+    });
+
+    it('a resolved ended marker does not offer it', () => {
+      render(
+        <DecisionRailCard
+          comment={{ ...ended, status: 'resolved' }}
+          active={false}
+          onActivate={vi.fn()}
+          onOpenFocus={vi.fn()}
+        />,
+      );
+      expect(screen.queryByRole('button', { name: 'Resume critique' })).toBeNull();
+    });
+
+    it('a sent marker does not offer it', () => {
+      render(
+        <DecisionRailCard
+          comment={{ ...ended, decision: { ...ended.decision, sentAt: '2026-01-01T00:00:00Z' } }}
+          active={false}
+          onActivate={vi.fn()}
+          onOpenFocus={vi.fn()}
+        />,
+      );
+      expect(screen.queryByRole('button', { name: 'Resume critique' })).toBeNull();
+    });
+
+    it('a pending marker shows Open decision, not Resume critique', () => {
+      render(
+        <DecisionRailCard
+          comment={base}
+          active={false}
+          onActivate={vi.fn()}
+          onOpenFocus={vi.fn()}
+        />,
+      );
+      expect(screen.getByRole('button', { name: 'Open decision' })).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Resume critique' })).toBeNull();
+    });
+
+    it('without onOpenFocus there is no Resume critique', () => {
+      render(<DecisionRailCard comment={ended} active={false} onActivate={vi.fn()} />);
+      expect(screen.queryByRole('button', { name: 'Resume critique' })).toBeNull();
+    });
+  });
 });

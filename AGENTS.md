@@ -2342,8 +2342,12 @@ What a click does (`src/hooks/useHandoff.ts`):
   With no such comment in the files, nothing is copied (the palette command is
   gated on the same count). The eval adapters hand over the same ids.
   A decision card (a marker with a `decision` object) is never in the set,
-  even with the reader's verdict as its last reply: it goes back through the
-  deck's Send. Once sent it is a `decided` thread and counts like any other.
+  even with the reader's verdict as its last reply: a pending one goes back
+  through the deck's Send, and an ended one through a resumed deck's Copy (see
+  "Resuming an ended critique"). The prompt scopes its rule to itself ("For
+  this handoff, skip every marker that has a `decision` object ..."), so it
+  never reads as a standing rule against decision markers. Once sent it is a
+  `decided` thread and counts like any other.
 - **Moves the diff reference only on success, only for the files sent.** Each
   selected file's text is read at the click and recorded with
   `captureReferences` once the clipboard write succeeds. A failed copy moves no
@@ -2712,7 +2716,9 @@ document rather than as ordinary comment cards, one at a time
   `mdr_ask` on its `commentId`. `DecisionRailCard` only shows pending and
   ended-unsent markers, plus legacy `decision.sentAt` markers as a read-only record.
 - The command palette's **Critique: open** / **Critique: leave** (only listed
-  once a deck exists) and **Critique: review and send**.
+  once a deck exists) and **Critique: review and send** (not listed while a
+  resumed deck is shown, unless the file also has a live deck), plus
+  **Critique: resume unsent decisions** (see "Resuming an ended critique" below).
 - The banner's row for a pending deck reads
   `"{Agent} is waiting on N decisions · k answered."` with **Review and send**;
   **End review** on a deck confirms first, saying that ending tells the agent
@@ -2820,8 +2826,53 @@ the question, **Your answer** (the option label, `Own answer`, `Ask before decid
 answered`), the note, the agent's replies, and a status line. The status reads
 `Waiting for you to send` with **Open decision** while the deck is pending,
 `Sent to <agent> · <time>` for a legacy `decision.sentAt` marker, and `Not sent,
-review ended` for a deck that ended any other way. Resolve and Delete appear
+review ended` for a deck that ended any other way, with **Resume critique**
+(`data-decision-resume`) while that record is unresolved. Resolve and Delete appear
 only once the deck is no longer pending.
+
+**Resuming an ended critique.** A decision marker is *resumable* when it is a
+well-formed decision (`isDecision`), is not asking (`expectsReply !== true`), is not
+listed by any of this server's pending decks (a live marker whose flag was cleared
+stays live), was never sent (no `decision.sentAt`), and is not resolved (`isResumable`
+in `src/lib/decisions.ts`). A record's **Resume critique** and the palette's **Critique:
+resume unsent decisions** (listed while no deck is open and the active file has a
+resumable marker) reopen every resumable marker in the active file as one deck
+(`ResumedDeck`, `kind: 'resumed'`), ordered by stakes tier, then file order
+(`resumableIds`). A record opens it on its own card; the palette opens it on the first
+unanswered card, else on the summary. No session or ask stands behind it: it lives in
+this window only, gets no banner row, and is not restored after a reload. Its members
+are snapshotted when it opens: one that stops being resumable (an agent resolved or
+deleted it) drops out, and a newly ended marker joins only on the next open. It closes
+when the reader switches files, leaves it (`Cmd+.`, the chip), or its last member drops
+out; opening a live deck replaces it, and Resume on another record reopens it on that
+card. Opening it closes the comments drawer so the deck has the keys. Answering, notes,
+Decide later, the tier bar and the status chip work as in a live deck, and verdicts are
+written through the same `setVerdict` / `clearVerdict` path.
+
+Its summary has **Copy N decisions for an agent** (`data-focus-copy`) in place of
+Send. N counts the *copyable* cards (`isCopyable`): an option or own-answer verdict, or
+a Discuss whose question is not answered yet. A Discuss counts as answered once a reply
+with no `verdict` and `agent !== false` comes after the verdict reply in `replies`
+(`discussAnswered`); the reader's own replies carry `agent: false`, so they never count.
+`setVerdict` moves the verdict reply to the end of `replies` whenever its verdict or note
+changes, so a changed question waits for a new answer. The button is held while an own
+answer or Discuss has no words, and disabled at 0. Copy commits the shown note, waits
+until no write of the file is pending (a write queued during the wait included), drops
+the copy without a word if the reader moved to another file or deck meanwhile, reads the
+markers again from the saved text, rechecks which are copyable and have their words,
+and writes `buildResumedDecisionsPrompt` (`src/lib/agent-prompts.ts`) to the clipboard.
+It toasts `Copied N decisions. Paste them into your agent.` and shows `Copied N · <time>`
+on the summary, which stays open. A failed save or clipboard write toasts an error and
+copies nothing. Copy writes nothing to the file and is not a delivery: no `sentAt`, no
+compaction, no `Sent to` line. The prompt carries the file path and, per card, its ID,
+anchor, question, why, options with details, the suggestion and its `unless`, cites, the
+verdict and the note. It tells the agent to act only on the listed decision IDs in this
+file; to check, before acting on a card, that its marker still exists, still has a
+`decision` object, is not resolved and carries the listed verdict and note, and to skip
+and report any that do not; for an option or own answer, to apply it, append a reply
+saying what changed and set `"status":"resolved"`; for a Discuss, to answer in a reply
+and leave the marker open; to keep anchors valid; and to sign its replies with its own
+tool or model name.
 
 The banner row for a pending deck has one primary action, **Review and send**
 (hidden while that deck is already open on its summary). **End review** is a quiet text button, since it delivers
