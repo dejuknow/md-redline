@@ -255,11 +255,13 @@ function describeResumedDecision(c: MdComment & { decision: DecisionSpec }): str
   lines.push(`- Why it matters: ${d.why}`);
   lines.push('- Options:');
   d.options.forEach((o, i) => {
-    lines.push(`  ${i + 1}. ${o.label}${o.detail ? `: ${o.detail}` : ''}`);
+    lines.push(`  - "${o.label}" (index ${i} in the marker)${o.detail ? `: ${o.detail}` : ''}`);
   });
   const suggested = d.suggested !== undefined ? d.options[d.suggested] : undefined;
   if (suggested) {
-    lines.push(`- Suggested: ${suggested.label}${d.unless ? ` (unless ${d.unless})` : ''}`);
+    lines.push(
+      `- Suggested: "${suggested.label}" (index ${d.suggested} in the marker)${d.unless ? ` (unless ${d.unless})` : ''}`,
+    );
   }
   if (d.cites && d.cites.length > 0) {
     lines.push('- Cites:');
@@ -276,7 +278,7 @@ function describeResumedDecision(c: MdComment & { decision: DecisionSpec }): str
         ? 'Discuss (I want you to answer my question, not decide for me)'
         : 'own' in verdict
           ? 'my own answer (final, apply it as written)'
-          : `picked option ${verdict.option + 1}${label ? `, "${label}"` : ''}`;
+          : `picked ${label ? `"${label}" ` : 'the option at '}(index ${verdict.option} in the marker)`;
     lines.push(`- My verdict: ${kind}`);
     if (note) lines.push(`- My note: ${note}`);
   }

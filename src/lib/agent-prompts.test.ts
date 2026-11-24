@@ -489,6 +489,13 @@ describe('buildResumedDecisionsPrompt', () => {
     }
   });
 
+  it('names the picked and suggested option by label and 0-based index', () => {
+    expect(prompt).toContain('picked "Retry twice" (index 0 in the marker)');
+    expect(prompt).toContain('Suggested: "Retry twice" (index 0 in the marker)');
+    expect(prompt).toContain('"Never retry" (index 1 in the marker)');
+    expect(prompt).not.toContain('picked option 1');
+  });
+
   it('has no live session', () => {
     expect(prompt).not.toContain('mdr_ask');
     expect(prompt.toLowerCase()).not.toContain('session');
