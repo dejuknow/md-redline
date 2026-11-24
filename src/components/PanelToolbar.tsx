@@ -1,5 +1,4 @@
 import { HandOffButton } from './HandOffButton';
-import { IconButton } from './IconButton';
 import { Tooltip } from './Tooltip';
 import { getPrimaryModifierLabel } from '../lib/platform';
 import type { ViewMode } from './Toolbar';
@@ -320,19 +319,22 @@ export function PanelToolbar({
         </Tooltip>
 
         {/* Triage: copies a prompt asking an agent to open a Focus deck for
-            this file. Sits with the utility icons (unlike handoff, it needs
-            no existing comments), just left of the divider that sets the
-            primary CTA apart. */}
+            this file. Labeled, unlike the utility icons, so the way into
+            decisions is visible, and outlined rather than tinted so Hand off
+            past the divider stays the primary action. Unlike handoff it
+            needs no existing comments. */}
         {onTriage && (
           <Tooltip text="Ask your agent for decisions (copies a prompt)">
-            <IconButton
+            <button
+              type="button"
               data-triage-button
               title="Ask your agent for decisions (copies a prompt)"
-              aria-label="Ask your agent for decisions"
               onClick={onTriage}
+              className="flex items-center gap-1.5 whitespace-nowrap rounded border border-border py-1 pl-1.5 pr-2 text-xs font-medium text-content-secondary transition-colors hover:bg-tint hover:text-content focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
             >
-              {triageIcon}
-            </IconButton>
+              <span className="block h-3.5 w-3.5 shrink-0">{triageIcon}</span>
+              <span>Ask for decisions</span>
+            </button>
           </Tooltip>
         )}
 
