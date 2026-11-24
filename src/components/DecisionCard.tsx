@@ -36,7 +36,9 @@ const STAKES_CLASS: Record<DecisionSpec['stakes'], string> = {
 
 const SECTION_LABEL = 'text-xs font-medium uppercase tracking-wider text-content-muted';
 
-/** One row in "Your call": an agent option, the reader's own answer, or Ask before deciding. */
+const CLEAR_HINT = 'Click again to clear your answer';
+
+/** One of the agent's options in "Your call". */
 function ChoiceRow({
   keyLabel,
   checked,
@@ -44,7 +46,6 @@ function ChoiceRow({
   unless,
   label,
   detail,
-  ariaLabel,
   onClick,
   dataAttrs,
   disabled,
@@ -55,7 +56,6 @@ function ChoiceRow({
   unless?: string;
   label: string;
   detail?: string;
-  ariaLabel?: string;
   onClick: () => void;
   dataAttrs: Record<string, string | number>;
   disabled?: boolean;
@@ -65,7 +65,7 @@ function ChoiceRow({
       type="button"
       role="radio"
       aria-checked={checked}
-      aria-label={ariaLabel}
+      title={checked && !disabled ? CLEAR_HINT : undefined}
       onClick={onClick}
       disabled={disabled}
       {...dataAttrs}
@@ -98,6 +98,55 @@ function ChoiceRow({
 }
 
 /**
+ * A way out of the agent's options: the reader's own answer or Ask before
+ * deciding. Quieter than an option row so the agent's options read first.
+ */
+function SecondaryChoice({
+  keyLabel,
+  checked,
+  label,
+  description,
+  onClick,
+  dataAttrs,
+  disabled,
+}: {
+  keyLabel: string;
+  checked: boolean;
+  label: string;
+  description: string;
+  onClick: () => void;
+  dataAttrs: Record<string, string>;
+  disabled?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      role="radio"
+      aria-checked={checked}
+      aria-label={label}
+      title={checked && !disabled ? CLEAR_HINT : description}
+      onClick={onClick}
+      disabled={disabled}
+      {...dataAttrs}
+      className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-sm transition-colors ${
+        checked
+          ? 'border-primary bg-primary-bg text-content'
+          : 'border-transparent text-content-secondary hover:border-border hover:bg-surface-raised hover:text-content'
+      }`}
+    >
+      <span
+        className={`flex h-5 w-5 shrink-0 items-center justify-center rounded text-xs font-medium ${
+          checked ? 'bg-primary text-on-primary' : 'border border-border-subtle text-content-muted'
+        }`}
+      >
+        {keyLabel}
+      </span>
+      <span className="font-medium">{label}</span>
+    </button>
+  );
+}
+
+/**
  * One decision. The verdict shown is whatever the marker holds; picking an
  * option or Discuss reports upward and the parent writes the marker, so the
  * card never keeps a verdict of its own. The note is local until it is saved:
@@ -108,8 +157,8 @@ function ChoiceRow({
  * at once like any option. Both are their note: the own answer is the
  * decision in the reader's words, and Discuss is what the agent should
  * answer. An empty note is flagged on the card and holds up the send, but
- * never blocks the choice. "Clear answer" takes the answer back and keeps
- * its note as the card's draft.
+ * never blocks the choice. Picking the chosen answer again takes it back
+ * and keeps its note as the card's draft.
  */
 export function DecisionCard({
   decision,
@@ -243,19 +292,7 @@ export function DecisionCard({
       </div>
 
       <div role="radiogroup" aria-label="Your call" className="flex flex-col gap-2.5">
-        <div className="mb-0.5 flex items-center justify-between gap-3">
-          <span className={SECTION_LABEL}>Your call</span>
-          {stored && !frozen && (
-            <button
-              type="button"
-              data-decision-clear
-              onClick={clear}
-              className="rounded px-1.5 py-0.5 text-sm text-content-secondary hover:bg-surface-raised hover:text-content"
-            >
-              Clear answer
-            </button>
-          )}
-        </div>
+        <span className={`mb-0.5 ${SECTION_LABEL}`}>Your call</span>
         {spec.options.map((o, i) => (
           <ChoiceRow
             key={i}
@@ -265,31 +302,32 @@ export function DecisionCard({
             unless={spec.unless}
             label={o.label}
             detail={o.detail}
-            onClick={() => onPick(i, o.label, note)}
+            onClick={() => (chosen === i ? clear() : onPick(i, o.label, note))}
             dataAttrs={{ 'data-decision-option': i }}
             disabled={frozen}
           />
         ))}
-        <ChoiceRow
-          keyLabel="W"
-          checked={owning}
-          label="Write my own answer"
-          detail="None of these. Your words are the decision, and the agent applies them as written."
-          ariaLabel="Write my own answer"
-          onClick={chooseOwn}
-          dataAttrs={{ 'data-decision-own': '' }}
-          disabled={frozen}
-        />
-        <ChoiceRow
-          keyLabel="A"
-          checked={discussing}
-          label="Ask before deciding"
-          detail="Not ready yet. The agent answers your question before this is decided."
-          ariaLabel="Ask before deciding"
-          onClick={chooseDiscuss}
-          dataAttrs={{ 'data-decision-discuss': '' }}
-          disabled={frozen}
-        />
+        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1.5 pl-1">
+          <span className="mr-1 text-sm text-content-muted">None of these?</span>
+          <SecondaryChoice
+            keyLabel="W"
+            checked={owning}
+            label="Write my own answer"
+            description="Your words are the decision, and the agent applies them as written."
+            onClick={owning ? clear : chooseOwn}
+            dataAttrs={{ 'data-decision-own': '' }}
+            disabled={frozen}
+          />
+          <SecondaryChoice
+            keyLabel="A"
+            checked={discussing}
+            label="Ask before deciding"
+            description="Not ready yet. The agent answers your question before this is decided."
+            onClick={discussing ? clear : chooseDiscuss}
+            dataAttrs={{ 'data-decision-discuss': '' }}
+            disabled={frozen}
+          />
+        </div>
       </div>
 
       <label className="flex flex-col gap-2">

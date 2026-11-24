@@ -62,6 +62,7 @@ const sections: Section[] = [
       { keys: `${mod}Enter`, label: 'Save and advance (in the note)' },
       { keys: `${mod}.`, label: 'Open or leave the critique' },
     ],
+    note: 'Press the key of the chosen answer again to clear it.',
   },
   {
     title: 'View',

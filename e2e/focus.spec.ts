@@ -168,7 +168,7 @@ test.describe('Focus', () => {
     await expect(page.getByRole('heading', { name: 'Require invites?' })).toBeVisible();
     await page.keyboard.press('a');
     await page.locator('[data-decision-note]').fill('why optional at all?');
-    await page.getByRole('radio', { name: 'Ask before deciding' }).click();
+    await expect(page.getByRole('radio', { name: 'Ask before deciding' })).toBeChecked();
     await page.getByRole('button', { name: 'Next' }).click();
 
     await expect(page.getByRole('heading', { name: 'Rename the doc?' })).toBeVisible();
@@ -384,7 +384,7 @@ test.describe('Focus', () => {
     await expect(page.locator('[data-focus-deck]')).toBeVisible();
   });
 
-  test('an own answer goes out as final, and Clear answer takes an answer back', async ({
+  test('an own answer goes out as final, and picking an answer again takes it back', async ({
     page,
     request,
     baseURL,
@@ -438,7 +438,7 @@ test.describe('Focus', () => {
     await page.keyboard.press('2');
     await expect(page.getByRole('radio', { name: /Required/ })).toBeChecked();
     await expect(page.getByRole('button', { name: 'Decide later' })).toBeDisabled();
-    await page.getByRole('button', { name: 'Clear answer' }).click();
+    await page.keyboard.press('2');
     await expect(page.getByRole('radio', { name: /Required/ })).not.toBeChecked();
     await expect(page.locator('[data-focus-progress]')).toContainText('1 / 2 answered');
     await page.getByRole('button', { name: 'Decide later' }).click();

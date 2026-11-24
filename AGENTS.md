@@ -2741,13 +2741,14 @@ card's title, a "Why this matters" paragraph, a "Your call" radio group of
 2 to 4 options (`data-decision-option="<i>"`, keys `1`-`4`) with a
 `Suggested · unless <unless>` tag on the agent's pick (plain `Suggested` for a
 marker written before `unless` existed), a note textarea
-(`data-decision-note`, "Add a note for the agent"), **Write my own answer**
-(`data-decision-own`, key `W`): a final answer in the reader's words, carried by the note, and
-**Ask before deciding** (`data-decision-discuss`, key `A`, a Discuss verdict): a question the agent
-answers before the decision is made. Both need a non-empty note: the card flags a blank one, the
-summary marks the row and holds Send, and the server refuses it. **Clear answer**
-(`data-decision-clear`, on an answered card) takes the answer back with `clearVerdict` and keeps
-its note as the card's draft. **Prev** / **Decide later** /
+(`data-decision-note`, "Add a note for the agent"), and below the options a quieter
+"None of these?" line holding **Write my own answer** (`data-decision-own`, key `W`): a final
+answer in the reader's words, carried by the note, and **Ask before deciding**
+(`data-decision-discuss`, key `A`, a Discuss verdict): a question the agent answers before the
+decision is made. All of them sit in the one radio group. Both need a non-empty note: the card
+flags a blank one, the summary marks the row and holds Send, and the server refuses it. Picking
+the chosen answer again (click or its key) takes it back with `clearVerdict` and keeps its note as
+the card's draft; there is no separate clear button. **Prev** / **Decide later** /
 **Next** (`data-decision-prev`, `data-decision-skip`, `data-decision-next`) live
 in the deck's footer (`data-focus-deck-footer`), above the progress bar and outside
 the scrolling card, so they stay in view on a long card. Decide later moves an unanswered card to
@@ -2850,12 +2851,12 @@ k of n answered` while a deck is open (tooltip `Leave critique`).
 | `Cmd+Z` | Undo what the last Undo toast offered: a delete or a diff reset (outside text fields) |
 | `A` / `X` | Resolve active comment |
 | `U` | Reopen active comment |
-| `1`-`4` *(deck open)* | Pick that option on the current card |
+| `1`-`4` *(deck open)* | Pick that option on the current card (again on the chosen one clears it) |
 | `N` / `J` *(deck open)* | Next card (or open the summary from the last card) |
 | `P` / `K` *(deck open)* | Previous card (or back out of the summary) |
 | `S` *(deck open)* | Decide later: move an unanswered card to the end |
-| `W` *(deck open)* | Write my own answer, and focus the note field |
-| `A` *(deck open)* | Ask before deciding, and focus the note field |
+| `W` *(deck open)* | Write my own answer, and focus the note field (again clears it) |
+| `A` *(deck open)* | Ask before deciding, and focus the note field (again clears it) |
 | `O` *(deck open)* | Toggle Full document (in the narrow document drawer, return to the card) |
 | `Esc` *(deck open)* | Back out of Full document, else blur a focused field (in the narrow document drawer, return to the card) |
 | `Cmd+F` | Find in document |

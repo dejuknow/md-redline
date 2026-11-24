@@ -188,7 +188,7 @@ export function FocusDeck({
     else if (safeCursor > 0) setCursor(safeCursor - 1);
   }, [frozen, safeCursor, summary]);
   // Decide later moves an unanswered card to the end. An answered card has
-  // nothing to come back to: Clear answer is how an answer is taken back.
+  // nothing to come back to: picking the answer again takes it back.
   const currentAnswered = !!current && decisionVerdict(current) !== null;
   const skip = useCallback(() => {
     if (frozen || !current || currentAnswered) return;
@@ -396,7 +396,7 @@ export function FocusDeck({
               data-decision-skip
               onClick={skip}
               disabled={frozen || currentAnswered}
-              title={currentAnswered ? 'Answered. Use Clear answer to take it back.' : undefined}
+              title={currentAnswered ? 'Answered. Click your answer again to clear it.' : undefined}
               className={FOOTER_QUIET}
             >
               Decide later

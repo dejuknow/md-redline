@@ -333,7 +333,7 @@ describe('DecisionCard', () => {
     expect(q.onOwn).toHaveBeenCalledWith('Keep the current behavior.');
   });
 
-  it('Clear answer takes the answer back and keeps its note as the draft', () => {
+  it('picking the chosen option again takes it back and keeps its note as the draft', () => {
     const p = renderCard({
       decision: make({
         replies: [
@@ -347,22 +347,46 @@ describe('DecisionCard', () => {
         ],
       }),
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Clear answer' }));
+    fireEvent.click(screen.getByRole('radio', { name: /Raise/ }));
     expect(p.onDraftNote).toHaveBeenCalledWith('go to 5');
     expect(p.onClear).toHaveBeenCalledTimes(1);
+    expect(p.onPick).not.toHaveBeenCalled();
   });
 
-  it('shows Clear answer only on an answered card that is not frozen', () => {
-    renderCard();
-    expect(screen.queryByRole('button', { name: 'Clear answer' })).toBeNull();
+  it('picking a chosen own answer or Ask before deciding again takes it back', () => {
+    const own = renderCard({
+      decision: make({
+        replies: [
+          { id: 'r', text: 'keep it', author: 'U', timestamp: 't', verdict: { own: true } },
+        ],
+      }),
+    });
+    fireEvent.click(screen.getByRole('radio', { name: 'Write my own answer' }));
+    expect(own.onClear).toHaveBeenCalledTimes(1);
+    expect(own.onOwn).not.toHaveBeenCalled();
     cleanup();
-    renderCard({
+    const ask = renderCard({
+      decision: make({
+        replies: [
+          { id: 'r', text: 'why?', author: 'U', timestamp: 't', verdict: { discuss: true } },
+        ],
+      }),
+    });
+    fireEvent.click(screen.getByRole('radio', { name: 'Ask before deciding' }));
+    expect(ask.onDraftNote).toHaveBeenCalledWith('why?');
+    expect(ask.onClear).toHaveBeenCalledTimes(1);
+    expect(ask.onDiscuss).not.toHaveBeenCalled();
+  });
+
+  it('a frozen card cannot take its answer back', () => {
+    const p = renderCard({
       frozen: true,
       decision: make({
         replies: [{ id: 'r', text: 'x', author: 'U', timestamp: 't', verdict: { own: true } }],
       }),
     });
-    expect(screen.queryByRole('button', { name: 'Clear answer' })).toBeNull();
+    fireEvent.click(screen.getByRole('radio', { name: 'Write my own answer' }));
+    expect(p.onClear).not.toHaveBeenCalled();
   });
 
   it('has no Prev, Skip or Next of its own: the deck footer carries them', () => {
