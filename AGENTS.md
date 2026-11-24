@@ -2863,7 +2863,10 @@ markers again from the saved text, rechecks which are copyable and have their wo
 and writes `buildResumedDecisionsPrompt` (`src/lib/agent-prompts.ts`) to the clipboard.
 It toasts `Copied N decisions. Paste them into your agent.` and shows `Copied N · <time>`
 on the summary, which stays open. A failed save or clipboard write toasts an error and
-copies nothing. Copy writes nothing to the file and is not a delivery: no `sentAt`, no
+copies nothing. Two refusals toast an error and copy nothing: `Couldn't copy: none of
+these decisions is ready to copy any more.` (every card stopped being copyable while the
+copy waited) and `Couldn't copy: N answers need your words.` (`1 answer needs` for one).
+Copy writes nothing to the file and is not a delivery: no `sentAt`, no
 compaction, no `Sent to` line. The prompt carries the file path and, per card, its ID,
 anchor, question, why, options with details, the suggestion and its `unless`, cites, the
 verdict and the note. It tells the agent to act only on the listed decision IDs in this

@@ -468,6 +468,9 @@ describe('buildResumedDecisionsPrompt', () => {
     ]) {
       expect(prompt).toContain(s);
     }
+    expect(prompt).toContain('- My note: go with it');
+    expect(prompt).toContain('- My answer: use 30 seconds flat');
+    expect(prompt).toContain('- My question: what about idempotency?');
   });
 
   it('carries the rules', () => {

@@ -280,7 +280,9 @@ function describeResumedDecision(c: MdComment & { decision: DecisionSpec }): str
           ? 'my own answer (final, apply it as written)'
           : `picked ${label ? `"${label}" ` : 'the option at '}(index ${verdict.option} in the marker)`;
     lines.push(`- My verdict: ${kind}`);
-    if (note) lines.push(`- My note: ${note}`);
+    const noteLabel =
+      'discuss' in verdict ? 'My question' : 'own' in verdict ? 'My answer' : 'My note';
+    if (note) lines.push(`- ${noteLabel}: ${note}`);
   }
   return lines.join('\n');
 }

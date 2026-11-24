@@ -1005,7 +1005,8 @@ test.describe('Focus', () => {
       const field = page.locator('[data-decision-note]');
       await field.fill(note);
       await expect(field).toBeFocused();
-      // Next on the last card, by its key, so no blur saves the note for us.
+      // Next on the last card, by its key, so no blur saves the note: the note is
+      // committed when the summary opens.
       await page.keyboard.press(withMod('Enter'));
       await expect(page.locator('[data-focus-summary]')).toBeVisible();
     }
