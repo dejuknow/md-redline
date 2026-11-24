@@ -44,6 +44,23 @@ function deckOf(decisions: MdComment[], removedIds: string[] = [], askId = 'ask_
   };
 }
 
+function resumedDeckOf(decisions: MdComment[]) {
+  return {
+    kind: 'resumed' as const,
+    filePath: '/spec.md',
+    ids: decisions.map((d) => d.id),
+    decisions,
+    removedIds: [] as [],
+    answeredCount: decisions.filter((d) => (d.replies ?? []).some((r) => r.verdict)).length,
+    askId: 'resumed:/spec.md:1',
+  };
+}
+
+/** An ended review's marker: nobody is waiting on it. */
+function ended(m: MdComment): MdComment {
+  return { ...m, expectsReply: false };
+}
+
 function props(over: Partial<React.ComponentProps<typeof FocusDeck>> = {}) {
   return {
     deck: deckOf([
@@ -571,5 +588,95 @@ describe('FocusDeck send integrity', () => {
         '5 unanswered will be reported as skipped, including 5 that block launch: "Q a", "Q b", "Q c", and 2 more',
       ),
     ).toBeInTheDocument();
+  });
+
+  describe('resumed deck', () => {
+    function mixed() {
+      const agentReply = {
+        id: 'ra',
+        text: 'Here is my take',
+        author: 'Claude',
+        timestamp: 't',
+      };
+      const c2 = ended(decision('c2', 'blocks', { discuss: true }));
+      c2.replies = [...(c2.replies ?? []), agentReply];
+      return [
+        ended(decision('c1', 'blocks', { option: 0, label: 'Keep' })),
+        c2,
+        ended(decision('c3', 'shapes', { discuss: true }, {}, 'what about X?')),
+        ended(decision('c4', 'minor')),
+      ];
+    }
+
+    it('copies instead of sending, counting only copyable answers', async () => {
+      const onCopy = vi.fn().mockResolvedValue(2);
+      render(
+        <FocusDeck {...props({ deck: resumedDeckOf(mixed()), onCopy, initialSummary: true })} />,
+      );
+      const btn = screen.getByRole('button', { name: 'Copy 2 decisions for an agent' });
+      expect(document.querySelector('[data-focus-send]')).toBeNull();
+      fireEvent.click(btn);
+      await waitFor(() => expect(document.querySelector('[data-focus-copied]')).toBeTruthy());
+      expect(onCopy).toHaveBeenCalledTimes(1);
+      expect(document.querySelector('[data-focus-copied]')!.textContent).toMatch(/^Copied 2 · /);
+    });
+
+    it('disables the copy while an own answer has no note', () => {
+      const d = ended(decision('c1', 'blocks', { own: true }, {}, ''));
+      render(<FocusDeck {...props({ deck: resumedDeckOf([d]), initialSummary: true })} />);
+      expect(screen.getByRole('button', { name: /^Copy 1 decision for an agent$/ })).toBeDisabled();
+    });
+
+    it('opens on initialCardId', () => {
+      render(<FocusDeck {...props({ deck: resumedDeckOf(mixed()), initialCardId: 'c3' })} />);
+      expect(screen.getByRole('heading', { name: 'Q c3' })).toBeInTheDocument();
+    });
+
+    it('commits the note before the summary shows (Next on the last card, progress button)', () => {
+      const commit = vi.fn();
+      const ref = { current: commit as (() => void) | null };
+      const d = ended(decision('c1', 'blocks', { option: 0, label: 'Keep' }));
+      const { unmount } = render(
+        <FocusDeck {...props({ deck: resumedDeckOf([d]), noteCommitRef: ref })} />,
+      );
+      // The card sets the ref on mount; keep a spy in front of it.
+      const real = ref.current;
+      const spy = vi.fn(() => real?.());
+      ref.current = spy;
+      fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('focus-summary')).toBeInTheDocument();
+      unmount();
+
+      const ref2 = { current: null as (() => void) | null };
+      render(<FocusDeck {...props({ deck: resumedDeckOf([d]), noteCommitRef: ref2 })} />);
+      const spy2 = vi.fn(() => undefined);
+      ref2.current = spy2;
+      fireEvent.click(screen.getByTestId('focus-progress'));
+      expect(spy2).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('focus-summary')).toBeInTheDocument();
+    });
+
+    it('survives the deck shrinking under the cursor', () => {
+      const cards = [
+        ended(decision('c1', 'blocks')),
+        ended(decision('c2', 'blocks')),
+        ended(decision('c3', 'blocks')),
+      ];
+      const { rerender } = render(
+        <FocusDeck {...props({ deck: resumedDeckOf(cards), initialCardId: 'c3' })} />,
+      );
+      expect(screen.getByRole('heading', { name: 'Q c3' })).toBeInTheDocument();
+      rerender(
+        <FocusDeck {...props({ deck: resumedDeckOf(cards.slice(0, 2)), initialCardId: 'c3' })} />,
+      );
+      expect(screen.getByRole('heading', { name: 'Q c2' })).toBeInTheDocument();
+    });
+  });
+
+  it('a live deck still shows Send N decisions on the summary', () => {
+    render(<FocusDeck {...props({ initialSummary: true })} />);
+    expect(screen.getByRole('button', { name: 'Send 1 decision' })).toBeInTheDocument();
+    expect(document.querySelector('[data-focus-copy]')).toBeNull();
   });
 });

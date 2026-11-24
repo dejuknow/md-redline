@@ -9,8 +9,9 @@ import {
 } from 'react';
 import type { MdComment, DecisionSpec, DecisionStakes } from '../types';
 import { decisionVerdict, isDecision, verdictLabel, verdictNeedsNote } from '../types';
-import { STAKES_LABEL } from '../lib/decisions';
-import type { FocusDeck as Deck, SendResult } from '../hooks/useFocusDeck';
+import { STAKES_LABEL, isCopyable } from '../lib/decisions';
+import { timeAgo } from '../lib/time-ago';
+import type { AnyDeck as Deck, SendResult } from '../hooks/useFocusDeck';
 import type { ShowToast } from '../hooks/useToast';
 import { DecisionCard } from './DecisionCard';
 
@@ -47,6 +48,10 @@ export interface FocusDeckProps {
   summaryRequest?: number;
   /** Handed to the shown card, which sets it to the commit of its note. */
   noteCommitRef?: MutableRefObject<(() => void) | null>;
+  /** Resumed deck: copies the answers for an agent; how many, or null on failure. */
+  onCopy?: () => Promise<number | null>;
+  /** Start on this card when it is in the deck. */
+  initialCardId?: string;
 }
 
 const FOOTER_QUIET =
@@ -111,7 +116,10 @@ export function FocusDeck({
   initialSummary = false,
   summaryRequest = 0,
   noteCommitRef,
+  onCopy,
+  initialCardId,
 }: FocusDeckProps) {
+  const resumed = deck.kind === 'resumed';
   // Skipped ids go to the end, in the order they were skipped.
   const [skipped, setSkipped] = useState<string[]>([]);
   const ordered = useMemo(() => {
@@ -127,14 +135,23 @@ export function FocusDeck({
     0,
     ordered.findIndex((d) => decisionVerdict(d) === null),
   );
-  const [cursor, setCursor] = useState(firstUnanswered);
+  const [cursor, setCursor] = useState(() => {
+    const at = initialCardId ? ordered.findIndex((d) => d.id === initialCardId) : -1;
+    return at >= 0 ? at : firstUnanswered;
+  });
   const [summary, setSummary] = useState(initialSummary);
+  // The summary unmounts the shown card and clears its ref, so its note is
+  // committed first, whichever way the reader gets there.
+  const openSummary = useCallback(() => {
+    noteCommitRef?.current?.();
+    setSummary(true);
+  }, [noteCommitRef]);
   const seenSummaryRequest = useRef(summaryRequest);
   useEffect(() => {
     if (summaryRequest === seenSummaryRequest.current) return;
     seenSummaryRequest.current = summaryRequest;
-    setSummary(true);
-  }, [summaryRequest]);
+    openSummary();
+  }, [summaryRequest, openSummary]);
   const [confirming, setConfirming] = useState(false);
   // The confirm belongs to the summary it was opened on: leaving the summary
   // drops it, so it is never answered against cards changed since.
@@ -142,10 +159,12 @@ export function FocusDeck({
     if (!summary) setConfirming(false);
   }, [summary]);
   const [sending, setSending] = useState(false);
+  const [copying, setCopying] = useState(false);
+  const [copied, setCopied] = useState<{ n: number; at: string } | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   // Picks, notes and navigation stop while a send is in flight, so what is
   // sent is what the reader saw when they pressed Send.
-  const frozen = sending || frozenOutside;
+  const frozen = sending || copying || frozenOutside;
 
   const total = ordered.length;
   const safeCursor = Math.min(cursor, Math.max(0, total - 1));
@@ -179,9 +198,9 @@ export function FocusDeck({
   // view (card, compact card, summary) calls it.
   const next = useCallback(() => {
     if (frozen) return;
-    if (safeCursor >= total - 1) setSummary(true);
+    if (safeCursor >= total - 1) openSummary();
     else setCursor(safeCursor + 1);
-  }, [frozen, safeCursor, total]);
+  }, [frozen, safeCursor, total, openSummary]);
   const prev = useCallback(() => {
     if (frozen) return;
     if (summary) setSummary(false);
@@ -308,6 +327,19 @@ export function FocusDeck({
     .map((d) => d.text);
   const showFooter = !!current && !summary && !fullDocument;
 
+  const copyCount = resumed ? ordered.filter((d) => isCopyable(d)).length : 0;
+  const copyLabel = `Copy ${copyCount} decision${copyCount === 1 ? '' : 's'} for an agent`;
+  const doCopy = async () => {
+    if (frozen || copyCount === 0 || missingNotes > 0 || !onCopy) return;
+    setCopying(true);
+    try {
+      const n = await onCopy();
+      if (n !== null) setCopied({ n, at: new Date().toISOString() });
+    } finally {
+      setCopying(false);
+    }
+  };
+
   const doSend = async () => {
     // The Send button is held for these too, but a confirm opened before an
     // answer lost its words must not get past it.
@@ -418,7 +450,7 @@ export function FocusDeck({
           type="button"
           data-testid="focus-progress"
           data-focus-progress
-          onClick={() => setSummary(true)}
+          onClick={openSummary}
           disabled={frozen}
           className="flex flex-1 items-center gap-3 text-left hover:text-content"
           title="Open the summary"
@@ -438,7 +470,25 @@ export function FocusDeck({
             {missingNotes === 1 ? '1 answer needs' : `${missingNotes} answers need`} your words
           </span>
         )}
-        {summary && !confirming && (
+        {summary && resumed && (
+          <>
+            {copied && (
+              <span data-focus-copied>
+                Copied {copied.n} · {timeAgo(copied.at)}
+              </span>
+            )}
+            <button
+              type="button"
+              data-focus-copy
+              disabled={frozen || copyCount === 0 || missingNotes > 0}
+              onClick={() => void doCopy()}
+              className="rounded bg-primary px-3 py-1 font-medium text-on-primary disabled:opacity-40"
+            >
+              {copyLabel}
+            </button>
+          </>
+        )}
+        {summary && !resumed && !confirming && (
           <button
             type="button"
             data-focus-send
@@ -449,7 +499,7 @@ export function FocusDeck({
             {sendLabel}
           </button>
         )}
-        {confirming && (
+        {confirming && !resumed && (
           <span className="flex items-center gap-2">
             <span>
               {deckSize - answered} unanswered will be reported as skipped

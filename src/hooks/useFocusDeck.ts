@@ -13,6 +13,7 @@ export interface PendingDeck {
 }
 
 export interface FocusDeck extends PendingDeck {
+  kind?: 'live';
   agentName: string;
   /** The deck's markers present in the file, in deck order. */
   decisions: MdComment[];
@@ -20,6 +21,24 @@ export interface FocusDeck extends PendingDeck {
   removedIds: string[];
   answeredCount: number;
 }
+
+/**
+ * The decisions an ended review left behind, with no live agent. Its summary
+ * copies the answers instead of sending them.
+ */
+export interface ResumedDeck {
+  kind: 'resumed';
+  filePath: string;
+  /** The current members, in deck order. */
+  ids: string[];
+  decisions: MdComment[];
+  removedIds: [];
+  answeredCount: number;
+  /** `resumed:<filePath>:<n>`: a React key and the shown-deck id, never sent. */
+  askId: string;
+}
+
+export type AnyDeck = FocusDeck | ResumedDeck;
 
 export interface ExpectedAnswer {
   commentId: string;
