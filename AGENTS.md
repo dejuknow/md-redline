@@ -279,13 +279,10 @@ chooses, not about every byte that can reach disk during a request.
   ask or deck is already pending or reserved on the session, or when `/agent-comments` holds the
   slot), and a close that lands mid-write is held until the deck is committed. A failed
   anchor writes nothing at all (single file, so the whole deck is one write, never a partial
-  deck). Before inserting, it removes decision markers left by dead decks on that file (a
-  `decision` object, no verdict, not sent, not a live ask's marker; one with replies is kept as a
-  plain comment instead). A marker whose `sessionId` this store has never seen that still has
-  `expectsReply` is kept, since it may be another mdr server's live deck on the same file; once
-  its flag is cleared it counts as dead). 201 `{ askId, commentIds, warnings,
-  superseded }`; `superseded` counts the markers removed or stripped (nonzero also adds a warning),
-  and `warnings` names any `cites[].anchor` not found in
+  deck). A new deck leaves every earlier deck's markers as
+  they are (answered, unanswered or replied), so the reader can resume them later. 201 `{ askId,
+  commentIds, warnings, superseded }`; `superseded` is always 0 (kept for compatibility), and
+  `warnings` names any `cites[].anchor` not found in
   the document (the citation is dropped, the decision is still written). Answers 403 while the
   `enableFocus` setting is off.
 - `POST /api/review-sessions/:id/decisions/send`: sends the deck's verdicts back to the agent, the

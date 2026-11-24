@@ -285,7 +285,6 @@ export function registerFocusRoutes(
       const failed: number[] = [];
       const questions: AskQuestion[] = [];
       const inserted: string[] = [];
-      let superseded = 0;
       let closedFirst = false;
       try {
         await transformFile(filePath, (current) => {
@@ -295,34 +294,11 @@ export function registerFocusRoutes(
           failed.length = 0;
           questions.length = 0;
           inserted.length = 0;
-          superseded = 0;
           const clean = parseComments(current).cleanMarkdown;
           const plain = stripInlineFormatting(clean).plain;
-          // Decisions left by an earlier deck that nothing is waiting on are
-          // swept in the same write as the new deck, so a failed post removes
-          // nothing. Liveness is read here, under the lock.
-          const live = reviewSessions.liveAskCommentIds();
-          let next = transformCommentMarkers(current, (cm) => {
-            if (!cm?.id || !cm.decision || typeof cm.decision !== 'object') return { type: 'keep' };
-            if (live.has(cm.id) || decisionVerdict(cm) || cm.decision.sentAt)
-              return { type: 'keep' };
-            // A marker from a session this store has never seen may belong to
-            // another mdr server process on the same file. While it still
-            // expects a reply it may be that server's live deck: keep it. Once
-            // the flag is cleared the deck is dead, so it can go.
-            if (
-              cm.expectsReply === true &&
-              !(typeof cm.sessionId === 'string' && reviewSessions.knowsSession(cm.sessionId))
-            )
-              return { type: 'keep' };
-            superseded++;
-            if ((cm.replies ?? []).length === 0) return { type: 'remove' };
-            // A thread someone replied on stays, as an ordinary comment.
-            const rest = { ...cm };
-            delete rest.decision;
-            delete rest.expectsReply;
-            return { type: 'replace', comment: rest };
-          });
+          // Markers from earlier decks are left as they are, so the reader can
+          // resume them later.
+          let next = current;
           for (const { d, i } of ordered) {
             const cites = (d.cites ?? []).filter((cite, j) => {
               const ok = clean.includes(cite.anchor) || plain.includes(cite.anchor);
@@ -392,8 +368,6 @@ export function registerFocusRoutes(
           400,
         );
       }
-      if (superseded > 0)
-        warnings.push(`removed ${superseded} unanswered decisions from an earlier deck`);
       notifyFileChanged(filePath);
       reviewSessions.recordAgentComments(id, questions.length);
 
@@ -419,7 +393,7 @@ export function registerFocusRoutes(
       // ask registered, as /agent-comments does, so a rolled-back deck cannot
       // lock in its name. The banner reads the name from the session.
       reviewSessions.recordAgentAuthor(id, author);
-      return c.json({ askId, commentIds: inserted, warnings, superseded }, 201);
+      return c.json({ askId, commentIds: inserted, warnings, superseded: 0 }, 201);
     }
   });
 

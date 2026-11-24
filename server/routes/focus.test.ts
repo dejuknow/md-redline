@@ -311,7 +311,7 @@ describe('POST /focus cites', () => {
   });
 });
 
-describe('POST /focus supersede', () => {
+describe('POST /focus keeps earlier decks', () => {
   const spec = (over: Record<string, unknown> = {}) => ({
     why: 'w',
     stakes: 'minor' as const,
@@ -345,46 +345,15 @@ describe('POST /focus supersede', () => {
     } as never);
   }
 
-  it('removes only ended unanswered decisions (all four marker kinds)', async () => {
-    const { reviewSessions, filePath, otherId, post } = await twoSessions();
+  it('leaves every earlier marker byte for byte and reports nothing superseded', async () => {
+    const { filePath, post } = await twoSessions();
     let md = await readFile(filePath, 'utf8');
-    // 1. ended deck, never answered: no verdict, no replies, flag cleared.
+    // Ended unanswered, ended answered, ended with replies, unknown session
+    // with the flag cleared.
     md = put(md, 'ended', 'Ended?', { decision: spec() }, 'cap is 3 seats');
-    // 2. live deck from another session: its ask is pending and the flag is set.
-    md = put(md, 'live', 'Live?', { decision: spec(), expectsReply: true, sessionId: otherId });
-    // 3. legacy marker whose flag was cleared while its ask stays live.
-    md = put(md, 'legacy', 'Legacy?', { decision: spec() }, 'Invites are optional');
-    // 4. answered decision on an ended deck.
     md = put(md, 'answered', 'Answered?', { decision: spec() }, 'Spec');
     md = setVerdict(md, 'answered', { option: 0, label: 'A' }, '');
-    await writeFile(filePath, md, 'utf8');
-    reviewSessions.recordAgentComments(otherId, 2);
-    reviewSessions.addAsk(
-      otherId,
-      ['live', 'legacy'].map((commentId) => ({ commentId, filePath, anchor: 'x', text: 'q' })),
-      'focus',
-    );
-
-    const res = await post({ filePath, decisions: [d({ anchor: 'Billing is monthly' })] });
-    expect(res.status).toBe(201);
-    const body = (await res.json()) as { superseded: number; warnings: string[] };
-    expect(body.superseded).toBe(1);
-    expect(body.warnings).toContain('removed 1 unanswered decisions from an earlier deck');
-    const ids = parseComments(await readFile(filePath, 'utf8')).comments.map((c) => c.id);
-    expect(ids).not.toContain('ended');
-    expect(ids).toEqual(expect.arrayContaining(['live', 'legacy', 'answered']));
-  });
-
-  it('keeps a replied decision as an ordinary comment', async () => {
-    const { filePath, post, sessionId } = await setup();
-    let md = await readFile(filePath, 'utf8');
-    md = put(
-      md,
-      'replied',
-      'Ended?',
-      { decision: spec(), expectsReply: true, sessionId },
-      'cap is 3 seats',
-    );
+    md = put(md, 'replied', 'Replied?', { decision: spec() }, 'Invites are optional');
     md = transformCommentMarkers(md, (cm) =>
       cm?.id === 'replied'
         ? {
@@ -404,16 +373,20 @@ describe('POST /focus supersede', () => {
           }
         : { type: 'keep' },
     );
+    md = put(md, 'gone', 'Gone?', { decision: spec(), sessionId: 'rev_gone' }, 'Billing is');
     await writeFile(filePath, md, 'utf8');
-    const res = await post({ filePath, decisions: [d({ anchor: 'Invites are optional' })] });
+    const before = parseComments(md).comments;
+
+    const res = await post({ filePath, decisions: [d({ anchor: 'Billing is monthly' })] });
     expect(res.status).toBe(201);
-    expect(((await res.json()) as { superseded: number }).superseded).toBe(1);
-    const kept = parseComments(await readFile(filePath, 'utf8')).comments.find(
-      (c) => c.id === 'replied',
-    )!;
-    expect(kept.decision).toBeUndefined();
-    expect(kept.expectsReply).toBeUndefined();
-    expect(kept.replies).toHaveLength(1);
+    const body = (await res.json()) as { superseded: number; warnings: string[] };
+    expect(body.superseded).toBe(0);
+    expect(body.warnings.some((w) => w.includes('earlier deck'))).toBe(false);
+    const after = parseComments(await readFile(filePath, 'utf8')).comments;
+    for (const old of before) {
+      expect(after.find((c) => c.id === old.id)).toEqual(old);
+    }
+    expect(after).toHaveLength(before.length + 1);
   });
 
   it('keeps an unanswered decision from an unknown session that still expects a reply', async () => {
@@ -432,18 +405,6 @@ describe('POST /focus supersede', () => {
     expect(((await res.json()) as { superseded: number }).superseded).toBe(0);
     expect(parseComments(await readFile(filePath, 'utf8')).comments.map((c) => c.id)).toContain(
       'foreign',
-    );
-  });
-
-  it('supersedes a decision from an unknown session once it no longer expects a reply', async () => {
-    const { filePath, post } = await setup();
-    let md = await readFile(filePath, 'utf8');
-    md = put(md, 'dead', 'Dead?', { decision: spec(), sessionId: 'rev_gone' }, 'cap is 3 seats');
-    await writeFile(filePath, md, 'utf8');
-    const res = await post({ filePath, decisions: [d({ anchor: 'Invites are optional' })] });
-    expect(((await res.json()) as { superseded: number }).superseded).toBe(1);
-    expect(parseComments(await readFile(filePath, 'utf8')).comments.map((c) => c.id)).not.toContain(
-      'dead',
     );
   });
 
