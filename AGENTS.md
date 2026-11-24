@@ -2788,11 +2788,14 @@ ignores every key as well.
 
 **Summary and send.** The summary is the only place a deck is sent from.
 Pressing Next on the last card, clicking the progress bar (`data-focus-progress`,
-"k / n answered"), the banner's **Review and send**, or the palette's **Critique:
+"k / n answered", then one segment per stakes tier, `data-focus-progress-tier`, sized
+by the tier's share of the deck and labeled `<tier> done/total`; a tier with no cards
+has no segment), the banner's **Review and send**, or the palette's **Critique:
 review and send** opens it (`data-focus-summary`; from outside the deck it opens
 the deck on its summary, or jumps an already open deck there without losing its
 skips; a note still in the focused field is committed first): every card
-grouped by stakes tier, each row clickable to reopen that card, plus a line
+grouped by stakes tier (each heading, `data-focus-summary-tier`, adds `· K unanswered`
+while any are), each row clickable to reopen that card, plus a line
 `N of M match the suggestion` (M is the answered cards that had a suggestion;
 hidden when 0). **Send N decisions** (`data-focus-send`, labeled with the
 answered count) sends the deck. It is held while an own answer or a question has no words
