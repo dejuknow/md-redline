@@ -1032,6 +1032,25 @@ test.describe('Focus', () => {
       expect(disk).not.toContain('sentAt');
     });
 
+    test('leaving the deck by a pane key keeps a note being typed', async ({
+      page,
+      request,
+      baseURL,
+    }) => {
+      const { file } = await endedDeck(page, request, baseURL!);
+      await railCard(page, 'Rename the doc?')
+        .getByRole('button', { name: 'Resume critique' })
+        .click();
+      await expect(page.getByRole('heading', { name: 'Rename the doc?' })).toBeVisible();
+      await page.keyboard.press('a');
+      const field = page.locator('[data-decision-note]');
+      await field.fill('typed then left');
+      await expect(field).toBeFocused();
+      await page.keyboard.press(withMod('b'));
+      await expect(page.locator('[data-focus-deck]')).toBeHidden();
+      await expect.poll(() => readFileSync(file, 'utf8')).toContain('typed then left');
+    });
+
     test('copy waits for the save', async ({ page, request, baseURL }) => {
       const { file } = await endedDeck(page, request, baseURL!);
       let holding = false;

@@ -534,7 +534,13 @@ export default function App() {
     setFocusMode(true);
   }, [explorerVisible, sidebarVisible, setExplorerVisible, setSidebarVisible]);
 
+  // Set by the card Focus shows to the commit of its note field: the same
+  // write as leaving the field. Every send runs it first, so a note still
+  // being typed goes out with its verdict instead of being lost.
+  const focusNoteCommitRef = useRef<(() => void) | null>(null);
   const exitFocusMode = useCallback(() => {
+    // A note still in the shown card's field is saved before the card goes.
+    focusNoteCommitRef.current?.();
     // The pane toggles (Cmd+B, Cmd+\) route through here, and a deck cannot
     // outlive the focus mode it sits in.
     setFocusDeckOpen(false);
@@ -558,6 +564,7 @@ export default function App() {
   }, [focusMode, enterFocusMode]);
 
   const exitFocusDeck = useCallback(() => {
+    focusNoteCommitRef.current?.();
     setFocusDeckOpen(false);
     setFocusSessionId(null);
     setResumedDeck(null);
@@ -1794,6 +1801,8 @@ export default function App() {
   // (the server's ask names it; a session can review more than one file).
   const requestEnterFocusDeck = useCallback(
     (sessionId: string, onSummary = false) => {
+      // Opening another deck replaces the one showing: save its note first.
+      focusNoteCommitRef.current?.();
       setResumedDeck(null);
       setFocusSessionId(sessionId);
       setFocusInitialSummary(onSummary);
@@ -1926,10 +1935,6 @@ export default function App() {
     [exitFocusDeck, refreshReviewSessions, refreshPendingDecks, showToast],
   );
 
-  // Set by the card Focus shows to the commit of its note field: the same
-  // write as leaving the field. Every send runs it first, so a note still
-  // being typed goes out with its verdict instead of being lost.
-  const focusNoteCommitRef = useRef<(() => void) | null>(null);
   // When this window last sent a deck. The send rewrites the file (sent
   // markers are compacted), and the watcher reports that write like anyone
   // else's: its "N resolved, N addressed externally" toast would land on top

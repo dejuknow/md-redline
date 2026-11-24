@@ -322,7 +322,7 @@ ${decisions.map(describeResumedDecision).join('\n\n')}
 Act only on the listed decision IDs in this file: ${ids}. Leave every other marker as it is. The one exception is when your edit rewrites text another marker points at: then update that marker's \`anchor\` as "Keeping anchors valid" above describes, and change nothing else in it.
 
 1. Read ${filePath} and find the \`<!-- @comment{...} -->\` marker for each listed ID.
-2. Before acting on a card, check that its marker still exists, still has a \`decision\` object, is not resolved, and carries the same verdict and note as listed above. If any of that no longer holds, skip the card and report it to me.
+2. Before acting on a card, check that its marker still exists, still has a \`decision\` object, is not resolved, and carries the same verdict and note as listed above. If any of that no longer holds, skip the card and report it to me. Do this check again immediately before you write each card, not only once at the start. For a Discuss card, also skip it and report it if it already has a reply after my question from anyone other than me (a reply whose \`agent\` is not \`false\`), because another agent has already answered it.
 3. If my verdict is an option or my own answer: apply it to the document, append a reply to the marker's \`replies\` array that says what changed, and set \`"status":"resolved"\` on that marker.
 4. If my verdict is Discuss: append a reply that answers my question, and leave the marker open so I can make the final decision.
 5. ${REPLY_STEP} Do not set \`"agent": false\` on your replies.

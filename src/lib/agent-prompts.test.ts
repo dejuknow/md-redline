@@ -492,6 +492,12 @@ describe('buildResumedDecisionsPrompt', () => {
     }
   });
 
+  it('rechecks before writing and skips a Discuss another agent answered', () => {
+    expect(prompt).toContain('immediately before you write each card');
+    expect(prompt).toContain('already has a reply after my question');
+    expect(prompt).toContain('a reply whose `agent` is not `false`');
+  });
+
   it('names the picked and suggested option by label and 0-based index', () => {
     expect(prompt).toContain('picked "Retry twice" (index 0 in the marker)');
     expect(prompt).toContain('Suggested: "Retry twice" (index 0 in the marker)');
