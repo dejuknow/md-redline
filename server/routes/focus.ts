@@ -28,6 +28,7 @@ import {
   decisionVerdict,
   getEffectiveStatus,
   verdictLabel,
+  verdictNeedsNote,
   isDecision,
   type DecisionSpec,
   type DecisionStakes,
@@ -176,11 +177,22 @@ export function buildDecidedResult(
     const v = decisionVerdict(marker);
     if (!v) return { commentId: q.commentId, question: q.text, verdict: { skipped: true } };
     const note = v.note.trim().length > 0 ? { note: v.note } : {};
+    const suggested = marker.decision.suggested;
     if ('discuss' in v.verdict) {
       return { commentId: q.commentId, question: q.text, verdict: { discuss: true }, ...note };
     }
+    if ('own' in v.verdict) {
+      return {
+        commentId: q.commentId,
+        question: q.text,
+        verdict: { own: true },
+        ...note,
+        // The reader wrote their own answer instead of any option, the
+        // suggested one included.
+        ...(suggested !== undefined ? { matchesSuggestion: false } : {}),
+      };
+    }
     const label = verdictLabel(v.verdict, marker.decision) ?? '';
-    const suggested = marker.decision.suggested;
     return {
       commentId: q.commentId,
       question: q.text,
@@ -542,7 +554,8 @@ function parseVerdict(v: unknown): Verdict | null | undefined {
   if (v === null) return null;
   if (typeof v !== 'object') return undefined;
   const o = v as Record<string, unknown>;
-  if (o.discuss === true && o.option === undefined) return { discuss: true };
+  if (o.discuss === true && o.option === undefined && o.own === undefined) return { discuss: true };
+  if (o.own === true && o.option === undefined && o.discuss === undefined) return { own: true };
   if (Number.isInteger(o.option) && (o.option as number) >= 0) {
     if (o.label !== undefined && typeof o.label !== 'string') return undefined;
     return { option: o.option as number, label: (o.label as string | undefined) ?? '' };
@@ -570,7 +583,12 @@ function parseExpected(raw: unknown, ask: PendingAsk): ExpectedAnswer[] | string
     if (verdict === undefined) return `expected[${i}].verdict must be a verdict or null`;
     if (e.note !== undefined && typeof e.note !== 'string')
       return `expected[${i}].note must be a string`;
-    out.push({ commentId: e.commentId, verdict, note: (e.note as string | undefined) ?? '' });
+    const note = (e.note as string | undefined) ?? '';
+    // Discuss and an own answer are their note: without one the agent gets
+    // a verdict that says nothing.
+    if (verdict !== null && verdictNeedsNote(verdict) && note.trim().length === 0)
+      return 'every Discuss and own answer needs a note';
+    out.push({ commentId: e.commentId, verdict, note });
   }
   for (const id of ids) if (!seen.has(id)) return `expected is missing commentId ${id}`;
   if (out.every((e) => e.verdict === null)) return 'nothing to send';
@@ -591,6 +609,8 @@ function matchesDisk(expected: ExpectedAnswer[], comments: MdComment[]): boolean
     if (e.note.trim() !== disk.note.trim()) return false;
     if ('discuss' in e.verdict || 'discuss' in disk.verdict)
       return 'discuss' in e.verdict && 'discuss' in disk.verdict;
+    if ('own' in e.verdict || 'own' in disk.verdict)
+      return 'own' in e.verdict && 'own' in disk.verdict;
     const spec = (marker as MdComment & { decision: DecisionSpec }).decision;
     return (
       e.verdict.option === disk.verdict.option &&

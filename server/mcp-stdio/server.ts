@@ -334,14 +334,17 @@ export const MDR_TOOLS = [
       'their verdicts. Use this when the user asks you to triage a long document or find the decisions they need to make ' +
       '(a PRD, a spec, a plan) so they can decide without reading ' +
       'every sentence. Read the file first, then post one decision per card: a question a reader ' +
-      'can answer without reading the whole document, 2 to 4 options that are genuinely different, ' +
+      'can answer without reading the whole document, 2 to 4 options that are genuinely different ' +
+      '(when the document already states the current behavior and keeping it is a real choice, make ' +
+      '"Keep current behavior" one of them), ' +
       "a suggested option only when you have a reason (put the reason in that option's detail), a " +
       '"why" written for someone who has not read the section, and honest stakes (most decisions ' +
       'are not "blocks"). Set each decision\'s anchor to the exact text it is about; "cites" may name other ' +
       'passages it rests on (at most 5). A suggested option also needs "unless": what would make it the wrong call. At most 30 decisions per deck. The user sees the cards one at a time in ' +
-      'md-redline and sends the whole deck at once; the result lists each verdict (an option, Discuss ' +
-      'with a note, or skipped). Only one deck or mdr_ask can be pending per session. Answered ' +
-      'decisions are resolved in the file. Answer each Discuss verdict after this call with mdr_ask, ' +
+      'md-redline and sends the whole deck at once; the result lists each verdict (an option, an own ' +
+      "answer in the reader's words, Discuss with a note, or skipped). Only one deck or mdr_ask can be " +
+      'pending per session. Answered decisions are resolved in the file. An own answer is final: apply ' +
+      'it as written. Answer each Discuss verdict after this call with mdr_ask, ' +
       "passing that decision's commentId and the returned Session ID.",
     inputSchema: {
       type: 'object',

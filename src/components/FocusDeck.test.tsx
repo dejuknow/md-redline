@@ -11,8 +11,9 @@ afterEach(() => cleanup());
 function decision(
   id: string,
   stakes: 'blocks' | 'shapes' | 'minor',
-  answered?: { option: number; label: string } | { discuss: true },
+  answered?: { option: number; label: string } | { discuss: true } | { own: true },
   extra: Partial<DecisionSpec> = {},
+  note = 'n',
 ): MdComment {
   return {
     id,
@@ -25,7 +26,7 @@ function decision(
     sessionId: 's1',
     decision: { why: 'w', stakes, options: [{ label: 'Keep' }, { label: 'Raise' }], ...extra },
     replies: answered
-      ? [{ id: 'r' + id, text: 'n', author: 'U', timestamp: 't', verdict: answered }]
+      ? [{ id: 'r' + id, text: note, author: 'U', timestamp: 't', verdict: answered }]
       : [],
   };
 }
@@ -55,6 +56,8 @@ function props(over: Partial<React.ComponentProps<typeof FocusDeck>> = {}) {
     onShowDecision: vi.fn(),
     onPick: vi.fn(),
     onDiscuss: vi.fn(),
+    onOwn: vi.fn(),
+    onClear: vi.fn(),
     onSend: vi.fn().mockResolvedValue({ ok: true, decided: 2, skipped: 1 }),
     onSent: vi.fn(),
     onExit: vi.fn(),
@@ -108,22 +111,56 @@ describe('FocusDeck', () => {
     expect(screen.getByRole('heading', { name: 'Q d3' })).toBeInTheDocument();
   });
 
-  it('number keys pick, d focuses the note, and picking stays on the card', () => {
+  it('number keys pick, a focuses the note, and picking stays on the card', () => {
     const p = props();
     render(<FocusDeck {...p} />);
     fireEvent.keyDown(document, { key: '2' });
     expect(p.onPick).toHaveBeenCalledWith('d1', 1, 'Raise', '');
     expect(screen.getByRole('heading', { name: 'Q d1' })).toBeInTheDocument();
-    fireEvent.keyDown(document, { key: 'd' });
+    fireEvent.keyDown(document, { key: 'a' });
+    expect(p.onDiscuss).toHaveBeenCalledWith('d1', '');
     expect(screen.getByLabelText('Add a note for the agent')).toHaveFocus();
     // Keys typed into the note are not shortcuts.
     fireEvent.keyDown(screen.getByLabelText('Add a note for the agent'), { key: '1' });
     expect(p.onPick).toHaveBeenCalledTimes(1);
   });
 
+  it('w records an own answer', () => {
+    const p = props();
+    render(<FocusDeck {...p} />);
+    fireEvent.keyDown(document, { key: 'w' });
+    expect(p.onOwn).toHaveBeenCalledWith('d1', '');
+  });
+
+  it('Decide later is off on an answered card, key included', () => {
+    const p = props();
+    render(<FocusDeck {...p} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    expect(screen.getByRole('heading', { name: 'Q d2' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Decide later' })).toBeDisabled();
+    fireEvent.keyDown(document, { key: 's' });
+    expect(screen.getByRole('heading', { name: 'Q d2' })).toBeInTheDocument();
+  });
+
+  it('holds Send while an own answer or a question has no words', () => {
+    const p = props({
+      deck: deckOf([
+        decision('d1', 'blocks', { own: true }, {}, ''),
+        decision('d2', 'shapes', { option: 1, label: 'Raise' }),
+      ]),
+      initialSummary: true,
+    });
+    render(<FocusDeck {...p} />);
+    expect(screen.getByText('1 answer needs your words')).toBeInTheDocument();
+    expect(screen.getByTestId('focus-summary-row-d1')).toHaveTextContent(
+      'Own answer · needs your words',
+    );
+    expect(screen.getByRole('button', { name: 'Send 2 decisions' })).toBeDisabled();
+  });
+
   it('Skip moves the card to the end and marks it', () => {
     render(<FocusDeck {...props()} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Skip' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Decide later' }));
     expect(screen.getByRole('heading', { name: 'Q d2' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Next' }));
     fireEvent.click(screen.getByRole('button', { name: 'Next' }));
@@ -334,7 +371,7 @@ describe('FocusDeck send integrity', () => {
   it('resets its cursor, skips and drafts for a new askId', () => {
     const p = props();
     const { rerender } = render(<FocusDeck key="ask_1" {...p} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Skip' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Decide later' }));
     expect(screen.getByRole('heading', { name: 'Q d2' })).toBeInTheDocument();
     const next = deckOf([decision('d1', 'blocks'), decision('d3', 'minor')], [], 'ask_2');
     rerender(<FocusDeck key="ask_2" {...p} deck={next} />);
@@ -400,7 +437,7 @@ describe('FocusDeck send integrity', () => {
     const next = screen.getByRole('button', { name: 'Next' });
     const progress = screen.getByTestId('focus-progress');
     expect(scroll.contains(next)).toBe(false);
-    expect(scroll.contains(screen.getByRole('button', { name: 'Skip' }))).toBe(false);
+    expect(scroll.contains(screen.getByRole('button', { name: 'Decide later' }))).toBe(false);
     expect(scroll.contains(screen.getByRole('button', { name: 'Prev' }))).toBe(false);
     expect(next.compareDocumentPosition(progress) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Prev' })).toBeDisabled();

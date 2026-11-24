@@ -46,7 +46,9 @@ export function DecisionRailCard({
   const answer = v
     ? 'option' in v.verdict
       ? (verdictLabel(v.verdict, comment.decision) ?? 'Option')
-      : 'Discuss'
+      : 'own' in v.verdict
+        ? 'Own answer'
+        : 'Ask before deciding'
     : null;
   const thread = (comment.replies ?? []).filter((r) => !r.verdict);
   const sentAgo = state === 'sent' ? timeAgo(comment.decision.sentAt) : null;
@@ -90,9 +92,11 @@ export function DecisionRailCard({
           <p className="text-xs leading-snug text-content-secondary">{v.note}</p>
         ) : (
           v &&
-          'discuss' in v.verdict && (
+          !('option' in v.verdict) && (
             <p className="text-xs text-content-muted">
-              No note: the agent was not told what to answer.
+              {'own' in v.verdict
+                ? 'No words yet: open it in focus to write your answer.'
+                : 'No question yet: open it in focus to write what the agent should answer.'}
             </p>
           )
         )}

@@ -23,6 +23,7 @@ import {
   findNewReplyIds,
   parseComments,
   setVerdict,
+  clearVerdict,
 } from './lib/comment-parser';
 import { findHiddenHtmlComments } from './markdown/pipeline';
 import { getEffectiveStatus, decisionVerdict, isDecision } from './types';
@@ -141,12 +142,19 @@ const NO_UNPAINTED_ANCHORS: ReadonlySet<string> = new Set<string>();
 const FOCUS_NARROW_QUERY = '(max-width: 900px)';
 
 /**
- * How long after the tab opens a deck still counts as the one the tab was
- * opened for. mdr_request_decisions writes the deck and hands the user the URL in the
- * same call, so it lands within a poll or two; a deck arriving later is a
- * second one, and it gets offered rather than thrown over what is on screen.
+ * Whether the reader is in the middle of something a new deck must not take
+ * the screen from: typing in any field, or working in a dialog.
  */
-const FOCUS_AUTO_ENTER_WINDOW_MS = 10_000;
+function readerIsBusy(): boolean {
+  if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return true;
+  const el = document.activeElement;
+  return (
+    el instanceof HTMLInputElement ||
+    el instanceof HTMLTextAreaElement ||
+    el instanceof HTMLSelectElement ||
+    (el instanceof HTMLElement && el.isContentEditable)
+  );
+}
 
 /**
  * The painted highlight for one comment. A mark carries every comment id that
@@ -1756,6 +1764,18 @@ export default function App() {
     },
     [updateAndSave, rawMarkdownRef, author],
   );
+  const handleOwnVerdict = useCallback(
+    (commentId: string, note: string) => {
+      updateAndSave(setVerdict(rawMarkdownRef.current, commentId, { own: true }, note, author));
+    },
+    [updateAndSave, rawMarkdownRef, author],
+  );
+  const handleClearVerdict = useCallback(
+    (commentId: string) => {
+      updateAndSave(clearVerdict(rawMarkdownRef.current, commentId));
+    },
+    [updateAndSave, rawMarkdownRef],
+  );
   // A send can finish after the reader moved to another deck (from a banner
   // row, say). Only the deck the send was for closes, read through a ref so a
   // callback captured before the move does not close the deck shown now.
@@ -1937,37 +1957,46 @@ export default function App() {
   }, []);
 
   // Decision ids the toast below has already announced (or that never
-  // needed announcing because the tab auto-entered them), for the browser
-  // tab's lifetime.
+  // needed announcing because the deck opened straight into its cards), for
+  // the browser tab's lifetime.
   const announcedDecisionIdsRef = useRef<Set<string>>(new Set());
 
-  // When this tab was mounted, so a deck that arrives long after can be told
-  // apart from the one the tab was opened for.
-  const mountedAtRef = useRef(Date.now());
+  // Decks this tab has already opened or offered, by askId, for the tab's
+  // lifetime. A deck is handled once: leaving it never brings it back.
+  const handledDeckAsksRef = useRef<Set<string>>(new Set());
 
-  // A tab opened by mdr_request_decisions (?review=<id> in the URL) lands straight in
-  // Focus. Any other route to a deck (already-open file, banner, rail) is an
-  // explicit click. Two gates keep it to the opening case: the deck has to
-  // belong to the session named in the URL, and it has to show up while the
-  // tab is still opening. Otherwise a later mdr_request_decisions on a tab that
-  // mdr_comment opened would take the layout away from what the user is
-  // reading. It also waits for the file's markers, so the deck opens on its
-  // first card rather than on an empty summary. Its deck's ids are marked
-  // announced first, so the toast effect below never fires for a deck the
-  // tab is opening straight into.
-  const autoEnteredRef = useRef(false);
+  // A new deck opens straight into its cards, switching to its file first,
+  // whether the tab was just opened for it (?review=<id>) or was already open
+  // (the desktop app hands a review to its one window in place, and a reused
+  // session opens nothing at all). "New" is by askId, not by how long the tab
+  // has been open. It waits for the file's markers, so the deck opens on its
+  // first card rather than on an empty summary, and the deck's file has to be
+  // open in a tab, which is what switching to it needs.
+  //
+  // It does not take the screen from a reader who is busy: typing, holding a
+  // selection for a comment, in a dialog, or in another deck. That deck is
+  // offered instead (the toast for the file on screen, and the banner's
+  // Open in focus either way) and waits for the click, even once the reader
+  // is free again. The ids of a deck opened here are marked announced first,
+  // so the toast effect below never fires for it.
+  //
+  // Every deck that is new and loaded is handled in the same pass: the first
+  // opens and the rest are offered. Opening a deck on another file waits a
+  // moment for the switch, and a second deck left unhandled would open over
+  // the first in that gap.
   useEffect(() => {
-    if (autoEnteredRef.current) return;
-    const reviewParam = new URLSearchParams(window.location.search).get('review');
-    if (!reviewParam) return;
-    const deck = pendingDecks.get(reviewParam);
-    if (!deck || deck.filePath !== activeFilePath) return;
-    if (!deck.ids.some((id) => comments.some((c) => c.id === id))) return;
-    if (Date.now() - mountedAtRef.current > FOCUS_AUTO_ENTER_WINDOW_MS) return;
-    autoEnteredRef.current = true;
-    for (const id of deck.ids) announcedDecisionIdsRef.current.add(id);
-    requestEnterFocusDeck(reviewParam);
-  }, [pendingDecks, activeFilePath, comments, requestEnterFocusDeck]);
+    let open: { sessionId: string; ids: string[] } | null = null;
+    for (const [sessionId, deck] of pendingDecks) {
+      if (handledDeckAsksRef.current.has(deck.askId)) continue;
+      const fileComments = commentsByFile.get(deck.filePath);
+      if (!fileComments || !deck.ids.some((id) => fileComments.some((c) => c.id === id))) continue;
+      handledDeckAsksRef.current.add(deck.askId);
+      if (!open) open = { sessionId, ids: deck.ids };
+    }
+    if (!open || focusDeckOpen || selection !== null || readerIsBusy()) return;
+    for (const id of open.ids) announcedDecisionIdsRef.current.add(id);
+    requestEnterFocusDeck(open.sessionId);
+  }, [pendingDecks, commentsByFile, focusDeckOpen, selection, requestEnterFocusDeck]);
 
   // Jump to a session's first pending agent question, switching tabs first
   // when the question lives on a non-active file.
@@ -4315,6 +4344,8 @@ export default function App() {
                         onShowDecision={handleShowDecision}
                         onPick={handlePickVerdict}
                         onDiscuss={handleDiscussVerdict}
+                        onOwn={handleOwnVerdict}
+                        onClear={handleClearVerdict}
                         onSend={handleSendShownDeck}
                         onSent={handleDeckSent}
                         frozen={sendingAskId === shownDeck.askId}

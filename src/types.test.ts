@@ -132,6 +132,22 @@ describe('decisionVerdict', () => {
       replyId: 'r2',
     });
   });
+
+  it('reads an own answer', () => {
+    const c = makeComment({ replies: [reply({ text: 'keep it', verdict: { own: true } })] });
+    expect(decisionVerdict(c)).toMatchObject({ verdict: { own: true }, note: 'keep it' });
+  });
+
+  it('skips a verdict it cannot read, so a hand edit never counts as an answer', () => {
+    const c = makeComment({
+      replies: [
+        reply({ id: 'r1', text: 'real', verdict: { option: 1, label: 'Raise' } }),
+        reply({ id: 'r2', text: 'junk', verdict: { maybe: true } }),
+        reply({ id: 'r3', text: 'junk', verdict: { option: -1 } }),
+      ],
+    });
+    expect(decisionVerdict(c)?.replyId).toBe('r1');
+  });
 });
 
 describe('verdictLabel', () => {
@@ -146,8 +162,9 @@ describe('verdictLabel', () => {
   it('falls back to the option label for a legacy verdict', () => {
     expect(verdictLabel({ option: 1 } as never, spec)).toBe('Raise');
   });
-  it('is null for Discuss or an out-of-range legacy option', () => {
+  it('is null for Discuss, an own answer or an out-of-range legacy option', () => {
     expect(verdictLabel({ discuss: true }, spec)).toBeNull();
+    expect(verdictLabel({ own: true }, spec)).toBeNull();
     expect(verdictLabel({ option: 9 } as never, spec)).toBeNull();
   });
 });

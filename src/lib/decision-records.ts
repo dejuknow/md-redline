@@ -15,6 +15,8 @@ function verdictText(
 ): string {
   const trimmed = note.trim();
   if ('discuss' in v) return trimmed ? `Discuss: ${trimmed}` : 'Discuss';
+  // An own answer is its note: the reader's words are the decision.
+  if ('own' in v) return trimmed ? `Decided: ${trimmed}` : 'Decided';
   const label = verdictLabel(v, comment.decision) ?? `Option ${v.option + 1}`;
   return trimmed ? `Decided: ${label}. ${trimmed}` : `Decided: ${label}`;
 }
@@ -25,6 +27,8 @@ function verdictText(
  * is live, so it is dropped once the verdicts are delivered:
  * - an option verdict becomes a resolved thread whose verdict reply reads
  *   `Decided: <label>` (plus the note);
+ * - an own answer (the reader's words) becomes a resolved thread whose verdict
+ *   reply reads `Decided: <note>`;
  * - Discuss becomes an open thread, so the agent's answer lands on it;
  * - a skipped decision with no replies is removed, and one with other replies
  *   stays as an ordinary open comment.
@@ -60,7 +64,7 @@ export function compactSentDecisions(
     const decided: DecidedRecord = {
       sentAt,
       stakes: cm.decision.stakes,
-      verdict: discuss ? 'discuss' : 'option',
+      verdict: discuss ? 'discuss' : 'own' in found.verdict ? 'own' : 'option',
     };
     next.decided = decided;
     next.replies = (cm.replies ?? []).map((r) =>

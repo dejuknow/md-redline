@@ -836,6 +836,74 @@ describe('POST /api/review-sessions/:id/decisions/send', () => {
     expect(reviewSessions.getPendingAsks(sessionId)).toHaveLength(1);
   });
 
+  it('delivers an own answer as final: resolved, with the words as the decision', async () => {
+    const { filePath, commentIds, waiter, send, askId } = await deck();
+    let raw = await readFile(filePath, 'utf8');
+    raw = setVerdict(raw, commentIds[0], { own: true }, 'Keep the current behavior.', 'Dennis');
+    await writeFile(filePath, raw, 'utf8');
+    const res = await send({
+      askId,
+      expected: [
+        { commentId: commentIds[0], verdict: { own: true }, note: 'Keep the current behavior.' },
+        { commentId: commentIds[1], verdict: null, note: '' },
+        { commentId: commentIds[2], verdict: null, note: '' },
+      ],
+    });
+    expect(res.status).toBe(200);
+    const result = (await waiter) as Extract<AskResult, { status: 'decided' }>;
+    expect(result.decisions[0]).toEqual({
+      commentId: commentIds[0],
+      question: 'Q1',
+      verdict: { own: true },
+      note: 'Keep the current behavior.',
+      matchesSuggestion: false,
+    });
+    const q1 = parseComments(await readFile(filePath, 'utf8')).comments.find(
+      (c) => c.id === commentIds[0],
+    )!;
+    expect(q1.status).toBe('resolved');
+    expect(q1.decided?.verdict).toBe('own');
+    expect(q1.replies?.[0].text).toBe('Decided: Keep the current behavior.');
+  });
+
+  it('400 when a Discuss or own answer has no words, and nothing is written', async () => {
+    const { send, askId, commentIds, filePath, reviewSessions, sessionId } = await deck();
+    const before = await readFile(filePath, 'utf8');
+    for (const verdict of [{ discuss: true }, { own: true }] as Verdict[]) {
+      const res = await send({
+        askId,
+        expected: [
+          { commentId: commentIds[0], verdict, note: '  ' },
+          { commentId: commentIds[1], verdict: null, note: '' },
+          { commentId: commentIds[2], verdict: null, note: '' },
+        ],
+      });
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as { error: string }).error).toBe(
+        'every Discuss and own answer needs a note',
+      );
+    }
+    expect(await readFile(filePath, 'utf8')).toBe(before);
+    expect(reviewSessions.getPendingAsks(sessionId)).toHaveLength(1);
+  });
+
+  it('an own answer on disk does not match a Discuss expected for it: 409 retry', async () => {
+    const { filePath, send, askId, commentIds } = await deck();
+    let raw = await readFile(filePath, 'utf8');
+    raw = setVerdict(raw, commentIds[0], { own: true }, 'same words', 'Dennis');
+    await writeFile(filePath, raw, 'utf8');
+    const res = await send({
+      askId,
+      expected: [
+        { commentId: commentIds[0], verdict: { discuss: true }, note: 'same words' },
+        { commentId: commentIds[1], verdict: null, note: '' },
+        { commentId: commentIds[2], verdict: null, note: '' },
+      ],
+    });
+    expect(res.status).toBe(409);
+    expect(await readFile(filePath, 'utf8')).toBe(raw);
+  });
+
   it('409 when the askId names no pending deck', async () => {
     const { send, answer, expected } = await deck();
     await answer();
@@ -898,7 +966,7 @@ describe('POST /api/review-sessions/:id/decisions/send', () => {
     ['kind', (e: Expected) => [e[0], { ...e[1], verdict: { option: 0, label: 'Keep' } }, e[2]]],
     [
       'a verdict the disk lacks',
-      (e: Expected) => [e[0], e[1], { ...e[2], verdict: { discuss: true } }],
+      (e: Expected) => [e[0], e[1], { ...e[2], verdict: { option: 0, label: 'Keep' } }],
     ],
   ] as const)('a %s that differs from disk is 409 retry', async (_n, mutate) => {
     const { send, answer, expected, askId } = await deck();
@@ -1436,5 +1504,13 @@ describe('buildDecidedResult', () => {
       marker({ suggested: 1, unless: 'u' }, { discuss: true }),
     ]);
     expect('matchesSuggestion' in discuss[0]).toBe(false);
+  });
+
+  it('reports an own answer as not taking the suggestion', () => {
+    const own = buildDecidedResult(q, [marker({ suggested: 1, unless: 'u' }, { own: true })]);
+    expect(own[0].verdict).toEqual({ own: true });
+    expect(own[0].matchesSuggestion).toBe(false);
+    const plain = buildDecidedResult(q, [marker({}, { own: true })]);
+    expect('matchesSuggestion' in plain[0]).toBe(false);
   });
 });

@@ -221,10 +221,10 @@ Then call the \`mdr_request_decisions\` tool with \`filePath\` set to that exact
 - \`question\`: one sentence I can answer by picking an option, without reading the whole document
 - \`why\`: two or three sentences on what is at stake and what it conflicts with, written for someone who has not read the section
 - \`stakes\`: \`"blocks"\` (must be settled before this ships), \`"shapes"\` (changes scope or design), or \`"minor"\` (nice to settle); be honest, most decisions are not blocks
-- \`options\`: 2 to 4 entries of \`{ "label", "detail"? }\` that are genuinely different choices
+- \`options\`: 2 to 4 entries of \`{ "label", "detail"? }\` that are genuinely different choices; when the document already states the current behavior and keeping it is a real choice, make "Keep current behavior" one of them
 - \`suggested\`: the index of the option you recommend, only when you have a reason, and put the reason in that option's \`detail\`
 - \`unless\`: required whenever you set \`suggested\`: what would make your suggestion the wrong call
 - \`cites\`: optional list of \`{ "anchor", "note"? }\` naming other passages the decision rests on, at most 5 per decision
 
-One decision per card. The tool opens the document in md-redline, shows me the decisions one at a time, and returns my verdicts when I send them. Answered decisions are resolved in the file. For any verdict marked Discuss, answer after the call with \`mdr_ask\`, passing that decision's \`commentId\` and the returned Session ID, then continue.`;
+One decision per card. The tool opens the document in md-redline, shows me the decisions one at a time, and returns my verdicts when I send them. Answered decisions are resolved in the file. An own answer is my final call in my own words: apply it as written. For any verdict marked Discuss, answer after the call with \`mdr_ask\`, passing that decision's \`commentId\` and the returned Session ID, then continue.`;
 }

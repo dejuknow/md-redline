@@ -32,6 +32,7 @@ import {
   canPlaceAnchor,
   recoverAnchorAtOffset,
   setVerdict,
+  clearVerdict,
 } from './comment-parser';
 import type { MdComment } from '../types';
 import { decisionVerdict, getEffectiveStatus } from '../types';
@@ -4751,5 +4752,38 @@ describe('moveComment carries decided', () => {
       stakes: 'blocks',
       verdict: 'option',
     });
+  });
+});
+
+describe('clearVerdict', () => {
+  const marker =
+    '<!-- @comment{"id":"d1","anchor":"cap at 3","text":"Cap?","author":"Claude","timestamp":"t","agentInitiated":true,"expectsReply":true,"sessionId":"s1","decision":{"why":"w","stakes":"blocks","options":[{"label":"Keep"},{"label":"Raise"}]}} -->';
+  const doc = `# Spec\n\n${marker}cap at 3 seats.\n`;
+
+  it('takes back the answer and keeps the card pending', () => {
+    const answered = setVerdict(doc, 'd1', { option: 1, label: 'Raise' }, 'go to 5', 'Dennis');
+    const c = parseComments(clearVerdict(answered, 'd1')).comments[0];
+    expect(decisionVerdict(c)).toBeNull();
+    expect(c.replies ?? []).toHaveLength(0);
+    expect(c.expectsReply).toBe(true);
+    expect(c.decision?.options).toHaveLength(2);
+  });
+
+  it('drops every verdict reply a hand edit left, and keeps other replies', () => {
+    const replies =
+      '"replies":[' +
+      '{"id":"r-old","text":"stale","author":"Dennis","timestamp":"t","verdict":{"option":0}},' +
+      '{"id":"r-agent","text":"context","author":"Claude","timestamp":"t","agent":true},' +
+      '{"id":"r-new","text":"current","author":"Dennis","timestamp":"t","verdict":{"discuss":true}}]';
+    const handEdited = doc.replace('"decision":', `${replies},"decision":`);
+    const c = parseComments(clearVerdict(handEdited, 'd1')).comments[0];
+    expect(c.replies?.map((r) => r.id)).toEqual(['r-agent']);
+    expect(decisionVerdict(c)).toBeNull();
+  });
+
+  it('returns the input unchanged with no verdict or an unknown id', () => {
+    expect(clearVerdict(doc, 'd1')).toBe(doc);
+    const answered = setVerdict(doc, 'd1', { own: true }, 'keep it', 'Dennis');
+    expect(clearVerdict(answered, 'nope')).toBe(answered);
   });
 });

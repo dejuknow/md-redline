@@ -114,6 +114,7 @@ export type AskKind = 'ask' | 'focus';
 export type DecidedVerdict =
   | { option: number; label: string }
   | { discuss: true }
+  | { own: true }
   | { skipped: true; reason?: 'removed' };
 
 export interface DecidedDecision {

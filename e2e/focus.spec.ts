@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { withMod } from './helpers/shortcuts';
+import { selectText } from './helpers/comments';
 import { clearPersistedPreferences, setPersistedSettings } from './helpers/test-state';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -165,9 +166,9 @@ test.describe('Focus', () => {
     await page.getByRole('button', { name: 'Next' }).click();
 
     await expect(page.getByRole('heading', { name: 'Require invites?' })).toBeVisible();
-    await page.keyboard.press('d');
+    await page.keyboard.press('a');
     await page.locator('[data-decision-note]').fill('why optional at all?');
-    await page.getByRole('radio', { name: 'Discuss' }).click();
+    await page.getByRole('radio', { name: 'Ask before deciding' }).click();
     await page.getByRole('button', { name: 'Next' }).click();
 
     await expect(page.getByRole('heading', { name: 'Rename the doc?' })).toBeVisible();
@@ -245,7 +246,7 @@ test.describe('Focus', () => {
 
     await page.goto(`/?review=${encodeURIComponent(sessionId)}`);
     await expect(page.locator('[data-focus-deck]')).toBeVisible({ timeout: 15_000 });
-    await page.keyboard.press('d');
+    await page.keyboard.press('a');
     await page.locator('[data-decision-note]').fill('why optional at all?');
     await page.locator('[data-focus-progress]').click();
     await page.getByRole('button', { name: 'Send 1 decision' }).click();
@@ -291,16 +292,68 @@ test.describe('Focus', () => {
     expect(JSON.stringify(await followUp.json())).toContain('Yes, optional is fine.');
   });
 
-  test('a deck that arrives on an open file is offered, not forced', async ({
+  test('a deck that arrives on an open tab opens straight into its cards', async ({
     page,
     request,
     baseURL,
   }) => {
-    fixtureDir = makeFixtureDir('offer');
+    fixtureDir = makeFixtureDir('arrive');
     const file = resolve(fixtureDir, 'spec.md');
     writeFileSync(file, DOC, 'utf8');
     await page.goto(`/?file=${encodeURIComponent(file)}`);
     await expect(page.getByRole('heading', { name: 'Spec' })).toBeVisible({ timeout: 10_000 });
+    // Long past the first seconds of the tab: the desktop app hands a review
+    // to the window it already has.
+    await page.waitForTimeout(500);
+    const create = await request.post(`${baseURL}/api/review-sessions`, {
+      data: { filePaths: [file], origin: 'agent' },
+    });
+    const { sessionId } = (await create.json()) as { sessionId: string };
+    await request.post(`${baseURL}/api/review-sessions/${sessionId}/focus`, {
+      data: {
+        filePath: file,
+        decisions: [
+          {
+            anchor: 'capped at 3 seats',
+            question: 'Cap?',
+            why: 'w',
+            stakes: 'blocks',
+            options: [{ label: 'a' }, { label: 'b' }],
+          },
+        ],
+      },
+    });
+    await expect(page.locator('[data-focus-deck]')).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByRole('heading', { name: 'Cap?' })).toBeVisible();
+    // Leaving it is for good: the deck waits in the banner, it does not reopen.
+    await page.keyboard.press(withMod('.'));
+    await expect(page.locator('[data-focus-deck]')).toBeHidden();
+    await page.waitForTimeout(1_000);
+    await expect(page.locator('[data-focus-deck]')).toBeHidden();
+    await expect(page.locator('[data-comment-card-id]')).toHaveCount(1);
+    await page
+      .getByRole('button', { name: /Open .*'s decisions/ })
+      .first()
+      .click();
+    await expect(page.locator('[data-focus-deck]')).toBeVisible();
+  });
+
+  test('a deck that arrives while the reader is typing is offered, not forced', async ({
+    page,
+    request,
+    baseURL,
+  }) => {
+    fixtureDir = makeFixtureDir('busy');
+    const file = resolve(fixtureDir, 'spec.md');
+    writeFileSync(file, DOC, 'utf8');
+    await page.goto(`/?file=${encodeURIComponent(file)}`);
+    await expect(page.getByRole('heading', { name: 'Spec' })).toBeVisible({ timeout: 10_000 });
+    // The reader is writing a comment on a passage.
+    await selectText(page, 'invite step is optional');
+    await page.locator('[data-comment-form] button', { hasText: 'Comment' }).click();
+    const composer = page.getByPlaceholder('Add your comment...');
+    await composer.fill('half a thought');
+
     const create = await request.post(`${baseURL}/api/review-sessions`, {
       data: { filePaths: [file], origin: 'agent' },
     });
@@ -323,70 +376,86 @@ test.describe('Focus', () => {
       timeout: 15_000,
     });
     await expect(page.locator('[data-focus-deck]')).toBeHidden();
+    await expect(composer).toHaveValue('half a thought');
     await page
       .getByRole('button', { name: /Open .*'s decisions/ })
       .first()
       .click();
     await expect(page.locator('[data-focus-deck]')).toBeVisible();
-    await page.keyboard.press(withMod('.'));
-    await expect(page.locator('[data-focus-deck]')).toBeHidden();
-    await expect(page.locator('[data-comment-card-id]')).toHaveCount(1);
-    await expect(page.getByRole('button', { name: 'Open decision' })).toBeVisible();
   });
 
-  test('a deck from another session does not take over a tab already open', async ({
+  test('an own answer goes out as final, and Clear answer takes an answer back', async ({
     page,
     request,
     baseURL,
   }) => {
-    fixtureDir = makeFixtureDir('stale-review');
+    fixtureDir = makeFixtureDir('own');
     const file = resolve(fixtureDir, 'spec.md');
     writeFileSync(file, DOC, 'utf8');
-    // The tab is opened by one review, the way mdr_comment hands over a URL.
-    // That review then ends, leaving ?review=<id> in the address bar.
-    const first = await request.post(`${baseURL}/api/review-sessions`, {
-      data: { filePaths: [file], origin: 'agent', clientId: 'agent-one' },
+    const create = await request.post(`${baseURL}/api/review-sessions`, {
+      data: { filePaths: [file], origin: 'agent' },
     });
-    const { sessionId: firstId } = (await first.json()) as { sessionId: string };
-    // ?review alone, the way mdr_comment hands it over: a ?file param would
-    // make the app clear the whole query string on load.
-    await page.goto(`/?review=${encodeURIComponent(firstId)}`);
-    await expect(page.getByRole('heading', { name: 'Spec' })).toBeVisible({ timeout: 10_000 });
-    await request.post(`${baseURL}/api/review-sessions/${firstId}/abort`, {
-      headers: { 'content-type': 'application/json' },
-    });
-
-    // A second agent opens a deck on the same file. The URL still names the
-    // first review, so this deck is offered rather than forced on screen.
-    const second = await request.post(`${baseURL}/api/review-sessions`, {
-      data: { filePaths: [file], origin: 'agent', clientId: 'agent-two' },
-    });
-    const { sessionId: secondId } = (await second.json()) as { sessionId: string };
-    const focus = await request.post(`${baseURL}/api/review-sessions/${secondId}/focus`, {
+    const { sessionId } = (await create.json()) as { sessionId: string };
+    const focus = await request.post(`${baseURL}/api/review-sessions/${sessionId}/focus`, {
       data: {
         filePath: file,
+        author: 'Claude',
         decisions: [
           {
             anchor: 'capped at 3 seats',
-            question: 'Cap?',
-            why: 'w',
+            question: 'Cap at 3?',
+            why: 'Only lever.',
             stakes: 'blocks',
-            options: [{ label: 'a' }, { label: 'b' }],
+            options: [{ label: 'Raise to 5' }, { label: 'No cap' }],
+          },
+          {
+            anchor: 'invite step is optional',
+            question: 'Require invites?',
+            why: 'Seeds teams.',
+            stakes: 'shapes',
+            options: [{ label: 'Optional' }, { label: 'Required' }],
           },
         ],
       },
     });
-    expect(focus.status()).toBe(201);
-    await expect(page.getByText('Agent has 1 decision for you.')).toBeVisible({
+    const { askId } = (await focus.json()) as { askId: string };
+    const waitPromise = request.get(
+      `${baseURL}/api/review-sessions/${sessionId}/asks/${askId}/wait`,
+    );
+    await page.goto(`/?review=${encodeURIComponent(sessionId)}`);
+    await expect(page.getByRole('heading', { name: 'Cap at 3?' })).toBeVisible({
       timeout: 15_000,
     });
-    await expect(page.locator('[data-focus-deck]')).toBeHidden();
-    await page
-      .getByRole('button', { name: /Open .*'s decisions/ })
-      .first()
-      .click();
-    await expect(page.locator('[data-focus-deck]')).toBeVisible();
+
+    // Neither option: the reader writes the decision.
+    await page.keyboard.press('w');
+    await expect(page.getByRole('radio', { name: 'Write my own answer' })).toBeChecked();
+    await page.locator('[data-decision-note]').fill('Keep the current behavior.');
+    await page.getByRole('button', { name: 'Next' }).click();
+
+    // An answer picked by mistake comes back off, and the card can wait.
+    await expect(page.getByRole('heading', { name: 'Require invites?' })).toBeVisible();
+    await page.keyboard.press('2');
+    await expect(page.getByRole('radio', { name: /Required/ })).toBeChecked();
+    await expect(page.getByRole('button', { name: 'Decide later' })).toBeDisabled();
+    await page.getByRole('button', { name: 'Clear answer' }).click();
+    await expect(page.getByRole('radio', { name: /Required/ })).not.toBeChecked();
+    await expect(page.locator('[data-focus-progress]')).toContainText('1 / 2 answered');
+    await page.getByRole('button', { name: 'Decide later' }).click();
+
+    await expect(page.locator('[data-focus-summary]')).toBeVisible();
+    await page.getByRole('button', { name: 'Send 1 decision' }).click();
+    await page.getByRole('button', { name: 'Send anyway' }).click();
+    const result = (await (await waitPromise).json()) as {
+      decisions: Array<{ verdict: unknown; note?: string }>;
+    };
+    expect(result.decisions.map((d) => d.verdict)).toEqual([{ own: true }, { skipped: true }]);
+    expect(result.decisions[0].note).toBe('Keep the current behavior.');
+    const after = readFileSync(file, 'utf8');
+    expect(after).toContain('"text":"Decided: Keep the current behavior."');
+    expect(after).not.toContain('Require invites?');
   });
+
   test('a note typed then sent while its saves are still held arrives in the result', async ({
     page,
     request,
@@ -545,6 +614,10 @@ test.describe('Focus', () => {
     });
 
     await page.goto(`/?file=${encodeURIComponent(file)}`);
+    // A new deck opens on its own; leave it, to start from the document.
+    await expect(page.locator('[data-focus-deck]')).toBeVisible({ timeout: 15_000 });
+    await page.keyboard.press(withMod('.'));
+    await expect(page.locator('[data-focus-deck]')).toBeHidden();
     await expect(page.getByText('Codex has 1 decision for you.')).toBeVisible({
       timeout: 15_000,
     });
@@ -615,6 +688,10 @@ test.describe('Focus', () => {
     const waitB = request.get(`${baseURL}/api/review-sessions/${b.sessionId}/asks/${b.askId}/wait`);
 
     await page.goto(`/?file=${encodeURIComponent(file)}`);
+    // A new deck opens on its own; leave it, to start from the document.
+    await expect(page.locator('[data-focus-deck]')).toBeVisible({ timeout: 15_000 });
+    await page.keyboard.press(withMod('.'));
+    await expect(page.locator('[data-focus-deck]')).toBeHidden();
     await expect(page.getByText('Codex has 1 decision for you.')).toBeVisible({
       timeout: 15_000,
     });

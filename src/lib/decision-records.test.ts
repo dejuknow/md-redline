@@ -101,6 +101,16 @@ describe('compactSentDecisions', () => {
     expect(byId(bare, 'd1')!.replies![0].text).toBe('Discuss');
   });
 
+  it('turns an own answer into a resolved thread that reads as the decision', () => {
+    let doc = setVerdict(deck(), 'd1', { own: true }, 'Keep the current behavior.');
+    doc = compactSentDecisions(doc, ['d1'], SENT);
+    const c = byId(doc, 'd1')!;
+    expect(c.status).toBe('resolved');
+    expect(c.decided).toEqual({ sentAt: SENT, stakes: 'shapes', verdict: 'own' });
+    expect(c.replies![0].text).toBe('Decided: Keep the current behavior.');
+    expect(c.replies![0].verdict).toEqual({ own: true });
+  });
+
   it('removes a skipped decision and leaves the document text identical', () => {
     const original = deck();
     const doc = compactSentDecisions(original, ['d1', 'd2'], SENT);

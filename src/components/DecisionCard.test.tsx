@@ -37,6 +37,8 @@ function renderCard(over: Partial<React.ComponentProps<typeof DecisionCard>> = {
     draftNote: '',
     onPick: vi.fn(),
     onDiscuss: vi.fn(),
+    onOwn: vi.fn(),
+    onClear: vi.fn(),
     onDraftNote: vi.fn(),
     onNext: vi.fn(),
     ...over,
@@ -54,8 +56,9 @@ describe('DecisionCard', () => {
     expect(screen.getByText('Only lever.')).toBeInTheDocument();
     expect(screen.getByText('Suggested')).toBeInTheDocument();
     expect(screen.getByText('smallest change')).toBeInTheDocument();
-    // Two agent options plus Discuss, all in the one "Your call" group.
-    expect(screen.getAllByRole('radio')).toHaveLength(3);
+    // Two agent options plus an own answer and Ask before deciding, all in
+    // the one "Your call" group.
+    expect(screen.getAllByRole('radio')).toHaveLength(4);
   });
 
   it('picking an option calls onPick with the current note and stays on the card', () => {
@@ -85,14 +88,14 @@ describe('DecisionCard', () => {
 
   it('Discuss is recorded at once, like an option, and moves to the empty note', () => {
     const p = renderCard();
-    fireEvent.click(screen.getByRole('radio', { name: 'Discuss' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'Ask before deciding' }));
     expect(p.onDiscuss).toHaveBeenCalledWith('');
     expect(screen.getByLabelText('Add a note for the agent')).toHaveFocus();
   });
 
   it('Discuss with a note already written records it with the note', () => {
     const p = renderCard({ draftNote: 'why 3?' });
-    fireEvent.click(screen.getByRole('radio', { name: 'Discuss' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'Ask before deciding' }));
     expect(p.onDiscuss).toHaveBeenCalledWith('why 3?');
   });
 
@@ -102,17 +105,17 @@ describe('DecisionCard', () => {
         replies: [{ id: 'r', text: '', author: 'U', timestamp: 't', verdict: { discuss: true } }],
       }),
     });
-    expect(screen.getByRole('radio', { name: 'Discuss' })).toBeChecked();
+    expect(screen.getByRole('radio', { name: 'Ask before deciding' })).toBeChecked();
     expect(screen.getByText('What should the agent answer before you decide?')).toBeInTheDocument();
-    expect(screen.getByText(/Discuss needs a note/)).toBeInTheDocument();
+    expect(screen.getByText(/Write your question/)).toBeInTheDocument();
 
     const note = screen.getByLabelText('Add a note for the agent');
     // Losing focus with nothing typed keeps Discuss; it never reverts.
     fireEvent.blur(note);
-    expect(screen.getByRole('radio', { name: 'Discuss' })).toBeChecked();
+    expect(screen.getByRole('radio', { name: 'Ask before deciding' })).toBeChecked();
 
     fireEvent.change(note, { target: { value: 'why 3?' } });
-    expect(screen.queryByText(/Discuss needs a note/)).toBeNull();
+    expect(screen.queryByText(/Write your question/)).toBeNull();
     fireEvent.blur(note);
     expect(p.onDiscuss).toHaveBeenCalledWith('why 3?');
   });
@@ -142,7 +145,7 @@ describe('DecisionCard', () => {
         ],
       }),
     });
-    expect(screen.getByRole('radio', { name: 'Discuss' })).toBeChecked();
+    expect(screen.getByRole('radio', { name: 'Ask before deciding' })).toBeChecked();
   });
 
   it('an edited note on an answered card saves when the field loses focus', () => {
@@ -226,6 +229,8 @@ describe('DecisionCard', () => {
         draftNote: '',
         onPick,
         onDiscuss: vi.fn(),
+        onOwn: vi.fn(),
+        onClear: vi.fn(),
         onDraftNote: vi.fn(),
         onNext: vi.fn(),
         noteCommitRef: commitRef,
@@ -248,6 +253,8 @@ describe('DecisionCard', () => {
         draftNote: '',
         onPick,
         onDiscuss: vi.fn(),
+        onOwn: vi.fn(),
+        onClear: vi.fn(),
         onDraftNote: vi.fn(),
         onNext: vi.fn(),
         noteCommitRef: commitRef,
@@ -304,6 +311,58 @@ describe('DecisionCard', () => {
     renderCard({ skippedEarlier: true, anchorMissing: true });
     expect(screen.getByText('Skipped earlier')).toBeInTheDocument();
     expect(screen.getByText(/passage changed/i)).toBeInTheDocument();
+  });
+
+  it('an own answer records at once, asks for its words, and says it is final', () => {
+    const p = renderCard();
+    fireEvent.click(screen.getByRole('radio', { name: 'Write my own answer' }));
+    expect(p.onOwn).toHaveBeenCalledWith('');
+    expect(screen.getByLabelText('Add a note for the agent')).toHaveFocus();
+    cleanup();
+    const q = renderCard({
+      decision: make({
+        replies: [{ id: 'r', text: '', author: 'U', timestamp: 't', verdict: { own: true } }],
+      }),
+    });
+    expect(screen.getByRole('radio', { name: 'Write my own answer' })).toBeChecked();
+    expect(screen.getByText('Your answer. The agent applies it as written.')).toBeInTheDocument();
+    expect(screen.getByText(/Write your answer so the agent knows/)).toBeInTheDocument();
+    const note = screen.getByLabelText('Add a note for the agent');
+    fireEvent.change(note, { target: { value: 'Keep the current behavior.' } });
+    fireEvent.blur(note);
+    expect(q.onOwn).toHaveBeenCalledWith('Keep the current behavior.');
+  });
+
+  it('Clear answer takes the answer back and keeps its note as the draft', () => {
+    const p = renderCard({
+      decision: make({
+        replies: [
+          {
+            id: 'r',
+            text: 'go to 5',
+            author: 'U',
+            timestamp: 't',
+            verdict: { option: 1, label: 'Raise' },
+          },
+        ],
+      }),
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Clear answer' }));
+    expect(p.onDraftNote).toHaveBeenCalledWith('go to 5');
+    expect(p.onClear).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows Clear answer only on an answered card that is not frozen', () => {
+    renderCard();
+    expect(screen.queryByRole('button', { name: 'Clear answer' })).toBeNull();
+    cleanup();
+    renderCard({
+      frozen: true,
+      decision: make({
+        replies: [{ id: 'r', text: 'x', author: 'U', timestamp: 't', verdict: { own: true } }],
+      }),
+    });
+    expect(screen.queryByRole('button', { name: 'Clear answer' })).toBeNull();
   });
 
   it('has no Prev, Skip or Next of its own: the deck footer carries them', () => {

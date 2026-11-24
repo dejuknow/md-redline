@@ -127,18 +127,22 @@ Some text <!-- @comment{"id":"uuid","anchor":"highlighted text","text":"comment 
   rewritten. Every way a deck ends without a send (End review, cancel, tab closed) clears
   `expectsReply` and leaves the `decision` object and any verdict in place, so an unsent deck is
   still recognizable as one.
-- `decided`: `{ sentAt, stakes, verdict: 'option' | 'discuss' }`. What a sent decision becomes
+- `decided`: `{ sentAt, stakes, verdict: 'option' | 'discuss' | 'own' }`. What a sent decision becomes
   (`compactSentDecisions` in `src/lib/decision-records.ts`, run by `POST /decisions/send`): the
   `decision` object and `expectsReply` are dropped, so the marker is an ordinary compact thread.
   An answered option is `status: resolved` and its verdict reply reads `Decided: <label>`, with
-  `. <note>` appended when the reader left one. A Discuss stays open and reads `Discuss: <note>`.
+  `. <note>` appended when the reader left one. An own answer is resolved too and reads
+  `Decided: <note>`, since the reader's words are the decision. A Discuss stays open and reads
+  `Discuss: <note>`.
   A skipped decision's marker is removed, unless it picked up other replies, in which case it stays
   as an ordinary open thread. The verdict reply keeps its `verdict` field. Other replies and markers
   outside the sent deck are untouched.
-- A reply can carry `verdict`: `{ option: <index> }` or `{ discuss: true }`. The reply's `text` is the
-  user's note for the agent, not a second comment. `decisionVerdict` reads the last reply that carries
+- A reply can carry `verdict`: `{ option: <index>, label }`, `{ own: true }` or `{ discuss: true }`.
+  The reply's `text` is the user's note for the agent, not a second comment; for an own answer and
+  for Discuss it is the answer or the question itself. A `verdict` of any other shape is ignored. `decisionVerdict` reads the last reply that carries
   a `verdict`, and picking a new option or note replaces that same reply rather than appending one, so
-  a marker holds at most one verdict reply. Writing a verdict does NOT clear `expectsReply`; only
+  a marker holds at most one verdict reply. `clearVerdict` takes an answer back by dropping every
+  reply that carries a `verdict`. Writing a verdict does NOT clear `expectsReply`; only
   `POST /decisions/send` does, once the deck is sent back to the agent.
 - Strip all `<!-- @comment{...} -->` markers to get clean content
 - Marker position disambiguates when the same text appears multiple times
@@ -287,9 +291,10 @@ chooses, not about every byte that can reach disk during a request.
 - `POST /api/review-sessions/:id/decisions/send`: sends the deck's verdicts back to the agent, the
   way `Send N decisions` / `Send now` both end up here. Body
   `{ askId, expected }`, where `expected` is the complete answer map as the reader sees it: one
-  `{ commentId, verdict: { option, label } | { discuss: true } | null, note }` per question of the
-  deck (400 for a missing `askId`, an unknown, duplicate or missing id, or `nothing to send` when every
-  verdict is null). `beginSend` marks the ask `sending`: it stays pending (a `/wait` re-poll parks)
+  `{ commentId, verdict: { option, label } | { own: true } | { discuss: true } | null, note }` per
+  question of the deck (400 for a missing `askId`, an unknown, duplicate or missing id, `every Discuss
+  and own answer needs a note` when one has a blank note, or `nothing to send` when every verdict is
+  null). `beginSend` marks the ask `sending`: it stays pending (a `/wait` re-poll parks)
   and every session close (End review, finish, cancel, tab close, heartbeat expiry) is held until the
   send ends. Under the file lock, every expected entry is compared with its marker (verdict kind,
   option index, label, trimmed note); any difference answers 409 `{ error: 'answers still saving',
@@ -949,7 +954,8 @@ failure (an HTTP 500, say) releases the deck and returns an error saying it was 
 returns:
 
 - `decided`: the deck was sent. The result lists every decision's verdict: `{ option, label }`
-  for a picked option, `{ discuss: true }` (plus a `note` when the user left one) for Discuss,
+  for a picked option, `{ own: true }` with the reader's own answer in `note` (final: apply it as
+  written, no follow-up), `{ discuss: true }` with the question in `note` for Discuss,
   or `{ skipped: true }` for a card the user never answered. Each option line says whether it
   matches or overrides the agent's suggestion (`matchesSuggestion` in the data). It also carries
   `comments`: open reader comments written in the file while the deck was open, with their
@@ -2352,11 +2358,11 @@ What a click does (`src/hooks/useHandoff.ts`):
   its selection, and a selected file whose comments went away while the picker
   was open drops out of it.
 
-Beside it, `PanelToolbar` renders an icon button whose tooltip reads **Ask
-your agent for decisions (copies a prompt)** (`data-triage-button`), shown
-whenever a file is active, and the command palette carries the same command
-under its View section as **Ask agent for decisions**; the copy toasts
-`Prompt copied. Paste it to your agent.` Both call
+Beside it, `PanelToolbar` renders a labeled **Ask for decisions** button
+(`data-triage-button`, outlined so Hand off stays the primary action) whose tooltip reads **Ask
+your agent for decisions (copies a prompt)**, shown whenever a file is active, and the command
+palette carries the same command under its View section as **Ask agent for decisions**; the copy
+toasts `Prompt copied. Paste it to your agent.` Both call
 `handleTriage`, which copies `buildTriagePrompt` (`src/lib/agent-prompts.ts`)
 to the clipboard: the prompt asks the agent to read the active file, pick out
 the decisions that would change what gets built (gaps, contradictions,
@@ -2683,12 +2689,15 @@ When an agent calls `mdr_request_decisions`, the pending deck's cards render bes
 document rather than as ordinary comment cards, one at a time
 (`data-focus-deck`). Entry points:
 
-- A tab opened straight from the `mdr_request_decisions` call (`?review=<id>` in the URL)
-  lands in the deck immediately, no click needed. Only that deck: it has to
-  belong to the session the URL names and arrive within ten seconds of the
-  tab loading, so a later deck in a long-open tab is offered instead.
-- A deck that arrives while the file is already open instead **offers** the
-  deck rather than forcing it: the review banner's row switches to
+- A new deck opens straight into its cards, no click needed, switching to its
+  file first, whether the tab was opened for it (`?review=<id>`) or was already
+  open (the desktop app hands a review to its one window in place). A deck is
+  new once per tab, by `askId`: leaving it never reopens it. It waits for the
+  file's markers, and the file has to be open in a tab. Decks that load in the
+  same pass open one at a time: the first opens, the rest are offered.
+- A deck that arrives while the reader is busy (typing in a field, holding a
+  selection for a comment, in a dialog, or in another deck) is **offered**
+  instead, and waits for the click even once the reader is free: the review banner's row switches to
   `"{Agent} has N decisions for you."` with an **Open decisions**
   button, a toast fires the same line with an **Open** action, and the rail
   (with the deck's markers rendered as `DecisionRailCard`, `data-decision-rail-card`)
@@ -2726,11 +2735,17 @@ card's title, a "Why this matters" paragraph, a "Your call" radio group of
 2 to 4 options (`data-decision-option="<i>"`, keys `1`-`4`) with a
 `Suggested · unless <unless>` tag on the agent's pick (plain `Suggested` for a
 marker written before `unless` existed), a note textarea
-(`data-decision-note`, "Add a note for the agent"), and **Discuss**
-(`data-decision-discuss`), which requires a non-empty note. **Prev** / **Skip** /
+(`data-decision-note`, "Add a note for the agent"), **Write my own answer**
+(`data-decision-own`, key `W`): a final answer in the reader's words, carried by the note, and
+**Ask before deciding** (`data-decision-discuss`, key `A`, a Discuss verdict): a question the agent
+answers before the decision is made. Both need a non-empty note: the card flags a blank one, the
+summary marks the row and holds Send, and the server refuses it. **Clear answer**
+(`data-decision-clear`, on an answered card) takes the answer back with `clearVerdict` and keeps
+its note as the card's draft. **Prev** / **Decide later** /
 **Next** (`data-decision-prev`, `data-decision-skip`, `data-decision-next`) live
 in the deck's footer (`data-focus-deck-footer`), above the progress bar and outside
-the scrolling card, so they stay in view on a long card. Picking an option or clicking Discuss writes the
+the scrolling card, so they stay in view on a long card. Decide later moves an unanswered card to
+the end and is off on an answered one. Picking an option, an own answer or Ask before deciding writes the
 verdict to the marker immediately (`setVerdict`); nothing is buffered
 client-side, so a verdict written from the rail while the deck sits on
 another card shows up on the card without any state of its own.
@@ -2757,7 +2772,7 @@ The `FocusDeck` component stays mounted (and rendering) either way, which is
 why its own keyboard handling takes a `keyMode` prop (`'card' | 'document' | 'off'`). While the drawer is
 showing the document (narrow **and** Full document), `keyMode` is `'document'`:
 only `Escape` (when not typing) and `O` act, and both return to the card, so
-typing `1`-`4`, `n`/`j`, `p`/`k`, `s` or `d` does not silently write a verdict to,
+typing `1`-`4`, `n`/`j`, `p`/`k`, `s`, `w` or `a` does not silently write a verdict to,
 or otherwise act on, the card sitting behind the tab. While an overlay owns the
 keyboard (a dialog, alert dialog, the palette, a menu or the settings panel),
 `keyMode` is `'off'` and nothing acts; events whose target sits inside a
@@ -2773,7 +2788,8 @@ skips; a note still in the focused field is committed first): every card
 grouped by stakes tier, each row clickable to reopen that card, plus a line
 `N of M match the suggestion` (M is the answered cards that had a suggestion;
 hidden when 0). **Send N decisions** (`data-focus-send`, labeled with the
-answered count) sends the deck; if any card is still unanswered, clicking it
+answered count) sends the deck. It is held while an own answer or a question has no words
+(`data-focus-missing-notes` says how many). If any card is still unanswered, clicking it
 first shows an inline confirm (`"<K> unanswered will be reported as skipped."`,
 extended with `including B that blocks launch: "<question>"` for unanswered
 `blocks` cards, up to 3 questions then `and N more`, plus **Send anyway**), and a fully answered deck sends at
@@ -2784,14 +2800,14 @@ decks on one file (two agents) each open and send their own.
 Send flushes the tab's save queue, then posts the complete answer map built from this
 window's copy of the file (see `/decisions/send`); a note still being typed goes out with
 its verdict. While a send runs the whole deck is frozen (keys, rows, progress, Send, Back,
-Prev/Skip/Next, note field), and a failure toasts `Couldn't send: <error>`, keeps the deck
+Prev/Decide later/Next, note field), and a failure toasts `Couldn't send: <error>`, keeps the deck
 open and unfreezes it. A successful send toasts `"Sent N decisions, K skipped"`, closes
 the deck if the sent deck is the one currently shown, and compacts the sent markers into
 ordinary threads (see `decided` in the comment format), which takes the pending deck off
 the banner. A sent decision then renders as a standard `ThreadCard` tagged `Decision · sent
 <time>`. Outside the deck a still-pending decision renders as a decision record wherever it
 appears (rail, popover, mermaid thread panel, via `ThreadOrDecisionCard`):
-the question, **Your answer** (the option label, `Discuss`, or `Not
+the question, **Your answer** (the option label, `Own answer`, `Ask before deciding`, or `Not
 answered`), the note, the agent's replies, and a status line. The status reads
 `Waiting for you to send` with **Open decision** while the deck is pending,
 `Sent to <agent> · <time>` for a legacy `decision.sentAt` marker, and `Not sent,
@@ -2831,8 +2847,9 @@ k of n answered` while a deck is open (tooltip `Leave decisions`).
 | `1`-`4` *(deck open)* | Pick that option on the current card |
 | `N` / `J` *(deck open)* | Next card (or open the summary from the last card) |
 | `P` / `K` *(deck open)* | Previous card (or back out of the summary) |
-| `S` *(deck open)* | Skip the current card |
-| `D` *(deck open)* | Focus the card's note field |
+| `S` *(deck open)* | Decide later: move an unanswered card to the end |
+| `W` *(deck open)* | Write my own answer, and focus the note field |
+| `A` *(deck open)* | Ask before deciding, and focus the note field |
 | `O` *(deck open)* | Toggle Full document (in the narrow document drawer, return to the card) |
 | `Esc` *(deck open)* | Back out of Full document, else blur a focused field (in the narrow document drawer, return to the card) |
 | `Cmd+F` | Find in document |

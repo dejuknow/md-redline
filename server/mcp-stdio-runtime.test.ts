@@ -1410,6 +1410,32 @@ describe('handleFocusToolCall', () => {
     expect(text.split('Answered decisions are resolved')[1]).not.toContain('mdr_comment');
   });
 
+  it("reports an own answer as the final call, in the reader's words", async () => {
+    const client = makeClient({
+      waitForAsk: vi.fn().mockResolvedValue({
+        status: 'decided',
+        decisions: [
+          {
+            commentId: 'c1',
+            question: 'Cap?',
+            verdict: { own: true },
+            note: 'Keep the current behavior.',
+            matchesSuggestion: false,
+          },
+        ],
+      }),
+    });
+    const result = await handleFocusToolCall(input, {
+      client,
+      openInBrowser: vi.fn(),
+      baseUrl: 'http://x',
+      focusEnabled: () => true,
+    });
+    const text = result.content[0].text;
+    expect(text).toContain('Own answer (overrides your suggestion): Keep the current behavior.');
+    expect(text).toMatch(/own answer is the reader's final call.*apply it as written/is);
+  });
+
   it('omits the comments block when the reader left none', async () => {
     const client = makeClient({
       waitForAsk: vi.fn().mockResolvedValue({

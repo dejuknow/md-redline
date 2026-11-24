@@ -48,13 +48,13 @@ export function deckExpected(order: readonly string[], markers: MdComment[]): Ex
     const marker = markers.find((c) => c.id === commentId);
     const found = marker && isDecision(marker) ? decisionVerdict(marker) : null;
     if (!marker || !isDecision(marker) || !found) return { commentId, verdict: null, note: '' };
+    const v = found.verdict;
     const verdict: Verdict =
-      'discuss' in found.verdict
+      'discuss' in v
         ? { discuss: true }
-        : {
-            option: found.verdict.option,
-            label: verdictLabel(found.verdict, marker.decision) ?? '',
-          };
+        : 'own' in v
+          ? { own: true }
+          : { option: v.option, label: verdictLabel(v, marker.decision) ?? '' };
     return { commentId, verdict, note: found.note };
   });
 }

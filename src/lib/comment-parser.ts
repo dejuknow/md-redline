@@ -1720,6 +1720,29 @@ export function setVerdict(
   return found ? result : rawMarkdown;
 }
 
+/**
+ * Take back the user's answer to a decision: drop every reply that carries a
+ * `verdict`, not only the last. A hand-edited marker can hold more than one,
+ * and removing only the last would surface the one before it as the answer.
+ * Other replies, `expectsReply` and the decision itself are kept, so the card
+ * stays pending and unanswered. Returns the input unchanged when the comment
+ * is not found or has no verdict.
+ */
+export function clearVerdict(rawMarkdown: string, commentId: string): string {
+  let changed = false;
+  const result = transformCommentMarkers(rawMarkdown, (comment) => {
+    if (comment?.id !== commentId) return { type: 'keep' };
+    const existing = comment.replies ?? [];
+    const replies = existing.filter((r) => r.verdict === undefined);
+    if (replies.length === existing.length) return { type: 'keep' };
+    changed = true;
+    const next: MdComment = { ...comment, replies };
+    if (replies.length === 0) delete next.replies;
+    return { type: 'replace', comment: next };
+  });
+  return changed ? result : rawMarkdown;
+}
+
 export function editReply(
   rawMarkdown: string,
   commentId: string,

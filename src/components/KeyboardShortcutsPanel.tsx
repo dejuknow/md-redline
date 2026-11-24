@@ -52,8 +52,9 @@ const sections: Section[] = [
     title: 'Decisions',
     shortcuts: [
       { keys: '1 to 4', label: 'Pick an option' },
-      { keys: 'D', label: 'Discuss' },
-      { keys: 'S', label: 'Skip' },
+      { keys: 'W', label: 'Write my own answer' },
+      { keys: 'A', label: 'Ask before deciding' },
+      { keys: 'S', label: 'Decide later' },
       { keys: 'N / J', label: 'Next decision' },
       { keys: 'P / K', label: 'Previous decision' },
       { keys: 'O', label: 'Full document' },

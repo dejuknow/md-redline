@@ -13,6 +13,10 @@ export interface DecisionCardProps {
   draftNote: string;
   onPick: (option: number, label: string, note: string) => void;
   onDiscuss: (note: string) => void;
+  /** A final answer in the reader's own words, carried by the note. */
+  onOwn: (note: string) => void;
+  /** Take back the answer; the card is unanswered again. */
+  onClear: () => void;
   onDraftNote: (note: string) => void;
   onNext: () => void;
   /** While a send is in flight: no picks, no note edits, no navigation. */
@@ -32,7 +36,7 @@ const STAKES_CLASS: Record<DecisionSpec['stakes'], string> = {
 
 const SECTION_LABEL = 'text-xs font-medium uppercase tracking-wider text-content-muted';
 
-/** One row in "Your call": an agent option, or Discuss. */
+/** One row in "Your call": an agent option, the reader's own answer, or Ask before deciding. */
 function ChoiceRow({
   keyLabel,
   checked,
@@ -100,9 +104,12 @@ function ChoiceRow({
  * with a verdict it saves when the field loses focus, and without one it
  * rides along with the next pick.
  *
- * Discuss is an answer like any option: choosing it records it at once. Its
- * note is what the agent should answer, so an empty one is flagged on the
- * card and in the summary, but never blocks the choice.
+ * "Write my own answer" and "Ask before deciding" (a Discuss verdict) record
+ * at once like any option. Both are their note: the own answer is the
+ * decision in the reader's words, and Discuss is what the agent should
+ * answer. An empty note is flagged on the card and holds up the send, but
+ * never blocks the choice. "Clear answer" takes the answer back and keeps
+ * its note as the card's draft.
  */
 export function DecisionCard({
   decision,
@@ -114,6 +121,8 @@ export function DecisionCard({
   draftNote,
   onPick,
   onDiscuss,
+  onOwn,
+  onClear,
   onDraftNote,
   onNext,
   frozen = false,
@@ -149,17 +158,29 @@ export function DecisionCard({
 
   const chosen = stored && 'option' in stored.verdict ? stored.verdict.option : null;
   const discussing = stored !== null && 'discuss' in stored.verdict;
-  const discussNeedsNote = discussing && note.trim().length === 0;
+  const owning = stored !== null && 'own' in stored.verdict;
+  const needsNote = (discussing || owning) && note.trim().length === 0;
 
   const noteLabel = discussing
     ? 'What should the agent answer before you decide?'
-    : chosen !== null
-      ? 'Anything to add? The agent acts on your choice.'
-      : 'Note for the agent (optional)';
+    : owning
+      ? 'Your answer. The agent applies it as written.'
+      : chosen !== null
+        ? 'Anything to add? The agent acts on your choice.'
+        : 'Note for the agent (optional)';
 
   const chooseDiscuss = () => {
     onDiscuss(note);
     if (note.trim().length === 0) noteRef.current?.focus();
+  };
+  const chooseOwn = () => {
+    onOwn(note);
+    if (note.trim().length === 0) noteRef.current?.focus();
+  };
+  const clear = () => {
+    // The note stays on the card as its draft, ready for the next answer.
+    onDraftNote(note);
+    onClear();
   };
 
   /** Save an edited note against the answer already chosen. */
@@ -169,7 +190,8 @@ export function DecisionCard({
     // options as they read now.
     if ('option' in stored.verdict) {
       onPick(stored.verdict.option, verdictLabel(stored.verdict, spec) ?? '', note);
-    } else onDiscuss(note);
+    } else if ('own' in stored.verdict) onOwn(note);
+    else onDiscuss(note);
   };
 
   // Re-registered after every render so the commit sees the latest note.
@@ -221,7 +243,19 @@ export function DecisionCard({
       </div>
 
       <div role="radiogroup" aria-label="Your call" className="flex flex-col gap-2.5">
-        <div className={`${SECTION_LABEL} mb-0.5`}>Your call</div>
+        <div className="mb-0.5 flex items-center justify-between gap-3">
+          <span className={SECTION_LABEL}>Your call</span>
+          {stored && !frozen && (
+            <button
+              type="button"
+              data-decision-clear
+              onClick={clear}
+              className="rounded px-1.5 py-0.5 text-sm text-content-secondary hover:bg-surface-raised hover:text-content"
+            >
+              Clear answer
+            </button>
+          )}
+        </div>
         {spec.options.map((o, i) => (
           <ChoiceRow
             key={i}
@@ -237,11 +271,21 @@ export function DecisionCard({
           />
         ))}
         <ChoiceRow
-          keyLabel="D"
+          keyLabel="W"
+          checked={owning}
+          label="Write my own answer"
+          detail="None of these. Your words are the decision, and the agent applies them as written."
+          ariaLabel="Write my own answer"
+          onClick={chooseOwn}
+          dataAttrs={{ 'data-decision-own': '' }}
+          disabled={frozen}
+        />
+        <ChoiceRow
+          keyLabel="A"
           checked={discussing}
-          label="Discuss"
-          detail="None of these yet. The agent replies to your note before this is decided."
-          ariaLabel="Discuss"
+          label="Ask before deciding"
+          detail="Not ready yet. The agent answers your question before this is decided."
+          ariaLabel="Ask before deciding"
           onClick={chooseDiscuss}
           dataAttrs={{ 'data-decision-discuss': '' }}
           disabled={frozen}
@@ -260,11 +304,13 @@ export function DecisionCard({
           placeholder={
             discussing
               ? 'What is missing, what you are unsure about, or what you would change'
-              : chosen !== null
-                ? 'A caveat or detail, such as "but make it 14 days"'
-                : 'Anything the agent should know about your answer'
+              : owning
+                ? 'For example: "Keep the current behavior, no change."'
+                : chosen !== null
+                  ? 'A caveat or detail, such as "but make it 14 days"'
+                  : 'Anything the agent should know about your answer'
           }
-          aria-invalid={discussNeedsNote ? true : undefined}
+          aria-invalid={needsNote ? true : undefined}
           onChange={(e) => {
             // Back at the stored text counts as untouched again.
             editedRef.current = stored ? e.target.value !== stored.note : true;
@@ -280,12 +326,14 @@ export function DecisionCard({
             }
           }}
           className={`rounded-lg border bg-surface px-3.5 py-2.5 text-base leading-relaxed placeholder:text-content-faint focus:outline-none focus:ring-2 focus:ring-primary-ring ${
-            discussNeedsNote ? 'border-primary' : 'border-border'
+            needsNote ? 'border-primary' : 'border-border'
           }`}
         />
-        {discussNeedsNote && (
+        {needsNote && (
           <span className="text-sm text-primary-text">
-            Discuss needs a note so the agent knows what to answer.
+            {owning
+              ? 'Write your answer so the agent knows what to do.'
+              : 'Write your question so the agent knows what to answer.'}
           </span>
         )}
       </label>

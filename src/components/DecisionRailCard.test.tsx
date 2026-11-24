@@ -178,7 +178,7 @@ describe('DecisionRailCard', () => {
         onActivate={vi.fn()}
       />,
     );
-    expect(screen.getByText('Discuss')).toBeInTheDocument();
-    expect(screen.getByText(/No note/)).toBeInTheDocument();
+    expect(screen.getByText('Ask before deciding')).toBeInTheDocument();
+    expect(screen.getByText(/No question yet/)).toBeInTheDocument();
   });
 });

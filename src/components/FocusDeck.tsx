@@ -8,7 +8,7 @@ import {
   type RefObject,
 } from 'react';
 import type { MdComment, DecisionSpec, DecisionStakes } from '../types';
-import { decisionVerdict, isDecision, verdictLabel } from '../types';
+import { decisionVerdict, isDecision, verdictLabel, verdictNeedsNote } from '../types';
 import { STAKES_LABEL } from '../lib/decisions';
 import type { FocusDeck as Deck, SendResult } from '../hooks/useFocusDeck';
 import type { ShowToast } from '../hooks/useToast';
@@ -21,6 +21,8 @@ export interface FocusDeckProps {
   onShowDecision: (commentId: string | null) => void;
   onPick: (commentId: string, option: number, label: string, note: string) => void;
   onDiscuss: (commentId: string, note: string) => void;
+  onOwn: (commentId: string, note: string) => void;
+  onClear: (commentId: string) => void;
   /** Commits the shown note, builds the answer map and sends it. */
   onSend: () => Promise<SendResult>;
   /** A send of this deck went out; `askId` names the deck it was for. */
@@ -58,6 +60,22 @@ function blocksNote(unansweredBlocks: string[]): string {
   return `, including ${n} that ${n === 1 ? 'blocks' : 'block'} launch: ${shown.join(', ')}`;
 }
 
+/** What a card's answer reads as in the summary and the compact card. */
+export function answerLabel(d: MdComment & { decision: DecisionSpec }): string | null {
+  const v = decisionVerdict(d);
+  if (!v) return null;
+  if ('option' in v.verdict) return verdictLabel(v.verdict, d.decision) ?? 'Option';
+  const blank = v.note.trim().length === 0;
+  if ('own' in v.verdict) return blank ? 'Own answer · needs your words' : 'Own answer';
+  return blank ? 'Ask before deciding · needs a question' : 'Ask before deciding';
+}
+
+/** An answer that is its note (own, or Ask before deciding) with no note yet. */
+function needsNote(d: MdComment): boolean {
+  const v = decisionVerdict(d);
+  return !!v && verdictNeedsNote(v.verdict) && v.note.trim().length === 0;
+}
+
 function isTyping(): boolean {
   const el = document.activeElement;
   return (
@@ -81,6 +99,8 @@ export function FocusDeck({
   onShowDecision,
   onPick,
   onDiscuss,
+  onOwn,
+  onClear,
   onSend,
   onSent,
   fullDocument,
@@ -162,12 +182,15 @@ export function FocusDeck({
     if (summary) setSummary(false);
     else if (safeCursor > 0) setCursor(safeCursor - 1);
   }, [frozen, safeCursor, summary]);
+  // Decide later moves an unanswered card to the end. An answered card has
+  // nothing to come back to: Clear answer is how an answer is taken back.
+  const currentAnswered = !!current && decisionVerdict(current) !== null;
   const skip = useCallback(() => {
-    if (frozen || !current) return;
+    if (frozen || !current || currentAnswered) return;
     setSkipped((s) => [...s.filter((id) => id !== current.id), current.id]);
     // The card leaves this position; the cursor stays and now shows the next one.
     if (safeCursor >= total - 1) setSummary(true);
-  }, [frozen, current, safeCursor, total]);
+  }, [frozen, current, currentAnswered, safeCursor, total]);
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -225,11 +248,16 @@ export function FocusDeck({
         onToggleFullDocument();
         return;
       }
-      if (k === 'd' && !summary) {
+      // Same path as clicking the row: with an empty note it records the
+      // answer and moves to the note field.
+      if (k === 'a' && !summary) {
         e.preventDefault();
-        // Same path as clicking the Discuss row: with an empty note it marks
-        // Discuss pending and moves to the note field.
         (document.querySelector('[data-decision-discuss]') as HTMLButtonElement | null)?.click();
+        return;
+      }
+      if (k === 'w' && !summary) {
+        e.preventDefault();
+        (document.querySelector('[data-decision-own]') as HTMLButtonElement | null)?.click();
       }
     };
     document.addEventListener('keydown', handler);
@@ -253,6 +281,8 @@ export function FocusDeck({
   // is sent as skipped.
   const deckSize = deck.ids.length;
   const sendLabel = `Send ${answered} decision${answered === 1 ? '' : 's'}`;
+  // The server refuses these too: an own answer or a question with no words.
+  const missingNotes = ordered.filter(needsNote).length;
 
   // Of the answers given on decisions that had a suggestion, how many took it.
   let withSuggestion = 0;
@@ -326,6 +356,8 @@ export function FocusDeck({
             draftNote={drafts[current.id] ?? ''}
             onPick={(o, label, note) => onPick(current.id, o, label, note)}
             onDiscuss={(note) => onDiscuss(current.id, note)}
+            onOwn={(note) => onOwn(current.id, note)}
+            onClear={() => onClear(current.id)}
             onDraftNote={(note) => setDrafts((d) => ({ ...d, [current.id]: note }))}
             onNext={next}
             frozen={frozen}
@@ -352,10 +384,11 @@ export function FocusDeck({
               type="button"
               data-decision-skip
               onClick={skip}
-              disabled={frozen}
+              disabled={frozen || currentAnswered}
+              title={currentAnswered ? 'Answered. Use Clear answer to take it back.' : undefined}
               className={FOOTER_QUIET}
             >
-              Skip
+              Decide later
             </button>
             <button
               type="button"
@@ -389,11 +422,16 @@ export function FocusDeck({
             />
           </span>
         </button>
+        {summary && !confirming && missingNotes > 0 && (
+          <span data-focus-missing-notes className="text-primary-text">
+            {missingNotes === 1 ? '1 answer needs' : `${missingNotes} answers need`} your words
+          </span>
+        )}
         {summary && !confirming && (
           <button
             type="button"
             data-focus-send
-            disabled={frozen || answered === 0}
+            disabled={frozen || answered === 0 || missingNotes > 0}
             onClick={() => (answered < deckSize ? setConfirming(true) : void doSend())}
             className="rounded bg-primary px-3 py-1 font-medium text-on-primary disabled:opacity-40"
           >
@@ -453,12 +491,7 @@ function CompactCard({
   onBack: () => void;
   frozen: boolean;
 }) {
-  const v = decisionVerdict(decision);
-  const answer = v
-    ? 'option' in v.verdict
-      ? (verdictLabel(v.verdict, decision.decision) ?? 'Option')
-      : 'Discuss'
-    : null;
+  const answer = answerLabel(decision);
   return (
     <div data-decision-compact className="flex flex-col gap-4">
       <div className="text-xs font-medium uppercase tracking-wider text-content-muted">
@@ -540,13 +573,8 @@ function Summary({
             </h3>
             {rows.map((d) => {
               const v = decisionVerdict(d);
-              const label = v
-                ? 'option' in v.verdict
-                  ? (verdictLabel(v.verdict, d.decision!) ?? 'Option')
-                  : v.note.trim().length > 0
-                    ? 'Discuss'
-                    : 'Discuss · needs a note'
-                : 'Unanswered';
+              const label =
+                answerLabel(d as MdComment & { decision: DecisionSpec }) ?? 'Unanswered';
               // Only a note saved with the verdict is sent; a draft on an
               // unanswered card is not, so it is not shown here either.
               const note = v?.note ?? '';

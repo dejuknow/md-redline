@@ -88,7 +88,7 @@ export interface MdComment {
 export interface DecidedRecord {
   sentAt: string;
   stakes: DecisionStakes;
-  verdict: 'option' | 'discuss';
+  verdict: 'option' | 'discuss' | 'own';
 }
 
 /**
@@ -187,8 +187,25 @@ export interface DecisionSpec {
   sentAt?: string;
 }
 
-/** The user's answer to a decision, stored on one reply of the marker. */
-export type Verdict = { option: number; label: string } | { discuss: true };
+/**
+ * The user's answer to a decision, stored on one reply of the marker. Discuss
+ * asks the agent a question before deciding; `own` is a final answer in the
+ * reader's words. Both carry their text in the reply's note.
+ */
+export type Verdict = { option: number; label: string } | { discuss: true } | { own: true };
+
+/** Discuss and an own answer say nothing without their note. */
+export function verdictNeedsNote(v: Verdict): boolean {
+  return 'discuss' in v || 'own' in v;
+}
+
+/** A verdict this version can read. The reply is JSON in the user's file, so it can hold anything. */
+function isVerdict(v: unknown): v is Verdict {
+  if (typeof v !== 'object' || v === null) return false;
+  const o = v as Record<string, unknown>;
+  if (o.discuss === true || o.own === true) return true;
+  return Number.isInteger(o.option) && (o.option as number) >= 0;
+}
 
 /**
  * The label of the option a verdict picked. New verdicts store the label the
@@ -253,7 +270,7 @@ export function decisionVerdict(
   const replies = c.replies ?? [];
   for (let i = replies.length - 1; i >= 0; i--) {
     const r = replies[i];
-    if (r.verdict && typeof r.verdict === 'object') {
+    if (isVerdict(r.verdict)) {
       return { verdict: r.verdict, note: r.text, replyId: r.id };
     }
   }
