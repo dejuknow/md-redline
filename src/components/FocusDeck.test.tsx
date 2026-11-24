@@ -657,6 +657,49 @@ describe('FocusDeck send integrity', () => {
       expect(screen.getByTestId('focus-summary')).toBeInTheDocument();
     });
 
+    it('keeps the shown card when a card before it leaves the deck', () => {
+      const cards = [
+        ended(decision('c1', 'blocks')),
+        ended(decision('c2', 'blocks')),
+        ended(decision('c3', 'blocks')),
+      ];
+      const { rerender } = render(
+        <FocusDeck {...props({ deck: resumedDeckOf(cards), initialCardId: 'c2' })} />,
+      );
+      expect(screen.getByRole('heading', { name: 'Q c2' })).toBeInTheDocument();
+      rerender(
+        <FocusDeck {...props({ deck: resumedDeckOf(cards.slice(1)), initialCardId: 'c2' })} />,
+      );
+      expect(screen.getByRole('heading', { name: 'Q c2' })).toBeInTheDocument();
+      // Navigation still works from the new index.
+      fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+      expect(screen.getByRole('heading', { name: 'Q c3' })).toBeInTheDocument();
+    });
+
+    it('shows Agent replied on an agent-answered Discuss row', () => {
+      render(<FocusDeck {...props({ deck: resumedDeckOf(mixed()), initialSummary: true })} />);
+      expect(screen.getByTestId('focus-summary-row-c2')).toHaveTextContent('Agent replied');
+      expect(screen.getByTestId('focus-summary-row-c3')).not.toHaveTextContent('Agent replied');
+    });
+
+    it('clears Copied N when the copyable count changes', async () => {
+      const onCopy = vi.fn().mockResolvedValue(2);
+      const deck = resumedDeckOf(mixed());
+      const { rerender } = render(<FocusDeck {...props({ deck, onCopy, initialSummary: true })} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Copy 2 decisions for an agent' }));
+      await waitFor(() => expect(document.querySelector('[data-focus-copied]')).toBeTruthy());
+      rerender(
+        <FocusDeck
+          {...props({
+            deck: resumedDeckOf(mixed().filter((d) => d.id !== 'c1')),
+            onCopy,
+            initialSummary: true,
+          })}
+        />,
+      );
+      expect(document.querySelector('[data-focus-copied]')).toBeNull();
+    });
+
     it('survives the deck shrinking under the cursor', () => {
       const cards = [
         ended(decision('c1', 'blocks')),

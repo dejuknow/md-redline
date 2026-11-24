@@ -9,7 +9,7 @@ import {
 } from 'react';
 import type { MdComment, DecisionSpec, DecisionStakes } from '../types';
 import { decisionVerdict, isDecision, verdictLabel, verdictNeedsNote } from '../types';
-import { STAKES_LABEL, isCopyable } from '../lib/decisions';
+import { STAKES_LABEL, discussAnswered, isCopyable } from '../lib/decisions';
 import { timeAgo } from '../lib/time-ago';
 import type { AnyDeck as Deck, SendResult } from '../hooks/useFocusDeck';
 import type { ShowToast } from '../hooks/useToast';
@@ -135,9 +135,12 @@ export function FocusDeck({
     0,
     ordered.findIndex((d) => decisionVerdict(d) === null),
   );
-  const [cursor, setCursor] = useState(() => {
+  // The cursor follows the card, not the index: a card before it can leave the
+  // deck (an agent resolves it) and the reader must keep the card they are on.
+  const [pos, setPos] = useState(() => {
     const at = initialCardId ? ordered.findIndex((d) => d.id === initialCardId) : -1;
-    return at >= 0 ? at : firstUnanswered;
+    const index = at >= 0 ? at : firstUnanswered;
+    return { id: ordered[index]?.id ?? null, index };
   });
   const [summary, setSummary] = useState(initialSummary);
   // The summary unmounts the shown card and clears its ref, so its note is
@@ -167,8 +170,17 @@ export function FocusDeck({
   const frozen = sending || copying || frozenOutside;
 
   const total = ordered.length;
-  const safeCursor = Math.min(cursor, Math.max(0, total - 1));
+  const found = pos.id === null ? -1 : ordered.findIndex((d) => d.id === pos.id);
+  const safeCursor = found >= 0 ? found : Math.min(pos.index, Math.max(0, total - 1));
   const current = ordered[safeCursor];
+  // When the shown card is gone the clamped index picks the next one; track it.
+  if (current && (current.id !== pos.id || safeCursor !== pos.index)) {
+    setPos({ id: current.id, index: safeCursor });
+  }
+  const setCursor = useCallback(
+    (i: number) => setPos({ id: ordered[i]?.id ?? null, index: i }),
+    [ordered],
+  );
 
   // Keyed on the id, not the object: every re-parse of the comments makes a
   // new object, and re-showing would drag the document back to the passage
@@ -192,7 +204,7 @@ export function FocusDeck({
       setSummary(false);
       setCursor(i);
     },
-    [frozen],
+    [frozen, setCursor],
   );
   // Every way to move through the deck stops while it is frozen, whichever
   // view (card, compact card, summary) calls it.
@@ -200,12 +212,12 @@ export function FocusDeck({
     if (frozen) return;
     if (safeCursor >= total - 1) openSummary();
     else setCursor(safeCursor + 1);
-  }, [frozen, safeCursor, total, openSummary]);
+  }, [frozen, safeCursor, total, openSummary, setCursor]);
   const prev = useCallback(() => {
     if (frozen) return;
     if (summary) setSummary(false);
     else if (safeCursor > 0) setCursor(safeCursor - 1);
-  }, [frozen, safeCursor, summary]);
+  }, [frozen, safeCursor, summary, setCursor]);
   // Decide later moves an unanswered card to the end. An answered card has
   // nothing to come back to: picking the answer again takes it back.
   const currentAnswered = !!current && decisionVerdict(current) !== null;
@@ -214,7 +226,8 @@ export function FocusDeck({
     setSkipped((s) => [...s.filter((id) => id !== current.id), current.id]);
     // The card leaves this position; the cursor stays and now shows the next one.
     if (safeCursor >= total - 1) setSummary(true);
-  }, [frozen, current, currentAnswered, safeCursor, total]);
+    else setPos({ id: ordered[safeCursor + 1].id, index: safeCursor });
+  }, [frozen, current, currentAnswered, safeCursor, total, ordered]);
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -328,6 +341,10 @@ export function FocusDeck({
   const showFooter = !!current && !summary && !fullDocument;
 
   const copyCount = resumed ? ordered.filter((d) => isCopyable(d)).length : 0;
+  // "Copied N" describes the set copied; a different set makes it stale.
+  useEffect(() => {
+    setCopied(null);
+  }, [copyCount]);
   const copyLabel = `Copy ${copyCount} decision${copyCount === 1 ? '' : 's'} for an agent`;
   const doCopy = async () => {
     if (frozen || copyCount === 0 || missingNotes > 0 || !onCopy) return;
@@ -726,6 +743,9 @@ function Summary({
                     {note && <span className="block text-xs text-content-secondary">{note}</span>}
                     {skipped.has(d.id) && (
                       <span className="block text-xs text-content-muted">Skipped earlier</span>
+                    )}
+                    {discussAnswered(d) && (
+                      <span className="block text-xs text-content-muted">Agent replied</span>
                     )}
                   </span>
                   <span
