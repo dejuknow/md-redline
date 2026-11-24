@@ -4685,6 +4685,43 @@ describe('setVerdict', () => {
     });
   });
 
+  describe('with a later reply', () => {
+    const replies =
+      '"replies":[' +
+      '{"id":"r-v","text":"Q1","author":"Dennis","timestamp":"t0","agent":false,"verdict":{"discuss":true}},' +
+      '{"id":"r-a","text":"A1","author":"Claude","timestamp":"t1"}]';
+    const asked = doc.replace('"decision":', `${replies},"decision":`);
+
+    it('moves a changed verdict below the agent reply', () => {
+      const out = setVerdict(asked, 'd1', { discuss: true }, 'Q2', 'Dennis');
+      const c = parseComments(out).comments[0];
+      expect(c.replies?.map((r) => r.id)).toEqual(['r-a', 'r-v']);
+      expect(c.replies?.[1]).toMatchObject({ text: 'Q2', verdict: { discuss: true } });
+      expect(c.replies?.[1].timestamp).not.toBe('t0');
+    });
+
+    it('moves a switch from Discuss to an option', () => {
+      const out = setVerdict(asked, 'd1', { option: 0, label: 'Keep' }, '', 'Dennis');
+      const c = parseComments(out).comments[0];
+      expect(c.replies?.map((r) => r.id)).toEqual(['r-a', 'r-v']);
+      expect(c.replies?.[1].verdict).toEqual({ option: 0, label: 'Keep' });
+    });
+
+    it('leaves an unchanged verdict in place', () => {
+      expect(setVerdict(asked, 'd1', { discuss: true }, 'Q1', 'Dennis')).toBe(asked);
+    });
+
+    it('keeps the slot when nothing follows', () => {
+      const first = setVerdict(doc, 'd1', { discuss: true }, 'Q1', 'Dennis');
+      const out = setVerdict(first, 'd1', { discuss: true }, 'Q2', 'Dennis');
+      const before = parseComments(first).comments[0];
+      const c = parseComments(out).comments[0];
+      expect(c.replies).toHaveLength(1);
+      expect(c.replies?.[0].id).toBe(before.replies?.[0].id);
+      expect(c.replies?.[0].text).toBe('Q2');
+    });
+  });
+
   it('round-trips decision and verdict through serializeComment', () => {
     const out = setVerdict(doc, 'd1', { option: 0, label: 'Keep' }, 'ok', 'Dennis');
     const c = parseComments(out).comments[0];

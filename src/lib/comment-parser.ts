@@ -1675,6 +1675,15 @@ export function appendReply(
   return found ? result : content;
 }
 
+function sameVerdict(a: Verdict | undefined, b: Verdict): boolean {
+  if (!a) return false;
+  if ('option' in a || 'option' in b) {
+    return 'option' in a && 'option' in b && a.option === b.option && a.label === b.label;
+  }
+  if ('discuss' in a || 'discuss' in b) return 'discuss' in a && 'discuss' in b;
+  return 'own' in a && 'own' in b;
+}
+
 /**
  * Record the user's verdict on a decision marker. The verdict lives on one
  * reply (the one carrying `verdict`); choosing again replaces that reply so a
@@ -1683,7 +1692,9 @@ export function appendReply(
  * `decisionVerdict` reads, and writing to any other would leave the file
  * saying one thing and the deck showing another. Unlike addReply/appendReply
  * this does NOT clear `expectsReply`: a deck stays pending until the user
- * sends it. Returns the input unchanged when the comment is not found.
+ * sends it. A changed answer with replies after it moves below them; an
+ * unchanged one is a no-op. Returns the input unchanged when the comment is
+ * not found.
  */
 export function setVerdict(
   rawMarkdown: string,
@@ -1704,6 +1715,11 @@ export function setVerdict(
         break;
       }
     }
+    // Callers re-commit the note on blur, so an unchanged answer must not
+    // move or re-timestamp anything.
+    if (slot >= 0 && existing[slot].text === note && sameVerdict(existing[slot].verdict, verdict)) {
+      return { type: 'keep' };
+    }
     const reply: CommentReply = {
       id: slot >= 0 ? existing[slot].id : randomId(),
       text: note,
@@ -1713,8 +1729,14 @@ export function setVerdict(
       agent: false,
       verdict,
     };
+    // A changed answer with replies after it moves to the end, so a Discuss
+    // question reads as unanswered again until the agent replies.
     const replies =
-      slot >= 0 ? existing.map((r, i) => (i === slot ? reply : r)) : [...existing, reply];
+      slot < 0
+        ? [...existing, reply]
+        : slot < existing.length - 1
+          ? [...existing.filter((_, i) => i !== slot), reply]
+          : existing.map((r, i) => (i === slot ? reply : r));
     return { type: 'replace', comment: { ...comment, replies } };
   });
   return found ? result : rawMarkdown;
