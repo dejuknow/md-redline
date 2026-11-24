@@ -479,10 +479,11 @@ describe('buildResumedDecisionsPrompt', () => {
       '## Keeping anchors valid',
       '## Identifying yourself',
       '## Important: edit the original files',
-      '`id`',
-      '`author`',
-      '`text`',
-      '`timestamp`',
+      '"id":',
+      '"author":',
+      '"text":',
+      'Do NOT include a `timestamp`',
+      'Do not set `"agent": false`',
     ]) {
       expect(prompt.toLowerCase()).toContain(s.toLowerCase());
     }

@@ -92,6 +92,13 @@ const ORIGINAL_SECTION = `## Important: edit the original files
 
 You MUST edit the files at the exact paths listed above. Do NOT copy them to a different location, do NOT create new files. If you cannot access a file at its given path (e.g. workspace restrictions), stop and tell me immediately instead of working around it.`;
 
+// The reply rule both prompts give an agent, so the two cannot drift.
+const REPLY_STEP =
+  'For every comment you address, add a reply to the `replies` array: ' +
+  '`"replies":[{"id":"<unique-id>","text":"your answer or description of the change","author":"<your tool name>"}]` ' +
+  '(append to any existing replies). Do NOT include a `timestamp` field in your reply; ' +
+  'md-redline will fill it in automatically when it reads your edit.';
+
 export interface BuildAddressCommentsPromptOptions {
   filePaths: string[];
   commentCounts: Map<string, number>;
@@ -143,11 +150,7 @@ export function buildAddressCommentsPrompt({
   // Shared by both modes. The reply is where an answer lives, and in
   // non-resolve mode it is the only place it can live, since the marker for
   // an edit-type comment is about to be removed.
-  const replyStep =
-    'For every comment you address, add a reply to the `replies` array: ' +
-    '`"replies":[{"id":"<unique-id>","text":"your answer or description of the change","author":"<your tool name>"}]` ' +
-    '(append to any existing replies). Do NOT include a `timestamp` field in your reply; ' +
-    'md-redline will fill it in automatically when it reads your edit.';
+  const replyStep = REPLY_STEP;
 
   // Resolved markers are settled in either mode (#167): the app shows them as
   // finished and leaves them out of Send, so a reply there is never read.
@@ -318,7 +321,7 @@ Act only on the listed decision IDs in this file: ${ids}. Leave every other mark
 2. Before acting on a card, check that its marker still exists, still has a \`decision\` object, is not resolved, and carries the same verdict and note as listed above. If any of that no longer holds, skip the card and report it to me.
 3. If my verdict is an option or my own answer: apply it to the document, append a reply to the marker's \`replies\` array that says what changed, and set \`"status":"resolved"\` on that marker.
 4. If my verdict is Discuss: append a reply that answers my question, and leave the marker open so I can make the final decision.
-5. Every reply you add needs a string \`id\` (unique), \`author\`, \`text\` and \`timestamp\` (an ISO 8601 time); md-redline drops a reply that lacks any of them. Append to any existing replies, and do not set \`"agent": false\` on them.
+5. ${REPLY_STEP} Do not set \`"agent": false\` on your replies.
 6. If a card is unclear, leave its marker in place and tell me instead of guessing.
 
 ## How to respond
