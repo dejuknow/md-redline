@@ -456,6 +456,88 @@ test.describe('Focus', () => {
     expect(after).not.toContain('Require invites?');
   });
 
+  test('leaving with Cmd+. keeps an own answer that was still being typed', async ({
+    page,
+    request,
+    baseURL,
+  }) => {
+    fixtureDir = makeFixtureDir('own-leave');
+    const file = resolve(fixtureDir, 'spec.md');
+    writeFileSync(file, DOC, 'utf8');
+    const create = await request.post(`${baseURL}/api/review-sessions`, {
+      data: { filePaths: [file], origin: 'agent' },
+    });
+    const { sessionId } = (await create.json()) as { sessionId: string };
+    await request.post(`${baseURL}/api/review-sessions/${sessionId}/focus`, {
+      data: {
+        filePath: file,
+        decisions: [
+          {
+            anchor: 'capped at 3 seats',
+            question: 'Cap at 3?',
+            why: 'w',
+            stakes: 'blocks',
+            options: [{ label: 'Raise' }, { label: 'No cap' }],
+          },
+        ],
+      },
+    });
+    await page.goto(`/?review=${encodeURIComponent(sessionId)}`);
+    await expect(page.getByRole('heading', { name: 'Cap at 3?' })).toBeVisible({
+      timeout: 15_000,
+    });
+    await page.keyboard.press('w');
+    await page.locator('[data-decision-note]').fill('Keep the current behavior.');
+    await page.keyboard.press(withMod('.'));
+    await expect(page.locator('[data-focus-deck]')).toBeHidden();
+    await expect
+      .poll(() => readFileSync(file, 'utf8'))
+      .toContain('"text":"Keep the current behavior."');
+  });
+
+  test('a review link opens its own deck when another agent already has one waiting', async ({
+    page,
+    request,
+    baseURL,
+  }) => {
+    fixtureDir = makeFixtureDir('claim');
+    const file = resolve(fixtureDir, 'spec.md');
+    writeFileSync(file, DOC, 'utf8');
+    const session = async (clientId: string) => {
+      const res = await request.post(`${baseURL}/api/review-sessions`, {
+        data: { filePaths: [file], origin: 'agent', clientId },
+      });
+      return ((await res.json()) as { sessionId: string }).sessionId;
+    };
+    const post = (sessionId: string, author: string, anchor: string, question: string) =>
+      request.post(`${baseURL}/api/review-sessions/${sessionId}/focus`, {
+        data: {
+          filePath: file,
+          author,
+          decisions: [
+            {
+              anchor,
+              question,
+              why: 'w',
+              stakes: 'shapes',
+              options: [{ label: 'a' }, { label: 'b' }],
+            },
+          ],
+        },
+      });
+    const a = await session('agent-a');
+    await post(a, 'Codex', 'invite step is optional', 'Require invites?');
+    // B's link opens before B posts its deck, the way the tool hands it over.
+    const b = await session('agent-b');
+    await page.goto(`/?review=${encodeURIComponent(b)}`);
+    await expect(page.getByText('Codex has 1 decision for you.')).toBeVisible({ timeout: 15_000 });
+    await expect(page.locator('[data-focus-deck]')).toBeHidden();
+    await post(b, 'Claude', 'capped at 3 seats', 'Cap at 3?');
+    await expect(page.getByRole('heading', { name: 'Cap at 3?' })).toBeVisible({
+      timeout: 15_000,
+    });
+  });
+
   test('a note typed then sent while its saves are still held arrives in the result', async ({
     page,
     request,

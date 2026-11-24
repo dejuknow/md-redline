@@ -139,7 +139,7 @@ Some text <!-- @comment{"id":"uuid","anchor":"highlighted text","text":"comment 
   outside the sent deck are untouched.
 - A reply can carry `verdict`: `{ option: <index>, label }`, `{ own: true }` or `{ discuss: true }`.
   The reply's `text` is the user's note for the agent, not a second comment; for an own answer and
-  for Discuss it is the answer or the question itself. A `verdict` of any other shape is ignored. `decisionVerdict` reads the last reply that carries
+  for Discuss it is the answer or the question itself. A `verdict` of any other shape, or one that mixes two kinds, is ignored. `decisionVerdict` reads the last reply that carries
   a `verdict`, and picking a new option or note replaces that same reply rather than appending one, so
   a marker holds at most one verdict reply. `clearVerdict` takes an answer back by dropping every
   reply that carries a `verdict`. Writing a verdict does NOT clear `expectsReply`; only
@@ -2694,9 +2694,14 @@ document rather than as ordinary comment cards, one at a time
   open (the desktop app hands a review to its one window in place). A deck is
   new once per tab, by `askId`: leaving it never reopens it. It waits for the
   file's markers, and the file has to be open in a tab. Decks that load in the
-  same pass open one at a time: the first opens, the rest are offered.
+  same pass open one at a time: the first opens, the rest are offered. A tab
+  opened by a review link gives that review's deck first claim for its first
+  10 seconds (`REVIEW_CLAIM_MS`), so another agent's deck already pending on
+  the file does not open in its place. Opening a deck on another file is
+  dropped if the reader moves to a third file before the switch lands.
 - A deck that arrives while the reader is busy (typing in a field, holding a
-  selection for a comment, in a dialog, or in another deck) is **offered**
+  selection for a comment, touch and pen ones included, in a dialog or any
+  other overlay such as settings or a menu, or in another deck) is **offered**
   instead, and waits for the click even once the reader is free: the review banner's row switches to
   `"{Agent} has N decisions for you."` with an **Open decisions**
   button, a toast fires the same line with an **Open** action, and the rail

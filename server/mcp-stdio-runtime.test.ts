@@ -1403,11 +1403,15 @@ describe('handleFocusToolCall', () => {
     expect(text).toContain(
       'Handle the comments above like any review comment: make the change, or reply with mdr_comment. They will not be sent to you again.',
     );
-    expect(text).toContain('Answered decisions are resolved in the file');
+    expect(text).toContain(
+      'Picked options and own answers are resolved in the file; Discuss threads stay open for your reply.',
+    );
     expect(text).toMatch(/mdr_ask.*commentId.*Session ID/s);
     expect(text).toMatch(/do not re-ask skipped decisions unless they matter/i);
     // mdr_comment is only for the carried comments, never for Discuss verdicts.
-    expect(text.split('Answered decisions are resolved')[1]).not.toContain('mdr_comment');
+    expect(text.split('Picked options and own answers are resolved')[1]).not.toContain(
+      'mdr_comment',
+    );
   });
 
   it("reports an own answer as the final call, in the reader's words", async () => {

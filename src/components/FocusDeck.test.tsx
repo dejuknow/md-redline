@@ -158,6 +158,27 @@ describe('FocusDeck', () => {
     expect(screen.getByRole('button', { name: 'Send 2 decisions' })).toBeDisabled();
   });
 
+  it('a number key picks with the note the card shows, as a click does', () => {
+    const p = props({
+      deck: deckOf([decision('d1', 'blocks', { own: true }, {}, 'keep it')]),
+    });
+    render(<FocusDeck {...p} />);
+    fireEvent.keyDown(document, { key: '1' });
+    expect(p.onPick).toHaveBeenCalledWith('d1', 0, 'Keep', 'keep it');
+  });
+
+  it('leaving the summary drops an open send confirm', () => {
+    const p = props({ initialSummary: true });
+    render(<FocusDeck {...p} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Send 1 decision' }));
+    expect(screen.getByRole('button', { name: 'Send anyway' })).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('focus-summary-row-d1'));
+    expect(screen.queryByRole('button', { name: 'Send anyway' })).toBeNull();
+    fireEvent.click(screen.getByTestId('focus-progress'));
+    expect(screen.queryByRole('button', { name: 'Send anyway' })).toBeNull();
+    expect(p.onSend).not.toHaveBeenCalled();
+  });
+
   it('Skip moves the card to the end and marks it', () => {
     render(<FocusDeck {...props()} />);
     fireEvent.click(screen.getByRole('button', { name: 'Decide later' }));

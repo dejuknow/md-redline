@@ -144,9 +144,16 @@ describe('decisionVerdict', () => {
         reply({ id: 'r1', text: 'real', verdict: { option: 1, label: 'Raise' } }),
         reply({ id: 'r2', text: 'junk', verdict: { maybe: true } }),
         reply({ id: 'r3', text: 'junk', verdict: { option: -1 } }),
+        reply({ id: 'r4', text: 'junk', verdict: { own: true, discuss: false } }),
+        reply({ id: 'r5', text: 'junk', verdict: { option: 0, own: true } }),
       ],
     });
     expect(decisionVerdict(c)?.replyId).toBe('r1');
+  });
+
+  it('reads a legacy option verdict with an empty label', () => {
+    const c = makeComment({ replies: [reply({ verdict: { option: 1 } })] });
+    expect(decisionVerdict(c)?.verdict).toEqual({ option: 1, label: '' });
   });
 });
 

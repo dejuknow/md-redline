@@ -226,5 +226,5 @@ Then call the \`mdr_request_decisions\` tool with \`filePath\` set to that exact
 - \`unless\`: required whenever you set \`suggested\`: what would make your suggestion the wrong call
 - \`cites\`: optional list of \`{ "anchor", "note"? }\` naming other passages the decision rests on, at most 5 per decision
 
-One decision per card. The tool opens the document in md-redline, shows me the decisions one at a time, and returns my verdicts when I send them. Answered decisions are resolved in the file. An own answer is my final call in my own words: apply it as written. For any verdict marked Discuss, answer after the call with \`mdr_ask\`, passing that decision's \`commentId\` and the returned Session ID, then continue.`;
+One decision per card. The tool opens the document in md-redline, shows me the decisions one at a time, and returns my verdicts when I send them. Picked options and own answers are resolved in the file; Discuss threads stay open for your reply. An own answer is my final call in my own words: apply it as written. For any verdict marked Discuss, answer after the call with \`mdr_ask\`, passing that decision's \`commentId\` and the returned Session ID, then continue.`;
 }

@@ -136,6 +136,11 @@ export function FocusDeck({
     setSummary(true);
   }, [summaryRequest]);
   const [confirming, setConfirming] = useState(false);
+  // The confirm belongs to the summary it was opened on: leaving the summary
+  // drops it, so it is never answered against cards changed since.
+  useEffect(() => {
+    if (!summary) setConfirming(false);
+  }, [summary]);
   const [sending, setSending] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   // Picks, notes and navigation stop while a send is in flight, so what is
@@ -220,11 +225,15 @@ export function FocusDeck({
       }
       if (isTyping()) return;
       const k = e.key.toLowerCase();
+      // Same path as clicking the row, so the pick carries the note the
+      // card shows, saved or being typed, not only this deck's drafts.
       if (!summary && current && k >= '1' && k <= '4') {
-        const i = Number(k) - 1;
-        if (i < current.decision!.options.length) {
+        const row = document.querySelector<HTMLButtonElement>(
+          `[data-decision-option="${Number(k) - 1}"]`,
+        );
+        if (row) {
           e.preventDefault();
-          onPick(current.id, i, current.decision!.options[i].label, drafts[current.id] ?? '');
+          row.click();
         }
         return;
       }
@@ -300,7 +309,9 @@ export function FocusDeck({
   const showFooter = !!current && !summary && !fullDocument;
 
   const doSend = async () => {
-    if (frozen) return;
+    // The Send button is held for these too, but a confirm opened before an
+    // answer lost its words must not get past it.
+    if (frozen || answered === 0 || missingNotes > 0) return;
     setSending(true);
     try {
       const r = await onSend();

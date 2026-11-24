@@ -142,6 +142,13 @@ const NO_UNPAINTED_ANCHORS: ReadonlySet<string> = new Set<string>();
 const FOCUS_NARROW_QUERY = '(max-width: 900px)';
 
 /**
+ * How long a tab opened by a review link keeps first claim for that review's
+ * deck. The agent posts the deck right after opening the link, so it lands
+ * within a poll or two.
+ */
+const REVIEW_CLAIM_MS = 10_000;
+
+/**
  * Whether the reader is in the middle of something a new deck must not take
  * the screen from: typing in any field, or working in a dialog.
  */
@@ -1022,6 +1029,8 @@ export default function App() {
   // Filled in from overlayOpen, next to the start-up reveal just above the
   // returned tree, once every overlay it reads exists.
   const escapeOwnedElsewhereRef = useRef<() => boolean>(() => false);
+  // The same list, for a new deck deciding whether the reader is busy.
+  const overlayOpenRef = useRef(false);
   const {
     selection,
     commentSelection,
@@ -1719,10 +1728,14 @@ export default function App() {
         return;
       }
       switchTab(filePath);
-      // Let the tab's comments render before the deck (drawn from them) opens.
-      setTimeout(() => enterFocusDeck(), 150);
+      // Let the tab's comments render before the deck (drawn from them) opens,
+      // unless the reader moved to another file in the meantime: the deck
+      // would only be closed again for not being on screen.
+      setTimeout(() => {
+        if (activeFilePathRef.current === filePath) enterFocusDeck();
+      }, 150);
     },
-    [pendingDecks, activeFilePath, switchTab, enterFocusDeck],
+    [pendingDecks, activeFilePath, switchTab, enterFocusDeck, activeFilePathRef],
   );
 
   // A marker's card (rail, drawer, popover) opens the deck its marker belongs to.
@@ -1737,8 +1750,12 @@ export default function App() {
   // Cmd+. means "the best focus this file has": a deck when an agent has
   // asked for decisions, document-only focus otherwise.
   const toggleFocusMode = useCallback(() => {
-    if (focusDeckOpen) exitFocusDeck();
-    else if (focusMode) exitFocusMode();
+    // A note still in its field (an own answer being typed, say) is saved
+    // before the card goes, as leaving the field would.
+    if (focusDeckOpen) {
+      focusNoteCommitRef.current?.();
+      exitFocusDeck();
+    } else if (focusMode) exitFocusMode();
     else if (activeDeckAvailable && activeSession) requestEnterFocusDeck(activeSession.id);
     else enterFocusMode();
   }, [
@@ -1964,6 +1981,12 @@ export default function App() {
   // Decks this tab has already opened or offered, by askId, for the tab's
   // lifetime. A deck is handled once: leaving it never brings it back.
   const handledDeckAsksRef = useRef<Set<string>>(new Set());
+  const [initialReviewClaim] = useState(() => {
+    const sessionId = new URLSearchParams(window.location.search).get('review');
+    return sessionId ? { sessionId, until: Date.now() + REVIEW_CLAIM_MS } : null;
+  });
+  const reviewClaimRef = useRef(initialReviewClaim);
+  const [reviewClaimTick, setReviewClaimTick] = useState(0);
 
   // A new deck opens straight into its cards, switching to its file first,
   // whether the tab was just opened for it (?review=<id>) or was already open
@@ -1984,19 +2007,53 @@ export default function App() {
   // opens and the rest are offered. Opening a deck on another file waits a
   // moment for the switch, and a second deck left unhandled would open over
   // the first in that gap.
+  //
+  // A tab opened by a review link (?review=<id>) was opened for that review's
+  // deck, so for its first seconds the deck of the session it names has first
+  // claim: another agent's deck already pending on the same file waits rather
+  // than opening in its place (mdr_request_decisions opens the link before it
+  // posts the deck).
   useEffect(() => {
-    let open: { sessionId: string; ids: string[] } | null = null;
+    const claim = reviewClaimRef.current;
+    if (claim && Date.now() >= claim.until) reviewClaimRef.current = null;
+    const fresh: Array<{ sessionId: string; askId: string; ids: string[] }> = [];
     for (const [sessionId, deck] of pendingDecks) {
       if (handledDeckAsksRef.current.has(deck.askId)) continue;
       const fileComments = commentsByFile.get(deck.filePath);
       if (!fileComments || !deck.ids.some((id) => fileComments.some((c) => c.id === id))) continue;
-      handledDeckAsksRef.current.add(deck.askId);
-      if (!open) open = { sessionId, ids: deck.ids };
+      fresh.push({ sessionId, askId: deck.askId, ids: deck.ids });
     }
-    if (!open || focusDeckOpen || selection !== null || readerIsBusy()) return;
-    for (const id of open.ids) announcedDecisionIdsRef.current.add(id);
-    requestEnterFocusDeck(open.sessionId);
-  }, [pendingDecks, commentsByFile, focusDeckOpen, selection, requestEnterFocusDeck]);
+    if (fresh.length === 0) return;
+    const claimed = reviewClaimRef.current;
+    if (claimed) {
+      const linked = fresh.findIndex((d) => d.sessionId === claimed.sessionId);
+      if (linked < 0) {
+        // Look again once the claim runs out, even if nothing else changes.
+        const t = setTimeout(() => setReviewClaimTick((n) => n + 1), claimed.until - Date.now());
+        return () => clearTimeout(t);
+      }
+      reviewClaimRef.current = null;
+      fresh.unshift(...fresh.splice(linked, 1));
+    }
+    for (const d of fresh) handledDeckAsksRef.current.add(d.askId);
+    const busy =
+      focusDeckOpen ||
+      selection !== null ||
+      commentSelection !== null ||
+      overlayOpenRef.current ||
+      readerIsBusy();
+    if (busy) return;
+    for (const id of fresh[0].ids) announcedDecisionIdsRef.current.add(id);
+    requestEnterFocusDeck(fresh[0].sessionId);
+  }, [
+    pendingDecks,
+    commentsByFile,
+    focusDeckOpen,
+    selection,
+    commentSelection,
+    requestEnterFocusDeck,
+    reviewClaimTick,
+  ]);
 
   // Jump to a session's first pending agent question, switching tabs first
   // when the question lives on a non-active file.
@@ -3385,8 +3442,10 @@ export default function App() {
               label: focusDeckOpen ? 'Decisions: leave' : 'Decisions: open',
               section: 'View',
               onExecute: () => {
-                if (focusDeckOpen) exitFocusDeck();
-                else if (activeSession) requestEnterFocusDeck(activeSession.id);
+                if (focusDeckOpen) {
+                  focusNoteCommitRef.current?.();
+                  exitFocusDeck();
+                } else if (activeSession) requestEnterFocusDeck(activeSession.id);
               },
             },
             {
@@ -3889,6 +3948,7 @@ export default function App() {
     explorerCtxMenu.isOpen ||
     tabCtxMenu.isOpen ||
     sidebarCtxMenu.isOpen;
+  overlayOpenRef.current = overlayOpen;
   // An Escape pressed while one is open closes it and leaves the selection,
   // and an expanded comment draft, alone (#100). Read when Escape goes down,
   // so it is reassigned every render.

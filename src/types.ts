@@ -199,12 +199,26 @@ export function verdictNeedsNote(v: Verdict): boolean {
   return 'discuss' in v || 'own' in v;
 }
 
-/** A verdict this version can read. The reply is JSON in the user's file, so it can hold anything. */
-function isVerdict(v: unknown): v is Verdict {
-  if (typeof v !== 'object' || v === null) return false;
+/**
+ * The verdict a reply holds, as exactly one kind, or null. The reply is JSON
+ * in the user's own file, so it can hold anything: a hand edit that mixes two
+ * kinds (`{ "own": true, "discuss": false }`) is no verdict at all, rather
+ * than one that each reader takes for a different kind. A legacy option
+ * verdict without a label reads with an empty one, which `verdictLabel` fills
+ * from the options.
+ */
+function readVerdict(v: unknown): Verdict | null {
+  if (typeof v !== 'object' || v === null) return null;
   const o = v as Record<string, unknown>;
-  if (o.discuss === true || o.own === true) return true;
-  return Number.isInteger(o.option) && (o.option as number) >= 0;
+  const kinds = [o.option !== undefined, o.discuss !== undefined, o.own !== undefined];
+  if (kinds.filter(Boolean).length !== 1) return null;
+  if (o.discuss === true) return { discuss: true };
+  if (o.own === true) return { own: true };
+  if (Number.isInteger(o.option) && (o.option as number) >= 0) {
+    if (o.label !== undefined && typeof o.label !== 'string') return null;
+    return { option: o.option as number, label: (o.label as string | undefined) ?? '' };
+  }
+  return null;
 }
 
 /**
@@ -270,9 +284,8 @@ export function decisionVerdict(
   const replies = c.replies ?? [];
   for (let i = replies.length - 1; i >= 0; i--) {
     const r = replies[i];
-    if (isVerdict(r.verdict)) {
-      return { verdict: r.verdict, note: r.text, replyId: r.id };
-    }
+    const verdict = readVerdict(r.verdict);
+    if (verdict) return { verdict, note: r.text, replyId: r.id };
   }
   return null;
 }

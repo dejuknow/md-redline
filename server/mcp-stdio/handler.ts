@@ -1155,7 +1155,7 @@ export async function handleFocusToolCall(
             '\n\n```json\n' +
             JSON.stringify(result.decisions, null, 2) +
             '\n```\n\n' +
-            "Answered decisions are resolved in the file. An own answer is the reader's final call in their words: " +
+            "Picked options and own answers are resolved in the file; Discuss threads stay open for your reply. An own answer is the reader's final call in their words: " +
             'apply it as written and do not ask about it again. Answer each Discuss verdict after this call with mdr_ask, ' +
             "passing that decision's commentId and this Session ID. Do not re-ask skipped decisions unless they matter.",
         },
