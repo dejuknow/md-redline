@@ -426,7 +426,12 @@ export function FocusDeck({
           <span className="whitespace-nowrap">
             {answered} / {deckSize} answered
           </span>
-          <TierProgress ordered={ordered} />
+          {!summary && (
+            <TierProgress
+              ordered={ordered}
+              currentTier={current && isDecision(current) ? current.decision.stakes : null}
+            />
+          )}
         </button>
         {summary && !confirming && missingNotes > 0 && (
           <span data-focus-missing-notes className="text-primary-text">
@@ -485,11 +490,19 @@ const TIER_FILL: Record<DecisionStakes, string> = {
 };
 
 /**
- * The deck's progress, one segment per stakes tier. The deck runs in tier
- * order, so each segment also shows where that tier's cards start and end.
- * Width follows the tier's share of the deck; a tier with no cards is left out.
+ * The deck's progress by stakes tier: a row of labels saying what is left in
+ * each tier, over a bar with one segment per tier. Labels keep their natural
+ * width (and wrap) so a small tier's count is never cut off; only the bar
+ * segments scale with the tier's share of the deck. The current card's tier
+ * is the one label in full color. A tier with no cards is left out.
  */
-function TierProgress({ ordered }: { ordered: MdComment[] }) {
+function TierProgress({
+  ordered,
+  currentTier,
+}: {
+  ordered: MdComment[];
+  currentTier: DecisionStakes | null;
+}) {
   const tiers: DecisionStakes[] = ['blocks', 'shapes', 'minor'];
   const segments = tiers
     .map((tier) => {
@@ -499,27 +512,38 @@ function TierProgress({ ordered }: { ordered: MdComment[] }) {
     })
     .filter((s) => s.total > 0);
   return (
-    <span className="flex min-w-0 flex-1 items-end gap-1.5">
-      {segments.map(({ tier, total, done }) => {
-        const label = `${STAKES_LABEL[tier]} ${done}/${total}`;
-        return (
+    <span className="flex min-w-0 flex-1 flex-col gap-1.5">
+      <span className="flex flex-wrap gap-x-4 gap-y-0.5">
+        {segments.map(({ tier, total, done }) => {
+          const left = total - done;
+          const isCurrent = tier === currentTier;
+          return (
+            <span
+              key={tier}
+              data-focus-progress-tier={tier}
+              data-current={isCurrent || undefined}
+              className={`whitespace-nowrap ${isCurrent ? 'font-medium text-content' : 'text-content-secondary'}`}
+            >
+              {STAKES_LABEL[tier]} {left === 0 ? '✓' : `· ${left} left`}
+            </span>
+          );
+        })}
+      </span>
+      <span className="flex gap-1">
+        {segments.map(({ tier, total, done }) => (
           <span
             key={tier}
-            data-focus-progress-tier={tier}
-            className="flex min-w-0 flex-col gap-1"
+            data-focus-progress-bar={tier}
+            className="h-1 min-w-0 overflow-hidden rounded bg-border"
             style={{ flexGrow: total, flexBasis: 0 }}
-            title={label}
           >
-            <span className="truncate text-[10px] text-content-muted">{label}</span>
-            <span className="h-1 overflow-hidden rounded bg-surface-inset">
-              <span
-                className={`block h-full ${TIER_FILL[tier]}`}
-                style={{ width: `${(done / total) * 100}%` }}
-              />
-            </span>
+            <span
+              className={`block h-full ${TIER_FILL[tier]}`}
+              style={{ width: `${(done / total) * 100}%` }}
+            />
           </span>
-        );
-      })}
+        ))}
+      </span>
     </span>
   );
 }

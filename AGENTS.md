@@ -2788,9 +2788,11 @@ ignores every key as well.
 
 **Summary and send.** The summary is the only place a deck is sent from.
 Pressing Next on the last card, clicking the progress bar (`data-focus-progress`,
-"k / n answered", then one segment per stakes tier, `data-focus-progress-tier`, sized
-by the tier's share of the deck and labeled `<tier> done/total`; a tier with no cards
-has no segment), the banner's **Review and send**, or the palette's **Critique:
+"k / n answered", then per stakes tier a label, `data-focus-progress-tier`, reading
+`<tier> · K left` or `<tier> ✓` when done, the current card's tier in full color
+(`data-current`), over a bar with one segment per tier, `data-focus-progress-bar`, sized
+by the tier's share of the deck; a tier with no cards has neither; the tier strip is
+hidden while the summary is open), the banner's **Review and send**, or the palette's **Critique:
 review and send** opens it (`data-focus-summary`; from outside the deck it opens
 the deck on its summary, or jumps an already open deck there without losing its
 skips; a note still in the focused field is committed first): every card

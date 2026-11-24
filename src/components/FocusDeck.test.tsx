@@ -99,23 +99,38 @@ describe('FocusDeck', () => {
     expect(screen.getByTestId('focus-progress')).toHaveTextContent('1 / 3 answered');
   });
 
-  it('splits the progress by stakes tier, sized by each tier and counted on its own', () => {
+  it('splits the progress by stakes tier: what is left per tier, bars sized by tier', () => {
     const p = props({
       deck: deckOf([
         decision('b1', 'blocks', { option: 0, label: 'Keep' }),
         decision('b2', 'blocks'),
-        decision('s1', 'shapes'),
+        decision('s1', 'shapes', { option: 0, label: 'Keep' }),
       ]),
     });
     const { container } = render(<FocusDeck {...p} />);
-    const blocks = container.querySelector('[data-focus-progress-tier="blocks"]') as HTMLElement;
-    const shapes = container.querySelector('[data-focus-progress-tier="shapes"]') as HTMLElement;
-    expect(blocks).toHaveTextContent('Blocks launch 1/2');
-    expect(blocks.style.flexGrow).toBe('2');
-    expect(shapes).toHaveTextContent('Shapes scope 0/1');
-    expect(shapes.style.flexGrow).toBe('1');
-    // A tier with no cards gets no segment.
-    expect(container.querySelector('[data-focus-progress-tier="minor"]')).toBeNull();
+    const label = (t: string) =>
+      container.querySelector(`[data-focus-progress-tier="${t}"]`) as HTMLElement;
+    const bar = (t: string) =>
+      container.querySelector(`[data-focus-progress-bar="${t}"]`) as HTMLElement;
+    expect(label('blocks')).toHaveTextContent('Blocks launch · 1 left');
+    // A finished tier shows a check instead of a count.
+    expect(label('shapes')).toHaveTextContent('Shapes scope ✓');
+    expect(bar('blocks').style.flexGrow).toBe('2');
+    expect(bar('shapes').style.flexGrow).toBe('1');
+    // The deck opens on b2, so its tier is the current one.
+    expect(label('blocks')).toHaveAttribute('data-current', 'true');
+    expect(label('shapes')).not.toHaveAttribute('data-current');
+    // A tier with no cards gets no label and no segment.
+    expect(label('minor')).toBeNull();
+    expect(bar('minor')).toBeNull();
+  });
+
+  it('leaves the tier bar out of the summary, whose headings carry the counts', () => {
+    const { container } = render(<FocusDeck {...props()} />);
+    expect(container.querySelector('[data-focus-progress-tier]')).not.toBeNull();
+    fireEvent.click(screen.getByTestId('focus-progress'));
+    expect(container.querySelector('[data-focus-progress-tier]')).toBeNull();
+    expect(screen.getByTestId('focus-progress')).toHaveTextContent('1 / 3 answered');
   });
 
   it('counts the unanswered cards in each summary tier heading', () => {
