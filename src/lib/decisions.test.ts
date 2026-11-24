@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import type { MdComment } from '../types';
-import { deckMembership, stakesRank, STAKES_LABEL } from './decisions';
+import {
+  deckMembership,
+  discussAnswered,
+  isCopyable,
+  isResumable,
+  resumableIds,
+  stakesRank,
+  STAKES_LABEL,
+} from './decisions';
 import { selectAgentAsks } from './agent-asks';
 
 function decision(id: string, extra: Partial<MdComment> = {}): MdComment {
@@ -88,5 +96,111 @@ describe('selectAgentAsks with decisions present', () => {
     });
     const out = deckMembership(['d9'], [legacy]);
     expect(out.decisions.map((c) => c.id)).toEqual(['d9']);
+  });
+});
+
+describe('resume rules', () => {
+  const ended = (id: string, extra: Partial<MdComment> = {}) =>
+    decision(id, { expectsReply: undefined, sessionId: undefined, ...extra });
+  const reply = (extra: Partial<NonNullable<MdComment['replies']>[number]>) => ({
+    id: 'r',
+    text: 'n',
+    author: 'U',
+    timestamp: 't',
+    ...extra,
+  });
+  const withStakes = (id: string, stakes: 'blocks' | 'shapes' | 'minor', extra = {}) =>
+    ended(id, {
+      decision: { why: 'w', stakes, options: [{ label: 'x' }, { label: 'y' }] },
+      ...extra,
+    });
+  const optionAnswer = [reply({ verdict: { option: 0, label: 'x' } })];
+  const discussAnswer = (after: ReturnType<typeof reply>[] = []) => [
+    reply({ verdict: { discuss: true } }),
+    ...after,
+  ];
+
+  describe('isResumable', () => {
+    it('is true for an ended unanswered marker', () => {
+      expect(isResumable(ended('a'))).toBe(true);
+    });
+    it('is true for an ended answered marker', () => {
+      expect(isResumable(ended('a', { replies: optionAnswer }))).toBe(true);
+    });
+    it('is false while the marker expects a reply', () => {
+      expect(isResumable(decision('a'))).toBe(false);
+    });
+    it('is false when its id is live, even with the flag cleared', () => {
+      expect(isResumable(ended('a'), new Set(['a']))).toBe(false);
+    });
+    it('is false once sent', () => {
+      const c = ended('a');
+      c.decision = { ...c.decision!, sentAt: '2026-11-24T00:00:00Z' };
+      expect(isResumable(c)).toBe(false);
+    });
+    it('is false when resolved', () => {
+      expect(isResumable(ended('a', { status: 'resolved' }))).toBe(false);
+    });
+    it('is false for a plain comment', () => {
+      const c = ended('a');
+      delete c.decision;
+      expect(isResumable(c)).toBe(false);
+    });
+  });
+
+  describe('resumableIds', () => {
+    it('orders by stakes then file order and skips resolved', () => {
+      const list = [
+        withStakes('m1', 'minor'),
+        withStakes('b1', 'blocks'),
+        withStakes('s1', 'shapes'),
+        withStakes('b2', 'blocks'),
+        withStakes('b3', 'blocks', { status: 'resolved' }),
+      ];
+      expect(resumableIds(list)).toEqual(['b1', 'b2', 's1', 'm1']);
+    });
+  });
+
+  describe('discussAnswered', () => {
+    const agentText = { author: 'Claude', text: 'x' };
+    it('is true when a later reply has no agent field', () => {
+      expect(discussAnswered(ended('a', { replies: discussAnswer([reply(agentText)]) }))).toBe(
+        true,
+      );
+    });
+    it('is false when the later reply is from the reader', () => {
+      const replies = discussAnswer([reply({ ...agentText, agent: false })]);
+      expect(discussAnswered(ended('a', { replies }))).toBe(false);
+    });
+    it('is false when the agent reply is before the verdict', () => {
+      const replies = [reply({ id: 'p', ...agentText }), ...discussAnswer()];
+      expect(discussAnswered(ended('a', { replies }))).toBe(false);
+    });
+    it('is false for an option verdict with a later reply', () => {
+      const replies = [...optionAnswer, reply(agentText)];
+      expect(discussAnswered(ended('a', { replies }))).toBe(false);
+    });
+  });
+
+  describe('isCopyable', () => {
+    it('is true for an option verdict', () => {
+      expect(isCopyable(ended('a', { replies: optionAnswer }))).toBe(true);
+    });
+    it('is true for an own answer', () => {
+      expect(isCopyable(ended('a', { replies: [reply({ verdict: { own: true } })] }))).toBe(true);
+    });
+    it('is true for an unanswered Discuss', () => {
+      expect(isCopyable(ended('a', { replies: discussAnswer() }))).toBe(true);
+    });
+    it('is false for an answered Discuss', () => {
+      const replies = discussAnswer([reply({ author: 'Claude' })]);
+      expect(isCopyable(ended('a', { replies }))).toBe(false);
+    });
+    it('is false without a verdict', () => {
+      expect(isCopyable(ended('a'))).toBe(false);
+    });
+    it('is false while the marker expects a reply', () => {
+      expect(isCopyable(decision('a', { replies: optionAnswer }))).toBe(false);
+    });
   });
 });
