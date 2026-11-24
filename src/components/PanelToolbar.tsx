@@ -320,8 +320,8 @@ export function PanelToolbar({
 
         {/* Triage: copies a prompt asking an agent to open a Focus deck for
             this file. Labeled, unlike the utility icons, so the way into
-            decisions is visible, and outlined rather than tinted so Hand off
-            past the divider stays the primary action. Unlike handoff it
+            decisions is visible, in the toolbar's quiet action style so Hand
+            off past the divider stays the primary action. Unlike handoff it
             needs no existing comments. */}
         {onTriage && (
           <Tooltip text="Ask your agent for decisions (copies a prompt)">
@@ -330,9 +330,9 @@ export function PanelToolbar({
               data-triage-button
               title="Ask your agent for decisions (copies a prompt)"
               onClick={onTriage}
-              className="flex items-center gap-1.5 whitespace-nowrap rounded border border-border py-1 pl-1.5 pr-2 text-xs font-medium text-content-secondary transition-colors hover:bg-tint hover:text-content focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+              className={`${actionClass} flex items-center gap-1 whitespace-nowrap pl-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary`}
             >
-              <span className="block h-3.5 w-3.5 shrink-0">{triageIcon}</span>
+              <span className="block h-3.5 w-3.5 shrink-0 text-content-muted">{triageIcon}</span>
               <span>Ask for decisions</span>
             </button>
           </Tooltip>
