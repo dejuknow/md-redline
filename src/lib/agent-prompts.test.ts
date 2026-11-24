@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildAddressCommentsPrompt,
+  buildResumedDecisionsPrompt,
   buildTriagePrompt,
   handoffComments,
   sendableComments,
 } from './agent-prompts';
-import type { MdComment } from '../types';
+import type { DecisionSpec, MdComment } from '../types';
+import before from './__fixtures__/hand-off-prompts-before-resume.json';
 
 function comment(overrides: Partial<MdComment>): MdComment {
   return {
@@ -390,4 +392,108 @@ describe('buildAddressCommentsPrompt - focus decks', () => {
       expect(p).toMatch(/like any (other )?comment thread/);
     },
   );
+});
+
+describe('buildAddressCommentsPrompt after the shared-section refactor', () => {
+  const REWORDED = 'For this handoff, skip every marker that has a `decision` object, whether';
+  const OLD = 'Leave every marker that has a `decision` object alone, whether';
+  it('is unchanged apart from the decisionRule opening', () => {
+    const single = buildAddressCommentsPrompt({
+      filePaths: ['/a/spec.md'],
+      commentCounts: new Map(),
+      enableResolve: true,
+      commentIds: ['c1', 'c2'],
+    });
+    const multi = buildAddressCommentsPrompt({
+      filePaths: ['/a/x.md', '/a/y.md'],
+      commentCounts: new Map([['/a/x.md', 1]]),
+      enableResolve: false,
+      askSessionId: 's1',
+    });
+    expect(single).toBe(before.single.replace(OLD, REWORDED));
+    expect(multi).toBe(before.multi.replace(OLD, REWORDED));
+  });
+});
+
+describe('buildResumedDecisionsPrompt', () => {
+  const decision: DecisionSpec = {
+    why: 'Two flows disagree about retries.',
+    stakes: 'blocks',
+    options: [
+      { label: 'Retry twice', detail: 'matches the API doc' },
+      { label: 'Never retry', detail: 'simplest' },
+    ],
+    suggested: 0,
+    unless: 'the vendor charges per call',
+    cites: [{ anchor: 'Retries are best effort', note: 'conflicts' }],
+  };
+  const mk = (id: string, text: string, reply: object) =>
+    comment({
+      id,
+      text,
+      anchor: `anchor-${id}`,
+      agentInitiated: true,
+      decision,
+      replies: [{ id: `r-${id}`, author: 'Dennis', timestamp: 'x', agent: false, ...reply }],
+    } as Partial<MdComment>) as MdComment & { decision: DecisionSpec };
+  const decisions = [
+    mk('d-opt', 'How many retries?', {
+      text: 'go with it',
+      verdict: { option: 0, label: 'Retry twice' },
+    }),
+    mk('d-own', 'Which timeout?', { text: 'use 30 seconds flat', verdict: { own: true } }),
+    mk('d-disc', 'Is this safe?', { text: 'what about idempotency?', verdict: { discuss: true } }),
+  ];
+  const prompt = buildResumedDecisionsPrompt({ filePath: '/a/spec.md', decisions });
+
+  it('lists the file, ids and every card field', () => {
+    for (const s of [
+      '/a/spec.md',
+      'd-opt',
+      'd-own',
+      'd-disc',
+      'How many retries?',
+      'Which timeout?',
+      'Is this safe?',
+      'Two flows disagree about retries.',
+      'Retry twice',
+      'matches the API doc',
+      'Never retry',
+      'simplest',
+      'the vendor charges per call',
+      'Retries are best effort',
+      'go with it',
+      'use 30 seconds flat',
+      'what about idempotency?',
+    ]) {
+      expect(prompt).toContain(s);
+    }
+  });
+
+  it('carries the rules', () => {
+    for (const s of [
+      'act only on the listed decision IDs',
+      '"status":"resolved"',
+      'leave the marker open',
+      'report',
+      '## Keeping anchors valid',
+      '## Identifying yourself',
+      '## Important: edit the original files',
+      '`id`',
+      '`author`',
+      '`text`',
+      '`timestamp`',
+    ]) {
+      expect(prompt.toLowerCase()).toContain(s.toLowerCase());
+    }
+  });
+
+  it('has no live session', () => {
+    expect(prompt).not.toContain('mdr_ask');
+    expect(prompt.toLowerCase()).not.toContain('session');
+  });
+
+  it('has no em or en dashes', () => {
+    expect(prompt).not.toMatch(/[\u2013\u2014]/);
+  });
 });

@@ -1,4 +1,10 @@
-import { getEffectiveStatus, type MdComment } from '../types';
+import {
+  decisionVerdict,
+  getEffectiveStatus,
+  verdictLabel,
+  type DecisionSpec,
+  type MdComment,
+} from '../types';
 
 /**
  * The reviewer's own open comments: what the review banner's Send counts and
@@ -56,6 +62,35 @@ function reviewerRepliedLast(c: MdComment): boolean {
   if (typeof last.agent === 'boolean') return !last.agent;
   return Boolean(last.author) && last.author !== c.author;
 }
+
+// Shared by the Hand off prompt and the resumed-decisions prompt.
+const COMMENT_FORMAT_SECTION = `## Comment format
+
+Comments are embedded as HTML comment markers: \`<!-- @comment{JSON} -->\`
+Each marker is placed immediately before the text it refers to (the "anchor").
+The JSON contains these fields:
+- \`anchor\`: the exact text the comment refers to, and the key md-redline uses to find it (see "Keeping anchors valid" below)
+- \`text\`: my feedback - this is what I need you to address
+- \`replies\`: threaded discussion - read for additional context
+- \`contextBefore\` / \`contextAfter\`: optional snippets of the text surrounding the anchor when I wrote the comment, used to disambiguate repeated text`;
+
+const KEEP_ANCHORS_SECTION = `## Keeping anchors valid
+
+The \`anchor\` field is how md-redline locates a comment in the document. It is not a description, it is a lookup key: if the exact text stops existing, the comment detaches from the document and I lose the thread of what it was about.
+
+So whenever an edit rewrites, restructures, or moves the text a marker points at, update that marker's \`anchor\` in the same edit so it quotes the new text that replaced it. This applies to comments you resolve as well as ones you leave open. Never leave an \`anchor\` pointing at text that is no longer in the file.
+
+When you change an \`anchor\`, **delete** that marker's \`contextBefore\` and \`contextAfter\` rather than trying to rewrite them. Both fields are optional. They describe where the OLD anchor sat, so leaving them is actively wrong: md-redline weighs a context match above the marker's own position, and stale context will pull the highlight onto the wrong copy of repeated text. Removing them lets it fall back to the marker position, which is correct by construction.
+
+If the anchored text is deleted outright with nothing replacing it, say so in your reply rather than re-pointing the anchor at unrelated text.`;
+
+const IDENTIFY_SECTION = `## Identifying yourself
+
+Whenever you add a reply to a comment's \`replies\` array, set the \`"author"\` field to your own tool or model name (for example \`"Claude"\`, \`"Codex"\`, or \`"Gemini CLI"\`). Do not use a generic name like \`"Agent"\`.`;
+
+const ORIGINAL_SECTION = `## Important: edit the original files
+
+You MUST edit the files at the exact paths listed above. Do NOT copy them to a different location, do NOT create new files. If you cannot access a file at its given path (e.g. workspace restrictions), stop and tell me immediately instead of working around it.`;
 
 export interface BuildAddressCommentsPromptOptions {
   filePaths: string[];
@@ -148,7 +183,7 @@ If a comment is ambiguous, or you encounter a planning fork while editing where 
   // the reader has picked a verdict, so it is never part of this review. After
   // a send, the same decision is an ordinary compact thread with `decided`.
   const decisionRule =
-    'Leave every marker that has a `decision` object alone, whether its deck is pending or unsent and whether or not it has a verdict: those belong to a decision deck I am still working through, not to this review. A thread that carries `decided` was already sent; treat it like any other comment thread.';
+    'For this handoff, skip every marker that has a `decision` object, whether its deck is pending or unsent and whether or not it has a verdict: those belong to a decision deck I am still working through, not to this review. A thread that carries `decided` was already sent; treat it like any other comment thread.';
 
   const isSingle = filePaths.length === 1;
   const fileRef = isSingle ? filePaths[0] : 'the files listed below';
@@ -164,33 +199,13 @@ If a comment is ambiguous, or you encounter a planning fork while editing where 
 
   return `I've left review comments in ${fileRef} using inline comment markers. Please read ${isSingle ? 'the file' : 'each file'} and address them.${fileList}
 
-## Comment format
+${COMMENT_FORMAT_SECTION}
 
-Comments are embedded as HTML comment markers: \`<!-- @comment{JSON} -->\`
-Each marker is placed immediately before the text it refers to (the "anchor").
-The JSON contains these fields:
-- \`anchor\`: the exact text the comment refers to, and the key md-redline uses to find it (see "Keeping anchors valid" below)
-- \`text\`: my feedback - this is what I need you to address
-- \`replies\`: threaded discussion - read for additional context
-- \`contextBefore\` / \`contextAfter\`: optional snippets of the text surrounding the anchor when I wrote the comment, used to disambiguate repeated text
+${KEEP_ANCHORS_SECTION}
 
-## Keeping anchors valid
+${IDENTIFY_SECTION}
 
-The \`anchor\` field is how md-redline locates a comment in the document. It is not a description, it is a lookup key: if the exact text stops existing, the comment detaches from the document and I lose the thread of what it was about.
-
-So whenever an edit rewrites, restructures, or moves the text a marker points at, update that marker's \`anchor\` in the same edit so it quotes the new text that replaced it. This applies to comments you resolve as well as ones you leave open. Never leave an \`anchor\` pointing at text that is no longer in the file.
-
-When you change an \`anchor\`, **delete** that marker's \`contextBefore\` and \`contextAfter\` rather than trying to rewrite them. Both fields are optional. They describe where the OLD anchor sat, so leaving them is actively wrong: md-redline weighs a context match above the marker's own position, and stale context will pull the highlight onto the wrong copy of repeated text. Removing them lets it fall back to the marker position, which is correct by construction.
-
-If the anchored text is deleted outright with nothing replacing it, say so in your reply rather than re-pointing the anchor at unrelated text.
-
-## Identifying yourself
-
-Whenever you add a reply to a comment's \`replies\` array, set the \`"author"\` field to your own tool or model name (for example \`"Claude"\`, \`"Codex"\`, or \`"Gemini CLI"\`). Do not use a generic name like \`"Agent"\`.
-
-## Important: edit the original files
-
-You MUST edit the files at the exact paths listed above. Do NOT copy them to a different location, do NOT create new files. If you cannot access a file at its given path (e.g. workspace restrictions), stop and tell me immediately instead of working around it.
+${ORIGINAL_SECTION}
 
 ## What to do
 ${scopeInstruction ? `\n${scopeInstruction}\n` : ''}
@@ -227,4 +242,89 @@ Then call the \`mdr_critique\` tool with \`filePath\` set to that exact path, \`
 - \`cites\`: optional list of \`{ "anchor", "note"? }\` naming other passages the decision rests on, at most 5 per decision
 
 One decision per card. The tool opens the document in md-redline, shows me the decisions one at a time, and returns my verdicts when I send them. Picked options and own answers are resolved in the file; Discuss threads stay open for your reply. An own answer is my final call in my own words: apply it as written. For any verdict marked Discuss, answer after the call with \`mdr_ask\`, passing that decision's \`commentId\` and the returned Session ID, then continue.`;
+}
+
+function describeResumedDecision(c: MdComment & { decision: DecisionSpec }): string {
+  const d = c.decision;
+  const lines: string[] = [`### \`${c.id}\``];
+  lines.push(`- Anchor: ${JSON.stringify(c.anchor)}`);
+  lines.push(`- Question: ${c.text}`);
+  lines.push(`- Why it matters: ${d.why}`);
+  lines.push('- Options:');
+  d.options.forEach((o, i) => {
+    lines.push(`  ${i + 1}. ${o.label}${o.detail ? `: ${o.detail}` : ''}`);
+  });
+  const suggested = d.suggested !== undefined ? d.options[d.suggested] : undefined;
+  if (suggested) {
+    lines.push(`- Suggested: ${suggested.label}${d.unless ? ` (unless ${d.unless})` : ''}`);
+  }
+  if (d.cites && d.cites.length > 0) {
+    lines.push('- Cites:');
+    for (const cite of d.cites) {
+      lines.push(`  - ${JSON.stringify(cite.anchor)}${cite.note ? `: ${cite.note}` : ''}`);
+    }
+  }
+  const answer = decisionVerdict(c);
+  if (answer) {
+    const { verdict, note } = answer;
+    const label = verdictLabel(verdict, d);
+    const kind =
+      'discuss' in verdict
+        ? 'Discuss (I want you to answer my question, not decide for me)'
+        : 'own' in verdict
+          ? 'my own answer (final, apply it as written)'
+          : `picked option ${verdict.option + 1}${label ? `, "${label}"` : ''}`;
+    lines.push(`- My verdict: ${kind}`);
+    if (note) lines.push(`- My note: ${note}`);
+  }
+  return lines.join('\n');
+}
+
+/**
+ * What a resumed critique copies for an agent: the reader's answers to cards
+ * whose review ended unsent. There is no live session, so the agent edits the
+ * file directly, as Hand off asks, and the prompt never mentions `mdr_ask`.
+ * The caller passes only the copyable cards.
+ */
+export function buildResumedDecisionsPrompt({
+  filePath,
+  decisions,
+}: {
+  filePath: string;
+  decisions: Array<MdComment & { decision: DecisionSpec }>;
+}): string {
+  const ids = decisions.map((c) => `\`${c.id}\``).join(', ');
+  return `I went through a decision deck for ${filePath} and answered ${decisions.length === 1 ? 'one decision' : `${decisions.length} decisions`}. The cards are listed below. Please read the file and carry out my answers.
+
+${COMMENT_FORMAT_SECTION}
+
+Each decision marker also has a \`decision\` object (\`why\`, \`stakes\`, \`options\`, and sometimes \`suggested\`, \`unless\` and \`cites\`). The marker's \`text\` is the question. My answer is a reply carrying a \`verdict\`, and its \`text\` is my note.
+
+${KEEP_ANCHORS_SECTION}
+
+${IDENTIFY_SECTION}
+
+${ORIGINAL_SECTION}
+
+## Decisions
+
+${decisions.map(describeResumedDecision).join('\n\n')}
+
+## What to do
+
+Act only on the listed decision IDs in this file: ${ids}. Leave every other marker as it is. The one exception is when your edit rewrites text another marker points at: then update that marker's \`anchor\` as "Keeping anchors valid" above describes, and change nothing else in it.
+
+1. Read ${filePath} and find the \`<!-- @comment{...} -->\` marker for each listed ID.
+2. Before acting on a card, check that its marker still exists, still has a \`decision\` object, is not resolved, and carries the same verdict and note as listed above. If any of that no longer holds, skip the card and report it to me.
+3. If my verdict is an option or my own answer: apply it to the document, append a reply to the marker's \`replies\` array that says what changed, and set \`"status":"resolved"\` on that marker.
+4. If my verdict is Discuss: append a reply that answers my question, and leave the marker open so I can make the final decision.
+5. Every reply you add needs a string \`id\` (unique), \`author\`, \`text\` and \`timestamp\` (an ISO 8601 time); md-redline drops a reply that lacks any of them. Append to any existing replies, and do not set \`"agent": false\` on them.
+6. If a card is unclear, leave its marker in place and tell me instead of guessing.
+
+## How to respond
+
+After you are done, give me a brief report:
+- Which cards you applied and resolved
+- Which Discuss questions you answered
+- Any cards you skipped because they changed or are missing, and any you left in place and why`;
 }
