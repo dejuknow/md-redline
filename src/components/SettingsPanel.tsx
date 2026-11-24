@@ -671,19 +671,19 @@ export function SettingsPanel({ open, onClose, author, onAuthorChange }: Props) 
                   </label>
                 </div>
 
-                {/* Decision cards (beta) */}
+                {/* Critique (beta) */}
                 <div>
                   <label className="flex items-center justify-between gap-4">
                     <div>
-                      <h3 className="text-sm font-semibold text-content">Decision cards (beta)</h3>
+                      <h3 className="text-sm font-semibold text-content">Critique (beta)</h3>
                       <p className="text-xs text-content-muted mt-0.5">
-                        Lets agents show you choices from a document, one card at a time. Restart
-                        your agent after turning this on.
+                        Lets your agent critique a document and hand you the decisions to make, one
+                        card at a time. Restart your agent after turning this on.
                       </p>
                     </div>
                     <button
                       role="switch"
-                      aria-label="Decision cards (beta)"
+                      aria-label="Critique (beta)"
                       aria-checked={settings.enableFocus}
                       onClick={() => updateEnableFocus(!settings.enableFocus)}
                       className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${

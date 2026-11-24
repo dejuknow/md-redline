@@ -324,16 +324,16 @@ export function PanelToolbar({
             off past the divider stays the primary action. Unlike handoff it
             needs no existing comments. */}
         {onTriage && (
-          <Tooltip text="Ask your agent for decisions (copies a prompt)">
+          <Tooltip text="Copies a prompt that has your agent critique this doc">
             <button
               type="button"
               data-triage-button
-              title="Ask your agent for decisions (copies a prompt)"
+              title="Copies a prompt that has your agent critique this doc"
               onClick={onTriage}
               className={`${actionClass} flex items-center gap-1 whitespace-nowrap pl-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary`}
             >
               <span className="block h-3.5 w-3.5 shrink-0 text-content-muted">{triageIcon}</span>
-              <span>Ask for decisions</span>
+              <span>Critique</span>
             </button>
           </Tooltip>
         )}

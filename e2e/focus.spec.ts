@@ -42,7 +42,7 @@ test.describe('Focus', () => {
     clearPersistedPreferences();
   });
   test.beforeEach(async ({ request, baseURL }) => {
-    // The beta gate: decks need "Decision cards (beta)" on.
+    // The beta gate: decks need "Critique (beta)" on.
     setPersistedSettings({ enableFocus: true });
     await abortAllSessions(baseURL!, request);
   });
@@ -332,7 +332,7 @@ test.describe('Focus', () => {
     await expect(page.locator('[data-focus-deck]')).toBeHidden();
     await expect(page.locator('[data-comment-card-id]')).toHaveCount(1);
     await page
-      .getByRole('button', { name: /Open .*'s decisions/ })
+      .getByRole('button', { name: /Open .*'s critique/ })
       .first()
       .click();
     await expect(page.locator('[data-focus-deck]')).toBeVisible();
@@ -372,13 +372,13 @@ test.describe('Focus', () => {
         ],
       },
     });
-    await expect(page.getByText('Agent has 1 decision for you.')).toBeVisible({
+    await expect(page.getByText("Agent's critique: 1 decision for you to make.")).toBeVisible({
       timeout: 15_000,
     });
     await expect(page.locator('[data-focus-deck]')).toBeHidden();
     await expect(composer).toHaveValue('half a thought');
     await page
-      .getByRole('button', { name: /Open .*'s decisions/ })
+      .getByRole('button', { name: /Open .*'s critique/ })
       .first()
       .click();
     await expect(page.locator('[data-focus-deck]')).toBeVisible();
@@ -530,7 +530,9 @@ test.describe('Focus', () => {
     // B's link opens before B posts its deck, the way the tool hands it over.
     const b = await session('agent-b');
     await page.goto(`/?review=${encodeURIComponent(b)}`);
-    await expect(page.getByText('Codex has 1 decision for you.')).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByText("Codex's critique: 1 decision for you to make.")).toBeVisible({
+      timeout: 15_000,
+    });
     await expect(page.locator('[data-focus-deck]')).toBeHidden();
     await post(b, 'Claude', 'capped at 3 seats', 'Cap at 3?');
     await expect(page.getByRole('heading', { name: 'Cap at 3?' })).toBeVisible({
@@ -700,7 +702,7 @@ test.describe('Focus', () => {
     await expect(page.locator('[data-focus-deck]')).toBeVisible({ timeout: 15_000 });
     await page.keyboard.press(withMod('.'));
     await expect(page.locator('[data-focus-deck]')).toBeHidden();
-    await expect(page.getByText('Codex has 1 decision for you.')).toBeVisible({
+    await expect(page.getByText("Codex's critique: 1 decision for you to make.")).toBeVisible({
       timeout: 15_000,
     });
     // From here B's ask answers slowly, so its deck is still loading when the
@@ -712,7 +714,7 @@ test.describe('Focus', () => {
         await route.continue().catch(() => {});
       },
     );
-    await page.getByRole('button', { name: "Open Codex's decisions" }).click();
+    await page.getByRole('button', { name: "Open Codex's critique" }).click();
     await expect(page.getByRole('heading', { name: 'Require invites?' })).toBeHidden();
 
     const sent: string[] = [];
@@ -720,7 +722,7 @@ test.describe('Focus', () => {
       if (r.url().includes('/decisions/send')) sent.push(r.url());
     });
     await page.keyboard.press(withMod('k'));
-    await page.getByPlaceholder('Type a command...').fill('Decisions: review and send');
+    await page.getByPlaceholder('Type a command...').fill('Critique: review and send');
     await page.keyboard.press('Enter');
     // Nothing is sent from the palette: B's deck opens on its summary.
     await expect(page.locator('[data-focus-summary]')).toBeVisible({ timeout: 15_000 });
@@ -774,13 +776,13 @@ test.describe('Focus', () => {
     await expect(page.locator('[data-focus-deck]')).toBeVisible({ timeout: 15_000 });
     await page.keyboard.press(withMod('.'));
     await expect(page.locator('[data-focus-deck]')).toBeHidden();
-    await expect(page.getByText('Codex has 1 decision for you.')).toBeVisible({
+    await expect(page.getByText("Codex's critique: 1 decision for you to make.")).toBeVisible({
       timeout: 15_000,
     });
-    await expect(page.getByText('Claude has 1 decision for you.')).toBeVisible();
+    await expect(page.getByText("Claude's critique: 1 decision for you to make.")).toBeVisible();
 
     // From B's banner row.
-    await page.getByRole('button', { name: "Open Codex's decisions" }).click();
+    await page.getByRole('button', { name: "Open Codex's critique" }).click();
     await expect(page.locator('[data-focus-deck]')).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Require invites?' })).toBeVisible();
     await page.keyboard.press(withMod('.'));
@@ -818,7 +820,7 @@ test.describe('Focus', () => {
       await request.get(`${baseURL}/api/review-sessions/${a.sessionId}/asks`)
     ).json()) as { asks: Array<{ askId: string }> };
     expect(asksA.asks.map((x) => x.askId)).toEqual([a.askId]);
-    await expect(page.getByText('Claude has 1 decision for you.')).toBeVisible();
+    await expect(page.getByText("Claude's critique: 1 decision for you to make.")).toBeVisible();
     expect(readFileSync(file, 'utf8')).toMatch(/"text":"Cap at 3\?"[^>]*"expectsReply":true/);
   });
 
@@ -901,29 +903,29 @@ test.describe('Focus beta gate', () => {
     await expect(page.getByText('The free tier is capped at 3 seats.')).toBeVisible();
   }
 
-  test('Ask agent for decisions is hidden in the toolbar and palette while the setting is off', async ({
+  test('Critique this document is hidden in the toolbar and palette while the setting is off', async ({
     page,
   }) => {
     setPersistedSettings({ enableFocus: false });
     await openDoc(page);
     await expect(page.locator('[data-triage-button]')).toHaveCount(0);
     await page.keyboard.press(withMod('k'));
-    // Both commands sit in the View section, so this query lists Ask agent for decisions when
+    // Both commands sit in the View section, so this query lists Critique this document when
     // the gate leaks. Waiting for a neighbour that is always present proves
     // the palette has rendered before the absence is asserted.
     await page.getByPlaceholder('Type a command...').fill('View');
     await expect(page.getByText('Toggle focus mode')).toBeVisible();
-    await expect(page.getByText('Ask agent for decisions')).toHaveCount(0);
+    await expect(page.getByText('Critique this document')).toHaveCount(0);
   });
 
-  test('Ask agent for decisions shows in the toolbar and palette once the setting is on', async ({
+  test('Critique this document shows in the toolbar and palette once the setting is on', async ({
     page,
   }) => {
     setPersistedSettings({ enableFocus: true });
     await openDoc(page);
     await expect(page.locator('[data-triage-button]')).toHaveCount(1);
     await page.keyboard.press(withMod('k'));
-    await page.getByPlaceholder('Type a command...').fill('Ask agent');
-    await expect(page.getByText('Ask agent for decisions')).toBeVisible();
+    await page.getByPlaceholder('Type a command...').fill('Critique');
+    await expect(page.getByText('Critique this document')).toBeVisible();
   });
 });

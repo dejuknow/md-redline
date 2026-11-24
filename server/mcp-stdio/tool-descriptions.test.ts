@@ -47,7 +47,7 @@ describe('review tool disambiguation', () => {
       'mdr_ask',
       'mdr_baseline',
       'mdr_comment',
-      'mdr_request_decisions',
+      'mdr_critique',
       'mdr_request_review',
       'mdr_wait',
     ]);
@@ -77,30 +77,30 @@ describe('mdr_baseline', () => {
   });
 });
 
-describe('mdr_request_decisions', () => {
+describe('mdr_critique', () => {
   it('names every input field and the one-decision-per-card rule', () => {
-    const d = describeOf('mdr_request_decisions');
+    const d = describeOf('mdr_critique');
     for (const word of ['anchor', 'question', 'why', 'stakes', 'options', 'suggested', 'cites'])
       expect(d).toContain(word);
     expect(d).toMatch(/one decision per card/);
     expect(d).toMatch(/30/);
   });
   it('claims the triage phrasing', () => {
-    expect(describeOf('mdr_request_decisions')).toMatch(/triage/);
+    expect(describeOf('mdr_critique')).toMatch(/triage/);
   });
   it('takes no enableResolve, which nothing in a deck would read', () => {
-    const tool = MDR_TOOLS.find((t) => t.name === 'mdr_request_decisions')!;
+    const tool = MDR_TOOLS.find((t) => t.name === 'mdr_critique')!;
     expect(Object.keys(tool.inputSchema.properties)).toEqual(['filePath', 'author', 'decisions']);
   });
   it('triggers on triage only, never on a plain review request', () => {
-    const d = describeOf('mdr_request_decisions');
+    const d = describeOf('mdr_critique');
     expect(d).toContain(
       'when the user asks you to triage a long document or find the decisions they need to make',
     );
     expect(d.replace(/md-redline/g, '')).not.toMatch(/\breview\b/i);
   });
   it('documents unless and the five-cite cap in the schema', () => {
-    const tool = MDR_TOOLS.find((t) => t.name === 'mdr_request_decisions')!;
+    const tool = MDR_TOOLS.find((t) => t.name === 'mdr_critique')!;
     const props = tool.inputSchema.properties as unknown as {
       decisions: {
         items: { properties: Record<string, { description: string; maxItems: number }> };
@@ -111,14 +111,14 @@ describe('mdr_request_decisions', () => {
     expect(items.cites.maxItems).toBe(5);
   });
   it('answers Discuss with mdr_ask on the commentId, not mdr_comment', () => {
-    const d = describeOf('mdr_request_decisions');
+    const d = describeOf('mdr_critique');
     expect(d).toContain('mdr_ask');
     expect(d).toContain('commentId');
     expect(d).not.toContain('mdr_comment');
   });
-  it('says the mdr_request_decisions Session ID works for mdr_ask', () => {
+  it('says the mdr_critique Session ID works for mdr_ask', () => {
     const tool = MDR_TOOLS.find((t) => t.name === 'mdr_ask')!;
     const props = tool.inputSchema.properties as unknown as Record<string, { description: string }>;
-    expect(props.sessionId.description).toContain('mdr_request_decisions');
+    expect(props.sessionId.description).toContain('mdr_critique');
   });
 });

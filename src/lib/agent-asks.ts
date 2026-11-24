@@ -29,7 +29,7 @@ export function isAgentThreadReply(reply: NonNullable<MdComment['replies']>[numb
  *     who resolves an agent ask via the sidebar (without typing a reply) has
  *     deliberately closed the question; surfacing it as "pending" would be
  *     wrong.
- *   - `decision` absent: mdr_request_decisions decisions have their own surface and
+ *   - `decision` absent: mdr_critique decisions have their own surface and
  *     their own send action.
  *
  * Comments authored by older code that did not stamp `expectsReply` are not

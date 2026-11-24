@@ -104,12 +104,12 @@ After installing, restart your MCP client; most clients only discover new server
 
 With MCP registered, review runs in both directions. Pick by who is giving the feedback:
 
-| | You review the agent's doc | The agent reviews your doc |
-|---|---|---|
+|                | You review the agent's doc                                                          | The agent reviews your doc                            |
+| -------------- | ----------------------------------------------------------------------------------- | ----------------------------------------------------- |
 | Typical moment | The agent just drafted or edited a spec; you want to mark it up before it continues | You wrote a PRD (or received one) and want a critique |
-| What you say | "Let me review specs/feature-x.md in mdr before you continue." | "Use mdr to review prd.md and leave comments." |
-| Who comments | You | The agent |
-| How it ends | You click **Send & finish** | You click **End review** |
+| What you say   | "Let me review specs/feature-x.md in mdr before you continue."                      | "Use mdr to review prd.md and leave comments."        |
+| Who comments   | You                                                                                 | The agent                                             |
+| How it ends    | You click **Send & finish**                                                         | You click **End review**                              |
 
 ### 1. You review the agent's doc
 
@@ -160,14 +160,14 @@ This shines during hand-offs. Leave a comment like "this conflicts with what we 
 
 Questions and reviews survive in the file as ordinary comment markers, so nothing is lost if a session ends early: the agent is always told to re-read the file.
 
-### Optional: decision cards (beta)
+### Optional: critique (beta)
 
-For "what do I need to decide here?" rather than a line-by-line review, turn on **Decision cards (beta)** in Settings, then restart your agent so it picks up the `mdr_request_decisions` tool. Ask it to triage a document, or use the **Ask your agent for decisions** button, and it hands you the decisions to answer one card at a time:
+For "what do I need to decide here?" rather than a line-by-line review, turn on **Critique (beta)** in Settings, then restart your agent so it picks up the `mdr_critique` tool. Ask it to critique a document, or use the **Critique** button, and it finds the gaps, contradictions and open questions and hands you the decisions to make, one card at a time:
 
 - Each card has a question, why it matters, two to four options, and often a suggestion along with what would make that suggestion the wrong call.
-- Pick an option, add a note, skip a card, or choose **Discuss** to talk it through first.
-- Nothing reaches the agent until you press **Review and send**. Verdicts you pick sit in the file as drafts until then.
-- After you send, answered decisions turn into resolved threads in the file, and a Discuss stays open so the agent can answer it on the same thread.
+- Pick an option, **Write my own answer** when none of them fit, or **Ask before deciding** to get the agent's answer first. **Decide later** moves a card to the end, and **Clear answer** takes an answer back.
+- Nothing reaches the agent until you press **Review and send**. Answers you pick sit in the file as drafts until then.
+- After you send, picked options and your own answers turn into resolved threads in the file, and an Ask before deciding stays open so the agent can answer it on the same thread.
 
 The setting is off by default. A deck you already have always opens and sends, whatever the setting says.
 
@@ -267,16 +267,16 @@ File saves use atomic write-then-rename and mtime-based conflict detection to pr
 
 All of these environment variables are optional.
 
-| Variable | Default | Purpose |
-| --- | --- | --- |
-| `MD_REDLINE_BROWSER` | OS default browser | Command used to open the review URL. Set it to a specific browser binary (for example `MD_REDLINE_BROWSER=firefox`); it is spawned with the URL as its argument. The older `MDR_BROWSER` still works: it is used whenever this one is unset or blank. |
-| `MD_REDLINE_PORT` (or `PORT`) | `6373` | Port for the API server. Unset, it scans up to 10 ports upward from 6373 if that one is taken. Set through `MD_REDLINE_PORT`, it means that instance only: `mdr` uses or starts a server on exactly that port, and `mdr --stop` stops only that one. `PORT` also sets it but stays lenient, since other apps export it too. `MD_REDLINE_PORT` wins when both are set; a blank one defers to `PORT`. |
-| `MD_REDLINE_VITE_PORT` | `5188` | Port for the Vite dev client (development only). |
-| `MD_REDLINE_HOME` | your OS home directory | Base directory for md-redline's preferences file (`.md-redline.json`, which stores trusted roots and the update-check cache). |
-| `MD_REDLINE_CLIENT_ID` | a new ID for each `mdr mcp` process | Identifies one agent session to `mdr mcp`. Set it once per agent session when a tool starts a fresh `mdr mcp` for every call (for example [mcp2cli](https://github.com/nilslice/mcp2cli) or a shell loop), so reopening the same files reuses that agent's review instead of starting another. Don't set it machine-wide (in a shell profile, say): every agent would then share one review. At most 256 characters. |
-| `MD_REDLINE_REGISTRY_URL` | public npm registry | Registry base URL used for the background update check. |
-| `MD_REDLINE_ALLOWED_HOSTS` | unset | Comma-separated extra hostnames accepted by the Host-header check, so the loopback-bound server can sit behind a trusted reverse proxy. Read [Reaching md-redline from another device](#reaching-md-redline-from-another-device) before setting it. |
-| `NO_UPDATE_NOTIFIER` or `CI` | unset | If either is present (any value, including empty), the background update check is disabled. |
+| Variable                      | Default                             | Purpose                                                                                                                                                                                                                                                                                                                                                                                                              |
+| ----------------------------- | ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `MD_REDLINE_BROWSER`          | OS default browser                  | Command used to open the review URL. Set it to a specific browser binary (for example `MD_REDLINE_BROWSER=firefox`); it is spawned with the URL as its argument. The older `MDR_BROWSER` still works: it is used whenever this one is unset or blank.                                                                                                                                                                |
+| `MD_REDLINE_PORT` (or `PORT`) | `6373`                              | Port for the API server. Unset, it scans up to 10 ports upward from 6373 if that one is taken. Set through `MD_REDLINE_PORT`, it means that instance only: `mdr` uses or starts a server on exactly that port, and `mdr --stop` stops only that one. `PORT` also sets it but stays lenient, since other apps export it too. `MD_REDLINE_PORT` wins when both are set; a blank one defers to `PORT`.                  |
+| `MD_REDLINE_VITE_PORT`        | `5188`                              | Port for the Vite dev client (development only).                                                                                                                                                                                                                                                                                                                                                                     |
+| `MD_REDLINE_HOME`             | your OS home directory              | Base directory for md-redline's preferences file (`.md-redline.json`, which stores trusted roots and the update-check cache).                                                                                                                                                                                                                                                                                        |
+| `MD_REDLINE_CLIENT_ID`        | a new ID for each `mdr mcp` process | Identifies one agent session to `mdr mcp`. Set it once per agent session when a tool starts a fresh `mdr mcp` for every call (for example [mcp2cli](https://github.com/nilslice/mcp2cli) or a shell loop), so reopening the same files reuses that agent's review instead of starting another. Don't set it machine-wide (in a shell profile, say): every agent would then share one review. At most 256 characters. |
+| `MD_REDLINE_REGISTRY_URL`     | public npm registry                 | Registry base URL used for the background update check.                                                                                                                                                                                                                                                                                                                                                              |
+| `MD_REDLINE_ALLOWED_HOSTS`    | unset                               | Comma-separated extra hostnames accepted by the Host-header check, so the loopback-bound server can sit behind a trusted reverse proxy. Read [Reaching md-redline from another device](#reaching-md-redline-from-another-device) before setting it.                                                                                                                                                                  |
+| `NO_UPDATE_NOTIFIER` or `CI`  | unset                               | If either is present (any value, including empty), the background update check is disabled.                                                                                                                                                                                                                                                                                                                          |
 
 ### Reaching md-redline from another device
 

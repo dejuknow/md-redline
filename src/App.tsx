@@ -481,7 +481,7 @@ export default function App() {
     null,
   );
 
-  // --- Focus deck (mdr_request_decisions) ---
+  // --- Focus deck (mdr_critique) ---
   // A deck reuses focus mode's pane snapshot: entering hides the explorer and
   // rail exactly like Cmd+. does, and exiting restores them. The deck itself
   // comes from the server's ask and the markers (useFocusDeck below), so this
@@ -1569,7 +1569,7 @@ export default function App() {
   });
 
   // The user-driven way into Focus: copies a prompt asking an agent to read
-  // the active file and call mdr_request_decisions with a deck of decisions.
+  // the active file and call mdr_critique with a deck of decisions.
   const handleTriage = useCallback(() => {
     if (!activeFilePath) return;
     navigator.clipboard.writeText(buildTriagePrompt({ filePath: activeFilePath })).then(
@@ -2020,7 +2020,7 @@ export default function App() {
   // A tab opened by a review link (?review=<id>) was opened for that review's
   // deck, so for its first seconds the deck of the session it names has first
   // claim: another agent's deck already pending on the same file waits rather
-  // than opening in its place (mdr_request_decisions opens the link before it
+  // than opening in its place (mdr_critique opens the link before it
   // posts the deck).
   useEffect(() => {
     const claim = reviewClaimRef.current;
@@ -2082,7 +2082,7 @@ export default function App() {
     [pendingAsksBySession, activeFilePath, switchTab, requestCommentFocus],
   );
 
-  // The banner's Review and send and the palette's Decisions: review and send open
+  // The banner's Review and send and the palette's Critique: review and send open
   // the deck on its summary: the one place a deck is sent from. A deck that is
   // already open is moved to its summary in place, keeping what was skipped.
   const requestReviewAndSend = useCallback(
@@ -2146,7 +2146,7 @@ export default function App() {
       for (const id of unseen) announcedDecisionIdsRef.current.add(id);
       const agentName = reviewSessions.find((s) => s.id === sessionId)?.author ?? 'Agent';
       showToast(
-        `${agentName} has ${unseen.length} decision${unseen.length === 1 ? '' : 's'} for you`,
+        `${agentName}'s critique: ${unseen.length} decision${unseen.length === 1 ? '' : 's'} for you to make`,
         'info',
         { label: 'Open', onClick: () => requestEnterFocusDeck(sessionId) },
       );
@@ -3439,7 +3439,7 @@ export default function App() {
         ? [
             {
               id: 'triage-document',
-              label: 'Ask agent for decisions',
+              label: 'Critique this document',
               section: 'View',
               onExecute: handleTriage,
             },
@@ -3449,7 +3449,7 @@ export default function App() {
         ? [
             {
               id: 'focus-resume',
-              label: focusDeckOpen ? 'Decisions: leave' : 'Decisions: open',
+              label: focusDeckOpen ? 'Critique: leave' : 'Critique: open',
               section: 'View',
               onExecute: () => {
                 if (focusDeckOpen) {
@@ -3460,7 +3460,7 @@ export default function App() {
             },
             {
               id: 'focus-send',
-              label: 'Decisions: review and send',
+              label: 'Critique: review and send',
               section: 'View',
               onExecute: () => {
                 // The deck on screen, else the one being opened (its ask may
@@ -4889,11 +4889,11 @@ export default function App() {
               type="button"
               data-focus-chip
               onClick={focusDeckOpen ? exitFocusDeck : exitFocusMode}
-              title={focusDeckOpen ? 'Leave decisions' : 'Exit focus mode'}
+              title={focusDeckOpen ? 'Leave critique' : 'Exit focus mode'}
               className="px-2 py-0.5 rounded-full bg-primary-bg text-primary-text text-[10px] font-medium hover:bg-primary-bg-strong transition-colors cursor-pointer"
             >
               {shownDeck
-                ? `Decisions · ${shownDeck.answeredCount} of ${shownDeck.ids.length} answered`
+                ? `Critique · ${shownDeck.answeredCount} of ${shownDeck.ids.length} answered`
                 : 'Focus'}
             </button>
           )}

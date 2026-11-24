@@ -1482,8 +1482,10 @@ describe('focus deck row', () => {
         onOpenFocus={onOpenFocus}
       />,
     );
-    expect(screen.getByText('Claude has 11 decisions for you.')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /Open .*'s decisions/ }));
+    expect(
+      screen.getByText("Claude's critique: 11 decisions for you to make."),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Open .*'s critique/ }));
     expect(onOpenFocus).toHaveBeenCalledWith(agentSession().id);
     expect(screen.queryByRole('button', { name: /Send .* decisions now/ })).toBeNull();
   });
@@ -1508,7 +1510,7 @@ describe('focus deck row', () => {
     expect(onReviewAndSend).toHaveBeenCalledWith(agentSession().id);
   });
 
-  it('makes Review and send the one primary action, hides Open decisions while open, and quiets End review', () => {
+  it('makes Review and send the one primary action, hides Open critique while open, and quiets End review', () => {
     render(
       <ReviewBanner
         sessions={[agentSession()]}
@@ -1522,7 +1524,7 @@ describe('focus deck row', () => {
         openDeckSessionId={agentSession().id}
       />,
     );
-    expect(screen.queryByRole('button', { name: /Open .*'s decisions/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Open .*'s critique/ })).toBeNull();
     expect(screen.getByRole('button', { name: 'Review and send' }).className).toContain(
       'bg-primary',
     );

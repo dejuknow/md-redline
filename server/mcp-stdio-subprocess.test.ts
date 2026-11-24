@@ -202,7 +202,7 @@ async function until<T>(probe: () => Promise<T | null>, ceilingMs: number): Prom
         'mdr_ask',
         'mdr_baseline',
         'mdr_comment',
-        'mdr_request_decisions',
+        'mdr_critique',
         'mdr_request_review',
         'mdr_wait',
       ]);
@@ -211,7 +211,7 @@ async function until<T>(probe: () => Promise<T | null>, ceilingMs: number): Prom
     }
   }, 15_000);
 
-  it('omits mdr_request_decisions from ListTools while the beta setting is off', async () => {
+  it('omits mdr_critique from ListTools while the beta setting is off', async () => {
     const offHome = mkdtempSync(join(tmpdir(), 'mdr-list-off-'));
     const child = spawn('node', [BIN, 'mcp'], {
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -234,7 +234,7 @@ async function until<T>(probe: () => Promise<T | null>, ceilingMs: number): Prom
       const after = await waitFor(stdoutRef, (parsed) => parsed.some((r) => r.id === 2), 5_000);
       const tools = (after.find((r) => r.id === 2)?.result as { tools: Array<{ name: string }> })
         .tools;
-      expect(tools.map((t) => t.name)).not.toContain('mdr_request_decisions');
+      expect(tools.map((t) => t.name)).not.toContain('mdr_critique');
       expect(tools.map((t) => t.name)).toContain('mdr_request_review');
     } finally {
       child.kill();
@@ -433,10 +433,10 @@ async function until<T>(probe: () => Promise<T | null>, ceilingMs: number): Prom
       child.kill();
     }
   }, 15_000);
-  it('drives mdr_request_decisions end to end: deck written, verdict sent, decision reported', async (ctx) => {
+  it('drives mdr_critique end to end: deck written, verdict sent, decision reported', async (ctx) => {
     // The one path nothing else covers: the real stdio server, the real
     // handler, the real HTTP client and the real /focus route, over a real
-    // subprocess. Everything else about mdr_request_decisions runs against mocks or
+    // subprocess. Everything else about mdr_critique runs against mocks or
     // against the Hono app in-process.
     const tmp = mkdtempSync(join(tmpdir(), 'mdr-focus-stdio-'));
     const home = mkdtempSync(join(tmpdir(), 'mdr-focus-home-'));
@@ -501,7 +501,7 @@ async function until<T>(probe: () => Promise<T | null>, ceilingMs: number): Prom
 
       child.stdin.write(
         rpcRequest(2, 'tools/call', {
-          name: 'mdr_request_decisions',
+          name: 'mdr_critique',
           arguments: {
             filePath: file,
             author: 'Claude',
@@ -582,7 +582,7 @@ async function until<T>(probe: () => Promise<T | null>, ceilingMs: number): Prom
       const text = (callResp?.result as { content: Array<{ text: string }> }).content
         .map((c) => c.text)
         .join('\n');
-      expect(text).toContain('mdr_request_decisions: user decided 1 of 1 decision(s)');
+      expect(text).toContain('mdr_critique: user decided 1 of 1 decision(s)');
       expect(text).toContain('1. Cap at 3? -> Raise (overrides your suggestion) (note: go to 5)');
       expect(text).toContain('"option": 1');
       expect(text).toContain('"label": "Raise"');

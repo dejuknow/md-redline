@@ -143,7 +143,7 @@ If a comment is ambiguous, or you encounter a planning fork while editing where 
 `
     : '';
 
-  // Focus decks (mdr_request_decisions) put decision markers in the file. One that still
+  // Focus decks (mdr_critique) put decision markers in the file. One that still
   // carries a `decision` object belongs to the reader's deck, whether or not
   // the reader has picked a verdict, so it is never part of this review. After
   // a send, the same decision is an ordinary compact thread with `decided`.
@@ -211,12 +211,12 @@ After you are done, give me a brief summary:
 /**
  * The user-driven way into Focus: copied from md-redline, pasted to an agent.
  * It teaches the tool's shape inline so an agent whose client has not
- * listed mdr_request_decisions yet still writes a valid call.
+ * listed mdr_critique yet still writes a valid call.
  */
 export function buildTriagePrompt({ filePath }: { filePath: string }): string {
-  return `Read ${filePath} and identify the decisions I have to make about it: gaps, contradictions, unstated choices, scope calls. Do not summarize the document and do not list every issue; pick the decisions that would change what gets built, at most 30.
+  return `Critique ${filePath}: read it and identify the decisions I have to make about it: gaps, contradictions, unstated choices, scope calls. Do not summarize the document and do not list every issue; pick the decisions that would change what gets built, at most 30.
 
-Then call the \`mdr_request_decisions\` tool with \`filePath\` set to that exact path, \`author\` set to your own tool or model name, and one entry in \`decisions\` per decision. Each entry has:
+Then call the \`mdr_critique\` tool with \`filePath\` set to that exact path, \`author\` set to your own tool or model name, and one entry in \`decisions\` per decision. Each entry has:
 - \`anchor\`: the exact text in the file the decision is about (copy it verbatim; it must be found in the file)
 - \`question\`: one sentence I can answer by picking an option, without reading the whole document
 - \`why\`: two or three sentences on what is at stake and what it conflicts with, written for someone who has not read the section

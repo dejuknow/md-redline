@@ -597,7 +597,7 @@ describe('finish and agent-done while a close is held', () => {
 });
 
 describe('the focus beta gate', () => {
-  const OFF = 'Decision cards are off. Turn on "Decision cards (beta)" in md-redline settings.';
+  const OFF = 'Critique is off. Turn on "Critique (beta)" in md-redline settings.';
 
   it('answers 403 and writes nothing when the setting is off', async () => {
     const offHome = await realpath(await mkdtemp(join(tmpdir(), 'mdr-focus-off-')));

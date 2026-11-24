@@ -97,7 +97,7 @@ export const MDR_TOOLS = [
       'you hit a planning fork while editing. Prefer asking over guessing when the right ' +
       'answer would meaningfully change your edit.\n\n' +
       'To ask on a thread that already exists (e.g. to answer a Discuss verdict from ' +
-      'mdr_request_decisions), give its `commentId` instead of `anchor`: your question is added to ' +
+      'mdr_critique), give its `commentId` instead of `anchor`: your question is added to ' +
       'that thread as your reply, and the reply the user writes after it comes back here.\n\n' +
       'Only one mdr_ask can be pending per session at a time. If this returns ' +
       '"a previous mdr_ask is still pending", post a reply to the prior question ' +
@@ -112,7 +112,7 @@ export const MDR_TOOLS = [
           type: 'string',
           description:
             'Session ID from a previous mdr_comment call, or the sessionId of an ' +
-            'active mdr_request_review handoff, or the Session ID returned by mdr_request_decisions. All work: asking a clarifying ' +
+            'active mdr_request_review handoff, or the Session ID returned by mdr_critique. All work: asking a clarifying ' +
             'question about a comment the user left during their own review is ' +
             'the primary use case.',
         },
@@ -135,7 +135,7 @@ export const MDR_TOOLS = [
               commentId: {
                 type: 'string',
                 description:
-                  'Ask on an existing comment thread, e.g. to answer a Discuss verdict from mdr_request_decisions.',
+                  'Ask on an existing comment thread, e.g. to answer a Discuss verdict from mdr_critique.',
               },
               text: { type: 'string', description: 'Your question.' },
               author: {
@@ -328,7 +328,7 @@ export const MDR_TOOLS = [
     },
   },
   {
-    name: 'mdr_request_decisions',
+    name: 'mdr_critique',
     description:
       'Hand the user a deck of DECISIONS about one markdown file and block until they send ' +
       'their verdicts. Use this when the user asks you to triage a long document or find the decisions they need to make ' +
@@ -413,12 +413,12 @@ export const MDR_TOOLS = [
   },
 ];
 
-const FOCUS_TOOL = 'mdr_request_decisions';
+const FOCUS_TOOL = 'mdr_critique';
 
 /**
  * The tools this agent may see right now. Reads the reader's saved preference
  * straight from disk on every call: no server start, no HTTP, no writes. The
- * beta tool is advertised only while "Decision cards (beta)" is on.
+ * beta tool is advertised only while "Critique (beta)" is on.
  */
 export function listTools(homeDir: string): typeof MDR_TOOLS {
   const on = readPreferencesSync(homeDir).settings?.enableFocus === true;
@@ -531,12 +531,12 @@ export async function runMcpServer(opts: RunMcpServerOptions): Promise<void> {
       return result as CallToolResult;
     }
 
-    if (request.params.name === 'mdr_request_decisions') {
+    if (request.params.name === 'mdr_critique') {
       const v = validateFocusInput(request.params.arguments);
       if (!v.ok)
         return {
           isError: true,
-          content: [{ type: 'text', text: `mdr_request_decisions: ${v.error}` }],
+          content: [{ type: 'text', text: `mdr_critique: ${v.error}` }],
         } as CallToolResult;
       return (await handleFocusToolCall(v.value, {
         client,

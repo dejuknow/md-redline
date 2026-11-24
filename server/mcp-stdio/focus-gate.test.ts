@@ -20,20 +20,20 @@ afterEach(() => {
 const names = (tools: ReadonlyArray<{ name: string }>) => tools.map((t) => t.name);
 
 describe('ListTools focus gate', () => {
-  it('omits mdr_request_decisions when no preferences exist', () => {
-    expect(names(listTools(home()))).not.toContain('mdr_request_decisions');
+  it('omits mdr_critique when no preferences exist', () => {
+    expect(names(listTools(home()))).not.toContain('mdr_critique');
   });
 
-  it('omits mdr_request_decisions when the setting is off', () => {
-    expect(names(listTools(home({ enableFocus: false })))).not.toContain('mdr_request_decisions');
+  it('omits mdr_critique when the setting is off', () => {
+    expect(names(listTools(home({ enableFocus: false })))).not.toContain('mdr_critique');
   });
 
-  it('lists mdr_request_decisions when the setting is on', () => {
-    expect(names(listTools(home({ enableFocus: true })))).toContain('mdr_request_decisions');
+  it('lists mdr_critique when the setting is on', () => {
+    expect(names(listTools(home({ enableFocus: true })))).toContain('mdr_critique');
   });
 
   it('keeps every other tool either way', () => {
-    const others = names(MDR_TOOLS).filter((n) => n !== 'mdr_request_decisions');
+    const others = names(MDR_TOOLS).filter((n) => n !== 'mdr_critique');
     expect(names(listTools(home()))).toEqual(others);
   });
 
@@ -70,7 +70,7 @@ describe('handleFocusToolCall focus gate', () => {
     expect(result.isError).toBe(true);
     expect(result.content[0]).toEqual({
       type: 'text',
-      text: 'Decision cards are off. Turn on "Decision cards (beta)" in md-redline settings.',
+      text: 'Critique is off. Turn on "Critique (beta)" in md-redline settings.',
     });
     expect(client.grantAccess).not.toHaveBeenCalled();
     expect(client.createSession).not.toHaveBeenCalled();

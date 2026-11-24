@@ -658,7 +658,7 @@ function AgentSessionRow({
         {deck ? (
           <strong>
             {deck.answered === 0
-              ? `${agentName} has ${deck.total} decision${deck.total === 1 ? '' : 's'} for you.`
+              ? `${agentName}'s critique: ${deck.total} decision${deck.total === 1 ? '' : 's'} for you to make.`
               : `${agentName} is waiting on ${deck.total} decision${deck.total === 1 ? '' : 's'} · ${deck.answered} answered.`}
           </strong>
         ) : sentDeck ? (
@@ -688,20 +688,20 @@ function AgentSessionRow({
       <span className="flex items-center gap-2">
         {/* With a deck there is exactly one primary action: Review and send once
             anything is answered (it is what moves the agent forward),
-            otherwise opening the deck. Open decisions disappears while the
+            otherwise opening the deck. Open critique disappears while the
             deck is already open, and End review is the quiet way out. */}
         {deck && !deckOpen && (
           <button
             type="button"
             onClick={() => onOpenFocus?.(session.id)}
-            aria-label={`Open ${agentName}'s decisions`}
+            aria-label={`Open ${agentName}'s critique`}
             className={
               deck.answered === 0
                 ? 'rounded bg-primary px-3 py-1 text-sm font-medium text-on-primary hover:bg-primary-hover'
                 : 'rounded border border-border px-3 py-1 text-sm hover:bg-surface-raised'
             }
           >
-            Open decisions
+            Open critique
           </button>
         )}
         {deck && deck.answered > 0 && (

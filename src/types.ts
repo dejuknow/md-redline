@@ -166,7 +166,7 @@ export interface DecisionCite {
 }
 
 /**
- * The agent-authored part of a decision marker (mdr_request_decisions). The question
+ * The agent-authored part of a decision marker (mdr_critique). The question
  * itself lives in `text` so a viewer that knows nothing about decisions
  * still shows a sensible comment.
  */
