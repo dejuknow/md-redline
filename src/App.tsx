@@ -148,6 +148,9 @@ const FOCUS_NARROW_QUERY = '(max-width: 900px)';
  */
 const REVIEW_CLAIM_MS = 10_000;
 
+/** How long after a send its own file write stays out of the external-change toast. */
+const DECK_SEND_ECHO_MS = 3_000;
+
 /**
  * Whether the reader is in the middle of something a new deck must not take
  * the screen from: typing in any field, or working in a dialog.
@@ -1798,6 +1801,7 @@ export default function App() {
   // callback captured before the move does not close the deck shown now.
   const handleDeckSent = useCallback(
     (decided: number, skipped: number, askId: string) => {
+      deckSentAtRef.current = Date.now();
       if (askId === shownAskIdRef.current) exitFocusDeck();
       refreshReviewSessions();
       refreshPendingDecks();
@@ -1813,6 +1817,11 @@ export default function App() {
   // write as leaving the field. Every send runs it first, so a note still
   // being typed goes out with its verdict instead of being lost.
   const focusNoteCommitRef = useRef<(() => void) | null>(null);
+  // When this window last sent a deck. The send rewrites the file (sent
+  // markers are compacted), and the watcher reports that write like anyone
+  // else's: its "N resolved, N addressed externally" toast would land on top
+  // of the send's own "Sent N decisions".
+  const deckSentAtRef = useRef(0);
   // The deck a send is running for; the deck is frozen while it is shown.
   const [sendingAskId, setSendingAskId] = useState<string | null>(null);
 
@@ -2618,7 +2627,8 @@ export default function App() {
         // No toast for a file the reader isn't looking at, and none for a tab
         // whose content hasn't loaded yet, where every count would be the
         // file's whole history rather than what just changed.
-        if (isActiveTab && priorLoaded) {
+        const ownDeckSend = Date.now() - deckSentAtRef.current < DECK_SEND_ECHO_MS;
+        if (isActiveTab && priorLoaded && !ownDeckSend) {
           // Accumulate across rapid events so the toast coalesces
           accResolvedRef.current += resolvedCount;
           accDeletedRef.current += deletedCount;
