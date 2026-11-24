@@ -99,6 +99,38 @@ describe('FocusDeck', () => {
     expect(screen.getByTestId('focus-progress')).toHaveTextContent('1 / 3 answered');
   });
 
+  it('splits the progress by stakes tier, sized by each tier and counted on its own', () => {
+    const p = props({
+      deck: deckOf([
+        decision('b1', 'blocks', { option: 0, label: 'Keep' }),
+        decision('b2', 'blocks'),
+        decision('s1', 'shapes'),
+      ]),
+    });
+    const { container } = render(<FocusDeck {...p} />);
+    const blocks = container.querySelector('[data-focus-progress-tier="blocks"]') as HTMLElement;
+    const shapes = container.querySelector('[data-focus-progress-tier="shapes"]') as HTMLElement;
+    expect(blocks).toHaveTextContent('Blocks launch 1/2');
+    expect(blocks.style.flexGrow).toBe('2');
+    expect(shapes).toHaveTextContent('Shapes scope 0/1');
+    expect(shapes.style.flexGrow).toBe('1');
+    // A tier with no cards gets no segment.
+    expect(container.querySelector('[data-focus-progress-tier="minor"]')).toBeNull();
+  });
+
+  it('counts the unanswered cards in each summary tier heading', () => {
+    const p = props();
+    const { container } = render(<FocusDeck {...p} />);
+    fireEvent.click(screen.getByTestId('focus-progress'));
+    expect(container.querySelector('[data-focus-summary-tier="blocks"]')).toHaveTextContent(
+      'Blocks launch · 1 unanswered',
+    );
+    // A tier with every card answered shows only its name.
+    expect(container.querySelector('[data-focus-summary-tier="shapes"]')?.textContent).toBe(
+      'Shapes scope',
+    );
+  });
+
   it('Next and Prev move through the deck, keys included', () => {
     const p = props();
     render(<FocusDeck {...p} />);
@@ -194,9 +226,13 @@ describe('FocusDeck', () => {
     for (let i = 0; i < 3; i++) fireEvent.click(screen.getByRole('button', { name: 'Next' }));
     const summary = screen.getByTestId('focus-summary');
     expect(summary).toBeInTheDocument();
-    expect(screen.getByText('Blocks launch')).toBeInTheDocument();
-    expect(screen.getByText('Shapes scope')).toBeInTheDocument();
-    expect(screen.getByText('Nice to settle')).toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', { name: 'Blocks launch · 1 unanswered' }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Shapes scope' })).toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', { name: 'Nice to settle · 1 unanswered' }),
+    ).toBeInTheDocument();
     expect(screen.getByText('Raise')).toBeInTheDocument();
     expect(screen.getAllByText('Unanswered')).toHaveLength(2);
     expect(screen.getByRole('button', { name: 'Send 1 decision' })).toBeInTheDocument();

@@ -426,12 +426,7 @@ export function FocusDeck({
           <span className="whitespace-nowrap">
             {answered} / {deckSize} answered
           </span>
-          <span className="h-1 flex-1 overflow-hidden rounded bg-surface-inset">
-            <span
-              className="block h-full bg-primary"
-              style={{ width: `${deckSize ? (answered / deckSize) * 100 : 0}%` }}
-            />
-          </span>
+          <TierProgress ordered={ordered} />
         </button>
         {summary && !confirming && missingNotes > 0 && (
           <span data-focus-missing-notes className="text-primary-text">
@@ -483,6 +478,52 @@ export function FocusDeck({
  * keep your place (which decision, what you answered) and to move between
  * cards, without trying to fit the full card into a strip.
  */
+const TIER_FILL: Record<DecisionStakes, string> = {
+  blocks: 'bg-danger',
+  shapes: 'bg-warning',
+  minor: 'bg-content-muted',
+};
+
+/**
+ * The deck's progress, one segment per stakes tier. The deck runs in tier
+ * order, so each segment also shows where that tier's cards start and end.
+ * Width follows the tier's share of the deck; a tier with no cards is left out.
+ */
+function TierProgress({ ordered }: { ordered: MdComment[] }) {
+  const tiers: DecisionStakes[] = ['blocks', 'shapes', 'minor'];
+  const segments = tiers
+    .map((tier) => {
+      const rows = ordered.filter((d) => isDecision(d) && d.decision.stakes === tier);
+      const done = rows.filter((d) => decisionVerdict(d) !== null).length;
+      return { tier, total: rows.length, done };
+    })
+    .filter((s) => s.total > 0);
+  return (
+    <span className="flex min-w-0 flex-1 items-end gap-1.5">
+      {segments.map(({ tier, total, done }) => {
+        const label = `${STAKES_LABEL[tier]} ${done}/${total}`;
+        return (
+          <span
+            key={tier}
+            data-focus-progress-tier={tier}
+            className="flex min-w-0 flex-col gap-1"
+            style={{ flexGrow: total, flexBasis: 0 }}
+            title={label}
+          >
+            <span className="truncate text-[10px] text-content-muted">{label}</span>
+            <span className="h-1 overflow-hidden rounded bg-surface-inset">
+              <span
+                className={`block h-full ${TIER_FILL[tier]}`}
+                style={{ width: `${(done / total) * 100}%` }}
+              />
+            </span>
+          </span>
+        );
+      })}
+    </span>
+  );
+}
+
 function CompactCard({
   decision,
   index,
@@ -579,8 +620,15 @@ function Summary({
         if (rows.length === 0) return null;
         return (
           <section key={tier} className="flex flex-col gap-1">
-            <h3 className="text-[10px] uppercase tracking-wider text-content-muted">
+            <h3
+              data-focus-summary-tier={tier}
+              className="text-[10px] uppercase tracking-wider text-content-muted"
+            >
               {STAKES_LABEL[tier]}
+              {(() => {
+                const open = rows.filter((d) => decisionVerdict(d) === null).length;
+                return open > 0 ? ` · ${open} unanswered` : '';
+              })()}
             </h3>
             {rows.map((d) => {
               const v = decisionVerdict(d);
