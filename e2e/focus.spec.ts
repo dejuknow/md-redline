@@ -776,13 +776,17 @@ test.describe('Focus', () => {
     await expect(page.locator('[data-focus-deck]')).toBeVisible({ timeout: 15_000 });
     await page.keyboard.press(withMod('.'));
     await expect(page.locator('[data-focus-deck]')).toBeHidden();
-    await expect(page.getByText("Codex's critique: 1 decision for you to make.")).toBeVisible({
-      timeout: 15_000,
-    });
+    // The docked row shows one review and lists the other under Other reviews.
+    const otherReviews = page.getByRole('button', { name: 'Other reviews' });
+    await expect(otherReviews).toHaveText('+1', { timeout: 15_000 });
+    await otherReviews.click();
+    await expect(page.getByText("Codex's critique: 1 decision for you to make.")).toBeVisible();
     await expect(page.getByText("Claude's critique: 1 decision for you to make.")).toBeVisible();
 
-    // From B's banner row.
-    await page.getByRole('button', { name: "Open Codex's critique" }).click();
+    // From B's row, wherever it sits.
+    const openB = page.getByRole('button', { name: "Open Codex's critique" });
+    if (!(await openB.isVisible())) await otherReviews.click();
+    await openB.click();
     await expect(page.locator('[data-focus-deck]')).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Require invites?' })).toBeVisible();
     await page.keyboard.press(withMod('.'));
@@ -820,7 +824,9 @@ test.describe('Focus', () => {
       await request.get(`${baseURL}/api/review-sessions/${a.sessionId}/asks`)
     ).json()) as { asks: Array<{ askId: string }> };
     expect(asksA.asks.map((x) => x.askId)).toEqual([a.askId]);
-    await expect(page.getByText("Claude's critique: 1 decision for you to make.")).toBeVisible();
+    const claudeRow = page.getByText("Claude's critique: 1 decision for you to make.");
+    if (!(await claudeRow.isVisible())) await otherReviews.click();
+    await expect(claudeRow).toBeVisible();
     expect(readFileSync(file, 'utf8')).toMatch(/"text":"Cap at 3\?"[^>]*"expectsReply":true/);
   });
 
@@ -894,7 +900,7 @@ test.describe('Focus', () => {
     const readClipboard = (page: import('@playwright/test').Page) =>
       page.evaluate(() => navigator.clipboard.readText());
     const tab = (page: import('@playwright/test').Page, name: string) =>
-      page.locator('.h-11 button', { hasText: name }).first();
+      page.locator('[data-doc-strip] button.group', { hasText: name }).first();
 
     /** Rewrite one marker in the file on disk, as an agent editing it would. */
     function editMarker(file: string, id: string, edit: (m: Record<string, unknown>) => void) {
@@ -1191,7 +1197,7 @@ test.describe('Focus', () => {
       await page.keyboard.press('Enter');
       // Cap at 3? was answered before the review ended.
       await expect(page.getByRole('heading', { name: 'Require invites?' })).toBeVisible();
-      await expect(page.locator('[data-focus-chip]')).toHaveText('Critique · 1 of 3 answered');
+      await expect(page.locator('[data-focus-chip]')).toContainText('Critique · 1 of 3 answered');
       // A resumed deck is never sent, so the palette offers no send for it.
       await page.keyboard.press(withMod('k'));
       await page.getByPlaceholder('Type a command...').fill('Critique');

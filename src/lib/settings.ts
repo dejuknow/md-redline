@@ -334,7 +334,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   enableFocus: false,
   quickComment: false,
   mermaidFullscreenPanelCollapsed: false,
-  proseFont: 'serif',
+  proseFont: 'sans',
   docWidth: 'default',
   proseSize: 'default',
   keepLineBreaks: false,
