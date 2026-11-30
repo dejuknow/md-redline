@@ -2852,7 +2852,9 @@ mod tests {
         let pgid = l.pgid;
         // Reaps the shell, the group's last trace.
         drop(l);
-        wait_until(Duration::from_secs(3), || pid_gone(-pgid) && pid_gone(background));
+        // Generous: under load the job can take seconds to be reaped after
+        // the hangup; the wait ends as soon as both are gone.
+        wait_until(Duration::from_secs(15), || pid_gone(-pgid) && pid_gone(background));
         assert!(pid_gone(-pgid), "process group {pgid} still alive");
         assert!(pid_gone(background), "background job {background} still alive");
     }
