@@ -1772,7 +1772,7 @@ fn build_main_window(app: &AppHandle, url: WebviewUrl) -> Option<WebviewWindow> 
                 }
                 // The loading page renders the start state it was sent
                 // before it was ready, or the current one.
-                if startup::is_bundled_page(payload.url()) {
+                if startup::is_bundled_page(payload.url(), loading_dev_url(&win).as_ref()) {
                     let state = START_STATE.lock().unwrap_or_else(|e| e.into_inner()).clone();
                     let _ = win.eval(startup::start_state_script(&state));
                 }
@@ -2757,11 +2757,24 @@ mod tests {
 /// The loading page's Retry. Only that page may call it: the ACL grants it
 /// to the bundled page alone (capabilities/default.json), and this checks
 /// again. A Retry during an attempt joins it (startup::run_start).
+/// A refusal is an error, so the page restores the error it showed.
 #[tauri::command]
-fn retry_start(app: AppHandle, webview: tauri::Webview) {
-    let on_page = webview.url().map(|u| startup::is_bundled_page(&u)).unwrap_or(false);
-    if on_page && !NAVIGATED.load(Ordering::SeqCst) {
-        std::thread::spawn(move || open_targets(&app, vec![(None, false)]));
+fn retry_start(app: AppHandle, webview: tauri::Webview) -> Result<(), String> {
+    let dev_url = loading_dev_url(&app);
+    let on_page = webview.url().map(|u| startup::is_bundled_page(&u, dev_url.as_ref())).unwrap_or(false);
+    startup::check_retry(on_page, NAVIGATED.load(Ordering::SeqCst))?;
+    std::thread::spawn(move || open_targets(&app, vec![(None, false)]));
+    Ok(())
+}
+
+/// Under `tauri dev` the loading page comes from the CLI's own dev server
+/// (build.devUrl, set by the CLI) rather than tauri://localhost. Debug
+/// builds only: a release build trusts the bundled page alone.
+fn loading_dev_url<R: tauri::Runtime>(app: &impl Manager<R>) -> Option<Url> {
+    if cfg!(debug_assertions) && tauri::is_dev() {
+        app.config().build.dev_url.clone()
+    } else {
+        None
     }
 }
 

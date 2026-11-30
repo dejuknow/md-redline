@@ -177,16 +177,34 @@ pub(crate) fn exit_grace(exit: Option<Option<i32>>, exited_after: Duration) -> O
     (launcher_gave_up(exit) && exited_after < EARLY_EXIT).then_some(EXIT_GRACE)
 }
 
-/// True only for the app's own bundled loading page.
-pub(crate) fn is_bundled_page(url: &url::Url) -> bool {
-    url.scheme() == "tauri"
-        && url.host_str() == Some("localhost")
-        && url.port().is_none()
-        && url.username().is_empty()
+/// True only for the app's own loading page: the bundled one at
+/// tauri://localhost, or under `tauri dev` the same page on the CLI's dev
+/// server, `dev_url` (the caller passes it only in debug builds).
+pub(crate) fn is_bundled_page(url: &url::Url, dev_url: Option<&url::Url>) -> bool {
+    let plain = url.username().is_empty()
         && url.password().is_none()
         && url.query().is_none()
         && url.fragment().is_none()
-        && matches!(url.path(), "" | "/" | "/index.html")
+        && matches!(url.path(), "" | "/" | "/index.html");
+    let bundled =
+        url.scheme() == "tauri" && url.host_str() == Some("localhost") && url.port().is_none();
+    let dev = dev_url.is_some_and(|dev| {
+        url.scheme() == dev.scheme()
+            && url.host_str().is_some()
+            && url.host_str() == dev.host_str()
+            && url.port_or_known_default() == dev.port_or_known_default()
+    });
+    plain && (bundled || dev)
+}
+
+/// The loading page's Retry: refused (an error, so the page puts its error
+/// back) unless it came from the loading page while that is still showing.
+pub(crate) fn check_retry(on_loading_page: bool, navigated: bool) -> Result<(), String> {
+    if on_loading_page && !navigated {
+        Ok(())
+    } else {
+        Err("retry is only available on the loading page".into())
+    }
 }
 
 /// A bare activation (no target) adds nothing once a batch has a real target.
@@ -471,8 +489,44 @@ mod tests {
     }
 
     #[test]
+    fn under_tauri_dev_the_dev_servers_loading_page_counts_too() {
+        let dev = url::Url::parse("http://127.0.0.1:1430").unwrap();
+        let ok = |s: &str| is_bundled_page(&url::Url::parse(s).unwrap(), Some(&dev));
+        assert!(
+            ok("http://127.0.0.1:1430")
+                && ok("http://127.0.0.1:1430/")
+                && ok("http://127.0.0.1:1430/index.html")
+                && ok("tauri://localhost/")
+        );
+        for bad in [
+            "http://127.0.0.1:1431/",
+            "http://localhost:1430/",
+            "https://127.0.0.1:1430/",
+            "http://127.0.0.1:1430/other.html",
+            "http://127.0.0.1:1430/?x=1",
+            "http://127.0.0.1:1430/#a",
+            "http://u:p@127.0.0.1:1430/",
+            "http://127.0.0.1:6373/",
+        ] {
+            assert!(!ok(bad), "{bad}");
+        }
+        let localhost = url::Url::parse("http://localhost:1430/").unwrap();
+        assert!(is_bundled_page(
+            &url::Url::parse("http://localhost:1430/index.html").unwrap(),
+            Some(&localhost)
+        ));
+    }
+
+    #[test]
+    fn a_refused_retry_is_an_error() {
+        assert_eq!(check_retry(true, false), Ok(()));
+        assert!(check_retry(false, false).is_err());
+        assert!(check_retry(true, true).is_err());
+    }
+
+    #[test]
     fn bundled_page_is_exact() {
-        let ok = |s: &str| is_bundled_page(&url::Url::parse(s).unwrap());
+        let ok = |s: &str| is_bundled_page(&url::Url::parse(s).unwrap(), None);
         assert!(
             ok("tauri://localhost")
                 && ok("tauri://localhost/")
