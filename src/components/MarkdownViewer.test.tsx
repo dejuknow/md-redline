@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
 
+import { createRef } from 'react';
 import { fireEvent, render, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  COMMENT_MARK_SELECTOR,
   MarkdownViewer,
+  type MarkdownViewerHandle,
   isInsideSvgTextContent,
   computeTableOverflow,
   matchTableScroll,
@@ -1856,5 +1859,166 @@ describe('MarkdownViewer: native selection across a rebuild', () => {
       selection.removeAllRanges();
       outside.remove();
     }
+  });
+});
+
+describe('MarkdownViewer draft highlights', () => {
+  const baseProps = {
+    comments: [] as MdComment[],
+    activeCommentId: null,
+    selectionText: null,
+    selectionOffset: null,
+  };
+
+  it('paints a draft as a draft mark with its id', async () => {
+    const markdown = '# Notes\n\nHello brave world.\n';
+    const { container } = render(
+      <MarkdownViewer
+        html={renderMarkdown(markdown)}
+        cleanMarkdown={markdown}
+        {...baseProps}
+        onHighlightClick={vi.fn()}
+        drafts={[
+          {
+            id: 'draft:one',
+            selection: {
+              text: 'brave world',
+              contextBefore: 'Hello ',
+              contextAfter: '.',
+              offset: 0,
+            },
+          },
+        ]}
+      />,
+    );
+    await waitFor(() => {
+      expect(container.querySelector('mark.comment-highlight-draft')).not.toBeNull();
+    });
+    const mark = container.querySelector('mark.comment-highlight-draft') as HTMLElement;
+    expect(mark.textContent).toBe('brave world');
+    expect(mark.dataset.commentIds).toBe('draft:one');
+  });
+
+  it('a draft on repeated text paints the copy at its offset and context', async () => {
+    const markdown = '# Notes\n\nFirst: same words here.\n\nSecond: same words here.\n';
+    const html = renderMarkdown(markdown);
+    const { container } = render(
+      <MarkdownViewer
+        html={html}
+        cleanMarkdown={markdown}
+        {...baseProps}
+        onHighlightClick={vi.fn()}
+        drafts={[
+          {
+            id: 'draft:two',
+            selection: {
+              text: 'same words here',
+              contextBefore: 'Second: ',
+              contextAfter: '.',
+              offset: 0,
+            },
+          },
+        ]}
+      />,
+    );
+    await waitFor(() => {
+      expect(container.querySelector('mark.comment-highlight-draft')).not.toBeNull();
+    });
+    const marks = container.querySelectorAll('mark.comment-highlight-draft');
+    expect(marks).toHaveLength(1);
+    expect(marks[0].closest('p')?.textContent).toContain('Second:');
+  });
+
+  it('reports an unpainted draft id', async () => {
+    const markdown = '# Notes\n\nHello world.\n';
+    const onHighlightsPainted = vi.fn();
+    render(
+      <MarkdownViewer
+        html={renderMarkdown(markdown)}
+        cleanMarkdown={markdown}
+        {...baseProps}
+        onHighlightClick={vi.fn()}
+        onHighlightsPainted={onHighlightsPainted}
+        drafts={[
+          {
+            id: 'draft:gone',
+            selection: { text: 'not in the page', contextBefore: '', contextAfter: '', offset: 0 },
+          },
+          {
+            id: 'draft:ok',
+            selection: { text: 'Hello world', contextBefore: '', contextAfter: '.', offset: 0 },
+          },
+        ]}
+      />,
+    );
+    await waitFor(() => expect(onHighlightsPainted).toHaveBeenCalled());
+    const reported = onHighlightsPainted.mock.calls.at(-1)?.[0] as Set<string>;
+    expect(reported.has('draft:gone')).toBe(true);
+    expect(reported.has('draft:ok')).toBe(false);
+  });
+
+  it('a click on a draft mark calls onDraftClick, not onHighlightClick', async () => {
+    const markdown = '# Notes\n\nHello brave world.\n';
+    const onHighlightClick = vi.fn();
+    const onDraftClick = vi.fn();
+    const { container } = render(
+      <MarkdownViewer
+        html={renderMarkdown(markdown)}
+        cleanMarkdown={markdown}
+        {...baseProps}
+        onHighlightClick={onHighlightClick}
+        onDraftClick={onDraftClick}
+        drafts={[
+          {
+            id: 'draft:click',
+            selection: {
+              text: 'brave',
+              contextBefore: 'Hello ',
+              contextAfter: ' world',
+              offset: 0,
+            },
+          },
+        ]}
+      />,
+    );
+    await waitFor(() => {
+      expect(container.querySelector('mark.comment-highlight-draft')).not.toBeNull();
+    });
+    fireEvent.click(container.querySelector('mark.comment-highlight-draft') as HTMLElement);
+    expect(onDraftClick).toHaveBeenCalledWith('draft:click');
+    expect(onHighlightClick).not.toHaveBeenCalled();
+  });
+
+  it('draft marks are not comment marks, and the handle reports their rect', async () => {
+    const markdown = '# Notes\n\nHello brave world.\n';
+    const ref = createRef<MarkdownViewerHandle>();
+    const { container } = render(
+      <MarkdownViewer
+        ref={ref}
+        html={renderMarkdown(markdown)}
+        cleanMarkdown={markdown}
+        {...baseProps}
+        onHighlightClick={vi.fn()}
+        drafts={[
+          {
+            id: 'draft:plain',
+            selection: {
+              text: 'brave',
+              contextBefore: 'Hello ',
+              contextAfter: ' world',
+              offset: 0,
+            },
+          },
+        ]}
+      />,
+    );
+    await waitFor(() => {
+      expect(container.querySelector('mark.comment-highlight-draft')).not.toBeNull();
+    });
+    const mark = container.querySelector('mark.comment-highlight-draft') as HTMLElement;
+    expect(mark.classList.contains('comment-highlight')).toBe(false);
+    expect(mark.matches(COMMENT_MARK_SELECTOR)).toBe(false);
+    expect(ref.current?.getDraftRect('draft:plain')).not.toBeNull();
+    expect(ref.current?.getDraftRect('draft:missing')).toBeNull();
   });
 });

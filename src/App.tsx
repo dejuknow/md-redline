@@ -13,7 +13,7 @@ import { useSelection } from './hooks/useSelection';
 import { useCommentDrafts } from './hooks/useCommentDrafts';
 import { useDraftStore } from './hooks/useDraftStore';
 import { useDraftSession } from './hooks/useDraftSession';
-import { hashDocKey } from './lib/comment-drafts';
+import { hashDocKey, isDraftId } from './lib/comment-drafts';
 import { useCardDrafts } from './hooks/useCardDrafts';
 import { CardDraftsContext } from './contexts/CardDraftsContext';
 import { CardDraftNotice } from './components/CardDraftNotice';
@@ -699,9 +699,22 @@ export default function App() {
   const [unpaintedAnchors, setUnpaintedAnchors] = useState<ReadonlySet<string>>(
     () => new Set<string>(),
   );
+  // The same report for drafts: ids of drafts the viewer tried to paint and
+  // could not place. Kept apart from unpaintedAnchors, which answers only for
+  // comments.
+  const [unpaintedDraftIds, setUnpaintedDraftIds] = useState<ReadonlySet<string>>(
+    () => new Set<string>(),
+  );
+  // Read by the draft rail once it lands; held here so the viewer's report is kept.
+  void unpaintedDraftIds;
   const handleHighlightsPainted = useCallback((unpaintedIds: ReadonlySet<string> | null) => {
     setHighlightPaintTick((t) => t + 1);
-    if (unpaintedIds !== null) setUnpaintedAnchors(unpaintedIds);
+    if (unpaintedIds === null) return;
+    const commentIds = new Set<string>();
+    const draftIds = new Set<string>();
+    for (const id of unpaintedIds) (isDraftId(id) ? draftIds : commentIds).add(id);
+    setUnpaintedAnchors(commentIds);
+    setUnpaintedDraftIds(draftIds);
   }, []);
   const [requestedCommentFocus, setRequestedCommentFocus] = useState<{
     commentId: string;
@@ -1916,6 +1929,8 @@ export default function App() {
   // Where a draft's mark is painted. The viewer fills this in once it paints
   // drafts; until then a resumed draft opens where its composer last was.
   const draftRectForRef = useRef<(draftId: string) => DOMRect | null>(() => null);
+  // Null while the viewer is not mounted (raw view, the diff overlay).
+  draftRectForRef.current = (id) => viewerRef.current?.getDraftRect(id) ?? null;
   const tabsRef = useRef(tabs);
   tabsRef.current = tabs;
   const draftSession = useDraftSession({
@@ -1960,6 +1975,17 @@ export default function App() {
     escapeOwnedElsewhere: escapeOwnedElsewhereRef,
   });
   replaceLockedRef.current = draftSession.replaceLocked;
+  // What the viewer paints: drafts that can be placed. A stale one never
+  // paints, and the one open in the composer is already shown by the selection
+  // highlight.
+  const draftViews = draftSession.views;
+  const paintedDrafts = useMemo(
+    () =>
+      draftViews
+        .filter((v) => v.stale === null && !v.editing)
+        .map((v) => ({ id: v.draft.id, selection: v.draft.selection })),
+    [draftViews],
+  );
   // Tagged with the key the composer was rendered under, so a report from a
   // form on its way out is ignored. Stable per key, since the form's report
   // effect lists it as a dependency.
@@ -4670,6 +4696,7 @@ export default function App() {
                                         mermaidSvgMap={mermaidSvgMap}
                                         onOpenMermaidFullscreen={handleOpenMermaidFullscreen}
                                         onHighlightsPainted={handleHighlightsPainted}
+                                        drafts={paintedDrafts}
                                       />
                                       <DragHandles
                                         startPos={handlePositions?.start ?? null}

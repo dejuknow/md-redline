@@ -9,6 +9,7 @@ import {
 } from 'react';
 import { resolveSelection } from '../lib/selection-resolver';
 import type { MdComment } from '../types';
+import type { DraftSelection } from '../lib/comment-drafts';
 import { getEffectiveStatus } from '../types';
 import { stripAnchorFormatting, stripInlineFormatting } from '../lib/comment-parser';
 import { assignHeadingIds } from '../lib/heading-slugs';
@@ -90,6 +91,16 @@ interface Props {
    * flash as unpainted for one pass before the diagram catches up.
    */
   onHighlightsPainted?: (unpaintedIds: ReadonlySet<string> | null) => void;
+  /**
+   * Unsent comment drafts to paint, already filtered by the caller to those
+   * that can be placed (not stale, not open in the composer). Each paints as a
+   * lighter mark of its own, never as a comment: it has no thread, no active
+   * state and no entry in the comment-mark click path. Keep the array stable
+   * between renders, since a new identity repaints the document.
+   */
+  drafts?: ReadonlyArray<{ id: string; selection: DraftSelection }>;
+  /** A click on a draft's mark. */
+  onDraftClick?: (id: string) => void;
 }
 
 export interface TocHeading {
@@ -110,8 +121,16 @@ export interface TocHeading {
  * useDragHandles checks status, so this omission is the only thing enforcing
  * that.
  */
-const COMMENT_MARK_SELECTOR =
+export const COMMENT_MARK_SELECTOR =
   '.comment-highlight, .comment-highlight-sent, .comment-highlight-resolved, .mermaid-comment-highlight';
+
+/**
+ * A painted draft: an HTML mark, or an SVG label inside a diagram. Kept out of
+ * COMMENT_MARK_SELECTOR on purpose, since a draft is not a thread: nothing that
+ * reads that list (drag-resize, the context menu, scroll-to-comment) should
+ * treat one as a comment.
+ */
+const DRAFT_MARK_SELECTOR = '.comment-highlight-draft, .mermaid-comment-draft';
 
 /**
  * The mark a pointer event should act on. `closest` returns the innermost, and
@@ -144,6 +163,8 @@ export interface MarkdownViewerHandle {
   getActiveMark: () => HTMLElement | null;
   getActiveMarks: () => HTMLElement[];
   getHeadings: () => TocHeading[];
+  /** Where a draft's mark is on screen, or null when it is not painted. */
+  getDraftRect: (draftId: string) => DOMRect | null;
 }
 
 // React.memo prevents re-renders from parent state changes that don't affect our props.
@@ -170,6 +191,8 @@ export const MarkdownViewer = memo(
       mermaidSvgMap: mermaidSvgMapProp,
       onOpenMermaidFullscreen,
       onHighlightsPainted,
+      drafts,
+      onDraftClick,
     },
     ref,
   ) {
@@ -250,6 +273,26 @@ export const MarkdownViewer = memo(
         } else {
           mark.scrollIntoView({ behavior: 'smooth', block: 'center' });
         }
+      },
+      getDraftRect: (draftId: string) => {
+        const container = containerRef.current;
+        if (!container) return null;
+        // Compared by attribute rather than built into a selector: draft ids
+        // carry a colon.
+        let rect: DOMRect | null = null;
+        for (const el of container.querySelectorAll<HTMLElement>(DRAFT_MARK_SELECTOR)) {
+          if (!el.dataset.commentIds?.split(',').includes(draftId)) continue;
+          const r = el.getBoundingClientRect();
+          rect = rect
+            ? new DOMRect(
+                Math.min(rect.left, r.left),
+                Math.min(rect.top, r.top),
+                Math.max(rect.right, r.right) - Math.min(rect.left, r.left),
+                Math.max(rect.bottom, r.bottom) - Math.min(rect.top, r.top),
+              )
+            : r;
+        }
+        return rect;
       },
       getActiveMark: () => activeMarkRef.current,
       getActiveMarks: () => {
@@ -622,6 +665,67 @@ export const MarkdownViewer = memo(
         }
       }
 
+      // --- Draft highlights ---
+      // After the comments, so a draft nests inside (or around) a comment's
+      // mark rather than splitting it. Each one must land on the recorded
+      // occurrence (offset and context), or it is reported unpainted: a draft
+      // is never painted on whichever copy of its words comes first.
+      const unpaintedDraftIds = new Set<string>();
+      if (drafts && drafts.length > 0) {
+        const style = getComputedStyle(document.documentElement);
+        const muted = style.getPropertyValue('--theme-text-muted').trim();
+        const draftTheme = { ...mermaidTheme, underline: muted, activeUnderline: muted };
+        for (const draft of drafts) {
+          const sel = draft.selection;
+          const painted = wrapText(
+            container,
+            sel.text,
+            (mark) => {
+              mark.className = 'comment-highlight-draft';
+              mark.dataset.commentIds = draft.id;
+            },
+            sel.offset,
+            sel.contextBefore,
+            sel.contextAfter,
+            // SVG <text> takes a sibling rect, as for comments, in the draft's
+            // quieter ink. The click path reads the same data attribute.
+            (textEl, matchStart, matchEnd) => {
+              if (!textEl.closest('.mermaid-block')) return;
+              textEl.classList.add('mermaid-comment-draft');
+              textEl.dataset.commentIds = draft.id;
+              applyMermaidSvgTextHighlight(
+                textEl,
+                draftTheme,
+                false,
+                matchStart,
+                matchEnd,
+                `draft-${draft.id}`,
+              );
+            },
+            true,
+            textIndex,
+          );
+          if (!painted) unpaintedDraftIds.add(draft.id);
+        }
+        // Same foreignObject quirks as the comment marks below: class-based
+        // fills are ignored and text-decoration stops wrapping, so a draft
+        // mark inside a diagram label gets inline styles and no underline.
+        for (const el of container.querySelectorAll<HTMLElement>(
+          '.mermaid-block mark.comment-highlight-draft',
+        )) {
+          el.style.backgroundColor = style.getPropertyValue('--theme-tint').trim();
+          el.style.backgroundImage = 'none';
+          el.style.color = mermaidTheme.color;
+          el.style.textDecoration = 'none';
+          el.style.borderBottom = `1px dashed ${muted}`;
+          el.style.display = 'inline';
+          el.style.whiteSpace = 'pre-wrap';
+          el.style.overflowWrap = 'break-word';
+          el.style.setProperty('-webkit-box-decoration-break', 'clone');
+          el.style.boxDecorationBreak = 'clone';
+        }
+      }
+
       // IMPORTANT: Mermaid highlight quirks (do NOT refactor to class-based styles):
       // 1. Chrome ignores class-based background-color on inline elements inside
       //    SVG foreignObject — only inline style="..." works.
@@ -707,6 +811,7 @@ export const MarkdownViewer = memo(
       // for any comment anchored inside it, so report nothing rather than a
       // set missing the entries that diagram would have cleared once it
       // rendered. The caller keeps whatever it already had.
+      for (const id of unpaintedDraftIds) unpaintedOpenIds.add(id);
       highlightsPaintedCb.current?.(mermaidLoading ? null : unpaintedOpenIds);
 
       // --- Wide-table scroll cues ---
@@ -807,6 +912,7 @@ export const MarkdownViewer = memo(
       searchActiveIndex,
       mermaidSvgMap,
       extractableMermaidSources,
+      drafts,
     ]);
 
     const handleClick = (e: React.MouseEvent) => {
@@ -822,7 +928,15 @@ export const MarkdownViewer = memo(
         return;
       }
 
-      const mark = markToAct(e.target as HTMLElement);
+      const target = e.target as HTMLElement;
+      const mark = markToAct(target);
+      // The innermost of the two wins: a draft painted inside a comment's mark
+      // opens the draft, a comment painted inside a draft opens the comment.
+      const draftMark = target.closest<HTMLElement>(DRAFT_MARK_SELECTOR);
+      if (draftMark?.dataset.commentIds && (!mark || mark.contains(draftMark))) {
+        onDraftClick?.(draftMark.dataset.commentIds.split(',')[0]);
+        return;
+      }
       if (mark?.dataset.commentIds) {
         const ids = mark.dataset.commentIds.split(',');
         onHighlightClick(ids[0]);
