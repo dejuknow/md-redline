@@ -351,9 +351,13 @@ mod tests {
     #[test]
     fn probe_script_really_runs_in_sh() {
         // Runs the POSIX form under /bin/sh with an empty PATH: no mdr, no node.
+        // No startup file runs: the shell is neither login nor interactive,
+        // and ENV and BASH_ENV are cleared.
         let out = std::process::Command::new("/bin/sh")
             .args(["-c", &probe_shell_arg("/bin/sh")])
             .env("PATH", "/nonexistent")
+            .env_remove("ENV")
+            .env_remove("BASH_ENV")
             .output()
             .unwrap();
         assert_eq!(

@@ -13,7 +13,7 @@ mod startup;
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::process::{ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdout, Command, Stdio};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 #[cfg(target_os = "macos")]
@@ -1079,15 +1079,44 @@ fn shell_command(shell: &str, arg: &str) -> Command {
             });
         }
     }
+    #[cfg(test)]
+    sandbox_test_shell(&mut command);
     command
 }
 
-/// A shell the app started (shell_command), reaped by its own thread.
+/// Tests never run the maintainer's shell startup files: every shell a test
+/// starts through shell_command gets an empty folder of its own as HOME,
+/// ZDOTDIR and cwd, and an empty file as ENV and BASH_ENV.
+#[cfg(test)]
+fn sandbox_test_shell(command: &mut Command) {
+    static HOME: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    let home = HOME.get_or_init(|| {
+        let dir = std::env::temp_dir().join("mdr-test-shell-home");
+        std::fs::create_dir_all(&dir).expect("test shell home");
+        std::fs::write(dir.join("empty-rc"), "").expect("test shell rc");
+        dir
+    });
+    let rc = home.join("empty-rc");
+    command
+        .env("HOME", home)
+        .env("ZDOTDIR", home)
+        .env("ENV", &rc)
+        .env("BASH_ENV", &rc)
+        .current_dir(home);
+}
+
+/// A shell the app started (shell_command), watched by its own thread.
 /// `status` is `None` while it runs, then its exit code (`None` inside when a
-/// signal ended it).
+/// signal ended it). Once it exits it stays a zombie until the launcher is
+/// dropped: while it holds its pid, its group id cannot be reused, so a stop
+/// that signals the group after the shell has exited never reaches a
+/// stranger. Dropping the launcher reaps it.
 struct Launcher {
     pgid: i32,
     status: Arc<Mutex<Option<Option<i32>>>>,
+    /// Dropped to let the watcher reap the exited shell.
+    release: Option<std::sync::mpsc::Sender<()>>,
+    watcher: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Launcher {
@@ -1111,22 +1140,82 @@ impl Launcher {
     }
 }
 
+impl Drop for Launcher {
+    fn drop(&mut self) {
+        drop(self.release.take());
+        // Exited: the watcher reaps it now. Still running: it reaps it once
+        // it exits.
+        if self.status().is_some() {
+            if let Some(watcher) = self.watcher.take() {
+                let _ = watcher.join();
+            }
+        }
+    }
+}
+
 /// The `mdr --no-open` shell the last start attempt ran. The next attempt
 /// stops it if it is still running, so a stuck one never piles up.
 static LAUNCHER: Mutex<Option<Launcher>> = Mutex::new(None);
 
-/// Spawns `command` and a thread that reaps it, so it never lingers as a
-/// zombie whatever the caller does. Also hands back its stdout when piped.
+/// Spawns `command` and a thread that watches it: it records the exit as
+/// soon as it happens and reaps the shell once the launcher is dropped, so
+/// it never lingers as a zombie past that. Also hands back its stdout when
+/// piped.
 fn spawn_reaped(mut command: Command) -> std::io::Result<(Launcher, Option<ChildStdout>)> {
     let mut child = command.spawn()?;
     let stdout = child.stdout.take();
-    let launcher = Launcher { pgid: child.id() as i32, status: Arc::new(Mutex::new(None)) };
-    let status = launcher.status.clone();
-    std::thread::spawn(move || {
-        let code = child.wait().ok().and_then(|s| s.code());
-        *status.lock().unwrap_or_else(|e| e.into_inner()) = Some(code);
-    });
-    Ok((launcher, stdout))
+    let pgid = child.id() as i32;
+    let status = Arc::new(Mutex::new(None));
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let watcher = {
+        let status = status.clone();
+        std::thread::spawn(move || {
+            let code = wait_for_exit(&mut child);
+            *status.lock().unwrap_or_else(|e| e.into_inner()) = Some(code);
+            // Returns once the launcher is dropped (nothing is ever sent).
+            let _ = released.recv();
+            let _ = child.wait();
+        })
+    };
+    Ok((Launcher { pgid, status, release: Some(release), watcher: Some(watcher) }, stdout))
+}
+
+/// Waits for `child` to exit and returns its exit code (None for a signal),
+/// leaving it unreaped.
+#[cfg(unix)]
+fn wait_for_exit(child: &mut Child) -> Option<i32> {
+    loop {
+        // SAFETY: an all-zero siginfo_t is a valid value for waitid to fill.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // SAFETY: waits on our own child; WNOWAIT leaves it a zombie, so its
+        // pid stays ours until child.wait() reaps it.
+        let r = unsafe {
+            libc::waitid(libc::P_PID, child.id() as libc::id_t, &mut info, libc::WEXITED | libc::WNOWAIT)
+        };
+        if r == 0 {
+            return (info.si_code == libc::CLD_EXITED).then(|| siginfo_status(&info));
+        }
+        if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+            return child.wait().ok().and_then(|s| s.code());
+        }
+    }
+}
+
+#[cfg(all(unix, target_vendor = "apple"))]
+fn siginfo_status(info: &libc::siginfo_t) -> i32 {
+    info.si_status
+}
+
+#[cfg(all(unix, not(target_vendor = "apple")))]
+fn siginfo_status(info: &libc::siginfo_t) -> i32 {
+    // SAFETY: only read after waitid filled in a child's exit.
+    unsafe { info.si_status() }
+}
+
+/// No zombies to keep here: reaps it.
+#[cfg(not(unix))]
+fn wait_for_exit(child: &mut Child) -> Option<i32> {
+    child.wait().ok().and_then(|s| s.code())
 }
 
 /// Sends `signal` to every process in the group.
@@ -1176,26 +1265,44 @@ const SIGTERM: i32 = 15;
 #[cfg(not(unix))]
 const SIGKILL: i32 = 9;
 
-/// Stops the shell's whole group: a hangup, then SIGTERM, then after `grace`
-/// SIGKILL. The hangup goes first because an interactive bash runs each job
-/// in a group of its own, out of reach of the group signal, ignores SIGTERM,
-/// and passes only a hangup on to its jobs. The SIGKILL goes even when the
-/// shell has exited, since a job left in its group may ignore the other two,
-/// but only while the group is still there: once every member is gone its id
-/// can be reused by an unrelated group, and a live group's id cannot.
+/// Stops the shell's whole group, whether or not the shell itself still
+/// runs: a hangup, then SIGTERM, then after `grace` SIGKILL. The hangup goes
+/// first because an interactive bash runs each job in a group of its own, out
+/// of reach of the group signal, ignores SIGTERM, and passes only a hangup on
+/// to its jobs. Without a terminal, zsh and bash keep their jobs in the
+/// shell's group, where they outlive it, so the group is stopped even after
+/// the shell has exited. Each signal goes only while something in the group
+/// still runs. The launcher holds the shell's pid until it is dropped (see
+/// Launcher), so the group id is never another's in the meantime.
 fn stop_launcher(l: &Launcher, grace: Duration) {
-    stop_group(l, grace, group_alive, signal_group);
+    stop_group(l.pgid, grace, group_alive, signal_group);
 }
 
-fn stop_group(l: &Launcher, grace: Duration, alive: impl Fn(i32) -> bool, mut send: impl FnMut(i32, i32)) {
+fn stop_group(pgid: i32, grace: Duration, alive: impl Fn(i32) -> bool, mut send: impl FnMut(i32, i32)) {
     for (i, signal) in [SIGHUP, SIGTERM, SIGKILL].into_iter().enumerate() {
         if i > 0 {
-            l.wait(grace / 2);
+            // Up to half the grace for the group to go.
+            let until = Instant::now() + grace / 2;
+            while alive(pgid) && Instant::now() < until {
+                std::thread::sleep(until.saturating_duration_since(Instant::now()).min(Duration::from_millis(20)));
+            }
         }
-        if !alive(l.pgid) {
+        if !alive(pgid) {
             return;
         }
-        send(l.pgid, signal);
+        send(pgid, signal);
+    }
+}
+
+/// Takes the launcher out of `slot`, stops its group if anything in it still
+/// runs (the shell, or jobs it left behind after exiting), then reaps it.
+/// Before every new start attempt, and when the app quits. The server the CLI
+/// starts runs in a session of its own (bin/cli.js spawns it detached), so it
+/// is never in the group and keeps running.
+fn retire_launcher(slot: &Mutex<Option<Launcher>>, grace: Duration) {
+    let old = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(old) = old {
+        stop_launcher(&old, grace);
     }
 }
 
@@ -1272,12 +1379,14 @@ fn run_probe_with(shell: &str, arg: &str, limit: Duration) -> Option<String> {
             break;
         }
     }
-    let exited = probe.wait(deadline.saturating_duration_since(Instant::now()));
-    // Out of time: the shell, or something it left behind holding the pipe.
-    // Stopped off this thread, so the caller is not held past `limit`.
-    if !finished || !exited {
-        std::thread::spawn(move || stop_launcher(&probe, Duration::from_secs(2)));
+    if finished {
+        probe.wait(deadline.saturating_duration_since(Instant::now()));
     }
+    // Whatever still runs in its group (the shell when out of time, or a
+    // child it left behind, holding the pipe or not) is stopped, off this
+    // thread so the caller is not held past `limit`. Nothing to stop: the
+    // thread only reaps the shell.
+    std::thread::spawn(move || stop_launcher(&probe, Duration::from_secs(2)));
     let out = out.lock().unwrap_or_else(|e| e.into_inner());
     Some(String::from_utf8_lossy(&out).into_owned())
 }
@@ -1330,11 +1439,13 @@ fn reconcile_server_at_startup() {
     // A shell that never finishes (an rc file waiting on input, say) is
     // stopped rather than left to swap the server later, under opens that
     // went ahead without it.
+    // Jobs its rc files left in its group are stopped too; the server the
+    // CLI starts runs in a session of its own.
     if let Some(launcher) = spawn_mdr_no_open("reconcile") {
         if !launcher.wait(Duration::from_secs(45)) {
             log_start("reconcile: mdr --no-open still running after 45s; stopped it");
-            stop_launcher(&launcher, Duration::from_secs(2));
         }
+        stop_launcher(&launcher, Duration::from_secs(2));
     }
     // Then hold until the health check is steady: 3 consecutive successes
     // ~400ms apart, capped at 20s.
@@ -1355,21 +1466,16 @@ fn ensure_server_running() -> Option<u16> {
         return Some(port);
     }
 
-    let status = {
-        let mut slot = LAUNCHER.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(old) = slot.take() {
-            if old.status().is_none() {
-                stop_launcher(&old, Duration::from_secs(2));
-            }
-        }
-        // Spawn failures are logged by spawn_mdr_no_open. The poll still
-        // runs then, in case a server is started another way.
-        spawn_mdr_no_open("no mdr server for this home").map(|launcher| {
-            let status = launcher.status.clone();
-            *slot = Some(launcher);
-            status
-        })
-    };
+    // The previous attempt's launcher, and anything it left in its group,
+    // never piles up.
+    retire_launcher(&LAUNCHER, Duration::from_secs(2));
+    // Spawn failures are logged by spawn_mdr_no_open. The poll still runs
+    // then, in case a server is started another way.
+    let status = spawn_mdr_no_open("no mdr server for this home").map(|launcher| {
+        let status = launcher.status.clone();
+        *LAUNCHER.lock().unwrap_or_else(|e| e.into_inner()) = Some(launcher);
+        status
+    });
 
     poll_for_server(status, Duration::from_secs(30), Duration::from_millis(500), || {
         let server_port = find_server_port()?;
@@ -2530,6 +2636,34 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn test_shells_never_read_the_real_startup_files() {
+        // Every shell a test starts runs with an empty home of its own, so the
+        // maintainer's ~/.zshrc, ~/.profile and the like never run.
+        let mut command = shell_command(
+            "/bin/sh",
+            "printf '%s\\n' \"$HOME\" \"$ZDOTDIR\" \"$ENV\" \"$BASH_ENV\" \"$PWD\"",
+        );
+        command.stdout(Stdio::piped()).stderr(Stdio::null());
+        let (l, out) = spawn_reaped(command).unwrap();
+        let mut text = String::new();
+        out.unwrap().read_to_string(&mut text).unwrap();
+        assert!(l.wait(Duration::from_secs(5)));
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 5, "{text}");
+        let real = std::env::var("HOME").unwrap_or_default();
+        let home = Path::new(lines[0]);
+        assert!(!real.is_empty() && !same_dir(lines[0], &real), "HOME is the real home: {text}");
+        assert!(same_dir(lines[1], lines[0]) && same_dir(lines[4], lines[0]), "{text}");
+        for rc in [lines[2], lines[3]] {
+            assert_eq!(std::fs::read_to_string(rc).ok().as_deref(), Some(""), "{rc}");
+        }
+        for name in [".zshrc", ".zprofile", ".zshenv", ".zlogin", ".profile", ".bashrc", ".bash_profile"] {
+            assert!(!home.join(name).exists(), "{name} in the test home");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn probe_returns_by_the_deadline_even_with_a_child_holding_stdout() {
         let t = Instant::now();
         let out = run_probe_with(
@@ -2591,37 +2725,130 @@ mod tests {
         std::io::BufReader::new(out.unwrap()).read_line(&mut line).unwrap();
         let background: i32 = line.trim().parse().unwrap();
         stop_launcher(&l, Duration::from_secs(2));
+        let pgid = l.pgid;
+        // Reaps the shell, the group's last trace.
+        drop(l);
+        wait_until(Duration::from_secs(3), || pid_gone(-pgid) && pid_gone(background));
+        assert!(pid_gone(-pgid), "process group {pgid} still alive");
+        assert!(pid_gone(background), "background job {background} still alive");
+    }
+
+    /// Whether no process has `pid` any more (a zombie still has it).
+    #[cfg(unix)]
+    fn pid_gone(pid: i32) -> bool {
         // SAFETY: signal 0 only checks whether the process or group exists.
-        let gone = |pid: i32| {
-            let alive = unsafe { libc::kill(pid, 0) } == 0;
-            !alive && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
-        };
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while !(gone(-l.pgid) && gone(background)) && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(50));
+        let alive = unsafe { libc::kill(pid, 0) } == 0;
+        !alive && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+    }
+
+    #[cfg(unix)]
+    fn wait_until(limit: Duration, done: impl Fn() -> bool) -> bool {
+        let deadline = Instant::now() + limit;
+        while !done() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
         }
-        assert!(gone(-l.pgid), "process group {} still alive", l.pgid);
-        assert!(gone(background), "background job {background} still alive");
+        done()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_exited_launcher_keeps_its_pid_until_it_is_dropped() {
+        // Until the launcher is reaped its pid, and so its group id, cannot
+        // be reused by another process, so a stop never hits a stranger.
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "exit 3"]);
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        let (l, _) = spawn_reaped(command).unwrap();
+        assert!(l.wait(Duration::from_secs(5)));
+        assert_eq!(l.status(), Some(Some(3)));
+        let pid = l.pgid;
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!pid_gone(pid), "the exited shell was reaped while still a launcher");
+        drop(l);
+        assert!(wait_until(Duration::from_secs(2), || pid_gone(pid)), "never reaped");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn retiring_a_launcher_stops_jobs_its_exited_shell_left_behind() {
+        // zsh keeps its jobs in its own group; this one ignores the hangup
+        // and outlives the shell, which exits at once.
+        use std::io::BufRead;
+        let job = "/bin/sh -c \"trap '' HUP; echo \\$\\$; exec sleep 30\" &";
+        let mut command = shell_command("/bin/zsh", job);
+        command.stdout(Stdio::piped());
+        let (l, out) = spawn_reaped(command).unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(out.unwrap()).read_line(&mut line).unwrap();
+        let job: i32 = line.trim().parse().unwrap();
+        assert!(l.wait(Duration::from_secs(5)), "the shell did not exit");
+        let pgid = l.pgid;
+        let slot = Mutex::new(Some(l));
+        retire_launcher(&slot, Duration::from_millis(400));
+        assert!(slot.lock().unwrap().is_none());
+        let gone = wait_until(Duration::from_secs(3), || pid_gone(job));
+        if !gone {
+            signal_group(pgid, SIGKILL);
+        }
+        assert!(gone, "job {job} left by the exited shell still runs");
+        assert!(wait_until(Duration::from_secs(3), || pid_gone(-pgid)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn retiring_a_launcher_spares_a_server_in_its_own_session() {
+        // The CLI starts its server detached (its own session, bin/cli.js),
+        // so stopping the launcher at quit leaves it running.
+        use std::io::BufRead;
+        // The detached child prints its pid only once it has its own session.
+        let detach = "/usr/bin/perl -MPOSIX -e 'if (fork() == 0) { POSIX::setsid(); $| = 1; \
+            print qq($$\\n); open STDOUT, q(>/dev/null); sleep 30; exit 0 }'; sleep 30";
+        let mut command = shell_command("/bin/zsh", detach);
+        command.stdout(Stdio::piped());
+        let (l, out) = spawn_reaped(command).unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(out.unwrap()).read_line(&mut line).unwrap();
+        let server: i32 = line.trim().parse().unwrap();
+        let pgid = l.pgid;
+        let slot = Mutex::new(Some(l));
+        retire_launcher(&slot, Duration::from_millis(400));
+        assert!(wait_until(Duration::from_secs(3), || pid_gone(-pgid)), "launcher group still alive");
+        let survived = !pid_gone(server);
+        // SAFETY: the test's own detached process.
+        unsafe {
+            libc::kill(server, libc::SIGKILL);
+        }
+        assert!(survived, "the detached server was stopped with the launcher");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stopping_a_launcher_whose_group_is_empty_sends_nothing() {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "exit 0"]);
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        let (l, _) = spawn_reaped(command).unwrap();
+        assert!(l.wait(Duration::from_secs(5)));
+        let mut sent = vec![];
+        stop_group(l.pgid, Duration::from_millis(200), group_alive, |pgid, signal| sent.push((pgid, signal)));
+        assert_eq!(sent, vec![]);
     }
 
     #[test]
     fn stop_sends_each_signal_only_while_the_group_lives() {
-        // A dead group's id can be reused by an unrelated one; a live one cannot.
-        let exited = Launcher { pgid: 4242, status: Arc::new(Mutex::new(Some(Some(0)))) };
+        // `lives`: how many signals the group survives.
         let run = |lives: usize| {
-            let checks = std::cell::Cell::new(0);
-            let mut sent = vec![];
+            let sent = std::cell::RefCell::new(vec![]);
             stop_group(
-                &exited,
-                Duration::from_secs(2),
+                4242,
+                Duration::from_millis(40),
                 |pgid| {
                     assert_eq!(pgid, 4242);
-                    checks.set(checks.get() + 1);
-                    checks.get() <= lives
+                    sent.borrow().len() < lives
                 },
-                |pgid, signal| sent.push((pgid, signal)),
+                |pgid, signal| sent.borrow_mut().push((pgid, signal)),
             );
-            sent.into_iter().map(|(_, s)| s).collect::<Vec<_>>()
+            sent.into_inner().into_iter().map(|(_, s)| s).collect::<Vec<_>>()
         };
         assert_eq!(run(0), Vec::<i32>::new());
         assert_eq!(run(1), vec![SIGHUP]);
@@ -2654,14 +2881,11 @@ mod tests {
     #[test]
     fn stop_launcher_kills_a_job_that_ignores_hup_and_term() {
         // zsh keeps its jobs in its own group and exits on the hangup at
-        // once; the job outlives it unless the group is killed anyway. An
-        // empty ZDOTDIR keeps the user's own zsh rc files out of the test.
-        // The job prints its pid once its trap is set, so the stop cannot
+        // once; the job outlives it unless the group is killed anyway. The
+        // job prints its pid once its trap is set, so the stop cannot
         // land before it.
         let job = "/bin/sh -c \"trap '' HUP TERM; echo \\$\\$; sleep 30\" & sleep 30";
-        let mut command = shell_command("/bin/zsh", job);
-        command.env("ZDOTDIR", std::env::temp_dir().join("mdr-test-empty-zdotdir"));
-        assert_stop_launcher_kills(command);
+        assert_stop_launcher_kills(shell_command("/bin/zsh", job));
     }
 
     /// Run from a terminal (`npm run app:dev`, the binary, `cargo test`), the
@@ -2674,7 +2898,6 @@ mod tests {
     #[ignore = "run with a controlling terminal by shell_runs_under_a_controlling_terminal"]
     fn shell_runs_under_a_controlling_terminal_inner() {
         let mut command = shell_command("/bin/zsh", "echo MDR_SHELL_RAN");
-        command.env("ZDOTDIR", std::env::temp_dir().join("mdr-test-empty-zdotdir"));
         command.stdout(Stdio::piped()).stderr(Stdio::null());
         let (l, out) = spawn_reaped(command).unwrap();
         let exited = l.wait(Duration::from_secs(5));
@@ -2929,6 +3152,10 @@ fn main() {
                     std::thread::spawn(move || open_targets(&app, vec![(None, false)]));
                 }
             }
+            // A launcher still running at quit, or jobs it left in its group,
+            // go with the app. The server the CLI started runs in a session
+            // of its own and keeps running.
+            RunEvent::Exit => retire_launcher(&LAUNCHER, Duration::from_secs(1)),
             _ => {}
         });
 }
