@@ -763,6 +763,37 @@ describe('MarkdownViewer selection highlights', () => {
     expect(leadingCode?.textContent).toBe('md-redline');
   });
 
+  it('tags the selection highlight as the composer anchor', async () => {
+    const markdown = 'Alpha beta gamma.\n\nDelta epsilon zeta.';
+    const html = renderMarkdown(markdown);
+    const comment: MdComment = {
+      id: 'c1',
+      anchor: 'epsilon',
+      text: 'note',
+      author: 'Test',
+      timestamp: '2026-04-11T00:00:00.000Z',
+    };
+    const { container } = render(
+      <MarkdownViewer
+        html={html}
+        cleanMarkdown={markdown}
+        comments={[comment]}
+        activeCommentId={null}
+        selectionText="beta"
+        selectionOffset={null}
+        onHighlightClick={vi.fn()}
+      />,
+    );
+    await waitFor(() => {
+      expect(container.querySelector('mark.selection-highlight')).not.toBeNull();
+    });
+    const selection = container.querySelectorAll('mark.selection-highlight');
+    for (const m of selection) expect((m as HTMLElement).dataset.composerAnchor).toBeDefined();
+    for (const m of container.querySelectorAll('[data-comment-ids]')) {
+      expect((m as HTMLElement).dataset.composerAnchor).toBeUndefined();
+    }
+  });
+
   it('paints the occurrence at the selection offset, not a copy just before it', async () => {
     // Table cells run together in the rendered text, so a row ending in
     // "knowledge source" puts a second "source" a few characters before the
