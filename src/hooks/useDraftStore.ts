@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { StoredDraft } from '../lib/comment-drafts';
-import { deleteDraftRequest, fetchDrafts, putDraft } from '../lib/drafts-client';
+import { REJECTED, deleteDraftRequest, fetchDrafts, putDraft } from '../lib/drafts-client';
 
 export const DRAFT_SAVE_DEBOUNCE_MS = 300;
 /** Failed writes retry after 1s, 2s, 4s, then every 10s. */
@@ -117,7 +117,10 @@ export function useDraftStore(openFiles: readonly string[]): DraftStore {
         let ok = false;
         if (op.kind === 'put') {
           const result = await putDraft(op.draft, { keepalive });
-          if (result) {
+          if (result === REJECTED) {
+            // Refused for good: keep the local copy so no text is lost, stop sending it.
+            ok = true;
+          } else if (result) {
             ok = true;
             if (result.draft) {
               if (!result.applied && mergeRemote(result.draft)) {
@@ -138,7 +141,10 @@ export function useDraftStore(openFiles: readonly string[]): DraftStore {
           }
         } else {
           const serverRev = await deleteDraftRequest(id, op.file, op.rev, { keepalive });
-          if (serverRev !== null) {
+          if (serverRev === REJECTED) {
+            // Refused for good: the local tombstone stays, the op is dropped.
+            ok = true;
+          } else if (serverRev !== null) {
             ok = true;
             const tomb = tombstones.current.get(id);
             if (tomb && serverRev > tomb.rev) tomb.rev = serverRev;
@@ -274,6 +280,8 @@ export function useDraftStore(openFiles: readonly string[]): DraftStore {
   // Load every open file's drafts once; a newly opened file fetches only itself.
   const filesKey = openFiles.join('\0');
   const loadFilesRef = useRef<(files: string[]) => void>(() => {});
+  const openFilesRef = useRef<string[]>([]);
+  openFilesRef.current = filesKey === '' ? [] : filesKey.split('\0');
   const loadFiles = useCallback(
     (files: string[]) => {
       const fresh = files.filter((f) => !loaded.current.has(f));
@@ -283,12 +291,18 @@ export function useDraftStore(openFiles: readonly string[]): DraftStore {
         if (!alive.current) return;
         if (!result) {
           for (const f of fresh) loaded.current.delete(f);
-          if (loadRetry.current) clearTimeout(loadRetry.current);
-          loadRetry.current = setTimeout(() => loadFilesRef.current(fresh), LOAD_RETRY_MS);
+          // One retry slot covers every file that is still unloaded.
+          if (!loadRetry.current) {
+            loadRetry.current = setTimeout(() => {
+              loadRetry.current = null;
+              loadFilesRef.current(openFilesRef.current);
+            }, LOAD_RETRY_MS);
+          }
           return;
         }
+        // Files the server skipped as rejected stay marked loaded: no retry.
         let changed = false;
-        for (const d of result) if (mergeRemote(d)) changed = true;
+        for (const d of result.drafts) if (mergeRemote(d)) changed = true;
         if (changed) bump();
       });
     },

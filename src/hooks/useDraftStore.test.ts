@@ -19,6 +19,9 @@ function installServer() {
   const calls: Call[] = [];
   const state = {
     failures: 0,
+    failStatus: 500,
+    getFailures: 0,
+    rejectFiles: new Set<string>(),
     holdGet: null as null | Promise<void>,
     deleteRevBump: 0,
   };
@@ -32,12 +35,20 @@ function installServer() {
     calls.push({ method, url, body, init });
     if (method !== 'GET' && state.failures > 0) {
       state.failures--;
-      return json({ error: 'nope' }, 500);
+      return json({ error: 'nope' }, state.failStatus);
     }
     if (method === 'GET') {
       if (state.holdGet) await state.holdGet;
-      const paths = new URL(url, 'http://x').searchParams.getAll('path');
-      return json({ drafts: [...stored.values()].filter((d) => paths.includes(d.file)) });
+      if (state.getFailures > 0) {
+        state.getFailures--;
+        return json({ error: 'down' }, 500);
+      }
+      const all = new URL(url, 'http://x').searchParams.getAll('path');
+      const paths = all.filter((p) => !state.rejectFiles.has(p));
+      return json({
+        drafts: [...stored.values()].filter((d) => paths.includes(d.file)),
+        skipped: all.filter((p) => state.rejectFiles.has(p)),
+      });
     }
     const id = decodeURIComponent(url.split('/')[3]);
     if (method === 'PUT') {
@@ -318,5 +329,82 @@ describe('useDraftStore', () => {
     expect(w).toHaveLength(1);
     expect(w[0].init.keepalive).toBe(true);
     expect(window.__mdrDraftsPending?.()).toBe(0);
+  });
+
+  it('a rejected delete stops retrying and does not set saveError', async () => {
+    const { result } = setup();
+    await advance(0);
+    act(() => {
+      result.current.upsert(draft(), { immediate: true });
+    });
+    await advance(0);
+    server.state.failures = 100;
+    server.state.failStatus = 403;
+    act(() => {
+      result.current.remove('draft:a');
+    });
+    await advance(60_000);
+    expect(writes(server.calls).filter((c) => c.method === 'POST')).toHaveLength(1);
+    expect(result.current.saveError).toBe(false);
+    expect(window.__mdrDraftsPending?.()).toBe(0);
+    expect(result.current.get('draft:a')).toBeUndefined();
+  });
+
+  it('a rejected put keeps the local copy and stops retrying', async () => {
+    server.state.failures = 100;
+    server.state.failStatus = 409;
+    const { result } = setup();
+    await advance(0);
+    act(() => {
+      result.current.upsert(draft(), { immediate: true });
+    });
+    await advance(60_000);
+    expect(writes(server.calls)).toHaveLength(1);
+    expect(result.current.get('draft:a')?.text).toBe('hi');
+    expect(result.current.saveError).toBe(false);
+  });
+
+  it('a 5xx still retries', async () => {
+    server.state.failures = 1;
+    server.state.failStatus = 503;
+    const { result } = setup();
+    await advance(0);
+    act(() => {
+      result.current.upsert(draft(), { immediate: true });
+    });
+    await advance(1000);
+    expect(writes(server.calls)).toHaveLength(2);
+    expect(server.stored.has('draft:a')).toBe(true);
+  });
+
+  it('one rejected path does not block the other files, and is not retried', async () => {
+    server.stored.set('draft:b', {
+      ...draft({ id: 'draft:b', file: '/docs/b.md' }),
+      rev: 1,
+      updatedAt: 1,
+    });
+    server.state.rejectFiles.add('/docs/gone.md');
+    const { result } = setup(['/docs/gone.md', '/docs/b.md']);
+    await advance(30_000);
+    expect(result.current.draftsFor('/docs/b.md')).toHaveLength(1);
+    expect(server.calls.filter((c) => c.method === 'GET')).toHaveLength(1);
+  });
+
+  it('two failing loads both get retried', async () => {
+    server.stored.set('draft:a', { ...draft(), rev: 1, updatedAt: 1 });
+    server.stored.set('draft:b', {
+      ...draft({ id: 'draft:b', file: '/docs/b.md' }),
+      rev: 1,
+      updatedAt: 1,
+    });
+    server.state.getFailures = 2;
+    const { result, rerender } = setup(['/docs/a.md']);
+    await advance(0);
+    rerender({ files: ['/docs/a.md', '/docs/b.md'] });
+    await advance(0);
+    expect(result.current.countFor('/docs/a.md')).toBe(0);
+    await advance(5000);
+    expect(result.current.countFor('/docs/a.md')).toBe(1);
+    expect(result.current.countFor('/docs/b.md')).toBe(1);
   });
 });

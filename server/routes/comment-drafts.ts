@@ -37,12 +37,14 @@ export function registerCommentDraftRoutes(app: Hono, deps: CommentDraftRoutesDe
   app.get('/api/comment-drafts', async (c) => {
     const paths = c.req.queries('path') ?? [];
     const resolved: string[] = [];
+    // One untrusted or missing path must not hide the other files' drafts.
+    const skipped: string[] = [];
     for (const p of paths) {
       const r = await resolvePath(p);
-      if (!r.ok) return c.json({ error: r.error }, r.status);
-      resolved.push(r.path);
+      if (r.ok) resolved.push(r.path);
+      else skipped.push(p);
     }
-    return c.json({ drafts: await listDrafts(homeDir, resolved) });
+    return c.json({ drafts: await listDrafts(homeDir, resolved), skipped });
   });
 
   app.put('/api/comment-drafts/:id', async (c) => {

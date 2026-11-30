@@ -427,7 +427,8 @@ describe('/api/comment-drafts', () => {
 
   it('rejects a path outside the allowed roots with 403', async () => {
     const get = await requestJson(app, q(externalFile));
-    expect(get.response.status).toBe(403);
+    expect(get.response.status).toBe(200);
+    expect(get.body).toEqual({ drafts: [], skipped: [externalFile] });
     const put = await requestJson(
       app,
       '/api/comment-drafts/draft:route-3',
@@ -440,6 +441,21 @@ describe('/api/comment-drafts', () => {
       postInit({ file: externalFile, rev: 2 }),
     );
     expect(del.response.status).toBe(403);
+  });
+
+  it('a GET with one untrusted path still returns the other files drafts', async () => {
+    await requestJson(
+      app,
+      '/api/comment-drafts/draft:route-7',
+      putInit(storedDraft(rootFile, { id: 'draft:route-7' })),
+    );
+    const got = await requestJson(
+      app,
+      `/api/comment-drafts?path=${encodeURIComponent(externalFile)}&path=${encodeURIComponent(rootFile)}`,
+    );
+    expect(got.response.status).toBe(200);
+    expect((got.body.drafts as Array<{ id: string }>).map((d) => d.id)).toEqual(['draft:route-7']);
+    expect(got.body.skipped).toEqual([externalFile]);
   });
 
   it('rejects a text/plain PUT with 415', async () => {
