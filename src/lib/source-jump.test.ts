@@ -135,6 +135,53 @@ describe('handleLocalLinkClick', () => {
     expect(r.handled).toBe(false);
     expect(r.prevented).toBe(false);
   });
+
+  describe('a link to a place in the document itself', () => {
+    function clickFragment(
+      html: string,
+      mods: { button?: number; metaKey?: boolean; ctrlKey?: boolean } = {},
+      takes = true,
+    ) {
+      const div = document.createElement('div');
+      div.innerHTML = html;
+      let prevented = false;
+      const onFragmentLinkClick = vi.fn(() => takes);
+      const handled = handleLocalLinkClick(
+        { target: div.firstElementChild, preventDefault: () => (prevented = true), ...mods },
+        { onFragmentLinkClick },
+      );
+      return { handled, prevented, onFragmentLinkClick };
+    }
+
+    it('goes to the handler on a plain click', () => {
+      const r = clickFragment('<a href="#setup">t</a>');
+      expect(r.handled).toBe(true);
+      expect(r.prevented).toBe(true);
+      expect(r.onFragmentLinkClick).toHaveBeenCalledWith('setup');
+    });
+
+    it('is left to the browser when the handler does not take it', () => {
+      const r = clickFragment('<a href="#named">t</a>', {}, false);
+      expect(r.handled).toBe(false);
+      expect(r.prevented).toBe(false);
+    });
+
+    it('is left to the browser on a modified click, a middle click or another target', () => {
+      for (const mods of [{ metaKey: true }, { ctrlKey: true }, { button: 1 }]) {
+        const r = clickFragment('<a href="#setup">t</a>', mods);
+        expect(r.handled).toBe(false);
+        expect(r.onFragmentLinkClick).not.toHaveBeenCalled();
+      }
+      const blank = clickFragment('<a href="#setup" target="_blank">t</a>');
+      expect(blank.handled).toBe(false);
+    });
+
+    it('is not a fragment link when it is a bare #', () => {
+      const r = clickFragment('<a href="#">t</a>');
+      expect(r.handled).toBe(false);
+      expect(r.onFragmentLinkClick).not.toHaveBeenCalled();
+    });
+  });
 });
 
 describe('findLinkJumpBlock', () => {

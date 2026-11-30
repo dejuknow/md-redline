@@ -18,18 +18,57 @@ export interface LocalLinkHandlers {
   onLocalLinkClick?: (path: string, target: LocalLinkTarget) => void;
   /** A link to a local path no tab can open (a script, an image, a folder). */
   onUnsupportedLocalLink?: (path: string) => void;
+  /** A link to a place in the document itself (`#setup`), with its fragment.
+   *  Returns whether it took the link; a link it does not take (or every
+   *  such link, without the handler) is left to the browser. */
+  onFragmentLinkClick?: (fragment: string) => boolean;
 }
 
 /**
  * Handles a click on a link rewriteLocalUrls marked as local, for any view
- * that shows rendered markdown. Returns whether it was one: the caller then
- * skips its own click handling. The link's own `href="#"` is suppressed.
+ * that shows rendered markdown, and on a link to a place in the document
+ * itself when the view takes those. Returns whether it was one: the caller
+ * then skips its own click handling. The link's own href is suppressed.
  */
 export function handleLocalLinkClick(
-  e: { target: EventTarget | null; preventDefault: () => void },
-  { onLocalLinkClick, onUnsupportedLocalLink }: LocalLinkHandlers,
+  e: {
+    target: EventTarget | null;
+    preventDefault: () => void;
+    defaultPrevented?: boolean;
+    button?: number;
+    metaKey?: boolean;
+    ctrlKey?: boolean;
+    shiftKey?: boolean;
+    altKey?: boolean;
+  },
+  { onLocalLinkClick, onUnsupportedLocalLink, onFragmentLinkClick }: LocalLinkHandlers,
 ): boolean {
   if (!(e.target instanceof Element)) return false;
+  // Only a plain click on a same-window link: a modified click (open in a new
+  // tab or window) and an explicit target keep what the browser does.
+  const plainClick =
+    !e.defaultPrevented &&
+    (e.button ?? 0) === 0 &&
+    !e.metaKey &&
+    !e.ctrlKey &&
+    !e.shiftKey &&
+    !e.altKey;
+  if (onFragmentLinkClick && plainClick) {
+    const inPage = e.target.closest<HTMLAnchorElement>('a[href^="#"]');
+    const fragment = inPage?.getAttribute('href')?.slice(1);
+    const sameWindow = !inPage?.target || inPage.target === '_self';
+    if (
+      inPage &&
+      fragment &&
+      sameWindow &&
+      !inPage.dataset.mdrLocalMd &&
+      !inPage.dataset.mdrLocalOther
+    ) {
+      if (!onFragmentLinkClick(fragment)) return false;
+      e.preventDefault();
+      return true;
+    }
+  }
   const link = e.target.closest<HTMLAnchorElement>('a[data-mdr-local-md], a[data-mdr-local-other]');
   if (!link) return false;
   e.preventDefault();

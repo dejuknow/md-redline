@@ -2756,6 +2756,75 @@ shared by every tab). While the diff shows, the jump waits for the rendered
 view (a link clicked in the diff opens a tab whose first commit may still show
 it), within the same time limit.
 
+A link to a place in the document itself (`#setup`) lands the same way in the
+rendered view: MarkdownViewer passes `onFragmentLinkClick` to the shared
+handler, and App treats the click as a link to the active file with that
+fragment, so it lands below the breadcrumb, by the same heading match, and the
+address does not take the fragment. Only a plain primary click on a
+same-window link: a modified or middle click, or an explicit `target`, keeps
+what the browser does. A fragment the heading match cannot find (a raw-HTML
+`<a name>` anchor) is left to the browser too, as is every such link in the
+rendered diff, which passes no handler.
+
+### Back and Forward
+
+`useNavHistory` (`src/hooks/useNavHistory.ts`, over the pure stacks in
+`src/lib/nav-history.ts`) takes the reader back through their jumps, as a
+browser does: the mouse Back and Forward buttons (`MouseEvent.button` 3 and 4,
+acted on at `mouseup`), `Cmd+[` / `Cmd+]` (`Ctrl+` elsewhere), `Alt+Left` /
+`Alt+Right`, the palette's Go back / Go forward and the desktop Go menu's Back
+/ Forward. One history for the window, across tabs, lasting for the page (a
+reload starts it empty).
+
+- A jump records where the reader was just before it: a local link or a
+  same-document `#link` (`handleLocalLinkClick`), an outline heading, the
+  breadcrumb or a palette heading (`handleHeadingNavigate`), a comment card
+  activated in the rail, the list or the drawer, or a density-strip tick
+  (`handleCardActivate`), the next or previous comment (`N` / `P` and their
+  palette and menu entries, only with an open comment to step to), a jump to
+  an agent's question, and a search step (typing in the find bar, its next and
+  previous). Tab switches and scrolling are not jumps. Handlers defined above
+  the hook call it through `recordNavJumpRef`.
+- Two stacks, as a browser's: a jump pushes the place left onto Back and
+  clears Forward; Back pops its top and pushes where the reader is now onto
+  Forward. So Forward returns to where the reader had scrolled to, not to
+  where the jump first put them. Each stack keeps 50 entries.
+- Next and previous comment and search steps come in runs: a run of steps of
+  the same kind in one file keeps only the place it started from, so one Back
+  leaves the whole run, and keeps Forward. The find bar closing, however it
+  closes, ends a search run.
+- A place is the file, the view (rendered, raw, or the diff), the scroll
+  offset and, in the rendered view, the block at the top of the viewport
+  (`captureViewportAnchor`). Where it lands is worked out against the document
+  as it is now (its block if still there, else its offset, clamped to what the
+  scroller can reach), and that same number decides whether the move would
+  show anything: in the same document, a place within a quarter of a screen of
+  where the reader is, or one the view on screen cannot show (the other view,
+  or any place while the diff is up), is passed over and dropped, so the key
+  never looks dead (a card clicked beside its highlight barely scrolls).
+- In the same document a move lands at once. Into another file it opens or
+  switches to its tab (reopening a closed one) and waits, as a link jump does,
+  until the body is on screen, taking the place of the scroll memory's
+  restore (`restoreYields`), and past the diff the arriving tab can still show
+  for a commit. It always lands instantly: the next press reads where the
+  reader is, which a smooth scroll still under way would misreport. A place in
+  the other view, or in the diff, brings back only the file. With every tab
+  closed, Back still goes (from the palette or the menu) and leaves nothing to
+  come Forward to. A Back or Forward drops a link jump still waiting, and a
+  link click drops a Back or Forward still waiting.
+- Nothing happens under an overlay other than the find bar (a dialog, the
+  palette, the drawer, a menu, a confirm, the Mermaid fullscreen view), and
+  the key and button are kept from the browser there. The keys do nothing from
+  a text field, except that `Cmd+[` / `]` go on working from the comment form
+  and the cards' reply and edit fields, whose drafts are set aside as for a
+  tab switch. Off the Mac, `Alt+Left` / `Right` in a field (which edit nothing
+  there) are kept from the browser, whose Back they are.
+- With nowhere to go, the key and the button are left to the browser, whose
+  Back leaves md-redline as it would any page. The desktop app keeps them from
+  the web view regardless (WebView2 takes the mouse button and `Alt+Left` as
+  its own Back), so the app's page never navigates away. A held key repeats
+  the move.
+
 ### Handoff button
 
 `src/components/HandOffButton.tsx` (last in the tab strip's controls, hidden while the
@@ -3286,6 +3355,10 @@ Keep them when restyling or refactoring:
     keys do, or the macOS menu and the key will disagree.
   - `__mdrJumpToComment(1 | -1)`: Next / Previous Comment (`N` / `P`), with the
     same Mermaid fullscreen rule.
+  - `__mdrNavigate(-1 | 1)`: Back / Forward (`Cmd+[` / `]`, see Back and
+    Forward). False with nowhere to go, under an overlay, while typing in a
+    text field other than a comment draft, and while the Mermaid fullscreen
+    view is open.
   - `__mdrRevealActiveFile()`: Show in Finder for the active tab, through the
     same `POST /api/reveal` as the tab menu; false with no tab open.
 - `[data-sidebar-panel]`: the expanded sidebar panel; `[data-sidebar-top]` is its
@@ -3326,6 +3399,7 @@ stable. The active tab's top lines up with the sidebar's, with or without a revi
 | `Cmd+.`                       | Toggle focus mode                                                                  |
 | `Cmd+O`                       | Open file                                                                          |
 | `Cmd+,`                       | Open settings                                                                      |
+| `Cmd+[` / `]`, `Alt+←` / `→`  | Back / forward through jumps; also the mouse Back and Forward buttons              |
 | `Cmd+Shift+[` / `]`           | Previous / next tab (outside text fields, and from the comment form's field)       |
 | `Cmd+Alt+Shift+[` / `]`       | Move the active tab left / right (same fields as above)                            |
 | `Cmd+T`                       | New tab: the file picker (desktop app only)                                        |
@@ -3864,8 +3938,8 @@ nothing builds or tests it there yet.
   `Cmd-W`, Reopen Closed Tab `Shift-Cmd-T`, Show in Finder, Close Window
   `Shift-Cmd-W`), Edit, View (Toggle Explorer `Cmd-B`, Toggle Outline
   `Shift-Cmd-O`, Toggle Comments `Cmd-\`, Toggle Focus Mode `Cmd-.`, Actual
-  Size `Cmd-0`, Zoom In `Cmd-=`, Zoom Out `Cmd--`, full screen), Go (Previous /
-  Next Tab `Ctrl-Shift-Tab` / `Ctrl-Tab`, Tab 1-8 and Last Tab `Cmd-1`-`Cmd-9`,
+  Size `Cmd-0`, Zoom In `Cmd-=`, Zoom Out `Cmd--`, full screen), Go (Back
+  `Cmd-[`, Forward `Cmd-]`, Previous / Next Tab `Ctrl-Shift-Tab` / `Ctrl-Tab`, Tab 1-8 and Last Tab `Cmd-1`-`Cmd-9`,
   Next / Previous Comment), Window, Help (Keyboard Shortcuts, md-redline on GitHub,
   Report an Issue, Release Notes; the links go through the same `open` as
   external links, the navigation rule unchanged). Items call the hooks in
@@ -3879,6 +3953,9 @@ nothing builds or tests it there yet.
   hooks do nothing too, so their accelerators change nothing the keys did.
   `Cmd-1`-`Cmd-9` and the zoom keys are the menu's (the Mermaid fullscreen
   view takes `Cmd-=` / `Cmd--` / `Cmd-0` first for its own zoom).
+  `Cmd-[` / `Cmd-]` are the page's too, but it leaves them alone in a text
+  field (comment drafts aside), where they reach the menu and its hook does
+  nothing either.
   `Ctrl-Tab` never reaches the menu, so the page key script reads it and the
   Go menu only shows it. Single-letter keys (`N`, `P`, `?`) are never
   accelerators: a menu key fires inside text fields. New Tab evals

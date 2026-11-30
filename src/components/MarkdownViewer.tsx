@@ -87,6 +87,10 @@ interface Props {
   onLocalLinkClick?: (path: string, target: LocalLinkTarget) => void;
   /** A link to a local path no tab can open (a script, an image, a folder). */
   onUnsupportedLocalLink?: (path: string) => void;
+  /** A link to a place in this document (`#setup`); returns whether it took
+   *  it. The browser follows a link it does not take, or every such link
+   *  without it. */
+  onFragmentLinkClick?: (fragment: string) => boolean;
   /** Returns whether it opened a menu; the native one is suppressed only then. */
   onContextMenu?: (info: ViewerContextMenuInfo) => boolean;
   sentCommentIds?: string[];
@@ -218,6 +222,7 @@ export const MarkdownViewer = memo(
       onHighlightClick,
       onLocalLinkClick,
       onUnsupportedLocalLink,
+      onFragmentLinkClick,
       onContextMenu: onCtxMenu,
       sentCommentIds,
       searchQuery,
@@ -992,7 +997,11 @@ export const MarkdownViewer = memo(
     ]);
 
     const handleClick = (e: React.MouseEvent) => {
-      if (handleLocalLinkClick(e, { onLocalLinkClick, onUnsupportedLocalLink })) return;
+      if (
+        handleLocalLinkClick(e, { onLocalLinkClick, onUnsupportedLocalLink, onFragmentLinkClick })
+      ) {
+        return;
+      }
 
       const target = e.target as HTMLElement;
       const mark = markToAct(target);
