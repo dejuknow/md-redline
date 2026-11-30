@@ -987,6 +987,23 @@ truncating. Only past those floors does the scrollport overflow, which brings up
 the scroll arrows and the tab list. The open-file button sits right after the
 scrollport, not inside it, so a tab can never scroll under it.
 
+Tabs can be dragged into a new order (mouse and pen; a finger on the strip
+scrolls it instead). A press drags its tab once it travels
+`TAB_DRAG_THRESHOLD` (5px); less is a click. The drag uses pointer events, not
+HTML5 drag and drop, because the desktop shell takes native drops for opening
+files. The dragged tab follows the pointer, held inside the strip, and lands in
+the slot its middle passes (`tabDropIndex`), worked out from where the pointer
+would put it so the last slot is reachable while the tab is held at the strip's
+end. Near either end of an overflowing strip (32px) the strip scrolls. While
+dragging, the order is `TabBar`'s own and the parent hears once, on release,
+through `onMoveTab` (`useTabs.moveTab`, `moveTabInOrder`). Escape, a cancelled
+pointer, a lost window focus, or a tab opening or closing mid-drag puts the tab
+back. A drag never changes the active tab: the click that ends it is swallowed.
+The desktop shell's title-bar drag skips buttons, so dragging a tab never moves
+the window. `Cmd+Alt+Shift+[` / `]` (the palette's Move tab left / right) moves
+the active tab one place, stopping at the ends rather than wrapping. The order
+is the one saved with the session, and `Cmd+1`-`Cmd+9` follow it.
+
 Closed tabs can come back. `useTabs` keeps the 20 most recently closed tabs
 (`closedTabs`, newest first, one entry per path, in memory only) with the
 index each had, filled by every close path: Close, Close Others, Close Tabs to
@@ -3113,6 +3130,7 @@ stable. The active tab's top lines up with the sidebar's, with or without a revi
 | `Cmd+O`                       | Open file                                                                             |
 | `Cmd+,`                       | Open settings                                                                         |
 | `Cmd+Shift+[` / `]`           | Previous / next tab (outside text fields, and from the comment form's field)          |
+| `Cmd+Alt+Shift+[` / `]`       | Move the active tab left / right (same fields as above)                               |
 | `Cmd+T`                       | New tab: the file picker (desktop app only)                                           |
 | `Cmd+W`                       | Close tab, or the overlay on top of it (desktop app only)                             |
 | `Cmd+Shift+T`                 | Reopen closed tab (desktop app only)                                                  |
