@@ -2,7 +2,7 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { renderHook, act, cleanup } from '@testing-library/react';
 
-import { DRAFT_SAVE_DEBOUNCE_MS, useDraftStore } from './useDraftStore';
+import { DRAFT_SAVE_DEBOUNCE_MS, DRAFT_SAVE_MAX_WAIT_MS, useDraftStore } from './useDraftStore';
 import type { StoredDraft } from '../lib/comment-drafts';
 
 interface Call {
@@ -155,6 +155,37 @@ describe('useDraftStore', () => {
     expect(w).toHaveLength(1);
     expect(w[0].method).toBe('PUT');
     expect(w[0].body).toMatchObject({ text: 'hel', rev: 3 });
+  });
+
+  it('typing that never pauses is still written every max wait', async () => {
+    const { result } = setup();
+    await advance(0);
+    let n = 0;
+    const type = () =>
+      act(() => {
+        n += 1;
+        result.current.upsert(draft({ text: `t${n}` }));
+      });
+    // A keystroke every 200 ms, never a debounce-long pause.
+    type();
+    for (let elapsed = 0; elapsed < DRAFT_SAVE_MAX_WAIT_MS - 200; elapsed += 200) {
+      await advance(200);
+      type();
+    }
+    expect(writes(server.calls)).toHaveLength(0);
+    await advance(200);
+    let w = writes(server.calls);
+    expect(w).toHaveLength(1);
+    expect(w[0].body).toMatchObject({ text: `t${n}` });
+
+    // The next unsent change starts its own max wait.
+    for (let elapsed = 0; elapsed < DRAFT_SAVE_MAX_WAIT_MS; elapsed += 200) {
+      type();
+      await advance(200);
+    }
+    w = writes(server.calls);
+    expect(w).toHaveLength(2);
+    expect(w[1].body).toMatchObject({ text: `t${n}` });
   });
 
   it('immediate upsert writes at once', async () => {

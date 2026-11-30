@@ -636,6 +636,23 @@ describe('useDraftSession', () => {
       expect(h.result.current.views[0].stale).toBeNull();
     });
 
+    it("a selection in another file is not taken as the draft's new passage", () => {
+      const d = storedDraft({ docHash: EDITED_HASH });
+      const h = setup({}, [d]);
+      act(() => h.result.current.startRetarget(d.id));
+
+      // The file switches and a selection is committed in the same render.
+      h.rerender({ file: '/b.md', selection: makeSelection('other file words') });
+
+      const kept = h.fake.map.get(d.id)!;
+      expect(kept.file).toBe('/a.md');
+      expect(kept.selection.text).toBe('kept words');
+      expect(kept.docHash).toBe(EDITED_HASH);
+      expect(h.result.current.retargetId).toBeNull();
+      expect(h.result.current.editingId).toBeNull();
+      expect(h.result.current.initialDraft).toBeNull();
+    });
+
     it('cancelRetarget leaves it stale', () => {
       const d = storedDraft({ docHash: EDITED_HASH });
       const h = setup({}, [d]);
@@ -741,6 +758,8 @@ describe('useDraftSession', () => {
       act(() => {
         h.result.current.post(d.id);
       });
+      // The post put its comment in the tab's content.
+      h.rerender({ inMemoryCommentIds: new Set([d.commentId]) });
       expect(h.fake.map.has(d.id)).toBe(true);
       await act(async () => {
         h.env.saved.resolve();
@@ -785,6 +804,7 @@ describe('useDraftSession', () => {
       act(() => {
         h.result.current.post(d.id);
       });
+      h.rerender({ inMemoryCommentIds: new Set([d.commentId]) });
       await act(async () => {
         h.env.saved.resolve();
         await h.env.saved.promise;
@@ -811,6 +831,28 @@ describe('useDraftSession', () => {
       });
       expect(h.fake.remove).not.toHaveBeenCalled();
       expect(h.fake.map.has(d.id)).toBe(true);
+    });
+
+    it('keeps the draft when its tab was closed and opened again mid-post', async () => {
+      const d = storedDraft();
+      const h = setup({}, [d]);
+      act(() => {
+        h.result.current.post(d.id);
+      });
+      // Closed and opened again before the save: the tab reads 'saved', with
+      // content from the disk that the comment never reached.
+      h.rerender({ inMemoryCommentIds: new Set() });
+      h.env.saveState = 'saved';
+      await act(async () => {
+        h.env.saved.resolve();
+        await h.env.saved.promise;
+      });
+      expect(h.fake.remove).not.toHaveBeenCalled();
+      expect(h.fake.map.has(d.id)).toBe(true);
+      // Back on the card, postable again.
+      expect(h.result.current.views.map((v) => [v.draft.id, v.waitingForSave])).toEqual([
+        [d.id, false],
+      ]);
     });
 
     it('never posts a stale draft', () => {

@@ -23,8 +23,9 @@ export interface DraftView {
   /** The reader is selecting the text it should move to. */
   retargeting: boolean;
   /**
-   * Its comment is already in the tab's unsaved content: a post whose save
-   * failed. Post stays off until a save of the tab lands, which removes it.
+   * Its comment is already in the tab's content and has not reached the file:
+   * a post whose save failed, or one in a tab closed and reopened mid-post.
+   * Resume and Post stay off until a save of the tab lands, which removes it.
    */
   waitingForSave: boolean;
 }
@@ -407,7 +408,7 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
       setRetarget(null);
     };
 
-    const settle = async (id: string, file: string) => {
+    const settle = async (id: string, file: string, commentId: string) => {
       try {
         for (let i = 0; i < MAX_SAVE_WAITS; i++) {
           await pRef.current.whenSaved();
@@ -421,7 +422,12 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
           // tab's unsaved content, which holds Post off (waitingForSave); once
           // a reload drops that comment the draft is postable again. `failed`
           // is only for a selection the file cannot place (#191).
-          if (state === 'saved' && cur.store.get(id)) cur.store.remove(id);
+          // A tab closed and opened again meanwhile reads 'saved' too, with
+          // content from the disk that the comment never reached: removed
+          // only once the comment is in the content that saved.
+          if (state === 'saved' && cur.inMemoryCommentIds.has(commentId) && cur.store.get(id)) {
+            cur.store.remove(id);
+          }
           return;
         }
       } finally {
@@ -455,7 +461,7 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
       forget(id);
       if (editingIdRef.current === id) resetComposer();
       if (retargetIdRef.current === id) setRetarget(null);
-      void settle(id, d.file);
+      void settle(id, d.file, d.commentId);
       return true;
     };
 
@@ -513,7 +519,8 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
       if (cur.selectionDoc === null) return;
       const d = cur.store.get(id);
       setRetarget(null);
-      if (!d) return;
+      // A selection in another file cannot be this draft's passage.
+      if (!d || d.file !== cur.file) return;
       const moved = cur.store.upsert(
         {
           ...fields(d),

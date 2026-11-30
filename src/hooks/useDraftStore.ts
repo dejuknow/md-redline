@@ -3,6 +3,8 @@ import type { StoredDraft } from '../lib/comment-drafts';
 import { REJECTED, deleteDraftRequest, fetchDrafts, putDraft } from '../lib/drafts-client';
 
 export const DRAFT_SAVE_DEBOUNCE_MS = 300;
+/** Typing that never pauses for the debounce is still written this often. */
+export const DRAFT_SAVE_MAX_WAIT_MS = 2000;
 /** Failed writes retry after 1s, 2s, 4s, then every 10s. */
 const RETRY_DELAYS_MS = [1000, 2000, 4000];
 const RETRY_STEADY_MS = 10_000;
@@ -33,11 +35,13 @@ export interface DraftStore {
 }
 
 type Op = { kind: 'put'; draft: StoredDraft } | { kind: 'delete'; file: string; rev: number };
-type QueuedOp = Op & { notBefore: number };
+type QueuedOp = Op & { notBefore: number; queuedAt: number };
 
 interface Entry {
   current: Op;
   notBefore: number;
+  /** When the oldest change `current` carries was queued; caps the debounce. */
+  queuedAt: number;
   inflight: Promise<void> | null;
   failures: number;
   /** The latest op issued while `current` was still unfinished; it runs after. */
@@ -161,10 +165,11 @@ export function useDraftStore(openFiles: readonly string[]): DraftStore {
         entry.inflight = null;
         if (ok) {
           if (entry.next) {
-            const { notBefore, ...rest } = entry.next;
+            const { notBefore, queuedAt, ...rest } = entry.next;
             entries.current.set(id, {
               current: rest as Op,
               notBefore,
+              queuedAt,
               inflight: null,
               failures: 0,
               next: null,
@@ -190,22 +195,30 @@ export function useDraftStore(openFiles: readonly string[]): DraftStore {
   /** Queues an op for an id behind whatever is already queued or in flight. */
   const enqueue = useCallback(
     (id: string, op: Op, delayMs: number) => {
-      const notBefore = Date.now() + delayMs;
+      const now = Date.now();
+      const notBefore = now + delayMs;
+      // A change replacing one not yet sent keeps its queue time, so typing
+      // with no pause long enough for the debounce is still written every
+      // DRAFT_SAVE_MAX_WAIT_MS.
+      const capped = (queuedAt: number) => Math.min(notBefore, queuedAt + DRAFT_SAVE_MAX_WAIT_MS);
       const existing = entries.current.get(id);
       if (!existing) {
         entries.current.set(id, {
           current: op,
           notBefore,
+          queuedAt: now,
           inflight: null,
           failures: 0,
           next: null,
         });
       } else if (existing.inflight || existing.current.kind === 'delete') {
         // Never replace a delete or an attempt on the wire: order matters.
-        existing.next = { ...op, notBefore };
+        const queuedAt = existing.next?.queuedAt ?? now;
+        existing.next = { ...op, notBefore: capped(queuedAt), queuedAt };
       } else {
         existing.current = op;
-        existing.notBefore = notBefore;
+        // A write that is failing keeps to its own retry pace.
+        existing.notBefore = existing.failures === 0 ? capped(existing.queuedAt) : notBefore;
         existing.next = null;
       }
       if (delayMs <= 0) {
