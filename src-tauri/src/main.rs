@@ -1124,6 +1124,14 @@ fn signal_group(pgid: i32, signal: i32) {
     }
 }
 
+/// Whether any process is still in the group. Signal 0 only checks.
+#[cfg(unix)]
+fn group_alive(pgid: i32) -> bool {
+    // SAFETY: kill with signal 0 sends nothing; it only reports whether a
+    // group with this id exists that we may signal.
+    unsafe { libc::kill(-pgid, 0) == 0 }
+}
+
 #[cfg(unix)]
 const SIGHUP: i32 = libc::SIGHUP;
 #[cfg(unix)]
@@ -1141,6 +1149,12 @@ fn signal_group(pgid: i32, _signal: i32) {
         .status();
 }
 
+/// taskkill ends the tree whether or not it is still there.
+#[cfg(not(unix))]
+fn group_alive(_pgid: i32) -> bool {
+    true
+}
+
 #[cfg(not(unix))]
 const SIGHUP: i32 = 1;
 #[cfg(not(unix))]
@@ -1152,13 +1166,23 @@ const SIGKILL: i32 = 9;
 /// SIGKILL. The hangup goes first because an interactive bash runs each job
 /// in a group of its own, out of reach of the group signal, ignores SIGTERM,
 /// and passes only a hangup on to its jobs. The SIGKILL goes even when the
-/// shell has exited: a job left in its group may ignore the other two.
+/// shell has exited, since a job left in its group may ignore the other two,
+/// but only while the group is still there: once every member is gone its id
+/// can be reused by an unrelated group, and a live group's id cannot.
 fn stop_launcher(l: &Launcher, grace: Duration) {
-    signal_group(l.pgid, SIGHUP);
-    l.wait(grace / 2);
-    signal_group(l.pgid, SIGTERM);
-    l.wait(grace / 2);
-    signal_group(l.pgid, SIGKILL);
+    stop_group(l, grace, group_alive, signal_group);
+}
+
+fn stop_group(l: &Launcher, grace: Duration, alive: impl Fn(i32) -> bool, mut send: impl FnMut(i32, i32)) {
+    for (i, signal) in [SIGHUP, SIGTERM, SIGKILL].into_iter().enumerate() {
+        if i > 0 {
+            l.wait(grace / 2);
+        }
+        if !alive(l.pgid) {
+            return;
+        }
+        send(l.pgid, signal);
+    }
 }
 
 /// Start the stack via the mdr CLI without opening anything (see
@@ -2505,6 +2529,44 @@ mod tests {
         }
         assert!(gone(-l.pgid), "process group {} still alive", l.pgid);
         assert!(gone(background), "background job {background} still alive");
+    }
+
+    #[test]
+    fn stop_sends_each_signal_only_while_the_group_lives() {
+        // A dead group's id can be reused by an unrelated one; a live one cannot.
+        let exited = Launcher { pgid: 4242, status: Arc::new(Mutex::new(Some(Some(0)))) };
+        let run = |lives: usize| {
+            let checks = std::cell::Cell::new(0);
+            let mut sent = vec![];
+            stop_group(
+                &exited,
+                Duration::from_secs(2),
+                |pgid| {
+                    assert_eq!(pgid, 4242);
+                    checks.set(checks.get() + 1);
+                    checks.get() <= lives
+                },
+                |pgid, signal| sent.push((pgid, signal)),
+            );
+            sent.into_iter().map(|(_, s)| s).collect::<Vec<_>>()
+        };
+        assert_eq!(run(0), Vec::<i32>::new());
+        assert_eq!(run(1), vec![SIGHUP]);
+        assert_eq!(run(2), vec![SIGHUP, SIGTERM]);
+        assert_eq!(run(3), vec![SIGHUP, SIGTERM, SIGKILL]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn group_alive_tells_a_live_group_from_a_gone_one() {
+        let mut command = Command::new("/bin/sleep");
+        command.arg("30");
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        let (l, _) = spawn_reaped(command).unwrap();
+        assert!(group_alive(l.pgid));
+        signal_group(l.pgid, SIGKILL);
+        assert!(l.wait(Duration::from_secs(3)));
+        assert!(!group_alive(l.pgid));
     }
 
     #[cfg(unix)]
