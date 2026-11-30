@@ -1202,6 +1202,9 @@ impl Drop for Launcher {
 /// The `mdr --no-open` shell the last start attempt ran. The next attempt
 /// stops it if it is still running, so a stuck one never piles up.
 static LAUNCHER: Mutex<Option<Launcher>> = Mutex::new(None);
+/// The launch-time reconcile's `mdr --no-open` shell while it is waited on,
+/// so quitting during the reconcile stops it too.
+static RECONCILE_LAUNCHER: Mutex<Option<Launcher>> = Mutex::new(None);
 
 /// Spawns `command` and a thread that watches it: it records the exit as
 /// soon as it happens and reaps the shell once the launcher is dropped, so
@@ -1242,6 +1245,7 @@ fn wait_for_exit(child: &mut Child) -> Option<i32> {
             return (info.si_code == libc::CLD_EXITED).then(|| siginfo_status(&info));
         }
         if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+            // Only on ECHILD (someone else reaped it), which this app never causes.
             return child.wait().ok().and_then(|s| s.code());
         }
     }
@@ -1349,6 +1353,46 @@ fn retire_launcher(slot: &Mutex<Option<Launcher>>, grace: Duration) {
     let old = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
     if let Some(old) = old {
         stop_launcher(&old, grace);
+    }
+}
+
+/// After a successful start: reaps the launcher in `slot` once its shell has
+/// exited and nothing is left in its group (`alive`), so a healthy app does
+/// not keep a zombie until the next failure or quit. One still running, or
+/// with jobs left in its group, stays for retire_launcher.
+fn reap_finished_launcher(slot: &Mutex<Option<Launcher>>, alive: impl Fn(i32) -> bool) {
+    let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.as_ref().is_some_and(|l| l.status().is_some() && !alive(l.pgid)) {
+        // Dropping it reaps the shell.
+        slot.take();
+    }
+}
+
+/// Puts `launcher` in `slot` while it waits up to `limit` for the shell to
+/// exit, so the quit hook can stop it meanwhile, then retires it from there
+/// (a no-op when the quit hook already has). True when the shell exited.
+fn hold_launcher_until(slot: &Mutex<Option<Launcher>>, launcher: Launcher, limit: Duration) -> bool {
+    let status = launcher.status.clone();
+    *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(launcher);
+    let deadline = Instant::now() + limit;
+    let exited = loop {
+        if status.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+            break true;
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break false;
+        }
+        std::thread::sleep(left.min(Duration::from_millis(50)));
+    };
+    retire_launcher(slot, Duration::from_secs(2));
+    exited
+}
+
+/// retire_launcher for each slot, in order.
+fn retire_launchers(slots: &[&Mutex<Option<Launcher>>], grace: Duration) {
+    for slot in slots {
+        retire_launcher(slot, grace);
     }
 }
 
@@ -1488,10 +1532,9 @@ fn reconcile_server_at_startup() {
     // Jobs its rc files left in its group are stopped too; the server the
     // CLI starts runs in a session of its own.
     if let Some(launcher) = spawn_mdr_no_open("reconcile") {
-        if !launcher.wait(Duration::from_secs(45)) {
+        if !hold_launcher_until(&RECONCILE_LAUNCHER, launcher, Duration::from_secs(45)) {
             log_start("reconcile: mdr --no-open still running after 45s; stopped it");
         }
-        stop_launcher(&launcher, Duration::from_secs(2));
     }
     // Then hold until the health check is steady: 3 consecutive successes
     // ~400ms apart, capped at 20s.
@@ -1523,7 +1566,7 @@ fn ensure_server_running() -> Option<u16> {
         status
     });
 
-    poll_for_server(status, Duration::from_secs(30), Duration::from_millis(500), |cutoff| {
+    let found = poll_for_server(status, Duration::from_secs(30), Duration::from_millis(500), |cutoff| {
         let server_port = find_server_port_by(cutoff)?;
         if serves_page(server_port, cutoff) {
             return Some(server_port);
@@ -1538,7 +1581,11 @@ fn ensure_server_running() -> Option<u16> {
             std::thread::sleep(Duration::from_millis(400));
         }
         Some(server_port)
-    })
+    });
+    if found.is_some() {
+        reap_finished_launcher(&LAUNCHER, group_alive);
+    }
+    found
 }
 
 /// Calls `find` every `every` until it answers or `limit` passes. `status`
@@ -2873,6 +2920,67 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_finished_launcher_is_reaped_once_its_group_is_empty() {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "exit 0"]);
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        let (l, _) = spawn_reaped(command).unwrap();
+        assert!(l.wait(Duration::from_secs(5)));
+        let pid = l.pgid;
+        let slot = Mutex::new(Some(l));
+        reap_finished_launcher(&slot, group_alive);
+        assert!(slot.lock().unwrap().is_none(), "the finished launcher was kept");
+        assert!(wait_until(Duration::from_secs(2), || pid_gone(pid)), "the exited shell was not reaped");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_launcher_still_running_or_with_live_jobs_is_kept_after_a_success() {
+        // Still running: kept.
+        let mut command = Command::new("/bin/sleep");
+        command.arg("30");
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        let (l, _) = spawn_reaped(command).unwrap();
+        let slot = Mutex::new(Some(l));
+        reap_finished_launcher(&slot, group_alive);
+        assert!(slot.lock().unwrap().is_some());
+        retire_launcher(&slot, Duration::from_millis(200));
+        // Exited, but its group still has a job: kept for a later stop.
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "exit 0"]);
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        let (l, _) = spawn_reaped(command).unwrap();
+        assert!(l.wait(Duration::from_secs(5)));
+        let slot = Mutex::new(Some(l));
+        reap_finished_launcher(&slot, |_| true);
+        assert!(slot.lock().unwrap().is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn quitting_during_a_held_wait_stops_that_launcher() {
+        // The reconcile's launcher sits in its own slot while it waits, so
+        // the quit hook can stop it; the wait then ends and the slot is empty.
+        let mut command = shell_command("/bin/sh", "sleep 30");
+        command.stdout(Stdio::null());
+        let (l, _) = spawn_reaped(command).unwrap();
+        let pgid = l.pgid;
+        let held: &'static Mutex<Option<Launcher>> = Box::leak(Box::new(Mutex::new(None)));
+        let other: &'static Mutex<Option<Launcher>> = Box::leak(Box::new(Mutex::new(None)));
+        let quit = std::thread::spawn(move || {
+            assert!(wait_until(Duration::from_secs(3), || held.lock().unwrap().is_some()));
+            retire_launchers(&[other, held], Duration::from_millis(400));
+        });
+        let t = Instant::now();
+        let exited = hold_launcher_until(held, l, Duration::from_secs(10));
+        quit.join().unwrap();
+        assert!(exited && t.elapsed() < Duration::from_secs(5), "took {:?}", t.elapsed());
+        assert!(held.lock().unwrap().is_none());
+        assert!(wait_until(Duration::from_secs(3), || pid_gone(-pgid)), "launcher group still alive");
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn retiring_a_launcher_spares_a_server_in_its_own_session() {
         // The CLI starts its server detached (its own session, bin/cli.js),
         // so stopping the launcher at quit leaves it running.
@@ -3294,10 +3402,11 @@ fn main() {
                     std::thread::spawn(move || open_targets(&app, vec![(None, false)]));
                 }
             }
-            // A launcher still running at quit, or jobs it left in its group,
-            // go with the app. The server the CLI started runs in a session
-            // of its own and keeps running.
-            RunEvent::Exit => retire_launcher(&LAUNCHER, Duration::from_secs(1)),
+            // A launcher still running at quit (a start attempt's, or the
+            // launch-time reconcile's), or jobs it left in its group, go with
+            // the app. The server the CLI started runs in a session of its
+            // own and keeps running.
+            RunEvent::Exit => retire_launchers(&[&LAUNCHER, &RECONCILE_LAUNCHER], Duration::from_secs(1)),
             _ => {}
         });
 }

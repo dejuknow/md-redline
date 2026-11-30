@@ -3537,7 +3537,12 @@ nothing builds or tests it there yet.
   terminal the shell's jobs stay in its group after it exits, so the group
   is stopped whenever anything in it still runs, not only while the shell
   does: before every new attempt, Retry included (`retire_launcher`), after
-  the reconcile and the probe, and on `RunEvent::Exit` when the app quits.
+  the reconcile and the probe, and on `RunEvent::Exit` when the app quits,
+  for both the attempt's launcher (`LAUNCHER`) and the launch-time
+  reconcile's, held in `RECONCILE_LAUNCHER` while it is waited on. After a
+  successful start a launcher whose shell has exited with nothing left in
+  its group is reaped at once (`reap_finished_launcher`), so a healthy app
+  keeps no zombie.
   The server the CLI starts is spawned detached (its own session,
   `bin/cli.js`), so it is never in the group and keeps running; a unit test
   pins that with a `setsid` child. The launcher's watcher sees the shell exit
