@@ -1529,7 +1529,10 @@ A draft paints only at its recorded occurrence (offset and context, never the
 first match), so a draft on the second copy of repeated words highlights that
 copy; one that cannot be placed there is reported in `unpaintedDraftIds` and
 its card goes to the orphan stack. A draft open in the composer, a stale one,
-and one whose post is waiting on its save do not paint.
+and one whose post is waiting on its save do not paint. No draft paints while
+a recognized Mermaid diagram still has no SVG: its source text shifts the
+offsets after it, so the pass paints none and reports nothing (`null`) until
+the SVG arrives.
 
 On a file with no comments the rail's gutter is normally collapsed, and the
 first card would open it and rewrap the prose. So the gutter opens as the

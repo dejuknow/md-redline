@@ -684,8 +684,13 @@ export const MarkdownViewer = memo(
       // extracts the overlapping contents). Each one must land at its recorded
       // offset, where the visible text still reads as the draft's words, or it
       // is reported unpainted: a draft is never painted on another copy.
+      // Not while a diagram is still loading: its source sits in the visible
+      // text until the SVG replaces it, which shifts every offset after it,
+      // so a short phrase could match another copy at the saved offset. The
+      // pass reports nothing then (null below), and the SVG's arrival runs
+      // it again.
       const unpaintedDraftIds = new Set<string>();
-      if (drafts && drafts.length > 0) {
+      if (drafts && drafts.length > 0 && !mermaidLoading) {
         const style = getComputedStyle(document.documentElement);
         const muted = style.getPropertyValue('--theme-text-muted').trim();
         const draftTheme = { ...mermaidTheme, underline: muted, activeUnderline: muted };

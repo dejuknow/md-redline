@@ -286,3 +286,49 @@ describe('MarkdownViewer: a draft on a diagram label that also carries a comment
     expect(scrollIntoView).toHaveBeenCalled();
   });
 });
+
+describe('MarkdownViewer: drafts while a diagram is loading', () => {
+  beforeEach(() => {
+    mockHasMermaidBlocks.mockReset();
+    mockRenderMermaidBlock.mockReset();
+    mockHasMermaidBlocks.mockReturnValue(true);
+  });
+
+  it('paints no draft until the SVG arrives, then paints it', async () => {
+    let resolveSvg!: (r: { svg: string }) => void;
+    mockRenderMermaidBlock.mockReturnValue(
+      new Promise<{ svg: string }>((r) => {
+        resolveSvg = r;
+      }),
+    );
+    const onHighlightsPainted = vi.fn();
+    // The heading's words sit before the diagram, so the saved offset reads
+    // the same either way: only the loading guard keeps it unpainted.
+    const offset = 'Authentication '.length;
+    const { container } = render(
+      <MarkdownViewer
+        {...baseProps()}
+        onHighlightsPainted={onHighlightsPainted}
+        drafts={[
+          {
+            id: 'draft:flow',
+            selection: { text: 'Flow', contextBefore: '', contextAfter: '', offset },
+          },
+        ]}
+      />,
+    );
+    // The diagram's source is still a code block.
+    expect(container.querySelector('code.language-mermaid')).not.toBeNull();
+    expect(container.querySelector('mark.comment-highlight-draft')).toBeNull();
+    expect(onHighlightsPainted).toHaveBeenLastCalledWith(null);
+
+    resolveSvg({ svg: SEQUENCE_SVG });
+    await waitForMermaidText(container);
+    await waitFor(() => {
+      const mark = container.querySelector('mark.comment-highlight-draft') as HTMLElement | null;
+      expect(mark?.textContent).toBe('Flow');
+      expect(mark?.dataset.commentIds).toBe('draft:flow');
+    });
+    expect(onHighlightsPainted).toHaveBeenLastCalledWith(new Set());
+  });
+});
