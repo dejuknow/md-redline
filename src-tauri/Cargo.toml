@@ -1,6 +1,6 @@
 [package]
 name = "mdr-desktop"
-version = "0.6.0"
+version = "1.0.0"
 description = "Desktop shell for md-redline"
 edition = "2021"
 publish = false
