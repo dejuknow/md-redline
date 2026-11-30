@@ -9,6 +9,9 @@
 #[cfg(any(target_os = "macos", test))]
 mod notify;
 
+#[allow(dead_code)] // wired up in the next commits
+mod startup;
+
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::process::{Child, Command, Stdio};
