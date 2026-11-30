@@ -55,7 +55,6 @@ pub(crate) fn probe_shell_arg(shell: &str) -> String {
     }
 }
 
-/// Reads the probe markers out of whatever the shell's rc files also printed.
 /// Whether every probe marker has printed in full: each on a line of its
 /// own, ended by a newline. The version line prints last, so until its
 /// newline arrives the version may still be coming.
@@ -70,6 +69,7 @@ pub(crate) fn probe_complete(output: &str) -> bool {
         .all(ended)
 }
 
+/// Reads the probe markers out of whatever the shell's rc files also printed.
 pub(crate) fn parse_probe(output: &str) -> Option<Probe> {
     let mut mdr = None;
     let mut node = None;

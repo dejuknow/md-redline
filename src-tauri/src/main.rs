@@ -995,9 +995,23 @@ fn user_shell(env_shell: Option<String>) -> String {
 /// Where the shell appends what `mdr --no-open` prints. A Finder or Dock
 /// launch has no terminal, so without this a failed start left no trace of
 /// why. ~/Library/Logs is where macOS apps keep logs (Console.app lists it).
+#[cfg(not(test))]
 fn start_log_path() -> Option<std::path::PathBuf> {
     let home = std::env::var("HOME").ok().filter(|h| !h.is_empty())?;
     Some(std::path::PathBuf::from(home).join("Library/Logs/mdr/server-start.log"))
+}
+
+// Tests never write the real start log: a test that wants the lines sets its
+// own file for its thread, and every other test logs nowhere.
+#[cfg(test)]
+thread_local! {
+    static TEST_START_LOG: std::cell::RefCell<Option<std::path::PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn start_log_path() -> Option<std::path::PathBuf> {
+    TEST_START_LOG.with(|l| l.borrow().clone())
 }
 
 /// Append one line to the start log. Best effort: logging never blocks a start.
@@ -2709,6 +2723,18 @@ mod tests {
 
     #[test]
     fn an_early_launcher_failure_ends_the_poll_after_the_grace() {
+        // The real start log (the maintainer's own) must not grow; the line
+        // goes to this test's log instead.
+        let real = std::env::var("HOME")
+            .ok()
+            .map(|h| PathBuf::from(h).join("Library/Logs/mdr/server-start.log"));
+        let real_len = || real.as_ref().and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len());
+        let before = real_len();
+        let dir = std::env::temp_dir().join(format!("mdr-test-start-log-{}", std::process::id()));
+        let log = dir.join("server-start.log");
+        let _ = std::fs::remove_file(&log);
+        TEST_START_LOG.with(|l| *l.borrow_mut() = Some(log.clone()));
+
         let status = Arc::new(Mutex::new(Some(Some(127))));
         let t = Instant::now();
         let found: Option<u16> =
@@ -2716,6 +2742,13 @@ mod tests {
         assert_eq!(found, None);
         let took = t.elapsed();
         assert!(took >= startup::EXIT_GRACE && took < Duration::from_secs(4), "took {took:?}");
+
+        let written = std::fs::read_to_string(&log).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(written.contains("gave up: mdr --no-open exited with 127"), "{written}");
+        if before.is_some() {
+            assert_eq!(real_len(), before, "the real start log was written to");
+        }
     }
 
     #[test]
