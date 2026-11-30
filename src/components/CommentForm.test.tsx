@@ -269,6 +269,21 @@ describe('CommentForm selection pill', () => {
     expect(onDiscard).toHaveBeenCalledTimes(1);
   });
 
+  // The form is a fixed width. Discard, Cancel and Comment beside the shortcut
+  // hint overflowed it, and a long draft clipped Comment at the form's edge.
+  it('with Discard, the action buttons cannot shrink and the shortcut hint makes room', async () => {
+    fetchPreferences.mockResolvedValue({ settings: {} });
+    const { unmount } = renderForm({ initialDraft: { text: 'x', prefillPristine: false } });
+    await screen.findByPlaceholderText('Add your comment...');
+    expect(screen.getByText(/\+Enter$/)).toBeTruthy();
+    unmount();
+    renderForm({ onDiscard: vi.fn(), initialDraft: { text: 'x', prefillPristine: false } });
+    await screen.findByRole('button', { name: 'Discard draft' });
+    expect(screen.queryByText(/\+Enter$/)).toBeNull();
+    const actions = document.querySelector('[data-comment-form-actions]')!;
+    expect(actions.classList.contains('shrink-0')).toBe(true);
+  });
+
   it('typing after a prefill makes Escape close the form as before', async () => {
     fetchPreferences.mockResolvedValue({ settings: { templates: TEMPLATES_3 } });
     const onCancel = vi.fn();
