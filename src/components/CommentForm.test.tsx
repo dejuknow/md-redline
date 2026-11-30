@@ -1217,7 +1217,7 @@ describe('CommentForm in a margin slot', () => {
     expect(top).toBe(156);
   });
 
-  it('repositions when the document scrollport resizes', async () => {
+  it('repositions when the document scrollport or page resizes', async () => {
     fetchPreferences.mockResolvedValue({ settings: { templates: TEMPLATES_3 } });
     const { flush } = holdFrames();
     const observed: Element[] = [];
@@ -1244,11 +1244,15 @@ describe('CommentForm in a margin slot', () => {
     let slot = { left: 700, top: 180, width: 280 };
     renderInMargin({ initialDraft: draft, marginSlot: () => slot });
     await screen.findByPlaceholderText('Add your comment...');
+    // The scrollport resizes when chrome comes and goes (the explorer); the
+    // page, whose width transition can run on after the scrollport stops,
+    // is watched too.
     expect(observed).toContain(scroller);
+    expect(observed).toContain(page);
 
-    // The gutter's width transition moves the slot without a scroll. The
-    // observer reports after layout, in the frame about to paint, so the form
-    // moves there and then: a frame later, it trails its column by a frame.
+    // A resize of either moves the slot without a scroll. The observer
+    // reports after layout, in the frame about to paint, so the form moves
+    // there and then: a frame later, it trails its column by a frame.
     slot = { left: 660, top: 180, width: 280 };
     notify();
     expect(formRoot().style.left).toBe('660px');

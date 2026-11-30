@@ -114,6 +114,7 @@ const noop = () => {};
 
 const getDocScroller = () =>
   (document.querySelector('[data-doc-page]')?.parentElement as HTMLElement | null) ?? null;
+const getDocPage = () => document.querySelector<HTMLElement>('[data-doc-page]');
 
 /**
  * The way back from a failed post where Escape keeps the draft. Cancel keeps
@@ -543,9 +544,11 @@ export function CommentForm({
   });
 
   // Between renders: scroll (capture, for the document panel's own
-  // scroller), window resize, and the scrollport resizing (the gutter's
-  // width transition, chrome coming and going). Scroll and resize place once
-  // per frame however many events arrive in it.
+  // scroller), window resize, and the scrollport or the page resizing. The
+  // scrollport resizes when chrome comes and goes (the explorer opening or
+  // closing); the page follows with a width transition of its own that, when
+  // its width is not capped, runs on after the scrollport has stopped. Scroll
+  // and resize place once per frame however many events arrive in it.
   useLayoutEffect(() => {
     if (!inMargin) return;
     const node = formRef.current;
@@ -575,9 +578,13 @@ export function CommentForm({
     document.addEventListener('scroll', onScroll, { capture: true, passive: true });
     window.addEventListener('resize', schedule);
     const scroller = getDocScroller();
+    const docPage = getDocPage();
     const observer =
-      scroller && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(placeNow) : null;
+      (scroller || docPage) && typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(placeNow)
+        : null;
     if (scroller) observer?.observe(scroller);
+    if (docPage) observer?.observe(docPage);
     return () => {
       if (frame) cancelAnimationFrame(frame);
       document.removeEventListener('scroll', onScroll, { capture: true } as EventListenerOptions);

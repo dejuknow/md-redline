@@ -1469,8 +1469,9 @@ In the margin, App passes `marginSlot` (a callback returning the slot's screen
 box from the page's geometry, `composerSlotRect`) and the form writes its own
 `left`, `top` and `width` from it: before paint on every render, once per frame
 on scroll and window resize, and in the `ResizeObserver` callback on the
-document scroller, so a width transition (the explorer opening, say) moves it
-in the same frame as its column. It never re-renders to follow a scroll. It is
+document scroller and the page (`[data-doc-page]`), so a width transition (the
+explorer opening, say, and the page's own width transition that trails it when
+the sheet's width is not capped) moves it in the same frame as its column. It never re-renders to follow a scroll. It is
 clipped to the scrollport with `clip-path` (`clipRect`), never hidden with
 `display` or `visibility`, which would blur the textarea. Because the element
 never moves, the text, the caret, an IME composition and focus survive every

@@ -794,6 +794,62 @@ async function sampledOverlaps(page: Page) {
 const frames = (page: Page) =>
   page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 
+/**
+ * Closes the explorer and opens it again, a width transition with no scroll
+ * (it moves the sheet, and its rail, over a few frames), and expects the box
+ * to keep to the rail's column in every frame of both.
+ */
+async function expectBoxFollowsExplorerToggles(page: Page, { railMoves = true } = {}) {
+  const toggleExplorer = () =>
+    page.evaluate(() => {
+      // Read where each frame paints: after layout, where the scroller's or
+      // the page's resize is reported, by an observer made after the box's
+      // own. A read in requestAnimationFrame would come before that frame's
+      // layout, and see the box a frame behind whatever it does. Both are
+      // watched: the page's width transition can run on after the scroller
+      // has stopped.
+      const docPage = document.querySelector('[data-doc-page]')!;
+      const scroller = docPage.parentElement!;
+      const offsets: number[] = [];
+      const pageWidths = new Set<number>();
+      const observer = new ResizeObserver(() => {
+        const box = document.querySelector('[data-comment-form]')!.getBoundingClientRect();
+        const railBox = document.querySelector('[data-comments-rail]')!.getBoundingClientRect();
+        offsets.push(Math.round((box.x - railBox.x) * 10) / 10);
+        pageWidths.add(Math.round(docPage.getBoundingClientRect().width));
+      });
+      observer.observe(scroller);
+      observer.observe(docPage);
+      // Clicked in script, so focus stays in the box.
+      const toggle =
+        document.querySelector<HTMLButtonElement>('button[aria-label="Close panel"]') ??
+        document.querySelector<HTMLButtonElement>('button[title^="Show Explorer"]');
+      toggle!.click();
+      return new Promise<{ offsets: number[]; pageWidths: number }>((done) =>
+        setTimeout(() => {
+          observer.disconnect();
+          done({ offsets, pageWidths: pageWidths.size });
+        }, 400),
+      );
+    });
+  const runs: Array<{ offsets: number[]; pageWidths: number }> = [];
+  // Both ways: the rail moves one way, then back.
+  for (const direction of ['first', 'back']) {
+    const railBefore = (await rectOf(page, '[data-comments-rail]'))!;
+    const run = await toggleExplorer();
+    runs.push(run);
+    const drift = run.offsets;
+    const railAfter = (await rectOf(page, '[data-comments-rail]'))!;
+    if (railMoves) expect(Math.abs(railAfter.x - railBefore.x), direction).toBeGreaterThan(20);
+    expect(drift.length, direction).toBeGreaterThan(5);
+    expect(
+      drift.filter((d) => Math.abs(d) > 1),
+      `${direction}: offsets per frame ${drift.join(', ')}`,
+    ).toEqual([]);
+  }
+  return runs;
+}
+
 test.describe('crowded margins, scrolling and a missing passage', () => {
   test('keeps the box beside its passage in a crowded margin', async ({ page }) => {
     await openDoc(page, STACKED_DOC);
@@ -875,48 +931,51 @@ test.describe('crowded margins, scrolling and a missing passage', () => {
     // moves the sheet, and its rail, over a few frames): the box keeps to the
     // rail's column in every frame of it.
     const scrollAtWidth = await scrollTopOf(page);
-    const toggleExplorer = () =>
-      page.evaluate(() => {
-        // Read where each frame paints: after layout, where the scroller's
-        // resize is reported, by an observer made after the box's own. A
-        // read in requestAnimationFrame would come before that frame's
-        // layout, and see the box a frame behind whatever it does.
-        const scroller = document.querySelector('[data-doc-page]')!.parentElement!;
-        const offsets: number[] = [];
-        const observer = new ResizeObserver(() => {
-          const box = document.querySelector('[data-comment-form]')!.getBoundingClientRect();
-          const railBox = document.querySelector('[data-comments-rail]')!.getBoundingClientRect();
-          offsets.push(Math.round((box.x - railBox.x) * 10) / 10);
-        });
-        observer.observe(scroller);
-        // Clicked in script, so focus stays in the box.
-        const toggle =
-          document.querySelector<HTMLButtonElement>('button[aria-label="Close panel"]') ??
-          document.querySelector<HTMLButtonElement>('button[title^="Show Explorer"]');
-        toggle!.click();
-        return new Promise<number[]>((done) =>
-          setTimeout(() => {
-            observer.disconnect();
-            done(offsets);
-          }, 400),
-        );
-      });
-    // Both ways: the rail moves one way, then back.
-    for (const direction of ['first', 'back']) {
-      const railBefore = (await rectOf(page, '[data-comments-rail]'))!;
-      const drift = await toggleExplorer();
-      const railAfter = (await rectOf(page, '[data-comments-rail]'))!;
-      expect(Math.abs(railAfter.x - railBefore.x), direction).toBeGreaterThan(20);
-      expect(drift.length, direction).toBeGreaterThan(5);
-      expect(
-        drift.filter((d) => Math.abs(d) > 1),
-        `${direction}: offsets per frame ${drift.join(', ')}`,
-      ).toEqual([]);
-    }
+    await expectBoxFollowsExplorerToggles(page);
     await expectInMargin(page);
     expect(await scrollTopOf(page)).toBe(scrollAtWidth);
     await expect(field(page)).toBeFocused();
     await expect(field(page)).toHaveValue('Still typing');
+  });
+
+  test('follows its column through the page width transition', async ({ page }) => {
+    // A window where the sheet's width is not capped with the explorer open
+    // or closed (the Wide Document width raises the cap), and the rail fits
+    // with it open: the page's own width changes by the explorer's whole
+    // width, in a transition that starts after the scroller's and runs on
+    // after the scroller has stopped. The next test's reset puts the
+    // preferences back.
+    writeFileSync(
+      resolve(__dirname, '..', '.playwright-home', '.md-redline.json'),
+      JSON.stringify({ settings: { enableResolve: false, docWidth: 'wide' } }),
+    );
+    await page.setViewportSize({ width: 1250, height: 900 });
+    await openDoc(page, LONG_DOC);
+    // The page goes on scrolling for a moment after the passage is brought
+    // into view at this size; the drag waits for it to stop.
+    await settledTextEnds(page, TARGET);
+    await expect
+      .poll(async () => {
+        const before = await scrollTopOf(page);
+        await page.waitForTimeout(250);
+        return (await scrollTopOf(page)) - before;
+      })
+      .toBe(0);
+    await openBox(page);
+    await expectInMargin(page);
+    await page.keyboard.type('Through the transition');
+    const scrollAtWidth = await scrollTopOf(page);
+
+    // The rail ends where it started (the page's right edge keeps its place
+    // in the scroller), but moves while the page's transition trails the
+    // scroller's.
+    const runs = await expectBoxFollowsExplorerToggles(page, { railMoves: false });
+    // The page itself resized over several frames: the uncapped case.
+    for (const run of runs) expect(run.pageWidths).toBeGreaterThan(5);
+    await expectInMargin(page);
+    expect(await scrollTopOf(page)).toBe(scrollAtWidth);
+    await expect(field(page)).toBeFocused();
+    await expect(field(page)).toHaveValue('Through the transition');
   });
 
   test('shows the quote when the passage is gone', async ({ page }) => {
