@@ -3741,7 +3741,7 @@ already all set in the environment;
 `MDR_SIGN_IDENTITY` picks the Developer ID identity (default: the only one in
 the keychain). The notary values are left unexported so other child processes do not
 inherit them; they reach only the Tauri build (as its `APPLE_API_*` variables)
-and `notarytool` (as arguments. A
+and `notarytool` (as arguments). A
 notarization that is not `Accepted`, a garbled reply or a failed staple leaves
 no release-named dmg and uploads nothing. Order: merge the code, release to
 npm, `npm run app:release -- --draft`, review the draft, publish it, then
