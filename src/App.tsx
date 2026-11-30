@@ -1599,10 +1599,13 @@ export default function App() {
       if (sidebarVisible && (emptyRailRequested || gutterHeld || composerInMargin)) {
         setEmptyRailRequested(false);
         setGutterHeld(false);
-        // The gutter is holding the open comment box, which cannot leave it
-        // while the rail shows: turning comments off hides the rail, and the
-        // box floats.
-        if (composerInMargin) toggleSidebarPane();
+        // The gutter is holding the open comment box: the box floats, so the
+        // gutter can collapse the way it does for a floating box or the empty
+        // note. The pane setting is left alone, so comments still show on the
+        // next file that has them.
+        if (composerInMargin) {
+          setComposerPlacement((p) => (p?.kind === 'margin' ? { ...p, kind: 'float' } : p));
+        }
       } else {
         if (!sidebarVisible) toggleSidebarPane();
         setEmptyRailRequested(true);

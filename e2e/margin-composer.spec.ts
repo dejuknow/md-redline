@@ -936,6 +936,31 @@ test.describe('leaving the margin while open', () => {
     await expectFellBack(page);
   });
 
+  test('Cmd+\\ with an empty box in an empty margin keeps the comments setting', async ({
+    page,
+  }) => {
+    const withComment = writeFixture('with-comment.md', ONE_COMMENT_DOC);
+    await openDoc(page);
+    // Nothing typed, so no draft: the box is all the margin holds.
+    await openBox(page);
+    await expectInMargin(page);
+    await tagField(page);
+    await page.keyboard.press(withMod('\\'));
+    // The box floats and the gutter collapses, as it does for the empty note.
+    await expectFloatingAfterFallback(page);
+    await expectSameFieldWithCaret(page, '', 0);
+    await expect(field(page)).toBeFocused();
+    await expect(page.locator('[data-rail-empty]')).toHaveCount(0);
+    await expect(rail(page)).toHaveCount(1);
+
+    // Only the empty margin was put away: the comments setting is unchanged,
+    // so a file with comments still shows them.
+    await page.locator('button[title="Open file"]').click();
+    await page.getByPlaceholder('File path or name...').fill(withComment);
+    await page.getByPlaceholder('File path or name...').press('Enter');
+    await expect(page.locator('[data-margin-card-id="c-far"]')).toBeVisible();
+  });
+
   test('keeps text, caret and focus on a switch to List density', async ({ page }) => {
     await openDoc(page, ONE_COMMENT_DOC);
     await openAndType(page);

@@ -1528,7 +1528,9 @@ its text, caret and focus, and stays floating until it closes, even if the
 margin comes back. Only a loss that holds for two animation frames in a row
 counts, so a scrollbar or a layout flicker that drops the rail for one frame
 does not trip it. `Cmd+\` on a comment-free file with the form in the margin
-hides the rail pane, so the form falls back too.
+floats the form and collapses the empty gutter, the way it puts away the "No
+comments yet" note; the saved comments-pane setting is left alone, so comments
+still show on the next file that has them.
 
 Everything else is the form as it was: Cancel and Discard, Escape and the #100
 overlay rules, click-away (a click on a comment card's body sets the draft
