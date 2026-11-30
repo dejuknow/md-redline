@@ -167,11 +167,17 @@ the meantime are kept and open once the start works.
 
 Maintainers build the signed, notarized dmg with `npm run app:release`
 (`scripts/release-app.sh`; `--help` lists the flags). It never runs in CI.
+It builds with the Tauri CLI that `package-lock.json` pins
+(`node_modules/.bin/tauri`, so run `npm ci` first; a missing or different
+version stops it) into `dist-app/.build`, and one run builds at a time: a
+second run stops while `dist-app/.build.lock` exists. Only a lock left by a
+crashed run needs removing by hand (`rmdir dist-app/.build.lock`). Inherited
+`APPLE_*` variables are ignored; the script sets the build's own.
 
 | Mode | What it does |
 | --- | --- |
 | default (candidate) | Clean tree, any commit. Writes `dist-app/candidate/<short-sha>/`. Use it for a signed run before a merge. |
-| `--draft` | HEAD must be on origin/main and npm must already have the minimum md-redline version. Creates a draft `app-v<version>` GitHub release that is not marked Latest, then downloads the asset back and checks its hash. |
+| `--draft` | HEAD must be on origin/main, npm must already have the minimum md-redline version, and the `app-v<version>` tag must not exist on dejuknow/md-redline (any lookup error stops). Creates a draft release that is not marked Latest from the staged dmg and checksum, checks it is a draft on the right commit, downloads both back and checks their hashes, and only then writes them to `dist-app/` (checksum first). A failed check writes nothing and leaves the draft for you to inspect. |
 | `--skip-notarize` | Local signed build in `dist-app/local/`. Never drafts. |
 
 Notarization credentials live in `~/.config/md-redline/notary.env` (override
