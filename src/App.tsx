@@ -216,6 +216,12 @@ declare global {
   }
 }
 
+/** Where a click away from an open composer sets its draft aside. */
+const READING_AREA_SELECTOR =
+  '[data-doc-page-surface], [data-comments-rail], [data-comments-drawer] aside';
+/** Presses that act on their own click, which a set-aside would swallow. */
+const CLICK_TARGET_SELECTOR =
+  'a, button, input, textarea, select, label, summary, mark, [role="button"], [role="link"], [contenteditable="true"], [data-comment-ids], [data-draft-ids], .mermaid-comment-highlight, .mermaid-comment-draft';
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/.test(navigator.userAgent);
 const modKey = isMac ? '\u2318' : 'Ctrl';
 const prevTabShortcut = isMac ? '\u2318\u21e7[' : 'Ctrl+Shift+[';
@@ -1135,6 +1141,8 @@ export default function App() {
   // Filled in from the draft session once it exists, further down: a new
   // selection over an open composer keeps its text as a draft and takes over.
   const replaceLockedRef = useRef<((next: SelectionInfo) => boolean) | null>(null);
+  // Likewise: a plain click away from an open composer sets its draft aside.
+  const clickAwayLockedRef = useRef<((event: MouseEvent) => void) | null>(null);
   const {
     selection,
     pendingSelection,
@@ -1146,6 +1154,7 @@ export default function App() {
     adoptSelection,
   } = useSelection(proseRef as RefObject<HTMLElement | null>, escapeOwnedElsewhereRef, {
     replaceLocked: replaceLockedRef,
+    clickAwayLocked: clickAwayLockedRef,
   });
 
   // Mirrors cleanMarkdown for callbacks that must stay stable: the marker-free
@@ -2162,6 +2171,31 @@ export default function App() {
     sessionSetAside();
     setAutoExpandForm(false);
   }, [sessionSetAside]);
+  // Clicking away from the composer in the reading area (the page, the
+  // margin, the drawer) keeps what was typed as a draft card, the way a new
+  // selection or Escape does. Only once there is a draft: a locked selection
+  // with nothing typed yet stays put. App chrome (tabs, toolbar, sidebars) is
+  // left alone, so leaving the file there still hands the open draft back on
+  // return (#196).
+  const composerHasDraft = draftSession.editingId !== null;
+  clickAwayLockedRef.current = composerHasDraft
+    ? (event) => {
+        const target = event.target as HTMLElement | null;
+        if (!target?.closest?.(READING_AREA_SELECTOR)) return;
+        // A press on a scrollbar lands on the scrolling element itself, past
+        // its content box.
+        if (
+          (target.clientWidth > 0 && event.offsetX >= target.clientWidth) ||
+          (target.clientHeight > 0 && event.offsetY >= target.clientHeight)
+        )
+          return;
+        // Not a press on something that acts on its own click (a link, a
+        // button, a comment or draft highlight): setting aside repaints the
+        // page before the click arrives, which would swallow it.
+        if (target.closest(CLICK_TARGET_SELECTOR)) return;
+        handleComposerSetAside();
+      }
+    : null;
   // The selection the viewer paints and the comment cards act on. Not a
   // draft's whose file changed: the viewer would find the same words
   // somewhere else, and "re-anchor to selection" would move a comment there.

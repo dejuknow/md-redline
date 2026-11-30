@@ -815,14 +815,11 @@ export function CommentForm({
             )}
           </div>
         )}
-        {/* The buttons never shrink, so nothing pushes Comment out of the form.
-            With Discard in the row there is no room for the shortcut hint. */}
+        {/* The buttons never shrink, so nothing pushes Comment out of the form. */}
         <div className="flex items-center justify-between gap-2 mt-2">
           <div className="flex items-center gap-2 min-w-0">
             {/* Comment is off until the selection changes, so its shortcut is too. */}
-            {!anchorFailed && !onDiscard && (
-              <span className="text-xs text-content-muted">{modLabel}+Enter</span>
-            )}
+            {!anchorFailed && <span className="text-xs text-content-muted">{modLabel}+Enter</span>}
             {/* A template click replaces the text, so it would overwrite the draft. */}
             {!anchorFailed && (
               <button
@@ -851,25 +848,26 @@ export function CommentForm({
               </button>
             )}
           </div>
-          <div
-            data-comment-form-actions
-            className={`flex shrink-0 ${onDiscard ? 'gap-1' : 'gap-2'}`}
-          >
-            {onDiscard && (
+          <div data-comment-form-actions className="flex shrink-0 gap-2">
+            {/* One way out, named for what it does: Cancel closes a form with
+                nothing kept yet; once there is a draft, Discard deletes it
+                (with Undo). Clicking away, Escape or a new selection keeps it. */}
+            {onDiscard ? (
               <button
                 onClick={onDiscard}
                 aria-label="Discard draft"
-                className="text-xs px-2 py-1.5 text-content-secondary hover:bg-tint rounded-md transition-colors"
+                className="text-xs px-3 py-1.5 text-content-secondary hover:bg-tint rounded-md transition-colors"
               >
                 Discard
               </button>
+            ) : (
+              <button
+                onClick={onCancel}
+                className="text-xs px-3 py-1.5 text-content-secondary hover:bg-tint rounded-md transition-colors"
+              >
+                Cancel
+              </button>
             )}
-            <button
-              onClick={onCancel}
-              className={`text-xs ${onDiscard ? 'px-2' : 'px-3'} py-1.5 text-content-secondary hover:bg-tint rounded-md transition-colors`}
-            >
-              Cancel
-            </button>
             <button
               onClick={handleSubmit}
               disabled={!text.trim() || text.length > COMMENT_MAX_LENGTH || anchorFailed}

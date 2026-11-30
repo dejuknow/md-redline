@@ -290,7 +290,7 @@ test.describe('An unsent reply on a comment card', () => {
   });
 });
 
-test('Escape in a card reply leaves an open comment form and its draft alone', async ({ page }) => {
+test('Escape in a card reply leaves a comment draft alone', async ({ page }) => {
   await openBothFiles(page);
   // A new-comment draft on a selection, then a reply on a card.
   await selectText(page, 'login form');
@@ -298,9 +298,11 @@ test('Escape in a card reply leaves an open comment form and its draft alone', a
   await page.getByPlaceholder('Add your comment...').fill('New comment draft');
   await startReply(page, 'Second note', 'A reply to drop');
 
+  // Moving to the card was a click away, so the comment draft is a card now.
   await replyField(page, 'Second note').press('Escape');
   await expect(page.getByPlaceholder('Write a reply...')).toHaveCount(0);
-  await expect(page.getByPlaceholder('Add your comment...')).toHaveValue('New comment draft');
+  // Escape in the reply left that draft as it was.
+  await expect(page.locator('[data-draft-card]', { hasText: 'New comment draft' })).toBeVisible();
 });
 
 test.describe('An unsent edit on a comment card', () => {

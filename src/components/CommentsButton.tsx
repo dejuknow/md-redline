@@ -119,16 +119,20 @@ export function CommentsButton({
           </svg>
           {openCount > 0 && <span className="tabular-nums">{openCount}</span>}
         </button>
-        {draftCount > 0 && (
+        {/* Only while the comments surface is closed: open, its draft cards
+            are already in view. Dashed like the cards themselves. */}
+        {draftCount > 0 && !surfaceVisible && (
           <span
             data-draft-marker
-            className="flex items-center px-1 text-content-muted"
+            className="flex items-center pr-1.5 text-content-muted"
             title={draftCountLabel}
           >
             <span
-              className="w-1.5 h-1.5 rounded-full border border-dashed border-current"
+              className="min-w-[16px] h-4 px-1 rounded-full border border-dashed border-current text-[11px] leading-none flex items-center justify-center tabular-nums"
               aria-hidden="true"
-            />
+            >
+              {draftCount}
+            </span>
             <span className="sr-only">{draftCountLabel}</span>
           </span>
         )}

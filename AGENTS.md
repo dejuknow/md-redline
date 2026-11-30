@@ -1493,7 +1493,18 @@ record's comment id is minted then, so a post is recognizable later.
   `CommentForm`) and focus returns to the document. On an empty composer or an
   untouched prefill it behaves as before (see the template rule above). An
   Escape an overlay owns closes the overlay first and leaves the draft alone
-  (#100). **Cancel** keeps a draft too. Only **Discard** throws one away.
+  (#100).
+- **A click away** in the reading area (the page, the margin rail, the drawer)
+  sets a draft aside too, through `useSelection`'s `clickAwayLocked`: a plain
+  mouse click that selects nothing while the composer holds a draft. Not a
+  press on something that acts on its own click (a link, a button, a comment
+  or draft highlight, the diagram expand button; `CLICK_TARGET_SELECTOR` in
+  `App.tsx`), since the set-aside repaints the page before that click would
+  land. Clicks on app chrome (tabs, toolbar, sidebars) are left alone, so
+  leaving the file there still hands the open draft back on return.
+- **One way out of the form.** Before there is a draft the form shows
+  **Cancel**, which closes it. Once there is one, **Discard** (with Undo)
+  stands in its place; nothing in the form throws text away silently.
 - **Leaving the file** (a tab switch, closing the tab, the raw view by any
   route) keeps the draft open in the composer and remembers it; coming back to
   that file in the rendered view opens it in the composer again, at its
@@ -1552,9 +1563,11 @@ rail, the raw view, the diff overlay) drafts are a `Drafts (N)` section above
 the comments, outside the status filter and the search. Each row quotes its
 passage on one line (`showQuote` on `DraftCard`), since no highlight sits
 beside it. A row's Resume leaves the raw view first (`Resume in rendered
-view`). The comments button shows a
-separate dashed dot when the file has drafts (title `1 unsent draft` / `N
-unsent drafts`), never in the open count. The dot counts
+view`). The comments button shows the
+number of drafts in a small dashed pill beside the open count (title
+`1 unsent draft` / `N unsent drafts`), never in the open count, and only
+while the comments surface is closed: open, the draft cards are in view. The
+pill counts
 `DraftSession.draftCount`: every draft of the file except one whose post is
 waiting on its save (its comment is already in the content and counts as a
 comment), plus the one open in the composer while the composer holds text.

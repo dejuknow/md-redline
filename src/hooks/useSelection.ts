@@ -61,9 +61,20 @@ export function useSelection(
      * replacement arrives unlocked: the caller locks it if it wants it locked.
      */
     replaceLocked?: React.RefObject<((next: SelectionInfo) => boolean) | null>;
+    /**
+     * Told when a plain primary click (one that selects nothing, started and
+     * ended outside the comment form) lands while the selection is locked:
+     * the reader clicked away from an open composer. The caller decides what
+     * that means, such as setting a typed comment aside. Not for a press on
+     * the selection itself (how its context menu opens), a right or middle
+     * click, a drag that began in the form, or a press that left text
+     * selected anywhere (copying from a comment card).
+     */
+    clickAwayLocked?: React.RefObject<((event: MouseEvent) => void) | null>;
   },
 ) {
   const replaceLockedRef = options?.replaceLocked;
+  const clickAwayLockedRef = options?.clickAwayLocked;
   const [selection, setSelection] = useState<SelectionInfo | null>(null);
   // Selections made by touch or pen are captured here instead of opening the
   // comment form directly. Native selection-handle drags happen in browser
@@ -295,7 +306,18 @@ export function useSelection(
       // carries over only for the multi-click continuation, whose composer does
       // not remount, so nothing would lock it again. A replacement through
       // replaceLocked arrives unlocked.
-      if (lockedRef.current && !info) return;
+      if (lockedRef.current && !info) {
+        // A click away from an open composer rather than a new selection.
+        const plainClick =
+          e.button === 0 &&
+          !isSecondaryClick(e) &&
+          !pointerInPreserved &&
+          window.getSelection()?.isCollapsed !== false;
+        if (replacing && plainClick && !(e.target as Element)?.closest?.(SELECTION_MARK_SELECTOR)) {
+          clickAwayLockedRef?.current?.(e);
+        }
+        return;
+      }
       // Asked after the range is resolved, so nothing can repaint it first, and
       // before the commit, so the caller still sees the old selection.
       if (replacing) {
@@ -526,7 +548,14 @@ export function useSelection(
       document.removeEventListener('selectionchange', handleSelectionChange);
       clearTimeout(selectionDebounce);
     };
-  }, [containerRef, commitSelection, capturePending, escapeOwnedElsewhere, replaceLockedRef]);
+  }, [
+    containerRef,
+    commitSelection,
+    capturePending,
+    escapeOwnedElsewhere,
+    replaceLockedRef,
+    clickAwayLockedRef,
+  ]);
 
   return {
     selection,
