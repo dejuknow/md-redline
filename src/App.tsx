@@ -193,6 +193,8 @@ const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/.test(na
 const modKey = isMac ? '\u2318' : 'Ctrl';
 const prevTabShortcut = isMac ? '\u2318\u21e7[' : 'Ctrl+Shift+[';
 const nextTabShortcut = isMac ? '\u2318\u21e7]' : 'Ctrl+Shift+]';
+const moveTabLeftShortcut = isMac ? '\u2325\u2318\u21e7[' : 'Ctrl+Alt+Shift+[';
+const moveTabRightShortcut = isMac ? '\u2325\u2318\u21e7]' : 'Ctrl+Alt+Shift+]';
 // New Tab, Close Tab and Reopen Closed Tab are bound only by the desktop app
 // (browsers keep these keys for their own tabs), so the palette shows their
 // keys only there.
@@ -258,6 +260,7 @@ export default function App() {
     canReopenClosedTab,
     hasClosedTab,
     switchTab,
+    moveTab,
     saveFile,
     noteOwnWrite,
     getSaveState,
@@ -733,6 +736,18 @@ export default function App() {
       switchTab(tabs[nextIndex].filePath);
     },
     [tabs, activeFilePath, switchTab],
+  );
+
+  // Move the active tab one place left or right. Stops at the ends rather than
+  // wrapping: a tab that jumps to the far end looks lost.
+  const moveActiveTabBy = useCallback(
+    (offset: number) => {
+      if (!activeFilePath) return;
+      const index = tabs.findIndex((tab) => tab.filePath === activeFilePath);
+      if (index === -1) return;
+      moveTab(activeFilePath, index + offset);
+    },
+    [tabs, activeFilePath, moveTab],
   );
 
   // Text search state
@@ -3183,6 +3198,13 @@ export default function App() {
         (target.closest('[data-comment-form]') !== null ||
           target.closest('[data-card-editor]') !== null);
       if (mod && e.shiftKey && (!isInput || inCommentDraft) && activeModal !== 'commandPalette') {
+        // With Alt too, the same keys move the tab instead of leaving it.
+        if (e.altKey && (e.code === 'BracketLeft' || e.code === 'BracketRight')) {
+          e.preventDefault();
+          moveActiveTabBy(e.code === 'BracketLeft' ? -1 : 1);
+          return;
+        }
+
         if (e.code === 'BracketLeft') {
           e.preventDefault();
           switchTabByOffset(-1);
@@ -3308,6 +3330,7 @@ export default function App() {
     toggleOutlinePane,
     openFilePicker,
     switchTabByOffset,
+    moveActiveTabBy,
     showSearch,
     setActiveModal,
     setSearchFocusTrigger,
@@ -3423,6 +3446,24 @@ export default function App() {
         onExecute: () => closeTab(activeFilePath),
       });
     }
+    if (activeFilePath && tabs.length > 1) {
+      cmds.push(
+        {
+          id: 'move-tab-left',
+          label: 'Move tab left',
+          shortcut: moveTabLeftShortcut,
+          section: 'Tabs',
+          onExecute: () => moveActiveTabBy(-1),
+        },
+        {
+          id: 'move-tab-right',
+          label: 'Move tab right',
+          shortcut: moveTabRightShortcut,
+          section: 'Tabs',
+          onExecute: () => moveActiveTabBy(1),
+        },
+      );
+    }
     if (canReopenClosedTab) {
       cmds.push({
         id: 'reopen-closed-tab',
@@ -3439,6 +3480,8 @@ export default function App() {
     handleJumpToNext,
     handleJumpToPrev,
     switchTabByOffset,
+    moveActiveTabBy,
+    tabs.length,
     setActiveModal,
     setSearchFocusTrigger,
     openFilePicker,
@@ -4281,6 +4324,7 @@ export default function App() {
                       onSwitchTab={switchTab}
                       onCloseTab={closeTab}
                       onOpenFile={openFilePicker}
+                      onMoveTab={moveTab}
                       onTabContextMenu={handleTabContextMenu}
                     />
                   }

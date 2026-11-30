@@ -44,6 +44,8 @@ export default defineConfig({
         'copy-as-markdown.spec.ts',
         'highlight-seam.spec.ts',
         'handoff-clipboard.spec.ts',
+        // Tab dragging: the desktop app draws its strip in WebKit.
+        'tab-reorder.spec.ts',
       ],
     },
   ],
