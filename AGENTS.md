@@ -93,7 +93,7 @@ An optional MCP stdio server lets AI agents request human review and wait for fe
 - `src/components/FileOpener.tsx`: the `Cmd+O` opener: a System file picker row, then recent files filtered by name or path (most recent first). A typed path (`/`, `~/`, `./`, `../`, a drive letter or a UNC prefix) opens directly on Enter. Otherwise every edit to the query re-selects: the first matching recent file when there is one, so Enter opens it, or the System file picker row when the query is empty or matches nothing. Arrow keys and the mouse move selection until the next edit
 - `src/components/Tooltip.tsx`: portal-based tooltip with snappy delay + scrubbing grace period
 - `src/hooks/useComments.ts`: comment actions, handoff prompt generation, workflow logic
-- `src/hooks/useCommentDrafts.ts`: one unsent comment draft per file, set aside on a tab or view switch and handed back on return
+- `src/hooks/useDraftSession.ts`: any number of unsent comment drafts per file: set aside on a new selection, Escape or a tab or view switch, resumed, posted, discarded and retargeted (see Unsent comment drafts); `src/hooks/useDraftStore.ts` keeps them on disk through `/api/comment-drafts`, `src/components/DraftCard.tsx` is the draft card, and `src/hooks/useCommentDrafts.ts` records which document the committed selection was made on
 - `src/hooks/useCardDrafts.ts`: unsent reply and edit drafts on comment cards, and each file's open card editor, kept per file across tab and view switches; `src/contexts/CardDraftsContext.tsx` hands them to the cards and their surfaces, and `src/components/CardDraftNotice.tsx` offers a draft whose card cannot take it back
 - `src/hooks/useReviewSession.ts`: polling and heartbeat for active review sessions
 - `src/lib/agent-notifications.ts`: the desktop app's agent notifications (#244): what counts as an event, batching, dedupe and wording (see Desktop shell hooks)
@@ -243,6 +243,24 @@ deliberately. It is idempotent self-healing
 triggered by server-side session state, the caller cannot direct what it writes,
 and it only ever removes a stale flag. The rule above is about writes a caller
 chooses, not about every byte that can reach disk during a request.
+
+**Comment drafts** (`server/routes/comment-drafts.ts`, store in
+`server/comment-drafts.ts`; see Unsent comment drafts)
+
+- `GET /api/comment-drafts?path=&path=`: the stored drafts of the given files,
+  `{ drafts, skipped }`. Each path goes through the same folder trust check as
+  `GET /api/file` and is matched by its canonical path; a refused or missing
+  path is listed in `skipped` without hiding the others' drafts.
+- `PUT /api/comment-drafts/:id`: create or update one draft (the whole
+  `StoredDraft` as the body). `{ applied, draft }`: `applied: false` when the
+  stored revision is equal or newer, or a tombstone blocks it (then `draft` is
+  the stored record, or null). 400 for an id not starting `draft:`, a malformed
+  body, or a body id other than the URL's; 403 for an untrusted path; 409 when
+  the draft is stored under another file (a draft never moves files).
+- `POST /api/comment-drafts/:id/delete`: `{ file, rev }`, leaves a tombstone
+  and returns `{ ok, rev }` with the tombstone's revision, which a later undo
+  writes above. Same 400, 403 and 409 rules. POST rather than DELETE, so the
+  Content-Type guard covers it.
 
 **Review sessions**
 
@@ -1416,120 +1434,200 @@ changes or the text returns to the file, the quoted anchor gets a danger border,
 the templates, their toggle and the shortcut hint hide (a template click would
 overwrite the draft), and the alert (linked to the textarea by
 `aria-describedby`) tells the reader to copy the draft, cancel, and select
-nearby text. A locked composer ignores new drags, so cancelling is the only way
-to reselect.
+nearby text. Selecting new text while the composer holds a typed draft sets
+the draft aside as a card (see Unsent comment drafts) rather than being
+ignored.
 
 ### Unsent comment drafts
 
-A draft the reader has typed and not posted survives leaving its document
-(#196). `useCommentDrafts` (`src/hooks/useCommentDrafts.ts`) keeps one per file:
-the text, whether it is an untouched template prefill, and the `SelectionInfo`
-it was written on. The form still owns the text while it is open and reports it
-upward through `onDraftChange`. The store only holds a draft while its form
-cannot show.
+A comment the reader has typed and not posted is a draft, and a file can have
+any number of them, the way Google Docs keeps unfinished comments in the
+margin. Drafts never go into the markdown file and never reach an agent (MCP,
+Hand off). They never count as comments anywhere comments are counted: tab
+badges, the comments button's open count, Hand off's count, the density
+strip, `missingAnchors`, N/J and P/K navigation, `activeCommentId`. Draft ids
+are `draft:<uuid>`, checked with `isDraftId` wherever ids mix.
 
-- **Set aside** when the file's rendered view goes away: a tab switch, closing
-  the tab, or the raw view by either route (the tab strip's rendered/raw control,
-  or its View menu when the strip is narrow, and the palette command). `App` passes the hook `surfaceFile`, which is the active file while
-  it is loaded and in the rendered view, and the hook acts when that changes.
-  It also clears the selection there, which the tab-switch effect and the
-  raw view control used to do themselves, because the draft has to be read
-  before the selection goes. Do not clear the selection in the same handler
-  that switches tab or view, or the hook finds nothing to keep.
-- **Handed back** when that file is on screen in the rendered view again. The
-  selection is committed and locked through `adoptSelection`, `MarkdownViewer`
-  repaints the highlight, and `CommentForm` mounts on the text
-  (`initialDraft`) with the caret at its end. An open overlay keeps the
-  keyboard and the form takes focus when it closes, as in #100. `App` keys the
-  form on the hook's `formKey`, because the form of the file being left can
-  still be mounted when another file's draft comes back. A file opened again
-  waits for its first load to finish. The rendered view counts with the diff
-  overlay on, as it does for any open form: the form comes back over the diff,
-  which paints no selection highlight. That is the usual way back from the
-  raw view, which turns the overlay on when there are changes.
-  Unchanged, the draft is postable there as before; changed, it is not (below).
-- **If the file changed meanwhile**, the draft comes back in the failed-submit
-  state above, with its text, and the reader selects again. A draft is
-  postable only on the markdown its selection was made on. After any change,
-  even one far from the selected words, the selection's offset and context may
-  point at other words, or at a copy of the same words the reader never chose,
-  and nothing on the page can prove which. An earlier version found the
-  selection again by its exact surrounding text and was dropped: an identical
-  paragraph elsewhere passes for one that was deleted, and a source edit can
-  leave the rendered page byte-identical.
-  - "The markdown" is `cleanMarkdown`, the file without its comment markers,
-    together with the rendered `html` made from it, which also changes with
-    render settings (HTML comments shown or hidden) that move the page text the
-    selection's offset and context were read from. An agent commenting,
-    replying or resolving elsewhere in the file changes neither, so it does not
-    count as a change.
-  - It is read when the selection is made (or, for a pending touch or pen
-    selection, when the form first reports it), not when the reader leaves, so
-    an edit that lands while the form is still open counts too.
-  - While a draft handed back is open, a change makes it not postable from
-    then on, and the file going back to exactly what it was makes it postable
-    again.
-  - **A form that never left gets the same check (#212).** Any committed
-    selection is judged against the markdown and view it was made on, so an
-    edit landing while the reader types makes it not postable too, and the
-    file going back makes it postable again. Without this, an open form kept
-    Comment available after an edit and placement only checked that the words
-    still existed somewhere, so it could post on another copy of them. A
-    selection made after the edit is placed as usual. With nothing typed, the
-    form collapses to the status pill, which then gives the same reason
-    ("The file changed since you selected this text." / "Select it again to
-    comment."); with a draft, the form stays and goes straight to the
-    failed state with that reason, Comment off, as a draft handed back does,
-    and comes back if the file returns to what it was. Selecting the same words
-    again reopens a quick-comment form; the file merely going back does not, so
-    focus stays where the reader put it.
-  - A selection made in the diff overlay counts as changed whenever the
-    plain viewer shows the file instead: its offset and context were read over
-    the diff's text, deleted blocks included, and point elsewhere in the plain
-    text. Over the diff again it is postable. A selection made in the plain
-    viewer still comes back postable over the diff, as before.
-  - The alert says why, rather than the #191 copy, which blames symbols in the
-    selected text: "The file changed since you selected this text." or "This
-    text was selected in the diff view." (`unplaceableReason`, passed as
-    `failedReason` to `CommentForm`, whose status pill uses it too).
-  - A draft whose submit had already failed (#191) comes back failed whatever
-    the file says now: the form reports `failed` with its text.
-  - Not postable means `selectionUnplaceable`: the selection is neither painted
-    nor offered to "re-anchor to selection", since the viewer would find the
-    words somewhere else, and `App` refuses its submit. Submit also checks the
-    file's current source (`rawMarkdownRef`, through the same `draftDocKey`)
-    against what the selection was made on (`selectionDoc`), since a file-watcher update can
-    reach the source before the screen.
-  - The commit that switches files renders before the selection is cleared,
-    with the outgoing file's selection still committed. The hook tracks which
-    file the committed selection was made in (`selectionStale`), and for that
-    commit `App` renders no form, paints no selection and refuses a submit.
-  - A file that fails to load when opened again gets the failed state, so the
-    text can still be copied.
-  - Known limits. A draft on an unchanged file comes back at the screen
-    position it was left at. In the failed state the only way to a new
-    selection is the #191 one: copy the text, Cancel, select again, paste. On an
-    unchanged file, posting still goes through the usual anchor search over the
-    source, which can choose a different copy where the rendered text and the
-    source disagree (a table cell, HTML the renderer strips). That is true of
-    every comment, not only drafts, and is tracked as its own issue, with a
-    selection made on deleted text in the diff overlay, which the same search
-    can post on a surviving copy.
+The pieces:
+
+- `src/lib/comment-drafts.ts`: the `StoredDraft` record (id, the comment id it
+  will post as, file, author, text, `prefillPristine`, `failed`, the selection's
+  text, offset and context, `underDiff`, `docHash`, `rev`, timestamps), the
+  fingerprint hash (`hashDocKey`), `isMeaningfulDraftText`, `draftStaleReason`
+  and `draftPostBlocker`.
+- `src/hooks/useDraftStore.ts`: the drafts of every open tab, loaded from the
+  server when a tab opens and written back per draft (see Storage below).
+- `src/hooks/useDraftSession.ts`: binds the one floating composer to at most
+  one draft at a time, and owns set aside, resume, post, discard and
+  retargeting. Its `views` (one `DraftView` per draft of the active file:
+  stale reason, editing, retargeting, `waitingForSave`) feed every surface.
+- `src/hooks/useCommentDrafts.ts`: records which markdown and view the
+  committed selection was made on (`selectionDoc`, `selectionStale`), which
+  the stale rule and the composer's own submit check read.
+- `src/components/DraftCard.tsx`: the card, used in the margin, the List
+  density and the drawer. `src/hooks/usePaintedDrafts.ts`: the drafts the
+  viewer paints.
+
+**Writing and setting aside.** The composer opens as it always did (pill,
+quick comment, templates, `Cmd+Enter`, `Cmd+Shift+M`). It becomes a draft
+record on its first meaningful text (`isMeaningfulDraftText`: non-blank and
+not an untouched template prefill; a prefill the reader edited counts, even
+back to its original words), and every change after is written to it. The
+record's comment id is minted then, so a post is recognizable later.
+
+- **A new selection** while the composer holds a draft sets it aside: the
+  draft stays at its own passage, and the new selection gets a fresh pill (or
+  an expanded composer under quick comment). `useSelection` takes a
+  `replaceLocked` callback: a press that resolves to new text while the
+  selection is locked asks it first, after the new range is resolved (so no
+  repaint can collapse it) and before the commit (so the session still sees
+  the old selection and stores it under its own id). The replacement arrives
+  unlocked and the remounted composer locks it. A mouse drag, a double- or
+  triple-click and a touch or pen selection all take this path. An empty
+  composer or an untouched prefill keeps no draft and simply closes.
+- **Escape** on a composer with a draft sets it aside (`onSetAside` on
+  `CommentForm`) and focus returns to the document. On an empty composer or an
+  untouched prefill it behaves as before (see the template rule above). An
+  Escape an overlay owns closes the overlay first and leaves the draft alone
+  (#100). **Cancel** keeps a draft too. Only **Discard** throws one away.
+- **Leaving the file** (a tab switch, closing the tab, the raw view by any
+  route) keeps the draft open in the composer and remembers it; coming back to
+  that file in the rendered view opens it in the composer again, at its
+  passage, caret at the end, when it can still post there. Otherwise it comes
+  back as a card. Do not clear the selection in the same handler that switches
+  tab or view: the session reads the composer before the selection goes.
+- **Discard** (on a card, or in the composer while it holds a draft) removes
+  the record and offers undo through the shared undo slot (kind
+  `draft-discard`, `useDraftDiscardUndo`): a "Draft discarded." toast with
+  Undo, or `Cmd+Z`. The slot stays single, so a discard replaces any pending
+  undo, as a delete does. An undone discard is written back with a newer
+  revision and judged against the file like any restored draft, so it can
+  come back stale. Closing a composer whose text was emptied, or replaced by an
+  untouched template, goes the same way as a Discard, undo included.
+
+**Cards.** In the Anchored density a draft not open in the composer is a
+`DraftCard` in the rail, placed and collision-resolved with the comment cards
+(`useMarginLayout` takes both). The card is muted and dashed, with a `Draft`
+label and the author byline (never hidden), the first three lines of text,
+`Post` and `Discard` (accessible names `Post draft` and `Discard draft`). The
+body is a button named `Resume draft`: it opens the composer on the draft at
+its passage, and the card hides while it is open. Clicking a draft's highlight
+does the same (`onDraftClick`). A disabled Post explains itself in its title:
+`Select new text to post this draft`, `Waiting for the file to save`, `Write
+something to post`, `Too long to post (limit N)`.
+
+The passage gets a draft highlight, `mark.comment-highlight-draft` (lighter
+than a comment's, dashed, never `comment-highlight-active`), painted in the
+same pass as comments and after them. Its mark carries the draft id in
+`data-comment-ids` so `measureAnchorTopsWithin` can place the card; a Mermaid
+label takes it in `data-draft-ids` instead, beside the label's comment ids.
+A draft paints only at its recorded occurrence (offset and context, never the
+first match), so a draft on the second copy of repeated words highlights that
+copy; one that cannot be placed there is reported in `unpaintedDraftIds` and
+its card goes to the orphan stack. A draft open in the composer, a stale one,
+and one whose post is waiting on its save do not paint.
+
+On a file with no comments the rail's gutter is normally collapsed, and the
+first card would open it and rewrap the prose. So the gutter opens as the
+composer expands (`onExpandedChange`, App's `gutterHeld`), not when only the
+pill shows, and stays open until the file is switched, even if the composer
+closes with nothing kept. That is the one reflow, at the moment the reader
+starts writing; setting the draft aside moves nothing. The comments toggle
+treats a held gutter like `emptyRailRequested`: one click closes it.
+
+**Elsewhere.** In the List density, in the drawer (a window too narrow for the
+rail, the raw view, the diff overlay) drafts are a `Drafts (N)` section above
+the comments, outside the status filter and the search. A row's Resume leaves
+the raw view first (`Resume in rendered view`). The comments button shows a
+separate dashed dot when the file has drafts (title `1 unsent draft` / `N
+unsent drafts`), never in the open count. Hand off sends posted comments only;
+when the handed-off files have drafts (stale ones included) its toast ends
+with `1 draft not included.` / `N drafts not included.` and the hand off goes
+ahead. The Mermaid fullscreen view's own form is not covered.
+
+**Stale drafts.** A draft is postable only on the markdown its selection was
+made on (#196, #212). Each draft stores a fingerprint, `docHash`: a hash of
+`draftDocKey(cleanMarkdown, html)`, the file without its comment markers plus
+the page rendered from it (which also changes with render settings such as
+showing HTML comments). After any change, even one far from the selected
+words, the offset and context may point at other words or at a copy the reader
+never chose, and nothing on the page can prove which. An earlier version
+re-found the selection by its surrounding text and was dropped: an identical
+paragraph elsewhere passes for one that was deleted.
+
+- A draft whose fingerprint differs from the file's now is stale
+  (`'changed'`). One made in the diff overlay is stale (`'diff'`) whenever the
+  plain viewer shows the file, since its offset was read over the diff's text,
+  deleted blocks included; over the diff again it is fine.
+- A stale draft never paints, even where its words still appear. Its card sits
+  in the orphan stack with its passage quoted, `Select new text`, and Post off.
+  Resuming it starts the same retargeting.
+- **Select new text** puts the card in retargeting (`Select the text this
+draft is about`, with Cancel; Escape cancels too unless an overlay owns it).
+  The next selection becomes the draft's passage, with a new fingerprint, and
+  the composer opens on it with the text. Cancelling leaves it stale.
+- Comments being added, resolved or replied to change neither part of the key,
+  so posting one draft never makes its siblings stale.
+- The composer applies the same rule to a selection with nothing stored yet:
+  an edit landing while the reader types makes it not postable (the inline
+  alert says "The file changed since you selected this text." or "This text
+  was selected in the diff view."), and the file going back makes it postable
+  again. Submit also checks the file's current source (`rawMarkdownRef`,
+  through `draftDocKey`) against `selectionDoc`, since a file-watcher update
+  can reach the source before the screen.
+- The commit that switches files renders before the selection is cleared,
+  with the outgoing file's selection still committed. `useCommentDrafts`
+  tracks which file it was made in (`selectionStale`), and for that commit
+  `App` renders no composer, paints no selection and refuses a submit.
+
+**Posting.** Post from a card and submit from the composer run the same checks
+(`draftPostBlocker`: stale, `failed`, empty, too long; then the source's
+fingerprint; then that its comment id is not already in the tab's content) and
+post through `handleAddComment` with the draft's comment id. A card post
+leaves an open composer and its selection alone and takes no focus. The draft
+is hidden while its save is in flight and removed only once the save carrying
+its comment has landed (`'saved'`). A save that fails or conflicts (409) brings
+the draft back marked `failed`: while its comment still sits in the tab's
+unsaved content, Post waits on the save; after a reload without the comment,
+it needs Select new text. A draft whose comment id is already in the file
+(the save went through but the answer, or the draft's delete, was lost) is
+dropped when the file loads instead of posting twice. A post whose anchor
+cannot be placed marks the draft `failed` with the toast "Couldn't anchor that
+draft. It is still in the margin." Posting goes through the usual anchor
+search over the source, which can pick another copy where the rendered text
+and the source disagree (a table cell, HTML the renderer strips); that is true
+of every comment and is tracked as its own issue.
+
+**Storage.** Drafts are kept in `~/.md-redline/drafts.json` (under
+`MD_REDLINE_HOME` when set; `server/comment-drafts.ts`), created with mode
+0600, keyed by draft id, each with the canonical path the server resolves its
+file to, so a symlink or another spelling of a path shares one set. Every
+write is a read-modify-write of the fresh file under the same cross-process
+lock preferences use (`bin/file-lock.js`), since two servers can share the
+home directory. A higher `rev` wins; an equal or older one is not applied. A
+delete leaves a tombstone (id and rev) for a day, so a delayed older write
+cannot bring a discarded draft back. A corrupt file is moved aside and
+replaced. There is no expiry: a draft is deleted only by Discard or once its
+comment is in the file and saved. A draft whose file is gone or no longer
+trusted stays on disk and shows again when the file can be opened.
+
+`useDraftStore` debounces typing (300 ms) and writes at once on set aside,
+post and discard. A failed write retries after 1, 2 and 4 seconds, then every
+10; after three failures in a row the page shows `Drafts aren't being saved.
+Retrying.` (`DraftSaveNotice`). A write the server refuses (400, 403, 409) is
+not retried. `pagehide` flushes pending writes with `keepalive` requests. The
+desktop app holds its first quit (`RunEvent::ExitRequested` in `main.rs`) and
+calls `window.__mdrFlushDrafts`, then polls `window.__mdrDraftsPending` until
+nothing is left or 1.5 seconds pass, so Cmd+Q right after typing keeps the
+draft. Drafts load per open tab when it opens; the stale check runs once the
+file's text is ready. The browser and the desktop app read the same store, so
+a draft started in one shows in the other.
 
 The tab shortcut (`Cmd+Shift+[` / `]`) works from inside the comment form's
 field and a comment card's reply and edit fields (`data-card-editor`), the
-text fields it is not ignored in. A draft handed back takes the keyboard, so
+text fields it is not ignored in. A draft handed back to the composer takes the keyboard, so
 cycling would otherwise stop at the first tab holding one, and the draft is
 safe across the switch.
-
-Only a form with text in it is kept. An empty form or a pill just closes, as
-before. Cancel, Escape and posting discard the draft for good. The store trusts
-the form's last report only while its selection is still the committed one,
-since all three clear the selection and tell nobody else.
-
-Drafts live in memory. Closing a tab keeps its draft, so opening the file again
-brings it back, and a page reload drops them all. The Mermaid fullscreen view's
-own form is not covered.
 
 ### Unsent replies and edits on comment cards
 
@@ -1684,18 +1782,19 @@ until keyup. Asking what handlers did instead (`defaultPrevented`) missed the
 palette, the drawer and held keys. Before this, the Escape that closed Settings,
 search, the palette, the drawer or a context menu also dropped the selection
 and discarded an expanded draft. The draft also ignores an auto-repeated
-Escape, so a held key that closed an overlay does not carry on into cancelling
-the draft once focus comes back to it. One Escape per layer: the first closes
+Escape, so a held key that closed an overlay does not carry on into setting
+the draft aside once focus comes back to it. One Escape per layer: the first closes
 the overlay or menu, a second clears the selection.
 
 Two more rules on that keyup. An Escape that goes down in the comment form's
 field, or in a comment card's reply or edit field (`data-card-editor`, #213),
-is that field's: it acts on keydown (clearing an untouched template, or
-cancelling), and the keyup clearing too closed the form a template had just
-been cleared from. And the release clears nothing if a selection was handed
-in from outside while the key was down (`useSelection` counts
-`adoptSelection` calls), so a held Escape that cancelled one file's form and
-was released after a tab switch leaves the draft handed back there (#196). It
+is that field's: it acts on keydown (clearing an untouched template, setting
+a typed draft aside, or cancelling), and the keyup clearing too closed the
+form a template had just been cleared from. And the release clears nothing if
+a selection was handed in from outside while the key was down (`useSelection`
+counts `adoptSelection` calls), so a held Escape that set one file's draft
+aside and was released after a tab switch leaves the draft handed back there
+(#196). It
 counts only those, not every selection write, so a touch selection that
 settles while the key is down is still cleared. A fresh press starts both over, and so does the window
 losing focus, so a release that went to another window does not swallow the
@@ -1710,9 +1809,11 @@ there, one step further along a path the reader is already on.
 
 **A menu resolved from a live range carries that range's text** (`liveText` on
 `ViewerContextMenuInfo`), and the consumer refuses when it does not match the
-committed selection. While a selection is locked a fresh drag never reaches the
-app, so the two hold different text, and a menu built from the committed one
-would sit over one passage while every item acted on another.
+committed selection. A fresh drag over a locked selection now replaces it (see
+Unsent comment drafts), but a range moved without a release (assistive tech, an
+extension, a script) still leaves the two holding different text, and a menu
+built from the committed one would sit over one passage while every item acted
+on another.
 
 **Shift+right-click** returns before every branch, so the browser's own menu is
 never suppressed. That matches what the chord already means in Chrome on
@@ -3110,38 +3211,39 @@ stable. The active tab's top lines up with the sidebar's, with or without a revi
 
 ### Keyboard shortcuts
 
-| Keys                          | Action                                                                                |
-| ----------------------------- | ------------------------------------------------------------------------------------- |
-| `E`                           | Toggle inline edit mode (rendered view)                                               |
-| `N` / `J`                     | Next comment                                                                          |
-| `P` / `K`                     | Previous comment                                                                      |
-| `Cmd+Enter`                   | Start commenting on selection (or commit the open block when editing)                 |
-| `Cmd+Shift+M`                 | Lock selection for commenting                                                         |
-| `D`                           | Delete active comment (undo from the toast or `Cmd+Z` while the file is unchanged)    |
-| `Cmd+Z`                       | Undo what the last Undo toast offered: a delete or a diff reset (outside text fields) |
-| `A` / `X`                     | Resolve active comment                                                                |
-| `U`                           | Reopen active comment                                                                 |
-| `Cmd+F`                       | Find in document                                                                      |
-| `Cmd+K`                       | Command palette                                                                       |
-| `Cmd+\`                       | Toggle comments rail (drawer when the rail can't fit)                                 |
-| `Cmd+B`                       | Toggle file explorer                                                                  |
-| `Cmd+Shift+O`                 | Toggle document outline                                                               |
-| `Cmd+.`                       | Toggle focus mode                                                                     |
-| `Cmd+O`                       | Open file                                                                             |
-| `Cmd+,`                       | Open settings                                                                         |
-| `Cmd+Shift+[` / `]`           | Previous / next tab (outside text fields, and from the comment form's field)          |
-| `Cmd+Alt+Shift+[` / `]`       | Move the active tab left / right (same fields as above)                               |
-| `Cmd+T`                       | New tab: the file picker (desktop app only)                                           |
-| `Cmd+W`                       | Close tab, or the overlay on top of it (desktop app only)                             |
-| `Cmd+Shift+T`                 | Reopen closed tab (desktop app only)                                                  |
-| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab (desktop app only)                                                |
-| `Cmd+1`-`Cmd+8` / `Cmd+9`     | Go to that tab / the last tab (desktop app only; `Ctrl+` on Windows and Linux)        |
-| `Cmd+=` / `Cmd+-` / `Cmd+0`   | Zoom in / out / actual size, 125% (macOS desktop app only)                            |
-| `?`                           | Keyboard shortcuts help                                                               |
-| `Esc`                         | Close fullscreen modal (Mermaid diagrams)                                             |
-| `+` / `-`                     | Zoom in / out (Mermaid fullscreen)                                                    |
-| `0`                           | Fit to screen (Mermaid fullscreen)                                                    |
-| Arrow keys                    | Pan diagram (Mermaid fullscreen)                                                      |
+| Keys                          | Action                                                                             |
+| ----------------------------- | ---------------------------------------------------------------------------------- |
+| `E`                           | Toggle inline edit mode (rendered view)                                            |
+| `N` / `J`                     | Next comment                                                                       |
+| `P` / `K`                     | Previous comment                                                                   |
+| `Cmd+Enter`                   | Start commenting on selection (or commit the open block when editing)              |
+| `Cmd+Shift+M`                 | Lock selection for commenting                                                      |
+| `D`                           | Delete active comment (undo from the toast or `Cmd+Z` while the file is unchanged) |
+| `Cmd+Z`                       | Undo the last toast's delete, draft discard or diff reset (outside text fields)    |
+| `A` / `X`                     | Resolve active comment                                                             |
+| `U`                           | Reopen active comment                                                              |
+| `Cmd+F`                       | Find in document                                                                   |
+| `Cmd+K`                       | Command palette                                                                    |
+| `Cmd+\`                       | Toggle comments rail (drawer when the rail can't fit)                              |
+| `Cmd+B`                       | Toggle file explorer                                                               |
+| `Cmd+Shift+O`                 | Toggle document outline                                                            |
+| `Cmd+.`                       | Toggle focus mode                                                                  |
+| `Cmd+O`                       | Open file                                                                          |
+| `Cmd+,`                       | Open settings                                                                      |
+| `Cmd+Shift+[` / `]`           | Previous / next tab (outside text fields, and from the comment form's field)       |
+| `Cmd+Alt+Shift+[` / `]`       | Move the active tab left / right (same fields as above)                            |
+| `Cmd+T`                       | New tab: the file picker (desktop app only)                                        |
+| `Cmd+W`                       | Close tab, or the overlay on top of it (desktop app only)                          |
+| `Cmd+Shift+T`                 | Reopen closed tab (desktop app only)                                               |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab (desktop app only)                                             |
+| `Cmd+1`-`Cmd+8` / `Cmd+9`     | Go to that tab / the last tab (desktop app only; `Ctrl+` on Windows and Linux)     |
+| `Cmd+=` / `Cmd+-` / `Cmd+0`   | Zoom in / out / actual size, 125% (macOS desktop app only)                         |
+| `?`                           | Keyboard shortcuts help                                                            |
+| `Esc`                         | Comment form: set a typed comment aside as a draft (an empty form just closes)     |
+| `Esc`                         | Close fullscreen modal (Mermaid diagrams)                                          |
+| `+` / `-`                     | Zoom in / out (Mermaid fullscreen)                                                 |
+| `0`                           | Fit to screen (Mermaid fullscreen)                                                 |
+| Arrow keys                    | Pan diagram (Mermaid fullscreen)                                                   |
 
 ### Settings panel
 
