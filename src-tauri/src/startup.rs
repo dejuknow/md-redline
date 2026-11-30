@@ -55,6 +55,20 @@ pub(crate) fn probe_shell_arg(shell: &str) -> String {
 }
 
 /// Reads the probe markers out of whatever the shell's rc files also printed.
+/// Whether every probe marker has printed in full: each on a line of its
+/// own, ended by a newline. The version line prints last, so until its
+/// newline arrives the version may still be coming.
+pub(crate) fn probe_complete(output: &str) -> bool {
+    let ended = |marker: &str| {
+        output
+            .split_inclusive('\n')
+            .any(|line| line.ends_with('\n') && line.trim_start().starts_with(marker))
+    };
+    ["MDR_PROBE_MDR=", "MDR_PROBE_NODE=", "MDR_PROBE_VERSION="]
+        .into_iter()
+        .all(ended)
+}
+
 pub(crate) fn parse_probe(output: &str) -> Option<Probe> {
     let mut mdr = None;
     let mut node = None;
@@ -328,6 +342,24 @@ mod tests {
             })
         );
         assert_eq!(parse_probe("zsh: command not found: whatever\n"), None);
+    }
+
+    #[test]
+    fn probe_is_complete_once_every_marker_line_has_ended() {
+        let all = "rc noise\nMDR_PROBE_MDR=1\nMDR_PROBE_NODE=1\nMDR_PROBE_VERSION=0.16.0\n";
+        assert!(probe_complete(all));
+        assert!(probe_complete(
+            "MDR_PROBE_MDR=0\nMDR_PROBE_NODE=0\nMDR_PROBE_VERSION=\nmore\n"
+        ));
+        // The version line may still be arriving.
+        assert!(!probe_complete(
+            "MDR_PROBE_MDR=1\nMDR_PROBE_NODE=1\nMDR_PROBE_VERSION=0.1"
+        ));
+        assert!(!probe_complete("MDR_PROBE_MDR=1\nMDR_PROBE_NODE=1\n"));
+        assert!(!probe_complete(
+            "echo MDR_PROBE_MDR=1 MDR_PROBE_NODE=1 MDR_PROBE_VERSION=1\n"
+        ));
+        assert!(!probe_complete(""));
     }
 
     #[test]

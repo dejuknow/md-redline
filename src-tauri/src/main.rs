@@ -1218,7 +1218,9 @@ const PROBE_LIMIT: usize = 64 * 1024;
 /// last PROBE_LIMIT bytes), or `None` when the shell could not start. Bounded
 /// on every side: an rc file that waits on input, prints without end, or
 /// leaves a background child holding stdout cannot hold the caller past
-/// `limit`, and what arrived before then is kept.
+/// `limit`, and what arrived before then is kept. It returns early once the
+/// shell has exited with every probe marker printed, even while a child it
+/// left behind still holds the pipe.
 fn run_probe_with(shell: &str, arg: &str, limit: Duration) -> Option<String> {
     let deadline = Instant::now() + limit;
     let mut command = shell_command(shell, arg);
@@ -1240,7 +1242,22 @@ fn run_probe_with(shell: &str, arg: &str, limit: Duration) -> Option<String> {
             let _ = done_tx.send(());
         });
     }
-    let finished = done_rx.recv_timeout(deadline.saturating_duration_since(Instant::now())).is_ok();
+    let mut finished = false;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match done_rx.recv_timeout(left.min(Duration::from_millis(50))) {
+            Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                finished = true;
+                break;
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        let answered = probe.status().is_some()
+            && startup::probe_complete(&String::from_utf8_lossy(&out.lock().unwrap_or_else(|e| e.into_inner())));
+        if answered || left.is_zero() {
+            break;
+        }
+    }
     let exited = probe.wait(deadline.saturating_duration_since(Instant::now()));
     // Out of time: the shell, or something it left behind holding the pipe.
     // Stopped off this thread, so the caller is not held past `limit`.
@@ -1929,8 +1946,10 @@ fn open_targets(app: &AppHandle, items: Vec<(Option<Target>, bool)>) {
         ensure_server_running,
         || {
             eprintln!("mdr: could not reach or start the mdr server");
-            let state = failure_state(NAVIGATED.load(Ordering::SeqCst), run_probe);
+            // Shown first: the probe can take up to 10s, and a hidden window
+            // should not stay hidden that long.
             reveal_loading_window(app);
+            let state = failure_state(NAVIGATED.load(Ordering::SeqCst), run_probe);
             show_start_state(app, state);
         },
         |port, batch| {
@@ -2483,6 +2502,22 @@ mod tests {
         assert!(t.elapsed() < Duration::from_secs(4));
         // What arrived before the deadline is kept.
         assert!(out.expect("output").contains("MDR_PROBE_MDR=0"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_returns_once_the_shell_exits_with_every_marker() {
+        // A background child keeps stdout open after the markers; the answer
+        // is already in, so the probe does not wait for the pipe to close.
+        let t = Instant::now();
+        let out = run_probe_with(
+            "/bin/sh",
+            "echo MDR_PROBE_MDR=1; echo MDR_PROBE_NODE=1; echo MDR_PROBE_VERSION=0.16.0; (sleep 5) &",
+            Duration::from_secs(5),
+        );
+        assert!(t.elapsed() < Duration::from_secs(1), "took {:?}", t.elapsed());
+        let probe = startup::parse_probe(&out.expect("output")).expect("markers");
+        assert_eq!(probe.version.as_deref(), Some("0.16.0"));
     }
 
     #[cfg(unix)]
