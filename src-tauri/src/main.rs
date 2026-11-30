@@ -503,7 +503,10 @@ fn build_app_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry
                     &PredefinedMenuItem::hide_others(app, None)?,
                     &PredefinedMenuItem::show_all(app, None)?,
                     &sep()?,
-                    &PredefinedMenuItem::quit(app, None)?,
+                    // Not PredefinedMenuItem::quit: that sends AppKit's
+                    // terminate:, which tao turns straight into RunEvent::Exit,
+                    // past the ExitRequested hold that saves drafts.
+                    &item(MENU_QUIT, &format!("Quit {}", app.package_info().name), Some("CmdOrCtrl+Q"))?,
                 ],
             )?,
             &Submenu::with_items(
@@ -569,6 +572,8 @@ const GITHUB_URL: &str = "https://github.com/dejuknow/md-redline";
 #[cfg(target_os = "macos")]
 const MENU_ABOUT: &str = "about";
 #[cfg(target_os = "macos")]
+const MENU_QUIT: &str = "quit";
+#[cfg(target_os = "macos")]
 const MENU_NEW_TAB: &str = "new-tab";
 #[cfg(target_os = "macos")]
 const MENU_CLOSE_TAB: &str = "close-tab";
@@ -622,6 +627,7 @@ enum MenuAction {
     ReopenTab,
     CloseWindow,
     About,
+    Quit,
     Zoom(i32),
     /// Run a core hook (JS that evaluates to the hook's boolean result);
     /// `show` brings the window back first when it acted, for items whose
@@ -639,6 +645,7 @@ fn menu_action(id: &str) -> Option<MenuAction> {
         MENU_REOPEN_TAB => Some(MenuAction::ReopenTab),
         MENU_CLOSE_WINDOW => Some(MenuAction::CloseWindow),
         MENU_ABOUT => Some(MenuAction::About),
+        MENU_QUIT => Some(MenuAction::Quit),
         MENU_ZOOM_IN => Some(MenuAction::Zoom(1)),
         MENU_ZOOM_OUT => Some(MenuAction::Zoom(-1)),
         MENU_ZOOM_RESET => Some(MenuAction::Zoom(0)),
@@ -766,6 +773,7 @@ fn handle_menu(app: &AppHandle, id: &str) {
             }
         }
         Some(MenuAction::About) => show_about_panel(app),
+        Some(MenuAction::Quit) => request_quit(app),
         Some(MenuAction::Zoom(dir)) => change_zoom(app, dir),
         Some(MenuAction::Hook { js, show }) => call_hook(app, &js, show),
         Some(MenuAction::Open(url)) => open_external(url),
@@ -817,6 +825,35 @@ static EXIT_HELD: AtomicBool = AtomicBool::new(false);
 const DRAFT_FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(1500);
 const DRAFT_FLUSH_POLL: std::time::Duration = std::time::Duration::from_millis(50);
 
+/// The app menu's Quit (Cmd+Q): the first one saves the page's drafts before
+/// exiting, a second one while that runs exits at once. The exit it ends with
+/// comes back as ExitRequested, which EXIT_HELD lets through.
+#[cfg(target_os = "macos")]
+fn request_quit(app: &AppHandle) {
+    if EXIT_HELD.swap(true, Ordering::SeqCst) {
+        app.exit(0);
+    } else {
+        flush_drafts_then_exit(app);
+    }
+}
+
+/// Whether the page still has draft writes to finish, from one poll: the eval
+/// itself, then its reply. An eval that fails has no page to wait for. A
+/// reply that does not come in time counts as still pending: a page busy
+/// sending its drafts is the one to wait for, and DRAFT_FLUSH_TIMEOUT caps it.
+fn drafts_still_pending<E>(
+    asked: Result<(), E>,
+    reply: Result<String, std::sync::mpsc::RecvTimeoutError>,
+) -> bool {
+    match (asked, reply) {
+        (Err(_), _) => false,
+        (Ok(()), Ok(result)) => result.trim() != "0",
+        (Ok(()), Err(std::sync::mpsc::RecvTimeoutError::Timeout)) => true,
+        // The callback was dropped unanswered: the page is gone.
+        (Ok(()), Err(std::sync::mpsc::RecvTimeoutError::Disconnected)) => false,
+    }
+}
+
 /// Holds a quit back until the page reports no draft writes in flight, or
 /// DRAFT_FLUSH_TIMEOUT passes, then exits. The page exposes the two hooks
 /// (`useDraftStore`); with no page loaded the pending count reads 0.
@@ -838,10 +875,7 @@ fn flush_drafts_then_exit(app: &AppHandle) {
                     let _ = tx.send(result);
                 },
             );
-            let pending = match (asked, rx.recv_timeout(DRAFT_FLUSH_POLL * 4)) {
-                (Ok(()), Ok(result)) => result.trim() != "0",
-                _ => false,
-            };
+            let pending = drafts_still_pending(asked, rx.recv_timeout(DRAFT_FLUSH_POLL * 4));
             if !pending || std::time::Instant::now() >= deadline {
                 break;
             }
@@ -2195,7 +2229,22 @@ mod tests {
                 other => panic!("{id}: {other:?}"),
             }
         }
+        assert_eq!(menu_action(MENU_QUIT), Some(MenuAction::Quit));
         assert_eq!(menu_action("unknown"), None);
+    }
+
+    #[test]
+    fn a_slow_drafts_reply_counts_as_pending() {
+        use std::sync::mpsc::RecvTimeoutError;
+        let ok = || Ok::<(), ()>(());
+        assert!(drafts_still_pending(ok(), Ok("2".into())));
+        assert!(!drafts_still_pending(ok(), Ok("0".into())));
+        assert!(!drafts_still_pending(ok(), Ok(" 0\n".into())));
+        // No answer in time: the page may be busy sending; keep waiting.
+        assert!(drafts_still_pending(ok(), Err(RecvTimeoutError::Timeout)));
+        assert!(!drafts_still_pending(ok(), Err(RecvTimeoutError::Disconnected)));
+        // No page to evaluate in: nothing to wait for.
+        assert!(!drafts_still_pending(Err(()), Err(RecvTimeoutError::Timeout)));
     }
 
     #[test]
