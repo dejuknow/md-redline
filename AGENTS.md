@@ -3533,7 +3533,13 @@ nothing builds or tests it there yet.
   reconcile swaps a stale server, the replacement drops the old server's
   start folder, as any restart does. Its output goes to
   `~/Library/Logs/mdr/server-start.log`. A production server serves `/`
-  itself, so the shell skips the dev-mode wait for a Vite client there. Once
+  itself, so the shell skips the dev-mode wait for a Vite client there.
+  Every request to the server (`http_request_until`) ends by one deadline
+  across connect, write and read (at most 1.5s), and the start poll hands
+  discovery a cutoff (the 30s deadline, or the grace once the launcher fails
+  early) that it checks before each request, so a loopback listener that
+  never answers, or answers a byte at a time, cannot carry the poll past it
+  or hide an early exit. Once
   per launch it also runs `mdr --no-open` against a running production server
   so the CLI can swap a stale one after an upgrade; opens wait for that to
   finish (`RECONCILING`, then `ENSURE_LOCK`), so a launch-time Finder open is
@@ -3541,6 +3547,70 @@ nothing builds or tests it there yet.
   still running after 45s is stopped rather than left to swap later.
 - A window left on another origin (a dead server, or one on another port)
   is re-navigated on the next open or Dock click instead of eval'ing into it.
+- Start failures (`src-tauri/src/startup.rs`, wiring in `main.rs`). The
+  launcher runs in a session of its own (`setsid` before exec; its pgid is
+  its pid, stopped with `killpg`), so stopping it also stops whatever the
+  login shell spawned, and a terminal the app was started from (`npm run
+  app:dev`) cannot stop the interactive shell with SIGTTIN. Without a
+  terminal the shell's jobs stay in its group after it exits, so the group
+  is stopped whenever anything in it still runs, not only while the shell
+  does: before every new attempt, Retry included (`retire_launcher`), after
+  the reconcile and the probe, and on `RunEvent::Exit` when the app quits,
+  for both the attempt's launcher (`LAUNCHER`) and the launch-time
+  reconcile's, held in `RECONCILE_LAUNCHER` while it is waited on. After a
+  successful start a launcher whose shell has exited with nothing left in
+  its group is reaped at once (`reap_finished_launcher`), so a healthy app
+  keeps no zombie.
+  The server the CLI starts is spawned detached (its own session,
+  `bin/cli.js`), so it is never in the group and keeps running; a unit test
+  pins that with a `setsid` child. The launcher's watcher sees the shell exit
+  with `waitid(WNOWAIT)` and reaps it only when the launcher is dropped, after
+  any stop, so while a stop signals the group the shell's pid, and with it
+  the group id, cannot be reused. Each signal goes only while something in
+  the group still runs. A launcher that exits non-zero within 10s of the spawn
+  (`exit_grace`: no `mdr`, or one without `--no-open`) ends the wait 2s later
+  instead of at the 30s deadline; a later non-zero exit (the CLI's own 15s
+  start timeout) and a shell that could not be spawned at all leave the poll
+  running to the deadline, in case the server is still booting or is started
+  another way. Only after a failure does the shell run `run_probe` (with the
+  loading window already shown): the user's login shell is asked (10s limit,
+  returning as soon as the shell has exited with every marker printed; output
+  read for `MDR_PROBE_*` markers so rc-file noise is ignored) whether `mdr`
+  and `node` resolve and what `mdr --version` says. `classify` turns that into
+  one of four `StartErrorKind`s, sent to the loading page by
+  `show_start_state`: `missing` (no `mdr`), `no_node` (`mdr` but no `node`),
+  `outdated` (version below `MIN_MDR_VERSION`, defined once in `startup.rs`,
+  currently 0.16.0), and `failed` (everything else, including a probe that
+  returned nothing). When the md-redline UI is already showing (`NAVIGATED`),
+  a failed restart skips the probe and reports `failed`, since the loading
+  page is not there to explain anything. The page (`loading/start.js`,
+  `index.html`) renders the state, with Retry and the log path
+  (`~/Library/Logs/mdr/server-start.log`); the state is kept in
+  `START_STATE` and re-rendered whenever that page loads.
+- `startup::run_start` owns an attempt: one caller at a time runs
+  `ensure_server_running`, and opens that arrive meanwhile (Dock click, Finder
+  open, Retry) are queued in `START_QUEUE` and join it. When the attempt
+  fails the queued opens stay queued, each with its `grant` flag, and are
+  delivered after a later successful start (`deliver` grants Finder opens
+  then), so a Finder open of a `.md` file while `mdr` is missing still opens
+  with its grant after install and Retry. A callback that panics finishes the
+  attempt as failed, so the next open can start one.
+- `retry_start` (the app's one command) is locked three ways: the app manifest
+  in `build.rs` lists it, and `allow-retry-start` (generated into
+  `permissions/autogenerated/`) is granted only in `capabilities/default.json`,
+  which has no `remote` entry, so the loopback md-redline UI cannot call it;
+  the command checks at runtime that the caller's URL is the bundled loading
+  page (`is_bundled_page`; in debug builds under `tauri dev` also that page on
+  the CLI's dev server, `build.devUrl`) and that the window has not navigated
+  (`NAVIGATED`), and returns an error when it refuses, so the page restores
+  the error it showed; and the unit test
+  `only_window_drag_reaches_remote_pages_and_retry_is_local` pins the
+  capability files (`window-drag.json` keeps only dragging and maximize, the
+  `default.json` grant stays local, and no third capability file appears).
+  It is also refused while an attempt is running (`START_QUEUE`, through
+  `startup::check_retry`): a Retry that joined an attempt as it published its
+  failure would be kept for a later attempt and leave the page on its
+  spinner. Retry then runs `open_targets` with a bare activation.
 - The `mdr://open?file=...` link (registered via `src-tauri/Info.plist`) and
   the `.md` file association both arrive through `RunEvent::Opened`. Only `.md`
   is associated, because the server opens nothing else. Once the SPA is
@@ -3697,9 +3767,59 @@ nothing builds or tests it there yet.
   port the shell picked for its UI (`UI_PORT`, set before it navigates there);
   a link to another local service, such as a dev server on `localhost:3000`,
   would otherwise replace the app. Internal schemes (tauri://, about:blank,
-  and Windows' http://tauri.localhost) are allowed through. The main
+  and Windows' http://tauri.localhost) are allowed through, and so, in debug
+  builds under `tauri dev`, is the loading page on the CLI's dev server
+  (`build.devUrl`, the same `is_bundled_page` check Retry makes), which loads
+  before any UI port is picked. The main
   window is built in code (`build_main_window`), not declared in
   tauri.conf.json, because init scripts and nav handlers are builder-only.
+
+The app has its own version, 1.0.0, tagged `app-v<version>`, separate from
+the npm package. It needs md-redline 0.16.0 or later on Node.js 20 or later,
+and macOS 11 or later (`minimumSystemVersion` in `tauri.conf.json`, the build
+floor, not a tested range).
+
+Release: `npm run app:release` (`src-tauri/scripts/release-app.sh`, tests in
+`release-app.test.ts`) builds a signed, notarized, stapled universal dmg and
+never runs in CI. Every mode builds with the Tauri CLI `package-lock.json`
+pins, run directly from `node_modules/.bin/tauri` (refused when it is missing
+or its `--version` differs from the lockfile; `npm ci` first), into
+`dist-app/.build` (`CARGO_TARGET_DIR`, whatever the caller set), under a
+`dist-app/.build.lock` directory held from before the build until the
+verified app is copied into the run's stage; a second run while it exists
+stops, and only the run that took it removes it. Modes: the default candidate
+(clean tree, any commit, output in `dist-app/candidate/<short-sha>/`);
+`--draft` (clean tree, HEAD must be on origin/main, npm must already carry the
+minimum md-redline version, and the tag must not exist on
+`dejuknow/md-redline`, checked through `gh api .../git/ref/tags/<tag>`, where
+a 404 means absent and any other failure stops; uploads the dmg and `.sha256`
+from the stage to a new draft `app-v<version>` release that is not marked
+Latest, checks with `gh release view --json targetCommitish,isDraft` that it
+is a draft on the captured commit, downloads both assets back and checks both
+hashes, and only then writes `dist-app/md-redline-<version>-universal.dmg`
+and its `.sha256`, the checksum first; a failed check writes neither and
+prints how to inspect or remove the draft; `--notes <file>` sets the body, a
+relative path read from the folder npm was run in, `INIT_CWD`); and
+`--skip-notarize` (local signed build in `dist-app/local/`, never drafts, not
+combinable with `--draft`). Credentials come from the env file at
+`MDR_NOTARY_ENV` (default `~/.config/md-redline/notary.env`), read only when
+`MDR_NOTARY_KEY_PATH`, `MDR_NOTARY_KEY_ID` and `MDR_NOTARY_ISSUER` are not
+already all set in the environment;
+`MDR_SIGN_IDENTITY` picks the Developer ID identity (default: the only one in
+the keychain). The notary values are left unexported so other child processes do not
+inherit them, and every inherited `APPLE_*` variable is unset at start; they
+reach only the Tauri build (as `APPLE_SIGNING_IDENTITY` and its `APPLE_API_*`
+variables, exported in the one subshell that runs it, never as arguments)
+and `notarytool` (as arguments). The tests run git with no system or global
+config, no hooks and a home inside the fixture, and the fake tools record
+only the variables the tests check. The Rust tests give every shell they
+start through `shell_command` an empty `HOME`, `ZDOTDIR`, `ENV` and
+`BASH_ENV` (`sandbox_test_shell`), so the maintainer's startup files never
+run. A
+notarization that is not `Accepted`, a garbled reply or a failed staple leaves
+no release-named dmg and uploads nothing. Order: merge the code, release to
+npm, `npm run app:release -- --draft`, review the draft, publish it, then
+switch the download links.
 
 Commands: `npm run app:dev` (tauri dev), `npm run app:build` (release bundle),
 `npx tauri build --debug` (fast bundle). Rust tests: `cargo test` in

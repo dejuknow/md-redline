@@ -1,6 +1,6 @@
 [package]
 name = "mdr-desktop"
-version = "0.6.0"
+version = "1.0.0"
 description = "Desktop shell for md-redline"
 edition = "2021"
 publish = false
@@ -13,6 +13,10 @@ serde_json = "1"
 tauri = { version = "2", features = [] }
 tauri-plugin-window-state = "=2.4.1"
 url = "2"
+
+# killpg for the shells the app starts (the launcher and the probe).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 # macOS: the About panel (AppKit), and agent notifications (#244):
 # UNUserNotificationCenter, plus the WebKit setting that keeps a hidden page
