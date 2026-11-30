@@ -287,7 +287,13 @@ function AnchoredCards({
 
   // One connector at a time: the comment box's slot wins (it is what the
   // reader is writing), then the active card, then the hovered card.
-  const composerConnector = composerSlotTop !== null && layout.composerAnchorTop !== null;
+  // Only to a passage measured on the page: a missing one (the file changed
+  // under the box) leaves the slot on its last top, with nothing there to
+  // point at.
+  const composerConnector =
+    composerSlotTop !== null &&
+    layout.composerAnchorTop !== null &&
+    layout.composerAnchorMeasured === true;
   const connectorId = composerConnector ? null : (activeCommentId ?? hoveredId);
   const connectorAnchorTop = composerConnector
     ? (layout.composerAnchorTop ?? undefined)

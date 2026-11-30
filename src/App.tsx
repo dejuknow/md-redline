@@ -5353,7 +5353,7 @@ export default function App() {
                   onDraftChange={handleComposerChange}
                   onExpandedChange={handleComposerExpandedChange}
                   marginSlot={composerMarginSlot}
-                  showQuote={!marginLayout.composerAnchorMeasured}
+                  showQuote={marginLayout.composerAnchorMeasured === false}
                   onHeightChange={setComposerSlotHeight}
                   clipRect={composerClipRect}
                   authorName={author}

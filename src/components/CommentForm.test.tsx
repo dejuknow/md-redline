@@ -1289,9 +1289,15 @@ describe('CommentForm in a margin slot', () => {
 
     expect(screen.getByText('Dennis')).toBeTruthy();
     expect(screen.queryByText('Commenting on:')).toBeNull();
+    expect(formRoot().querySelector('[data-composer-quote]')).toBeNull();
+    // Still read out: the highlight beside the box says nothing to a screen reader.
+    const spoken = formRoot().querySelector('.sr-only');
+    expect(spoken?.textContent).toBe(`Commenting on: \u201c${selection.text}\u201d`);
 
     update({ showQuote: true });
     expect(screen.getByText('Commenting on:')).toBeTruthy();
+    expect(formRoot().querySelector('[data-composer-quote]')).not.toBeNull();
+    expect(formRoot().querySelector('.sr-only')).toBeNull();
     expect(screen.getByText('Dennis')).toBeTruthy();
   });
 

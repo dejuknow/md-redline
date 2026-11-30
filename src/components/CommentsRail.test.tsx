@@ -499,3 +499,29 @@ describe('CommentsRail - draft cards', () => {
     expect(h.onDraftDiscard).toHaveBeenCalledWith('draft:1');
   });
 });
+
+describe('CommentsRail - the comment box connector', () => {
+  const connectors = (container: HTMLElement) => [
+    ...container.querySelectorAll<HTMLElement>('.margin-connector'),
+  ];
+
+  it('runs from the measured passage to the box', () => {
+    const { container } = renderRail({
+      composerSlotTop: 400,
+      layout: layout({ composerTop: 400, composerAnchorTop: 200, composerAnchorMeasured: true }),
+    });
+    const vertical = connectors(container).find((el) => el.style.height === '200px');
+    expect(vertical?.style.top).toBe('210px');
+  });
+
+  it('is not drawn before the passage is measured or once it is gone', () => {
+    for (const composerAnchorMeasured of [null, false]) {
+      const { container } = renderRail({
+        composerSlotTop: 400,
+        layout: layout({ composerTop: 400, composerAnchorTop: 200, composerAnchorMeasured }),
+      });
+      expect(connectors(container), String(composerAnchorMeasured)).toEqual([]);
+      cleanup();
+    }
+  });
+});

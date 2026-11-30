@@ -1500,7 +1500,8 @@ most. In the commit where the slot is inserted, removed, moved or resized, the
 cards and the connector drop their 150ms slide (`suppressCardTransitions` on
 `CommentsRail`, `.margin-notes-instant`), so the neighbours jump with the form
 and never slide under it. The connector runs to the form, ahead of the active
-or hovered card.
+or hovered card, while its passage is measured on the page
+(`composerAnchorMeasured === true`); a form whose passage is gone has none.
 
 **What it looks like.** The rail card's width (280px), the raised look and
 border of the active card, and the author byline in its header. Its height is
@@ -1510,9 +1511,13 @@ rather than a line of its own, so typing never resizes the slot or moves a
 card. It changes height only in steps: the templates row opening or closing,
 and a can't-place alert appearing. The "Commenting on" quote is hidden while
 its passage is highlighted beside it, and shown (`showQuote`, App's
-`!marginLayout.composerAnchorMeasured`) when no mark can be measured, such as
-after the file changed under it, so the reader still sees what the comment is
-about. The floating form keeps its quote and its look.
+`marginLayout.composerAnchorMeasured === false`) when a measurement found no
+mark, such as after the file changed under it, so the reader still sees what
+the comment is about. `composerAnchorMeasured` is three-state: `null` until
+the first measurement of this opening, so the quote never shows (or flashes)
+while the box is waiting to be measured. Hidden, the quote stays in the form
+as `sr-only` text, so a screen reader still says what the comment is about.
+The floating form keeps its quote and its look.
 
 **Scrolling into view.** An opening the reader asks for (pill Comment, a
 template, quick comment, `Cmd+Enter`, Resume) scrolls the document, at once and

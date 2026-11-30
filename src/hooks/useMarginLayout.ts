@@ -33,8 +33,14 @@ export interface MarginLayout {
   layerHeight: number;
   /** Page-relative top of the composer slot; null without a composer request. */
   composerTop: number | null;
-  /** True once the slot's anchor came from the painted selection, not the fallback. */
-  composerAnchorMeasured: boolean;
+  /**
+   * Whether the slot's anchor is the painted selection, three ways: null until
+   * the first measurement this opening (no slot, or one not measured yet),
+   * true while the selection's mark is measured, false once a measurement
+   * found no mark (gone after an edit, or never painted). Only false means
+   * the passage is missing; a box must not treat "not measured yet" as that.
+   */
+  composerAnchorMeasured: boolean | null;
   /** Page-relative anchor the slot is laid out against (measured or fallback); null without a slot. */
   composerAnchorTop: number | null;
 }
@@ -73,7 +79,8 @@ export function useMarginLayout(
   const [session, setSession] = useState<{ key: number; startTick: number } | null>(null);
   const [composerAnchor, setComposerAnchor] = useState<{
     key: number;
-    top: number;
+    /** The last measured top; null when no mark was ever measured this opening. */
+    top: number | null;
     present: boolean;
   } | null>(null);
   if (composerKey !== null && session?.key !== composerKey) {
@@ -101,8 +108,11 @@ export function useMarginLayout(
             ? prev
             : { key: composerKey, top: composerMeasured, present: true };
         }
+        // No mark on the first measurement: the opening has none to measure,
+        // and the slot stays on its fallback anchor.
+        if (!sameKey) return { key: composerKey, top: null, present: false };
         // Mark gone: keep the last good top, but it is no longer measured.
-        if (!sameKey || !prev.present) return prev;
+        if (!prev.present) return prev;
         return { ...prev, present: false };
       });
     }
@@ -205,7 +215,7 @@ export function useMarginLayout(
   const fallbackAnchorTop = composer?.fallbackAnchorTop ?? null;
   const sessionAnchor =
     composerAnchor !== null && composerAnchor.key === composerKey ? composerAnchor : null;
-  const composerAnchorMeasured = sessionAnchor?.present ?? false;
+  const composerAnchorMeasured = sessionAnchor?.present ?? null;
   const composerSlotTop = composerKey === null ? null : (sessionAnchor?.top ?? fallbackAnchorTop);
 
   const { tops, orphanIds, layerHeight, measuredIds } = useMemo(() => {

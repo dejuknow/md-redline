@@ -286,6 +286,63 @@ async function expectSameFieldWithCaret(page: Page, text: string, caret: number)
   expect(state.end).toBe(caret);
 }
 
+/**
+ * Watches for the "Commenting on" quote in the comment box from now for `ms`:
+ * on every animation frame, and on every DOM change (so a quote inserted and
+ * taken out again between two frames still counts). The quote belongs to a
+ * box whose passage is missing; a box opening beside its highlighted passage
+ * must never show it, not even for a frame.
+ */
+async function startQuoteWatcher(page: Page, ms = 600) {
+  await page.evaluate((ms) => {
+    const w = window as unknown as { __quote?: { seen: string[]; frames: number; done: boolean } };
+    const state = { seen: [] as string[], frames: 0, done: false };
+    w.__quote = state;
+    const QUOTE = '[data-comment-form] [data-composer-quote]';
+    const isQuote = (n: Node) =>
+      n instanceof Element &&
+      (n.matches('[data-composer-quote]') || n.querySelector('[data-composer-quote]') !== null);
+    const mo = new MutationObserver((records) => {
+      if (document.querySelector(QUOTE)) state.seen.push('mutation');
+      for (const r of records) {
+        // Only changes inside the box (or the box itself coming or going).
+        const inForm =
+          r.target instanceof Element &&
+          (r.target.closest('[data-comment-form]') !== null ||
+            [...r.addedNodes, ...r.removedNodes].some(
+              (n) => n instanceof Element && n.matches('[data-comment-form]'),
+            ));
+        if (!inForm) continue;
+        // Added, or added and taken out again before this callback: the
+        // removal record still holds the quote.
+        if ([...r.addedNodes].some(isQuote)) state.seen.push('added');
+        if ([...r.removedNodes].some(isQuote)) state.seen.push('removed');
+      }
+    });
+    mo.observe(document.body, { childList: true, subtree: true });
+    const start = performance.now();
+    const sample = () => {
+      state.frames += 1;
+      if (document.querySelector(QUOTE)) state.seen.push(`frame ${state.frames}`);
+      if (performance.now() - start < ms) requestAnimationFrame(sample);
+      else {
+        mo.disconnect();
+        state.done = true;
+      }
+    };
+    requestAnimationFrame(sample);
+  }, ms);
+}
+
+/** What the quote watcher saw: the frames sampled and any sighting of the quote. */
+async function quoteSightings(page: Page) {
+  const handle = await page.waitForFunction(() => {
+    const q = (window as unknown as { __quote?: { done: boolean } }).__quote;
+    return q?.done ? q : null;
+  });
+  return (await handle.jsonValue()) as { seen: string[]; frames: number };
+}
+
 test.describe('in the margin', () => {
   test('opens the box in the margin beside its passage', async ({ page }) => {
     await openDoc(page);
@@ -346,6 +403,7 @@ test.describe('in the margin', () => {
           { capture: true, once: true },
         );
       });
+      await startQuoteWatcher(page);
       await pillComment(page).click();
       const frame = await page.waitForFunction(
         () => (window as unknown as { __firstFrame?: unknown }).__firstFrame,
@@ -370,6 +428,10 @@ test.describe('in the margin', () => {
         const overlaps = f.form!.y < f.orphan.bottom && f.form!.bottom > f.orphan.y;
         expect(overlaps).toBe(false);
       }
+      // The passage is highlighted beside the box: no quote, in any frame.
+      const quote = await quoteSightings(page);
+      expect(quote.frames).toBeGreaterThan(5);
+      expect(quote.seen).toEqual([]);
       await expectInMargin(page);
       // In a crowded rail the neighbours move out of the way: nothing overlaps the box.
       const overlapping = await page.evaluate(() => {
@@ -543,7 +605,15 @@ test.describe('in the margin', () => {
     expect(await settledScroll()).toBe(scrollAtOpen);
     await expectInMargin(page);
     await field(page).fill('Across the raw view');
-    await roundTrip();
+    await page.locator('button[title="View raw markdown"]').click();
+    await expect(page.locator('.raw-view')).toBeVisible({ timeout: 5000 });
+    await startQuoteWatcher(page, 800);
+    await page.locator('button[title="Switch to rendered view"]').click();
+    await expect(page.locator('.raw-view')).toHaveCount(0);
+    // Handed back beside its highlighted passage: no quote, in any frame.
+    const quote = await quoteSightings(page);
+    expect(quote.frames).toBeGreaterThan(5);
+    expect(quote.seen).toEqual([]);
 
     // The box comes back with its text, at its passage, and the page lands
     // where it would have without it.
@@ -570,10 +640,15 @@ test.describe('in the margin', () => {
 
     await page.keyboard.press(withMod('Shift+BracketRight'));
     await expect(page.getByRole('heading', { name: 'Other Document' })).toBeVisible();
+    await startQuoteWatcher(page, 800);
     await page.keyboard.press(withMod('Shift+BracketLeft'));
     await expect(page.getByRole('heading', { name: 'Test Document', exact: true })).toBeVisible();
 
     await expect(field(page)).toHaveValue('Across a tab switch');
+    // Handed back beside its highlighted passage: no quote, in any frame.
+    const quote = await quoteSightings(page);
+    expect(quote.frames).toBeGreaterThan(5);
+    expect(quote.seen).toEqual([]);
     await expectInMargin(page);
     expect(Math.abs((await scrollTopOf(page)) - scrollBefore)).toBeLessThanOrEqual(1);
   });
@@ -848,8 +923,10 @@ test.describe('crowded margins, scrolling and a missing passage', () => {
     const path = await openDoc(page);
     await openBox(page);
     await expectInMargin(page);
-    // The passage is highlighted beside the box, so no quote.
-    await expect(form(page).getByText('Commenting on:')).toHaveCount(0);
+    // The passage is highlighted beside the box, so no quote on screen, but a
+    // screen reader still hears what the comment is about.
+    await expect(form(page).locator('[data-composer-quote]')).toHaveCount(0);
+    await expect(form(page).locator('.sr-only')).toHaveText(`Commenting on: \u201c${TARGET}\u201d`);
     await field(page).fill('Typed before the agent edited');
     const before = (await rectOf(page, '[data-comment-form]'))!;
 
@@ -864,8 +941,11 @@ test.describe('crowded margins, scrolling and a missing passage', () => {
     }).toPass({ timeout: 15_000 });
     await expect(selectionMark(page)).toHaveCount(0);
 
-    await expect(form(page).getByText('Commenting on:')).toBeVisible();
-    await expect(form(page)).toContainText(TARGET);
+    await expect(form(page).locator('[data-composer-quote]')).toBeVisible();
+    await expect(form(page).locator('[data-composer-quote]')).toContainText(TARGET);
+    await expect(form(page).locator('.sr-only')).toHaveCount(0);
+    // And no connector to the old place: there is nothing there to point at.
+    await expect(rail(page).locator('.margin-connector')).toHaveCount(0);
     await expect(field(page)).toHaveValue('Typed before the agent edited');
     await expect(async () => {
       const box = (await rectOf(page, '[data-comment-form]'))!;

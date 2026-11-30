@@ -62,10 +62,56 @@ describe('useMarginLayout composer slot', () => {
     expect(result.current.anchorTops.has(COMPOSER_SLOT_ID)).toBe(false);
   });
 
-  it('uses the fallback anchor before the selection is painted', () => {
+  it('uses the fallback anchor when the opening has no mark to measure', () => {
     const { result } = setup({ composer: req(1, 220), paintTick: 0 });
     expect(result.current.composerTop).toBe(220);
     expect(result.current.composerAnchorMeasured).toBe(false);
+  });
+
+  it('reads the anchor as unknown, not missing, until the first measurement', () => {
+    // Every render's value, so the ones before the passive measurement count.
+    const seen: Array<boolean | null> = [];
+    const page = document.createElement('div');
+    page.appendChild(document.createElement('div'));
+    const pageRef = { current: page };
+    const useRecorded = (composer: ComposerSlotRequest | null, paintTick: number) => {
+      const out = useMarginLayout(
+        { current: null },
+        pageRef,
+        comments,
+        null,
+        true,
+        paintTick,
+        composer,
+      );
+      seen.push(out.composerAnchorMeasured);
+      return out;
+    };
+
+    // No box: unknown.
+    measured.tops = new Map([[COMPOSER_SLOT_ID, 240]]);
+    const present = renderHook(
+      (p: { composer: ComposerSlotRequest | null }) => useRecorded(p.composer, 0),
+      {
+        initialProps: { composer: null as ComposerSlotRequest | null },
+      },
+    );
+    expect(new Set(seen)).toEqual(new Set([null]));
+    // A box opens on a painted mark: unknown until measured, then true, never false.
+    seen.length = 0;
+    present.rerender({ composer: req(1, 50) });
+    expect(seen[0]).toBeNull();
+    expect(seen).not.toContain(false);
+    expect(present.result.current.composerAnchorMeasured).toBe(true);
+    present.unmount();
+
+    // A box opens with no mark: unknown, then false once measured.
+    measured.tops = new Map();
+    seen.length = 0;
+    const missing = renderHook(() => useRecorded(req(2, 50), 0));
+    expect(seen[0]).toBeNull();
+    expect(seen).not.toContain(true);
+    expect(missing.result.current.composerAnchorMeasured).toBe(false);
   });
 
   it('keeps the last anchor when the selection marks go away', () => {
@@ -125,6 +171,6 @@ describe('useMarginLayout composer slot', () => {
     rerender({ composer: null, paintTick: 1 });
     expect(result.current.tops.get('c1')).toBe(300);
     expect(result.current.composerTop).toBeNull();
-    expect(result.current.composerAnchorMeasured).toBe(false);
+    expect(result.current.composerAnchorMeasured).toBeNull();
   });
 });

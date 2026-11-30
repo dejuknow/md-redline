@@ -957,9 +957,16 @@ export function CommentForm({
       )}
 
       {/* Anchor preview. In the margin the passage is highlighted beside the
-          card, so the quote shows only when it cannot be. */}
+          card, so the quote shows only when it cannot be. Hidden, it is still
+          read out, since a highlight says nothing to a screen reader. */}
+      {inMargin && !showQuote && (
+        <p className="sr-only">Commenting on: &ldquo;{selection.text}&rdquo;</p>
+      )}
       {(!inMargin || showQuote) && (
-        <div className="px-3 pt-3 pb-2 border-b border-border-subtle bg-surface-secondary">
+        <div
+          data-composer-quote
+          className="px-3 pt-3 pb-2 border-b border-border-subtle bg-surface-secondary"
+        >
           <p className="text-xs text-content-secondary mb-1">Commenting on:</p>
           <p
             className={`text-xs font-mono text-comment-anchor-text bg-comment-anchor-bg rounded px-2 py-1 truncate border ${
