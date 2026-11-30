@@ -697,9 +697,27 @@ describe('useDraftSession', () => {
         ok = h.result.current.post(d.id);
       });
       expect(ok).toBe(true);
-      expect(h.addComment).toHaveBeenCalledWith(d.selection, 'a kept thought', 'c-one');
+      expect(h.addComment).toHaveBeenCalledWith(d.selection, 'a kept thought', 'c-one', {
+        fromCard: true,
+      });
       // Hidden while its save is waited on.
       expect(h.result.current.views).toEqual([]);
+    });
+
+    it('a card post leaves the draft open in the composer alone', () => {
+      const sel = makeSelection('words');
+      const other = storedDraft({ id: 'draft:other', commentId: 'c-other' });
+      const h = setup({ selection: sel }, [other]);
+      h.type(sel, 'still typing');
+      const editing = h.result.current.editingId;
+      expect(editing).not.toBeNull();
+      act(() => {
+        h.result.current.post(other.id);
+      });
+      expect(h.addComment).toHaveBeenCalledWith(other.selection, expect.any(String), 'c-other', {
+        fromCard: true,
+      });
+      expect(h.result.current.editingId).toBe(editing);
     });
 
     it('removes the record once the save lands', async () => {
@@ -870,6 +888,7 @@ describe('useDraftSession', () => {
         expect.objectContaining({ text: 'words' }),
         'Please rewrite this section.',
         h.fake.map.get(id)!.commentId,
+        { fromCard: false },
       );
     });
 

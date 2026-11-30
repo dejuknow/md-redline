@@ -4,7 +4,9 @@ import type { MarginLayout } from '../hooks/useMarginLayout';
 import type { RailDensity } from '../hooks/usePaneLayout';
 import type { SidebarCommentEditorState } from '../lib/comment-editor-state';
 import { GAP, RAIL, PAD_R } from '../lib/page-geometry';
+import type { DraftView } from '../hooks/useDraftSession';
 import { ThreadCard } from './ThreadCard';
+import { DraftCard } from './DraftCard';
 import { useSurfaceCardEditor } from '../contexts/CardDraftsContext';
 import {
   CommentListSurface,
@@ -53,7 +55,20 @@ interface CommentsRailProps {
    * nothing. App reserves the gutter for it only when the reader asked for
    * the rail (see toggleCommentsSurface), not on every comment-free file. */
   showEmptyState?: boolean;
+  /** The file's unsent drafts, without the one open in its box. */
+  draftViews?: DraftView[];
+  /** Drafts the viewer tried to paint and could not place. */
+  unpaintedDraftIds?: ReadonlySet<string>;
+  draftMaxLength?: number;
+  onDraftResume?: (id: string) => void;
+  onDraftPost?: (id: string) => void;
+  onDraftDiscard?: (id: string) => void;
+  onDraftSelectNewText?: (id: string) => void;
+  onDraftCancelRetarget?: () => void;
 }
+
+const NO_DRAFTS: DraftView[] = [];
+const noop = () => {};
 
 /**
  * The unified comments rail. Owns the density toggle (Anchored, aligned to
@@ -71,7 +86,10 @@ export function CommentsRail(props: CommentsRailProps) {
   // pointer events, which would block selecting the very text the reader is
   // about to comment on. Drop pointer events in exactly that state; the first
   // comment restores them (there is a card to interact with again).
-  const anchoredEmpty = density === 'anchored' && props.anchoredComments.length === 0;
+  const anchoredEmpty =
+    density === 'anchored' &&
+    props.anchoredComments.length === 0 &&
+    (props.draftViews ?? NO_DRAFTS).length === 0;
 
   // List density pins to the viewport, so the panel takes the scroll
   // container's height. It is written to the DOM from the ResizeObserver
@@ -140,6 +158,13 @@ export function CommentsRail(props: CommentsRailProps) {
               selectionText={props.selectionText}
               selectionOffset={props.selectionOffset}
               onReanchorToSelection={props.onReanchorToSelection}
+              draftViews={props.draftViews}
+              draftMaxLength={props.draftMaxLength}
+              onDraftResume={props.onDraftResume}
+              onDraftPost={props.onDraftPost}
+              onDraftDiscard={props.onDraftDiscard}
+              onDraftSelectNewText={props.onDraftSelectNewText}
+              onDraftCancelRetarget={props.onDraftCancelRetarget}
             />
           </div>
         </div>
@@ -187,6 +212,14 @@ function AnchoredCards({
   requestedEditor,
   onReanchorToSelection,
   unreadReplyIds,
+  draftViews = NO_DRAFTS,
+  unpaintedDraftIds,
+  draftMaxLength,
+  onDraftResume = noop,
+  onDraftPost = noop,
+  onDraftDiscard = noop,
+  onDraftSelectNewText = noop,
+  onDraftCancelRetarget = noop,
 }: CommentsRailProps) {
   const [hoveredId, setHoveredId] = useState<string | null>(null);
 
@@ -229,11 +262,12 @@ function AnchoredCards({
   // Evict callbacks for comments no longer on the rail; without this the
   // map grows for the life of the file. Identity for live ids is untouched.
   useEffect(() => {
-    const live = new Set(anchoredComments.map((c) => c.id));
+    const live = new Set<string>(anchoredComments.map((c) => c.id));
+    for (const v of draftViews) live.add(v.draft.id);
     for (const id of refCallbacks.current.keys()) {
       if (!live.has(id)) refCallbacks.current.delete(id);
     }
-  }, [anchoredComments]);
+  }, [anchoredComments, draftViews]);
 
   if (!layout.active) return null;
 
@@ -366,6 +400,46 @@ function AnchoredCards({
               onRequestReplyCompose={openReplyCompose}
               onRequestReplyEdit={openReplyEdit}
               onCloseEditor={closeEditor}
+            />
+          </div>
+        );
+      })}
+
+      {draftViews.map((view) => {
+        const id = view.draft.id;
+        // The card for a draft open in its box is hidden, so the box is the
+        // only place it can be edited.
+        if (view.editing) return null;
+        const top = layout.tops.get(id);
+        if (top === undefined) return null;
+        // Same gate as a comment's, with the drafts that never paint added: a
+        // stale one (no highlight by rule) and one waiting on its save sit in
+        // the orphan stack, and one the viewer reports as unplaceable is known.
+        const placed =
+          layout.measuredIds.has(id) &&
+          (layout.anchorTops.has(id) ||
+            view.stale !== null ||
+            view.waitingForSave ||
+            (unpaintedDraftIds?.has(id) ?? false));
+        return (
+          <div
+            key={id}
+            data-margin-card-id={id}
+            ref={getCardRef(id)}
+            onMouseEnter={() => setHoveredId(id)}
+            onMouseLeave={() => setHoveredId((prev) => (prev === id ? null : prev))}
+            className={`${placed ? 'margin-note-enter margin-note-pos ' : ''}absolute left-0 right-0`}
+            style={{ top, visibility: placed ? undefined : 'hidden' }}
+          >
+            <DraftCard
+              view={view}
+              quote={view.draft.selection.text}
+              maxLength={draftMaxLength}
+              onResume={onDraftResume}
+              onPost={onDraftPost}
+              onDiscard={onDraftDiscard}
+              onSelectNewText={onDraftSelectNewText}
+              onCancelRetarget={onDraftCancelRetarget}
             />
           </div>
         );

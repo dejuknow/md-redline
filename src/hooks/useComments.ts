@@ -391,6 +391,12 @@ export function useComments(params: UseCommentsParams) {
        * as, so a post that landed can be recognized in the file later.
        */
       commentId?: string,
+      /**
+       * A draft posted from its margin card, not from the composer. The
+       * selection and the open form belong to whatever the reader is doing
+       * now, so they stay, and a failure says the draft is still in the margin.
+       */
+      fromCard = false,
     ) => {
       const newCommentId = commentId ?? randomId();
       const currentRaw = rawMarkdownRef.current ?? '';
@@ -423,13 +429,20 @@ export function useComments(params: UseCommentsParams) {
       // open. Clearing it unmounted the form and threw the draft away, after
       // all the typing was done (#191).
       if (newRaw === currentRaw) {
-        showToast("Couldn't anchor that comment. Your draft is still in the form.", 'error');
+        showToast(
+          fromCard
+            ? "Couldn't anchor that draft. It is still in the margin."
+            : "Couldn't anchor that comment. Your draft is still in the form.",
+          'error',
+        );
         return false;
       }
       updateAndSave(newRaw);
       requestCommentFocus(newCommentId, 'creation');
-      clearSelection();
-      setAutoExpandForm(false);
+      if (!fromCard) {
+        clearSelection();
+        setAutoExpandForm(false);
+      }
       return true;
     },
     [

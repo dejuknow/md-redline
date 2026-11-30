@@ -770,6 +770,68 @@ describe('useComments', () => {
       expect(setAutoExpandForm).not.toHaveBeenCalled();
     });
 
+    it('a post from a card leaves the open composer and its selection alone', () => {
+      const clearSelection = vi.fn();
+      const setAutoExpandForm = vi.fn();
+      const raw = 'Hello world';
+      const rawMarkdownRef = { current: raw };
+      const params = defaultParams({
+        rawMarkdown: raw,
+        rawMarkdownRef: rawMarkdownRef as unknown as UseCommentsParams['rawMarkdownRef'],
+        clearSelection,
+        setAutoExpandForm,
+      });
+      const { result } = renderHook(() => useComments(params));
+
+      let placed: boolean | undefined;
+      act(() => {
+        placed = result.current.handleAddComment(
+          'Hello',
+          'Nice greeting',
+          undefined,
+          undefined,
+          undefined,
+          true,
+          'c-card',
+          true,
+        );
+      });
+
+      expect(placed).toBe(true);
+      expect(clearSelection).not.toHaveBeenCalled();
+      expect(setAutoExpandForm).not.toHaveBeenCalled();
+    });
+
+    it('says a card post that cannot anchor left the draft in the margin', () => {
+      const showToast = vi.fn();
+      const raw = 'Hello world';
+      const rawMarkdownRef = { current: raw };
+      const params = defaultParams({
+        rawMarkdown: raw,
+        rawMarkdownRef: rawMarkdownRef as unknown as UseCommentsParams['rawMarkdownRef'],
+        showToast,
+      });
+      const { result } = renderHook(() => useComments(params));
+
+      act(() => {
+        result.current.handleAddComment(
+          'text that is not in the document',
+          'note',
+          undefined,
+          undefined,
+          undefined,
+          true,
+          'c-card',
+          true,
+        );
+      });
+
+      expect(showToast).toHaveBeenCalledWith(
+        "Couldn't anchor that draft. It is still in the margin.",
+        'error',
+      );
+    });
+
     it('reports success when the comment is placed', () => {
       const raw = 'Hello world';
       const rawMarkdownRef = { current: raw };

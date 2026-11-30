@@ -94,7 +94,17 @@ export interface DraftSessionParams {
   clearSelection(): void;
   /** Where a draft's mark is painted, or null. */
   rectFor(draftId: string): DOMRect | null;
-  addComment(sel: DraftSelection, text: string, commentId: string): boolean;
+  /**
+   * `fromCard` is a post made from a card rather than the composer: it must
+   * leave an open composer and its selection alone, and a failure is reported
+   * as the draft staying in the margin.
+   */
+  addComment(
+    sel: DraftSelection,
+    text: string,
+    commentId: string,
+    opts: { fromCard: boolean },
+  ): boolean;
   getSaveState(path: string): SaveState;
   whenSaved(): Promise<void>;
   /** getSaveState reports 'saved' for a closed tab, so it is trusted only while the tab is open. */
@@ -432,7 +442,8 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
       if (cur.sourceDocHash() !== d.docHash) return false;
       // Already in the content: an earlier post still waiting to save.
       if (cur.inMemoryCommentIds.has(d.commentId)) return false;
-      if (!cur.addComment(d.selection, d.text.trim(), d.commentId)) {
+      const fromCard = editingIdRef.current !== id;
+      if (!cur.addComment(d.selection, d.text.trim(), d.commentId, { fromCard })) {
         cur.store.upsert({ ...fields(d), failed: true }, { immediate: true });
         return false;
       }

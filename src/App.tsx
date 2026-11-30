@@ -12,7 +12,7 @@ import { useHandoff } from './hooks/useHandoff';
 import { useSelection } from './hooks/useSelection';
 import { useCommentDrafts } from './hooks/useCommentDrafts';
 import { useDraftStore } from './hooks/useDraftStore';
-import { useDraftSession } from './hooks/useDraftSession';
+import { useDraftSession, type DraftView } from './hooks/useDraftSession';
 import { usePaintedDrafts } from './hooks/usePaintedDrafts';
 import { hashDocKey, isDraftId } from './lib/comment-drafts';
 import { useCardDrafts } from './hooks/useCardDrafts';
@@ -144,6 +144,7 @@ const NO_REPLY_IDS: ReadonlySet<string> = new Set<string>();
 /** Shared empty result for when the rendered viewer's highlight pass is not
  * the thing currently on screen (raw view, the diff overlay). */
 const NO_UNPAINTED_ANCHORS: ReadonlySet<string> = new Set<string>();
+const NO_DRAFT_VIEWS: DraftView[] = [];
 
 /**
  * How long a timestamp backfill waits before writing.
@@ -706,8 +707,6 @@ export default function App() {
   const [unpaintedDraftIds, setUnpaintedDraftIds] = useState<ReadonlySet<string>>(
     () => new Set<string>(),
   );
-  // Read by the draft rail once it lands; held here so the viewer's report is kept.
-  void unpaintedDraftIds;
   const handleHighlightsPainted = useCallback((unpaintedIds: ReadonlySet<string> | null) => {
     setHighlightPaintTick((t) => t + 1);
     if (unpaintedIds === null) return;
@@ -1343,14 +1342,35 @@ export default function App() {
   // yet" note, rather than answering the click with nothing. Dropped on a file
   // switch and once a card exists, so it never outlives the empty state.
   const [emptyRailRequested, setEmptyRailRequested] = useState(false);
-  const anchoredRailEmpty = railDensity === 'anchored' && marginComments.length === 0;
+  // The active file's drafts, all of them: one open in its box still counts
+  // as rail content, so resuming the only draft does not collapse the gutter.
+  // Set from draftSession further down, in a layout effect, since the session
+  // is built from values this block comes before.
+  const [allDraftViews, setAllDraftViews] = useState<DraftView[]>(NO_DRAFT_VIEWS);
+  // The ones that get a card; the draft open in its box has none.
+  const railDraftViews = useMemo(() => allDraftViews.filter((v) => !v.editing), [allDraftViews]);
+  const anchoredRailEmpty =
+    railDensity === 'anchored' && marginComments.length === 0 && allDraftViews.length === 0;
+  // The gutter opens when the comment box expands on a file whose rail is
+  // empty, and stays open until the file changes, so the page reflows once, as
+  // the reader starts writing, and never again when the box closes with
+  // nothing kept. Unlike emptyRailRequested it shows no note.
+  const [gutterHeld, setGutterHeld] = useState(false);
+  useEffect(() => {
+    setGutterHeld(false);
+  }, [activeFilePath]);
+  const anchoredRailEmptyRef = useRef(anchoredRailEmpty);
+  anchoredRailEmptyRef.current = anchoredRailEmpty;
+  const handleComposerExpandedChange = useCallback((expanded: boolean) => {
+    if (expanded && anchoredRailEmptyRef.current) setGutterHeld(true);
+  }, []);
   useEffect(() => {
     setEmptyRailRequested(false);
   }, [activeFilePath]);
   useEffect(() => {
     if (!anchoredRailEmpty) setEmptyRailRequested(false);
   }, [anchoredRailEmpty]);
-  const railHasContent = !anchoredRailEmpty || emptyRailRequested;
+  const railHasContent = !anchoredRailEmpty || emptyRailRequested || gutterHeld;
   const geometry = usePageGeometry(
     containerRef as RefObject<HTMLElement | null>,
     railAllowed,
@@ -1650,10 +1670,15 @@ export default function App() {
     },
     [handleSidebarActivate, revealCommentThread],
   );
+  // Comments and drafts share one stack, so a card never lands on another.
+  const marginCards = useMemo(
+    () => [...marginComments, ...railDraftViews.map((v) => ({ id: v.draft.id }))],
+    [marginComments, railDraftViews],
+  );
   const marginLayout = useMarginLayout(
     containerRef as RefObject<HTMLElement | null>,
     pageRef as RefObject<HTMLElement | null>,
-    marginComments,
+    marginCards,
     activeCommentId,
     railShown,
     highlightPaintTick,
@@ -1931,7 +1956,16 @@ export default function App() {
   // drafts; until then a resumed draft opens where its composer last was.
   const draftRectForRef = useRef<(draftId: string) => DOMRect | null>(() => null);
   // Null while the viewer is not mounted (raw view, the diff overlay).
-  draftRectForRef.current = (id) => viewerRef.current?.getDraftRect(id) ?? null;
+  // Falls back to the draft's own card when no mark is painted for it (a
+  // failed or unplaceable draft), so its box opens beside the card.
+  draftRectForRef.current = (id) =>
+    viewerRef.current?.getDraftRect(id) ??
+    (() => {
+      for (const el of document.querySelectorAll<HTMLElement>('[data-draft-card]')) {
+        if (el.dataset.draftCard === id) return el.getBoundingClientRect();
+      }
+      return null;
+    })();
   const tabsRef = useRef(tabs);
   tabsRef.current = tabs;
   const draftSession = useDraftSession({
@@ -1951,7 +1985,7 @@ export default function App() {
     adoptSelection,
     clearSelection,
     rectFor: (id) => draftRectForRef.current(id),
-    addComment: (sel, text, commentId) =>
+    addComment: (sel, text, commentId, { fromCard }) =>
       handleAddComment(
         sel.text,
         text,
@@ -1960,6 +1994,7 @@ export default function App() {
         sel.offset,
         true,
         commentId,
+        fromCard,
       ),
     getSaveState,
     whenSaved,
@@ -1980,6 +2015,16 @@ export default function App() {
   // paints, and the one open in the composer is already shown by the selection
   // highlight.
   const paintedDrafts = usePaintedDrafts(draftSession.views);
+  const sessionViews = draftSession.views;
+  useLayoutEffect(() => {
+    setAllDraftViews((prev) =>
+      prev.length === sessionViews.length && prev.every((v, i) => v === sessionViews[i])
+        ? prev
+        : sessionViews.length === 0
+          ? NO_DRAFT_VIEWS
+          : sessionViews,
+    );
+  }, [sessionViews]);
   // Tagged with the key the composer was rendered under, so a report from a
   // form on its way out is ignored. Stable per key, since the form's report
   // effect lists it as a dependency.
@@ -4691,6 +4736,7 @@ export default function App() {
                                         onOpenMermaidFullscreen={handleOpenMermaidFullscreen}
                                         onHighlightsPainted={handleHighlightsPainted}
                                         drafts={paintedDrafts}
+                                        onDraftClick={draftSession.resume}
                                       />
                                       <DragHandles
                                         startPos={handlePositions?.start ?? null}
@@ -4734,6 +4780,18 @@ export default function App() {
                                     requestedFocus={requestedCommentFocus}
                                     onFocusHandled={() => setRequestedCommentFocus(null)}
                                     unreadReplyIds={unreadReplyIds}
+                                    draftViews={railDraftViews}
+                                    unpaintedDraftIds={
+                                      renderedViewerActive
+                                        ? unpaintedDraftIds
+                                        : NO_UNPAINTED_ANCHORS
+                                    }
+                                    draftMaxLength={settings.commentMaxLength}
+                                    onDraftResume={draftSession.resume}
+                                    onDraftPost={draftSession.post}
+                                    onDraftDiscard={draftSession.discard}
+                                    onDraftSelectNewText={draftSession.startRetarget}
+                                    onDraftCancelRetarget={draftSession.cancelRetarget}
                                   />
                                 )}
                                 {popoverCommentId &&
@@ -4836,6 +4894,7 @@ export default function App() {
                   autoExpand={autoExpandForm}
                   initialDraft={draftSession.initialDraft ?? undefined}
                   onDraftChange={handleComposerChange}
+                  onExpandedChange={handleComposerExpandedChange}
                   failedReason={unplaceableReason ?? undefined}
                   placeable={selectionPlaceable}
                   hidden={viewerCtxMenu.isOpen}

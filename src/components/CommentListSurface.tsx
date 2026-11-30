@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect } from 'react';
 import type { CommentStatus, MdComment } from '../types';
+import type { DraftView } from '../hooks/useDraftSession';
 import type { CommentFocusOrigin } from '../hooks/useComments';
 import { anchorSearchText, getEffectiveStatus } from '../types';
 import type { SidebarCommentEditorState } from '../lib/comment-editor-state';
@@ -52,6 +53,14 @@ interface Props {
   selectionText?: string | null;
   selectionOffset?: number | null;
   onReanchorToSelection?: (commentId: string, newAnchor: string, hintOffset?: number) => void;
+  /** The file's unsent drafts, for the Drafts section above the comments. */
+  draftViews?: DraftView[];
+  draftMaxLength?: number;
+  onDraftResume?: (id: string) => void;
+  onDraftPost?: (id: string) => void;
+  onDraftDiscard?: (id: string) => void;
+  onDraftSelectNewText?: (id: string) => void;
+  onDraftCancelRetarget?: () => void;
 }
 
 type FilterMode = 'all' | 'open' | 'resolved';
