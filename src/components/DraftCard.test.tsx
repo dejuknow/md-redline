@@ -69,6 +69,28 @@ describe('DraftCard', () => {
     expect(container.querySelector('[data-draft-card="draft:1"]')).not.toBeNull();
   });
 
+  it('a margin card on a painted passage leaves the quote out', () => {
+    renderCard(view());
+    expect(screen.queryByText('retry limit')).toBeNull();
+  });
+
+  it('showQuote always quotes the passage, for a list row', () => {
+    render(
+      <DraftCard
+        view={view()}
+        quote="retry limit"
+        showQuote
+        onResume={vi.fn()}
+        onPost={vi.fn()}
+        onDiscard={vi.fn()}
+        onSelectNewText={vi.fn()}
+        onCancelRetarget={vi.fn()}
+      />,
+    );
+    const quote = screen.getByText('retry limit');
+    expect(quote.className).toContain('line-clamp-1');
+  });
+
   it('has Post and Discard with accessible names that call back with the id', () => {
     const h = renderCard(view());
     fireEvent.click(screen.getByRole('button', { name: 'Post draft' }));

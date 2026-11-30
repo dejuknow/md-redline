@@ -178,6 +178,12 @@ export interface MarkdownViewerHandle {
   getHeadings: () => TocHeading[];
   /** Where a draft's mark is on screen, or null when it is not painted. */
   getDraftRect: (draftId: string) => DOMRect | null;
+  /**
+   * Scrolls a draft's mark to the middle of the document when it is not
+   * wholly in view, at once (not smoothly), so the next getDraftRect reads
+   * where it landed. Does nothing when it is not painted.
+   */
+  revealDraft: (draftId: string) => void;
 }
 
 // React.memo prevents re-renders from parent state changes that don't affect our props.
@@ -306,6 +312,34 @@ export const MarkdownViewer = memo(
             : r;
         }
         return rect;
+      },
+      revealDraft: (draftId: string) => {
+        const container = containerRef.current;
+        if (!container) return;
+        let mark: HTMLElement | null = null;
+        for (const el of container.querySelectorAll<HTMLElement>(DRAFT_MARK_SELECTOR)) {
+          if (draftIdsOf(el).includes(draftId)) {
+            mark = el;
+            break;
+          }
+        }
+        if (!mark) return;
+        const r = mark.getBoundingClientRect();
+        const scroller = container.closest<HTMLElement>('.overflow-y-auto');
+        if (!scroller) {
+          if (r.top >= 0 && r.bottom <= window.innerHeight) return;
+          mark.scrollIntoView({ block: 'center', behavior: 'instant' });
+          return;
+        }
+        const sc = scroller.getBoundingClientRect();
+        if (r.top >= sc.top && r.bottom <= sc.bottom) return;
+        // Instant, overriding the scroller's smooth behavior: the composer
+        // opens at the rect read right after, and an expanded composer does
+        // not follow a scroll still running.
+        scroller.scrollTo({
+          top: scroller.scrollTop + r.top - sc.top - sc.height / 2 + r.height / 2,
+          behavior: 'instant',
+        });
       },
       getActiveMark: () => activeMarkRef.current,
       getActiveMarks: () => {

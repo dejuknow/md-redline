@@ -150,6 +150,9 @@ function setup(
   const showRenderedView = vi.fn();
   const onDiscard = vi.fn<NonNullable<DraftSessionParams['onDiscard']>>();
   const rectFor = vi.fn<DraftSessionParams['rectFor']>(() => null);
+  const revealDraft = vi.fn<DraftSessionParams['revealDraft']>((id) => {
+    calls.push(`reveal:${id}`);
+  });
   const env = {
     saveState: 'saved' as SaveState,
     tabOpen: true,
@@ -187,6 +190,7 @@ function setup(
         adoptSelection,
         clearSelection,
         rectFor,
+        revealDraft,
         addComment,
         getSaveState,
         whenSaved,
@@ -210,6 +214,7 @@ function setup(
     showRenderedView,
     onDiscard,
     rectFor,
+    revealDraft,
     whenSaved,
     /** Reports what the composer holds, under the form key it was rendered with. */
     type(selection: SelectionInfo, text: string, extra: Partial<CommentDraft> = {}) {
@@ -563,6 +568,8 @@ describe('useDraftSession', () => {
       h.rerender({ file: '/a.md', selection: null });
       expect(h.result.current.editingId).toBe(idA);
       expect(h.adoptSelection).toHaveBeenCalledWith(expect.objectContaining({ text: 'in a' }));
+      // The hand-back is not the reader asking to go there: no scroll.
+      expect(h.revealDraft).not.toHaveBeenCalled();
     });
 
     it('does not resume a remembered draft that went stale', () => {
@@ -605,6 +612,33 @@ describe('useDraftSession', () => {
       expect(h.result.current.views[0].editing).toBe(true);
     });
 
+    it('scrolls the passage into view first and opens at where its mark landed', () => {
+      const d = storedDraft();
+      const h = setup({}, [d]);
+      const offscreen = new DOMRect(5, 2400, 30, 16);
+      const inView = new DOMRect(5, 380, 30, 16);
+      let scrolled = false;
+      h.rectFor.mockImplementation(() => (scrolled ? inView : offscreen));
+      h.revealDraft.mockImplementation((id) => {
+        h.calls.push(`reveal:${id}`);
+        scrolled = true;
+      });
+
+      act(() => h.result.current.resume(d.id));
+
+      expect(h.revealDraft).toHaveBeenCalledWith(d.id);
+      expect(h.calls.indexOf(`reveal:${d.id}`)).toBeLessThan(h.calls.indexOf('adopt:kept words'));
+      expect(h.adoptSelection.mock.calls[0][0].rect).toBe(inView);
+    });
+
+    it('does not scroll for a draft it cannot open', () => {
+      const d = storedDraft({ docHash: EDITED_HASH });
+      const h = setup({}, [d]);
+      act(() => h.result.current.resume(d.id));
+      expect(h.result.current.retargetId).toBe(d.id);
+      expect(h.revealDraft).not.toHaveBeenCalled();
+    });
+
     it('opens at a zero rect when the mark did not paint and nothing else is known', () => {
       const d = storedDraft();
       const h = setup({}, [d]);
@@ -623,7 +657,7 @@ describe('useDraftSession', () => {
 
       act(() => h.result.current.resume(d.id));
 
-      expect(h.calls).toEqual([`upsert:${current}:now`, 'adopt:kept words']);
+      expect(h.calls).toEqual([`upsert:${current}:now`, `reveal:${d.id}`, 'adopt:kept words']);
       expect(h.result.current.editingId).toBe(d.id);
     });
 
@@ -1142,6 +1176,7 @@ describe('the composer on a replacement selection', () => {
       adoptSelection: setSelection,
       clearSelection: () => setSelection(null),
       rectFor: () => null,
+      revealDraft: () => {},
       addComment: () => true,
       getSaveState: () => 'saved',
       whenSaved: () => Promise.resolve(),

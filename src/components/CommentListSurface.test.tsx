@@ -416,6 +416,12 @@ describe('drafts in the list', () => {
     expect(screen.getByText(OPEN_COMMENT.text)).toBeTruthy();
   });
 
+  it('quotes the passage on every row, a postable one included', () => {
+    renderSurface({ draftViews: [dView('draft:1')], ...handlers() });
+    const quote = screen.getByText('first anchor');
+    expect(quote.className).toContain('line-clamp-1');
+  });
+
   it('shows drafts in a file with no comments', () => {
     renderSurface({ comments: [], draftViews: [dView('draft:1')], ...handlers() });
     expect(screen.getByText('Drafts (1)')).toBeTruthy();

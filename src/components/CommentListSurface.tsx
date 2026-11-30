@@ -360,6 +360,8 @@ export function CommentListSurface({
             key={view.draft.id}
             view={view}
             quote={view.draft.selection.text}
+            // No highlight beside a list row to show what it is about.
+            showQuote
             maxLength={draftMaxLength}
             resumeInRendered={draftResumeInRendered}
             onResume={onDraftResume}

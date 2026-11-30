@@ -112,6 +112,8 @@ export interface DraftSessionParams {
   clearSelection(): void;
   /** Where a draft's mark is painted, or null. */
   rectFor(draftId: string): DOMRect | null;
+  /** Scrolls a draft's mark into view when it is offscreen, at once. */
+  revealDraft(draftId: string): void;
   /**
    * `fromCard` is a post made from a card rather than the composer: it must
    * leave an open composer and its selection alone, and a failure is reported
@@ -374,6 +376,10 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
       if (retargetIdRef.current !== null) setRetarget(null);
       // The draft open now is stored before the composer switches.
       keepComposer();
+      // Asked for by the reader, so the passage comes into view and the
+      // composer opens at where its mark landed. The hand-back on returning
+      // to a file does not scroll.
+      cur.revealDraft(d.id);
       open(d);
     };
 

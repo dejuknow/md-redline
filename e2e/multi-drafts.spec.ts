@@ -509,6 +509,12 @@ test.describe('Multiple comment drafts', () => {
   });
 
   test('List density and the narrow drawer show Drafts (N)', async ({ page }) => {
+    // Long enough that the drafted passages can scroll out of view.
+    const filler = Array.from(
+      { length: 40 },
+      (_, i) => `Filler paragraph ${i + 1} keeps the document long enough to scroll.`,
+    ).join('\n\n');
+    writeFileSync(fixturePath, `${TEST_DOC_BASELINE}\n${filler}\n`);
     await openFixture(page);
     await parkDraft(page, 'valid credentials', 'First listed draft');
     await parkDraft(page, 'brute force attacks', 'Second listed draft');
@@ -530,12 +536,27 @@ test.describe('Multiple comment drafts', () => {
       commentsDrawer(page).locator('[data-draft-card]', { hasText: 'First listed draft' }),
     ).toBeVisible();
 
-    // A row resumes its draft at its passage.
+    // Rows quote their passage, since no highlight sits beside them.
+    await expect(
+      commentsDrawer(page).locator('[data-draft-card]', { hasText: 'Second listed draft' }),
+    ).toContainText('brute force attacks');
+
+    // The passage scrolled out of view.
+    const passage = page.locator('.prose p', { hasText: 'brute force attacks' });
+    await page.evaluate(() => {
+      const scroller = document.querySelector('[data-doc-page]')!.parentElement!;
+      scroller.scrollTo({ top: scroller.scrollHeight, behavior: 'instant' });
+    });
+    await expect(passage).not.toBeInViewport();
+
+    // A row resumes its draft at its passage, scrolled into view.
     await commentsDrawer(page)
       .locator('[data-draft-card]', { hasText: 'Second listed draft' })
       .getByRole('button', { name: 'Resume draft' })
       .click();
     await expect(draftField(page)).toHaveValue('Second listed draft');
+    await expect(passage).toBeInViewport();
+    await expect(form(page)).toBeInViewport();
   });
 
   test('hand off notes drafts not included', async ({ page, context, browserName }) => {

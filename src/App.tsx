@@ -2026,6 +2026,7 @@ export default function App() {
     adoptSelection,
     clearSelection,
     rectFor: (id) => draftRectForRef.current(id),
+    revealDraft: (id) => viewerRef.current?.revealDraft(id),
     addComment: (sel, text, commentId, { fromCard }) =>
       handleAddComment(
         sel.text,

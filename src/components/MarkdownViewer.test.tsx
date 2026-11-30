@@ -2089,4 +2089,51 @@ describe('MarkdownViewer draft highlights', () => {
     expect(ref.current?.getDraftRect('draft:plain')).not.toBeNull();
     expect(ref.current?.getDraftRect('draft:missing')).toBeNull();
   });
+  it('revealDraft scrolls an offscreen mark to the middle at once, and leaves a visible one', () => {
+    const markdown = '# Notes\n\nHello brave world.\n';
+    const ref = createRef<MarkdownViewerHandle>();
+    const props = {
+      html: renderMarkdown(markdown),
+      cleanMarkdown: markdown,
+      ...baseProps,
+      onHighlightClick: vi.fn(),
+    };
+    const { container, rerender } = render(
+      <div className="overflow-y-auto">
+        <MarkdownViewer ref={ref} {...props} />
+      </div>,
+    );
+    const offset = getVisibleTextContent(container).indexOf('brave');
+    rerender(
+      <div className="overflow-y-auto">
+        <MarkdownViewer
+          ref={ref}
+          {...props}
+          drafts={[
+            {
+              id: 'draft:far',
+              selection: { text: 'brave', contextBefore: 'Hello ', contextAfter: ' world', offset },
+            },
+          ]}
+        />
+      </div>,
+    );
+    const scroller = container.querySelector('.overflow-y-auto') as HTMLElement;
+    const mark = container.querySelector('mark.comment-highlight-draft') as HTMLElement;
+    scroller.getBoundingClientRect = () => new DOMRect(0, 100, 600, 500);
+    scroller.scrollTop = 40;
+    const scrollTo = vi.fn();
+    scroller.scrollTo = scrollTo as unknown as typeof scroller.scrollTo;
+
+    mark.getBoundingClientRect = () => new DOMRect(10, 1500, 50, 20);
+    ref.current!.revealDraft('draft:far');
+    // Its middle lands on the scroller's: 40 + 1500 - 100 - 250 + 10.
+    expect(scrollTo).toHaveBeenCalledWith({ top: 1200, behavior: 'instant' });
+
+    scrollTo.mockClear();
+    mark.getBoundingClientRect = () => new DOMRect(10, 300, 50, 20);
+    ref.current!.revealDraft('draft:far');
+    ref.current!.revealDraft('draft:missing');
+    expect(scrollTo).not.toHaveBeenCalled();
+  });
 });

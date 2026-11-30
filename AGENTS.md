@@ -1516,7 +1516,12 @@ label and the author byline (never hidden), the first three lines of text,
 `Post` and `Discard` (accessible names `Post draft` and `Discard draft`). The
 body is a button named `Resume draft`: it opens the composer on the draft at
 its passage, and the card hides while it is open. Clicking a draft's highlight
-does the same (`onDraftClick`). A disabled Post explains itself in its title:
+does the same (`onDraftClick`). A resume the reader asks for (a card, a list
+row, a highlight) first scrolls an offscreen passage to the middle of the
+document, at once rather than smoothly (`revealDraft` on the viewer's handle),
+then opens the composer at where the mark landed; the hand-back on returning
+to a file does not scroll. A margin card quotes its passage only when it has
+no highlight beside it (stale, failed, retargeting). A disabled Post explains itself in its title:
 `Select new text to post this draft`, `Waiting for the file to save`, `Write
 something to post`, `Too long to post (limit N)`.
 
@@ -1544,8 +1549,10 @@ treats a held gutter like `emptyRailRequested`: one click closes it.
 
 **Elsewhere.** In the List density, in the drawer (a window too narrow for the
 rail, the raw view, the diff overlay) drafts are a `Drafts (N)` section above
-the comments, outside the status filter and the search. A row's Resume leaves
-the raw view first (`Resume in rendered view`). The comments button shows a
+the comments, outside the status filter and the search. Each row quotes its
+passage on one line (`showQuote` on `DraftCard`), since no highlight sits
+beside it. A row's Resume leaves the raw view first (`Resume in rendered
+view`). The comments button shows a
 separate dashed dot when the file has drafts (title `1 unsent draft` / `N
 unsent drafts`), never in the open count. The dot counts
 `DraftSession.draftCount`: every draft of the file except one whose post is

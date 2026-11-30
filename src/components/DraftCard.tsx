@@ -6,6 +6,11 @@ export interface DraftCardProps {
   view: DraftView;
   /** The passage the draft is about. */
   quote: string;
+  /**
+   * Always show the quote: a list row, with no highlight beside it. A margin
+   * card shows it only when there is no highlight to point at.
+   */
+  showQuote?: boolean;
   /** The longest comment the settings allow; past it Post stays off. */
   maxLength?: number;
   /** Resuming has to leave the raw view or the diff first; say so. */
@@ -40,6 +45,7 @@ function postReason(view: DraftView, maxLength: number | undefined): string | nu
 export function DraftCard({
   view,
   quote,
+  showQuote: alwaysQuote = false,
   maxLength,
   resumeInRendered = false,
   onResume,
@@ -52,7 +58,7 @@ export function DraftCard({
   const needsNewText = view.stale !== null || draft.failed;
   const reason = postReason(view, maxLength);
   // Only a draft with no highlight to point at needs its passage spelled out.
-  const showQuote = needsNewText || view.retargeting;
+  const showQuote = alwaysQuote || needsNewText || view.retargeting;
 
   return (
     <div
