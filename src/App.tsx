@@ -1431,12 +1431,15 @@ export default function App() {
   // the overlay state rather than patched into each shortcut, so a new overlay
   // inherits it. The drawer is separate from activeModal but covers the
   // viewport the same way, and Cmd+\\ opens it with no mousedown for the
-  // menu's own outside-close to catch.
+  // menu's own outside-close to catch. A layout effect, so the menu goes in
+  // the same commit the overlay opens in: as a passive effect it could run a
+  // frame later, and an Escape landing in between closed the overlay and the
+  // menu at once, so the composer never learned it was owed focus (#100).
   const closeViewerMenu = viewerCtxMenu.close;
   const closeExplorerMenu = explorerCtxMenu.close;
   const closeTabMenu = tabCtxMenu.close;
   const closeSidebarMenu = sidebarCtxMenu.close;
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!activeModal && !drawerOpen) return;
     closeViewerMenu();
     closeExplorerMenu();
