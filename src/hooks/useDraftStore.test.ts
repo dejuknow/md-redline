@@ -25,6 +25,8 @@ function installServer() {
     holdGet: null as null | Promise<void>,
     /** Held until it resolves: the next PUT only. */
     holdNextPut: null as null | Promise<void>,
+    /** Held until it resolves: the next delete only. */
+    holdNextDelete: null as null | Promise<void>,
     deleteRevBump: 0,
   };
   const json = (body: unknown, status = 200) =>
@@ -68,6 +70,12 @@ function installServer() {
       tombs.delete(id);
       return json({ applied: true, draft: d });
     }
+    if (state.holdNextDelete) {
+      const hold = state.holdNextDelete;
+      state.holdNextDelete = null;
+      await hold;
+    }
+    // Unconditional, like the real route: whatever is stored goes.
     const rev = Math.max(body!.rev as number, stored.get(id)?.rev ?? 0) + state.deleteRevBump;
     stored.delete(id);
     tombs.set(id, rev);
@@ -340,6 +348,53 @@ describe('useDraftStore', () => {
       await flushMicrotasks();
     });
     expect(settled).toBe(true);
+    expect(window.__mdrDraftsPending?.()).toBe(0);
+  });
+
+  it('pagehide keeps a restore behind its in-flight delete', async () => {
+    const { result } = setup();
+    await advance(0);
+    let d!: StoredDraft;
+    act(() => {
+      d = result.current.upsert(draft({ text: 'undone' }), { immediate: true });
+    });
+    await advance(0);
+    let release!: () => void;
+    server.state.holdNextDelete = new Promise<void>((r) => (release = r));
+    // Discard, then Undo while the delete is still on the wire.
+    act(() => {
+      result.current.remove('draft:a');
+    });
+    await act(async () => {
+      await flushMicrotasks();
+    });
+    act(() => {
+      result.current.restore(d);
+    });
+    const before = writes(server.calls).length;
+
+    await act(async () => {
+      window.dispatchEvent(new Event('pagehide'));
+      await flushMicrotasks();
+    });
+    // The restore was not sent past the delete, and is still counted.
+    expect(writes(server.calls)).toHaveLength(before);
+    expect(writes(server.calls).at(-1)?.method).toBe('POST');
+    expect(window.__mdrDraftsPending?.()).toBe(1);
+
+    await act(async () => {
+      release();
+      await flushMicrotasks();
+    });
+    const w = writes(server.calls);
+    const del = w.at(-2)!;
+    const put = w.at(-1)!;
+    expect(del.method).toBe('POST');
+    expect(put.method).toBe('PUT');
+    expect(put.init.keepalive).toBe(true);
+    expect(put.body!.rev as number).toBeGreaterThan(del.body!.rev as number);
+    // The undone draft survives on the server.
+    expect(server.stored.get('draft:a')?.text).toBe('undone');
     expect(window.__mdrDraftsPending?.()).toBe(0);
   });
 

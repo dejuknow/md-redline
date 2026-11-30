@@ -79,6 +79,9 @@ export function useDraftStore(openFiles: readonly string[]): DraftStore {
    * entry has moved on; they are only waited for and counted.
    */
   const detached = useRef(new Set<Promise<void>>());
+  /** Flushes with keepalive running now: a write chained after one that
+   *  answers during them goes out with keepalive too. */
+  const keepaliveFlushes = useRef(0);
   const loaded = useRef(new Set<string>());
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const loadRetry = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -187,9 +190,11 @@ export function useDraftStore(openFiles: readonly string[]): DraftStore {
           }
         }
         entry.inflight = null;
-        // A flush sent a newer op for this id past this one: that op owns
-        // the id now, and the server keeps the higher rev whichever lands
-        // last, so there is nothing left to do here, even on a failure.
+        // A flush sent a newer op for this id past this one (never past a
+        // delete, see sendNextNow): that op owns the id now, and the server
+        // ignores the lower rev of two puts, or a put below a delete,
+        // whichever lands last, so there is nothing left to do here, even on
+        // a failure.
         if (entries.current.get(id) !== entry) {
           scheduleRef.current();
           return;
@@ -214,7 +219,9 @@ export function useDraftStore(openFiles: readonly string[]): DraftStore {
         }
         refreshSaveError();
         const after = entries.current.get(id);
-        if (ok && after && after.notBefore <= Date.now()) startRef.current(id, keepalive);
+        if (ok && after && after.notBefore <= Date.now()) {
+          startRef.current(id, keepalive || keepaliveFlushes.current > 0);
+        }
         scheduleRef.current();
       };
       entry.inflight = run();
@@ -264,13 +271,18 @@ export function useDraftStore(openFiles: readonly string[]): DraftStore {
   /**
    * Sends the op queued behind an attempt still on the wire now, rather than
    * once that attempt answers: a page going away or a quit may not wait that
-   * long. Safe because the server keeps the higher rev and ignores a lower
-   * one, whichever order the two land in. The attempt is kept, waited for
-   * and counted, until it settles.
+   * long. The attempt is kept, waited for and counted, until it settles.
+   *
+   * Safe behind a put: the server ignores a put whose rev is not above the
+   * stored one, and a delete wins over any put. Never behind a delete: the
+   * server's delete is unconditional (it removes whatever is stored, at any
+   * rev), so a restore landing first would be wiped by it. A restore waits
+   * for its delete to answer, which also lifts its rev above the server's
+   * tombstone; the flush waits for both.
    */
   const sendNextNow = useCallback(
     (id: string, e: Entry, keepalive: boolean) => {
-      if (!e.inflight || !e.next) return;
+      if (!e.inflight || !e.next || e.current.kind === 'delete') return;
       const sent = e.inflight;
       detached.current.add(sent);
       void sent.then(() => detached.current.delete(sent));
@@ -291,17 +303,22 @@ export function useDraftStore(openFiles: readonly string[]): DraftStore {
 
   const flushNow = useCallback(
     async (keepalive: boolean) => {
-      for (let round = 0; round < FLUSH_ROUNDS; round++) {
-        const waits: Promise<void>[] = [];
-        for (const [id, e] of [...entries.current]) {
-          if (e.inflight) sendNextNow(id, e, keepalive);
-          else start(id, keepalive);
-          const latest = entries.current.get(id);
-          if (latest?.inflight) waits.push(latest.inflight);
+      if (keepalive) keepaliveFlushes.current += 1;
+      try {
+        for (let round = 0; round < FLUSH_ROUNDS; round++) {
+          const waits: Promise<void>[] = [];
+          for (const [id, e] of [...entries.current]) {
+            if (e.inflight) sendNextNow(id, e, keepalive);
+            else start(id, keepalive);
+            const latest = entries.current.get(id);
+            if (latest?.inflight) waits.push(latest.inflight);
+          }
+          waits.push(...detached.current);
+          if (waits.length === 0) break;
+          await Promise.all(waits);
         }
-        waits.push(...detached.current);
-        if (waits.length === 0) break;
-        await Promise.all(waits);
+      } finally {
+        if (keepalive) keepaliveFlushes.current -= 1;
       }
       schedule();
     },

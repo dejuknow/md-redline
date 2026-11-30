@@ -1649,10 +1649,13 @@ every 10; after three failures in a row the page shows `Drafts aren't being
 saved. Retrying.` (`DraftSaveNotice`). A write the server refuses (400,
 403, 409) is not retried. `pagehide` flushes pending writes with `keepalive`
 requests. Writes for one draft otherwise go out one at a time, but a flush
-(`pagehide`, `__mdrFlushDrafts`) sends a write queued behind one still in
-flight at once rather than after it answers: the server keeps the higher rev
-whichever lands last, and `__mdrDraftsPending` counts the earlier attempt
-until it settles. In the desktop app, the app menu's Quit (Cmd+Q) is a custom item
+(`pagehide`, `__mdrFlushDrafts`) sends a write queued behind a put still in
+flight at once rather than after it answers: the server ignores a put whose
+rev is not above the stored one, and `__mdrDraftsPending` counts the earlier
+attempt until it settles. Never behind a delete, since the server's delete is
+unconditional (it removes whatever is stored, at any rev): a restore (undo of
+a discard) waits for its delete to answer, still within the flush, and goes
+out with `keepalive` after it. In the desktop app, the app menu's Quit (Cmd+Q) is a custom item
 (`MENU_QUIT`, not `PredefinedMenuItem::quit`, whose `terminate:` tao turns
 straight into `RunEvent::Exit`): it calls `window.__mdrFlushDrafts`, then
 polls `window.__mdrDraftsPending` until nothing is left or 1.5 seconds pass (a
