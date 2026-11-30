@@ -2,7 +2,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
-import { useComments, type UseCommentsParams } from './useComments';
+import { useComments, focusRequestActivates, type UseCommentsParams } from './useComments';
 import { useUndoSlot, type UndoEntry } from './useUndoSlot';
 
 // ---------------------------------------------------------------------------
@@ -221,6 +221,36 @@ describe('useComments', () => {
       expect(prompt).toContain('`o1`');
       expect(prompt).not.toContain('`agent1`');
       expect(prompt).not.toContain('`done1`');
+    });
+
+    it('puts the drafts note in the one success toast', async () => {
+      const writeText = vi.fn(() => Promise.resolve());
+      stubClipboard(writeText);
+      const raw = `One ${makeComment({ id: 'u1', anchor: 'One' })}`;
+      const showToast = vi.fn();
+      const params = defaultParams({
+        rawMarkdown: raw,
+        tabs: [{ filePath: '/a.md', rawMarkdown: raw }],
+        activeFilePath: '/a.md',
+        showToast,
+      });
+      const { result } = renderHook(() => useComments(params));
+
+      await act(async () => {
+        await result.current.handleCopyAgentPrompt(['/a.md'], undefined, 1);
+      });
+      await act(async () => {
+        await result.current.handleCopyAgentPrompt(['/a.md'], undefined, 3);
+      });
+      await act(async () => {
+        await result.current.handleCopyAgentPrompt(['/a.md']);
+      });
+
+      expect(showToast.mock.calls.map((c) => c[0])).toEqual([
+        'Copied agent instructions for 1 file. Now tracking changes. 1 draft not included.',
+        'Copied agent instructions for 1 file. Now tracking changes. 3 drafts not included.',
+        'Copied agent instructions for 1 file. Now tracking changes.',
+      ]);
     });
 
     // The palette command is gated on the open count, which includes agent
@@ -897,7 +927,7 @@ describe('useComments', () => {
       expect(setAutoExpandForm).toHaveBeenCalledWith(false);
     });
 
-    it('a post from a card scrolls to the new comment without taking focus', () => {
+    it('a post from a card is a creation that never takes focus', () => {
       // A list row or margin card posts while a composer may be open; the
       // 'creation' origin would move DOM focus out of it into the new card.
       const requestCommentFocus = vi.fn();
@@ -922,7 +952,7 @@ describe('useComments', () => {
         );
       });
 
-      expect(requestCommentFocus).toHaveBeenCalledWith('c-card', 'highlight');
+      expect(requestCommentFocus).toHaveBeenCalledWith('c-card', 'card-post');
     });
 
     it('handleAddComment uses the given commentId', () => {
@@ -1844,5 +1874,18 @@ describe('useComments', () => {
       const saved = setRawMarkdown.mock.calls[0][0] as string;
       expect(saved).toContain('"anchor":"missing"');
     });
+  });
+});
+
+describe('focusRequestActivates', () => {
+  it('does not activate or scroll for a creation or a card post', () => {
+    expect(focusRequestActivates('creation')).toBe(false);
+    expect(focusRequestActivates('card-post')).toBe(false);
+  });
+
+  it('still activates for jumps, reveals and highlights', () => {
+    for (const o of ['jump', 'reveal', 'highlight'] as const) {
+      expect(focusRequestActivates(o)).toBe(true);
+    }
   });
 });

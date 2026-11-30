@@ -17,7 +17,11 @@ export interface UseHandoffParams {
    * Resolves true when the prompt reached the clipboard. With `ready`, the
    * write starts at once and copies only if `ready` resolves true.
    */
-  copyAgentPrompt: (filePaths: string[], ready?: Promise<boolean>) => Promise<boolean>;
+  copyAgentPrompt: (
+    filePaths: string[],
+    ready?: Promise<boolean>,
+    draftCount?: number,
+  ) => Promise<boolean>;
   captureReferences: (entries: ReadonlyMap<string, string>, origin: 'handoff') => void;
   showToast: ShowToast;
   /** Unsent drafts in these files. A hand off never includes them. */
@@ -90,26 +94,23 @@ export function useHandoff({
       // With a save still out, start the clipboard write now and let the
       // prompt land once the save has: Safari refuses a write that begins
       // after an await, outside the click's own task (#226).
+      // The copy's own success toast carries the drafts note; a second toast
+      // would replace it. Extra arguments only when there are drafts.
+      const drafts = draftCountFor?.(filePaths) ?? 0;
+      const copy = (ready?: Promise<boolean>) =>
+        drafts > 0
+          ? copyAgentPrompt(filePaths, ready, drafts)
+          : ready
+            ? copyAgentPrompt(filePaths, ready)
+            : copyAgentPrompt(filePaths);
       const copied = filePaths.some((path) => getSaveState(path) === 'saving')
-        ? await copyAgentPrompt(filePaths, ensureSaved(filePaths))
-        : (await ensureSaved(filePaths)) && (await copyAgentPrompt(filePaths));
+        ? await copy(ensureSaved(filePaths))
+        : (await ensureSaved(filePaths)) && (await copy());
       if (!copied) return false;
       captureReferences(atClick, 'handoff');
-      const drafts = draftCountFor?.(filePaths) ?? 0;
-      if (drafts > 0) {
-        showToast(drafts === 1 ? '1 draft not included' : `${drafts} drafts not included`, 'info');
-      }
       return true;
     },
-    [
-      ensureSaved,
-      contentsOf,
-      getSaveState,
-      copyAgentPrompt,
-      captureReferences,
-      draftCountFor,
-      showToast,
-    ],
+    [ensureSaved, contentsOf, getSaveState, copyAgentPrompt, captureReferences, draftCountFor],
   );
 
   /**

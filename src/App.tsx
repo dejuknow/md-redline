@@ -98,7 +98,7 @@ import { useCommentCardTriggers } from './hooks/useCommentCardTriggers';
 import { useDiffSnapshot, type DiffReference } from './hooks/useDiffSnapshot';
 import { useAgentBaselines } from './hooks/useAgentBaselines';
 import { shouldAdvanceFrontier, formatReferenceLabel } from './lib/review-frontier';
-import { useComments, type CommentFocusOrigin } from './hooks/useComments';
+import { useComments, focusRequestActivates, type CommentFocusOrigin } from './hooks/useComments';
 import { useHeadingTracking } from './hooks/useHeadingTracking';
 import { ReadingPositionCapture, useScrollMemory, type ReadingView } from './hooks/useScrollMemory';
 import { useContextMenuItems } from './hooks/useContextMenuItems';
@@ -1609,7 +1609,7 @@ export default function App() {
     if (!requestedCommentFocus) return;
     if (railShown && railDensity === 'anchored') {
       if (
-        requestedCommentFocus.origin !== 'creation' &&
+        focusRequestActivates(requestedCommentFocus.origin) &&
         requestedCommentFocus.commentId !== activeCommentId
       ) {
         handleSidebarActivate(requestedCommentFocus.commentId);

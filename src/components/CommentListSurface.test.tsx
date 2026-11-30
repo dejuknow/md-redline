@@ -426,3 +426,28 @@ describe('drafts in the list', () => {
     expect(screen.queryByRole('button', { name: 'Resume draft' })).toBeNull();
   });
 });
+
+describe('focus after a card post', () => {
+  async function focusAfter(origin: 'card-post' | 'creation') {
+    const composer = document.createElement('textarea');
+    document.body.appendChild(composer);
+    composer.focus();
+    const onFocusHandled = vi.fn();
+    renderSurface({
+      onFocusHandled,
+      requestedFocus: { commentId: OPEN_COMMENT.id, token: 1, origin },
+    });
+    await waitFor(() => expect(onFocusHandled).toHaveBeenCalled());
+    const kept = document.activeElement === composer;
+    composer.remove();
+    return kept;
+  }
+
+  it('an open composer keeps focus after a card post', async () => {
+    expect(await focusAfter('card-post')).toBe(true);
+  });
+
+  it('a creation still takes focus (the contrast)', async () => {
+    expect(await focusAfter('creation')).toBe(false);
+  });
+});

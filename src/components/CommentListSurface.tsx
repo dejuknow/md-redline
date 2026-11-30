@@ -233,7 +233,8 @@ export function CommentListSurface({
     // the rail, Tab walks the cards, and a screen reader is lifted out of the
     // sentence being read. Requests that named the card (see
     // CommentFocusOrigin) still land on it.
-    const takesFocus = requestedFocus.origin !== 'highlight';
+    const takesFocus =
+      requestedFocus.origin !== 'highlight' && requestedFocus.origin !== 'card-post';
 
     scrollCardIntoList(node);
     requestAnimationFrame(() => {
