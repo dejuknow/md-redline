@@ -147,6 +147,7 @@ function setup(
   });
   const addComment = vi.fn<DraftSessionParams['addComment']>(() => true);
   const showRenderedView = vi.fn();
+  const onDiscard = vi.fn<NonNullable<DraftSessionParams['onDiscard']>>();
   const rectFor = vi.fn<DraftSessionParams['rectFor']>(() => null);
   const env = {
     saveState: 'saved' as SaveState,
@@ -185,6 +186,7 @@ function setup(
         isTabOpen: () => env.tabOpen,
         sourceDocHash: () => env.sourceHash,
         showRenderedView,
+        onDiscard,
         escapeOwnedElsewhere: { current: () => env.escapeOwned },
       });
     },
@@ -199,6 +201,7 @@ function setup(
     clearSelection,
     addComment,
     showRenderedView,
+    onDiscard,
     rectFor,
     whenSaved,
     /** Reports what the composer holds, under the form key it was rendered with. */
@@ -387,6 +390,46 @@ describe('useDraftSession', () => {
       act(() => h.result.current.cancelEmpty());
       expect(h.fake.map.has(id)).toBe(false);
       expect(h.result.current.editingId).toBeNull();
+      // Through the Discard path, with the last typed text, so undo can bring it back.
+      expect(h.onDiscard).toHaveBeenCalledTimes(1);
+      expect(h.onDiscard.mock.calls[0][0]).toMatchObject({ id, text: 'about to be erased' });
+    });
+
+    it('an emptied draft closed by a new selection goes through discard', () => {
+      const sel = makeSelection('words');
+      const h = setup({ selection: sel });
+      h.type(sel, 'about to be erased');
+      const id = h.result.current.editingId!;
+      h.type(sel, '   ');
+      act(() => {
+        h.result.current.replaceLocked(makeSelection('other words'));
+      });
+      expect(h.fake.map.has(id)).toBe(false);
+      expect(h.onDiscard).toHaveBeenCalledWith(
+        expect.objectContaining({ id, text: 'about to be erased' }),
+      );
+      // The composer's own close path: the new selection is not cleared.
+      expect(h.clearSelection).not.toHaveBeenCalled();
+    });
+
+    it('a resumed draft whose text a template replaced goes through discard on close', () => {
+      const d = storedDraft({ text: 'a long kept thought' });
+      const h = setup({}, [d]);
+      act(() => h.result.current.resume(d.id));
+      const info = h.adoptSelection.mock.calls[0][0];
+      h.rerender({ selection: info });
+      h.type(info, 'a long kept thought');
+      // A template chip replaces the text and leaves it untouched.
+      h.type(info, 'Please rewrite this section.', { prefillPristine: true });
+      act(() => {
+        h.result.current.replaceLocked(makeSelection('other words'));
+      });
+      expect(h.fake.map.has(d.id)).toBe(false);
+      expect(h.onDiscard).toHaveBeenCalledTimes(1);
+      expect(h.onDiscard.mock.calls[0][0]).toMatchObject({
+        id: d.id,
+        text: 'a long kept thought',
+      });
     });
 
     it('cancelEmpty keeps a draft that still has text', () => {
@@ -587,6 +630,43 @@ describe('useDraftSession', () => {
       expect(h.fake.map.get(d.id)!.docHash).toBe(EDITED_HASH);
       expect(h.result.current.views[0].stale).toBe('changed');
       expect(h.result.current.editingId).toBeNull();
+    });
+
+    it('a retarget started outside the rendered view survives the switch to it', () => {
+      const d = storedDraft({ docHash: EDITED_HASH });
+      const h = setup({ rendered: false }, [d]);
+      act(() => h.result.current.startRetarget(d.id));
+      expect(h.showRenderedView).toHaveBeenCalledTimes(1);
+
+      h.rerender({ rendered: true });
+      expect(h.result.current.retargetId).toBe(d.id);
+
+      h.rerender({ rendered: true, selection: makeSelection('new words') });
+      expect(h.fake.map.get(d.id)!.selection.text).toBe('new words');
+      expect(h.result.current.editingId).toBe(d.id);
+    });
+
+    it('a retarget is fingerprinted with the document its selection was made on', () => {
+      const d = storedDraft({ docHash: EDITED_HASH });
+      const h = setup({}, [d]);
+      act(() => h.result.current.startRetarget(d.id));
+
+      // A touch selection made before a file-watcher update, committed after
+      // it. The render that commits it has no document recorded for it yet.
+      const next = makeSelection('new words');
+      h.rerender({ selection: next, selectionDoc: null, selectionUnderDiff: null });
+      expect(h.result.current.retargetId).toBe(d.id);
+      expect(h.fake.map.get(d.id)!.selection.text).toBe('kept words');
+
+      h.rerender({
+        selection: next,
+        selectionDoc: 'the document before the update',
+        selectionUnderDiff: false,
+      });
+      const moved = h.fake.map.get(d.id)!;
+      expect(moved.selection.text).toBe('new words');
+      expect(moved.docHash).toBe(hashDocKey('the document before the update'));
+      expect(h.result.current.views[0].stale).toBe('changed');
     });
 
     it('Escape cancels retargeting unless an overlay owns it', () => {
@@ -850,6 +930,7 @@ describe('useDraftSession', () => {
       act(() => h.result.current.discard(d.id));
       expect(h.fake.map.has(d.id)).toBe(false);
       expect(h.clearSelection).not.toHaveBeenCalled();
+      expect(h.onDiscard).toHaveBeenCalledWith(d);
     });
 
     it('closes the composer when the editing draft is discarded', () => {

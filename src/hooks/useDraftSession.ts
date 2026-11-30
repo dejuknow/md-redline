@@ -74,7 +74,10 @@ export interface DraftSessionParams {
   docHash: string;
   /** The rendered view showing the file is the diff overlay. */
   underDiff: boolean;
-  /** The markdown the committed selection was made on (useCommentDrafts). */
+  /**
+   * The markdown the committed selection was made on (useCommentDrafts).
+   * Non-null only once it has been recorded for the selection committed now.
+   */
   selectionDoc: string | null;
   /** The committed selection was made in the diff overlay. */
   selectionUnderDiff?: boolean | null;
@@ -102,6 +105,12 @@ export interface DraftSessionParams {
   showRenderedView(): void;
   /** An overlay owns Escape (#100). */
   escapeOwnedElsewhere: RefObject<() => boolean>;
+  /**
+   * Told of every draft the reader deletes, with the record as it was: a
+   * Discard, or a composer closed after its text was emptied or replaced by
+   * an untouched template. The place to offer undo.
+   */
+  onDiscard?(removed: StoredDraft): void;
 }
 
 /** Waits on the save queue at most this often for one post. */
@@ -157,6 +166,9 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
   const retargetIdRef = useRef<string | null>(null);
   // The selection on screen when retargeting began, which is not the target.
   const retargetFromRef = useRef<SelectionInfo | null>(null);
+  // Retargeting began outside the rendered view and switched to it: the
+  // switch must not end it.
+  const retargetOutsideRef = useRef(false);
   // Posts waiting on their save, in session memory only.
   const [posting, setPosting] = useState<ReadonlySet<string>>(() => new Set());
   const postingRef = useRef(new Set<string>());
@@ -176,6 +188,7 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
       setEditingIdState(id);
     };
     const setRetarget = (id: string | null) => {
+      if (id === null) retargetOutsideRef.current = false;
       retargetIdRef.current = id;
       setRetargetIdState(id);
     };
@@ -236,7 +249,10 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
         const text = d?.text ?? rec.text;
         const prefillPristine = d?.prefillPristine ?? rec.prefillPristine;
         const failed = d ? !!d.failed : rec.failed;
-        if (!isMeaningfulDraftText(text, prefillPristine)) store.remove(rec.id);
+        // Emptied, or replaced by a template left untouched: nothing to keep in
+        // the composer, but the record still holds the last typed text, so it
+        // goes the way a Discard goes, undo included.
+        if (!isMeaningfulDraftText(text, prefillPristine)) discardDraft(rec.id, false);
         else store.upsert({ ...fields(rec), text, prefillPristine, failed }, { immediate: true });
         return;
       }
@@ -287,11 +303,14 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
       if (!d || d.file !== cur.file) return;
       if (editingIdRef.current !== null || composerRef.current !== null) closeComposer();
       pendingResumeRef.current = null;
-      // A selection can only be made in the rendered view.
-      if (!cur.rendered) cur.showRenderedView();
       cur.clearSelection();
       retargetFromRef.current = cur.selection;
       setRetarget(id);
+      // A selection can only be made in the rendered view.
+      if (!cur.rendered) {
+        retargetOutsideRef.current = true;
+        cur.showRenderedView();
+      }
     };
 
     const resume = (id: string) => {
@@ -425,16 +444,26 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
       return true;
     };
 
-    const discard = (id: string) => {
+    /**
+     * The one place the reader deletes a draft. With `closeComposer`, an
+     * editing draft's composer closes too; the composer's own close paths
+     * pass false, since they close it themselves.
+     */
+    const discardDraft = (id: string, closeComposer: boolean) => {
       const cur = pRef.current;
+      const removed = cur.store.get(id);
       forget(id);
       if (retargetIdRef.current === id) setRetarget(null);
-      if (editingIdRef.current === id) {
+      if (closeComposer && editingIdRef.current === id) {
         resetComposer();
         cur.clearSelection();
       }
+      if (!removed) return;
       cur.store.remove(id);
+      cur.onDiscard?.(removed);
     };
+
+    const discard = (id: string) => discardDraft(id, true);
 
     /** Reopens the draft left open in a file the reader comes back to. */
     const resumeRemembered = (file: string) => {
@@ -462,16 +491,19 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
       const id = retargetIdRef.current;
       if (id === null) return;
       const cur = pRef.current;
+      // Fingerprinted with the markdown the selection was made on, which a
+      // touch selection committed later can differ from the one on screen.
+      // Not recorded yet for this selection: wait for the render that is.
+      if (cur.selectionDoc === null) return;
       const d = cur.store.get(id);
       setRetarget(null);
       if (!d) return;
-      // Made just now, so on the markdown and view on screen.
       const moved = cur.store.upsert(
         {
           ...fields(d),
           selection: toDraftSelection(sel),
-          docHash: cur.docHash,
-          underDiff: cur.underDiff,
+          docHash: hashDocKey(cur.selectionDoc),
+          underDiff: cur.selectionUnderDiff ?? cur.underDiff,
           failed: false,
         },
         { immediate: true },
@@ -486,7 +518,10 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
 
     /** The surface (the file in the rendered view) changed. */
     const surfaceChanged = (prev: string | null, next: string | null) => {
-      if (retargetIdRef.current !== null) setRetarget(null);
+      // Retargeting started outside the rendered view goes on once it shows.
+      const carried = retargetOutsideRef.current && prev === null && next !== null;
+      retargetOutsideRef.current = false;
+      if (retargetIdRef.current !== null && !carried) setRetarget(null);
       if (prev !== null) {
         const id = editingIdRef.current;
         if (id !== null || composerRef.current !== null) {
@@ -494,7 +529,8 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
           if (id !== null && pRef.current.store.get(id)) editingByFileRef.current.set(prev, id);
         }
       }
-      if (next !== null) resumeRemembered(next);
+      // The selection made next belongs to the draft being moved.
+      if (next !== null && retargetIdRef.current === null) resumeRemembered(next);
     };
 
     /** The committed selection went by some way this hook was not told of. */
@@ -569,7 +605,7 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
     if (retargetId === null || p.selection === null) return;
     if (p.selection === retargetFromRef.current) return;
     actions.takeRetarget(p.selection);
-  }, [retargetId, p.selection, actions]);
+  }, [retargetId, p.selection, p.selectionDoc, actions]);
 
   useEffect(() => {
     if (retargetId === null) return;
