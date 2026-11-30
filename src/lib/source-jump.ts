@@ -18,18 +18,73 @@ export interface LocalLinkHandlers {
   onLocalLinkClick?: (path: string, target: LocalLinkTarget) => void;
   /** A link to a local path no tab can open (a script, an image, a folder). */
   onUnsupportedLocalLink?: (path: string) => void;
+  /** A link to a place in the document itself (`#setup`), with its fragment.
+   *  Returns whether it took the link; one it does not take (or every such
+   *  link, without the handler) is scrolled to as the browser would, by id or
+   *  name (findFragmentTarget), without the browser's history entry. */
+  onFragmentLinkClick?: (fragment: string) => boolean;
 }
 
 /**
  * Handles a click on a link rewriteLocalUrls marked as local, for any view
- * that shows rendered markdown. Returns whether it was one: the caller then
- * skips its own click handling. The link's own `href="#"` is suppressed.
+ * that shows rendered markdown, and on a link to a place in the document
+ * itself when the view takes those. Returns whether it was one: the caller
+ * then skips its own click handling. The link's own href is suppressed.
  */
 export function handleLocalLinkClick(
-  e: { target: EventTarget | null; preventDefault: () => void },
-  { onLocalLinkClick, onUnsupportedLocalLink }: LocalLinkHandlers,
+  e: {
+    target: EventTarget | null;
+    currentTarget?: EventTarget | null;
+    preventDefault: () => void;
+    defaultPrevented?: boolean;
+    button?: number;
+    metaKey?: boolean;
+    ctrlKey?: boolean;
+    shiftKey?: boolean;
+    altKey?: boolean;
+  },
+  { onLocalLinkClick, onUnsupportedLocalLink, onFragmentLinkClick }: LocalLinkHandlers,
 ): boolean {
   if (!(e.target instanceof Element)) return false;
+  // Only a plain click on a same-window link: a modified click (open in a new
+  // tab or window) and an explicit target keep what the browser does.
+  const plainClick =
+    !e.defaultPrevented &&
+    (e.button ?? 0) === 0 &&
+    !e.metaKey &&
+    !e.ctrlKey &&
+    !e.shiftKey &&
+    !e.altKey;
+  if (plainClick) {
+    const inPage = e.target.closest<HTMLAnchorElement>('a[href^="#"]');
+    const fragment = inPage?.getAttribute('href')?.slice(1) ?? '';
+    const sameWindow = !inPage?.target || inPage.target === '_self';
+    if (inPage && sameWindow && !inPage.dataset.mdrLocalMd && !inPage.dataset.mdrLocalOther) {
+      // Never the browser's: its own fragment navigation adds a history entry
+      // Back and Forward did not make (useNavHistory). What the handler does
+      // not take, the page scrolls to itself, as the browser would: to the
+      // element the fragment names in the document shown (opening a closed
+      // <details> around it), or for an empty fragment or `#top` that names
+      // nothing, to the top.
+      e.preventDefault();
+      if (onFragmentLinkClick?.(fragment)) return true;
+      const root = e.currentTarget instanceof Element ? e.currentTarget : e.target.ownerDocument;
+      const target = fragment ? findFragmentTarget(root, fragment) : null;
+      if (target) {
+        for (
+          let d = target.closest('details');
+          d;
+          d = d.parentElement?.closest('details') ?? null
+        ) {
+          d.open = true;
+        }
+        target.scrollIntoView({ block: 'start' });
+      } else if (isTopFragment(fragment)) {
+        e.target.closest('.overflow-y-auto')?.scrollTo({ top: 0 });
+      }
+      return true;
+    }
+  }
   const link = e.target.closest<HTMLAnchorElement>('a[data-mdr-local-md], a[data-mdr-local-other]');
   if (!link) return false;
   e.preventDefault();
@@ -44,6 +99,33 @@ export function handleLocalLinkClick(
     onUnsupportedLocalLink?.(link.dataset.mdrLocalOther);
   }
   return true;
+}
+
+/**
+ * The element a same-document fragment names inside `root` (the document
+ * shown, not the app around it), as the browser finds it: by id, else an
+ * `<a name>` anchor. Decoded first; a malformed escape is matched as written.
+ */
+export function findFragmentTarget(root: ParentNode, fragment: string): Element | null {
+  let decoded = fragment;
+  try {
+    decoded = decodeURIComponent(fragment);
+  } catch {
+    /* matched as written */
+  }
+  // Compared as strings, never built into a selector.
+  const byId = Array.from(root.querySelectorAll('[id]')).find((el) => el.id === decoded);
+  if (byId) return byId;
+  return (
+    Array.from(root.querySelectorAll('a[name]')).find(
+      (el) => el.getAttribute('name') === decoded,
+    ) ?? null
+  );
+}
+
+/** A fragment that, naming no element, means the top of the document. */
+export function isTopFragment(fragment: string): boolean {
+  return fragment === '' || fragment.toLowerCase() === 'top';
 }
 
 /**

@@ -33,7 +33,12 @@ import {
   findNewReplyIds,
   parseComments,
 } from './lib/comment-parser';
-import { findLinkJumpBlock, type LocalLinkTarget } from './lib/source-jump';
+import {
+  findFragmentTarget,
+  findLinkJumpBlock,
+  isTopFragment,
+  type LocalLinkTarget,
+} from './lib/source-jump';
 import { findHiddenHtmlComments } from './markdown/pipeline';
 import { getEffectiveStatus } from './types';
 import type { CommentDraft, SelectionInfo } from './types';
@@ -102,6 +107,9 @@ import { shouldAdvanceFrontier, formatReferenceLabel } from './lib/review-fronti
 import { useComments, focusRequestActivates, type CommentFocusOrigin } from './hooks/useComments';
 import { useHeadingTracking } from './hooks/useHeadingTracking';
 import { ReadingPositionCapture, useScrollMemory, type ReadingView } from './hooks/useScrollMemory';
+import { useNavHistory } from './hooks/useNavHistory';
+import { replaceAppUrl } from './lib/app-url';
+import type { NavStepKind } from './lib/nav-history';
 import { useContextMenuItems } from './hooks/useContextMenuItems';
 import { getCopySelectionFallbackText } from './lib/copy-selection';
 import { buildNativeCopyFlavors } from './lib/copy-selection-html';
@@ -213,6 +221,8 @@ const prevTabShortcut = isMac ? '\u2318\u21e7[' : 'Ctrl+Shift+[';
 const nextTabShortcut = isMac ? '\u2318\u21e7]' : 'Ctrl+Shift+]';
 const moveTabLeftShortcut = isMac ? '\u2325\u2318\u21e7[' : 'Ctrl+Alt+Shift+[';
 const moveTabRightShortcut = isMac ? '\u2325\u2318\u21e7]' : 'Ctrl+Alt+Shift+]';
+const goBackShortcut = isMac ? '\u2318[' : 'Alt+\u2190';
+const goForwardShortcut = isMac ? '\u2318]' : 'Alt+\u2192';
 // New Tab, Close Tab and Reopen Closed Tab are bound only by the desktop app
 // (browsers keep these keys for their own tabs), so the palette shows their
 // keys only there.
@@ -264,6 +274,10 @@ export default function App() {
      *  abandons the jump, so a later visit restores as usual. */
     arrived?: boolean;
   } | null>(null);
+  // Records a jump for Back and Forward (useNavHistory). The hook needs state
+  // set up further down; handlers defined before it call through this.
+  const recordNavJumpRef = useRef<(step?: NavStepKind) => void>(() => {});
+  const navEndRunRef = useRef<() => void>(() => {});
   const onReloadedContent = useCallback(
     (path: string, priorContent: string, content: string, mtime?: number) =>
       applyExternalContentRef.current?.(path, priorContent, content, mtime) ?? content,
@@ -809,6 +823,19 @@ export default function App() {
     handleSearchClose,
     handleSearchQueryChange,
   } = useSearch(() => setActiveModal(null));
+  // Each move through the matches is a step of a run for Back (the viewer
+  // reports it, onSearchJump, only when it scrolls to a match): one Back
+  // returns to where the search began.
+  const handleSearchJump = useCallback(() => recordNavJumpRef.current('search'), []);
+  // However the find bar closes (Escape, its button, another overlay taking
+  // its place), the run ends with it. So does a tab switch, for any run: N
+  // pressed back in a document after reading another starts a new one.
+  useEffect(() => {
+    if (!showSearch) navEndRunRef.current();
+  }, [showSearch]);
+  useEffect(() => {
+    navEndRunRef.current();
+  }, [activeFilePath]);
 
   // Platform info for context menu labels
   const [revealLabel, setRevealLabel] = useState('Reveal in File Manager');
@@ -1239,8 +1266,8 @@ export default function App() {
     handleSidebarActivate,
     handleAnchorChange,
     handleReanchorToSelection,
-    handleJumpToNext,
-    handleJumpToPrev,
+    handleJumpToNext: jumpToNextComment,
+    handleJumpToPrev: jumpToPrevComment,
   } = useComments({
     rawMarkdown,
     rawMarkdownRef,
@@ -1695,15 +1722,43 @@ export default function App() {
     [handleHighlightClick, revealCommentThread],
   );
 
+  // A scroll to a comment's highlight is a jump for Back when it moves the
+  // page (the viewer reports it, onCommentJump): a card clicked in the rail,
+  // the list or the drawer, a density-strip tick, a jump to an agent's
+  // question. N / P and their menu and palette entries make it a step of a
+  // run, so one Back returns to where the reader started stepping.
+  const commentJumpStepRef = useRef(false);
+  const handleCommentJump = useCallback(
+    () => recordNavJumpRef.current(commentJumpStepRef.current ? 'comment-step' : undefined),
+    [],
+  );
+  const handleJumpToNext = useCallback(() => {
+    commentJumpStepRef.current = true;
+    try {
+      jumpToNextComment();
+    } finally {
+      commentJumpStepRef.current = false;
+    }
+  }, [jumpToNextComment]);
+  const handleJumpToPrev = useCallback(() => {
+    commentJumpStepRef.current = true;
+    try {
+      jumpToPrevComment();
+    } finally {
+      commentJumpStepRef.current = false;
+    }
+  }, [jumpToPrevComment]);
+  const handleCardActivate = handleSidebarActivate;
+
   // A density-strip tick is a highlight click at a distance, and resolved
   // comments now reach the strip. Activating without deciding where the thread
   // goes reintroduces the dead click on exactly the surface this change added.
   const handleDensityJump = useCallback(
     (commentId: string) => {
-      handleSidebarActivate(commentId);
+      handleCardActivate(commentId);
       revealCommentThread(commentId);
     },
-    [handleSidebarActivate, revealCommentThread],
+    [handleCardActivate, revealCommentThread],
   );
   // Comments and drafts share one stack, so a card never lands on another.
   const railDraftIdSig = railDraftViews.map((v) => v.draft.id).join('|');
@@ -1834,6 +1889,9 @@ export default function App() {
       if (!asks || asks.length === 0) return;
       const target = asks.find((a) => a.filePath === activeFilePath) ?? asks[0];
       if (target.filePath !== activeFilePath) {
+        // Leaving the file is a jump of its own; within it, the scroll to the
+        // question is (onCommentJump).
+        recordNavJumpRef.current();
         switchTab(target.filePath);
         // Let the tab's comments render before requesting card focus.
         setTimeout(() => requestCommentFocus(target.commentId), 150);
@@ -2296,11 +2354,37 @@ export default function App() {
     // A block with no box (inside a closed <details>) is nowhere to land.
     return el && el.getClientRects().length > 0 ? el : null;
   }, [activeFilePath, readingView, getViewerBlocks]);
+  // Back and Forward through the reader's jumps (useNavHistory). Blocked by
+  // the same overlays that keep the keyboard from the document; reassigned
+  // every render once they are known, further down.
+  const navBlockedRef = useRef<() => boolean>(() => false);
+  const navHistory = useNavHistory({
+    containerRef,
+    getBlocks: getViewerBlocks,
+    activeFilePath,
+    view: readingView,
+    rendered: activeBodyShown,
+    content: html,
+    openTab,
+    blocked: () => navBlockedRef.current(),
+    onNavigate: () => {
+      pendingLinkJumpRef.current = null;
+    },
+  });
+  const {
+    record: recordNavJump,
+    restoreYields: navRestoreYields,
+    cancelPending: cancelPendingNav,
+  } = navHistory;
+  const navigateHistory = navHistory.navigate;
+  recordNavJumpRef.current = recordNavJump;
+  navEndRunRef.current = navHistory.endRun;
   // A link that lands somewhere in the arriving document takes the scroll the
   // restore would have made. One with nowhere to land leaves the restore be.
+  // Back and Forward take it too.
   const restoreYields = useCallback(
-    () => searchHoldsScroll() || resolveLinkJump() !== null,
-    [searchHoldsScroll, resolveLinkJump],
+    () => searchHoldsScroll() || resolveLinkJump() !== null || navRestoreYields(),
+    [searchHoldsScroll, resolveLinkJump, navRestoreYields],
   );
   const captureReadingPosition = useScrollMemory({
     containerRef,
@@ -2331,6 +2415,7 @@ export default function App() {
 
   const handleHeadingNavigate = useCallback(
     (id: string) => {
+      recordNavJump();
       cancelAnimationFrame(scrollSpyRafRef.current);
       spyDisabledRef.current = true;
       setActiveHeadingId(id);
@@ -2343,7 +2428,14 @@ export default function App() {
       const el = containerRef.current?.querySelector(`#${CSS.escape(id)}`);
       if (el) scrollRenderedToBlock(el, 'smooth');
     },
-    [setActiveHeadingId, viewMode, scrollRenderedToBlock, scrollSpyRafRef, spyDisabledRef],
+    [
+      setActiveHeadingId,
+      viewMode,
+      scrollRenderedToBlock,
+      scrollSpyRafRef,
+      spyDisabledRef,
+      recordNavJump,
+    ],
   );
 
   // A link to a Markdown file opens it in a tab and, when the link names a
@@ -2352,8 +2444,11 @@ export default function App() {
   const [pendingLinkJumpToken, setPendingLinkJumpToken] = useState(0);
   const handleLocalLinkClick = useCallback(
     (path: string, target: LocalLinkTarget) => {
-      // Any link click replaces a jump still waiting from an earlier one.
+      recordNavJump();
+      // Any link click replaces a jump still waiting from an earlier one, and
+      // a Back or Forward still on its way.
       pendingLinkJumpRef.current = null;
+      cancelPendingNav();
       if (target.line !== undefined || target.fragment) {
         pendingLinkJumpRef.current = {
           file: path,
@@ -2367,7 +2462,35 @@ export default function App() {
       }
       openTab(path);
     },
-    [activeFilePath, openTab],
+    [activeFilePath, openTab, recordNavJump, cancelPendingNav],
+  );
+  // A link to a place in the document itself (`#setup`) lands as a link to
+  // the file would: below the breadcrumb, by the same heading match. One that
+  // match cannot find (a raw-HTML `<a name>` anchor) is scrolled to by the
+  // shared handler instead.
+  const handleFragmentLinkClick = useCallback(
+    (fragment: string): boolean => {
+      const blocks = getViewerBlocks();
+      if (!activeFilePath || !blocks) return false;
+      const el = fragment
+        ? findLinkJumpBlock(
+            blocks,
+            { fragment },
+            rawMarkdownRef.current ?? '',
+            cleanMarkdownRef.current,
+          )
+        : null;
+      if (!el || el.getClientRects().length === 0) {
+        // Left to the shared handler, which scrolls to it as the browser
+        // would (a name anchor, a heading in a closed <details>, the top):
+        // still a jump to come Back from, when it goes somewhere.
+        if (findFragmentTarget(blocks, fragment) || isTopFragment(fragment)) recordNavJump();
+        return false;
+      }
+      handleLocalLinkClick(activeFilePath, { fragment });
+      return true;
+    },
+    [activeFilePath, getViewerBlocks, handleLocalLinkClick, recordNavJump],
   );
   useEffect(() => {
     const pending = pendingLinkJumpRef.current;
@@ -3002,14 +3125,14 @@ export default function App() {
       const parent = getParentDir(urlFile);
       if (parent) setExplorerDir(parent);
       setInitialTargetKnown(true);
-      window.history.replaceState({}, '', window.location.pathname);
+      replaceAppUrl(window.location.pathname);
       return;
     }
     if (urlDir) {
       setExplorerDir(urlDir);
       setExplorerVisible(true);
       setInitialTargetKnown(true);
-      window.history.replaceState({}, '', window.location.pathname);
+      replaceAppUrl(window.location.pathname);
       return;
     }
     if (savedSession && savedSession.openTabs.length > 0) {
@@ -3039,14 +3162,22 @@ export default function App() {
       .finally(() => setInitialTargetKnown(true));
   }, [openTab, addRecentFile, setExplorerVisible, savedSession]);
 
+  // Opening a file is a jump for Back, wherever the reader asked for it (the
+  // file opener, recent files, the explorer, `mdr foo.md`, an mdr:// link);
+  // not a click on a tab already open, nor a tab an agent adds.
+  const recordFileOpen = useCallback((path: string) => {
+    if (path !== activeFilePathRef.current) recordNavJumpRef.current();
+  }, []);
+
   const handleOpenFile = useCallback(
     (path: string) => {
       if (path.trim()) {
+        recordFileOpen(path.trim());
         openTab(path.trim());
         addRecentFile(path.trim());
       }
     },
-    [openTab, addRecentFile],
+    [openTab, addRecentFile, recordFileOpen],
   );
 
   // A thread to focus once its file is the active tab and parsed: a desktop
@@ -3076,6 +3207,7 @@ export default function App() {
   useEffect(() => {
     const openTarget: NonNullable<typeof window.__mdrOpenTarget> = (target) => {
       if ('file' in target) {
+        recordFileOpen(target.file);
         openTab(target.file);
         addRecentFile(target.file);
         const parent = getParentDir(target.file);
@@ -3095,6 +3227,7 @@ export default function App() {
         // take activation), and the explorer moves beside it.
         const [first, ...rest] = target.files;
         if (!first) return;
+        recordFileOpen(first);
         openTab(first);
         for (const path of rest) void openTabInBackground(path);
         // One update, the active first file newest.
@@ -3121,6 +3254,7 @@ export default function App() {
     setExplorerDir,
     revealDirInExplorer,
     openReviewSessionTabs,
+    recordFileOpen,
   ]);
 
   // What is on top of the document when a desktop shell shortcut arrives.
@@ -3300,6 +3434,7 @@ export default function App() {
     toggleComments: toggleCommentsSurface,
     toggleFocusMode,
     jumpToComment: (offset) => (offset > 0 ? handleJumpToNext() : handleJumpToPrev()),
+    navigate: (offset) => !navBlockedRef.current() && navigateHistory(offset),
     openSettings,
     showShortcuts: () => setActiveModal('shortcuts'),
     revealActiveFile: () => {
@@ -3311,10 +3446,11 @@ export default function App() {
 
   const handleExplorerOpenFile = useCallback(
     (path: string) => {
+      recordFileOpen(path.trim());
       openTab(path.trim());
       addRecentFile(path.trim());
     },
-    [openTab, addRecentFile],
+    [openTab, addRecentFile, recordFileOpen],
   );
 
   const { handlePositions, onHandlePointerDown } = useDragHandles({
@@ -3764,6 +3900,20 @@ export default function App() {
         onExecute: () => switchTabByOffset(1),
       },
       {
+        id: 'go-back',
+        label: 'Go back',
+        shortcut: goBackShortcut,
+        section: 'Navigation',
+        onExecute: () => navigateHistory(-1),
+      },
+      {
+        id: 'go-forward',
+        label: 'Go forward',
+        shortcut: goForwardShortcut,
+        section: 'Navigation',
+        onExecute: () => navigateHistory(1),
+      },
+      {
         id: 'find',
         label: 'Find in document',
         shortcut: `${modKey}+F`,
@@ -3836,6 +3986,7 @@ export default function App() {
     closeTab,
     canReopenClosedTab,
     reopenClosedTab,
+    navigateHistory,
   ]);
 
   const viewCommands = useMemo((): Command[] => {
@@ -4331,9 +4482,9 @@ export default function App() {
   // Whether any overlay App renders is open: a modal (palette, file opener,
   // find bar, settings, shortcuts), a confirm dialog, the comments drawer, the
   // Mermaid fullscreen view, a context menu. Two things ask, and they ask the
-  // same question, so this is the one list.
-  const overlayOpen =
-    activeModal !== null ||
+  // same question, so this is the one list (Back and Forward ask it without
+  // the find bar).
+  const overlayOpenBesidesModal =
     pendingClose !== null ||
     confirmDeleteAll ||
     drawerOpen ||
@@ -4345,6 +4496,13 @@ export default function App() {
     explorerCtxMenu.isOpen ||
     tabCtxMenu.isOpen ||
     sidebarCtxMenu.isOpen;
+  const overlayOpen = activeModal !== null || overlayOpenBesidesModal;
+  // Back and Forward wait for every overlay but the find bar, which leaves the
+  // document in use, including those Escape asks about below.
+  navBlockedRef.current = () =>
+    (activeModal !== null && activeModal !== 'search') ||
+    overlayOpenBesidesModal ||
+    document.querySelector('[role="alertdialog"], [role="menu"], [data-review-popover]') !== null;
   // An Escape pressed while one is open closes it and leaves the selection,
   // and an expanded comment draft, alone (#100). Read when Escape goes down,
   // so it is reassigned every render.
@@ -4922,10 +5080,13 @@ export default function App() {
                                         onHighlightClick={handleHighlightClickWithPopover}
                                         onLocalLinkClick={handleLocalLinkClick}
                                         onUnsupportedLocalLink={handleUnsupportedLocalLink}
+                                        onFragmentLinkClick={handleFragmentLinkClick}
                                         onContextMenu={handleViewerContextMenuUnlessOverlay}
                                         searchQuery={showSearch ? searchQuery : undefined}
                                         searchActiveIndex={activeSearchIndex}
                                         onSearchCount={handleSearchCount}
+                                        onSearchJump={handleSearchJump}
+                                        onCommentJump={handleCommentJump}
                                         sentCommentIds={sentCommentIds}
                                         theme={persistedTheme}
                                         mermaidSvgMap={mermaidSvgMap}
@@ -4957,7 +5118,7 @@ export default function App() {
                                     }
                                     sentCommentIds={sentCommentIds}
                                     answeredCommentIds={answeredCommentIds}
-                                    onActivate={handleSidebarActivate}
+                                    onActivate={handleCardActivate}
                                     onReply={handleReply}
                                     onResolve={settings.enableResolve ? handleResolve : undefined}
                                     onUnresolve={handleUnresolve}
@@ -5171,7 +5332,7 @@ export default function App() {
             selectionText={paintedSelection?.text ?? null}
             selectionOffset={paintedSelection?.offset ?? null}
             onReanchorToSelection={handleReanchorToSelection}
-            onActivate={handleSidebarActivate}
+            onActivate={handleCardActivate}
             onResolve={handleResolve}
             onUnresolve={handleUnresolve}
             onDelete={handleDelete}

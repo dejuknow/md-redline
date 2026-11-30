@@ -2769,6 +2769,132 @@ shared by every tab). While the diff shows, the jump waits for the rendered
 view (a link clicked in the diff opens a tab whose first commit may still show
 it), within the same time limit.
 
+A link to a place in the document itself (`#setup`) lands the same way in the
+rendered view: MarkdownViewer passes `onFragmentLinkClick` to the shared
+handler, and App treats the click as a link to the active file with that
+fragment, so it lands below the breadcrumb, by the same heading match, and the
+address does not take the fragment. Only a plain primary click on a
+same-window link: a modified or middle click, or an explicit `target`, keeps
+what the browser does. No same-document link is ever the browser's, whose own
+fragment navigation would add a history entry Back and Forward did not make:
+a fragment the heading match cannot find (a raw-HTML `<a name>` anchor, a
+heading inside a closed `<details>`), and every such link in the rendered
+diff (which passes no handler), is scrolled to by the shared handler, as the
+browser would: to the element it names in the document shown
+(`findFragmentTarget`: by id, else an `<a name>`), opening any closed
+`<details>` around it, or for `#` or `#top` naming nothing, to the top.
+
+### Back and Forward
+
+`useNavHistory` (`src/hooks/useNavHistory.ts`, over the pure model in
+`src/lib/nav-history.ts`) takes the reader back through their jumps. One
+history for the window, across tabs, kept in the browser's own history: each
+jump pushes an entry (`history.pushState`, the address unchanged, the state
+marked `mdrNav: { session, index }`), and every move arrives as a `popstate`,
+wherever it came from. So every Back reaches it: the browser's toolbar, a
+trackpad swipe, a mouse whose Back button sends a swipe (Logi Options+ maps
+the MX Master's buttons to that gesture, never to mouse buttons 4 and 5), the
+mouse Back and Forward buttons (`MouseEvent.button` 3 and 4, at `mouseup`),
+`Cmd+[` / `Cmd+]` (`Ctrl+` elsewhere), `Alt+Left` / `Alt+Right`, the palette's
+Go back / Go forward, and the desktop Go menu and swipes. md-redline's own
+keys, buttons and commands ask the browser for the move rather than make it,
+one entry at a time (`history.go(±1)`), so the page always knows which entry
+it is on from that entry's own mark, whatever lies between: an entry the page
+did not add (an address typed with a `#`) is stepped past. Presses made while
+a step is on its way are queued and taken in order. The places are saved in
+sessionStorage, one key per page load's history (`md-redline-nav-history:<session>`,
+the last 200 places, the five most recent histories kept), so a reload comes
+back to the same history and another load of the app in the same browser tab
+never writes over it; a reload that finds them gone carries on the entry's
+numbering with no places before it. A push the browser refuses (Safari
+limits a burst of them) adds nothing, and the jump still happens. A press
+while a move into another file is still on its way counts the reader as
+already where it will land, and Back within a second of a jump always undoes
+it, even with its smooth scroll still near where it started.
+
+The address stays the app's on every entry: each change the app makes to it
+goes through `replaceAppUrl` (`src/lib/app-url.ts`: App's startup tidy,
+`stripReviewParamFromUrl`), which keeps the entry's mark, and every arrival
+puts the latest address back (`restoreAppUrl`), so Back onto an entry made
+before a review finished never brings its `?review=` back. A reload forgets
+that address, so a finished review is also remembered by id for the browser
+tab (`retireReview`, from `stripReviewParamFromUrl`): its `?review=` comes
+off any entry Back lands on, and off the address a page loads with, before
+the app reads it.
+
+- A jump records where the reader was just before it: a local link or a
+  same-document `#link` (`handleLocalLinkClick`), an outline heading, the
+  breadcrumb or a palette heading (`handleHeadingNavigate`), a scroll to a
+  comment's highlight that moves the page a quarter of a screen or more (the
+  viewer reports it, `onCommentJump`, from `scrollToComment`: a card clicked
+  in the rail, the list or the drawer, a density-strip tick, `N` / `P` and
+  their palette and menu entries, which make it a step of a run, a jump to an
+  agent's question), leaving the file for an agent's question in another, and
+  a search step in the rendered view (the viewer reports it,
+  `onSearchJump`, right before it scrolls to a match the reader moved to: a
+  new query or the next or previous match, never a query with no match), and
+  opening a file other than the one shown (`recordFileOpen`): the file
+  opener, recent files, the explorer, and the desktop app's way in for
+  `mdr foo.md`, `mdr://` links, files dropped on the window and notification
+  clicks (`__mdrOpenTarget`). In a browser, `mdr foo.md` opens a new browser
+  tab, which starts a history of its own. A click on a tab already open, the
+  tab-switch keys, tabs an agent adds and scrolling are not jumps. Handlers
+  defined above the hook call it through `recordNavJumpRef`.
+- An entry's place is where the reader was when they left it, written as
+  they leave (by a jump or by a move), so Forward returns to where the reader
+  had scrolled to, not to where the jump first put them. A jump drops every
+  entry past the current one, as a browser's navigation does.
+- Next and previous comment and search steps come in runs: a run of steps of
+  the same kind in one file adds one entry, so one Back leaves the whole run.
+  The find bar closing, however it closes, ends a search run, and a tab
+  switch ends any run.
+- A place is the file, the view (rendered, raw, or the diff), the scroll
+  offset and, in the rendered view, the block at the top of the viewport
+  (`captureViewportAnchor`). Where it lands is worked out against the document
+  as it is now (its block if still there, else its offset, clamped to what the
+  scroller can reach), and that same number decides whether the move would
+  show anything: in the same document, a place within a quarter of a screen of
+  where the reader is, or one the view on screen cannot show (the other view,
+  or any place while the diff is up), is passed over, so the key never looks
+  dead (a card clicked beside its highlight barely scrolls). When the browser
+  lands on such an entry, the page steps on in the same direction to the next
+  one that would show something, or to the first or last entry, so a Back
+  pressed again from there leaves md-redline as the browser's Back does.
+- In the same document a move lands at once. Into another file it opens or
+  switches to its tab (reopening a closed one) and waits, as a link jump does,
+  until the body is on screen, taking the place of the scroll memory's
+  restore (`restoreYields`), and past the diff the arriving tab can still show
+  for a commit. It always lands instantly: the next press reads where the
+  reader is, which a smooth scroll still under way would misreport. A place in
+  the other view, or in the diff, brings back only the file. With every tab
+  closed, Back still goes (from the palette or the menu) and leaves nothing to
+  come Forward to. A Back or Forward drops a link jump still waiting, and a
+  link click drops a Back or Forward still waiting.
+- md-redline's keys and buttons do nothing under an overlay other than the
+  find bar (a dialog, the palette, the drawer, a menu, a confirm, the Mermaid
+  fullscreen view), and are kept from the browser there. A move the browser
+  makes on its own (the toolbar, a swipe) is not held back: it happens behind
+  the overlay. `Cmd+[` / `]` edit nothing in a
+  text field, so they work from any (the find bar while stepping through
+  matches; a comment draft is set aside as for a tab switch). `Alt+Left` /
+  `Right` do nothing from a field: on the Mac they move by word, and off it
+  (where they edit nothing) they are kept from the browser, whose Back they
+  are.
+- A press while a move into another file is still waiting for its body counts
+  the reader as already where that move will land, so the place written for
+  the file being left is that one, not the top of a document still loading.
+- With nowhere to go, the key and the button are left to the browser, whose
+  Back leaves md-redline as it would any page. The desktop app keeps them from
+  the web view regardless (WebView2 takes the mouse button and `Alt+Left` as
+  its own Back), so the app's page never navigates back to the loading page.
+  A held key repeats the move.
+- macOS desktop app: WKWebView does nothing with a swipe between pages (its
+  back-forward gestures stay off, or a swipe at the first entry would return
+  to the loading page), so the shell watches for it (`install_swipe_navigation`,
+  a local `NSEvent` monitor for `NSEventTypeSwipe`, which passes the event on):
+  a swipe right (`deltaX` positive) calls `__mdrNavigate(-1)`, left
+  `__mdrNavigate(1)`, nothing while the window is hidden.
+
 ### Handoff button
 
 `src/components/HandOffButton.tsx` (last in the tab strip's controls, hidden while the
@@ -3299,6 +3425,9 @@ Keep them when restyling or refactoring:
     keys do, or the macOS menu and the key will disagree.
   - `__mdrJumpToComment(1 | -1)`: Next / Previous Comment (`N` / `P`), with the
     same Mermaid fullscreen rule.
+  - `__mdrNavigate(-1 | 1)`: Back / Forward (the Go menu's `Cmd+[` / `]`, and
+    a swipe between pages; see Back and Forward). False with nowhere to go,
+    under an overlay, and while the Mermaid fullscreen view is open.
   - `__mdrRevealActiveFile()`: Show in Finder for the active tab, through the
     same `POST /api/reveal` as the tab menu; false with no tab open.
 - `[data-sidebar-panel]`: the expanded sidebar panel; `[data-sidebar-top]` is its
@@ -3339,6 +3468,7 @@ stable. The active tab's top lines up with the sidebar's, with or without a revi
 | `Cmd+.`                       | Toggle focus mode                                                                  |
 | `Cmd+O`                       | Open file                                                                          |
 | `Cmd+,`                       | Open settings                                                                      |
+| `Cmd+[` / `]`, `Alt+←` / `→`  | Back / forward through jumps; also the mouse Back and Forward buttons              |
 | `Cmd+Shift+[` / `]`           | Previous / next tab (outside text fields, and from the comment form's field)       |
 | `Cmd+Alt+Shift+[` / `]`       | Move the active tab left / right (same fields as above)                            |
 | `Cmd+T`                       | New tab: the file picker (desktop app only)                                        |
@@ -3877,8 +4007,8 @@ nothing builds or tests it there yet.
   `Cmd-W`, Reopen Closed Tab `Shift-Cmd-T`, Show in Finder, Close Window
   `Shift-Cmd-W`), Edit, View (Toggle Explorer `Cmd-B`, Toggle Outline
   `Shift-Cmd-O`, Toggle Comments `Cmd-\`, Toggle Focus Mode `Cmd-.`, Actual
-  Size `Cmd-0`, Zoom In `Cmd-=`, Zoom Out `Cmd--`, full screen), Go (Previous /
-  Next Tab `Ctrl-Shift-Tab` / `Ctrl-Tab`, Tab 1-8 and Last Tab `Cmd-1`-`Cmd-9`,
+  Size `Cmd-0`, Zoom In `Cmd-=`, Zoom Out `Cmd--`, full screen), Go (Back
+  `Cmd-[`, Forward `Cmd-]`, Previous / Next Tab `Ctrl-Shift-Tab` / `Ctrl-Tab`, Tab 1-8 and Last Tab `Cmd-1`-`Cmd-9`,
   Next / Previous Comment), Window, Help (Keyboard Shortcuts, md-redline on GitHub,
   Report an Issue, Release Notes; the links go through the same `open` as
   external links, the navigation rule unchanged). Items call the hooks in
@@ -3892,6 +4022,8 @@ nothing builds or tests it there yet.
   hooks do nothing too, so their accelerators change nothing the keys did.
   `Cmd-1`-`Cmd-9` and the zoom keys are the menu's (the Mermaid fullscreen
   view takes `Cmd-=` / `Cmd--` / `Cmd-0` first for its own zoom).
+  `Cmd-[` / `Cmd-]` are the page's too, and it takes them everywhere, so the
+  accelerators change nothing the keys did.
   `Ctrl-Tab` never reaches the menu, so the page key script reads it and the
   Go menu only shows it. Single-letter keys (`N`, `P`, `?`) are never
   accelerators: a menu key fires inside text fields. New Tab evals

@@ -135,6 +135,86 @@ describe('handleLocalLinkClick', () => {
     expect(r.handled).toBe(false);
     expect(r.prevented).toBe(false);
   });
+
+  describe('a link to a place in the document itself', () => {
+    function clickFragment(
+      html: string,
+      mods: { button?: number; metaKey?: boolean; ctrlKey?: boolean } = {},
+      takes = true,
+    ) {
+      const div = document.createElement('div');
+      div.innerHTML = html;
+      document.body.appendChild(div);
+      let prevented = false;
+      const onFragmentLinkClick = vi.fn(() => takes);
+      const handled = handleLocalLinkClick(
+        { target: div.firstElementChild, preventDefault: () => (prevented = true), ...mods },
+        { onFragmentLinkClick },
+      );
+      return { handled, prevented, onFragmentLinkClick };
+    }
+
+    it('goes to the handler on a plain click', () => {
+      const r = clickFragment('<a href="#setup">t</a>');
+      expect(r.handled).toBe(true);
+      expect(r.prevented).toBe(true);
+      expect(r.onFragmentLinkClick).toHaveBeenCalledWith('setup');
+    });
+
+    it('scrolls to an id or a name itself when the handler does not take it', () => {
+      document.body.innerHTML = '<a name="named"></a><h2 id="by-id"></h2>';
+      const scrolled: string[] = [];
+      Element.prototype.scrollIntoView = function (this: Element) {
+        scrolled.push(this.getAttribute('name') ?? this.id);
+      };
+      const r = clickFragment('<a href="#named">t</a>', {}, false);
+      expect(r.handled).toBe(true);
+      expect(r.prevented).toBe(true);
+      const div = document.createElement('div');
+      div.innerHTML = '<a href="#by-id">t</a>';
+      document.body.appendChild(div);
+      let prevented = false;
+      // No handler at all (the rendered diff): never the browser's either.
+      handleLocalLinkClick(
+        { target: div.firstElementChild, preventDefault: () => (prevented = true) },
+        {},
+      );
+      expect(prevented).toBe(true);
+      expect(scrolled).toEqual(['named', 'by-id']);
+      delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+      document.body.innerHTML = '';
+    });
+
+    it('is left to the browser on a modified click, a middle click or another target', () => {
+      for (const mods of [{ metaKey: true }, { ctrlKey: true }, { button: 1 }]) {
+        const r = clickFragment('<a href="#setup">t</a>', mods);
+        expect(r.handled).toBe(false);
+        expect(r.onFragmentLinkClick).not.toHaveBeenCalled();
+      }
+      const blank = clickFragment('<a href="#setup" target="_blank">t</a>');
+      expect(blank.handled).toBe(false);
+    });
+
+    it('takes a bare # (and #top naming nothing) as the top, never the browser', () => {
+      const scroller = document.createElement('div');
+      scroller.className = 'overflow-y-auto';
+      let top: number | undefined;
+      scroller.scrollTo = ((opts: ScrollToOptions) => {
+        top = opts.top;
+      }) as typeof scroller.scrollTo;
+      scroller.innerHTML = '<a href="#">t</a>';
+      document.body.appendChild(scroller);
+      let prevented = false;
+      const handled = handleLocalLinkClick(
+        { target: scroller.firstElementChild, preventDefault: () => (prevented = true) },
+        {},
+      );
+      expect(handled).toBe(true);
+      expect(prevented).toBe(true);
+      expect(top).toBe(0);
+      scroller.remove();
+    });
+  });
 });
 
 describe('findLinkJumpBlock', () => {

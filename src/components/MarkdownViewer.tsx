@@ -87,12 +87,25 @@ interface Props {
   onLocalLinkClick?: (path: string, target: LocalLinkTarget) => void;
   /** A link to a local path no tab can open (a script, an image, a folder). */
   onUnsupportedLocalLink?: (path: string) => void;
+  /** A link to a place in this document (`#setup`); returns whether it took
+   *  it. The browser follows a link it does not take, or every such link
+   *  without it. */
+  onFragmentLinkClick?: (fragment: string) => boolean;
   /** Returns whether it opened a menu; the native one is suppressed only then. */
   onContextMenu?: (info: ViewerContextMenuInfo) => boolean;
   sentCommentIds?: string[];
   searchQuery?: string;
   searchActiveIndex?: number;
   onSearchCount?: (count: number) => void;
+  /** Called right before the reader is scrolled to a search match they moved
+   *  to (a new query, the next or previous match), not on a document's
+   *  arrival or a repaint, and only when there is a match to go to: Back
+   *  records the jump from where they were (useNavHistory). */
+  onSearchJump?: () => void;
+  /** Called right before a scroll to a comment's highlight that moves the
+   *  page a quarter of a screen or more (a card clicked, N / P, a jump to an
+   *  agent's question): Back records the jump from where the reader was. */
+  onCommentJump?: () => void;
   theme?: string;
   mermaidSvgMap?: Map<string, MermaidResult>;
   onOpenMermaidFullscreen?: (source: string, blockIndex: number) => void;
@@ -218,11 +231,14 @@ export const MarkdownViewer = memo(
       onHighlightClick,
       onLocalLinkClick,
       onUnsupportedLocalLink,
+      onFragmentLinkClick,
       onContextMenu: onCtxMenu,
       sentCommentIds,
       searchQuery,
       searchActiveIndex,
       onSearchCount,
+      onSearchJump,
+      onCommentJump,
       theme,
       mermaidSvgMap: mermaidSvgMapProp,
       onOpenMermaidFullscreen,
@@ -236,6 +252,10 @@ export const MarkdownViewer = memo(
     const activeMarkRef = useRef<HTMLElement | null>(null);
     const searchCountCb = useRef(onSearchCount);
     searchCountCb.current = onSearchCount;
+    const searchJumpCb = useRef(onSearchJump);
+    searchJumpCb.current = onSearchJump;
+    const commentJumpCb = useRef(onCommentJump);
+    commentJumpCb.current = onCommentJump;
     // Ref (not a dep) so an unstable onHighlightsPainted identity from the
     // caller doesn't re-trigger the highlight effect below.
     const highlightsPaintedCb = useRef(onHighlightsPainted);
@@ -302,10 +322,15 @@ export const MarkdownViewer = memo(
         if (scroller) {
           const markRect = (mark as HTMLElement).getBoundingClientRect();
           const scRect = scroller.getBoundingClientRect();
-          scroller.scrollTo({
-            top: scroller.scrollTop + markRect.top - scRect.top - scRect.height / 3,
-            behavior: 'smooth',
-          });
+          const top = scroller.scrollTop + markRect.top - scRect.top - scRect.height / 3;
+          // Where the scroll will really end, within what the scroller can
+          // reach: a jump for Back only when that moves the page.
+          const reach = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+          const landing = Math.min(Math.max(0, top), reach);
+          if (Math.abs(landing - scroller.scrollTop) >= scroller.clientHeight / 4) {
+            commentJumpCb.current?.();
+          }
+          scroller.scrollTo({ top, behavior: 'smooth' });
         } else {
           mark.scrollIntoView({ behavior: 'smooth', block: 'center' });
         }
@@ -867,12 +892,22 @@ export const MarkdownViewer = memo(
       // with the find bar open is neither: the reader stays where they are
       // reading, held there by the correction below.
       if (searchQuery) {
+        // A move through the matches (not an arrival) is a jump for Back,
+        // reported before the scroll starts, while the reader is still where
+        // they were, and only with a match to scroll to.
+        const reportJump = searchMoved && !arriving && !!searchJumpCb.current;
         const count = highlightSearchMatches(
           container,
           searchQuery,
           searchActiveIndex ?? 0,
-          searchMoved,
+          searchMoved && !reportJump,
         );
+        if (reportJump && count > 0) {
+          searchJumpCb.current?.();
+          container
+            .querySelector('mark[data-search-active]')
+            ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
         searchCountCb.current?.(count);
       } else {
         searchCountCb.current?.(0);
@@ -992,7 +1027,11 @@ export const MarkdownViewer = memo(
     ]);
 
     const handleClick = (e: React.MouseEvent) => {
-      if (handleLocalLinkClick(e, { onLocalLinkClick, onUnsupportedLocalLink })) return;
+      if (
+        handleLocalLinkClick(e, { onLocalLinkClick, onUnsupportedLocalLink, onFragmentLinkClick })
+      ) {
+        return;
+      }
 
       const target = e.target as HTMLElement;
       const mark = markToAct(target);

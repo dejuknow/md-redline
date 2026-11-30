@@ -427,6 +427,9 @@ fn close_tab_or_window(app: &AppHandle) {
 /// - Cmd+1 to Cmd+9, Cmd+=, Cmd+- and Cmd+0 are not core keys (Cmd+= / Cmd+-
 ///   / Cmd+0 zoom the diagram inside the Mermaid fullscreen view, which takes
 ///   them first), so the accelerators carry them.
+/// - Cmd+[ and Cmd+] (Back, Forward) are core's own keys too, taken
+///   everywhere (text fields included), so their accelerators change nothing
+///   the keys did.
 /// - Ctrl+Tab never reaches the menu at all; the page key script
 ///   (scripts/tab-keys.js) reads it, and the Go menu only shows it.
 /// - Single-letter keys (N, P, ?) never become accelerators: a menu key
@@ -450,10 +453,16 @@ fn build_app_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry
     let mut go_items: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = Vec::new();
     let prev_tab = item(MENU_PREV_TAB, "Previous Tab", Some("Ctrl+Shift+Tab"))?;
     let next_tab = item(MENU_NEXT_TAB, "Next Tab", Some("Ctrl+Tab"))?;
+    let back = item(MENU_BACK, "Back", Some("CmdOrCtrl+BracketLeft"))?;
+    let forward = item(MENU_FORWARD, "Forward", Some("CmdOrCtrl+BracketRight"))?;
+    let go_sep_0 = sep()?;
     let go_sep_1 = sep()?;
     let go_sep_2 = sep()?;
     let next_comment = item(MENU_NEXT_COMMENT, "Next Comment", None)?;
     let prev_comment = item(MENU_PREV_COMMENT, "Previous Comment", None)?;
+    go_items.push(&back);
+    go_items.push(&forward);
+    go_items.push(&go_sep_0);
     go_items.push(&prev_tab);
     go_items.push(&next_tab);
     go_items.push(&go_sep_1);
@@ -610,6 +619,10 @@ const MENU_SELECT_TAB_PREFIX: &str = "select-tab-";
 #[cfg(target_os = "macos")]
 const MENU_NEXT_COMMENT: &str = "next-comment";
 #[cfg(target_os = "macos")]
+const MENU_BACK: &str = "go-back";
+#[cfg(target_os = "macos")]
+const MENU_FORWARD: &str = "go-forward";
+#[cfg(target_os = "macos")]
 const MENU_PREV_COMMENT: &str = "prev-comment";
 #[cfg(target_os = "macos")]
 const MENU_HELP_SHORTCUTS: &str = "help-shortcuts";
@@ -660,6 +673,8 @@ fn menu_action(id: &str) -> Option<MenuAction> {
         MENU_TOGGLE_FOCUS => hook("__mdrToggleFocusMode()", false),
         MENU_NEXT_TAB => hook("__mdrSwitchTab(1)", false),
         MENU_PREV_TAB => hook("__mdrSwitchTab(-1)", false),
+        MENU_BACK => hook("__mdrNavigate(-1)", false),
+        MENU_FORWARD => hook("__mdrNavigate(1)", false),
         MENU_NEXT_COMMENT => hook("__mdrJumpToComment(1)", false),
         MENU_PREV_COMMENT => hook("__mdrJumpToComment(-1)", false),
         MENU_HELP_GITHUB => Some(MenuAction::Open(GITHUB_URL)),
@@ -670,6 +685,52 @@ fn menu_action(id: &str) -> Option<MenuAction> {
             (1..=9).contains(&n).then(|| MenuAction::Hook { js: format!("__mdrSelectTab({n})"), show: false })
         }
     }
+}
+
+/// Which way a swipe between pages goes through the reader's jumps: one to
+/// the right (`deltaX` positive, as AppKit reports it) is Back, as in a
+/// browser. None for a swipe with no horizontal part.
+#[cfg(any(target_os = "macos", test))]
+fn swipe_offset(delta_x: f64) -> Option<i32> {
+    if delta_x > 0.5 {
+        Some(-1)
+    } else if delta_x < -0.5 {
+        Some(1)
+    } else {
+        None
+    }
+}
+
+/// A swipe between pages goes Back or Forward through the reader's jumps
+/// (`__mdrNavigate`): a three-finger trackpad swipe, or a mouse whose Back and
+/// Forward buttons send one (Logi Options+ maps them to that gesture rather
+/// than to mouse buttons 4 and 5). WKWebView would do nothing with it, and
+/// turning its own back-forward gestures on would let a swipe at the first
+/// jump go back to the bundled loading page, so the shell asks the page,
+/// which moves through the browser history it keeps.
+#[cfg(target_os = "macos")]
+fn install_swipe_navigation(app: &AppHandle) {
+    use block2::RcBlock;
+    use objc2_app_kit::{NSEvent, NSEventMask, NSEventType};
+    use std::ptr::NonNull;
+    let app = app.clone();
+    let handler = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
+        // SAFETY: AppKit hands the monitor a live event for the call.
+        let ev = unsafe { event.as_ref() };
+        if ev.r#type() == NSEventType::Swipe {
+            if let Some(offset) = swipe_offset(ev.deltaX()) {
+                // Nothing while the main window is hidden (call_hook). The
+                // event still goes on, so any other window that wants the
+                // swipe gets it.
+                call_hook(&app, &format!("__mdrNavigate({offset})"), false);
+            }
+        }
+        event.as_ptr()
+    });
+    // SAFETY: the handler returns the event it was given.
+    let monitor = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::Swipe, &handler) };
+    // The monitor lives as long as the app.
+    std::mem::forget(monitor);
 }
 
 /// The eval'd form of a hook call: false when the app is not loaded (loading
@@ -2748,6 +2809,13 @@ mod tests {
         assert!(script.contains(expected));
     }
 
+    #[test]
+    fn a_swipe_right_is_back_and_left_is_forward() {
+        assert_eq!(swipe_offset(1.0), Some(-1));
+        assert_eq!(swipe_offset(-1.0), Some(1));
+        assert_eq!(swipe_offset(0.0), None);
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn menu_items_map_to_their_actions() {
@@ -2759,6 +2827,8 @@ mod tests {
         assert_eq!(menu_action(MENU_HELP_SHORTCUTS), hook("__mdrShowShortcuts()", true));
         assert_eq!(menu_action(MENU_TOGGLE_EXPLORER), hook("__mdrToggleExplorer()", false));
         assert_eq!(menu_action(MENU_NEXT_TAB), hook("__mdrSwitchTab(1)", false));
+        assert_eq!(menu_action(MENU_BACK), hook("__mdrNavigate(-1)", false));
+        assert_eq!(menu_action(MENU_FORWARD), hook("__mdrNavigate(1)", false));
         assert_eq!(menu_action("select-tab-1"), hook("__mdrSelectTab(1)", false));
         assert_eq!(menu_action("select-tab-9"), hook("__mdrSelectTab(9)", false));
         assert_eq!(menu_action("select-tab-0"), None);
@@ -3400,6 +3470,8 @@ fn main() {
             // is only turned off when the first window is built.
             #[cfg(target_os = "macos")]
             app.set_menu(build_app_menu(&handle)?)?;
+            #[cfg(target_os = "macos")]
+            install_swipe_navigation(&handle);
             // Agent notifications (#244): the delegate goes in before launch
             // finishes, so a click that launched the app still opens its
             // thread.
