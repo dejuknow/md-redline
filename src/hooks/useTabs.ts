@@ -79,6 +79,21 @@ function findTabKey(tabData: Map<string, TabState>, path: string): string | null
   return null;
 }
 
+/**
+ * The order with `path` moved to `toIndex`, clamped to the ends. The same
+ * array when nothing would change (the path is not open, or is already
+ * there), so a caller can skip the state update.
+ */
+export function moveTabInOrder(order: string[], path: string, toIndex: number): string[] {
+  const from = order.indexOf(path);
+  if (from === -1) return order;
+  const to = Math.max(0, Math.min(Math.trunc(toIndex), order.length - 1));
+  if (to === from) return order;
+  const next = order.filter((p) => p !== path);
+  next.splice(to, 0, path);
+  return next;
+}
+
 export function isAccessDeniedError(err: unknown): boolean {
   return err instanceof Error && err.message.startsWith('Access denied');
 }
@@ -648,6 +663,18 @@ export function useTabs(options?: {
     [setActiveFilePathState],
   );
 
+  // Drag a tab, or move it a step with the keyboard. Only the order changes:
+  // the active tab stays the active tab wherever it lands.
+  const moveTab = useCallback(
+    (path: string, toIndex: number) => {
+      const tabKey = findTabKey(tabDataRef.current, path) ?? path;
+      const current = tabOrderRef.current;
+      const next = moveTabInOrder(current, tabKey, toIndex);
+      if (next !== current) setTabOrderState(next);
+    },
+    [setTabOrderState],
+  );
+
   const activeTab = activeFilePath ? (tabData.get(activeFilePath) ?? null) : null;
 
   const tabs = useMemo(
@@ -967,6 +994,7 @@ export function useTabs(options?: {
     canReopenClosedTab,
     hasClosedTab,
     switchTab,
+    moveTab,
     saveFile,
     saveFileAt,
     noteOwnWrite,

@@ -6,6 +6,7 @@ import {
   applyPendingTabState,
   findAccessDeniedTabs,
   isAccessDeniedError,
+  moveTabInOrder,
   saveStateOf,
   useTabs,
   type TabState,
@@ -1212,5 +1213,73 @@ describe('useTabs: reopen closed tab', () => {
     expect(result.current.activeFilePath).toBe('/gone.md');
     expect(result.current.error).toMatch(/File not found/);
     expect(result.current.errorKind).toBe('generic');
+  });
+});
+
+describe('moveTabInOrder', () => {
+  const order = ['/a.md', '/b.md', '/c.md', '/d.md'];
+
+  it('moves a tab right and left', () => {
+    expect(moveTabInOrder(order, '/a.md', 2)).toEqual(['/b.md', '/c.md', '/a.md', '/d.md']);
+    expect(moveTabInOrder(order, '/d.md', 0)).toEqual(['/d.md', '/a.md', '/b.md', '/c.md']);
+  });
+
+  it('clamps an index past either end', () => {
+    expect(moveTabInOrder(order, '/b.md', 99)).toEqual(['/a.md', '/c.md', '/d.md', '/b.md']);
+    expect(moveTabInOrder(order, '/c.md', -1)).toEqual(['/c.md', '/a.md', '/b.md', '/d.md']);
+  });
+
+  it('returns the same array when nothing moves', () => {
+    expect(moveTabInOrder(order, '/b.md', 1)).toBe(order);
+    expect(moveTabInOrder(order, '/a.md', -1)).toBe(order);
+    expect(moveTabInOrder(order, '/missing.md', 0)).toBe(order);
+  });
+});
+
+describe('useTabs: moveTab', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  async function openAll(paths: string[]) {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        const path = decodeURIComponent(String(url).split('path=')[1] ?? '');
+        return new Response(JSON.stringify({ path, content: `# ${path}\n`, mtime: 1 }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }),
+    );
+    const hook = renderHook(() => useTabs());
+    for (const path of paths) {
+      await act(() => hook.result.current.openTab(path));
+    }
+    return hook;
+  }
+
+  it('reorders the tabs and keeps the active tab active', async () => {
+    const { result } = await openAll(['/a.md', '/b.md', '/c.md']);
+    expect(result.current.activeFilePath).toBe('/c.md');
+
+    act(() => result.current.moveTab('/c.md', 0));
+    expect(result.current.tabs.map((t) => t.filePath)).toEqual(['/c.md', '/a.md', '/b.md']);
+    expect(result.current.activeFilePath).toBe('/c.md');
+
+    act(() => result.current.moveTab('/a.md', 2));
+    expect(result.current.tabs.map((t) => t.filePath)).toEqual(['/c.md', '/b.md', '/a.md']);
+    expect(result.current.activeFilePath).toBe('/c.md');
+  });
+
+  it('puts a closed tab back where it sat in the new order', async () => {
+    const { result } = await openAll(['/a.md', '/b.md', '/c.md']);
+    act(() => result.current.moveTab('/a.md', 2));
+    act(() => result.current.closeTab('/a.md'));
+    await act(async () => {
+      result.current.reopenClosedTab();
+    });
+    await waitFor(() => expect(result.current.tabs.every((t) => !t.isLoading)).toBe(true));
+    expect(result.current.tabs.map((t) => t.filePath)).toEqual(['/b.md', '/c.md', '/a.md']);
   });
 });

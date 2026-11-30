@@ -1,4 +1,12 @@
-import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
+import {
+  useState,
+  useRef,
+  useEffect,
+  useLayoutEffect,
+  useCallback,
+  useMemo,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import { useDismiss } from '../hooks/useDismiss';
 import { useElementNarrowerThan } from '../hooks/useElementNarrowerThan';
 import { getPathBasename, tabDisambiguators } from '../lib/path-utils';
@@ -55,6 +63,40 @@ function ResolvedMark({ count }: { count: number }) {
   );
 }
 
+/** How far a press must travel before it drags its tab rather than clicking it. */
+export const TAB_DRAG_THRESHOLD = 5;
+
+/** Inside this many pixels of the strip's ends, a drag scrolls an overflowing strip. */
+const TAB_DRAG_EDGE = 32;
+
+/**
+ * Where a dragged tab would land: the number of other tabs whose middle sits
+ * left of the dragged tab's middle. `others` are the remaining tabs' slots in
+ * strip order. A swap moves the passed neighbour a whole tab away, so its
+ * middle jumps clear of the pointer and the order cannot flicker back.
+ */
+export function tabDropIndex(
+  others: ReadonlyArray<{ left: number; width: number }>,
+  draggedCenter: number,
+): number {
+  let index = 0;
+  for (const slot of others) {
+    if (slot.left + slot.width / 2 < draggedCenter) index++;
+  }
+  return index;
+}
+
+interface TabDrag {
+  path: string;
+  /** The pointer that pressed: another one (a finger, a pen) leaves the drag alone. */
+  pointerId: number;
+  startX: number;
+  /** Where in the tab the pointer took hold, from its left edge. */
+  grabOffset: number;
+  lastX: number;
+  active: boolean;
+}
+
 export interface TabContextMenuInfo {
   filePath: string;
   x: number;
@@ -70,6 +112,8 @@ interface Props {
   reviewFilePaths?: Set<string>;
   onSwitchTab: (path: string) => void;
   onCloseTab: (path: string) => void;
+  /** A tab was dragged to a new position, counted in the strip's tab order. */
+  onMoveTab?: (path: string, toIndex: number) => void;
   onOpenFile: () => void;
   onTabContextMenu?: (info: TabContextMenuInfo) => void;
 }
@@ -116,6 +160,7 @@ export function TabBar({
   reviewFilePaths,
   onSwitchTab,
   onCloseTab,
+  onMoveTab,
   onOpenFile,
   onTabContextMenu,
 }: Props) {
@@ -311,6 +356,227 @@ export function TabBar({
     if (!isOverflowing) setTabListOpen(false);
   }, [isOverflowing]);
 
+  // Dragging a tab. Pointer events rather than HTML5 drag and drop: the
+  // desktop shell takes native drops for opening files, and a drag image would
+  // leave the strip. The order shown while dragging is local and the parent
+  // hears once, on release. A drag never changes which tab is active.
+  const dragRef = useRef<TabDrag | null>(null);
+  const [dragPath, setDragPath] = useState<string | null>(null);
+  const [previewOrder, setPreviewOrder] = useState<string[] | null>(null);
+  const previewOrderRef = useRef<string[] | null>(null);
+  previewOrderRef.current = previewOrder;
+  const suppressClickRef = useRef(false);
+  // The order about to change came from a drop, which leaves the strip where
+  // the reader put it rather than scrolling back to the active tab.
+  const droppedRef = useRef(false);
+  const autoScrollFrameRef = useRef(0);
+  const onMoveTabRef = useRef(onMoveTab);
+  onMoveTabRef.current = onMoveTab;
+  const tabPathsKey = tabs.map((t) => t.filePath).join('\n');
+  const tabPathsRef = useRef<string[]>([]);
+  tabPathsRef.current = tabs.map((t) => t.filePath);
+
+  const shownTabs = useMemo(() => {
+    if (!previewOrder) return tabs;
+    const byPath = new Map(tabs.map((t) => [t.filePath, t]));
+    return previewOrder.map((p) => byPath.get(p)).filter((t): t is Tab => !!t);
+  }, [tabs, previewOrder]);
+
+  // Lays the dragged tab under the pointer, held inside the strip, and moves
+  // it to the slot its middle now sits in. Positions are the content row's
+  // own (offsetLeft), so they hold while the strip scrolls.
+  const followPointer = useCallback(() => {
+    const drag = dragRef.current;
+    const content = tabsContentRef.current;
+    const order = previewOrderRef.current;
+    if (!drag?.active || !content || !order) return;
+    const button = tabButtonRefs.current.get(drag.path);
+    if (!button) return;
+    const pointer = drag.lastX - content.getBoundingClientRect().left;
+    const maxLeft = Math.max(content.scrollWidth - button.offsetWidth, 0);
+    const wanted = pointer - drag.grabOffset;
+    const left = Math.max(0, Math.min(wanted, maxLeft));
+    button.style.transform = `translateX(${left - button.offsetLeft}px)`;
+
+    const others: { left: number; width: number }[] = [];
+    for (const path of order) {
+      if (path === drag.path) continue;
+      const other = tabButtonRefs.current.get(path);
+      if (other) others.push({ left: other.offsetLeft, width: other.offsetWidth });
+    }
+    // From where the pointer would put the tab, not where it is held: held at
+    // the strip's end, its middle only meets the last tab's, and the end slot
+    // could never be reached.
+    const target = tabDropIndex(others, wanted + button.offsetWidth / 2);
+    if (order.indexOf(drag.path) !== target) {
+      const next = order.filter((p) => p !== drag.path);
+      next.splice(target, 0, drag.path);
+      previewOrderRef.current = next;
+      setPreviewOrder(next);
+    }
+  }, []);
+
+  // The dragged tab changed slot: its layout position moved under the
+  // transform, so lay it back under the pointer before the frame paints.
+  useLayoutEffect(() => {
+    if (previewOrder) followPointer();
+  }, [previewOrder, followPointer]);
+
+  const endDrag = useCallback((commit: boolean) => {
+    const drag = dragRef.current;
+    dragRef.current = null;
+    cancelAnimationFrame(autoScrollFrameRef.current);
+    if (!drag) return;
+    const button = tabButtonRefs.current.get(drag.path);
+    if (button) button.style.transform = '';
+    if (drag.active) {
+      // The release ends on the tab it dragged, which would otherwise read it
+      // as a click and switch to it. Only that click: one that never comes
+      // (released off the tab) must not swallow a later Enter on a tab.
+      suppressClickRef.current = true;
+      setTimeout(() => {
+        suppressClickRef.current = false;
+      }, 0);
+      const order = previewOrderRef.current;
+      const to = order ? order.indexOf(drag.path) : -1;
+      if (commit && to !== -1 && to !== tabPathsRef.current.indexOf(drag.path)) {
+        droppedRef.current = true;
+        onMoveTabRef.current?.(drag.path, to);
+      }
+    }
+    previewOrderRef.current = null;
+    setPreviewOrder(null);
+    setDragPath(null);
+  }, []);
+
+  // Near either end of an overflowing strip, keep scrolling it while the
+  // pointer stays there, so a tab can be carried past the tabs out of view.
+  const autoScroll = useCallback(() => {
+    const step = () => {
+      const drag = dragRef.current;
+      const viewport = tabsViewportRef.current;
+      if (!drag?.active || !viewport) return;
+      const rect = viewport.getBoundingClientRect();
+      let delta = 0;
+      if (drag.lastX < rect.left + TAB_DRAG_EDGE) delta = -8;
+      else if (drag.lastX > rect.right - TAB_DRAG_EDGE) delta = 8;
+      if (delta !== 0) {
+        const before = viewport.scrollLeft;
+        viewport.scrollLeft = before + delta;
+        if (viewport.scrollLeft !== before) followPointer();
+      }
+      autoScrollFrameRef.current = requestAnimationFrame(step);
+    };
+    autoScrollFrameRef.current = requestAnimationFrame(step);
+  }, [followPointer]);
+
+  useEffect(() => {
+    if (!dragPath) return;
+    const onMove = (e: PointerEvent) => {
+      const drag = dragRef.current;
+      if (!drag || e.pointerId !== drag.pointerId) return;
+      // Released before these listeners were in place (a quick click): the
+      // press is over, so nothing may start dragging on a later move.
+      if ((e.buttons & 1) === 0) {
+        endDrag(false);
+        return;
+      }
+      drag.lastX = e.clientX;
+      if (!drag.active) {
+        if (Math.abs(e.clientX - drag.startX) < TAB_DRAG_THRESHOLD) return;
+        drag.active = true;
+        const order = tabPathsRef.current.slice();
+        previewOrderRef.current = order;
+        setPreviewOrder(order);
+        autoScroll();
+      }
+      followPointer();
+    };
+    const isDragPointer = (e: PointerEvent) => e.pointerId === dragRef.current?.pointerId;
+    const onUp = (e: PointerEvent) => {
+      if (isDragPointer(e)) endDrag(true);
+    };
+    const onPointerCancel = (e: PointerEvent) => {
+      if (isDragPointer(e)) endDrag(false);
+    };
+    const onCancel = () => endDrag(false);
+    // Escape puts the tab back. Kept to the drag, so it does not also close
+    // the find bar or clear a selection.
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || !dragRef.current?.active) return;
+      e.preventDefault();
+      e.stopPropagation();
+      endDrag(false);
+    };
+    // A press that drags must not also select the text it passes over.
+    const onSelectStart = (e: Event) => {
+      if (dragRef.current?.active) e.preventDefault();
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onPointerCancel);
+    window.addEventListener('blur', onCancel);
+    window.addEventListener('keydown', onKey, true);
+    document.addEventListener('selectstart', onSelectStart);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onPointerCancel);
+      window.removeEventListener('blur', onCancel);
+      window.removeEventListener('keydown', onKey, true);
+      document.removeEventListener('selectstart', onSelectStart);
+    };
+  }, [dragPath, autoScroll, endDrag, followPointer]);
+
+  // A tab opened or closed under a drag: the order being dragged is stale, so
+  // drop the drag rather than guess where the change belongs.
+  const dragTabsKeyRef = useRef(tabPathsKey);
+  useEffect(() => {
+    if (dragTabsKeyRef.current !== tabPathsKey && dragRef.current) endDrag(false);
+    dragTabsKeyRef.current = tabPathsKey;
+  }, [tabPathsKey, endDrag]);
+
+  // The active tab moved within the same set of tabs (Move tab left / right):
+  // keep it in view, or a strip that scrolls would carry it out of sight. A
+  // tab opening or closing is left to the effects above, which keep a
+  // background open from pulling the strip away.
+  const prevOrderRef = useRef({ key: tabPathsKey, activeIndex: -1 });
+  useEffect(() => {
+    const paths = tabPathsKey.split('\n');
+    const activeIndex = activeFilePath ? paths.indexOf(activeFilePath) : -1;
+    const prev = prevOrderRef.current;
+    prevOrderRef.current = { key: tabPathsKey, activeIndex };
+    if (prev.key === tabPathsKey) return;
+    const dropped = droppedRef.current;
+    droppedRef.current = false;
+    const sameTabs = prev.key.split('\n').sort().join('\n') === paths.slice().sort().join('\n');
+    if (!dropped && sameTabs && activeIndex !== prev.activeIndex) scrollActiveTabIntoView();
+  }, [tabPathsKey, activeFilePath, scrollActiveTabIntoView]);
+
+  useEffect(() => () => cancelAnimationFrame(autoScrollFrameRef.current), []);
+
+  const startTabDrag = (e: ReactPointerEvent<HTMLButtonElement>, path: string) => {
+    suppressClickRef.current = false;
+    // Mouse and pen only: a finger on the strip scrolls it.
+    if (!onMoveTab || e.button !== 0 || e.pointerType === 'touch' || tabs.length < 2) return;
+    // Not from the close button: it would stay under the pointer the whole
+    // drag and take the release as a click, closing the tab just moved.
+    if ((e.target as Element).closest?.('[role="button"]')) return;
+    const content = tabsContentRef.current;
+    const button = e.currentTarget;
+    if (!content) return;
+    const contentLeft = content.getBoundingClientRect().left;
+    dragRef.current = {
+      path,
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      grabOffset: e.clientX - contentLeft - button.offsetLeft,
+      lastX: e.clientX,
+      active: false,
+    };
+    setDragPath(path);
+  };
+
   return (
     <div
       ref={rootRef}
@@ -344,14 +610,17 @@ export function TabBar({
             shrink: the tabs then shrink toward their floors before anything
             scrolls, and overflow past the floors is what scrolls. */}
         <div ref={tabsViewportRef} className="min-w-0 h-full overflow-x-auto no-scrollbar">
-          <div ref={tabsContentRef} className="flex h-full items-end gap-0.5">
-            {tabs.map((tab, index) => {
+          {/* Positioned, so it is the tabs' offsetParent: a drag measures the
+              tabs in this row's own coordinates, which hold while it scrolls. */}
+          <div ref={tabsContentRef} className="relative flex h-full items-end gap-0.5">
+            {shownTabs.map((tab, index) => {
               const isActive = tab.filePath === activeFilePath;
               const fileName = getPathBasename(tab.filePath) || tab.filePath;
               const count = commentCounts.get(tab.filePath) ?? 0;
               const resolvedCount = resolvedCommentCounts?.get(tab.filePath) ?? 0;
               const hasMarks = count > 0 || resolvedCount > 0 || !!tab.error;
               const inReview = reviewFilePaths?.has(tab.filePath) ?? false;
+              const isDragged = previewOrder !== null && tab.filePath === dragPath;
               return (
                 <button
                   key={tab.filePath}
@@ -359,7 +628,14 @@ export function TabBar({
                     if (node) tabButtonRefs.current.set(tab.filePath, node);
                     else tabButtonRefs.current.delete(tab.filePath);
                   }}
-                  onClick={() => onSwitchTab(tab.filePath)}
+                  onClick={() => {
+                    if (suppressClickRef.current) {
+                      suppressClickRef.current = false;
+                      return;
+                    }
+                    onSwitchTab(tab.filePath);
+                  }}
+                  onPointerDown={(e) => startTabDrag(e, tab.filePath)}
                   onMouseDown={(e) => {
                     if (e.button === 1) {
                       e.preventDefault();
@@ -373,16 +649,25 @@ export function TabBar({
                     }
                   }}
                   className={`group relative flex items-center gap-1.5 px-3 leading-none text-[13px] rounded-t-lg transition-colors ${
-                    index > 0 && !isActive && tabs[index - 1].filePath !== activeFilePath
+                    index > 0 &&
+                    !isActive &&
+                    !isDragged &&
+                    shownTabs[index - 1].filePath !== activeFilePath &&
+                    !(previewOrder && shownTabs[index - 1].filePath === dragPath)
                       ? tabSeparatorClass
                       : ''
                   } ${inReview ? tabInReviewClass : ''} ${
+                    // Lifted over its neighbours while it moves; an inactive
+                    // tab takes the strip's own fill so they don't show through.
+                    isDragged ? `z-10 cursor-grabbing ${isActive ? '' : 'bg-frame'}` : ''
+                  } ${
                     isActive
                       ? 'h-[35px] shrink-0 min-w-[min(112px,var(--tabs-port,112px))] max-w-[min(200px,var(--tabs-port,200px))] bg-surface border border-border border-b-0 text-content font-medium'
                       : 'h-[34px] shrink min-w-[112px] max-w-[200px] border border-transparent border-b-0 text-content-muted hover:text-content'
                   }`}
                   title={tabTitle(tab)}
                   data-tab-in-review={inReview ? '' : undefined}
+                  data-tab-dragging={isDragged ? '' : undefined}
                   // The active first tab stands on the page's left edge, so the
                   // page squares that corner (index.css) and the two read as one.
                   data-tab-flush={
@@ -459,7 +744,7 @@ export function TabBar({
           type="button"
           onClick={onOpenFile}
           className={`${tabActionButtonClassStrip} relative ${
-            tabs.length > 0 && tabs[tabs.length - 1].filePath !== activeFilePath
+            shownTabs.length > 0 && shownTabs[shownTabs.length - 1].filePath !== activeFilePath
               ? tabSeparatorClass
               : ''
           }`}
