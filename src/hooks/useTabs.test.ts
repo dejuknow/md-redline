@@ -70,7 +70,32 @@ describe('applyLoadedTabState', () => {
     expect(result.tabOrder).toEqual([loadedPath]);
     expect(result.activeFilePath).toBe(loadedPath);
     expect(result.tabData.size).toBe(1);
-    expect(result.tabData.get(loadedPath)?.rawMarkdown).toBe('# Updated\n');
+    // The open tab keeps its own content, which may be newer than a response
+    // read while a save was on its way.
+    expect(result.tabData.get(loadedPath)?.rawMarkdown).toBe('# Existing\n');
+    expect(result.keptExisting).toBe(true);
+  });
+
+  it('fills an aliased tab that is still loading with the response', () => {
+    const requestedPath = '/tmp/link.md';
+    const loadedPath = '/tmp/real.md';
+    const prevData = new Map<string, TabState>([
+      [loadedPath, makeTab(loadedPath)],
+      [requestedPath, makeTab(requestedPath)],
+    ]);
+    const result = applyLoadedTabState(
+      prevData,
+      [loadedPath, requestedPath],
+      loadedPath,
+      requestedPath,
+      loadedPath,
+      '# Loaded\n',
+      new Date(),
+    );
+
+    expect(result.tabData.get(loadedPath)?.rawMarkdown).toBe('# Loaded\n');
+    expect(result.tabData.get(loadedPath)?.isLoading).toBe(false);
+    expect(result.keptExisting).toBe(false);
   });
 });
 
