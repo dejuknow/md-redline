@@ -2,6 +2,7 @@
 //! `mdr`, diagnosing why a start failed, and coordinating overlapping attempts.
 
 use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
 
 pub(crate) const MIN_MDR_VERSION: &str = "0.16.0";
 
@@ -157,6 +158,23 @@ pub(crate) fn launcher_gave_up(exit: Option<Option<i32>>) -> bool {
         Some(Some(code)) => code != 0,
         Some(None) => true,
     }
+}
+
+/// A launcher that fails sooner than this never got to start a server: no
+/// mdr exits 127 in milliseconds, and an mdr without `--no-open` exits 1 at
+/// once. Later, a failure is the CLI's own 15s start timeout, and the server
+/// it detached may still be booting.
+pub(crate) const EARLY_EXIT: Duration = Duration::from_secs(10);
+/// How long a server is still looked for after an early failure, in case
+/// one was started another way.
+pub(crate) const EXIT_GRACE: Duration = Duration::from_secs(2);
+
+/// How long to keep looking for a server once the launcher has exited
+/// `exited_after` into the attempt: `Some(grace)` after an early failure,
+/// `None` to look on until the attempt's own deadline. `exit` is as in
+/// `launcher_gave_up`.
+pub(crate) fn exit_grace(exit: Option<Option<i32>>, exited_after: Duration) -> Option<Duration> {
+    (launcher_gave_up(exit) && exited_after < EARLY_EXIT).then_some(EXIT_GRACE)
 }
 
 /// True only for the app's own bundled loading page.
@@ -431,6 +449,25 @@ mod tests {
                 && launcher_gave_up(Some(Some(127)))
                 && launcher_gave_up(Some(None))
         );
+    }
+
+    #[test]
+    fn an_early_failure_stops_the_wait_soon_and_a_late_one_does_not() {
+        let s = Duration::from_secs;
+        let ms = Duration::from_millis;
+        // Still running, or exited 0 and handing over: wait to the deadline.
+        assert_eq!(exit_grace(None, s(0)), None);
+        assert_eq!(exit_grace(Some(Some(0)), ms(50)), None);
+        // No mdr (127 in milliseconds), an mdr without --no-open (1 at once),
+        // or a signal: a short grace for a server started another way.
+        assert_eq!(exit_grace(Some(Some(127)), ms(30)), Some(EXIT_GRACE));
+        assert_eq!(exit_grace(Some(Some(1)), ms(200)), Some(EXIT_GRACE));
+        assert_eq!(exit_grace(Some(None), s(3)), Some(EXIT_GRACE));
+        assert_eq!(exit_grace(Some(Some(1)), s(9)), Some(EXIT_GRACE));
+        // The CLI's own 15s start timeout: the server may still be booting.
+        assert_eq!(exit_grace(Some(Some(1)), s(10)), None);
+        assert_eq!(exit_grace(Some(Some(1)), s(16)), None);
+        assert_eq!(EXIT_GRACE, s(2));
     }
 
     #[test]

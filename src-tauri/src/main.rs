@@ -1348,44 +1348,68 @@ fn ensure_server_running() -> Option<u16> {
                 stop_launcher(&old, Duration::from_secs(2));
             }
         }
-        // Spawn failures are logged by spawn_mdr_no_open.
-        let launcher = spawn_mdr_no_open("no mdr server for this home")?;
-        let status = launcher.status.clone();
-        *slot = Some(launcher);
-        status
+        // Spawn failures are logged by spawn_mdr_no_open. The poll still
+        // runs then, in case a server is started another way.
+        spawn_mdr_no_open("no mdr server for this home").map(|launcher| {
+            let status = launcher.status.clone();
+            *slot = Some(launcher);
+            status
+        })
     };
 
-    let deadline = Instant::now() + Duration::from_secs(30);
+    poll_for_server(status, Duration::from_secs(30), Duration::from_millis(500), || {
+        let server_port = find_server_port()?;
+        if serves_page(server_port) {
+            return Some(server_port);
+        }
+        // A dev API server: its Vite client follows shortly. Give it a
+        // moment before falling back to the server port.
+        let client_deadline = Instant::now() + Duration::from_secs(8);
+        while Instant::now() < client_deadline {
+            if let Some(port) = find_client_port(server_port) {
+                return Some(port);
+            }
+            std::thread::sleep(Duration::from_millis(400));
+        }
+        Some(server_port)
+    })
+}
+
+/// Calls `find` every `every` until it answers or `limit` passes. `status`
+/// is the launcher's (none when it could not be spawned). A launcher that
+/// failed early will not start a server later, so the poll ends a short
+/// grace after it (startup::exit_grace) rather than at `limit`; one that
+/// exited 0 may still be handing over, and one that failed late (the CLI's
+/// own start timeout) may have left a server still booting.
+fn poll_for_server<T>(
+    status: Option<Arc<Mutex<Option<Option<i32>>>>>,
+    limit: Duration,
+    every: Duration,
+    mut find: impl FnMut() -> Option<T>,
+) -> Option<T> {
+    let spawned = Instant::now();
+    let deadline = spawned + limit;
+    let mut exited_at = None;
     while Instant::now() < deadline {
         // Read before looking for the server, so a server that came up just
         // before the shell exited is still found.
-        let exit = *status.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(server_port) = find_server_port() {
-            if serves_page(server_port) {
-                return Some(server_port);
-            }
-            // A dev API server: its Vite client follows shortly. Give it a
-            // moment before falling back to the server port.
-            let client_deadline = Instant::now() + Duration::from_secs(8);
-            while Instant::now() < client_deadline {
-                if let Some(port) = find_client_port(server_port) {
-                    return Some(port);
+        let exit = status.as_ref().and_then(|s| *s.lock().unwrap_or_else(|e| e.into_inner()));
+        if let Some(found) = find() {
+            return Some(found);
+        }
+        if exit.is_some() {
+            let at = *exited_at.get_or_insert_with(Instant::now);
+            if let Some(grace) = startup::exit_grace(exit, at - spawned) {
+                if Instant::now() >= at + grace {
+                    let code = exit.flatten().map_or("a signal".to_string(), |c| c.to_string());
+                    log_start(&format!("gave up: mdr --no-open exited with {code}"));
+                    return None;
                 }
-                std::thread::sleep(Duration::from_millis(400));
             }
-            return Some(server_port);
         }
-        // A failed `mdr --no-open` will not start one later: say so now
-        // rather than at the deadline. One that exited 0 may still be
-        // handing over to the server, so keep looking for that.
-        if startup::launcher_gave_up(exit) {
-            let code = exit.flatten().map_or("a signal".to_string(), |c| c.to_string());
-            log_start(&format!("gave up: mdr --no-open exited with {code}"));
-            return None;
-        }
-        std::thread::sleep(Duration::from_millis(500));
+        std::thread::sleep(every);
     }
-    log_start("gave up: no mdr server for this home after 30s");
+    log_start(&format!("gave up: no mdr server for this home after {}s", limit.as_secs()));
     None
 }
 
@@ -2669,6 +2693,39 @@ mod tests {
             .unwrap();
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(text.contains("MDR_INNER_PASSED"), "{text}");
+    }
+
+    #[test]
+    fn without_a_launcher_the_poll_still_finds_a_server_started_another_way() {
+        // The shell could not be spawned: no exit to stop on, so the poll
+        // runs on and picks up a server that comes up meanwhile.
+        let mut calls = 0;
+        let found = poll_for_server(None, Duration::from_secs(5), Duration::from_millis(5), || {
+            calls += 1;
+            (calls == 40).then_some(6400)
+        });
+        assert_eq!(found, Some(6400));
+    }
+
+    #[test]
+    fn an_early_launcher_failure_ends_the_poll_after_the_grace() {
+        let status = Arc::new(Mutex::new(Some(Some(127))));
+        let t = Instant::now();
+        let found: Option<u16> =
+            poll_for_server(Some(status), Duration::from_secs(30), Duration::from_millis(20), || None);
+        assert_eq!(found, None);
+        let took = t.elapsed();
+        assert!(took >= startup::EXIT_GRACE && took < Duration::from_secs(4), "took {took:?}");
+    }
+
+    #[test]
+    fn a_server_that_comes_up_inside_the_grace_is_still_used() {
+        let status = Arc::new(Mutex::new(Some(Some(1))));
+        let t = Instant::now();
+        let found = poll_for_server(Some(status), Duration::from_secs(30), Duration::from_millis(20), || {
+            (t.elapsed() > Duration::from_secs(1)).then_some(6400)
+        });
+        assert_eq!(found, Some(6400));
     }
 
     #[test]
