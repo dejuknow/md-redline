@@ -109,7 +109,7 @@ function cleanEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [k, v] of Object.entries(process.env)) {
     if (k.startsWith('GIT_') || k.startsWith('MDR_NOTARY_') || k === 'MDR_SIGN_IDENTITY') continue;
-    if (k === 'TMPDIR' || k.startsWith('APPLE_')) continue;
+    if (k === 'TMPDIR' || k === 'INIT_CWD' || k.startsWith('APPLE_')) continue;
     env[k] = v;
   }
   return env;
@@ -512,5 +512,16 @@ describe.skipIf(process.platform === 'win32')('release-app.sh', () => {
     const r = run(['--draft', '--notes', '../notes.md']);
     expect(r.status, r.out).toBe(0);
     expect(fx.calls()).toMatch(/--notes-file \//);
+  });
+
+  it('--notes resolves a relative path against INIT_CWD, where npm was run', () => {
+    // npm runs the script from the package root and records the caller's
+    // folder in INIT_CWD.
+    const caller = join(fx.tmp, 'caller');
+    mkdirSync(caller);
+    writeFileSync(join(caller, 'notes.md'), 'hello\n');
+    const r = run(['--draft', '--notes', 'notes.md'], { INIT_CWD: caller });
+    expect(r.status, r.out).toBe(0);
+    expect(fx.calls()).toContain(`--notes-file ${join(caller, 'notes.md')}`);
   });
 });

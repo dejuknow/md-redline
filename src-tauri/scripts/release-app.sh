@@ -62,9 +62,11 @@ while [[ $# -gt 0 ]]; do
       ;;
     --notes)
       [[ $# -ge 2 ]] || die "--notes needs a file"
+      # npm runs scripts from the package root and keeps the caller's folder
+      # in INIT_CWD, so a relative path is the caller's.
       case "$2" in
         /*) NOTES_FILE="$2" ;;
-        *) NOTES_FILE="$PWD/$2" ;;
+        *) NOTES_FILE="${INIT_CWD:-$PWD}/$2" ;;
       esac
       shift 2
       ;;
