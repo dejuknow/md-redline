@@ -11,6 +11,9 @@ import { useTabs } from './hooks/useTabs';
 import { useHandoff } from './hooks/useHandoff';
 import { useSelection } from './hooks/useSelection';
 import { useCommentDrafts } from './hooks/useCommentDrafts';
+import { useDraftStore } from './hooks/useDraftStore';
+import { useDraftSession } from './hooks/useDraftSession';
+import { hashDocKey } from './lib/comment-drafts';
 import { useCardDrafts } from './hooks/useCardDrafts';
 import { CardDraftsContext } from './contexts/CardDraftsContext';
 import { CardDraftNotice } from './components/CardDraftNotice';
@@ -28,7 +31,7 @@ import {
 } from './lib/comment-parser';
 import { findHiddenHtmlComments } from './markdown/pipeline';
 import { getEffectiveStatus } from './types';
-import type { SelectionInfo } from './types';
+import type { CommentDraft, SelectionInfo } from './types';
 import {
   MarkdownViewer,
   type MarkdownViewerHandle,
@@ -214,6 +217,8 @@ const reopenTabShortcut = desktopApp ? `${modKey}+Shift+T` : undefined;
 function draftDocKey(cleanMarkdown: string, html: string) {
   return `${cleanMarkdown}\u0000${html}`;
 }
+
+const EMPTY_ID_SET: ReadonlySet<string> = new Set();
 
 export default function App() {
   // Load saved session lazily (deferred to first render, not module import time)
@@ -1059,6 +1064,9 @@ export default function App() {
   // Filled in from overlayOpen, next to the start-up reveal just above the
   // returned tree, once every overlay it reads exists.
   const escapeOwnedElsewhereRef = useRef<() => boolean>(() => false);
+  // Filled in from the draft session once it exists, further down: a new
+  // selection over an open composer keeps its text as a draft and takes over.
+  const replaceLockedRef = useRef<((next: SelectionInfo) => boolean) | null>(null);
   const {
     selection,
     pendingSelection,
@@ -1068,7 +1076,9 @@ export default function App() {
     lockSelection,
     unlockSelection,
     adoptSelection,
-  } = useSelection(proseRef as RefObject<HTMLElement | null>, escapeOwnedElsewhereRef);
+  } = useSelection(proseRef as RefObject<HTMLElement | null>, escapeOwnedElsewhereRef, {
+    replaceLocked: replaceLockedRef,
+  });
 
   // Mirrors cleanMarkdown for callbacks that must stay stable: the marker-free
   // document is what a copy hands back, and it is what the block spans index.
@@ -1850,40 +1860,120 @@ export default function App() {
   // running any more.
   const renderedViewerActive = viewMode === 'rendered' && !renderedDiffVisible;
 
-  // An unsent comment draft is set aside when its file leaves the rendered
-  // view (a tab switch, the raw view) and handed back when the file returns
-  // (#196). This also owns clearing the selection on the way out, which the
-  // tab-switch effect and the toolbar's raw button each used to do: it has to
-  // read the selection before it goes. A file still on its first load is not
-  // on screen yet, so a draft for a file opened again waits for the load to
-  // finish. A load that fails still hands it back, in the failed state, so
-  // the text can be copied.
+  // Which markdown the committed selection was made on, and clearing the
+  // selection when its file leaves the rendered view (a tab switch, the raw
+  // view), which the tab-switch effect and the toolbar's raw button each used
+  // to do. A file still on its first load is not on screen yet.
   //
-  // A draft is postable only on the markdown its selection was made on
-  // (comments aside, which leave the text alone). If the file changed
-  // meanwhile, nothing on the page can prove which words the selection now
-  // points at, so the draft comes back in the failed state and the reader
-  // selects again.
+  // A selection is placeable only on the markdown it was made on (comments
+  // aside, which leave the text alone). If the file changed meanwhile,
+  // nothing on the page can prove which words the selection now points at,
+  // so the form says so and the reader selects again.
   // Built once per document, not on every render: both halves are the size
   // of the document.
   const draftDocText = useMemo(() => draftDocKey(cleanMarkdown, html), [cleanMarkdown, html]);
+  const composerSurfaceReady = viewMode === 'rendered' && !firstLoadInProgress;
   const {
-    reportDraft,
-    restoredDraft,
     selectionDoc,
+    selectionUnderDiff,
     selectionUnplaceable,
     unplaceableReason,
     selectionStale,
-    formKey: draftFormKey,
   } = useCommentDrafts({
-    surfaceFile: viewMode === 'rendered' && !firstLoadInProgress ? activeFilePath : null,
+    surfaceFile: composerSurfaceReady ? activeFilePath : null,
     selection,
     pendingSelection,
     docText: draftDocText,
     underDiff: renderedDiffVisible,
     clearSelection,
-    adoptSelection,
   });
+
+  // Unsent comment drafts, any number per file, kept on disk. The session
+  // binds the one composer to at most one of them: a new selection, Escape,
+  // a tab switch or the raw view set the typed text aside as a draft, and
+  // resuming one opens the composer on it again.
+  const draftStore = useDraftStore(useMemo(() => tabs.map((t) => t.filePath), [tabs]));
+  const draftDocHash = useMemo(() => hashDocKey(draftDocText), [draftDocText]);
+  // Comment ids in the tab's content now, saved or not.
+  const contentCommentIds = useMemo(() => new Set(comments.map((c) => c.id)), [comments]);
+  // Comment ids in the file as saved: the content's while the tab has nothing
+  // unsaved, else the last such set. A post whose save failed is still in the
+  // content but not in the file, so its draft must not be dropped yet.
+  const activeTabDirty = tabs.find((t) => t.filePath === activeFilePath)?.dirty === true;
+  const [savedCommentIds, setSavedCommentIds] = useState<{
+    file: string | null;
+    ids: ReadonlySet<string>;
+  }>(() => ({ file: null, ids: new Set<string>() }));
+  if (
+    !activeTabDirty &&
+    !firstLoadInProgress &&
+    (savedCommentIds.file !== activeFilePath || savedCommentIds.ids !== contentCommentIds)
+  ) {
+    setSavedCommentIds({ file: activeFilePath, ids: contentCommentIds });
+  }
+  const fileCommentIds =
+    savedCommentIds.file === activeFilePath ? savedCommentIds.ids : EMPTY_ID_SET;
+  // Where a draft's mark is painted. The viewer fills this in once it paints
+  // drafts; until then a resumed draft opens where its composer last was.
+  const draftRectForRef = useRef<(draftId: string) => DOMRect | null>(() => null);
+  const tabsRef = useRef(tabs);
+  tabsRef.current = tabs;
+  const draftSession = useDraftSession({
+    file: activeFilePath,
+    rendered: composerSurfaceReady,
+    store: draftStore,
+    author,
+    maxLength: settings.commentMaxLength,
+    docHash: draftDocHash,
+    underDiff: viewMode === 'rendered' && renderedDiffVisible,
+    selectionDoc,
+    selectionUnderDiff,
+    selection,
+    commentIds: fileCommentIds,
+    inMemoryCommentIds: contentCommentIds,
+    highlightPaintTick,
+    adoptSelection,
+    clearSelection,
+    rectFor: (id) => draftRectForRef.current(id),
+    addComment: (sel, text, commentId) =>
+      handleAddComment(
+        sel.text,
+        text,
+        sel.contextBefore,
+        sel.contextAfter,
+        sel.offset,
+        true,
+        commentId,
+      ),
+    getSaveState,
+    whenSaved,
+    isTabOpen: (path) => tabsRef.current.some((t) => t.filePath === path),
+    // The same check the composer's submit runs, against the source a post
+    // is written into, which a file-watcher update can reach before the
+    // screen does.
+    sourceDocHash: () =>
+      hashDocKey(draftDocKey(parseComments(rawMarkdownRef.current ?? '').cleanMarkdown, html)),
+    showRenderedView: () => {
+      setViewMode('rendered');
+      setDiffEnabled(false);
+    },
+    escapeOwnedElsewhere: escapeOwnedElsewhereRef,
+  });
+  replaceLockedRef.current = draftSession.replaceLocked;
+  // Tagged with the key the composer was rendered under, so a report from a
+  // form on its way out is ignored. Stable per key, since the form's report
+  // effect lists it as a dependency.
+  const draftFormKey = draftSession.formKey;
+  const sessionComposerChange = draftSession.onComposerChange;
+  const handleComposerChange = useCallback(
+    (d: CommentDraft) => sessionComposerChange(draftFormKey, d),
+    [sessionComposerChange, draftFormKey],
+  );
+  const sessionSetAside = draftSession.setAside;
+  const handleComposerSetAside = useCallback(() => {
+    sessionSetAside();
+    setAutoExpandForm(false);
+  }, [sessionSetAside]);
   // The selection the viewer paints and the comment cards act on. Not a
   // draft's whose file changed: the viewer would find the same words
   // somewhere else, and "re-anchor to selection" would move a comment there.
@@ -2073,8 +2163,8 @@ export default function App() {
       setActiveCommentId(null);
       setDiffEnabled(false);
       setDiffPending(false);
-      // The selection is cleared by useCommentDrafts, which first sets aside
-      // any draft written on it.
+      // The selection is cleared by useCommentDrafts, and the draft session
+      // keeps any draft written on it.
       // The viewer's menu holds a SelectionInfo captured in the document being
       // left. Its items would anchor into the one arriving.
       closeViewerMenu();
@@ -3013,23 +3103,22 @@ export default function App() {
   }, [unlockSelection]);
   const selectionPlaceableRef = useRef(selectionPlaceable);
   selectionPlaceableRef.current = selectionPlaceable;
+  const resumedDraftOpen = draftSession.initialDraft !== null;
   const canPlaceSelection = useCallback(
     (sel: SelectionInfo) =>
       // The committed selection can no longer take a comment (its file changed
       // since it was made, or it was made in the diff view): its Comment item
-      // would only open a form whose submit is refused. A draft handed back
-      // also matches by text and offset, as it always has; any other
-      // selection only by identity, so a fresh selection of the same words
-      // made after the edit keeps its Comment item.
+      // would only open a form whose submit is refused. A draft resumed into
+      // the composer also matches by text and offset, as it always has; any
+      // other selection only by identity, so a fresh selection of the same
+      // words made after the edit keeps its Comment item.
       !(
         selectionUnplaceable &&
         selection !== null &&
         (sel === selection ||
-          (restoredDraft !== null &&
-            sel.text === selection.text &&
-            sel.offset === selection.offset))
+          (resumedDraftOpen && sel.text === selection.text && sel.offset === selection.offset))
       ) && canPlaceRenderedSelection(cleanMarkdown, sel),
-    [cleanMarkdown, canPlaceRenderedSelection, selectionUnplaceable, selection, restoredDraft],
+    [cleanMarkdown, canPlaceRenderedSelection, selectionUnplaceable, selection, resumedDraftOpen],
   );
 
   // Context menu handlers
@@ -4713,40 +4802,66 @@ export default function App() {
             Both handleExpand and handlePillTemplate call onLock first, so
             committing there means any engagement with the pill promotes the
             pending selection, whichever button the user reaches for. */}
-            {commentSelection && viewMode === 'rendered' && !selectionStale && (
-              <CommentForm
-                key={draftFormKey}
-                selection={commentSelection}
-                isPending={isPending}
-                autoExpand={autoExpandForm}
-                initialDraft={restoredDraft ?? undefined}
-                onDraftChange={reportDraft}
-                failedReason={unplaceableReason ?? undefined}
-                placeable={selectionPlaceable}
-                hidden={viewerCtxMenu.isOpen}
-                overlayOpen={activeModal !== null || drawerOpen}
-                onSubmit={(anchor, text, ctxBefore, ctxAfter, hintOffset) =>
-                  // A draft handed back on markdown that has changed since its
-                  // selection was made: the anchor search would settle for
-                  // other words, so it is refused the way an unplaceable one
-                  // is. Checked again against the source being written, which
-                  // a file-watcher update can reach before the screen does.
-                  selectionUnplaceable ||
-                  selectionStale ||
-                  (selectionDoc !== null &&
-                    draftDocKey(parseComments(rawMarkdownRef.current ?? '').cleanMarkdown, html) !==
-                      selectionDoc)
-                    ? false
-                    : handleAddComment(anchor, text, ctxBefore, ctxAfter, hintOffset)
-                }
-                onCancel={() => {
-                  clearSelection();
-                  setAutoExpandForm(false);
-                }}
-                onLock={lockSelection}
-                onUnlock={handleFormUnlock}
-              />
-            )}
+            {commentSelection &&
+              viewMode === 'rendered' &&
+              !selectionStale &&
+              // A selection made to move a draft is the draft's, and the
+              // composer opens on it with the draft's text.
+              !(draftSession.retargetId !== null && selection !== null) && (
+                <CommentForm
+                  key={draftFormKey}
+                  selection={commentSelection}
+                  isPending={isPending}
+                  autoExpand={autoExpandForm}
+                  initialDraft={draftSession.initialDraft ?? undefined}
+                  onDraftChange={handleComposerChange}
+                  failedReason={unplaceableReason ?? undefined}
+                  placeable={selectionPlaceable}
+                  hidden={viewerCtxMenu.isOpen}
+                  overlayOpen={activeModal !== null || drawerOpen}
+                  onSubmit={(anchor, text, ctxBefore, ctxAfter, hintOffset) => {
+                    // A selection on markdown that has changed since it was
+                    // made: the anchor search would settle for other words,
+                    // so it is refused the way an unplaceable one is.
+                    // Checked again against the source being written, which
+                    // a file-watcher update can reach before the screen does.
+                    if (
+                      selectionUnplaceable ||
+                      selectionStale ||
+                      (selectionDoc !== null &&
+                        draftDocKey(
+                          parseComments(rawMarkdownRef.current ?? '').cleanMarkdown,
+                          html,
+                        ) !== selectionDoc)
+                    ) {
+                      return false;
+                    }
+                    // A draft posts through the session, which checks it the
+                    // same way a card's Post does and keeps it until the save
+                    // lands.
+                    if (draftSession.editingId !== null) {
+                      return draftSession.post(draftSession.editingId);
+                    }
+                    return handleAddComment(anchor, text, ctxBefore, ctxAfter, hintOffset);
+                  }}
+                  onSetAside={handleComposerSetAside}
+                  onCancel={() => {
+                    draftSession.cancelEmpty();
+                    clearSelection();
+                    setAutoExpandForm(false);
+                  }}
+                  onDiscard={
+                    draftSession.editingId !== null
+                      ? () => {
+                          draftSession.discard(draftSession.editingId!);
+                          setAutoExpandForm(false);
+                        }
+                      : undefined
+                  }
+                  onLock={lockSelection}
+                  onUnlock={handleFormUnlock}
+                />
+              )}
           </>
 
           {/* Toast notification (Feature 8) */}

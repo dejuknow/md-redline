@@ -834,6 +834,39 @@ describe('useComments', () => {
       // Should collapse form
       expect(setAutoExpandForm).toHaveBeenCalledWith(false);
     });
+
+    it('handleAddComment uses the given commentId', () => {
+      // A draft carries the comment id it posts as, so a post that landed can
+      // be recognized in the file later.
+      const setRawMarkdown = vi.fn();
+      const requestCommentFocus = vi.fn();
+      const raw = 'Hello world';
+      const rawMarkdownRef = { current: raw };
+      const params = defaultParams({
+        rawMarkdown: raw,
+        rawMarkdownRef: rawMarkdownRef as unknown as UseCommentsParams['rawMarkdownRef'],
+        setRawMarkdown,
+        requestCommentFocus,
+      });
+      const { result } = renderHook(() => useComments(params));
+
+      act(() => {
+        result.current.handleAddComment(
+          'Hello',
+          'Nice greeting',
+          undefined,
+          undefined,
+          undefined,
+          true,
+          'draft-comment-id',
+        );
+      });
+
+      const savedContent = setRawMarkdown.mock.calls[0][0] as string;
+      expect(savedContent).toContain('"id":"draft-comment-id"');
+      expect(savedContent).not.toContain('new-uuid-1');
+      expect(requestCommentFocus).toHaveBeenCalledWith('draft-comment-id', 'creation');
+    });
   });
 
   // -----------------------------------------------------------------------

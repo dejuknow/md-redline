@@ -386,8 +386,13 @@ export function useComments(params: UseCommentsParams) {
        * context is the diagram's own text and its hint a plain-text offset.
        */
       fromRenderedView = true,
+      /**
+       * The id to write the comment under. A draft carries the id it posts
+       * as, so a post that landed can be recognized in the file later.
+       */
+      commentId?: string,
     ) => {
-      const newCommentId = randomId();
+      const newCommentId = commentId ?? randomId();
       const currentRaw = rawMarkdownRef.current ?? '';
       // The comments the rendered view hides, which the selection's context
       // has no text from (#206).
