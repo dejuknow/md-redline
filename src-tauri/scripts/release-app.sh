@@ -62,7 +62,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --notes)
       [[ $# -ge 2 ]] || die "--notes needs a file"
-      NOTES_FILE="$2"
+      case "$2" in
+        /*) NOTES_FILE="$2" ;;
+        *) NOTES_FILE="$PWD/$2" ;;
+      esac
       shift 2
       ;;
     -h | --help)
@@ -82,6 +85,11 @@ fi
 if [[ -n "$NOTES_FILE" ]] && ! $DRAFT; then
   die "--notes only applies to --draft"
 fi
+
+# Notary values stay out of every child process, including ones inherited from
+# the caller's environment; they only travel as notarytool arguments and as the
+# Tauri build's own APPLE_* variables.
+export -n MDR_NOTARY_KEY_PATH MDR_NOTARY_KEY_ID MDR_NOTARY_ISSUER
 
 sha256_of() {
   if command -v shasum >/dev/null 2>&1; then
@@ -163,6 +171,9 @@ if ! $SKIP_NOTARIZE; then
   [[ -n "${MDR_NOTARY_KEY_PATH:-}" && -n "${MDR_NOTARY_KEY_ID:-}" && -n "${MDR_NOTARY_ISSUER:-}" ]] ||
     die "the notary env must set MDR_NOTARY_KEY_PATH, MDR_NOTARY_KEY_ID and MDR_NOTARY_ISSUER"
   [[ -r "$MDR_NOTARY_KEY_PATH" ]] || die "the notary key file is not readable"
+  # Keep the values out of every child process; they only travel as notarytool
+  # arguments and as the Tauri build's own APPLE_* variables.
+  export -n MDR_NOTARY_KEY_PATH MDR_NOTARY_KEY_ID MDR_NOTARY_ISSUER
   NOTARY_AUTH=(--key "$MDR_NOTARY_KEY_PATH" --key-id "$MDR_NOTARY_KEY_ID" --issuer "$MDR_NOTARY_ISSUER")
   echo "Notary: API key ending in ${MDR_NOTARY_KEY_ID: -4}"
   xcrun notarytool history "${NOTARY_AUTH[@]}" >/dev/null 2>&1 ||
@@ -170,7 +181,7 @@ if ! $SKIP_NOTARIZE; then
 fi
 
 if $DRAFT; then
-  git fetch --quiet origin || die "git fetch origin failed"
+  git fetch --quiet --no-tags origin || die "git fetch origin failed"
   git rev-parse --verify --quiet refs/remotes/origin/main >/dev/null || die "origin/main not found"
   git merge-base --is-ancestor "$HEAD_SHA" refs/remotes/origin/main ||
     die "HEAD is not on origin/main; land the change first, then release from main"
@@ -187,9 +198,13 @@ if $DRAFT; then
   if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
     die "tag $TAG already exists on origin"
   fi
-  if gh release view "$TAG" --repo "$REPO_SLUG" >/dev/null 2>&1; then
+  view_rc=0
+  view_err="$(gh release view "$TAG" --repo "$REPO_SLUG" 2>&1 >/dev/null)" || view_rc=$?
+  if [[ "$view_rc" -eq 0 ]]; then
     die "a release for $TAG already exists. Inspect it with: gh release view $TAG --repo $REPO_SLUG ; remove it with: gh release delete $TAG --repo $REPO_SLUG --cleanup-tag"
   fi
+  grep -qi 'release not found' <<<"$view_err" ||
+    die "could not tell whether a release for $TAG exists (gh release view failed: ${view_err:-no output})"
   if [[ -n "$NOTES_FILE" && ! -f "$NOTES_FILE" ]]; then
     die "notes file not found: $NOTES_FILE"
   fi
@@ -218,6 +233,9 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# A failed run must never leave an older or partial release-named file behind.
+rm -f "$OUT_DIR/$DMG_NAME" "$OUT_DIR/$DMG_NAME.sha256" "$OUT_DIR/.$DMG_NAME.partial" "$OUT_DIR/.$DMG_NAME.sha256.partial"
+
 # --------------------------------------------------------------------- build
 
 BUILD_ENV=("APPLE_SIGNING_IDENTITY=$IDENTITY")
@@ -238,32 +256,9 @@ TARGET_DIR="${CARGO_TARGET_DIR:-$REPO_ROOT/src-tauri/target}"
 APP="$TARGET_DIR/$TARGET_TRIPLE/release/bundle/macos/$APP_BUNDLE"
 [[ -d "$APP" ]] || die "the built app is missing: $APP"
 
-# ------------------------------------------------------------ verify the app
+# ------------------------------------------------- stage and verify the app
 
-PLIST="$APP/Contents/Info.plist"
-[[ -f "$PLIST" ]] || die "the built app has no Info.plist"
-EXE_NAME="$(tr -d '\n' <"$PLIST" | sed -n 's/.*<key>CFBundleExecutable<\/key>[[:space:]]*<string>\([^<]*\)<\/string>.*/\1/p')"
-[[ -n "$EXE_NAME" ]] || die "could not read CFBundleExecutable from Info.plist"
-EXE="$APP/Contents/MacOS/$EXE_NAME"
-[[ -f "$EXE" ]] || die "the app executable is missing: Contents/MacOS/$EXE_NAME"
-
-archs="$(lipo -archs "$EXE")"
-for a in x86_64 arm64; do
-  case " $archs " in
-    *" $a "*) ;;
-    *) die "the app executable is not universal (found: ${archs:-none}); both x86_64 and arm64 are required" ;;
-  esac
-done
-
-codesign --verify --deep --strict --verbose=2 "$APP" || die "the app's code signature does not verify"
-if ! $SKIP_NOTARIZE; then
-  app_assess="$(spctl --assess --type execute -vv "$APP" 2>&1)" || die "Gatekeeper rejects the app: $app_assess"
-  grep -q 'source=Notarized Developer ID' <<<"$app_assess" || die "the app is not notarized (Gatekeeper source is not Notarized Developer ID)"
-  xcrun stapler validate "$APP" >/dev/null || die "the app has no valid stapled ticket"
-fi
-
-# ------------------------------------------------------------- build the dmg
-
+# Verify the copy that ships, not the build output.
 DMG_ROOT="$STAGE/dmg-root"
 mkdir -p "$DMG_ROOT"
 if command -v ditto >/dev/null 2>&1; then
@@ -272,6 +267,31 @@ else
   cp -Rp "$APP" "$DMG_ROOT/$APP_BUNDLE"
 fi
 ln -s /Applications "$DMG_ROOT/Applications"
+SHIP_APP="$DMG_ROOT/$APP_BUNDLE"
+
+PLIST="$SHIP_APP/Contents/Info.plist"
+[[ -f "$PLIST" ]] || die "the built app has no Info.plist"
+EXE_NAME="$(tr -d '\n' <"$PLIST" | sed -n 's/.*<key>CFBundleExecutable<\/key>[[:space:]]*<string>\([^<]*\)<\/string>.*/\1/p')"
+[[ -n "$EXE_NAME" ]] || die "could not read CFBundleExecutable from Info.plist"
+EXE="$SHIP_APP/Contents/MacOS/$EXE_NAME"
+[[ -f "$EXE" ]] || die "the app executable is missing: Contents/MacOS/$EXE_NAME"
+
+archs="$(lipo -archs "$EXE")" || die "lipo could not read the architectures of $EXE_NAME"
+for a in x86_64 arm64; do
+  case " $archs " in
+    *" $a "*) ;;
+    *) die "the app executable is not universal (found: ${archs:-none}); both x86_64 and arm64 are required" ;;
+  esac
+done
+
+codesign --verify --deep --strict --verbose=2 "$SHIP_APP" || die "the app's code signature does not verify"
+if ! $SKIP_NOTARIZE; then
+  app_assess="$(spctl --assess --type execute -vv "$SHIP_APP" 2>&1)" || die "Gatekeeper rejects the app: $app_assess"
+  grep -q 'source=Notarized Developer ID' <<<"$app_assess" || die "the app is not notarized (Gatekeeper source is not Notarized Developer ID)"
+  xcrun stapler validate "$SHIP_APP" >/dev/null || die "the app has no valid stapled ticket"
+fi
+
+# ------------------------------------------------------------- build the dmg
 
 DMG="$STAGE/$DMG_NAME"
 hdiutil create -volname md-redline -srcfolder "$DMG_ROOT" -ov -format UDZO "$DMG" >/dev/null ||
@@ -283,7 +303,7 @@ codesign --force --timestamp --sign "$IDENTITY" "$DMG" || die "signing the dmg f
 if ! $SKIP_NOTARIZE; then
   echo "Submitting the dmg for notarization (this waits for Apple)"
   submit_rc=0
-  submit_out="$(xcrun notarytool submit "$DMG" --wait --output-format json "${NOTARY_AUTH[@]}" 2>/dev/null)" || submit_rc=$?
+  submit_out="$(xcrun notarytool submit "$DMG" --wait --output-format json "${NOTARY_AUTH[@]}")" || submit_rc=$?
   parsed="$(printf '%s' "$submit_out" | node -e '
     let s = "";
     process.stdin.on("data", (d) => (s += d)).on("end", () => {
@@ -323,8 +343,10 @@ printf '%s  %s\n' "$DMG_HASH" "$DMG_NAME" >"$DMG.sha256"
 
 # Only a fully verified dmg leaves the staging folder.
 mkdir -p "$OUT_DIR"
-mv -f "$DMG" "$OUT_DIR/$DMG_NAME"
-mv -f "$DMG.sha256" "$OUT_DIR/$DMG_NAME.sha256"
+mv -f "$DMG" "$OUT_DIR/.$DMG_NAME.partial"
+mv -f "$DMG.sha256" "$OUT_DIR/.$DMG_NAME.sha256.partial"
+mv -f "$OUT_DIR/.$DMG_NAME.partial" "$OUT_DIR/$DMG_NAME"
+mv -f "$OUT_DIR/.$DMG_NAME.sha256.partial" "$OUT_DIR/$DMG_NAME.sha256"
 echo "Wrote $OUT_DIR/$DMG_NAME"
 echo "SHA-256: $DMG_HASH"
 

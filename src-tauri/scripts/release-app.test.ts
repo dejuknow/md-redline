@@ -28,12 +28,13 @@ const FAKES: Record<string, string> = {
   uname: `echo "\${FAKE_UNAME:-Darwin}"`,
   rustup: `for t in $FAKE_RUST_TARGETS; do echo "$t"; done`,
   security: `
-echo '  1) 0123456789ABCDEF0123456789ABCDEF01234567 "Developer ID Application: Test Co (ABCDE12345)"'
-if [ "$FAKE_IDENTITIES" = "2" ]; then
-  echo '  2) 89ABCDEF0123456789ABCDEF0123456789ABCDEF "Developer ID Application: Other Co (ZZZZZ99999)"'
-fi
-if [ "$FAKE_IDENTITIES" = "0" ]; then exit 0; fi
-echo "     $FAKE_IDENTITIES valid identities found"`,
+n="$FAKE_IDENTITIES"
+i=1
+while [ "$i" -le "$n" ]; do
+  printf '  %s) %s0 "Developer ID Application: Test Co %s (ABCDE1234%s)"\\n' "$i" "0123456789ABCDEF0123456789ABCDEF012345" "$i" "$i"
+  i=$((i + 1))
+done
+echo "     $n valid identities found"`,
   xcrun: `
 case "$1 $2" in
   "notarytool history") exit 0 ;;
@@ -42,8 +43,14 @@ case "$1 $2" in
   "stapler staple") exit "$FAKE_STAPLE_EXIT" ;;
   *) exit 0 ;;
 esac`,
-  codesign: `exit 0`,
-  spctl: `echo "$*: accepted" >&2; echo "source=$FAKE_SPCTL_SOURCE" >&2`,
+  codesign: `
+if [ "$1" = "--verify" ] && [[ "$2" == *.dmg ]]; then exit "$FAKE_CODESIGN_DMG_VERIFY_EXIT"; fi
+exit 0`,
+  spctl: `
+src="$FAKE_SPCTL_SOURCE"
+case "$*" in *"--type open"*) src="$FAKE_SPCTL_OPEN_SOURCE" ;; esac
+echo "$*: accepted" >&2
+echo "source=$src" >&2`,
   lipo: `echo "$FAKE_LIPO_ARCHS"`,
   hdiutil: `last=""; for a in "$@"; do last="$a"; done; echo FAKEDMG > "$last"`,
   npm: `echo "$FAKE_NPM_VERSION"`,
@@ -64,7 +71,10 @@ echo binary > "$app/Contents/MacOS/mdr-desktop"`,
   gh: `
 case "$1 $2" in
   "auth status") exit 0 ;;
-  "release view") exit "$FAKE_GH_VIEW_EXIT" ;;
+  "release view")
+    if [ "$FAKE_GH_VIEW_EXIT" = "1" ]; then echo "release not found" >&2; fi
+    if [ "$FAKE_GH_VIEW_EXIT" = "4" ]; then echo "HTTP 502: bad gateway" >&2; fi
+    exit "$FAKE_GH_VIEW_EXIT" ;;
   "release create")
     cp "\${@: -2:1}" "$FAKE_TMP/uploaded.dmg"
     echo "https://github.com/example/repo/releases/tag/untagged-fake"
@@ -94,12 +104,23 @@ interface Fixture {
 
 let fx: Fixture;
 
+// The caller's own signing, notary and git settings must never leak into a run.
+function cleanEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (k.startsWith('GIT_') || k.startsWith('MDR_NOTARY_') || k === 'MDR_SIGN_IDENTITY') continue;
+    if (k === 'TMPDIR' || k.startsWith('APPLE_')) continue;
+    env[k] = v;
+  }
+  return env;
+}
+
 function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', args, {
     cwd,
     encoding: 'utf8',
     env: {
-      ...process.env,
+      ...cleanEnv(),
       GIT_AUTHOR_NAME: 'Test',
       GIT_AUTHOR_EMAIL: 'test@example.com',
       GIT_COMMITTER_NAME: 'Test',
@@ -114,6 +135,7 @@ function setup(): Fixture {
   const repo = join(tmp, 'repo');
   const bin = join(tmp, 'bin');
   mkdirSync(bin);
+  mkdirSync(join(tmp, 'stage-tmp'));
   mkdirSync(origin);
   git(origin, 'init', '--bare', '-b', 'main');
 
@@ -139,7 +161,10 @@ function setup(): Fixture {
 
   for (const [name, body] of Object.entries(FAKES)) {
     const file = join(bin, name);
-    writeFileSync(file, `#!/usr/bin/env bash\necho "${name} $*" >> "$FAKE_LOG"\n${body}\n`);
+    writeFileSync(
+      file,
+      `#!/usr/bin/env bash\necho "${name} $*" >> "$FAKE_LOG"\nenv > "$FAKE_TMP/env-${name}.last"\n${body}\n`,
+    );
     chmodSync(file, 0o755);
   }
 
@@ -166,8 +191,11 @@ function run(args: string[], extra: Record<string, string> = {}) {
       cwd: fx.repo,
       encoding: 'utf8',
       env: {
-        ...process.env,
+        ...cleanEnv(),
         PATH: `${fx.bin}:${process.env.PATH}`,
+        TMPDIR: join(fx.tmp, 'stage-tmp'),
+        FAKE_CODESIGN_DMG_VERIFY_EXIT: '0',
+        FAKE_SPCTL_OPEN_SOURCE: 'Notarized Developer ID',
         FAKE_LOG: join(fx.tmp, 'calls.log'),
         FAKE_TMP: fx.tmp,
         CARGO_TARGET_DIR: join(fx.tmp, 'target'),
@@ -381,5 +409,108 @@ describe.skipIf(process.platform === 'win32')('release-app.sh', () => {
     expect(env).not.toContain('APPLE_ID=');
     expect(env).not.toContain('APPLE_PASSWORD=');
     expect(env).toContain(`APPLE_API_KEY=${KEY_ID}`);
+  });
+
+  it('--draft refuses when a release for the tag already exists', () => {
+    const r = run(['--draft'], { FAKE_GH_VIEW_EXIT: '0' });
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('already exists');
+    expect(fx.calls()).not.toContain('npx');
+  });
+
+  it('--draft fails closed when gh release view fails for another reason', () => {
+    const r = run(['--draft'], { FAKE_GH_VIEW_EXIT: '4' });
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('could not tell');
+    expect(fx.calls()).not.toContain('npx');
+  });
+
+  it('--draft refuses a tag that is only on the remote', () => {
+    git(fx.repo, 'tag', 'app-v1.0.0');
+    git(fx.repo, 'push', '-q', 'origin', 'app-v1.0.0');
+    git(fx.repo, 'tag', '-d', 'app-v1.0.0');
+    const r = run(['--draft']);
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('exists on origin');
+    expect(fx.calls()).not.toContain('npx');
+  });
+
+  it('--draft compares npm versions numerically (0.9.0 is below 0.16.0)', () => {
+    const r = run(['--draft'], { FAKE_NPM_VERSION: '0.9.0' });
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('below the app');
+  });
+
+  it('a dmg Gatekeeper rejection leaves no release-named file', () => {
+    const r = run([], { FAKE_SPCTL_OPEN_SOURCE: 'Unnotarized Developer ID' });
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('dmg is not notarized');
+    expect(dmgsUnder(join(fx.repo, 'dist-app'))).toEqual([]);
+  });
+
+  it('a failing final codesign --verify leaves no release-named file', () => {
+    const r = run([], { FAKE_CODESIGN_DMG_VERIFY_EXIT: '1' });
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain("dmg's code signature");
+    expect(dmgsUnder(join(fx.repo, 'dist-app'))).toEqual([]);
+  });
+
+  it('a failed run removes an older release-named file and cleans its stage', () => {
+    expect(run([]).status).toBe(0);
+    const short = git(fx.repo, 'rev-parse', '--short=7', 'HEAD');
+    const dir = join(fx.repo, 'dist-app', 'candidate', short);
+    expect(readdirSync(dir).sort()).toEqual([
+      'md-redline-1.0.0-universal.dmg',
+      'md-redline-1.0.0-universal.dmg.sha256',
+    ]);
+    const r = run([], { FAKE_STAPLE_EXIT: '1' });
+    expect(r.status).not.toBe(0);
+    expect(readdirSync(dir)).toEqual([]);
+    expect(readdirSync(join(fx.tmp, 'stage-tmp'))).toEqual([]);
+  });
+
+  it('refuses zero Developer ID identities and refuses two', () => {
+    const none = run([], { FAKE_IDENTITIES: '0' });
+    expect(none.status).not.toBe(0);
+    expect(none.out).toContain('no Developer ID');
+    const two = run([], { FAKE_IDENTITIES: '2' });
+    expect(two.status).not.toBe(0);
+    expect(two.out).toContain('several');
+    expect(fx.calls()).not.toContain('npx');
+  });
+
+  it('keeps exported notary values out of every child process', () => {
+    const r = run([], {
+      MDR_NOTARY_KEY_PATH: join(fx.tmp, 'key.p8'),
+      MDR_NOTARY_KEY_ID: KEY_ID,
+      MDR_NOTARY_ISSUER: ISSUER,
+    });
+    expect(r.status, r.out).toBe(0);
+    for (const f of ['npx.env', 'env-hdiutil.last', 'env-security.last', 'env-codesign.last']) {
+      expect(readFileSync(join(fx.tmp, f), 'utf8'), f).not.toMatch(
+        /MDR_NOTARY_(KEY_PATH|KEY_ID|ISSUER)/,
+      );
+    }
+  });
+
+  it('keeps notary values out of children when the env file exports them', () => {
+    writeFileSync(
+      join(fx.tmp, 'notary.env'),
+      `export MDR_NOTARY_KEY_PATH=${join(fx.tmp, 'key.p8')}\nexport MDR_NOTARY_KEY_ID=${KEY_ID}\nexport MDR_NOTARY_ISSUER=${ISSUER}\n`,
+    );
+    const r = run([]);
+    expect(r.status, r.out).toBe(0);
+    for (const f of ['npx.env', 'env-hdiutil.last', 'env-xcrun.last']) {
+      expect(readFileSync(join(fx.tmp, f), 'utf8'), f).not.toMatch(
+        /MDR_NOTARY_(KEY_PATH|KEY_ID|ISSUER)/,
+      );
+    }
+  });
+
+  it('--notes is resolved to an absolute path', () => {
+    writeFileSync(join(fx.tmp, 'notes.md'), 'hello\n');
+    const r = run(['--draft', '--notes', '../notes.md']);
+    expect(r.status, r.out).toBe(0);
+    expect(fx.calls()).toMatch(/--notes-file \//);
   });
 });
