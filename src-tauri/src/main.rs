@@ -1132,17 +1132,17 @@ const SIGTERM: i32 = 15;
 #[cfg(not(unix))]
 const SIGKILL: i32 = 9;
 
-/// Asks the shell's whole group to stop, and kills it if the shell is still
-/// running after `grace`. A hangup goes first: an interactive bash runs each
-/// job in a group of its own, out of reach of the group signal, ignores
-/// SIGTERM, and passes only a hangup on to its jobs.
+/// Stops the shell's whole group: a hangup, then SIGTERM, then after `grace`
+/// SIGKILL. The hangup goes first because an interactive bash runs each job
+/// in a group of its own, out of reach of the group signal, ignores SIGTERM,
+/// and passes only a hangup on to its jobs. The SIGKILL goes even when the
+/// shell has exited: a job left in its group may ignore the other two.
 fn stop_launcher(l: &Launcher, grace: Duration) {
     signal_group(l.pgid, SIGHUP);
     l.wait(grace / 2);
     signal_group(l.pgid, SIGTERM);
-    if !l.wait(grace / 2) {
-        signal_group(l.pgid, SIGKILL);
-    }
+    l.wait(grace / 2);
+    signal_group(l.pgid, SIGKILL);
 }
 
 /// Start the stack via the mdr CLI without opening anything (see
@@ -1170,39 +1170,45 @@ fn spawn_mdr_no_open(reason: &str) -> Option<Launcher> {
     }
 }
 
-/// The most of the probe's output that is read. Its markers are a few dozen
-/// bytes; the rest is whatever the rc files print.
+/// The most of the probe's output that is kept: the last of it, since the
+/// markers print after whatever the rc files print.
 const PROBE_LIMIT: usize = 64 * 1024;
 
-/// Runs `arg` in a login shell and returns what it printed, or `None` when
-/// that took longer than `limit`. Bounded on every side: an rc file that waits
-/// on input, prints without end, or leaves a background child holding stdout
-/// cannot hold the caller past `limit`.
+/// Runs `arg` in a login shell and returns what it printed by `limit` (the
+/// last PROBE_LIMIT bytes), or `None` when the shell could not start. Bounded
+/// on every side: an rc file that waits on input, prints without end, or
+/// leaves a background child holding stdout cannot hold the caller past
+/// `limit`, and what arrived before then is kept.
 fn run_probe_with(shell: &str, arg: &str, limit: Duration) -> Option<String> {
     let deadline = Instant::now() + limit;
     let mut command = shell_command(shell, arg);
     command.stdout(Stdio::piped()).stderr(Stdio::null());
     let (probe, stdout) = spawn_reaped(command).ok()?;
-    let (tx, rx) = std::sync::mpsc::channel();
-    if let Some(stdout) = stdout {
+    let out = Arc::new(Mutex::new(Vec::new()));
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    if let Some(mut stdout) = stdout {
         // Left to finish on its own when the pipe closes.
+        let out = out.clone();
         std::thread::spawn(move || {
-            let mut out = Vec::new();
-            let _ = stdout.take(PROBE_LIMIT as u64).read_to_end(&mut out);
-            let _ = tx.send(out);
+            let mut chunk = [0u8; 8192];
+            while let Ok(n @ 1..) = stdout.read(&mut chunk) {
+                let mut out = out.lock().unwrap_or_else(|e| e.into_inner());
+                out.extend_from_slice(&chunk[..n]);
+                let over = out.len().saturating_sub(PROBE_LIMIT);
+                out.drain(..over);
+            }
+            let _ = done_tx.send(());
         });
     }
-    let out = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())).ok();
+    let finished = done_rx.recv_timeout(deadline.saturating_duration_since(Instant::now())).is_ok();
     let exited = probe.wait(deadline.saturating_duration_since(Instant::now()));
     // Out of time: the shell, or something it left behind holding the pipe.
     // Stopped off this thread, so the caller is not held past `limit`.
-    if out.is_none() || !exited {
-        std::thread::spawn(move || {
-            stop_launcher(&probe, Duration::from_secs(2));
-            signal_group(probe.pgid, SIGKILL);
-        });
+    if !finished || !exited {
+        std::thread::spawn(move || stop_launcher(&probe, Duration::from_secs(2)));
     }
-    out.map(|o| String::from_utf8_lossy(&o).into_owned())
+    let out = out.lock().unwrap_or_else(|e| e.into_inner());
+    Some(String::from_utf8_lossy(&out).into_owned())
 }
 
 /// Asks the user's shell whether mdr and node are there, after a failed start.
@@ -1857,6 +1863,16 @@ fn reveal_loading_window(app: &AppHandle) {
     });
 }
 
+/// What a failed start shows. Under a live app (a server that died) there is
+/// no loading page to explain it on, so the probe is skipped and the window
+/// comes forward at once.
+fn failure_state(navigated: bool, probe: impl FnOnce() -> Option<startup::Probe>) -> startup::StartState {
+    if navigated {
+        return startup::StartState::Error { kind: startup::StartErrorKind::Failed, found: None };
+    }
+    startup::classify(probe().as_ref(), startup::MIN_MDR_VERSION)
+}
+
 /// Every open goes through here. One start attempt runs at a time; opens
 /// that arrive meanwhile join it, and are kept for the next attempt when it
 /// fails (a Retry, a Dock click), so a Finder open is not lost to a missing
@@ -1873,7 +1889,7 @@ fn open_targets(app: &AppHandle, items: Vec<(Option<Target>, bool)>) {
         ensure_server_running,
         || {
             eprintln!("mdr: could not reach or start the mdr server");
-            let state = startup::classify(run_probe().as_ref(), startup::MIN_MDR_VERSION);
+            let state = failure_state(NAVIGATED.load(Ordering::SeqCst), run_probe);
             reveal_loading_window(app);
             show_start_state(app, state);
         },
@@ -2425,7 +2441,8 @@ mod tests {
             Duration::from_secs(2),
         );
         assert!(t.elapsed() < Duration::from_secs(4));
-        assert!(out.is_none() || out.unwrap().contains("MDR_PROBE_MDR=0"));
+        // What arrived before the deadline is kept.
+        assert!(out.expect("output").contains("MDR_PROBE_MDR=0"));
     }
 
     #[cfg(unix)]
@@ -2438,9 +2455,23 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn stop_launcher_kills_the_whole_group() {
+    fn probe_keeps_the_markers_after_a_flood_of_rc_noise() {
+        let out = run_probe_with(
+            "/bin/sh",
+            "yes x | head -c 200000; echo MDR_PROBE_MDR=0; echo MDR_PROBE_NODE=1",
+            Duration::from_secs(5),
+        )
+        .expect("output");
+        assert!(out.len() <= 64 * 1024);
+        assert!(out.contains("MDR_PROBE_MDR=0") && out.contains("MDR_PROBE_NODE=1"));
+    }
+
+    /// Runs `script` (which prints one background pid) under `shell`, stops
+    /// it, and asserts that the shell's group and that pid are both gone.
+    #[cfg(unix)]
+    fn assert_stop_launcher_kills(command: Command) {
         use std::io::BufRead;
-        let mut command = shell_command("/bin/sh", "sleep 30 & echo $!; sleep 30; wait");
+        let mut command = command;
         command.stdout(Stdio::piped());
         let (l, out) = spawn_reaped(command).unwrap();
         let mut line = String::new();
@@ -2457,9 +2488,40 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         assert!(gone(-l.pgid), "process group {} still alive", l.pgid);
+        assert!(gone(background), "background job {background} still alive");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_launcher_kills_the_whole_group() {
         // An interactive bash (/bin/sh here) runs each job in a group of its
         // own; it still has to go.
-        assert!(gone(background), "background job {background} still alive");
+        assert_stop_launcher_kills(shell_command("/bin/sh", "sleep 30 & echo $!; sleep 30; wait"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_launcher_kills_a_job_that_ignores_hup_and_term() {
+        // zsh keeps its jobs in its own group and exits on the hangup at
+        // once; the job outlives it unless the group is killed anyway. An
+        // empty ZDOTDIR keeps the user's own zsh rc files out of the test.
+        // The job prints its pid once its trap is set, so the stop cannot
+        // land before it.
+        let job = "/bin/sh -c \"trap '' HUP TERM; echo \\$\\$; sleep 30\" & sleep 30";
+        let mut command = shell_command("/bin/zsh", job);
+        command.env("ZDOTDIR", std::env::temp_dir().join("mdr-test-empty-zdotdir"));
+        assert_stop_launcher_kills(command);
+    }
+
+    #[test]
+    fn a_failure_under_a_live_app_skips_the_probe() {
+        let failed = startup::StartState::Error { kind: startup::StartErrorKind::Failed, found: None };
+        assert_eq!(failure_state(true, || panic!("probed")), failed);
+        let missing = startup::Probe { mdr: false, node: true, version: None };
+        assert_eq!(
+            failure_state(false, || Some(missing)),
+            startup::StartState::Error { kind: startup::StartErrorKind::Missing, found: None }
+        );
     }
 
     #[test]

@@ -568,6 +568,18 @@ mod tests {
         let r = catch_unwind(AssertUnwindSafe(|| {
             run_start(
                 &q,
+                vec![10],
+                || {},
+                || None,
+                || panic!("on_failure"),
+                |_, _| {},
+            )
+        }));
+        assert!(r.is_err());
+        assert!(!lock(&q).is_running());
+        let r = catch_unwind(AssertUnwindSafe(|| {
+            run_start(
+                &q,
                 vec![2],
                 || {},
                 || Some(6400),
@@ -587,6 +599,6 @@ mod tests {
             || {},
             |_, batch| got.extend(batch),
         );
-        assert_eq!(got, vec![3]); // 1 and 2 went to the deliver that panicked
+        assert_eq!(got, vec![3]); // 1, 10 and 2 went to the deliver that panicked
     }
 }
