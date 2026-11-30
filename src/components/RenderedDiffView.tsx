@@ -294,6 +294,7 @@ interface Props {
   filePath?: string;
   onLocalLinkClick?: LocalLinkHandlers['onLocalLinkClick'];
   onLocalLinkOpenInBackground?: LocalLinkHandlers['onLocalLinkOpenInBackground'];
+  onSameDocumentLinkInBackground?: LocalLinkHandlers['onSameDocumentLinkInBackground'];
   onUnsupportedLocalLink?: LocalLinkHandlers['onUnsupportedLocalLink'];
 }
 
@@ -312,6 +313,7 @@ export const RenderedDiffView = forwardRef<RenderedDiffViewHandle, Props>(functi
     filePath,
     onLocalLinkClick,
     onLocalLinkOpenInBackground,
+    onSameDocumentLinkInBackground,
     onUnsupportedLocalLink,
   },
   ref,
@@ -474,12 +476,17 @@ export const RenderedDiffView = forwardRef<RenderedDiffViewHandle, Props>(functi
         handleLocalLinkClick(e, {
           onLocalLinkClick,
           onLocalLinkOpenInBackground,
+          onSameDocumentLinkInBackground,
           onUnsupportedLocalLink,
         })
       }
       onAuxClick={(e) => {
         if (e.button !== 1) return;
-        handleLocalLinkClick(e, { onLocalLinkOpenInBackground, onUnsupportedLocalLink });
+        handleLocalLinkClick(e, {
+          onLocalLinkOpenInBackground,
+          onSameDocumentLinkInBackground,
+          onUnsupportedLocalLink,
+        });
       }}
       className="prose max-w-none prose-headings:scroll-mt-4 prose-headings:tracking-tight
           prose-h1:text-2xl prose-h1:font-bold

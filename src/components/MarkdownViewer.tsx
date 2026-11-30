@@ -88,6 +88,9 @@ interface Props {
   /** The same link opened in a tab behind this one: a middle click or
    *  Cmd/Ctrl-click. */
   onLocalLinkOpenInBackground?: (path: string, target: LocalLinkTarget) => void;
+  /** A middle click or Cmd/Ctrl-click on a link to a place in this document,
+   *  which has no tab to open behind this one. */
+  onSameDocumentLinkInBackground?: () => void;
   /** A link to a local path no tab can open (a script, an image, a folder). */
   onUnsupportedLocalLink?: (path: string) => void;
   /** A link to a place in this document (`#setup`); returns whether it took
@@ -234,6 +237,7 @@ export const MarkdownViewer = memo(
       onHighlightClick,
       onLocalLinkClick,
       onLocalLinkOpenInBackground,
+      onSameDocumentLinkInBackground,
       onUnsupportedLocalLink,
       onFragmentLinkClick,
       onContextMenu: onCtxMenu,
@@ -1035,6 +1039,7 @@ export const MarkdownViewer = memo(
         handleLocalLinkClick(e, {
           onLocalLinkClick,
           onLocalLinkOpenInBackground,
+          onSameDocumentLinkInBackground,
           onUnsupportedLocalLink,
           onFragmentLinkClick,
         })
@@ -1153,7 +1158,11 @@ export const MarkdownViewer = memo(
         // href is `#`) the browser would open the app itself in a new window.
         onAuxClick={(e) => {
           if (e.button !== 1) return;
-          handleLocalLinkClick(e, { onLocalLinkOpenInBackground, onUnsupportedLocalLink });
+          handleLocalLinkClick(e, {
+            onLocalLinkOpenInBackground,
+            onSameDocumentLinkInBackground,
+            onUnsupportedLocalLink,
+          });
         }}
         onContextMenu={handleContextMenu}
       />

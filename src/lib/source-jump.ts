@@ -29,6 +29,11 @@ export interface LocalLinkHandlers {
    *  link, without the handler) is scrolled to as the browser would, by id or
    *  name (findFragmentTarget), without the browser's history entry. */
   onFragmentLinkClick?: (fragment: string) => boolean;
+  /** A middle click or Cmd/Ctrl-click (isBackgroundOpenClick) on a link to a
+   *  place in the document itself: there is no tab to open it in behind this
+   *  one, so the reader stays where they are and the view says why. Without
+   *  it, the browser's own handling stands (a new browser tab of the app). */
+  onSameDocumentLinkInBackground?: () => void;
 }
 
 /**
@@ -54,11 +59,30 @@ export function handleLocalLinkClick(
     onLocalLinkOpenInBackground,
     onUnsupportedLocalLink,
     onFragmentLinkClick,
+    onSameDocumentLinkInBackground,
   }: LocalLinkHandlers,
 ): boolean {
   if (!(e.target instanceof Element)) return false;
-  // Only a plain click on a same-window link: a modified click (open in a new
-  // tab or window) and an explicit target keep what the browser does.
+  const inPage = e.target.closest<HTMLAnchorElement>('a[href^="#"]');
+  const sameDocument =
+    !!inPage &&
+    (!inPage.target || inPage.target === '_self') &&
+    !inPage.dataset.mdrLocalMd &&
+    !inPage.dataset.mdrLocalOther;
+  // A same-window link to a place in this document, asked to open behind:
+  // there is no tab for it, so the reader stays put and is told why.
+  if (
+    sameDocument &&
+    onSameDocumentLinkInBackground &&
+    !e.defaultPrevented &&
+    isBackgroundOpenClick({ button: e.button ?? 0, metaKey: !!e.metaKey, ctrlKey: !!e.ctrlKey })
+  ) {
+    e.preventDefault();
+    onSameDocumentLinkInBackground();
+    return true;
+  }
+  // Otherwise only a plain click: another modified click (Shift, Alt) and an
+  // explicit target keep what the browser does.
   const plainClick =
     !e.defaultPrevented &&
     (e.button ?? 0) === 0 &&
@@ -67,10 +91,8 @@ export function handleLocalLinkClick(
     !e.shiftKey &&
     !e.altKey;
   if (plainClick) {
-    const inPage = e.target.closest<HTMLAnchorElement>('a[href^="#"]');
     const fragment = inPage?.getAttribute('href')?.slice(1) ?? '';
-    const sameWindow = !inPage?.target || inPage.target === '_self';
-    if (inPage && sameWindow && !inPage.dataset.mdrLocalMd && !inPage.dataset.mdrLocalOther) {
+    if (inPage && sameDocument) {
       // Never the browser's: its own fragment navigation adds a history entry
       // Back and Forward did not make (useNavHistory). What the handler does
       // not take, the page scrolls to itself, as the browser would: to the

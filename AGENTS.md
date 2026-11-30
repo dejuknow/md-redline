@@ -2781,8 +2781,9 @@ rendered view: MarkdownViewer passes `onFragmentLinkClick` to the shared
 handler, and App treats the click as a link to the active file with that
 fragment, so it lands below the breadcrumb, by the same heading match, and the
 address does not take the fragment. Only a plain primary click on a
-same-window link: a modified or middle click, or an explicit `target`, keeps
-what the browser does. No same-document link is ever the browser's, whose own
+same-window link; a middle click or Cmd/Ctrl-click is a background open (see
+below, Shift or Alt included), while Shift- or Alt-click alone, or an
+explicit `target`, keeps what the browser does. No same-document link is ever the browser's, whose own
 fragment navigation would add a history entry Back and Forward did not make:
 a fragment the heading match cannot find (a raw-HTML `<a name>` anchor, a
 heading inside a closed `<details>`), and every such link in the rendered
@@ -2813,9 +2814,16 @@ Back or Forward landing there. Arriving in the raw view, or where the target
 is nowhere to land, spends it and the tab opens as any other. A tab already
 open keeps the reader's place (no target is kept for it, nor for a symlinked
 path `onPathResolved` finds already open; a symlinked load that brings no
-target drops the one its file was keeping), closing the tab drops the target,
-and a background link into the document shown lands there as a plain click
-does.
+target drops the one its file was keeping), and closing the tab drops the
+target.
+
+A background open of a link into the document shown (a `#setup` link, or this
+file by name, which `handleLocalLinkOpenInBackground` finds by its path) has
+no tab to open behind this one, and the gesture asks to keep the reader's
+place: nothing moves, no jump is recorded, and a toast says "That link points
+to this document. Click it to go there." (`onSameDocumentLinkInBackground`,
+which both viewers pass; before it, the browser opened the app's own address
+in a new browser tab, a second copy of md-redline).
 
 ### Back and Forward
 

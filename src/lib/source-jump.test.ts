@@ -195,7 +195,13 @@ describe('handleLocalLinkClick', () => {
   describe('a link to a place in the document itself', () => {
     function clickFragment(
       html: string,
-      mods: { button?: number; metaKey?: boolean; ctrlKey?: boolean } = {},
+      mods: {
+        button?: number;
+        metaKey?: boolean;
+        ctrlKey?: boolean;
+        shiftKey?: boolean;
+        altKey?: boolean;
+      } = {},
       takes = true,
     ) {
       const div = document.createElement('div');
@@ -241,8 +247,60 @@ describe('handleLocalLinkClick', () => {
       document.body.innerHTML = '';
     });
 
-    it('is left to the browser on a modified click, a middle click or another target', () => {
+    it('keeps the reader in place on a middle click or Cmd-click, and says so', () => {
+      Object.defineProperty(navigator, 'platform', { value: 'MacIntel', configurable: true });
+      try {
+        for (const mods of [{ metaKey: true }, { button: 1 }]) {
+          const div = document.createElement('div');
+          div.innerHTML = '<a href="#setup">t</a>';
+          let prevented = false;
+          const onFragmentLinkClick = vi.fn(() => true);
+          const onSameDocumentLinkInBackground = vi.fn();
+          const handled = handleLocalLinkClick(
+            {
+              target: div.firstElementChild,
+              preventDefault: () => (prevented = true),
+              ...mods,
+            },
+            { onFragmentLinkClick, onSameDocumentLinkInBackground },
+          );
+          expect(handled).toBe(true);
+          expect(prevented).toBe(true);
+          expect(onFragmentLinkClick).not.toHaveBeenCalled();
+          expect(onSameDocumentLinkInBackground).toHaveBeenCalledOnce();
+        }
+      } finally {
+        delete (navigator as unknown as Record<string, unknown>).platform;
+      }
+    });
+
+    it('takes Ctrl-click off the Mac too', () => {
+      Object.defineProperty(navigator, 'platform', { value: 'Win32', configurable: true });
+      try {
+        const div = document.createElement('div');
+        div.innerHTML = '<a href="#setup">t</a>';
+        const onSameDocumentLinkInBackground = vi.fn();
+        const handled = handleLocalLinkClick(
+          { target: div.firstElementChild, preventDefault: () => {}, ctrlKey: true },
+          { onSameDocumentLinkInBackground },
+        );
+        expect(handled).toBe(true);
+        expect(onSameDocumentLinkInBackground).toHaveBeenCalledOnce();
+      } finally {
+        delete (navigator as unknown as Record<string, unknown>).platform;
+      }
+    });
+
+    it('is left to the browser on a background click when the view takes none', () => {
       for (const mods of [{ metaKey: true }, { ctrlKey: true }, { button: 1 }]) {
+        const r = clickFragment('<a href="#setup">t</a>', mods);
+        expect(r.handled).toBe(false);
+        expect(r.prevented).toBe(false);
+      }
+    });
+
+    it('is left to the browser on another modified click or another target', () => {
+      for (const mods of [{ shiftKey: true }, { altKey: true }]) {
         const r = clickFragment('<a href="#setup">t</a>', mods);
         expect(r.handled).toBe(false);
         expect(r.onFragmentLinkClick).not.toHaveBeenCalled();
