@@ -1246,9 +1246,12 @@ describe('CommentForm in a margin slot', () => {
     await screen.findByPlaceholderText('Add your comment...');
     expect(observed).toContain(scroller);
 
-    // The gutter's width transition moves the slot without a scroll.
+    // The gutter's width transition moves the slot without a scroll. The
+    // observer reports after layout, in the frame about to paint, so the form
+    // moves there and then: a frame later, it trails its column by a frame.
     slot = { left: 660, top: 180, width: 280 };
     notify();
+    expect(formRoot().style.left).toBe('660px');
     flush();
     expect(formRoot().style.left).toBe('660px');
   });

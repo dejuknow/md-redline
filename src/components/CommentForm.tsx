@@ -544,8 +544,8 @@ export function CommentForm({
 
   // Between renders: scroll (capture, for the document panel's own
   // scroller), window resize, and the scrollport resizing (the gutter's
-  // width transition, chrome coming and going). One placement per frame
-  // however many events arrive in it.
+  // width transition, chrome coming and going). Scroll and resize place once
+  // per frame however many events arrive in it.
   useLayoutEffect(() => {
     if (!inMargin) return;
     const node = formRef.current;
@@ -562,11 +562,21 @@ export function CommentForm({
       if (e.target instanceof Node && node?.contains(e.target)) return;
       schedule();
     };
+    // The observer reports after layout, in the frame about to paint, so the
+    // form moves in that frame. Through a scheduled frame it would trail a
+    // width transition by one frame, up to 20px off its column.
+    const placeNow = () => {
+      if (frame) {
+        cancelAnimationFrame(frame);
+        frame = 0;
+      }
+      placeInMargin();
+    };
     document.addEventListener('scroll', onScroll, { capture: true, passive: true });
     window.addEventListener('resize', schedule);
     const scroller = getDocScroller();
     const observer =
-      scroller && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(schedule) : null;
+      scroller && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(placeNow) : null;
     if (scroller) observer?.observe(scroller);
     return () => {
       if (frame) cancelAnimationFrame(frame);
