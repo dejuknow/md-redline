@@ -1140,8 +1140,9 @@ mark.comment-highlight-draft:hover {
 }
 
 /* The comment box's slot was inserted, removed or resized: the box moves at
-   once, so its neighbours do too rather than sliding under it. */
-.margin-notes-instant .margin-note-pos {
+   once, so its neighbours and its connector do too rather than sliding. */
+.margin-notes-instant .margin-note-pos,
+.margin-notes-instant .margin-connector {
   transition: none;
 }
 

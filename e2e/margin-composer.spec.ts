@@ -577,6 +577,50 @@ test.describe('in the margin', () => {
     await expectInMargin(page);
     expect(Math.abs((await scrollTopOf(page)) - scrollBefore)).toBeLessThanOrEqual(1);
   });
+
+  test('a box handed back below a shorter window stays at its passage, off-screen', async ({
+    page,
+  }) => {
+    // An opening the reader asks for scrolls its box into view; the hand-back
+    // on returning to a file must not, even when its box comes back below the
+    // bottom of a window that got shorter meanwhile (#196).
+    await page.setViewportSize({ width: 1280, height: 900 });
+    const other = writeFixture('other-doc.md', '# Other Document\n\nNothing to see here.\n');
+    await openDoc(page, ONE_COMMENT_DOC);
+    await page.locator('button[title="Open file"]').click();
+    await page.getByPlaceholder('File path or name...').fill(other);
+    await page.getByPlaceholder('File path or name...').press('Enter');
+    await expect(page.getByRole('heading', { name: 'Other Document' })).toBeVisible();
+    await page.keyboard.press(withMod('Shift+BracketLeft'));
+    await expect(page.getByRole('heading', { name: 'Test Document', exact: true })).toBeVisible();
+
+    // The last line of the document, low in the tall window.
+    await openBox(page, 'double-submit cookie pattern');
+    await expectInMargin(page);
+    await field(page).fill('Written low in a tall window');
+    const scrollBefore = await scrollTopOf(page);
+
+    await page.keyboard.press(withMod('Shift+BracketRight'));
+    await expect(page.getByRole('heading', { name: 'Other Document' })).toBeVisible();
+    await page.setViewportSize({ width: 1280, height: 600 });
+    await page.keyboard.press(withMod('Shift+BracketLeft'));
+    await expect(page.getByRole('heading', { name: 'Test Document', exact: true })).toBeVisible();
+
+    await expect(field(page)).toHaveValue('Written low in a tall window');
+    await expect(field(page)).toBeFocused();
+    await expectInMargin(page);
+    // Give a wrong reveal its frames to scroll.
+    await page.evaluate(
+      () => new Promise((r) => setTimeout(() => requestAnimationFrame(() => r(null)), 300)),
+    );
+    const box = (await rectOf(page, '[data-comment-form]'))!;
+    const port = await page.evaluate(() => {
+      const r = document.querySelector('[data-doc-page]')!.parentElement!.getBoundingClientRect();
+      return { top: r.top, bottom: r.bottom };
+    });
+    expect(box.bottom > port.bottom || box.y < port.top).toBe(true);
+    expect(await scrollTopOf(page)).toBe(scrollBefore);
+  });
 });
 
 test.describe('leaving the margin while open', () => {

@@ -2205,6 +2205,8 @@ export default function App() {
   const composerHandedBackRef = useRef(draftSession.handedBack);
   composerHandedBackRef.current = draftSession.handedBack;
   const composerRevealSlotRef = useRef<number | null>(null);
+  const composerPlacementRef = useRef(composerPlacement);
+  composerPlacementRef.current = composerPlacement;
   const handleComposerExpandedChange = useCallback(
     (expanded: boolean) => {
       if (!expanded) {
@@ -2213,16 +2215,14 @@ export default function App() {
       }
       // The gutter opens when the box expands on a file whose rail is empty.
       if (anchoredRailEmptyRef.current) setGutterHeld(true);
+      // This form's placement stands, and so does its pending reveal.
+      if (composerPlacementRef.current?.sessionKey === draftFormKey) return;
       const margin = marginComposerEligibleRef.current;
       if (margin && !railHasContentRef.current) setInstantGutter(true);
       composerSlotCounterRef.current += 1;
       const slot = composerSlotCounterRef.current;
       composerRevealSlotRef.current = margin && !composerHandedBackRef.current ? slot : null;
-      setComposerPlacement((p) =>
-        p?.sessionKey === draftFormKey
-          ? p
-          : { sessionKey: draftFormKey, kind: margin ? 'margin' : 'float', slot },
-      );
+      setComposerPlacement({ sessionKey: draftFormKey, kind: margin ? 'margin' : 'float', slot });
     },
     [draftFormKey],
   );
