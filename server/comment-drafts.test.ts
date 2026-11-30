@@ -135,8 +135,14 @@ describe('comment draft store', () => {
   it('a delete is idempotent', async () => {
     await upsertDraft(home, draft());
     await deleteDraft(home, 'draft:a', '/docs/a.md', 2);
-    await expect(deleteDraft(home, 'draft:a', '/docs/a.md', 2)).resolves.toBeUndefined();
+    await expect(deleteDraft(home, 'draft:a', '/docs/a.md', 2)).resolves.toBe(2);
     expect(await listDrafts(home, ['/docs/a.md'])).toEqual([]);
+  });
+
+  it('a delete returns the highest rev it tombstoned', async () => {
+    await upsertDraft(home, draft({ rev: 5 }));
+    expect(await deleteDraft(home, 'draft:a', '/docs/a.md', 2)).toBe(5);
+    expect(await deleteDraft(home, 'draft:a', '/docs/a.md', 3)).toBe(5);
   });
 
   it('an upsert or delete naming another file than the stored one is refused', async () => {

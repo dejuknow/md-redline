@@ -397,6 +397,10 @@ describe('/api/comment-drafts', () => {
   });
   const q = (p: string) => `/api/comment-drafts?path=${encodeURIComponent(p)}`;
 
+  beforeEach(async () => {
+    await rm(join(fakeHome, '.md-redline', 'drafts.json'), { force: true });
+  });
+
   it('round-trips a draft under an allowed file', async () => {
     const put = await requestJson(
       app,
@@ -473,6 +477,36 @@ describe('/api/comment-drafts', () => {
       putInit(storedDraft(rootFile, { id })),
     );
     expect(late.body.applied).toBe(false);
+  });
+
+  it('rejects an id without the draft: prefix with 400', async () => {
+    const put = await requestJson(
+      app,
+      '/api/comment-drafts/not-a-draft',
+      putInit(storedDraft(rootFile, { id: 'not-a-draft' })),
+    );
+    expect(put.response.status).toBe(400);
+    const del = await requestJson(
+      app,
+      '/api/comment-drafts/not-a-draft/delete',
+      postInit({ file: rootFile, rev: 2 }),
+    );
+    expect(del.response.status).toBe(400);
+  });
+
+  it('delete answers with the tombstone rev', async () => {
+    const id = 'draft:route-6';
+    await requestJson(
+      app,
+      `/api/comment-drafts/${id}`,
+      putInit(storedDraft(rootFile, { id, rev: 7 })),
+    );
+    const del = await requestJson(
+      app,
+      `/api/comment-drafts/${id}/delete`,
+      postInit({ file: rootFile, rev: 2 }),
+    );
+    expect(del.body).toEqual({ ok: true, rev: 7 });
   });
 
   it('refuses to move a draft to another file with 409', async () => {

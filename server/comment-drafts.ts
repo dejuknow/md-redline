@@ -275,9 +275,9 @@ export async function deleteDraft(
   file: string,
   rev: number,
   opts: DraftStoreOptions = {},
-): Promise<void> {
+): Promise<number> {
   const now = (opts.now ?? Date.now)();
-  await serialized(
+  return serialized(
     homeDir,
     (data) => {
       const stored = data.drafts[id];
@@ -286,6 +286,7 @@ export async function deleteDraft(
       const topRev = Math.max(rev, stored?.rev ?? rev, prior?.rev ?? rev);
       delete data.drafts[id];
       data.tombstones[id] = { rev: topRev, at: now };
+      return topRev;
     },
     now,
   );

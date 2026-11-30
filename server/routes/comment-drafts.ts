@@ -7,6 +7,8 @@ import {
   upsertDraft,
 } from '../comment-drafts';
 
+const DRAFT_ID_PREFIX = 'draft:';
+
 export interface CommentDraftRoutesDeps {
   homeDir: string;
   /** Same closure the other routes use; enforces allowed roots. */
@@ -44,6 +46,9 @@ export function registerCommentDraftRoutes(app: Hono, deps: CommentDraftRoutesDe
   });
 
   app.put('/api/comment-drafts/:id', async (c) => {
+    if (!c.req.param('id').startsWith(DRAFT_ID_PREFIX)) {
+      return c.json({ error: 'Invalid draft id' }, 400);
+    }
     let body: unknown;
     try {
       body = await c.req.json();
@@ -67,6 +72,9 @@ export function registerCommentDraftRoutes(app: Hono, deps: CommentDraftRoutesDe
   });
 
   app.post('/api/comment-drafts/:id/delete', async (c) => {
+    if (!c.req.param('id').startsWith(DRAFT_ID_PREFIX)) {
+      return c.json({ error: 'Invalid draft id' }, 400);
+    }
     let body: unknown;
     try {
       body = await c.req.json();
@@ -80,8 +88,8 @@ export function registerCommentDraftRoutes(app: Hono, deps: CommentDraftRoutesDe
     const r = await resolvePath(b.file);
     if (!r.ok) return c.json({ error: r.error }, r.status);
     try {
-      await deleteDraft(homeDir, c.req.param('id'), r.path, b.rev);
-      return c.json({ ok: true });
+      const rev = await deleteDraft(homeDir, c.req.param('id'), r.path, b.rev);
+      return c.json({ ok: true, rev });
     } catch (err) {
       if (err instanceof DraftFileMismatchError) return c.json({ error: err.message }, 409);
       throw err;
