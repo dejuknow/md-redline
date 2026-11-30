@@ -4,6 +4,7 @@ import { useAutoResize } from '../hooks/useAutoResize';
 import { useSettings } from '../contexts/SettingsContext';
 import { getPrimaryModifierLabel } from '../lib/platform';
 import { SELECTION_MARK_SELECTOR } from '../lib/selection-mark';
+import { isMeaningfulDraftText } from '../lib/comment-drafts';
 
 interface Props {
   selection: SelectionInfo;
@@ -75,6 +76,15 @@ interface Props {
    * failed submit and the status pill say so instead of blaming the text.
    */
   failedReason?: 'changed' | 'diff';
+  /**
+   * Escape with text worth keeping calls this instead of onCancel, so the
+   * draft is set aside rather than thrown away. Without it Escape cancels.
+   */
+  onSetAside?: () => void;
+  /** Told whether the form is expanded, on mount and on every change. */
+  onExpandedChange?: (expanded: boolean) => void;
+  /** When given, the expanded form offers a Discard button that calls it. */
+  onDiscard?: () => void;
 }
 
 const noop = () => {};
@@ -93,6 +103,9 @@ export function CommentForm({
   initialDraft,
   onDraftChange,
   failedReason,
+  onSetAside,
+  onExpandedChange,
+  onDiscard,
 }: Props) {
   const { settings } = useSettings();
   const TEMPLATES = settings.templates;
@@ -168,6 +181,10 @@ export function CommentForm({
       el.setSelectionRange(len, len);
     }
   }, [isExpanded]);
+
+  useEffect(() => {
+    onExpandedChange?.(isExpanded);
+  }, [onExpandedChange, isExpanded]);
 
   useEffect(() => {
     onDraftChange?.({ selection, text, prefillPristine, failed: anchorFailed });
@@ -471,6 +488,10 @@ export function CommentForm({
       if (prefillPristine && text) {
         setText('');
         setPrefillPristine(false);
+        return;
+      }
+      if (onSetAside && isMeaningfulDraftText(text, prefillPristine)) {
+        onSetAside();
         return;
       }
       onCancel();
@@ -816,6 +837,15 @@ export function CommentForm({
             )}
           </div>
           <div className="flex gap-2">
+            {onDiscard && (
+              <button
+                onClick={onDiscard}
+                aria-label="Discard draft"
+                className="text-xs px-3 py-1.5 text-content-secondary hover:bg-tint rounded-md transition-colors"
+              >
+                Discard
+              </button>
+            )}
             <button
               onClick={onCancel}
               className="text-xs px-3 py-1.5 text-content-secondary hover:bg-tint rounded-md transition-colors"

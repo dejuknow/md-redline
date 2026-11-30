@@ -193,6 +193,82 @@ describe('CommentForm selection pill', () => {
     expect(onCancel).toHaveBeenCalledTimes(1);
   });
 
+  it('Escape with typed text sets the draft aside', async () => {
+    fetchPreferences.mockResolvedValue({ settings: {} });
+    const onCancel = vi.fn();
+    const onSetAside = vi.fn();
+    renderForm({ onCancel, onSetAside, initialDraft: { text: '', prefillPristine: false } });
+    const textarea = await screen.findByPlaceholderText('Add your comment...');
+    fireEvent.change(textarea, { target: { value: 'my note' } });
+    fireEvent.keyDown(textarea, { key: 'Escape' });
+    expect(onSetAside).toHaveBeenCalledTimes(1);
+    expect(onCancel).not.toHaveBeenCalled();
+  });
+
+  it('Escape with an untouched prefill still clears it', async () => {
+    fetchPreferences.mockResolvedValue({ settings: { templates: TEMPLATES_3 } });
+    const onCancel = vi.fn();
+    const onSetAside = vi.fn();
+    renderForm({ onCancel, onSetAside });
+    fireEvent.click(await screen.findByText('Rewrite this'));
+    const textarea = (await screen.findByPlaceholderText(
+      'Add your comment...',
+    )) as HTMLTextAreaElement;
+    fireEvent.keyDown(textarea, { key: 'Escape' });
+    expect(textarea.value).toBe('');
+    expect(onSetAside).not.toHaveBeenCalled();
+    expect(onCancel).not.toHaveBeenCalled();
+  });
+
+  it('Escape with an edited prefill sets aside', async () => {
+    fetchPreferences.mockResolvedValue({ settings: { templates: TEMPLATES_3 } });
+    const onCancel = vi.fn();
+    const onSetAside = vi.fn();
+    renderForm({ onCancel, onSetAside });
+    fireEvent.click(await screen.findByText('Rewrite this'));
+    const textarea = (await screen.findByPlaceholderText(
+      'Add your comment...',
+    )) as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: textarea.value + ' now' } });
+    fireEvent.keyDown(textarea, { key: 'Escape' });
+    expect(onSetAside).toHaveBeenCalledTimes(1);
+    expect(onCancel).not.toHaveBeenCalled();
+  });
+
+  it('Escape on an empty form cancels', async () => {
+    fetchPreferences.mockResolvedValue({ settings: {} });
+    const onCancel = vi.fn();
+    const onSetAside = vi.fn();
+    renderForm({ onCancel, onSetAside, initialDraft: { text: '', prefillPristine: false } });
+    const textarea = await screen.findByPlaceholderText('Add your comment...');
+    fireEvent.keyDown(textarea, { key: 'Escape' });
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    expect(onSetAside).not.toHaveBeenCalled();
+  });
+
+  it('reports expanded state', async () => {
+    fetchPreferences.mockResolvedValue({ settings: {} });
+    const onExpandedChange = vi.fn();
+    renderForm({ onExpandedChange });
+    await waitFor(() => expect(onExpandedChange).toHaveBeenCalledWith(false));
+    fireEvent.click(await screen.findByText('Comment'));
+    await waitFor(() => expect(onExpandedChange).toHaveBeenLastCalledWith(true));
+  });
+
+  it('Discard shows only when onDiscard is given and calls it', async () => {
+    fetchPreferences.mockResolvedValue({ settings: {} });
+    const { unmount } = renderForm({ initialDraft: { text: 'x', prefillPristine: false } });
+    await screen.findByPlaceholderText('Add your comment...');
+    expect(screen.queryByRole('button', { name: 'Discard draft' })).toBeNull();
+    unmount();
+    const onDiscard = vi.fn();
+    renderForm({ onDiscard, initialDraft: { text: 'x', prefillPristine: false } });
+    const btn = await screen.findByRole('button', { name: 'Discard draft' });
+    expect(btn.textContent).toBe('Discard');
+    fireEvent.click(btn);
+    expect(onDiscard).toHaveBeenCalledTimes(1);
+  });
+
   it('typing after a prefill makes Escape close the form as before', async () => {
     fetchPreferences.mockResolvedValue({ settings: { templates: TEMPLATES_3 } });
     const onCancel = vi.fn();
