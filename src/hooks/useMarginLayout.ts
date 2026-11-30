@@ -1,6 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { resolveCollisions, type MarginEntry } from '../lib/margin-layout';
+import { COMPOSER_SLOT_ID, resolveCollisions, type MarginEntry } from '../lib/margin-layout';
 import { measureAnchorTopsWithin } from '../lib/anchor-measure';
+
+export interface ComposerSlotRequest {
+  /** Changes for every newly opened box (the form's key), so state from a previous box never leaks in. */
+  sessionKey: number;
+  height: number;
+  /** Page-relative anchor to use until the selection mark is measured. */
+  fallbackAnchorTop: number | null;
+}
 
 export interface MarginLayout {
   active: boolean;
@@ -23,6 +31,10 @@ export interface MarginLayout {
   orphanIds: string[];
   registerCardRef: (id: string, node: HTMLDivElement | null) => void;
   layerHeight: number;
+  /** Page-relative top of the composer slot; null without a composer request. */
+  composerTop: number | null;
+  /** True once the slot's anchor came from the painted selection, not the fallback. */
+  composerAnchorMeasured: boolean;
 }
 
 /**
@@ -40,6 +52,7 @@ export function useMarginLayout(
   activeCommentId: string | null,
   active: boolean,
   paintTick: number,
+  composer: ComposerSlotRequest | null = null,
 ): MarginLayout {
   const [anchorTops, setAnchorTops] = useState<Map<string, number>>(new Map());
   const [heights, setHeights] = useState<Map<string, number>>(new Map());
@@ -49,6 +62,17 @@ export function useMarginLayout(
   const lastProseHeightRef = useRef<number | null>(null);
   const lastProseWidthRef = useRef<number | null>(null);
 
+  // The composer slot's session: the paint tick current when its sessionKey
+  // arrived, and the last anchor measured at a later tick. A mark measured at
+  // or before the start tick can belong to the previous box's selection.
+  const composerKey = composer?.sessionKey ?? null;
+  const [session, setSession] = useState<{ key: number; startTick: number } | null>(null);
+  const [composerAnchor, setComposerAnchor] = useState<{ key: number; top: number } | null>(null);
+  if (composerKey !== null && session?.key !== composerKey) {
+    setSession({ key: composerKey, startTick: paintTick });
+  }
+  const startTick = session?.key === composerKey ? session.startTick : null;
+
   // Anchor measurement: one pass over painted marks per trigger (paint tick,
   // comment set change, or a late-reflow remeasure tick). Measured against
   // the page, which scrolls together with the marks, so no scrollTop term
@@ -57,7 +81,19 @@ export function useMarginLayout(
     if (!active) return;
     const page = pageRef.current;
     if (!page) return;
-    const next = measureAnchorTopsWithin(page);
+    const all = measureAnchorTopsWithin(page);
+    const next = new Map(all);
+    next.delete(COMPOSER_SLOT_ID);
+    const composerMeasured = all.get(COMPOSER_SLOT_ID);
+    if (composerKey !== null && startTick !== null && paintTick > startTick) {
+      if (composerMeasured !== undefined) {
+        setComposerAnchor((prev) =>
+          prev?.key === composerKey && prev.top === composerMeasured
+            ? prev
+            : { key: composerKey, top: composerMeasured },
+        );
+      }
+    }
     setAnchorTops((prev) => {
       if (prev.size === next.size) {
         let same = true;
@@ -71,7 +107,7 @@ export function useMarginLayout(
       }
       return next;
     });
-  }, [active, pageRef, comments, paintTick, remeasureTick]);
+  }, [active, pageRef, comments, paintTick, remeasureTick, composerKey, startTick]);
 
   // Mermaid stabilization and image loads can shift prose height after the
   // paint signal already fired. Watch the prose column itself and bump a
@@ -153,14 +189,30 @@ export function useMarginLayout(
     };
   }, []);
 
+  const composerHeight = composer?.height ?? null;
+  const fallbackAnchorTop = composer?.fallbackAnchorTop ?? null;
+  const measuredComposerTop =
+    composerAnchor !== null && composerAnchor.key === composerKey ? composerAnchor.top : null;
+  const composerSlotTop = composerKey === null ? null : (measuredComposerTop ?? fallbackAnchorTop);
+
   const { tops, orphanIds, layerHeight, measuredIds } = useMemo(() => {
     const entries: MarginEntry[] = comments.map((c) => ({
       id: c.id,
       anchorTop: anchorTops.get(c.id) ?? null,
       height: heights.get(c.id) ?? 120, // estimate until measured
     }));
-    const resolved = resolveCollisions(entries, activeCommentId);
-    const orphans = entries.filter((e) => e.anchorTop === null).map((e) => e.id);
+    if (composerHeight !== null) {
+      entries.push({ id: COMPOSER_SLOT_ID, anchorTop: composerSlotTop, height: composerHeight });
+    }
+    const resolved = resolveCollisions(
+      entries,
+      activeCommentId,
+      undefined,
+      composerHeight !== null ? { pinnedId: COMPOSER_SLOT_ID } : undefined,
+    );
+    const orphans = entries
+      .filter((e) => e.anchorTop === null && e.id !== COMPOSER_SLOT_ID)
+      .map((e) => e.id);
     let bottom = 0;
     for (const e of entries) {
       const top = resolved.get(e.id);
@@ -173,7 +225,17 @@ export function useMarginLayout(
     // tick ordering. Three attempts at guessing produced three wrong answers.
     const measured = new Set(entries.filter((e) => heights.has(e.id)).map((e) => e.id));
     return { tops: resolved, orphanIds: orphans, layerHeight: bottom + 24, measuredIds: measured };
-  }, [comments, anchorTops, heights, activeCommentId]);
+  }, [comments, anchorTops, heights, activeCommentId, composerHeight, composerSlotTop]);
 
-  return { active, tops, anchorTops, orphanIds, registerCardRef, layerHeight, measuredIds };
+  return {
+    active,
+    tops,
+    anchorTops,
+    orphanIds,
+    registerCardRef,
+    layerHeight,
+    measuredIds,
+    composerTop: composerHeight !== null ? (tops.get(COMPOSER_SLOT_ID) ?? null) : null,
+    composerAnchorMeasured: measuredComposerTop !== null,
+  };
 }

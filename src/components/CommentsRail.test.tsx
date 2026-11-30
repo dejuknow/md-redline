@@ -48,6 +48,8 @@ function layout(overrides: Partial<MarginLayout> = {}): MarginLayout {
     orphanIds: ['c2'],
     registerCardRef: vi.fn(),
     layerHeight: 400,
+    composerTop: null,
+    composerAnchorMeasured: false,
     ...overrides,
   };
 }
