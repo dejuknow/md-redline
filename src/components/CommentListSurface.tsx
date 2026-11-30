@@ -54,13 +54,11 @@ interface Props {
   selectionText?: string | null;
   selectionOffset?: number | null;
   onReanchorToSelection?: (commentId: string, newAnchor: string, hintOffset?: number) => void;
-  /** The file's unsent drafts, for the Drafts section above the comments. */
-  draftViews?: DraftView[];
   /**
-   * The heading's count, the comments button's rule (DraftSession.draftCount).
-   * Defaults to the rows not waiting on their save.
+   * The file's unsent drafts, for the Drafts section above the comments. One
+   * waiting on its save is not listed: its comment already is.
    */
-  draftCount?: number;
+  draftViews?: DraftView[];
   draftMaxLength?: number;
   /** Resuming a draft switches to the rendered view first (raw view or diff). */
   draftResumeInRendered?: boolean;
@@ -133,7 +131,6 @@ export function CommentListSurface({
   selectionOffset,
   onReanchorToSelection,
   draftViews = NO_DRAFTS,
-  draftCount,
   draftMaxLength,
   draftResumeInRendered = false,
   onDraftResume = noop,
@@ -318,7 +315,11 @@ export function CommentListSurface({
   const activeComments = activeCommentsAll.filter((c) => !missingAnchors.has(c.id));
   const resolvedComments = filtered.filter((c) => getEffectiveStatus(c) === 'resolved');
 
-  if (comments.length === 0 && draftViews.length === 0) {
+  // A draft waiting on its save is left out: its comment is listed below,
+  // and the heading counts exactly the rows shown.
+  const listedDrafts = draftViews.filter((v) => !v.waitingForSave);
+
+  if (comments.length === 0 && listedDrafts.length === 0) {
     return (
       <div className="flex flex-col items-center justify-center h-full text-content-muted px-6">
         <svg
@@ -345,16 +346,16 @@ export function CommentListSurface({
   // Unsent drafts: their own section, outside the status filter and the
   // search, which are about posted comments.
   const draftSection =
-    draftViews.length > 0 ? (
+    listedDrafts.length > 0 ? (
       <>
         <div className="flex items-center gap-2 pb-1">
           <div className="h-px flex-1 bg-border-subtle" />
           <span className="text-xs text-content-muted font-medium">
-            Drafts ({draftCount ?? draftViews.filter((v) => !v.waitingForSave).length})
+            Drafts ({listedDrafts.length})
           </span>
           <div className="h-px flex-1 bg-border-subtle" />
         </div>
-        {draftViews.map((view) => (
+        {listedDrafts.map((view) => (
           <DraftCard
             key={view.draft.id}
             view={view}

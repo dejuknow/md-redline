@@ -156,6 +156,8 @@ function setup(
     sourceHash: DOC_HASH,
     saved: deferred(),
     escapeOwned: false,
+    /** Another open tab's content comment ids; the active tab's are the props'. */
+    contentIds: new Map<string, ReadonlySet<string>>(),
     ...envOverrides,
   };
   const getSaveState = vi.fn(() => env.saveState);
@@ -175,6 +177,10 @@ function setup(
         inMemoryCommentIds: new Set(),
         highlightPaintTick: 0,
         ...props,
+        contentCommentIdsFor: (f) =>
+          f === (props.file ?? '/a.md')
+            ? (props.inMemoryCommentIds ?? new Set())
+            : (env.contentIds.get(f) ?? new Set()),
         store,
         author: 'Tester',
         maxLength: 1000,
@@ -895,6 +901,24 @@ describe('useDraftSession', () => {
       expect(h.fake.map.has(d.id)).toBe(true);
     });
 
+    it("checks the posted file's own content when another tab is active", async () => {
+      const d = storedDraft();
+      const h = setup({}, [d]);
+      act(() => {
+        h.result.current.post(d.id);
+      });
+      h.rerender({ inMemoryCommentIds: new Set([d.commentId]) });
+      // The reader switches to b.md before the save of a.md lands.
+      h.env.contentIds.set('/a.md', new Set([d.commentId]));
+      h.rerender({ file: '/b.md', inMemoryCommentIds: new Set() });
+      await act(async () => {
+        h.env.saved.resolve();
+        await h.env.saved.promise;
+      });
+      expect(h.fake.remove).toHaveBeenCalledWith(d.id);
+      expect(h.fake.map.has(d.id)).toBe(false);
+    });
+
     it('keeps the draft when its tab was closed and opened again mid-post', async () => {
       const d = storedDraft();
       const h = setup({}, [d]);
@@ -1113,6 +1137,7 @@ describe('the composer on a replacement selection', () => {
       selection,
       commentIds: new Set(),
       inMemoryCommentIds: new Set(),
+      contentCommentIdsFor: () => new Set(),
       highlightPaintTick: 0,
       adoptSelection: setSelection,
       clearSelection: () => setSelection(null),

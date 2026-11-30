@@ -395,23 +395,25 @@ describe('drafts in the list', () => {
     expect(screen.getByRole('button', { name: 'Post draft' })).toBeTruthy();
   });
 
-  it('counts the drafts the comments button counts', () => {
-    // App passes the session's count: here one waiting row left out and the
-    // draft open in the composer (no row) counted.
-    renderSurface({
-      draftViews: [dView('draft:1'), dView('draft:2', { waitingForSave: true })],
-      draftCount: 2,
-      ...handlers(),
-    });
-    expect(screen.getByText('Drafts (2)')).toBeTruthy();
-  });
-
-  it('without a count, leaves out the rows waiting on their save', () => {
-    renderSurface({
+  it('hides a draft waiting on its save, and the heading counts the rows shown', () => {
+    // Its comment is already listed among the comments.
+    const { container } = renderSurface({
       draftViews: [dView('draft:1'), dView('draft:2', { waitingForSave: true })],
       ...handlers(),
     });
     expect(screen.getByText('Drafts (1)')).toBeTruthy();
+    const rows = container.querySelectorAll('[data-draft-card]');
+    expect([...rows].map((r) => r.getAttribute('data-draft-card'))).toEqual(['draft:1']);
+  });
+
+  it('shows no Drafts section when every draft is waiting on its save', () => {
+    const { container } = renderSurface({
+      draftViews: [dView('draft:1', { waitingForSave: true })],
+      ...handlers(),
+    });
+    expect(screen.queryByText(/^Drafts/)).toBeNull();
+    expect(container.querySelector('[data-draft-card]')).toBeNull();
+    expect(screen.getByText(OPEN_COMMENT.text)).toBeTruthy();
   });
 
   it('shows drafts in a file with no comments', () => {

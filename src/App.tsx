@@ -2010,6 +2010,18 @@ export default function App() {
     selection,
     commentIds: fileCommentIds,
     inMemoryCommentIds: contentCommentIds,
+    // Read once per settled post, so another tab's markdown is parsed only
+    // then. Every comment counts here, resolved and agent ones included.
+    contentCommentIdsFor: (path) => {
+      if (path === activeFilePath) return contentCommentIds;
+      const tab = tabsRef.current.find((t) => t.filePath === path);
+      if (!tab) return EMPTY_ID_SET;
+      try {
+        return new Set(parseComments(tab.rawMarkdown).comments.map((c) => c.id));
+      } catch {
+        return EMPTY_ID_SET;
+      }
+    },
     highlightPaintTick,
     adoptSelection,
     clearSelection,
@@ -4812,7 +4824,6 @@ export default function App() {
                                     onFocusHandled={() => setRequestedCommentFocus(null)}
                                     unreadReplyIds={unreadReplyIds}
                                     draftViews={railDraftViews}
-                                    draftCount={draftSession.draftCount}
                                     unpaintedDraftIds={
                                       renderedViewerActive
                                         ? unpaintedDraftIds
@@ -5025,7 +5036,6 @@ export default function App() {
             sentCommentIds={sentCommentIds}
             answeredCommentIds={answeredCommentIds}
             draftViews={railDraftViews}
-            draftCount={draftSession.draftCount}
             draftMaxLength={settings.commentMaxLength}
             draftResumeInRendered={!renderedViewerActive}
             onDraftResume={draftSession.resume}

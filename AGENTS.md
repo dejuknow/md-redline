@@ -1544,12 +1544,13 @@ rail, the raw view, the diff overlay) drafts are a `Drafts (N)` section above
 the comments, outside the status filter and the search. A row's Resume leaves
 the raw view first (`Resume in rendered view`). The comments button shows a
 separate dashed dot when the file has drafts (title `1 unsent draft` / `N
-unsent drafts`), never in the open count. The dot and the `Drafts (N)` heading
-count the same set (`DraftSession.draftCount`): every draft of the file except
-one whose post is waiting on its save (its comment is already in the content
-and counts as a comment), plus the one open in the composer while the composer
-holds text. So the heading can be one more than its rows while a draft is
-being written. Hand off sends posted comments only; when the handed-off files
+unsent drafts`), never in the open count. The dot counts
+`DraftSession.draftCount`: every draft of the file except one whose post is
+waiting on its save (its comment is already in the content and counts as a
+comment), plus the one open in the composer while the composer holds text.
+The section leaves out a draft waiting on its save (its comment is listed
+below) and the one open in the composer, and the `Drafts (N)` heading counts
+exactly the rows it shows. Hand off sends posted comments only; when the handed-off files
 have drafts (stale ones included) its toast ends with `1 draft not included.`
 / `N drafts not included.` and the hand off goes ahead. A draft whose comment
 is already in its file's content (`commentIdsByFile`, a post waiting on its
@@ -1597,7 +1598,9 @@ fingerprint; then that its comment id is not already in the tab's content) and
 post through `handleAddComment` with the draft's comment id. A card post
 leaves an open composer and its selection alone and takes no focus. The draft
 is hidden while its save is in flight and removed only once the save carrying
-its comment has landed (`'saved'`). A save that fails or conflicts (409) brings
+its comment has landed (`'saved'`), judged on the posted file's own content
+(`contentCommentIdsFor`), so a switch to another tab meanwhile does not keep
+it. A save that fails or conflicts (409) brings
 the draft back as it was, not marked `failed`: while its comment still sits in
 the tab's unsaved content (`waitingForSave`), Post says it is waiting for the
 file to save and the card's body does not open the composer (`resume` is a

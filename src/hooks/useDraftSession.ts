@@ -38,10 +38,11 @@ export interface DraftSession {
    */
   views: DraftView[];
   /**
-   * The active file's unsent drafts, as the comments button and the `Drafts
-   * (N)` heading count them: every view except one waiting on its save (its
-   * comment is already in the content and counts as a comment), the one open
-   * in the composer included while the composer holds text.
+   * The active file's unsent drafts, as the comments button counts them:
+   * every view except one waiting on its save (its comment is already in the
+   * content and counts as a comment), the one open in the composer included
+   * while the composer holds text. The `Drafts (N)` heading counts its own
+   * rows instead.
    */
   draftCount: number;
   editingId: string | null;
@@ -99,6 +100,11 @@ export interface DraftSessionParams {
   commentIds: ReadonlySet<string>;
   /** Comment ids in the tab's current, possibly unsaved, content. */
   inMemoryCommentIds: ReadonlySet<string>;
+  /**
+   * The same for any open tab, active or not: a post's save can land after
+   * the reader has switched to another file.
+   */
+  contentCommentIdsFor(file: string): ReadonlySet<string>;
   /** Changes after every highlight pass the viewer paints. */
   highlightPaintTick: number;
   /** Commits a selection and locks it. */
@@ -456,8 +462,13 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
           // is only for a selection the file cannot place (#191).
           // A tab closed and opened again meanwhile reads 'saved' too, with
           // content from the disk that the comment never reached: removed
-          // only once the comment is in the content that saved.
-          if (state === 'saved' && cur.inMemoryCommentIds.has(commentId) && cur.store.get(id)) {
+          // only once the comment is in the content that saved. That is the
+          // posted file's own content, which need not be the active tab's.
+          if (
+            state === 'saved' &&
+            cur.contentCommentIdsFor(file).has(commentId) &&
+            cur.store.get(id)
+          ) {
             cur.store.remove(id);
           }
           return;
