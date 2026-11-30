@@ -63,11 +63,17 @@ export function useMarginLayout(
   const lastProseWidthRef = useRef<number | null>(null);
 
   // The composer slot's session: the paint tick current when its sessionKey
-  // arrived, and the last anchor measured at a later tick. A mark measured at
-  // or before the start tick can belong to the previous box's selection.
+  // arrived, and the last anchor measured at or after that tick. The viewer's
+  // highlight pass (a layout effect) runs before this passive measurement, and
+  // a new session's selection is painted no later than the session start, so a
+  // same-tick measurement is the new selection. Earlier ticks are ignored.
   const composerKey = composer?.sessionKey ?? null;
   const [session, setSession] = useState<{ key: number; startTick: number } | null>(null);
-  const [composerAnchor, setComposerAnchor] = useState<{ key: number; top: number } | null>(null);
+  const [composerAnchor, setComposerAnchor] = useState<{
+    key: number;
+    top: number;
+    present: boolean;
+  } | null>(null);
   if (composerKey !== null && session?.key !== composerKey) {
     setSession({ key: composerKey, startTick: paintTick });
   }
@@ -85,14 +91,18 @@ export function useMarginLayout(
     const next = new Map(all);
     next.delete(COMPOSER_SLOT_ID);
     const composerMeasured = all.get(COMPOSER_SLOT_ID);
-    if (composerKey !== null && startTick !== null && paintTick > startTick) {
-      if (composerMeasured !== undefined) {
-        setComposerAnchor((prev) =>
-          prev?.key === composerKey && prev.top === composerMeasured
+    if (composerKey !== null && startTick !== null && paintTick >= startTick) {
+      setComposerAnchor((prev) => {
+        const sameKey = prev?.key === composerKey;
+        if (composerMeasured !== undefined) {
+          return sameKey && prev.present && prev.top === composerMeasured
             ? prev
-            : { key: composerKey, top: composerMeasured },
-        );
-      }
+            : { key: composerKey, top: composerMeasured, present: true };
+        }
+        // Mark gone: keep the last good top, but it is no longer measured.
+        if (!sameKey || !prev.present) return prev;
+        return { ...prev, present: false };
+      });
     }
     setAnchorTops((prev) => {
       if (prev.size === next.size) {
@@ -191,9 +201,10 @@ export function useMarginLayout(
 
   const composerHeight = composer?.height ?? null;
   const fallbackAnchorTop = composer?.fallbackAnchorTop ?? null;
-  const measuredComposerTop =
-    composerAnchor !== null && composerAnchor.key === composerKey ? composerAnchor.top : null;
-  const composerSlotTop = composerKey === null ? null : (measuredComposerTop ?? fallbackAnchorTop);
+  const sessionAnchor =
+    composerAnchor !== null && composerAnchor.key === composerKey ? composerAnchor : null;
+  const composerAnchorMeasured = sessionAnchor?.present ?? false;
+  const composerSlotTop = composerKey === null ? null : (sessionAnchor?.top ?? fallbackAnchorTop);
 
   const { tops, orphanIds, layerHeight, measuredIds } = useMemo(() => {
     const entries: MarginEntry[] = comments.map((c) => ({
@@ -201,14 +212,16 @@ export function useMarginLayout(
       anchorTop: anchorTops.get(c.id) ?? null,
       height: heights.get(c.id) ?? 120, // estimate until measured
     }));
-    if (composerHeight !== null) {
+    if (composerHeight !== null && composerSlotTop !== null) {
       entries.push({ id: COMPOSER_SLOT_ID, anchorTop: composerSlotTop, height: composerHeight });
     }
     const resolved = resolveCollisions(
       entries,
       activeCommentId,
       undefined,
-      composerHeight !== null ? { pinnedId: COMPOSER_SLOT_ID } : undefined,
+      composerHeight !== null && composerSlotTop !== null
+        ? { pinnedId: COMPOSER_SLOT_ID }
+        : undefined,
     );
     const orphans = entries
       .filter((e) => e.anchorTop === null && e.id !== COMPOSER_SLOT_ID)
@@ -236,6 +249,6 @@ export function useMarginLayout(
     layerHeight,
     measuredIds,
     composerTop: composerHeight !== null ? (tops.get(COMPOSER_SLOT_ID) ?? null) : null,
-    composerAnchorMeasured: measuredComposerTop !== null,
+    composerAnchorMeasured,
   };
 }

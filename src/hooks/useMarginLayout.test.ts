@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { renderHook, act } from '@testing-library/react';
+import { renderHook } from '@testing-library/react';
 import { COMPOSER_SLOT_ID } from '../lib/margin-layout';
 
 const measured = vi.hoisted(() => ({ tops: new Map<string, number>() }));
@@ -11,7 +11,13 @@ vi.mock('../lib/anchor-measure', () => ({
 import { useMarginLayout, type ComposerSlotRequest } from './useMarginLayout';
 
 class StubRO {
-  observe() {}
+  private cb: (entries: unknown[]) => void;
+  constructor(cb: (entries: unknown[]) => void) {
+    this.cb = cb;
+  }
+  observe(target: unknown) {
+    this.cb([{ target, contentRect: { width: 600, height: 800 } }]);
+  }
   unobserve() {}
   disconnect() {}
 }
@@ -67,10 +73,18 @@ describe('useMarginLayout composer slot', () => {
     const { result, rerender } = setup({ composer: req(1, 50), paintTick: 0 });
     rerender({ composer: req(1, 50), paintTick: 1 });
     expect(result.current.composerTop).toBe(300);
+    expect(result.current.composerAnchorMeasured).toBe(true);
     measured.tops = new Map();
     rerender({ composer: req(1, 50), paintTick: 2 });
     expect(result.current.composerTop).toBe(300);
+    expect(result.current.composerAnchorMeasured).toBe(false);
+  });
+
+  it('measures the anchor already painted when the box opens', () => {
+    measured.tops = new Map([[COMPOSER_SLOT_ID, 240]]);
+    const { result } = setup({ composer: req(1, 50), paintTick: 4 });
     expect(result.current.composerAnchorMeasured).toBe(true);
+    expect(result.current.composerTop).toBe(240);
   });
 
   it('forgets the anchor when a new box opens', () => {
@@ -79,22 +93,27 @@ describe('useMarginLayout composer slot', () => {
       [COMPOSER_SLOT_ID, 300],
     ]);
     const { result, rerender } = setup({ composer: req(1), paintTick: 0 });
-    rerender({ composer: req(1), paintTick: 1 });
     expect(result.current.composerTop).toBe(300);
+    // Close: the repaint advances the tick and the mark is gone.
+    measured.tops = new Map([['c1', 1000]]);
     rerender({ composer: null, paintTick: 1 });
     expect(result.current.composerTop).toBeNull();
-    // Reopen before any new paint tick: the old mark is still reported.
     rerender({ composer: req(2, 80), paintTick: 1 });
     expect(result.current.composerTop).toBe(80);
     expect(result.current.composerAnchorMeasured).toBe(false);
-    act(() => {
-      measured.tops = new Map([
-        ['c1', 1000],
-        [COMPOSER_SLOT_ID, 500],
-      ]);
-    });
+    measured.tops = new Map([
+      ['c1', 1000],
+      [COMPOSER_SLOT_ID, 500],
+    ]);
     rerender({ composer: req(2, 80), paintTick: 2 });
     expect(result.current.composerTop).toBe(500);
+  });
+
+  it('skips the slot when there is no anchor at all', () => {
+    measured.tops = new Map([['c1', 300]]);
+    const { result } = setup({ composer: req(1, null), paintTick: 0 });
+    expect(result.current.composerTop).toBeNull();
+    expect(result.current.tops.get('c1')).toBe(300);
   });
 
   it('null composer leaves tops unchanged', () => {
