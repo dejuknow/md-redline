@@ -102,6 +102,10 @@ interface Props {
    *  arrival or a repaint, and only when there is a match to go to: Back
    *  records the jump from where they were (useNavHistory). */
   onSearchJump?: () => void;
+  /** Called right before a scroll to a comment's highlight that moves the
+   *  page a quarter of a screen or more (a card clicked, N / P, a jump to an
+   *  agent's question): Back records the jump from where the reader was. */
+  onCommentJump?: () => void;
   theme?: string;
   mermaidSvgMap?: Map<string, MermaidResult>;
   onOpenMermaidFullscreen?: (source: string, blockIndex: number) => void;
@@ -234,6 +238,7 @@ export const MarkdownViewer = memo(
       searchActiveIndex,
       onSearchCount,
       onSearchJump,
+      onCommentJump,
       theme,
       mermaidSvgMap: mermaidSvgMapProp,
       onOpenMermaidFullscreen,
@@ -249,6 +254,8 @@ export const MarkdownViewer = memo(
     searchCountCb.current = onSearchCount;
     const searchJumpCb = useRef(onSearchJump);
     searchJumpCb.current = onSearchJump;
+    const commentJumpCb = useRef(onCommentJump);
+    commentJumpCb.current = onCommentJump;
     // Ref (not a dep) so an unstable onHighlightsPainted identity from the
     // caller doesn't re-trigger the highlight effect below.
     const highlightsPaintedCb = useRef(onHighlightsPainted);
@@ -315,10 +322,15 @@ export const MarkdownViewer = memo(
         if (scroller) {
           const markRect = (mark as HTMLElement).getBoundingClientRect();
           const scRect = scroller.getBoundingClientRect();
-          scroller.scrollTo({
-            top: scroller.scrollTop + markRect.top - scRect.top - scRect.height / 3,
-            behavior: 'smooth',
-          });
+          const top = scroller.scrollTop + markRect.top - scRect.top - scRect.height / 3;
+          // Where the scroll will really end, within what the scroller can
+          // reach: a jump for Back only when that moves the page.
+          const reach = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+          const landing = Math.min(Math.max(0, top), reach);
+          if (Math.abs(landing - scroller.scrollTop) >= scroller.clientHeight / 4) {
+            commentJumpCb.current?.();
+          }
+          scroller.scrollTo({ top, behavior: 'smooth' });
         } else {
           mark.scrollIntoView({ behavior: 'smooth', block: 'center' });
         }

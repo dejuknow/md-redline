@@ -33,7 +33,12 @@ import {
   findNewReplyIds,
   parseComments,
 } from './lib/comment-parser';
-import { findFragmentTarget, findLinkJumpBlock, type LocalLinkTarget } from './lib/source-jump';
+import {
+  findFragmentTarget,
+  findLinkJumpBlock,
+  isTopFragment,
+  type LocalLinkTarget,
+} from './lib/source-jump';
 import { findHiddenHtmlComments } from './markdown/pipeline';
 import { getEffectiveStatus } from './types';
 import type { CommentDraft, SelectionInfo } from './types';
@@ -147,18 +152,6 @@ const PENDING_THREAD_MS = 10_000;
 
 /** How long a link to a line or heading waits for its file to load. */
 const PENDING_LINK_JUMP_MS = 10_000;
-
-/** Whether any highlight of the comment shows in the scroller's viewport. */
-function commentAnchorOnScreen(scroller: HTMLElement | null, commentId: string): boolean {
-  if (!scroller) return false;
-  const view = scroller.getBoundingClientRect();
-  for (const mark of scroller.querySelectorAll<HTMLElement>('[data-comment-ids]')) {
-    if (!(mark.dataset.commentIds ?? '').split(',').includes(commentId)) continue;
-    const box = mark.getBoundingClientRect();
-    if (box.bottom > view.top && box.top < view.bottom) return true;
-  }
-  return false;
-}
 
 /** Shared empty result for the "no replies arrived" case. */
 const NO_REPLY_IDS: ReadonlySet<string> = new Set<string>();
@@ -1729,32 +1722,33 @@ export default function App() {
     [handleHighlightClick, revealCommentThread],
   );
 
-  // N / P and their menu and palette entries: a run of steps for Back, so one
-  // Back returns to where the reader started stepping. Only when there is an
-  // open comment to step to (what the jumps visit): a step that goes nowhere
-  // would still clear Forward.
-  const hasOpenComment = useMemo(
-    () => comments.some((c) => getEffectiveStatus(c) === 'open'),
-    [comments],
+  // A scroll to a comment's highlight is a jump for Back when it moves the
+  // page (the viewer reports it, onCommentJump): a card clicked in the rail,
+  // the list or the drawer, a density-strip tick, a jump to an agent's
+  // question. N / P and their menu and palette entries make it a step of a
+  // run, so one Back returns to where the reader started stepping.
+  const commentJumpStepRef = useRef(false);
+  const handleCommentJump = useCallback(
+    () => recordNavJumpRef.current(commentJumpStepRef.current ? 'comment-step' : undefined),
+    [],
   );
   const handleJumpToNext = useCallback(() => {
-    if (hasOpenComment) recordNavJumpRef.current('comment-step');
-    jumpToNextComment();
-  }, [jumpToNextComment, hasOpenComment]);
+    commentJumpStepRef.current = true;
+    try {
+      jumpToNextComment();
+    } finally {
+      commentJumpStepRef.current = false;
+    }
+  }, [jumpToNextComment]);
   const handleJumpToPrev = useCallback(() => {
-    if (hasOpenComment) recordNavJumpRef.current('comment-step');
-    jumpToPrevComment();
-  }, [jumpToPrevComment, hasOpenComment]);
-  // A card clicked in the rail, the list or the drawer scrolls to its anchor.
-  // Not when the card's highlight is already on screen: the scroll to it
-  // barely moves the page, and the jump would still clear Forward.
-  const handleCardActivate = useCallback(
-    (commentId: string) => {
-      if (!commentAnchorOnScreen(containerRef.current, commentId)) recordNavJumpRef.current();
-      handleSidebarActivate(commentId);
-    },
-    [handleSidebarActivate],
-  );
+    commentJumpStepRef.current = true;
+    try {
+      jumpToPrevComment();
+    } finally {
+      commentJumpStepRef.current = false;
+    }
+  }, [jumpToPrevComment]);
+  const handleCardActivate = handleSidebarActivate;
 
   // A density-strip tick is a highlight click at a distance, and resolved
   // comments now reach the strip. Activating without deciding where the thread
@@ -1894,8 +1888,10 @@ export default function App() {
       const asks = pendingAsksBySession.get(sessionId);
       if (!asks || asks.length === 0) return;
       const target = asks.find((a) => a.filePath === activeFilePath) ?? asks[0];
-      recordNavJumpRef.current();
       if (target.filePath !== activeFilePath) {
+        // Leaving the file is a jump of its own; within it, the scroll to the
+        // question is (onCommentJump).
+        recordNavJumpRef.current();
         switchTab(target.filePath);
         // Let the tab's comments render before requesting card focus.
         setTimeout(() => requestCommentFocus(target.commentId), 150);
@@ -2476,16 +2472,19 @@ export default function App() {
     (fragment: string): boolean => {
       const blocks = getViewerBlocks();
       if (!activeFilePath || !blocks) return false;
-      const el = findLinkJumpBlock(
-        blocks,
-        { fragment },
-        rawMarkdownRef.current ?? '',
-        cleanMarkdownRef.current,
-      );
+      const el = fragment
+        ? findLinkJumpBlock(
+            blocks,
+            { fragment },
+            rawMarkdownRef.current ?? '',
+            cleanMarkdownRef.current,
+          )
+        : null;
       if (!el || el.getClientRects().length === 0) {
         // Left to the shared handler, which scrolls to it as the browser
-        // would: still a jump to come Back from, if there is a target.
-        if (findFragmentTarget(document, fragment)) recordNavJump();
+        // would (a name anchor, a heading in a closed <details>, the top):
+        // still a jump to come Back from, when it goes somewhere.
+        if (findFragmentTarget(blocks, fragment) || isTopFragment(fragment)) recordNavJump();
         return false;
       }
       handleLocalLinkClick(activeFilePath, { fragment });
@@ -4353,10 +4352,7 @@ export default function App() {
         onExecute: () => {
           const ask = agentAsks[askCycleIndexRef.current % agentAsks.length];
           askCycleIndexRef.current = (askCycleIndexRef.current + 1) % agentAsks.length;
-          if (ask) {
-            recordNavJumpRef.current();
-            requestCommentFocus(ask.id);
-          }
+          if (ask) requestCommentFocus(ask.id);
         },
       });
     }
@@ -5090,6 +5086,7 @@ export default function App() {
                                         searchActiveIndex={activeSearchIndex}
                                         onSearchCount={handleSearchCount}
                                         onSearchJump={handleSearchJump}
+                                        onCommentJump={handleCommentJump}
                                         sentCommentIds={sentCommentIds}
                                         theme={persistedTheme}
                                         mermaidSvgMap={mermaidSvgMap}

@@ -2777,9 +2777,12 @@ address does not take the fragment. Only a plain primary click on a
 same-window link: a modified or middle click, or an explicit `target`, keeps
 what the browser does. No same-document link is ever the browser's, whose own
 fragment navigation would add a history entry Back and Forward did not make:
-a fragment the heading match cannot find (a raw-HTML `<a name>` anchor), and
-every such link in the rendered diff (which passes no handler), is scrolled to
-by the shared handler (`findFragmentTarget`: by id, else by name).
+a fragment the heading match cannot find (a raw-HTML `<a name>` anchor, a
+heading inside a closed `<details>`), and every such link in the rendered
+diff (which passes no handler), is scrolled to by the shared handler, as the
+browser would: to the element it names in the document shown
+(`findFragmentTarget`: by id, else an `<a name>`), opening any closed
+`<details>` around it, or for `#` or `#top` naming nothing, to the top.
 
 ### Back and Forward
 
@@ -2799,24 +2802,35 @@ one entry at a time (`history.go(±1)`), so the page always knows which entry
 it is on from that entry's own mark, whatever lies between: an entry the page
 did not add (an address typed with a `#`) is stepped past. Presses made while
 a step is on its way are queued and taken in order. The places are saved in
-sessionStorage (`md-redline-nav-history`, the last 200), so a reload comes
-back to the same history; a reload that finds them gone carries on the
-entry's numbering with no places before it.
+sessionStorage, one key per page load's history (`md-redline-nav-history:<session>`,
+the last 200 places, the five most recent histories kept), so a reload comes
+back to the same history and another load of the app in the same browser tab
+never writes over it; a reload that finds them gone carries on the entry's
+numbering with no places before it. A push the browser refuses (Safari
+limits a burst of them) adds nothing, and the jump still happens. A press
+while a move into another file is still on its way counts the reader as
+already where it will land, and Back within a second of a jump always undoes
+it, even with its smooth scroll still near where it started.
 
 The address stays the app's on every entry: each change the app makes to it
 goes through `replaceAppUrl` (`src/lib/app-url.ts`: App's startup tidy,
 `stripReviewParamFromUrl`), which keeps the entry's mark, and every arrival
 puts the latest address back (`restoreAppUrl`), so Back onto an entry made
-before a review finished never brings its `?review=` back.
+before a review finished never brings its `?review=` back. A reload forgets
+that address, so a finished review is also remembered by id for the browser
+tab (`retireReview`, from `stripReviewParamFromUrl`): its `?review=` comes
+off any entry Back lands on, and off the address a page loads with, before
+the app reads it.
 
 - A jump records where the reader was just before it: a local link or a
   same-document `#link` (`handleLocalLinkClick`), an outline heading, the
-  breadcrumb or a palette heading (`handleHeadingNavigate`), a comment card
-  activated in the rail, the list or the drawer, or a density-strip tick
-  (`handleCardActivate`; not when the comment's highlight is already on
-  screen), the next or previous comment (`N` / `P` and their palette and menu
-  entries, only with an open comment to step to), a jump to an agent's
-  question, and a search step in the rendered view (the viewer reports it,
+  breadcrumb or a palette heading (`handleHeadingNavigate`), a scroll to a
+  comment's highlight that moves the page a quarter of a screen or more (the
+  viewer reports it, `onCommentJump`, from `scrollToComment`: a card clicked
+  in the rail, the list or the drawer, a density-strip tick, `N` / `P` and
+  their palette and menu entries, which make it a step of a run, a jump to an
+  agent's question), leaving the file for an agent's question in another, and
+  a search step in the rendered view (the viewer reports it,
   `onSearchJump`, right before it scrolls to a match the reader moved to: a
   new query or the next or previous match, never a query with no match), and
   opening a file other than the one shown (`recordFileOpen`): the file
@@ -2876,9 +2890,10 @@ before a review finished never brings its `?review=` back.
   A held key repeats the move.
 - macOS desktop app: WKWebView does nothing with a swipe between pages (its
   back-forward gestures stay off, or a swipe at the first entry would return
-  to the loading page), so the shell takes it (`install_swipe_navigation`, a
-  local `NSEvent` monitor for `NSEventTypeSwipe`): a swipe right (`deltaX`
-  positive) calls `__mdrNavigate(-1)`, left `__mdrNavigate(1)`.
+  to the loading page), so the shell watches for it (`install_swipe_navigation`,
+  a local `NSEvent` monitor for `NSEventTypeSwipe`, which passes the event on):
+  a swipe right (`deltaX` positive) calls `__mdrNavigate(-1)`, left
+  `__mdrNavigate(1)`, nothing while the window is hidden.
 
 ### Handoff button
 

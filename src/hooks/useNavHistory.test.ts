@@ -380,6 +380,66 @@ describe('useNavHistory', () => {
     expect(window.location.search).toBe('');
   });
 
+  it('takes a second quick Back from the file the first one is still opening', async () => {
+    // a.md at 300, a link to b.md, then back into a.md at the same place.
+    const { scroller, hook, openTab } = setup();
+    scroller.scrollTop = 300;
+    act(() => hook.result.current.record());
+    hook.rerender({ path: 'b.md', view: 'rendered', rendered: true });
+    scroller.scrollTop = 500;
+    act(() => hook.result.current.record());
+    hook.rerender({ path: 'a.md', view: 'rendered', rendered: true });
+    scroller.scrollTop = 300;
+    await new Promise((r) => setTimeout(r, 1_100)); // past a fresh jump
+
+    // Two presses before React has shown b.md: the second is judged from
+    // b.md, where the first is taking the reader, not from a.md at 300.
+    key(BACK);
+    key(BACK);
+    await settle();
+    expect(openTab).toHaveBeenLastCalledWith('a.md');
+    expect(window.history.state.mdrNav.index).toBe(0);
+  });
+
+  it('undoes a jump made a moment ago even while its scroll is still near the start', async () => {
+    const { scroller, hook } = setup();
+    scroller.scrollTop = 100;
+    act(() => hook.result.current.record());
+    // A smooth scroll just begun: still within a quarter screen of 100.
+    scroller.scrollTop = 140;
+    key(BACK);
+    await settle();
+    expect(scroller.scrollTop).toBe(100);
+    expect(window.history.state.mdrNav.index).toBe(0);
+  });
+
+  it('adds nothing when the browser refuses the push, and stays in step with it', async () => {
+    const { scroller, hook } = setup();
+    const push = vi.spyOn(window.history, 'pushState').mockImplementation(() => {
+      throw new DOMException('too many calls', 'SecurityError');
+    });
+    scroller.scrollTop = 100;
+    expect(() => act(() => hook.result.current.record())).not.toThrow();
+    push.mockRestore();
+    expect(window.history.state.mdrNav.index).toBe(0);
+    expect(key(BACK).defaultPrevented).toBe(false);
+  });
+
+  it("keeps each page load's saved history apart", () => {
+    const first = setup();
+    first.scroller.scrollTop = 500;
+    act(() => first.hook.result.current.record());
+    const firstSession = window.history.state.mdrNav.session;
+    first.hook.unmount();
+    // Another load of the app in this browser tab, on a fresh entry.
+    window.history.pushState(null, '');
+    const second = setup();
+    second.scroller.scrollTop = 900;
+    act(() => second.hook.result.current.record());
+    second.hook.unmount();
+    expect(sessionStorage.getItem(`md-redline-nav-history:${firstSession}`)).toContain('500');
+  });
+
   it("ignores another page's entries", async () => {
     const { scroller, hook } = setup();
     scroller.scrollTop = 100;

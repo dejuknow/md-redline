@@ -706,8 +706,8 @@ fn swipe_offset(delta_x: f64) -> Option<i32> {
 /// Forward buttons send one (Logi Options+ maps them to that gesture rather
 /// than to mouse buttons 4 and 5). WKWebView would do nothing with it, and
 /// turning its own back-forward gestures on would let a swipe at the first
-/// jump go back to the bundled loading page, so the shell takes the event
-/// and asks the page, which moves through the browser history it keeps.
+/// jump go back to the bundled loading page, so the shell asks the page,
+/// which moves through the browser history it keeps.
 #[cfg(target_os = "macos")]
 fn install_swipe_navigation(app: &AppHandle) {
     use block2::RcBlock;
@@ -719,13 +719,15 @@ fn install_swipe_navigation(app: &AppHandle) {
         let ev = unsafe { event.as_ref() };
         if ev.r#type() == NSEventType::Swipe {
             if let Some(offset) = swipe_offset(ev.deltaX()) {
+                // Nothing while the main window is hidden (call_hook). The
+                // event still goes on, so any other window that wants the
+                // swipe gets it.
                 call_hook(&app, &format!("__mdrNavigate({offset})"), false);
-                return std::ptr::null_mut();
             }
         }
         event.as_ptr()
     });
-    // SAFETY: the handler returns the event it was given or null.
+    // SAFETY: the handler returns the event it was given.
     let monitor = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::Swipe, &handler) };
     // The monitor lives as long as the app.
     std::mem::forget(monitor);

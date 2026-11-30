@@ -195,10 +195,24 @@ describe('handleLocalLinkClick', () => {
       expect(blank.handled).toBe(false);
     });
 
-    it('is not a fragment link when it is a bare #', () => {
-      const r = clickFragment('<a href="#">t</a>');
-      expect(r.handled).toBe(false);
-      expect(r.onFragmentLinkClick).not.toHaveBeenCalled();
+    it('takes a bare # (and #top naming nothing) as the top, never the browser', () => {
+      const scroller = document.createElement('div');
+      scroller.className = 'overflow-y-auto';
+      let top: number | undefined;
+      scroller.scrollTo = ((opts: ScrollToOptions) => {
+        top = opts.top;
+      }) as typeof scroller.scrollTo;
+      scroller.innerHTML = '<a href="#">t</a>';
+      document.body.appendChild(scroller);
+      let prevented = false;
+      const handled = handleLocalLinkClick(
+        { target: scroller.firstElementChild, preventDefault: () => (prevented = true) },
+        {},
+      );
+      expect(handled).toBe(true);
+      expect(prevented).toBe(true);
+      expect(top).toBe(0);
+      scroller.remove();
     });
   });
 });

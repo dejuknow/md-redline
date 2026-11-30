@@ -34,7 +34,17 @@ const MOUSE_FORWARD = 4;
 const IN_FLIGHT_MS = 1_000;
 
 /** Where the history waits for a reload (see lib/nav-history.ts). */
-const STORAGE_KEY = 'md-redline-nav-history';
+/** Where the history waits for a reload: one key per page load's history,
+ *  so another load of the app in the same browser tab (a link to `/?file=`,
+ *  an address typed) never writes over this one's. */
+const STORAGE_PREFIX = 'md-redline-nav-history:';
+/** Histories kept for the browser tab, the most recently written last. */
+const SAVED_SESSIONS_KEPT = 5;
+const SESSION_ORDER_KEY = 'md-redline-nav-history-order';
+
+/** A jump this recent is one Back always undoes, even with the page still on
+ *  its way there (a smooth scroll measured near where it started). */
+const FRESH_JUMP_MS = 1_000;
 
 /** The mark on each browser history entry the page added: which page's
  *  history (a reload keeps it) and which entry. */
@@ -55,12 +65,27 @@ function newSessionId(): string {
     : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
-function loadSaved(): unknown {
+function loadSaved(session: string): unknown {
   try {
-    const raw = sessionStorage.getItem(STORAGE_KEY);
+    const raw = sessionStorage.getItem(STORAGE_PREFIX + session);
     return raw ? JSON.parse(raw) : null;
   } catch {
     return null;
+  }
+}
+
+function writeSaved(session: string, value: unknown): void {
+  try {
+    sessionStorage.setItem(STORAGE_PREFIX + session, JSON.stringify(value));
+    const raw = sessionStorage.getItem(SESSION_ORDER_KEY);
+    const order = (raw ? (JSON.parse(raw) as unknown) : []) as unknown[];
+    const next = [...order.filter((s) => typeof s === 'string' && s !== session), session];
+    for (const old of next.splice(0, Math.max(0, next.length - SAVED_SESSIONS_KEPT))) {
+      sessionStorage.removeItem(STORAGE_PREFIX + old);
+    }
+    sessionStorage.setItem(SESSION_ORDER_KEY, JSON.stringify(next));
+  } catch {
+    /* a full or unavailable store costs the history a reload, nothing more */
   }
 }
 
@@ -141,21 +166,17 @@ export function useNavHistory(options: NavHistoryOptions): NavHistoryApi {
   const pending = useRef<{ target: NavLocation; until: number; arrived?: boolean } | null>(null);
   // A one-entry step asked of the browser and not arrived yet, and the
   // presses made meanwhile, taken in order once it has.
-  const inFlight = useRef<{ dir: -1 | 1; at: number } | null>(null);
+  const inFlight = useRef<{ dir: -1 | 1; at: number; fresh?: boolean } | null>(null);
   const queued = useRef<(-1 | 1)[]>([]);
   // Set when the page went on past an entry that showed nothing: the next
   // arrival leaves that entry as it was, since the reader never saw it.
   const passingThrough = useRef(false);
 
+  // When the last jump was recorded (FRESH_JUMP_MS).
+  const lastJumpAt = useRef(0);
+
   const persist = useCallback(() => {
-    try {
-      sessionStorage.setItem(
-        STORAGE_KEY,
-        JSON.stringify(saveNavHistory(session.current, history.current)),
-      );
-    } catch {
-      /* a full or unavailable store costs the history a reload, nothing more */
-    }
+    writeSaved(session.current, saveNavHistory(session.current, history.current));
   }, []);
 
   // Take over the history a reload left, or start one, marking the entry the
@@ -163,7 +184,9 @@ export function useNavHistory(options: NavHistoryOptions): NavHistoryApi {
   // effects (which keep the mark when they tidy the address).
   useLayoutEffect(() => {
     const mark = entryState(window.history.state);
-    const restored = mark ? restoreNavHistory(loadSaved(), mark.session, mark.index) : null;
+    const restored = mark
+      ? restoreNavHistory(loadSaved(mark.session), mark.session, mark.index)
+      : null;
     if (mark && restored) {
       session.current = mark.session;
       history.current = restored;
@@ -192,10 +215,9 @@ export function useNavHistory(options: NavHistoryOptions): NavHistoryApi {
     if (activeFilePath === null) return null;
     // A move into this file still waiting for its body: the reader is, as far
     // as they know, where it will land, not wherever the scroller sits now.
+    // So is a press made before the tab switch it asked for has rendered.
     const waiting = pending.current;
-    if (waiting && waiting.target.path === activeFilePath && Date.now() <= waiting.until) {
-      return waiting.target;
-    }
+    if (waiting && Date.now() <= waiting.until) return waiting.target;
     const el = containerRef.current;
     if (!el || view === null) return { path: activeFilePath, view: null, top: 0 };
     const blocks = view === 'rendered' ? getBlocks() : null;
@@ -242,13 +264,21 @@ export function useNavHistory(options: NavHistoryOptions): NavHistoryApi {
       const from = here();
       if (!from) return;
       const { history: next, push } = recordNavJump(history.current, from, step);
+      if (push) {
+        try {
+          window.history.pushState({ mdrNav: { session: session.current, index: next.index } }, '');
+        } catch {
+          // Safari refuses a burst of pushes. The jump still happens; it just
+          // adds nothing to go back to, and the page keeps matching the
+          // browser's entries.
+          return;
+        }
+        lastJumpAt.current = Date.now();
+      }
       history.current = next;
       passingThrough.current = false;
       // A new jump drops Forward, and the presses still waiting with it.
       queued.current = [];
-      if (push) {
-        window.history.pushState({ mdrNav: { session: session.current, index: next.index } }, '');
-      }
       persist();
     },
     [here, persist],
@@ -276,8 +306,8 @@ export function useNavHistory(options: NavHistoryOptions): NavHistoryApi {
   // One entry at a time, so the page always knows which entry it is on from
   // the entry's own mark, whatever lies between (an entry the page did not
   // add is stepped past).
-  const step = useCallback((dir: -1 | 1) => {
-    inFlight.current = { dir, at: Date.now() };
+  const step = useCallback((dir: -1 | 1, fresh = false) => {
+    inFlight.current = { dir, at: Date.now(), fresh };
     window.history.go(dir);
   }, []);
 
@@ -287,6 +317,13 @@ export function useNavHistory(options: NavHistoryOptions): NavHistoryApi {
       // Null with every tab closed: the history is still there to go to.
       const current = here();
       const h = history.current;
+      // Back straight after a jump undoes it, measured from wherever its
+      // smooth scroll has got to so far (which may still be near the start).
+      if (offset === -1 && Date.now() - lastJumpAt.current < FRESH_JUMP_MS && h.index > 0) {
+        lastJumpAt.current = 0;
+        step(-1, true);
+        return true;
+      }
       if (nextNavEntry(h, h.index, offset, current, goesNowhere()) === null) return false;
       step(offset);
       return true;
@@ -341,7 +378,7 @@ export function useNavHistory(options: NavHistoryOptions): NavHistoryApi {
       const entry = arrived.entries[mark.index];
       history.current = arrived;
       persist();
-      if (entry && !(current && nowhere(entry, current))) {
+      if (entry && (flight?.fresh || !(current && nowhere(entry, current)))) {
         goTo(entry, current);
         drain();
         return;

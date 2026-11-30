@@ -34,6 +34,7 @@ export interface LocalLinkHandlers {
 export function handleLocalLinkClick(
   e: {
     target: EventTarget | null;
+    currentTarget?: EventTarget | null;
     preventDefault: () => void;
     defaultPrevented?: boolean;
     button?: number;
@@ -56,21 +57,30 @@ export function handleLocalLinkClick(
     !e.altKey;
   if (plainClick) {
     const inPage = e.target.closest<HTMLAnchorElement>('a[href^="#"]');
-    const fragment = inPage?.getAttribute('href')?.slice(1);
+    const fragment = inPage?.getAttribute('href')?.slice(1) ?? '';
     const sameWindow = !inPage?.target || inPage.target === '_self';
-    if (
-      inPage &&
-      fragment &&
-      sameWindow &&
-      !inPage.dataset.mdrLocalMd &&
-      !inPage.dataset.mdrLocalOther
-    ) {
+    if (inPage && sameWindow && !inPage.dataset.mdrLocalMd && !inPage.dataset.mdrLocalOther) {
       // Never the browser's: its own fragment navigation adds a history entry
       // Back and Forward did not make (useNavHistory). What the handler does
-      // not take, the page scrolls to itself.
+      // not take, the page scrolls to itself, as the browser would: to the
+      // element the fragment names in the document shown (opening a closed
+      // <details> around it), or for an empty fragment or `#top` that names
+      // nothing, to the top.
       e.preventDefault();
-      if (!onFragmentLinkClick?.(fragment)) {
-        findFragmentTarget(e.target.ownerDocument, fragment)?.scrollIntoView({ block: 'start' });
+      if (onFragmentLinkClick?.(fragment)) return true;
+      const root = e.currentTarget instanceof Element ? e.currentTarget : e.target.ownerDocument;
+      const target = fragment ? findFragmentTarget(root, fragment) : null;
+      if (target) {
+        for (
+          let d = target.closest('details');
+          d;
+          d = d.parentElement?.closest('details') ?? null
+        ) {
+          d.open = true;
+        }
+        target.scrollIntoView({ block: 'start' });
+      } else if (isTopFragment(fragment)) {
+        e.target.closest('.overflow-y-auto')?.scrollTo({ top: 0 });
       }
       return true;
     }
@@ -92,18 +102,30 @@ export function handleLocalLinkClick(
 }
 
 /**
- * The element a same-document fragment names, as the browser finds it: by id,
- * else by name (a raw-HTML `<a name>` anchor). Decoded first; a malformed
- * escape is matched as written.
+ * The element a same-document fragment names inside `root` (the document
+ * shown, not the app around it), as the browser finds it: by id, else an
+ * `<a name>` anchor. Decoded first; a malformed escape is matched as written.
  */
-export function findFragmentTarget(doc: Document, fragment: string): Element | null {
+export function findFragmentTarget(root: ParentNode, fragment: string): Element | null {
   let decoded = fragment;
   try {
     decoded = decodeURIComponent(fragment);
   } catch {
     /* matched as written */
   }
-  return doc.getElementById(decoded) ?? doc.getElementsByName(decoded)[0] ?? null;
+  // Compared as strings, never built into a selector.
+  const byId = Array.from(root.querySelectorAll('[id]')).find((el) => el.id === decoded);
+  if (byId) return byId;
+  return (
+    Array.from(root.querySelectorAll('a[name]')).find(
+      (el) => el.getAttribute('name') === decoded,
+    ) ?? null
+  );
+}
+
+/** A fragment that, naming no element, means the top of the document. */
+export function isTopFragment(fragment: string): boolean {
+  return fragment === '' || fragment.toLowerCase() === 'top';
 }
 
 /**
