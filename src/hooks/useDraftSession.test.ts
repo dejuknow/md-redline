@@ -49,7 +49,8 @@ function createFakeStore(initial: StoredDraft[] = []) {
     const stored: StoredDraft = { ...d, rev: (prior?.rev ?? 0) + 1, updatedAt: Date.now() };
     map.set(d.id, stored);
     log.push(`upsert:${d.id}:${opts?.immediate ? 'now' : 'later'}`);
-    notify();
+    // Like the real store: a quiet write is recorded but does not re-render.
+    if (!opts?.quiet) notify();
     return stored;
   });
   const remove = vi.fn<DraftStore['remove']>((id) => {
@@ -274,6 +275,67 @@ describe('useDraftSession', () => {
       const h = setup({ selection: sel });
       h.type(sel, 'Please rewrite this section.', { prefillPristine: true });
       expect(h.fake.upsert).not.toHaveBeenCalled();
+    });
+
+    it('keystrokes after the first record the text without re-rendering', () => {
+      const sel = makeSelection('target words');
+      let renders = 0;
+      const h = setup({ selection: sel });
+      h.type(sel, 'h');
+      const id = h.result.current.editingId!;
+      const version = h.fake.getVersion();
+      // The hook returns a new object on every render.
+      const before = h.result.current;
+      for (const text of ['he', 'hel', 'hell', 'hello']) {
+        const key = h.result.current.formKey;
+        act(() => h.result.current.onComposerChange(key, report(sel, text)));
+        if (h.result.current !== before) renders += 1;
+      }
+      // Recorded and handed to the store's debounced write, quietly.
+      expect(h.fake.getVersion()).toBe(version);
+      expect(renders).toBe(0);
+      expect(h.fake.map.get(id)!.text).toBe('hello');
+      expect(h.fake.upsert.mock.calls.slice(1).every(([, o]) => o?.quiet === true)).toBe(true);
+
+      // Setting it aside writes the latest text and notifies.
+      act(() => h.result.current.setAside());
+      expect(h.fake.getVersion()).toBeGreaterThan(version);
+      expect(h.fake.upsert.mock.lastCall?.[0].text).toBe('hello');
+      expect(h.fake.upsert.mock.lastCall?.[1]).toEqual({ immediate: true });
+      expect(h.result.current.views[0].draft.text).toBe('hello');
+    });
+
+    it('a change beyond the text still notifies', () => {
+      const sel = makeSelection('target words');
+      const h = setup({ selection: sel });
+      h.type(sel, 'kept text', { prefillPristine: false });
+      const version = h.fake.getVersion();
+      h.type(sel, 'kept text', { failed: true });
+      expect(h.fake.upsert.mock.lastCall?.[1]?.quiet).toBe(false);
+      expect(h.fake.getVersion()).toBeGreaterThan(version);
+    });
+
+    it('counts the draft in the composer only while it holds text', () => {
+      const sel = makeSelection('target words');
+      const waiting = storedDraft({ id: 'draft:waiting', commentId: 'c-waiting', createdAt: 2 });
+      const parked = storedDraft({ id: 'draft:parked', commentId: 'c-parked', createdAt: 3 });
+      const h = setup(
+        { selection: sel, inMemoryCommentIds: new Set(['c-waiting']) },
+        [waiting, parked],
+        { saveState: 'failed' },
+      );
+      // The one waiting on its save is not counted: its comment already is.
+      expect(h.result.current.views).toHaveLength(2);
+      expect(h.result.current.draftCount).toBe(1);
+
+      h.type(sel, 'composing');
+      expect(h.result.current.draftCount).toBe(2);
+      // Emptied: the record keeps its text until the composer closes, but the
+      // reader holds nothing worth counting.
+      h.type(sel, '   ');
+      expect(h.result.current.draftCount).toBe(1);
+      h.type(sel, 'composing again');
+      expect(h.result.current.draftCount).toBe(2);
     });
 
     it('does not rewrite the record when a report repeats what it holds', () => {

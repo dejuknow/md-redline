@@ -31,8 +31,19 @@ export interface DraftView {
 }
 
 export interface DraftSession {
-  /** The active file's drafts, posted ones and those waiting on their save left out. */
+  /**
+   * The active file's drafts. Posted ones are left out, and so is one whose
+   * post is still being saved; one whose save failed stays, flagged
+   * `waitingForSave`. The one open in the composer is in it, flagged `editing`.
+   */
   views: DraftView[];
+  /**
+   * The active file's unsent drafts, as the comments button and the `Drafts
+   * (N)` heading count them: every view except one waiting on its save (its
+   * comment is already in the content and counts as a comment), the one open
+   * in the composer included while the composer holds text.
+   */
+  draftCount: number;
   editingId: string | null;
   /** The draft waiting for the reader's next selection, or null. */
   retargetId: string | null;
@@ -192,6 +203,10 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
   const editingByFileRef = useRef(new Map<string, string>());
   // Where each draft's composer last was, for a mark that has not painted.
   const lastRectRef = useRef(new Map<string, DOMRect>());
+  // The composer holds meaningful text. State, but set only when it flips, so
+  // a keystroke does not re-render.
+  const [composerHasText, setComposerHasTextState] = useState(false);
+  const composerHasTextRef = useRef(false);
 
   const actions = useMemo(() => {
     const setEditing = (id: string | null) => {
@@ -206,6 +221,11 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
     const bumpFormKey = () => {
       formKeyRef.current += 1;
       setFormKey(formKeyRef.current);
+    };
+    const setComposerHasText = (on: boolean) => {
+      if (composerHasTextRef.current === on) return;
+      composerHasTextRef.current = on;
+      setComposerHasTextState(on);
     };
     const setPostingFor = (id: string, on: boolean) => {
       if (on) postingRef.current.add(id);
@@ -277,6 +297,7 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
     const resetComposer = () => {
       composerRef.current = null;
       boundRef.current = null;
+      setComposerHasText(false);
       setEditing(null);
       setInitialDraft(null);
       bumpFormKey();
@@ -290,6 +311,7 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
       adoptSelection(info);
       composerRef.current = null;
       boundRef.current = info;
+      setComposerHasText(isMeaningfulDraftText(d.text, d.prefillPristine));
       setEditing(d.id);
       setInitialDraft({ text: d.text, prefillPristine: d.prefillPristine, failed: d.failed });
       bumpFormKey();
@@ -362,11 +384,13 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
         return;
       }
       composerRef.current = d;
+      const meaningful = isMeaningfulDraftText(d.text, d.prefillPristine);
+      setComposerHasText(meaningful);
       const rec = id ? cur.store.get(id) : undefined;
       if (rec) {
         // An emptied composer keeps the last text in the record until it
         // closes, so a quit meanwhile loses nothing.
-        if (!isMeaningfulDraftText(d.text, d.prefillPristine)) return;
+        if (!meaningful) return;
         if (
           rec.text === d.text &&
           rec.prefillPristine === d.prefillPristine &&
@@ -374,15 +398,23 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
         ) {
           return;
         }
-        cur.store.upsert({
-          ...fields(rec),
-          text: d.text,
-          prefillPristine: d.prefillPristine,
-          failed: !!d.failed,
-        });
+        // A keystroke changes only the text, which nothing on screen reads
+        // from the store while the composer shows it: recorded and written
+        // without re-rendering the app. Closing the composer, posting or
+        // discarding writes it again and notifies.
+        const textOnly = rec.prefillPristine === d.prefillPristine && rec.failed === !!d.failed;
+        cur.store.upsert(
+          {
+            ...fields(rec),
+            text: d.text,
+            prefillPristine: d.prefillPristine,
+            failed: !!d.failed,
+          },
+          { quiet: textOnly },
+        );
         return;
       }
-      if (!isMeaningfulDraftText(d.text, d.prefillPristine)) return;
+      if (!meaningful) return;
       const created = createDraft(d, false);
       if (created) {
         boundRef.current = d.selection;
@@ -534,6 +566,7 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
       // Locked by the composer, which mounts on a draft and locks.
       composerRef.current = null;
       boundRef.current = sel;
+      setComposerHasText(isMeaningfulDraftText(moved.text, moved.prefillPristine));
       setEditing(id);
       setInitialDraft({ text: moved.text, prefillPristine: moved.prefillPristine, failed: false });
       bumpFormKey();
@@ -675,8 +708,14 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
     retargetId,
   ]);
 
+  const draftCount = useMemo(
+    () => views.filter((v) => !v.waitingForSave && (!v.editing || composerHasText)).length,
+    [views, composerHasText],
+  );
+
   return {
     views,
+    draftCount,
     editingId,
     retargetId,
     formKey,

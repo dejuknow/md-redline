@@ -27,7 +27,16 @@ export interface DraftStore {
   draftsFor(file: string): StoredDraft[];
   countFor(file: string): number;
   get(id: string): StoredDraft | undefined;
-  upsert(d: Omit<StoredDraft, 'rev' | 'updatedAt'>, opts?: { immediate?: boolean }): StoredDraft;
+  /**
+   * Records a draft and schedules its write. `quiet` skips the re-render:
+   * for the composer's keystrokes, whose text nothing on screen reads from
+   * the store (the composer shows its own). `get`, the writes, a flush and
+   * pagehide still see it at once.
+   */
+  upsert(
+    d: Omit<StoredDraft, 'rev' | 'updatedAt'>,
+    opts?: { immediate?: boolean; quiet?: boolean },
+  ): StoredDraft;
   remove(id: string): void;
   restore(d: StoredDraft): void;
   flush(): void;
@@ -55,6 +64,7 @@ function retryDelay(failures: number): number {
 export function useDraftStore(openFiles: readonly string[]): DraftStore {
   const [version, setVersion] = useState(0);
   const [saveError, setSaveError] = useState(false);
+  const saveErrorRef = useRef(false);
 
   const drafts = useRef(new Map<string, StoredDraft>());
   /** Locally removed ids with the rev their delete carried. */
@@ -74,7 +84,12 @@ export function useDraftStore(openFiles: readonly string[]): DraftStore {
     for (const e of entries.current.values()) {
       if (e.failures >= SAVE_ERROR_AFTER_FAILURES) failing = true;
     }
-    if (alive.current) setSaveError(failing);
+    // Only on a change: a write landing while the reader types must not
+    // re-render the app.
+    if (alive.current && saveErrorRef.current !== failing) {
+      saveErrorRef.current = failing;
+      setSaveError(failing);
+    }
   }, []);
 
   /** Applies a record from the server, unless local state says it is older or removed. */
@@ -255,7 +270,7 @@ export function useDraftStore(openFiles: readonly string[]): DraftStore {
       const stored: StoredDraft = { ...d, rev, updatedAt: Date.now() };
       drafts.current.set(d.id, stored);
       enqueue(d.id, { kind: 'put', draft: stored }, opts?.immediate ? 0 : DRAFT_SAVE_DEBOUNCE_MS);
-      bump();
+      if (!opts?.quiet) bump();
       return stored;
     },
     [bump, enqueue],

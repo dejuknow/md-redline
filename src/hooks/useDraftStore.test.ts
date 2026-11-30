@@ -157,6 +157,54 @@ describe('useDraftStore', () => {
     expect(w[0].body).toMatchObject({ text: 'hel', rev: 3 });
   });
 
+  it('quiet upserts do not re-render, and the debounced write carries the last text', async () => {
+    let renders = 0;
+    const { result } = renderHook(() => {
+      renders += 1;
+      return useDraftStore(['/docs/a.md']);
+    });
+    await advance(0);
+    act(() => {
+      result.current.upsert(draft({ text: 'h' }));
+    });
+    const store = result.current;
+    const rendersBefore = renders;
+    for (const text of ['he', 'hel', 'hell', 'hello']) {
+      act(() => {
+        result.current.upsert(draft({ text }), { quiet: true });
+      });
+    }
+    expect(renders).toBe(rendersBefore);
+    expect(result.current).toBe(store);
+    // Readable at once, for a flush, set aside or resume of another draft.
+    expect(result.current.get('draft:a')?.text).toBe('hello');
+
+    await advance(DRAFT_SAVE_DEBOUNCE_MS);
+    const w = writes(server.calls);
+    expect(w).toHaveLength(1);
+    expect(w[0].body).toMatchObject({ text: 'hello', rev: 5 });
+    expect(renders).toBe(rendersBefore);
+  });
+
+  it('a quiet upsert is still sent by __mdrFlushDrafts', async () => {
+    const { result } = setup();
+    await advance(0);
+    act(() => {
+      result.current.upsert(draft({ text: 'h' }), { immediate: true });
+    });
+    await advance(0);
+    act(() => {
+      result.current.upsert(draft({ text: 'typed just before quit' }), { quiet: true });
+    });
+    expect(window.__mdrDraftsPending?.()).toBe(1);
+    await act(async () => {
+      await window.__mdrFlushDrafts?.();
+    });
+    const w = writes(server.calls);
+    expect(w.at(-1)?.body).toMatchObject({ text: 'typed just before quit' });
+    expect(window.__mdrDraftsPending?.()).toBe(0);
+  });
+
   it('typing that never pauses is still written every max wait', async () => {
     const { result } = setup();
     await advance(0);
@@ -164,7 +212,7 @@ describe('useDraftStore', () => {
     const type = () =>
       act(() => {
         n += 1;
-        result.current.upsert(draft({ text: `t${n}` }));
+        result.current.upsert(draft({ text: `t${n}` }), { quiet: true });
       });
     // A keystroke every 200 ms, never a debounce-long pause.
     type();
