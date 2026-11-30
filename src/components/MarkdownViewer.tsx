@@ -1128,7 +1128,7 @@ export function wrapText(
   const matchRange = strictAtHint
     ? hintOffset !== undefined && fullText.startsWith(text, hintOffset)
       ? { start: hintOffset, end: hintOffset + text.length }
-      : null
+      : strictFlexibleAt(fullText, text, hintOffset)
     : exactHint && hintOffset !== undefined && fullText.startsWith(text, hintOffset)
       ? { start: hintOffset, end: hintOffset + text.length }
       : findMatchRange(fullText, text, hintOffset, contextBefore, contextAfter);
@@ -1821,6 +1821,23 @@ function findFlexibleMatch(
     from = match.start + 1;
   }
   return best;
+}
+
+/**
+ * A whitespace-flexible match that starts exactly at `hintOffset`, or null.
+ * A selection across blocks is stored as the browser's toString(), which puts
+ * a blank line between blocks where the visible text has one newline (or
+ * none), so a literal comparison at the offset can never hold for it. Pinning
+ * the start keeps another copy of the words from winning.
+ */
+function strictFlexibleAt(
+  haystack: string,
+  needle: string,
+  hintOffset: number | undefined,
+): { start: number; end: number } | null {
+  if (hintOffset === undefined) return null;
+  const match = flexibleSearch(haystack, needle, hintOffset);
+  return match && match.start === hintOffset ? match : null;
 }
 
 /**

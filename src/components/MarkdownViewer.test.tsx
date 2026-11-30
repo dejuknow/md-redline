@@ -1960,6 +1960,65 @@ describe('MarkdownViewer draft highlights', () => {
     expect(reported.has('draft:shifted')).toBe(true);
   });
 
+  it('paints a draft that spans two paragraphs, stored with a blank line between them', () => {
+    const { container, offsetOf, setDrafts } = renderForDrafts(
+      '# Notes\n\nFirst para here.\n\nSecond para here.\n',
+    );
+    setDrafts([
+      {
+        id: 'draft:blocks',
+        selection: {
+          text: 'para here.\n\nSecond para',
+          contextBefore: 'First ',
+          contextAfter: ' here.',
+          offset: offsetOf('para here.', 0),
+        },
+      },
+    ]);
+    const marks = container.querySelectorAll('mark.comment-highlight-draft');
+    expect(marks.length).toBeGreaterThan(1);
+    expect(Array.from(marks, (m) => m.textContent).join('')).toBe('para here.Second para');
+  });
+
+  it('paints a draft that spans a heading and its paragraph', () => {
+    const { container, offsetOf, setDrafts } = renderForDrafts('# Notes\n\nBody text follows.\n');
+    setDrafts([
+      {
+        id: 'draft:heading',
+        selection: {
+          text: 'Notes\n\nBody text',
+          contextBefore: '',
+          contextAfter: ' follows.',
+          offset: offsetOf('Notes'),
+        },
+      },
+    ]);
+    expect(container.querySelectorAll('mark.comment-highlight-draft').length).toBeGreaterThan(1);
+  });
+
+  it('leaves a cross-block draft unpainted when its offset points at a different copy', () => {
+    const onHighlightsPainted = vi.fn();
+    const { container, offsetOf, setDrafts } = renderForDrafts(
+      '# Notes\n\nAlpha one.\n\nBeta two.\n\nAlpha one.\n\nBeta two.\n',
+      { onHighlightsPainted },
+    );
+    setDrafts([
+      {
+        id: 'draft:wrongcopy',
+        selection: {
+          text: 'one.\n\nBeta',
+          contextBefore: 'Alpha ',
+          contextAfter: ' two.',
+          // Points inside the second paragraph's text, where it does not start.
+          offset: offsetOf('Beta two.', 0),
+        },
+      },
+    ]);
+    expect(container.querySelector('mark.comment-highlight-draft')).toBeNull();
+    const reported = onHighlightsPainted.mock.calls.at(-1)?.[0] as Set<string>;
+    expect(reported.has('draft:wrongcopy')).toBe(true);
+  });
+
   it('reports an unpainted draft id', () => {
     const onHighlightsPainted = vi.fn();
     const { offsetOf, setDrafts } = renderForDrafts('# Notes\n\nHello world.\n', {
