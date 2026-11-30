@@ -1,0 +1,322 @@
+// @vitest-environment jsdom
+import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
+import { renderHook, act, cleanup } from '@testing-library/react';
+
+import { DRAFT_SAVE_DEBOUNCE_MS, useDraftStore } from './useDraftStore';
+import type { StoredDraft } from '../lib/comment-drafts';
+
+interface Call {
+  method: string;
+  url: string;
+  body: Record<string, unknown> | null;
+  init: RequestInit;
+}
+
+/** An in-memory stand-in for the drafts routes, with knobs to fail or hold requests. */
+function installServer() {
+  const stored = new Map<string, StoredDraft>();
+  const tombs = new Map<string, number>();
+  const calls: Call[] = [];
+  const state = {
+    failures: 0,
+    holdGet: null as null | Promise<void>,
+    deleteRevBump: 0,
+  };
+  const json = (body: unknown, status = 200) =>
+    new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+    const url = String(input);
+    const method = init.method ?? 'GET';
+    const body = init.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : null;
+    calls.push({ method, url, body, init });
+    if (method !== 'GET' && state.failures > 0) {
+      state.failures--;
+      return json({ error: 'nope' }, 500);
+    }
+    if (method === 'GET') {
+      if (state.holdGet) await state.holdGet;
+      const paths = new URL(url, 'http://x').searchParams.getAll('path');
+      return json({ drafts: [...stored.values()].filter((d) => paths.includes(d.file)) });
+    }
+    const id = decodeURIComponent(url.split('/')[3]);
+    if (method === 'PUT') {
+      const d = body as unknown as StoredDraft;
+      const t = tombs.get(id);
+      if (t !== undefined && d.rev <= t) return json({ applied: false, draft: null });
+      const s = stored.get(id);
+      if (s && d.rev <= s.rev) return json({ applied: false, draft: s });
+      stored.set(id, d);
+      tombs.delete(id);
+      return json({ applied: true, draft: d });
+    }
+    const rev = Math.max(body!.rev as number, stored.get(id)?.rev ?? 0) + state.deleteRevBump;
+    stored.delete(id);
+    tombs.set(id, rev);
+    return json({ ok: true, rev });
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  return { stored, tombs, calls, state, fetchMock };
+}
+
+function draft(over: Partial<StoredDraft> = {}): Omit<StoredDraft, 'rev' | 'updatedAt'> {
+  return {
+    id: 'draft:a',
+    commentId: 'c-a',
+    file: '/docs/a.md',
+    author: 'Dennis',
+    text: 'hi',
+    prefillPristine: false,
+    failed: false,
+    selection: { text: 'Root', contextBefore: '', contextAfter: '', offset: 0 },
+    underDiff: false,
+    docHash: 'h',
+    createdAt: 1,
+    ...over,
+  };
+}
+
+const flushMicrotasks = async () => {
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+};
+
+const advance = async (ms: number) => {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+};
+
+const writes = (calls: Call[]) => calls.filter((c) => c.method !== 'GET');
+
+let server: ReturnType<typeof installServer>;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  server = installServer();
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+function setup(files: string[] = ['/docs/a.md']) {
+  return renderHook(({ files }) => useDraftStore(files), { initialProps: { files } });
+}
+
+describe('useDraftStore', () => {
+  it('loads drafts for every open file once', async () => {
+    server.stored.set('draft:x', { ...draft({ id: 'draft:x' }), rev: 1, updatedAt: 1 });
+    const { result, rerender } = setup(['/docs/a.md', '/docs/b.md']);
+    await advance(0);
+    const gets = () => server.calls.filter((c) => c.method === 'GET');
+    expect(gets()).toHaveLength(1);
+    expect(gets()[0].url).toContain('path=%2Fdocs%2Fa.md');
+    expect(gets()[0].url).toContain('path=%2Fdocs%2Fb.md');
+    expect(result.current.draftsFor('/docs/a.md').map((d) => d.id)).toEqual(['draft:x']);
+
+    rerender({ files: ['/docs/a.md', '/docs/b.md', '/docs/c.md'] });
+    await advance(0);
+    expect(gets()).toHaveLength(2);
+    expect(gets()[1].url).toContain('path=%2Fdocs%2Fc.md');
+    expect(gets()[1].url).not.toContain('a.md');
+  });
+
+  it('debounces typing into one write', async () => {
+    const { result } = setup();
+    await advance(0);
+    act(() => {
+      result.current.upsert(draft({ text: 'h' }));
+    });
+    await advance(100);
+    act(() => {
+      result.current.upsert(draft({ text: 'he' }));
+    });
+    await advance(100);
+    act(() => {
+      result.current.upsert(draft({ text: 'hel' }));
+    });
+    await advance(DRAFT_SAVE_DEBOUNCE_MS - 1);
+    expect(writes(server.calls)).toHaveLength(0);
+    await advance(1);
+    const w = writes(server.calls);
+    expect(w).toHaveLength(1);
+    expect(w[0].method).toBe('PUT');
+    expect(w[0].body).toMatchObject({ text: 'hel', rev: 3 });
+  });
+
+  it('immediate upsert writes at once', async () => {
+    const { result } = setup();
+    await advance(0);
+    act(() => {
+      result.current.upsert(draft(), { immediate: true });
+    });
+    await advance(0);
+    expect(writes(server.calls)).toHaveLength(1);
+  });
+
+  it('flushes pending writes on pagehide with keepalive', async () => {
+    const { result } = setup();
+    await advance(0);
+    act(() => {
+      result.current.upsert(draft());
+    });
+    expect(writes(server.calls)).toHaveLength(0);
+    await act(async () => {
+      window.dispatchEvent(new Event('pagehide'));
+      await flushMicrotasks();
+    });
+    const w = writes(server.calls);
+    expect(w).toHaveLength(1);
+    expect(w[0].init.keepalive).toBe(true);
+  });
+
+  it('remove sends DELETE with the bumped rev and drops it from draftsFor', async () => {
+    const { result } = setup();
+    await advance(0);
+    act(() => {
+      result.current.upsert(draft(), { immediate: true });
+    });
+    await advance(0);
+    act(() => {
+      result.current.remove('draft:a');
+    });
+    expect(result.current.draftsFor('/docs/a.md')).toEqual([]);
+    expect(result.current.countFor('/docs/a.md')).toBe(0);
+    await advance(0);
+    const del = writes(server.calls).find((c) => c.method === 'POST');
+    expect(del?.url).toBe('/api/comment-drafts/draft%3Aa/delete');
+    expect(del?.body).toEqual({ file: '/docs/a.md', rev: 2 });
+  });
+
+  it('a failed write retries with backoff and sets saveError after 3 failures; a success clears it', async () => {
+    server.state.failures = 3;
+    const { result } = setup();
+    await advance(0);
+    act(() => {
+      result.current.upsert(draft(), { immediate: true });
+    });
+    await advance(0);
+    expect(writes(server.calls)).toHaveLength(1);
+    expect(result.current.saveError).toBe(false);
+    await advance(999);
+    expect(writes(server.calls)).toHaveLength(1);
+    await advance(1);
+    expect(writes(server.calls)).toHaveLength(2);
+    await advance(1999);
+    expect(writes(server.calls)).toHaveLength(2);
+    await advance(1);
+    expect(writes(server.calls)).toHaveLength(3);
+    expect(result.current.saveError).toBe(true);
+    await advance(4000);
+    expect(writes(server.calls)).toHaveLength(4);
+    expect(result.current.saveError).toBe(false);
+    expect(server.stored.has('draft:a')).toBe(true);
+  });
+
+  it('restore writes rev above the removed rev', async () => {
+    const { result } = setup();
+    await advance(0);
+    let d!: StoredDraft;
+    act(() => {
+      d = result.current.upsert(draft(), { immediate: true });
+    });
+    await advance(0);
+    act(() => {
+      result.current.remove('draft:a');
+    });
+    await advance(0);
+    act(() => {
+      result.current.restore(d);
+    });
+    await advance(0);
+    const w = writes(server.calls);
+    const delRev = w.find((c) => c.method === 'POST')!.body!.rev as number;
+    const lastPut = w.filter((c) => c.method === 'PUT').pop()!;
+    expect(lastPut.body!.rev as number).toBeGreaterThan(delRev);
+    expect(server.stored.get('draft:a')?.rev).toBeGreaterThan(delRev);
+    expect(result.current.get('draft:a')).toBeDefined();
+  });
+
+  it('restore clears a server tombstone that another client bumped higher', async () => {
+    const { result } = setup();
+    await advance(0);
+    let d!: StoredDraft;
+    act(() => {
+      d = result.current.upsert(draft(), { immediate: true });
+    });
+    await advance(0);
+    server.state.deleteRevBump = 5;
+    act(() => {
+      result.current.remove('draft:a');
+      result.current.restore(d);
+    });
+    await advance(0);
+    await advance(0);
+    expect(server.stored.get('draft:a')).toBeDefined();
+    expect(result.current.get('draft:a')?.rev).toBe(server.stored.get('draft:a')!.rev);
+  });
+
+  it('a load answering after a discard does not bring the draft back', async () => {
+    server.stored.set('draft:a', { ...draft(), rev: 1, updatedAt: 1 });
+    let release!: () => void;
+    server.state.holdGet = new Promise<void>((r) => (release = r));
+    const { result } = setup();
+    await advance(0);
+    // The draft is known locally (created while the load is out) and discarded.
+    act(() => {
+      result.current.upsert(draft({ text: 'typed' }), { immediate: true });
+    });
+    act(() => {
+      result.current.remove('draft:a');
+    });
+    release();
+    await advance(0);
+    expect(result.current.draftsFor('/docs/a.md')).toEqual([]);
+  });
+
+  it('a failed delete is retried, and a later upsert of the same id waits behind it', async () => {
+    const { result } = setup();
+    await advance(0);
+    act(() => {
+      result.current.upsert(draft(), { immediate: true });
+    });
+    await advance(0);
+    server.state.failures = 1;
+    act(() => {
+      result.current.remove('draft:a');
+    });
+    await advance(0);
+    act(() => {
+      result.current.upsert(draft({ text: 'again' }), { immediate: true });
+    });
+    await advance(0);
+    // The failed delete is still pending, so the new put has not been sent.
+    const sentSoFar = writes(server.calls).map((c) => c.method);
+    expect(sentSoFar).toEqual(['PUT', 'POST']);
+    await advance(1000);
+    const order = writes(server.calls).map((c) => c.method);
+    expect(order).toEqual(['PUT', 'POST', 'POST', 'PUT']);
+    expect(server.stored.get('draft:a')?.text).toBe('again');
+  });
+
+  it('__mdrFlushDrafts sends pending writes and resolves when they settle', async () => {
+    const { result } = setup();
+    await advance(0);
+    act(() => {
+      result.current.upsert(draft());
+    });
+    expect(window.__mdrDraftsPending?.()).toBe(1);
+    let settled = false;
+    await act(async () => {
+      void window.__mdrFlushDrafts!().then(() => (settled = true));
+      await flushMicrotasks();
+    });
+    expect(settled).toBe(true);
+    const w = writes(server.calls);
+    expect(w).toHaveLength(1);
+    expect(w[0].init.keepalive).toBe(true);
+    expect(window.__mdrDraftsPending?.()).toBe(0);
+  });
+});

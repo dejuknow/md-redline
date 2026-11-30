@@ -1,0 +1,342 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { StoredDraft } from '../lib/comment-drafts';
+import { deleteDraftRequest, fetchDrafts, putDraft } from '../lib/drafts-client';
+
+export const DRAFT_SAVE_DEBOUNCE_MS = 300;
+/** Failed writes retry after 1s, 2s, 4s, then every 10s. */
+const RETRY_DELAYS_MS = [1000, 2000, 4000];
+const RETRY_STEADY_MS = 10_000;
+/** Failures in a row before the user is told drafts are not being saved. */
+const SAVE_ERROR_AFTER_FAILURES = 3;
+const LOAD_RETRY_MS = 5000;
+const FLUSH_ROUNDS = 3;
+
+declare global {
+  interface Window {
+    /** Set while the draft store is mounted; the desktop shell calls it before
+     *  quitting. Starts every pending draft write now and resolves when they settle. */
+    __mdrFlushDrafts?: () => Promise<void>;
+    /** Number of draft writes in flight or queued. Read synchronously by the shell. */
+    __mdrDraftsPending?: () => number;
+  }
+}
+
+export interface DraftStore {
+  draftsFor(file: string): StoredDraft[];
+  countFor(file: string): number;
+  get(id: string): StoredDraft | undefined;
+  upsert(d: Omit<StoredDraft, 'rev' | 'updatedAt'>, opts?: { immediate?: boolean }): StoredDraft;
+  remove(id: string): void;
+  restore(d: StoredDraft): void;
+  flush(): void;
+  saveError: boolean;
+}
+
+type Op = { kind: 'put'; draft: StoredDraft } | { kind: 'delete'; file: string; rev: number };
+type QueuedOp = Op & { notBefore: number };
+
+interface Entry {
+  current: Op;
+  notBefore: number;
+  inflight: Promise<void> | null;
+  failures: number;
+  /** The latest op issued while `current` was still unfinished; it runs after. */
+  next: QueuedOp | null;
+}
+
+function retryDelay(failures: number): number {
+  return RETRY_DELAYS_MS[failures - 1] ?? RETRY_STEADY_MS;
+}
+
+export function useDraftStore(openFiles: readonly string[]): DraftStore {
+  const [version, setVersion] = useState(0);
+  const [saveError, setSaveError] = useState(false);
+
+  const drafts = useRef(new Map<string, StoredDraft>());
+  /** Locally removed ids with the rev their delete carried. */
+  const tombstones = useRef(new Map<string, { file: string; rev: number }>());
+  const entries = useRef(new Map<string, Entry>());
+  const loaded = useRef(new Set<string>());
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const loadRetry = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const alive = useRef(true);
+
+  const bump = useCallback(() => {
+    if (alive.current) setVersion((v) => v + 1);
+  }, []);
+
+  const refreshSaveError = useCallback(() => {
+    let failing = false;
+    for (const e of entries.current.values()) {
+      if (e.failures >= SAVE_ERROR_AFTER_FAILURES) failing = true;
+    }
+    if (alive.current) setSaveError(failing);
+  }, []);
+
+  /** Applies a record from the server, unless local state says it is older or removed. */
+  const mergeRemote = useCallback((d: StoredDraft): boolean => {
+    const tomb = tombstones.current.get(d.id);
+    if (tomb && d.rev <= tomb.rev) return false;
+    const local = drafts.current.get(d.id);
+    if (local && d.rev <= local.rev) return false;
+    drafts.current.set(d.id, d);
+    return true;
+  }, []);
+
+  const startRef = useRef<(id: string, keepalive: boolean) => void>(() => {});
+  const scheduleRef = useRef<() => void>(() => {});
+
+  const schedule = useCallback(() => {
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = null;
+    let earliest = Infinity;
+    for (const e of entries.current.values()) {
+      if (!e.inflight) earliest = Math.min(earliest, e.notBefore);
+    }
+    if (earliest === Infinity) return;
+    timer.current = setTimeout(
+      () => {
+        timer.current = null;
+        const now = Date.now();
+        for (const [id, e] of [...entries.current]) {
+          if (!e.inflight && e.notBefore <= now) startRef.current(id, false);
+        }
+        scheduleRef.current();
+      },
+      Math.max(0, earliest - Date.now()),
+    );
+  }, []);
+  scheduleRef.current = schedule;
+
+  const start = useCallback(
+    (id: string, keepalive: boolean) => {
+      const entry = entries.current.get(id);
+      if (!entry || entry.inflight) return;
+      const op = entry.current;
+      const run = async () => {
+        let ok = false;
+        if (op.kind === 'put') {
+          const result = await putDraft(op.draft, { keepalive });
+          if (result) {
+            ok = true;
+            if (result.draft) {
+              if (!result.applied && mergeRemote(result.draft)) {
+                // A newer record won. Our queued follow-up is moot if it is no newer.
+                const next = entry.next;
+                if (next?.kind === 'put' && next.draft.rev <= result.draft.rev) entry.next = null;
+                bump();
+              }
+            } else if (!result.applied) {
+              // Blocked by a tombstone: another client deleted it. Drop our copy
+              // unless the user has typed since.
+              const local = drafts.current.get(op.draft.id);
+              if (local && local.rev === op.draft.rev && !entry.next) {
+                drafts.current.delete(op.draft.id);
+                bump();
+              }
+            }
+          }
+        } else {
+          const serverRev = await deleteDraftRequest(id, op.file, op.rev, { keepalive });
+          if (serverRev !== null) {
+            ok = true;
+            const tomb = tombstones.current.get(id);
+            if (tomb && serverRev > tomb.rev) tomb.rev = serverRev;
+            // A restore queued behind this delete chose its rev before the
+            // server's was known; lift it above the tombstone.
+            const next = entry.next;
+            if (next?.kind === 'put' && next.draft.rev <= serverRev) {
+              next.draft = { ...next.draft, rev: serverRev + 1 };
+              if (drafts.current.has(id)) drafts.current.set(id, next.draft);
+              bump();
+            }
+          }
+        }
+        entry.inflight = null;
+        if (ok) {
+          if (entry.next) {
+            const { notBefore, ...rest } = entry.next;
+            entries.current.set(id, {
+              current: rest as Op,
+              notBefore,
+              inflight: null,
+              failures: 0,
+              next: null,
+            });
+          } else {
+            entries.current.delete(id);
+          }
+        } else {
+          entry.failures += 1;
+          entry.notBefore = Date.now() + retryDelay(entry.failures);
+        }
+        refreshSaveError();
+        const after = entries.current.get(id);
+        if (ok && after && after.notBefore <= Date.now()) startRef.current(id, keepalive);
+        scheduleRef.current();
+      };
+      entry.inflight = run();
+    },
+    [bump, mergeRemote, refreshSaveError],
+  );
+  startRef.current = start;
+
+  /** Queues an op for an id behind whatever is already queued or in flight. */
+  const enqueue = useCallback(
+    (id: string, op: Op, delayMs: number) => {
+      const notBefore = Date.now() + delayMs;
+      const existing = entries.current.get(id);
+      if (!existing) {
+        entries.current.set(id, {
+          current: op,
+          notBefore,
+          inflight: null,
+          failures: 0,
+          next: null,
+        });
+      } else if (existing.inflight || existing.current.kind === 'delete') {
+        // Never replace a delete or an attempt on the wire: order matters.
+        existing.next = { ...op, notBefore };
+      } else {
+        existing.current = op;
+        existing.notBefore = notBefore;
+        existing.next = null;
+      }
+      if (delayMs <= 0) {
+        const e = entries.current.get(id)!;
+        if (!e.inflight && e.notBefore <= Date.now()) start(id, false);
+      }
+      schedule();
+    },
+    [schedule, start],
+  );
+
+  const flushNow = useCallback(
+    async (keepalive: boolean) => {
+      for (let round = 0; round < FLUSH_ROUNDS; round++) {
+        const waits: Promise<void>[] = [];
+        for (const [id, e] of [...entries.current]) {
+          if (!e.inflight) start(id, keepalive);
+          const latest = entries.current.get(id);
+          if (latest?.inflight) waits.push(latest.inflight);
+        }
+        if (waits.length === 0) break;
+        await Promise.all(waits);
+      }
+      schedule();
+    },
+    [schedule, start],
+  );
+
+  const upsert = useCallback<DraftStore['upsert']>(
+    (d, opts) => {
+      const prior = drafts.current.get(d.id);
+      const tomb = tombstones.current.get(d.id);
+      const rev = Math.max(prior?.rev ?? 0, tomb?.rev ?? 0) + 1;
+      const stored: StoredDraft = { ...d, rev, updatedAt: Date.now() };
+      drafts.current.set(d.id, stored);
+      enqueue(d.id, { kind: 'put', draft: stored }, opts?.immediate ? 0 : DRAFT_SAVE_DEBOUNCE_MS);
+      bump();
+      return stored;
+    },
+    [bump, enqueue],
+  );
+
+  const remove = useCallback(
+    (id: string) => {
+      const d = drafts.current.get(id);
+      if (!d) return;
+      const rev = d.rev + 1;
+      drafts.current.delete(id);
+      tombstones.current.set(id, { file: d.file, rev });
+      enqueue(id, { kind: 'delete', file: d.file, rev }, 0);
+      bump();
+    },
+    [bump, enqueue],
+  );
+
+  const restore = useCallback(
+    (d: StoredDraft) => {
+      const tomb = tombstones.current.get(d.id);
+      const rev = Math.max(d.rev, drafts.current.get(d.id)?.rev ?? 0, tomb?.rev ?? 0) + 1;
+      const restored: StoredDraft = { ...d, rev, updatedAt: Date.now() };
+      drafts.current.set(d.id, restored);
+      enqueue(d.id, { kind: 'put', draft: restored }, 0);
+      bump();
+    },
+    [bump, enqueue],
+  );
+
+  const flush = useCallback(() => {
+    void flushNow(false);
+  }, [flushNow]);
+
+  // Load every open file's drafts once; a newly opened file fetches only itself.
+  const filesKey = openFiles.join('\0');
+  const loadFilesRef = useRef<(files: string[]) => void>(() => {});
+  const loadFiles = useCallback(
+    (files: string[]) => {
+      const fresh = files.filter((f) => !loaded.current.has(f));
+      if (fresh.length === 0) return;
+      for (const f of fresh) loaded.current.add(f);
+      void fetchDrafts(fresh).then((result) => {
+        if (!alive.current) return;
+        if (!result) {
+          for (const f of fresh) loaded.current.delete(f);
+          if (loadRetry.current) clearTimeout(loadRetry.current);
+          loadRetry.current = setTimeout(() => loadFilesRef.current(fresh), LOAD_RETRY_MS);
+          return;
+        }
+        let changed = false;
+        for (const d of result) if (mergeRemote(d)) changed = true;
+        if (changed) bump();
+      });
+    },
+    [bump, mergeRemote],
+  );
+  loadFilesRef.current = loadFiles;
+  useEffect(() => {
+    loadFiles(filesKey === '' ? [] : filesKey.split('\0'));
+  }, [filesKey, loadFiles]);
+
+  useEffect(() => {
+    alive.current = true;
+    schedule();
+    const onPageHide = () => void flushNow(true);
+    const flushAll = () => flushNow(true);
+    const pending = () => entries.current.size;
+    window.addEventListener('pagehide', onPageHide);
+    window.__mdrFlushDrafts = flushAll;
+    window.__mdrDraftsPending = pending;
+    return () => {
+      window.removeEventListener('pagehide', onPageHide);
+      if (window.__mdrFlushDrafts === flushAll) delete window.__mdrFlushDrafts;
+      if (window.__mdrDraftsPending === pending) delete window.__mdrDraftsPending;
+      void flushNow(true);
+      alive.current = false;
+      if (timer.current) clearTimeout(timer.current);
+      if (loadRetry.current) clearTimeout(loadRetry.current);
+    };
+  }, [flushNow, schedule]);
+
+  return useMemo<DraftStore>(() => {
+    void version;
+    return {
+      draftsFor: (file) =>
+        [...drafts.current.values()]
+          .filter((d) => d.file === file)
+          .sort((a, b) => a.createdAt - b.createdAt),
+      countFor: (file) => {
+        let n = 0;
+        for (const d of drafts.current.values()) if (d.file === file) n++;
+        return n;
+      },
+      get: (id) => drafts.current.get(id),
+      upsert,
+      remove,
+      restore,
+      flush,
+      saveError,
+    };
+  }, [version, saveError, upsert, remove, restore, flush]);
+}
