@@ -1,0 +1,185 @@
+// @vitest-environment jsdom
+
+import { describe, expect, it, vi } from 'vitest';
+import {
+  findBlockAtOffset,
+  findLinkJumpBlock,
+  handleLocalLinkClick,
+  lineStartOffset,
+} from './source-jump';
+import { rawToCleanOffset } from './comment-parser';
+
+describe('lineStartOffset', () => {
+  const text = 'one\ntwo\nthree';
+
+  it('finds the start of each line', () => {
+    expect(lineStartOffset(text, 1)).toBe(0);
+    expect(lineStartOffset(text, 2)).toBe(4);
+    expect(lineStartOffset(text, 3)).toBe(8);
+  });
+
+  it('lands a line past the end on the last line', () => {
+    expect(lineStartOffset(text, 99)).toBe(8);
+  });
+});
+
+describe('rawToCleanOffset', () => {
+  const marker =
+    '<!-- @comment{"id":"c1","anchor":"two","text":"x","author":"a","timestamp":"2026-01-01T00:00:00.000Z"} -->';
+
+  it('subtracts the markers before the position', () => {
+    const raw = `one\n${marker}two\nthree`;
+    const clean = 'one\ntwo\nthree';
+    const rawThree = raw.indexOf('three');
+    expect(rawToCleanOffset(raw, rawThree)).toBe(clean.indexOf('three'));
+  });
+
+  it('subtracts a standalone marker together with its own line break', () => {
+    const raw = `one\n${marker}\ntwo`;
+    expect(rawToCleanOffset(raw, raw.indexOf('two'))).toBe('one\n'.length);
+  });
+
+  it('puts a position inside a marker where the marker was', () => {
+    const raw = `one\n${marker}two`;
+    expect(rawToCleanOffset(raw, raw.indexOf('@comment'))).toBe(4);
+  });
+
+  it('leaves a document without markers as is', () => {
+    expect(rawToCleanOffset('plain text', 6)).toBe(6);
+  });
+});
+
+describe('findBlockAtOffset', () => {
+  function container(html: string): HTMLElement {
+    const div = document.createElement('div');
+    div.innerHTML = html;
+    return div;
+  }
+
+  const doc = container(
+    '<h1 id="a" data-src-start="0" data-src-end="7">Title</h1>' +
+      '<p id="b" data-src-start="9" data-src-end="20">Para</p>' +
+      '<ul id="c" data-src-start="22" data-src-end="40">' +
+      '<li id="d" data-src-start="22" data-src-end="30">one</li>' +
+      '<li id="e" data-src-start="31" data-src-end="40">two</li>' +
+      '</ul>',
+  );
+
+  it('finds the block that contains the offset', () => {
+    expect(findBlockAtOffset(doc, 12)?.id).toBe('b');
+  });
+
+  it('prefers the innermost block', () => {
+    expect(findBlockAtOffset(doc, 22)?.id).toBe('d');
+    expect(findBlockAtOffset(doc, 35)?.id).toBe('e');
+  });
+
+  it('takes the next item for a gap between two items of one list', () => {
+    expect(findBlockAtOffset(doc, 30)?.id).toBe('e');
+  });
+
+  it('takes the next block for a blank line between blocks', () => {
+    expect(findBlockAtOffset(doc, 8)?.id).toBe('b');
+  });
+
+  it('takes the last block for an offset past the end', () => {
+    expect(findBlockAtOffset(doc, 500)?.id).toBe('e');
+  });
+
+  it('lands on a rendered diagram through its jump-only range', () => {
+    const withDiagram = container(
+      '<p id="p" data-src-start="0" data-src-end="5">x</p>' +
+        '<div id="m" class="mermaid-block" data-jump-start="7" data-jump-end="60"></div>' +
+        '<p id="q" data-src-start="62" data-src-end="70">y</p>',
+    );
+    expect(findBlockAtOffset(withDiagram, 30)?.id).toBe('m');
+  });
+
+  it('returns null with no annotated blocks', () => {
+    expect(findBlockAtOffset(container('<p>x</p>'), 0)).toBeNull();
+  });
+});
+
+describe('handleLocalLinkClick', () => {
+  function clickOn(html: string) {
+    const div = document.createElement('div');
+    div.innerHTML = html;
+    const target = div.querySelector('span') ?? div.firstElementChild!;
+    let prevented = false;
+    const onLocalLinkClick = vi.fn();
+    const onUnsupportedLocalLink = vi.fn();
+    const handled = handleLocalLinkClick(
+      { target, preventDefault: () => (prevented = true) },
+      { onLocalLinkClick, onUnsupportedLocalLink },
+    );
+    return { handled, prevented, onLocalLinkClick, onUnsupportedLocalLink };
+  }
+
+  it('opens a .md link with its line and fragment', () => {
+    const r = clickOn(
+      '<a href="#" data-mdr-local-md="/a/b.md" data-mdr-line="12" data-mdr-fragment="x"><span>t</span></a>',
+    );
+    expect(r.handled).toBe(true);
+    expect(r.prevented).toBe(true);
+    expect(r.onLocalLinkClick).toHaveBeenCalledWith('/a/b.md', { line: 12, fragment: 'x' });
+  });
+
+  it('reports a local path no tab can open', () => {
+    const r = clickOn('<a href="#" data-mdr-local-other="/a/run.sh">t</a>');
+    expect(r.prevented).toBe(true);
+    expect(r.onUnsupportedLocalLink).toHaveBeenCalledWith('/a/run.sh');
+  });
+
+  it('leaves every other click to the caller', () => {
+    const r = clickOn('<a href="https://example.com">t</a>');
+    expect(r.handled).toBe(false);
+    expect(r.prevented).toBe(false);
+  });
+});
+
+describe('findLinkJumpBlock', () => {
+  function container(html: string): HTMLElement {
+    const div = document.createElement('div');
+    div.innerHTML = html;
+    return div;
+  }
+
+  it('lands a frontmatter line on the frontmatter box', () => {
+    const raw = '---\ntitle: x\n---\n\n# Heading\n';
+    const blocks = container(
+      '<div class="doc-frontmatter" id="fm"></div>' +
+        '<h1 id="heading" data-src-start="17" data-src-end="26">Heading</h1>',
+    );
+    expect(findLinkJumpBlock(blocks, { line: 2 }, raw, raw)?.id).toBe('fm');
+    expect(findLinkJumpBlock(blocks, { line: 5 }, raw, raw)?.id).toBe('heading');
+  });
+
+  it('finds a heading by the fragment as written, decoded, or slugified', () => {
+    const blocks = container('<h2 id="setup">Setup</h2><h2 id="café-notes">Café notes</h2>');
+    expect(findLinkJumpBlock(blocks, { fragment: 'setup' }, '', '')?.id).toBe('setup');
+    expect(findLinkJumpBlock(blocks, { fragment: 'Setup' }, '', '')?.id).toBe('setup');
+    expect(findLinkJumpBlock(blocks, { fragment: 'caf%C3%A9-notes' }, '', '')?.id).toBe(
+      'café-notes',
+    );
+    expect(findLinkJumpBlock(blocks, { fragment: 'missing' }, '', '')).toBeNull();
+  });
+
+  it("does not take slugify's placeholder for a fragment it strips to nothing", () => {
+    const blocks = container('<h2 id="heading">不同</h2>');
+    expect(
+      findLinkJumpBlock(blocks, { fragment: '%E4%B8%8D%E5%AD%98%E5%9C%A8' }, '', ''),
+    ).toBeNull();
+    expect(findLinkJumpBlock(blocks, { fragment: 'Heading' }, '', '')?.id).toBe('heading');
+  });
+
+  it('prefers a heading over raw HTML that reuses its id', () => {
+    const blocks = container('<div id="setup">raw</div><h2 id="setup">Setup</h2>');
+    expect(findLinkJumpBlock(blocks, { fragment: 'setup' }, '', '')?.tagName).toBe('H2');
+  });
+
+  it('finds frontmatter behind a byte-order mark', () => {
+    const raw = '\ufeff---\ntitle: x\n---\n\n# Heading\n';
+    const blocks = container('<div class="doc-frontmatter" id="fm"></div>');
+    expect(findLinkJumpBlock(blocks, { line: 2 }, raw, raw)?.id).toBe('fm');
+  });
+});

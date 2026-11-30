@@ -13,6 +13,7 @@ import type { DraftSelection } from '../lib/comment-drafts';
 import { getEffectiveStatus } from '../types';
 import { stripAnchorFormatting, stripInlineFormatting } from '../lib/comment-parser';
 import { assignHeadingIds } from '../lib/heading-slugs';
+import { handleLocalLinkClick, type LocalLinkTarget } from '../lib/source-jump';
 import { sanitizeRenderedMarkdown } from '../lib/sanitize-html';
 import {
   useMermaidRenderer,
@@ -55,6 +56,18 @@ export interface ViewerContextMenuInfo {
   y: number;
 }
 
+/**
+ * A rendered diagram (or its error box) replaces the <pre> that carried the
+ * block's source span. A link to a line inside it still lands on it, through a
+ * range kept for jumps only: as a data-src span it would change what Copy as
+ * Markdown slices for a selection across the diagram.
+ */
+function keepJumpRange(pre: HTMLElement, replacement: HTMLElement): void {
+  if (!pre.dataset.srcStart || !pre.dataset.srcEnd) return;
+  replacement.dataset.jumpStart = pre.dataset.srcStart;
+  replacement.dataset.jumpEnd = pre.dataset.srcEnd;
+}
+
 interface Props {
   html: string;
   cleanMarkdown: string;
@@ -70,7 +83,10 @@ interface Props {
   selectionText: string | null;
   selectionOffset: number | null;
   onHighlightClick: (commentId: string) => void;
-  onLocalLinkClick?: (path: string, fragment?: string) => void;
+  /** A link to a Markdown file, with the place in it the link names, if any. */
+  onLocalLinkClick?: (path: string, target: LocalLinkTarget) => void;
+  /** A link to a local path no tab can open (a script, an image, a folder). */
+  onUnsupportedLocalLink?: (path: string) => void;
   /** Returns whether it opened a menu; the native one is suppressed only then. */
   onContextMenu?: (info: ViewerContextMenuInfo) => boolean;
   sentCommentIds?: string[];
@@ -201,6 +217,7 @@ export const MarkdownViewer = memo(
       selectionOffset,
       onHighlightClick,
       onLocalLinkClick,
+      onUnsupportedLocalLink,
       onContextMenu: onCtxMenu,
       sentCommentIds,
       searchQuery,
@@ -502,6 +519,7 @@ export const MarkdownViewer = memo(
         if (result?.svg) {
           const wrapper = document.createElement('div');
           wrapper.className = 'mermaid-block';
+          keepJumpRange(pre, wrapper);
           const svgDiv = document.createElement('div');
           svgDiv.className = 'mermaid-svg';
           // SVG is already sanitized via DOMPurify in mermaid-renderer.ts
@@ -525,6 +543,7 @@ export const MarkdownViewer = memo(
           // this one has none, so it carries it itself. viewportAnchorKey reads
           // it so a reader anchored on the diagram is found again.
           errDiv.dataset.mermaidSource = source;
+          keepJumpRange(pre, errDiv);
           errDiv.textContent = `Mermaid error: ${result.error}`;
           pre.replaceWith(errDiv);
         } else {
@@ -973,17 +992,7 @@ export const MarkdownViewer = memo(
     ]);
 
     const handleClick = (e: React.MouseEvent) => {
-      const link = (e.target as HTMLElement).closest(
-        'a[data-mdr-local-md]',
-      ) as HTMLAnchorElement | null;
-      if (link) {
-        e.preventDefault();
-        const path = link.dataset.mdrLocalMd;
-        if (path) {
-          onLocalLinkClick?.(path, link.dataset.mdrFragment);
-        }
-        return;
-      }
+      if (handleLocalLinkClick(e, { onLocalLinkClick, onUnsupportedLocalLink })) return;
 
       const target = e.target as HTMLElement;
       const mark = markToAct(target);

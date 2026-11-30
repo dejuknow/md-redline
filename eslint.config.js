@@ -14,6 +14,8 @@ export default defineConfig([
     // Desktop app build output (any CARGO_TARGET_DIR under src-tauri).
     'src-tauri/target*',
     'src-tauri/gen',
+    // Release script output, including its CARGO_TARGET_DIR (dist-app/.build).
+    'dist-app',
   ]),
   {
     files: ['src/**/*.{ts,tsx}'],

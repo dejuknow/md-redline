@@ -45,6 +45,7 @@
     "dev:mcp": "esbuild server/mcp-stdio.ts --bundle --platform=node --format=esm --outfile=dist/mcp-stdio.js --external:@modelcontextprotocol/sdk --watch",
     "app:dev": "tauri dev",
     "app:build": "tauri build",
+    "app:release": "bash src-tauri/scripts/release-app.sh",
     "build": "tsc -b && vite build && npm run build:server",
     "build:server": "esbuild server/index.ts --bundle --platform=node --format=esm --outfile=dist/server.js --external:hono --external:@hono/node-server && esbuild server/mcp-stdio.ts --bundle --platform=node --format=esm --outfile=dist/mcp-stdio.js --external:@modelcontextprotocol/sdk",
     "prepublishOnly": "npm run build",

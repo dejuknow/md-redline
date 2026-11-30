@@ -24,10 +24,10 @@ words.
 
 - macOS. Windows and Linux are not supported yet.
 - `mdr` on your `PATH`, from npm (`npm install -g md-redline`) or linked from
-  this checkout (`npm link`), at a version that knows `mdr --no-open` (the
-  first release that ships with this app, or later). The app starts the server
-  through an interactive login shell (`$SHELL -lic`), so `mdr` must resolve in
-  a normal terminal; a `PATH` set up in `~/.zshrc`, as nvm does, is picked up.
+  this checkout (`npm link`), at version 0.16.0 or later, with Node.js 20 or
+  later. The app starts the server through an interactive login shell
+  (`$SHELL -lic`), so `mdr` must resolve in a normal terminal; a `PATH` set up
+  in `~/.zshrc`, as nvm does, is picked up.
 - A Rust toolchain (`rustup default stable`). Built and tested with Rust 1.97
   and Tauri 2.11.
 - The repo's npm dependencies (`npm ci`), which include the Tauri CLI.
@@ -141,8 +141,53 @@ rather than taken for a filename.
   (`mdr --restrict`) holds; it trusts the folders you have allowed, which by
   default include your home. This needs an `mdr` at least as new as the app:
   an older one ignores the app's request and trusts the home folder.
-- **Version**: the app has its own version number (About md-redline), separate from
-  the npm package's.
+- **Version**: the app has its own version number (About md-redline), 1.0.0, on
+  its own track and separate from the npm package's. It needs md-redline 0.16.0
+  or later on Node.js 20 or later, and macOS 11 or later (the build floor).
+
+## If the app can't start
+
+When the server does not come up, the loading window says why instead of
+spinning. A failed start is noticed as soon as `mdr --no-open` exits with an
+error, not after a long wait. Then the app asks your login shell what it can
+find. One of four messages appears, each with a Retry button:
+
+- **md-redline needs its command-line tool**: `mdr` is not on your shell's `PATH`. Install it with
+  `npm install -g md-redline`.
+- **Update md-redline to use the app**: `mdr` is older than 0.16.0. Update it with
+  `npm install -g md-redline@latest`.
+- **md-redline needs Node.js**: `mdr` is there but `node` is not found.
+- **md-redline could not start**: everything is installed but the server still failed.
+  Check `~/Library/Logs/mdr/server-start.log`.
+
+Fix the cause in a terminal and click Retry. Files you opened from Finder in
+the meantime are kept and open once the start works.
+
+## Releasing
+
+Maintainers build the signed, notarized dmg with `npm run app:release`
+(`scripts/release-app.sh`; `--help` lists the flags). It never runs in CI.
+It builds with the Tauri CLI that `package-lock.json` pins
+(`node_modules/.bin/tauri`, so run `npm ci` first; a missing or different
+version stops it) into `dist-app/.build`, and one run builds at a time: a
+second run stops while `dist-app/.build.lock` exists. Only a lock left by a
+crashed run needs removing by hand (`rmdir dist-app/.build.lock`). Inherited
+`APPLE_*` variables are ignored; the script sets the build's own.
+
+| Mode | What it does |
+| --- | --- |
+| default (candidate) | Clean tree, any commit. Writes `dist-app/candidate/<short-sha>/`. Use it for a signed run before a merge. |
+| `--draft` | HEAD must be on origin/main, npm must already have the minimum md-redline version, and the `app-v<version>` tag must not exist on dejuknow/md-redline (any lookup error stops). Creates a draft release that is not marked Latest from the staged dmg and checksum, checks it is a draft on the right commit, downloads both back and checks their hashes, and only then writes them to `dist-app/` (checksum first). A failed check writes nothing and leaves the draft for you to inspect. |
+| `--skip-notarize` | Local signed build in `dist-app/local/`. Never drafts. |
+
+Notarization credentials live in `~/.config/md-redline/notary.env` (override
+with `MDR_NOTARY_ENV`), which sets `MDR_NOTARY_KEY_PATH`, `MDR_NOTARY_KEY_ID`
+and `MDR_NOTARY_ISSUER`. `MDR_SIGN_IDENTITY` picks the signing identity when
+the keychain holds more than one.
+
+Order: merge the app code, release md-redline to npm, run
+`npm run app:release -- --draft`, review the draft, publish it, then switch
+the download links. The app release is never marked Latest.
 
 ## Dev-mode gotcha
 
@@ -158,12 +203,16 @@ auto-start.
 | Path | Purpose |
 | --- | --- |
 | `src/main.rs` | The shell: server discovery, window lifecycle and placement, menus, zoom, link, file-association and drop handling, external-link routing. |
+| `src/startup.rs` | Start diagnosis: the shell probe, the four error states, the minimum `mdr` version, and the queue that keeps opens while a start is failing. |
 | `src/notify.rs` | Agent notifications: takes what the web app worded and posts it (UNUserNotificationCenter), routes clicks back, keeps a hidden page from being suspended while they are on. |
 | `scripts/tab-keys.js` | Tab keys injected into the page: Ctrl+Tab everywhere, plus Ctrl+T, Ctrl+W, Ctrl+Shift+T and Ctrl+1 to Ctrl+9 on Windows and Linux (macOS uses its menus). |
 | `tauri.conf.json` | Bundle config, identifier (`com.dejuknow.mdr`), file association. The main window is built in code, not declared here, because init scripts and navigation handlers are builder-only. |
 | `Info.plist` | Registers the `mdr://` URL scheme. |
-| `loading/index.html` | The spinner shown at launch while the server is found. |
-| `capabilities/default.json` | Baseline permissions for the loading window. |
+| `loading/index.html` | The spinner shown at launch while the server is found, and the error panels. |
+| `loading/start.js` | Renders the start state on the loading page and wires Retry. |
+| `scripts/release-app.sh` | Signed, notarized dmg release (`npm run app:release`). |
+| `permissions/` | Generated permission for the `retry_start` command. |
+| `capabilities/default.json` | Baseline permissions for the loading window, plus Retry (the only place `allow-retry-start` is granted). |
 | `capabilities/window-drag.json` | Lets the loopback md-redline page drag and zoom its own window (the overlay title bar), nothing else. |
 | `icons/` | App icon set (committed). |
 

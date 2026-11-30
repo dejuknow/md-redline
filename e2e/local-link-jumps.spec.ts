@@ -1,0 +1,128 @@
+import { test, expect, type Page } from '@playwright/test';
+import { resolve, dirname } from 'path';
+import { fileURLToPath } from 'url';
+import { resetTestAppState } from './helpers/test-state';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const JUMPS = resolve(__dirname, 'fixtures/local-links/jumps.md');
+const LONG = resolve(__dirname, 'fixtures/local-links/long.md');
+
+/**
+ * Where a jump lands a block: below the floating section breadcrumb
+ * (App.tsx HEADING_JUMP_OFFSET), which the rendered view always reserves
+ * room for outside the diff.
+ */
+const LANDING_OFFSET = 16 + 28 + 8;
+
+test.beforeEach(async ({ page }) => {
+  await resetTestAppState(page);
+});
+
+async function openJumps(page: Page) {
+  await page.goto(`/?file=${JUMPS}`);
+  await expect(page.locator('.prose h1', { hasText: 'Jump links' })).toBeVisible({
+    timeout: 10_000,
+  });
+}
+
+/** How far the block with exactly this text sits below the scroller's top. */
+function blockOffset(page: Page, selector: string, text: string): Promise<number> {
+  return page.evaluate(
+    ({ selector, text }) => {
+      const scroller = document.querySelector('[data-doc-page]')!.parentElement!;
+      const el = Array.from(scroller.querySelectorAll(selector)).find(
+        (e) => e.textContent?.trim() === text,
+      );
+      if (!el) return Number.NaN;
+      return el.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+    },
+    { selector, text },
+  );
+}
+
+async function expectLandedOn(page: Page, selector: string, text: string) {
+  await expect(page.locator('.prose h1', { hasText: 'Long Document' })).toBeAttached({
+    timeout: 5_000,
+  });
+  await expect
+    .poll(async () => Math.abs((await blockOffset(page, selector, text)) - LANDING_OFFSET), {
+      timeout: 3_000,
+    })
+    .toBeLessThanOrEqual(3);
+}
+
+test.describe('links to a line or heading in another Markdown file', () => {
+  test('a .md:N link opens the file at that line, counting comment markers', async ({ page }) => {
+    await openJumps(page);
+    const link = page.locator('.prose a', { hasText: 'Item 80 by line suffix' });
+    await expect(link).toHaveAttribute('data-mdr-local-md', LONG);
+    await expect(link).toHaveAttribute('data-mdr-line', '80');
+
+    await link.click();
+
+    // Line 80 of the file is "- Item 80". A standalone comment marker sits
+    // above it, so landing there means the line was counted in the saved
+    // file, not in the marker-free text.
+    await expectLandedOn(page, 'li', 'Item 80');
+  });
+
+  test('a #L line fragment opens the file at that line', async ({ page }) => {
+    await openJumps(page);
+    await page.locator('.prose a', { hasText: 'Item 60 by line fragment' }).click();
+    await expectLandedOn(page, 'li', 'Item 60');
+  });
+
+  test('a bare relative .md:N:C link is a local link, not a URL scheme', async ({ page }) => {
+    await openJumps(page);
+    const link = page.locator('.prose a', { hasText: 'with a column' });
+    await expect(link).toHaveAttribute('href', '#');
+    await link.click();
+    await expectLandedOn(page, 'li', 'Item 90');
+  });
+
+  test('a heading fragment opens the file at that heading', async ({ page }) => {
+    await openJumps(page);
+    await page.locator('.prose a', { hasText: 'Deep section by heading' }).click();
+    await expectLandedOn(page, 'h2', 'Deep Section');
+  });
+
+  test('a heading fragment in title case finds the lowercase heading id', async ({ page }) => {
+    await openJumps(page);
+    await page.locator('.prose a', { hasText: 'Deep section by title case' }).click();
+    await expectLandedOn(page, 'h2', 'Deep Section');
+  });
+
+  test('a fragment with nowhere to land leaves the remembered position', async ({ page }) => {
+    await openJumps(page);
+    // Leave long.md reading Item 80, then come back to it through a link
+    // whose heading does not exist.
+    await page.locator('.prose a', { hasText: 'Item 80 by line suffix' }).click();
+    await expectLandedOn(page, 'li', 'Item 80');
+    await page.locator(`[data-doc-strip] button.group[title="${JUMPS}"]`).click();
+    await expect(page.locator('.prose h1', { hasText: 'Jump links' })).toBeVisible();
+
+    await page.locator('.prose a', { hasText: 'A heading that is not there' }).click();
+
+    await expectLandedOn(page, 'li', 'Item 80');
+  });
+
+  test('a link to a non-Markdown local file explains instead of reloading the app', async ({
+    page,
+  }) => {
+    await openJumps(page);
+    // Survives only if the page is not reloaded.
+    await page.evaluate(() => {
+      (window as unknown as { __noReload?: boolean }).__noReload = true;
+    });
+
+    await page.locator('.prose a', { hasText: 'A script' }).click();
+
+    await expect(page.getByRole('status').filter({ hasText: "can't open tool.sh" })).toBeVisible({
+      timeout: 5_000,
+    });
+    expect(
+      await page.evaluate(() => (window as unknown as { __noReload?: boolean }).__noReload),
+    ).toBe(true);
+    await expect(page.locator('.prose h1', { hasText: 'Jump links' })).toBeVisible();
+  });
+});

@@ -360,6 +360,7 @@ The optional macOS app lives in `src-tauri/` and needs a Rust toolchain. See [sr
 ```bash
 npm run app:dev      # Run the app with a live-reloading shell
 npm run app:build    # Build a release .app bundle
+npm run app:release  # Signed, notarized dmg (maintainers)
 ```
 
 ### Scripts

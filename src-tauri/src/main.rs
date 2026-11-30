@@ -9,14 +9,16 @@
 #[cfg(any(target_os = "macos", test))]
 mod notify;
 
+mod startup;
+
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdout, Command, Stdio};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 #[cfg(target_os = "macos")]
 use std::sync::atomic::AtomicU8;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use tauri::webview::PageLoadEvent;
@@ -944,14 +946,31 @@ impl Target {
     }
 }
 
+/// The most one request to mdr may take, connect to last byte.
+const REQUEST_LIMIT: Duration = Duration::from_millis(1500);
+
 /// Minimal HTTP/1.1 request over loopback. Returns (status, full response
 /// text). Hand-rolled to keep the shell dependency-free; both endpoints we
 /// talk to are mdr's own, on 127.0.0.1 only.
 fn http_request(port: u16, method: &str, path: &str, json_body: Option<&str>) -> Option<(u16, String)> {
+    http_request_until(port, method, path, json_body, Instant::now() + REQUEST_LIMIT)
+}
+
+/// http_request, over by `until` (and REQUEST_LIMIT) whatever the other end
+/// does: a listener that never answers, or answers a byte at a time, cannot
+/// hold it longer.
+fn http_request_until(
+    port: u16,
+    method: &str,
+    path: &str,
+    json_body: Option<&str>,
+    until: Instant,
+) -> Option<(u16, String)> {
+    let until = until.min(Instant::now() + REQUEST_LIMIT);
+    let left = || Some(until.saturating_duration_since(Instant::now())).filter(|d| !d.is_zero());
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(800)).ok()?;
-    stream.set_read_timeout(Some(Duration::from_millis(1500))).ok()?;
-    stream.set_write_timeout(Some(Duration::from_millis(1500))).ok()?;
+    let mut stream = TcpStream::connect_timeout(&addr, left()?.min(Duration::from_millis(800))).ok()?;
+    stream.set_write_timeout(Some(left()?)).ok()?;
     let body = json_body.unwrap_or("");
     let content_type = if json_body.is_some() { "Content-Type: application/json\r\n" } else { "" };
     let request = format!(
@@ -960,10 +979,29 @@ fn http_request(port: u16, method: &str, path: &str, json_body: Option<&str>) ->
     );
     stream.write_all(request.as_bytes()).ok()?;
     let mut raw = Vec::new();
-    stream.read_to_end(&mut raw).ok()?;
+    let mut chunk = [0u8; 8192];
+    loop {
+        stream.set_read_timeout(Some(left()?)).ok()?;
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => raw.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return None,
+        }
+    }
     let text = String::from_utf8_lossy(&raw).into_owned();
     let status = text.split_whitespace().nth(1)?.parse::<u16>().ok()?;
     Some((status, text))
+}
+
+/// When a search for the server must end. Discovery checks it before each
+/// request and hands it to the request, so a slow listener cannot carry the
+/// search past it.
+type Cutoff<'a> = &'a dyn Fn() -> Instant;
+
+/// No end of its own: each request still ends within REQUEST_LIMIT.
+fn no_cutoff() -> Instant {
+    Instant::now() + REQUEST_LIMIT
 }
 
 /// The home this app serves: MD_REDLINE_HOME when set and not blank, else
@@ -1014,38 +1052,48 @@ fn config_serves_home(body: &str, home: &str) -> bool {
 /// Same probe as the CLI: /api/config must answer 200 with mdr's config
 /// (a homeDir field, so another dev server's SPA fallback cannot fool us),
 /// and that home must be ours.
-fn check_server(port: u16) -> bool {
+fn check_server(port: u16, cutoff: Cutoff) -> bool {
     let Some(home) = own_home() else { return false };
-    matches!(http_request(port, "GET", "/api/config", None),
+    Instant::now() < cutoff()
+        && matches!(http_request_until(port, "GET", "/api/config", None, cutoff()),
         Some((200, text)) if config_serves_home(response_body(&text), &home))
 }
 
 /// Vite dev client probe: the dev middleware answers "mdr" on /__mdr__ and
 /// names the API port it proxies to in x-mdr-api-port. Only a client for
 /// `api_port` counts, so another checkout's dev stack is never opened.
-fn check_client(port: u16, api_port: u16) -> bool {
-    matches!(http_request(port, "GET", "/__mdr__", None),
+fn check_client(port: u16, api_port: u16, cutoff: Cutoff) -> bool {
+    Instant::now() < cutoff()
+        && matches!(http_request_until(port, "GET", "/__mdr__", None, cutoff()),
         Some((200, text)) if response_body(&text) == "mdr"
             && response_header(&text, "x-mdr-api-port") == Some(api_port.to_string().as_str()))
 }
 
 fn find_server_port() -> Option<u16> {
+    find_server_port_by(&no_cutoff)
+}
+
+fn find_server_port_by(cutoff: Cutoff) -> Option<u16> {
     // Port file fast path. Node's os.tmpdir() and Rust's env::temp_dir()
     // both resolve $TMPDIR, so this is the same file the CLI writes. Every
     // mdr server writes it, the e2e suite's included, so it is only a hint:
     // check_server still has to accept the port.
     if let Ok(saved) = std::fs::read_to_string(std::env::temp_dir().join("md-redline.port")) {
         if let Ok(port) = saved.trim().parse::<u16>() {
-            if check_server(port) {
+            if check_server(port, cutoff) {
                 return Some(port);
             }
         }
     }
-    (DEFAULT_SERVER_PORT..DEFAULT_SERVER_PORT + MAX_PORT_SCAN).find(|&p| check_server(p))
+    (DEFAULT_SERVER_PORT..DEFAULT_SERVER_PORT + MAX_PORT_SCAN).find(|&p| check_server(p, cutoff))
 }
 
 fn find_client_port(api_port: u16) -> Option<u16> {
-    (DEFAULT_CLIENT_PORT..DEFAULT_CLIENT_PORT + MAX_PORT_SCAN).find(|&p| check_client(p, api_port))
+    find_client_port_by(api_port, &no_cutoff)
+}
+
+fn find_client_port_by(api_port: u16, cutoff: Cutoff) -> Option<u16> {
+    (DEFAULT_CLIENT_PORT..DEFAULT_CLIENT_PORT + MAX_PORT_SCAN).find(|&p| check_client(p, api_port, cutoff))
 }
 
 /// The port the UI should load right now: the dev client for our server when
@@ -1067,9 +1115,23 @@ fn user_shell(env_shell: Option<String>) -> String {
 /// Where the shell appends what `mdr --no-open` prints. A Finder or Dock
 /// launch has no terminal, so without this a failed start left no trace of
 /// why. ~/Library/Logs is where macOS apps keep logs (Console.app lists it).
+#[cfg(not(test))]
 fn start_log_path() -> Option<std::path::PathBuf> {
     let home = std::env::var("HOME").ok().filter(|h| !h.is_empty())?;
     Some(std::path::PathBuf::from(home).join("Library/Logs/mdr/server-start.log"))
+}
+
+// Tests never write the real start log: a test that wants the lines sets its
+// own file for its thread, and every other test logs nowhere.
+#[cfg(test)]
+thread_local! {
+    static TEST_START_LOG: std::cell::RefCell<Option<std::path::PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn start_log_path() -> Option<std::path::PathBuf> {
+    TEST_START_LOG.with(|l| l.borrow().clone())
 }
 
 /// Append one line to the start log. Best effort: logging never blocks a start.
@@ -1087,45 +1149,32 @@ fn log_start(line: &str) {
     }
 }
 
-/// The login shell that runs `mdr --no-open`. It runs from the home folder
-/// (set by the caller), which a server trusts as its start folder unless told
-/// otherwise. The user never chose that folder, so trusting it would undo
-/// restricted mode (`mdr --restrict`, #239); the env var tells the server not
-/// to, and the CLI passes its environment on to the server it starts. The
-/// home folder stays trusted when the user's trusted folders include it, as
-/// they do by default.
-fn mdr_no_open_command(shell: &str) -> Command {
-    let mut command = Command::new(shell);
-    command.args(["-lic", "mdr --no-open"]).env("MD_REDLINE_INTERNAL_NO_CWD_TRUST", "1");
-    command
-}
-
-/// Start the stack via the mdr CLI without opening anything. GUI apps
-/// launch with a bare PATH, so go through the user's shell to find their
-/// mdr install. It must be interactive as well as login (-lic): nvm's
-/// installer and most zsh setups put PATH in ~/.zshrc, which a plain login
-/// shell never reads, so `-lc` misses an nvm-linked mdr entirely. Same
-/// trick editors use to recover a terminal PATH. Costs ~2s of rc startup,
-/// well inside ensure_server_running's 30s budget. Output goes to the start
-/// log (see start_log_path).
+/// A login shell running `arg`. GUI apps launch with a bare PATH, so going
+/// through the user's shell finds their mdr install. It must be interactive
+/// as well as login (-lic): nvm's installer and most zsh setups put PATH in
+/// ~/.zshrc, which a plain login shell never reads, so `-lc` misses an
+/// nvm-linked mdr entirely. Same trick editors use to recover a terminal PATH.
 ///
 /// It runs from the user's home, as a terminal would. A Finder or Dock launch
 /// leaves the app's cwd at `/`, and the server trusts the folder it starts in,
-/// so inheriting that cwd would open the whole disk to it.
+/// so inheriting that cwd would open the whole disk to it. The user never
+/// chose the home folder either, so trusting it would undo restricted mode
+/// (`mdr --restrict`, #239); the env var tells the server not to, and the CLI
+/// passes its environment on to the server it starts. The home folder stays
+/// trusted when the user's trusted folders include it, as they do by default.
 ///
-/// Returns the shell, which exits once `mdr --no-open` has a server up.
-fn spawn_mdr_no_open(reason: &str) -> Option<Child> {
-    let shell = user_shell(std::env::var("SHELL").ok());
-    log_start(&format!("{reason}: {shell} -lic 'mdr --no-open'"));
-    let log = start_log_path()
-        .and_then(|p| std::fs::OpenOptions::new().create(true).append(true).open(p).ok())
-        .and_then(|out| out.try_clone().ok().map(|err| (out, err)));
-    let (stdout, stderr) = match log {
-        Some((out, err)) => (Stdio::from(out), Stdio::from(err)),
-        None => (Stdio::null(), Stdio::null()),
-    };
-    let mut command = mdr_no_open_command(&shell);
-    command.stdin(Stdio::null()).stdout(stdout).stderr(stderr);
+/// In a session of its own, so stopping its group stops whatever its rc files
+/// started too. Not just a group: launched from a terminal, a group in the
+/// terminal's session is a background one, and an interactive zsh stops on
+/// SIGTTIN there and never runs `arg`. With no terminal it runs without job
+/// control, so its jobs stay in its group. The server the CLI starts detaches
+/// into its own session.
+fn shell_command(shell: &str, arg: &str) -> Command {
+    let mut command = Command::new(shell);
+    command
+        .args(["-lic", arg])
+        .env("MD_REDLINE_INTERNAL_NO_CWD_TRUST", "1")
+        .stdin(Stdio::null());
     // The home as an absolute path: a relative MD_REDLINE_HOME would
     // otherwise be resolved again inside the new cwd.
     if let Some(home) = own_home().and_then(|h| std::path::absolute(h).ok()) {
@@ -1136,8 +1185,309 @@ fn spawn_mdr_no_open(reason: &str) -> Option<Child> {
             command.current_dir(home);
         }
     }
-    match command.spawn() {
-        Ok(child) => Some(child),
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: runs in the forked child before exec and only calls
+        // setsid, which is async-signal-safe. The child is never a group
+        // leader, so it cannot fail; its pgid becomes its pid, which
+        // stop_launcher signals.
+        unsafe {
+            command.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+    }
+    #[cfg(test)]
+    sandbox_test_shell(&mut command);
+    command
+}
+
+/// Tests never run the maintainer's shell startup files: every shell a test
+/// starts through shell_command gets an empty folder of its own as HOME,
+/// ZDOTDIR and cwd, and an empty file as ENV and BASH_ENV.
+#[cfg(test)]
+fn sandbox_test_shell(command: &mut Command) {
+    static HOME: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    let home = HOME.get_or_init(|| {
+        let dir = std::env::temp_dir().join("mdr-test-shell-home");
+        std::fs::create_dir_all(&dir).expect("test shell home");
+        std::fs::write(dir.join("empty-rc"), "").expect("test shell rc");
+        dir
+    });
+    let rc = home.join("empty-rc");
+    command
+        .env("HOME", home)
+        .env("ZDOTDIR", home)
+        .env("ENV", &rc)
+        .env("BASH_ENV", &rc)
+        .current_dir(home);
+}
+
+/// A shell the app started (shell_command), watched by its own thread.
+/// `status` is `None` while it runs, then its exit code (`None` inside when a
+/// signal ended it). Once it exits it stays a zombie until the launcher is
+/// dropped: while it holds its pid, its group id cannot be reused, so a stop
+/// that signals the group after the shell has exited never reaches a
+/// stranger. Dropping the launcher reaps it.
+struct Launcher {
+    pgid: i32,
+    status: Arc<Mutex<Option<Option<i32>>>>,
+    /// Dropped to let the watcher reap the exited shell.
+    release: Option<std::sync::mpsc::Sender<()>>,
+    watcher: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Launcher {
+    fn status(&self) -> Option<Option<i32>> {
+        *self.status.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Waits up to `limit` for the shell to exit. True when it has.
+    fn wait(&self, limit: Duration) -> bool {
+        let deadline = Instant::now() + limit;
+        loop {
+            if self.status().is_some() {
+                return true;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            std::thread::sleep(left.min(Duration::from_millis(50)));
+        }
+    }
+}
+
+impl Drop for Launcher {
+    fn drop(&mut self) {
+        drop(self.release.take());
+        // Exited: the watcher reaps it now. Still running: it reaps it once
+        // it exits.
+        if self.status().is_some() {
+            if let Some(watcher) = self.watcher.take() {
+                let _ = watcher.join();
+            }
+        }
+    }
+}
+
+/// The `mdr --no-open` shell the last start attempt ran. The next attempt
+/// stops it if it is still running, so a stuck one never piles up.
+static LAUNCHER: Mutex<Option<Launcher>> = Mutex::new(None);
+/// The launch-time reconcile's `mdr --no-open` shell while it is waited on,
+/// so quitting during the reconcile stops it too.
+static RECONCILE_LAUNCHER: Mutex<Option<Launcher>> = Mutex::new(None);
+
+/// Spawns `command` and a thread that watches it: it records the exit as
+/// soon as it happens and reaps the shell once the launcher is dropped, so
+/// it never lingers as a zombie past that. Also hands back its stdout when
+/// piped.
+fn spawn_reaped(mut command: Command) -> std::io::Result<(Launcher, Option<ChildStdout>)> {
+    let mut child = command.spawn()?;
+    let stdout = child.stdout.take();
+    let pgid = child.id() as i32;
+    let status = Arc::new(Mutex::new(None));
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let watcher = {
+        let status = status.clone();
+        std::thread::spawn(move || {
+            let code = wait_for_exit(&mut child);
+            *status.lock().unwrap_or_else(|e| e.into_inner()) = Some(code);
+            // Returns once the launcher is dropped (nothing is ever sent).
+            let _ = released.recv();
+            let _ = child.wait();
+        })
+    };
+    Ok((Launcher { pgid, status, release: Some(release), watcher: Some(watcher) }, stdout))
+}
+
+/// Waits for `child` to exit and returns its exit code (None for a signal),
+/// leaving it unreaped.
+#[cfg(unix)]
+fn wait_for_exit(child: &mut Child) -> Option<i32> {
+    loop {
+        // SAFETY: an all-zero siginfo_t is a valid value for waitid to fill.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // SAFETY: waits on our own child; WNOWAIT leaves it a zombie, so its
+        // pid stays ours until child.wait() reaps it.
+        let r = unsafe {
+            libc::waitid(libc::P_PID, child.id() as libc::id_t, &mut info, libc::WEXITED | libc::WNOWAIT)
+        };
+        if r == 0 {
+            return (info.si_code == libc::CLD_EXITED).then(|| siginfo_status(&info));
+        }
+        if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+            // Only on ECHILD (someone else reaped it), which this app never causes.
+            return child.wait().ok().and_then(|s| s.code());
+        }
+    }
+}
+
+#[cfg(all(unix, target_vendor = "apple"))]
+fn siginfo_status(info: &libc::siginfo_t) -> i32 {
+    info.si_status
+}
+
+#[cfg(all(unix, not(target_vendor = "apple")))]
+fn siginfo_status(info: &libc::siginfo_t) -> i32 {
+    // SAFETY: only read after waitid filled in a child's exit.
+    unsafe { info.si_status() }
+}
+
+/// No zombies to keep here: reaps it.
+#[cfg(not(unix))]
+fn wait_for_exit(child: &mut Child) -> Option<i32> {
+    child.wait().ok().and_then(|s| s.code())
+}
+
+/// Sends `signal` to every process in the group.
+#[cfg(unix)]
+fn signal_group(pgid: i32, signal: i32) {
+    // SAFETY: killpg only sends a signal; the group is one the app started.
+    unsafe {
+        libc::killpg(pgid, signal);
+    }
+}
+
+/// Whether any process is still in the group. Signal 0 only checks.
+#[cfg(unix)]
+fn group_alive(pgid: i32) -> bool {
+    // SAFETY: kill with signal 0 sends nothing; it only reports whether a
+    // group with this id exists that we may signal.
+    unsafe { libc::kill(-pgid, 0) == 0 }
+}
+
+#[cfg(unix)]
+const SIGHUP: i32 = libc::SIGHUP;
+#[cfg(unix)]
+const SIGTERM: i32 = libc::SIGTERM;
+#[cfg(unix)]
+const SIGKILL: i32 = libc::SIGKILL;
+
+/// No process groups here: end the process tree instead, whatever the signal.
+#[cfg(not(unix))]
+fn signal_group(pgid: i32, _signal: i32) {
+    let _ = Command::new("taskkill")
+        .args(["/PID", &pgid.to_string(), "/T", "/F"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+/// taskkill ends the tree whether or not it is still there.
+#[cfg(not(unix))]
+fn group_alive(_pgid: i32) -> bool {
+    true
+}
+
+#[cfg(not(unix))]
+const SIGHUP: i32 = 1;
+#[cfg(not(unix))]
+const SIGTERM: i32 = 15;
+#[cfg(not(unix))]
+const SIGKILL: i32 = 9;
+
+/// Stops the shell's whole group, whether or not the shell itself still
+/// runs: a hangup, then SIGTERM, then after `grace` SIGKILL. The hangup goes
+/// first because an interactive bash runs each job in a group of its own, out
+/// of reach of the group signal, ignores SIGTERM, and passes only a hangup on
+/// to its jobs. Without a terminal, zsh and bash keep their jobs in the
+/// shell's group, where they outlive it, so the group is stopped even after
+/// the shell has exited. Each signal goes only while something in the group
+/// still runs. The launcher holds the shell's pid until it is dropped (see
+/// Launcher), so the group id is never another's in the meantime.
+fn stop_launcher(l: &Launcher, grace: Duration) {
+    stop_group(l.pgid, grace, group_alive, signal_group);
+}
+
+fn stop_group(pgid: i32, grace: Duration, alive: impl Fn(i32) -> bool, mut send: impl FnMut(i32, i32)) {
+    for (i, signal) in [SIGHUP, SIGTERM, SIGKILL].into_iter().enumerate() {
+        if i > 0 {
+            // Up to half the grace for the group to go.
+            let until = Instant::now() + grace / 2;
+            while alive(pgid) && Instant::now() < until {
+                std::thread::sleep(until.saturating_duration_since(Instant::now()).min(Duration::from_millis(20)));
+            }
+        }
+        if !alive(pgid) {
+            return;
+        }
+        send(pgid, signal);
+    }
+}
+
+/// Takes the launcher out of `slot`, stops its group if anything in it still
+/// runs (the shell, or jobs it left behind after exiting), then reaps it.
+/// Before every new start attempt, and when the app quits. The server the CLI
+/// starts runs in a session of its own (bin/cli.js spawns it detached), so it
+/// is never in the group and keeps running.
+fn retire_launcher(slot: &Mutex<Option<Launcher>>, grace: Duration) {
+    let old = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(old) = old {
+        stop_launcher(&old, grace);
+    }
+}
+
+/// After a successful start: reaps the launcher in `slot` once its shell has
+/// exited and nothing is left in its group (`alive`), so a healthy app does
+/// not keep a zombie until the next failure or quit. One still running, or
+/// with jobs left in its group, stays for retire_launcher.
+fn reap_finished_launcher(slot: &Mutex<Option<Launcher>>, alive: impl Fn(i32) -> bool) {
+    let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.as_ref().is_some_and(|l| l.status().is_some() && !alive(l.pgid)) {
+        // Dropping it reaps the shell.
+        slot.take();
+    }
+}
+
+/// Puts `launcher` in `slot` while it waits up to `limit` for the shell to
+/// exit, so the quit hook can stop it meanwhile, then retires it from there
+/// (a no-op when the quit hook already has). True when the shell exited.
+fn hold_launcher_until(slot: &Mutex<Option<Launcher>>, launcher: Launcher, limit: Duration) -> bool {
+    let status = launcher.status.clone();
+    *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(launcher);
+    let deadline = Instant::now() + limit;
+    let exited = loop {
+        if status.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+            break true;
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break false;
+        }
+        std::thread::sleep(left.min(Duration::from_millis(50)));
+    };
+    retire_launcher(slot, Duration::from_secs(2));
+    exited
+}
+
+/// retire_launcher for each slot, in order.
+fn retire_launchers(slots: &[&Mutex<Option<Launcher>>], grace: Duration) {
+    for slot in slots {
+        retire_launcher(slot, grace);
+    }
+}
+
+/// Start the stack via the mdr CLI without opening anything (see
+/// shell_command). Costs ~2s of rc startup, well inside
+/// ensure_server_running's 30s budget. Output goes to the start log (see
+/// start_log_path). The shell exits once `mdr --no-open` has a server up.
+fn spawn_mdr_no_open(reason: &str) -> Option<Launcher> {
+    let shell = user_shell(std::env::var("SHELL").ok());
+    log_start(&format!("{reason}: {shell} -lic 'mdr --no-open'"));
+    let log = start_log_path()
+        .and_then(|p| std::fs::OpenOptions::new().create(true).append(true).open(p).ok())
+        .and_then(|out| out.try_clone().ok().map(|err| (out, err)));
+    let (stdout, stderr) = match log {
+        Some((out, err)) => (Stdio::from(out), Stdio::from(err)),
+        None => (Stdio::null(), Stdio::null()),
+    };
+    let mut command = shell_command(&shell, "mdr --no-open");
+    command.stdout(stdout).stderr(stderr);
+    match spawn_reaped(command) {
+        Ok((launcher, _)) => Some(launcher),
         Err(err) => {
             log_start(&format!("could not run {shell}: {err}"));
             None
@@ -1145,25 +1495,88 @@ fn spawn_mdr_no_open(reason: &str) -> Option<Child> {
     }
 }
 
-/// Wait up to `limit` for a spawned `mdr --no-open` shell to exit, which
-/// reaps it. True when it exited in time.
-fn wait_for_exit(child: &mut Child, limit: Duration) -> bool {
+/// The most of the probe's output that is kept: the last of it, since the
+/// markers print after whatever the rc files print.
+const PROBE_LIMIT: usize = 64 * 1024;
+
+/// Runs `arg` in a login shell and returns what it printed by `limit` (the
+/// last PROBE_LIMIT bytes), or `None` when the shell could not start. Bounded
+/// on every side: an rc file that waits on input, prints without end, or
+/// leaves a background child holding stdout cannot hold the caller past
+/// `limit`, and what arrived before then is kept. It returns early once the
+/// shell has exited with every probe marker printed, even while a child it
+/// left behind still holds the pipe.
+fn run_probe_with(shell: &str, arg: &str, limit: Duration) -> Option<String> {
     let deadline = Instant::now() + limit;
-    while Instant::now() < deadline {
-        match child.try_wait() {
-            Ok(Some(_)) => return true,
-            Ok(None) => std::thread::sleep(Duration::from_millis(200)),
-            Err(_) => return false,
+    let mut command = shell_command(shell, arg);
+    command.stdout(Stdio::piped()).stderr(Stdio::null());
+    let (probe, stdout) = spawn_reaped(command).ok()?;
+    let out = Arc::new(Mutex::new(Vec::new()));
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    if let Some(mut stdout) = stdout {
+        // Left to finish on its own when the pipe closes.
+        let out = out.clone();
+        std::thread::spawn(move || {
+            let mut chunk = [0u8; 8192];
+            while let Ok(n @ 1..) = stdout.read(&mut chunk) {
+                let mut out = out.lock().unwrap_or_else(|e| e.into_inner());
+                out.extend_from_slice(&chunk[..n]);
+                let over = out.len().saturating_sub(PROBE_LIMIT);
+                out.drain(..over);
+            }
+            let _ = done_tx.send(());
+        });
+    }
+    let mut finished = false;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match done_rx.recv_timeout(left.min(Duration::from_millis(50))) {
+            Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                finished = true;
+                break;
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        let answered = probe.status().is_some()
+            && startup::probe_complete(&String::from_utf8_lossy(&out.lock().unwrap_or_else(|e| e.into_inner())));
+        if answered || left.is_zero() {
+            break;
         }
     }
-    false
+    if finished {
+        probe.wait(deadline.saturating_duration_since(Instant::now()));
+    }
+    // Whatever still runs in its group (the shell when out of time, or a
+    // child it left behind, holding the pipe or not) is stopped, off this
+    // thread so the caller is not held past `limit`. Nothing to stop: the
+    // thread only reaps the shell.
+    std::thread::spawn(move || stop_launcher(&probe, Duration::from_secs(2)));
+    let out = out.lock().unwrap_or_else(|e| e.into_inner());
+    Some(String::from_utf8_lossy(&out).into_owned())
+}
+
+/// Asks the user's shell whether mdr and node are there, after a failed start.
+fn run_probe() -> Option<startup::Probe> {
+    let shell = user_shell(std::env::var("SHELL").ok());
+    let out = run_probe_with(&shell, &startup::probe_shell_arg(&shell), Duration::from_secs(10));
+    let probe = out.as_deref().and_then(startup::parse_probe);
+    match &probe {
+        Some(p) => log_start(&format!(
+            "probe: mdr={} node={} version={}",
+            p.mdr,
+            p.node,
+            p.version.as_deref().unwrap_or("none")
+        )),
+        None => log_start(&format!("probe: no answer from {shell}")),
+    }
+    probe
 }
 
 /// Whether the server at `port` serves the app page itself. A production
 /// server (dist/server.js) does; a dev API server does not, and its page
 /// comes from the Vite client instead.
-fn serves_page(port: u16) -> bool {
-    matches!(http_request(port, "GET", "/", None), Some((200, _)))
+fn serves_page(port: u16, cutoff: Cutoff) -> bool {
+    matches!(http_request_until(port, "GET", "/", None, cutoff()), Some((200, _)))
 }
 
 /// Once per app launch, delegate server-version reconciliation to the CLI:
@@ -1190,11 +1603,11 @@ fn reconcile_server_at_startup() {
     // A shell that never finishes (an rc file waiting on input, say) is
     // stopped rather than left to swap the server later, under opens that
     // went ahead without it.
-    if let Some(mut child) = spawn_mdr_no_open("reconcile") {
-        if !wait_for_exit(&mut child, Duration::from_secs(45)) {
+    // Jobs its rc files left in its group are stopped too; the server the
+    // CLI starts runs in a session of its own.
+    if let Some(launcher) = spawn_mdr_no_open("reconcile") {
+        if !hold_launcher_until(&RECONCILE_LAUNCHER, launcher, Duration::from_secs(45)) {
             log_start("reconcile: mdr --no-open still running after 45s; stopped it");
-            let _ = child.kill();
-            let _ = child.wait();
         }
     }
     // Then hold until the health check is steady: 3 consecutive successes
@@ -1216,34 +1629,81 @@ fn ensure_server_running() -> Option<u16> {
         return Some(port);
     }
 
-    if let Some(mut child) = spawn_mdr_no_open("no mdr server for this home") {
-        // Reap the shell whenever it exits; the polling below decides when
-        // the server is usable.
-        std::thread::spawn(move || {
-            let _ = child.wait();
-        });
-    }
+    // The previous attempt's launcher, and anything it left in its group,
+    // never piles up.
+    retire_launcher(&LAUNCHER, Duration::from_secs(2));
+    // Spawn failures are logged by spawn_mdr_no_open. The poll still runs
+    // then, in case a server is started another way.
+    let status = spawn_mdr_no_open("no mdr server for this home").map(|launcher| {
+        let status = launcher.status.clone();
+        *LAUNCHER.lock().unwrap_or_else(|e| e.into_inner()) = Some(launcher);
+        status
+    });
 
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while Instant::now() < deadline {
-        if let Some(server_port) = find_server_port() {
-            if serves_page(server_port) {
-                return Some(server_port);
-            }
-            // A dev API server: its Vite client follows shortly. Give it a
-            // moment before falling back to the server port.
-            let client_deadline = Instant::now() + Duration::from_secs(8);
-            while Instant::now() < client_deadline {
-                if let Some(port) = find_client_port(server_port) {
-                    return Some(port);
-                }
-                std::thread::sleep(Duration::from_millis(400));
-            }
+    let found = poll_for_server(status, Duration::from_secs(30), Duration::from_millis(500), |cutoff| {
+        let server_port = find_server_port_by(cutoff)?;
+        if serves_page(server_port, cutoff) {
             return Some(server_port);
         }
-        std::thread::sleep(Duration::from_millis(500));
+        // A dev API server: its Vite client follows shortly. Give it a
+        // moment (within the cutoff) before falling back to the server port.
+        let client_deadline = Instant::now() + Duration::from_secs(8);
+        while Instant::now() < client_deadline.min(cutoff()) {
+            if let Some(port) = find_client_port_by(server_port, cutoff) {
+                return Some(port);
+            }
+            std::thread::sleep(Duration::from_millis(400));
+        }
+        Some(server_port)
+    });
+    if found.is_some() {
+        reap_finished_launcher(&LAUNCHER, group_alive);
     }
-    log_start("gave up: no mdr server for this home after 30s");
+    found
+}
+
+/// Calls `find` every `every` until it answers or `limit` passes. `status`
+/// is the launcher's (none when it could not be spawned). A launcher that
+/// failed early will not start a server later, so the poll ends a short
+/// grace after it (startup::exit_grace) rather than at `limit`; one that
+/// exited 0 may still be handing over, and one that failed late (the CLI's
+/// own start timeout) may have left a server still booting. `find` is handed
+/// that end as a cutoff, read afresh each time, so a search held up by a slow
+/// listener stops at the deadline, or at the grace once the launcher fails.
+fn poll_for_server<T>(
+    status: Option<Arc<Mutex<Option<Option<i32>>>>>,
+    limit: Duration,
+    every: Duration,
+    mut find: impl FnMut(&dyn Fn() -> Instant) -> Option<T>,
+) -> Option<T> {
+    let spawned = Instant::now();
+    let deadline = spawned + limit;
+    let exited_at = std::cell::Cell::new(None);
+    let exit = || status.as_ref().and_then(|s| *s.lock().unwrap_or_else(|e| e.into_inner()));
+    let grace_end = || {
+        let at = exited_at.get()?;
+        startup::exit_grace(exit(), at - spawned).map(|grace| at + grace)
+    };
+    let cutoff = || {
+        if exit().is_some() && exited_at.get().is_none() {
+            exited_at.set(Some(Instant::now()));
+        }
+        grace_end().map_or(deadline, |end| end.min(deadline))
+    };
+    // The cutoff is read before each search, so a server that came up just
+    // before the shell exited is still found.
+    while Instant::now() < cutoff() {
+        if let Some(found) = find(&cutoff) {
+            return Some(found);
+        }
+        std::thread::sleep(every.min(cutoff().saturating_duration_since(Instant::now())));
+    }
+    if grace_end().is_some_and(|end| end < deadline) {
+        let code = exit().flatten().map_or("a signal".to_string(), |c| c.to_string());
+        log_start(&format!("gave up: mdr --no-open exited with {code}"));
+    } else {
+        log_start(&format!("gave up: no mdr server for this home after {}s", limit.as_secs()));
+    }
     None
 }
 
@@ -1528,13 +1988,18 @@ enum NavDecision {
 /// mailto:/tel:, is external: loading it here would replace the app.
 /// Everything else (tauri://, about:blank, and any other internal scheme,
 /// plus Windows' http://tauri.localhost for the bundled loading page) stays
-/// in the webview so the shell never blocks its own chrome.
-fn classify_navigation(url: &Url, ui_port: u16) -> NavDecision {
+/// in the webview so the shell never blocks its own chrome. So does the
+/// loading page itself under `tauri dev`, served from the CLI's dev server
+/// (`dev_url`, debug builds only, the same check Retry makes): it loads
+/// before any UI port is picked, and again when the window is rebuilt.
+fn classify_navigation(url: &Url, ui_port: u16, dev_url: Option<&Url>) -> NavDecision {
     let host = url.host_str().unwrap_or("");
     let loopback = host == "127.0.0.1" || host == "localhost";
     let ours = ui_port != 0 && url.port_or_known_default() == Some(ui_port);
+    let dev_loading_page = dev_url.is_some() && startup::is_bundled_page(url, dev_url);
     match url.scheme() {
         "http" | "https" if loopback && ours => NavDecision::Allow,
+        "http" | "https" if dev_loading_page => NavDecision::Allow,
         "http" | "https" if host == "tauri.localhost" => NavDecision::Allow,
         "http" | "https" | "mailto" | "tel" => NavDecision::External,
         _ => NavDecision::Allow,
@@ -1553,7 +2018,12 @@ fn open_external(url: &str) {
 /// links to the system browser. `url` is the loading page (WebviewUrl::
 /// default()) at startup, or the SPA URL when the window has to be rebuilt.
 fn build_main_window(app: &AppHandle, url: WebviewUrl) -> Option<WebviewWindow> {
+    // A fresh loading page: the next open has to navigate it.
+    if url == WebviewUrl::default() {
+        NAVIGATED.store(false, Ordering::SeqCst);
+    }
     let zoom = current_zoom();
+    let dev_url = loading_dev_url(app);
     // Built hidden: the window-state plugin moves and sizes it to where it
     // was last (in its window-ready hook, during build), keep_on_screen
     // checks the result, and only then is it shown, so it never jumps.
@@ -1584,7 +2054,7 @@ fn build_main_window(app: &AppHandle, url: WebviewUrl) -> Option<WebviewWindow> 
         .traffic_light_position(tauri::LogicalPosition::new(20.0, 33.0))
         .initialization_script(SHELL_CHROME_SCRIPT.replace("__MDR_ZOOM__", &zoom.to_string()));
     let win = builder
-        .on_navigation(|url| match classify_navigation(url, UI_PORT.load(Ordering::SeqCst)) {
+        .on_navigation(move |url| match classify_navigation(url, UI_PORT.load(Ordering::SeqCst), dev_url.as_ref()) {
             NavDecision::Allow => true,
             NavDecision::External => {
                 open_external(url.as_str());
@@ -1599,6 +2069,12 @@ fn build_main_window(app: &AppHandle, url: WebviewUrl) -> Option<WebviewWindow> 
                 let script = chrome_zoom_script(current_zoom());
                 if !script.is_empty() {
                     let _ = win.eval(&script);
+                }
+                // The loading page renders the start state it was sent
+                // before it was ready, or the current one.
+                if startup::is_bundled_page(payload.url(), loading_dev_url(&win).as_ref()) {
+                    let state = START_STATE.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    let _ = win.eval(startup::start_state_script(&state));
                 }
                 let ui = is_on_ui_origin(Some(payload.url()), UI_PORT.load(Ordering::SeqCst));
                 let run = PENDING_OPENS.lock().unwrap().page_finished(ui);
@@ -1731,6 +2207,83 @@ fn drop_target(paths: &[PathBuf]) -> Option<Target> {
         .map(|p| Target::Dir(p.to_string()))
 }
 
+/// Opens waiting on a start attempt; one open owns it (startup::run_start).
+static START_QUEUE: Mutex<startup::StartQueue<(Option<Target>, bool)>> =
+    Mutex::new(startup::StartQueue::new());
+/// What the loading page shows. Rendered again whenever that page loads, so
+/// a state sent while it was still loading is not lost.
+static START_STATE: Mutex<startup::StartState> = Mutex::new(startup::StartState::Starting);
+
+/// Puts `state` on the loading page, if the window still shows it.
+fn show_start_state(app: &AppHandle, state: startup::StartState) {
+    let script = startup::start_state_script(&state);
+    *START_STATE.lock().unwrap_or_else(|e| e.into_inner()) = state;
+    let app = app.clone();
+    let _ = app.clone().run_on_main_thread(move || {
+        if NAVIGATED.load(Ordering::SeqCst) {
+            return;
+        }
+        if let Some(win) = app.get_webview_window("main") {
+            let _ = win.eval(&script);
+        }
+    });
+}
+
+/// After a failed start: recreate the window if it is gone (post-Reopen
+/// edge), so a failed start is never silent, and bring it forward.
+fn reveal_loading_window(app: &AppHandle) {
+    let app = app.clone();
+    let _ = app.clone().run_on_main_thread(move || {
+        let win = app
+            .get_webview_window("main")
+            .or_else(|| build_main_window(&app, WebviewUrl::default()));
+        if let Some(win) = win {
+            let _ = win.show();
+            let _ = win.set_focus();
+        }
+    });
+}
+
+/// What a failed start shows. Under a live app (a server that died) there is
+/// no loading page to explain it on, so the probe is skipped and the window
+/// comes forward at once.
+fn failure_state(navigated: bool, probe: impl FnOnce() -> Option<startup::Probe>) -> startup::StartState {
+    if navigated {
+        return startup::StartState::Error { kind: startup::StartErrorKind::Failed, found: None };
+    }
+    startup::classify(probe().as_ref(), startup::MIN_MDR_VERSION)
+}
+
+/// Every open goes through here. One start attempt runs at a time; opens
+/// that arrive meanwhile join it, and are kept for the next attempt when it
+/// fails (a Retry, a Dock click), so a Finder open is not lost to a missing
+/// mdr. A failed attempt asks the user's shell why and shows the answer.
+fn open_targets(app: &AppHandle, items: Vec<(Option<Target>, bool)>) {
+    startup::run_start(
+        &START_QUEUE,
+        items,
+        || {
+            if !NAVIGATED.load(Ordering::SeqCst) {
+                show_start_state(app, startup::StartState::Starting);
+            }
+        },
+        ensure_server_running,
+        || {
+            eprintln!("mdr: could not reach or start the mdr server");
+            // Shown first: the probe can take up to 10s, and a hidden window
+            // should not stay hidden that long.
+            reveal_loading_window(app);
+            let state = failure_state(NAVIGATED.load(Ordering::SeqCst), run_probe);
+            show_start_state(app, state);
+        },
+        |port, batch| {
+            for (target, grant) in startup::drop_bare_when_targeted(batch) {
+                deliver(app, port, target, grant);
+            }
+        },
+    );
+}
+
 /// Focus-or-open, the whole point of the shell. With a target: navigate the
 /// window to that doc. Without one: bring the window forward, only
 /// navigating if we are still on the bundled loading page.
@@ -1741,33 +2294,7 @@ fn drop_target(paths: &[PathBuf]) -> Option<Target> {
 /// here would let it bypass restricted-mode consent. The CLI grants for
 /// its own deep links before sending them, so legitimate opens still work;
 /// anything else lands on the SPA's access-denied tab state.
-fn open_target(app: &AppHandle, target: Option<Target>, grant: bool) {
-    let Some(ui_port) = ensure_server_running() else {
-        eprintln!("mdr: could not reach or start the mdr server");
-        let app = app.clone();
-        let _ = app.clone().run_on_main_thread(move || {
-            // Mirror the success path: recreate the window if it is gone
-            // (post-Reopen edge), so a failed server start is never fully
-            // silent. The recreated window shows the bundled loading page;
-            // the eval may race its load, hence the stderr line above as
-            // the guaranteed signal.
-            let win = app
-                .get_webview_window("main")
-                .or_else(|| build_main_window(&app, WebviewUrl::default()));
-            if let Some(win) = win {
-                // The .error styling only exists on the bundled loading
-                // page; once the SPA is live it surfaces its own failures,
-                // so the eval is gated to the pre-navigation state.
-                if !NAVIGATED.load(Ordering::SeqCst) {
-                    let _ = win.eval("document.body.classList.add('error')");
-                }
-                let _ = win.show();
-                let _ = win.set_focus();
-            }
-        });
-        return;
-    };
-
+fn deliver(app: &AppHandle, ui_port: u16, target: Option<Target>, grant: bool) {
     if grant {
         match &target {
             Some(Target::File(path)) | Some(Target::Dir(path)) => grant_access(path),
@@ -1831,7 +2358,7 @@ fn open_target(app: &AppHandle, target: Option<Target>, grant: bool) {
 }
 
 /// file:// URLs come from .md file associations, mdr://open?file=... from
-/// the CLI deep link. Both funnel into open_target.
+/// the CLI deep link. Both funnel into open_targets.
 fn target_from_url(url: &Url) -> Option<Target> {
     if url.scheme() == "file" {
         let path = url.to_file_path().ok()?;
@@ -1870,7 +2397,7 @@ mod tests {
     #[test]
     fn classify_navigation_keeps_the_app_in_and_sends_links_out() {
         let allow =
-            |u: &str| classify_navigation(&Url::parse(u).unwrap(), 6373) == NavDecision::Allow;
+            |u: &str| classify_navigation(&Url::parse(u).unwrap(), 6373, None) == NavDecision::Allow;
         // In-app: the SPA and loading chrome.
         assert!(allow("http://127.0.0.1:6373/?file=%2Ftmp%2Fa.md"));
         assert!(allow("http://localhost:6373/"));
@@ -1891,7 +2418,7 @@ mod tests {
         assert!(!allow("http://localhost:5188/"));
         // A server adopted from the port file on a custom port, or the dev
         // client, is allowed once it is the UI port.
-        let on = |u: &str, port: u16| classify_navigation(&Url::parse(u).unwrap(), port);
+        let on = |u: &str, port: u16| classify_navigation(&Url::parse(u).unwrap(), port, None);
         assert_eq!(on("http://127.0.0.1:7100/", 7100), NavDecision::Allow);
         assert_eq!(on("http://127.0.0.1:5188/?file=a.md", 5188), NavDecision::Allow);
         // Before a port is picked, no loopback page loads.
@@ -1899,8 +2426,26 @@ mod tests {
     }
 
     #[test]
-    fn mdr_no_open_command_tells_the_server_not_to_trust_its_start_folder() {
-        let command = mdr_no_open_command("/bin/zsh");
+    fn under_tauri_dev_the_loading_page_stays_in_the_window() {
+        // Before a UI port is picked the dev server's loading page is the
+        // window's own page, not a link for the browser.
+        let dev = Url::parse("http://localhost:1430/").unwrap();
+        let nav = |u: &str, port: u16| classify_navigation(&Url::parse(u).unwrap(), port, Some(&dev));
+        assert_eq!(nav("http://localhost:1430/", 0), NavDecision::Allow);
+        assert_eq!(nav("http://localhost:1430/index.html", 0), NavDecision::Allow);
+        assert_eq!(nav("http://localhost:1430/", 6373), NavDecision::Allow);
+        // Only that exact page (Retry's own check), not the rest of its server.
+        assert_eq!(nav("http://localhost:1430/other.html", 0), NavDecision::External);
+        assert_eq!(nav("http://localhost:1430/?x=1", 0), NavDecision::External);
+        assert_eq!(nav("http://localhost:1431/", 0), NavDecision::External);
+        assert_eq!(nav("http://127.0.0.1:1430/", 0), NavDecision::External);
+        // A release build passes no dev URL: the page is external there.
+        assert_eq!(classify_navigation(&dev, 0, None), NavDecision::External);
+    }
+
+    #[test]
+    fn shell_command_tells_the_server_not_to_trust_its_start_folder() {
+        let command = shell_command("/bin/zsh", "mdr --no-open");
         assert_eq!(command.get_program(), "/bin/zsh");
         let args: Vec<_> = command.get_args().collect();
         assert_eq!(args, ["-lic", "mdr --no-open"]);
@@ -2280,6 +2825,554 @@ mod tests {
         let url = Url::from_file_path(&missing).unwrap();
         assert!(matches!(target_from_url(&url), Some(Target::File(_))));
     }
+
+    #[test]
+    fn only_window_drag_reaches_remote_pages_and_retry_is_local() {
+        let parse = |s: &str| serde_json::from_str::<serde_json::Value>(s).unwrap();
+        let drag = parse(include_str!("../capabilities/window-drag.json"));
+        assert_eq!(
+            drag["permissions"],
+            serde_json::json!(["core:window:allow-start-dragging", "core:window:allow-internal-toggle-maximize"])
+        );
+        let default = parse(include_str!("../capabilities/default.json"));
+        assert!(default.get("remote").is_none());
+        let perms = default["permissions"].as_array().unwrap();
+        assert!(perms.contains(&serde_json::json!("allow-retry-start")));
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["default.json", "window-drag.json"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_shells_never_read_the_real_startup_files() {
+        // Every shell a test starts runs with an empty home of its own, so the
+        // maintainer's ~/.zshrc, ~/.profile and the like never run.
+        let mut command = shell_command(
+            "/bin/sh",
+            "printf '%s\\n' \"$HOME\" \"$ZDOTDIR\" \"$ENV\" \"$BASH_ENV\" \"$PWD\"",
+        );
+        command.stdout(Stdio::piped()).stderr(Stdio::null());
+        let (l, out) = spawn_reaped(command).unwrap();
+        let mut text = String::new();
+        out.unwrap().read_to_string(&mut text).unwrap();
+        assert!(l.wait(Duration::from_secs(5)));
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 5, "{text}");
+        let real = std::env::var("HOME").unwrap_or_default();
+        let home = Path::new(lines[0]);
+        assert!(!real.is_empty() && !same_dir(lines[0], &real), "HOME is the real home: {text}");
+        assert!(same_dir(lines[1], lines[0]) && same_dir(lines[4], lines[0]), "{text}");
+        for rc in [lines[2], lines[3]] {
+            assert_eq!(std::fs::read_to_string(rc).ok().as_deref(), Some(""), "{rc}");
+        }
+        for name in [".zshrc", ".zprofile", ".zshenv", ".zlogin", ".profile", ".bashrc", ".bash_profile"] {
+            assert!(!home.join(name).exists(), "{name} in the test home");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_returns_by_the_deadline_even_with_a_child_holding_stdout() {
+        let t = Instant::now();
+        let out = run_probe_with(
+            "/bin/sh",
+            "echo MDR_PROBE_MDR=0; echo MDR_PROBE_NODE=0; (sleep 30) & echo started",
+            Duration::from_secs(2),
+        );
+        assert!(t.elapsed() < Duration::from_secs(4));
+        // What arrived before the deadline is kept.
+        assert!(out.expect("output").contains("MDR_PROBE_MDR=0"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_returns_once_the_shell_exits_with_every_marker() {
+        // A background child keeps stdout open after the markers; the answer
+        // is already in, so the probe does not wait for the pipe to close.
+        let t = Instant::now();
+        let out = run_probe_with(
+            "/bin/sh",
+            "echo MDR_PROBE_MDR=1; echo MDR_PROBE_NODE=1; echo MDR_PROBE_VERSION=0.16.0; (sleep 5) &",
+            Duration::from_secs(5),
+        );
+        assert!(t.elapsed() < Duration::from_secs(1), "took {:?}", t.elapsed());
+        let probe = startup::parse_probe(&out.expect("output")).expect("markers");
+        assert_eq!(probe.version.as_deref(), Some("0.16.0"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_output_is_bounded() {
+        let out = run_probe_with("/bin/sh", "yes x | head -c 200000; echo MDR_PROBE_MDR=0", Duration::from_secs(5))
+            .unwrap_or_default();
+        assert!(out.len() <= 64 * 1024);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_keeps_the_markers_after_a_flood_of_rc_noise() {
+        let out = run_probe_with(
+            "/bin/sh",
+            "yes x | head -c 200000; echo MDR_PROBE_MDR=0; echo MDR_PROBE_NODE=1",
+            Duration::from_secs(5),
+        )
+        .expect("output");
+        assert!(out.len() <= 64 * 1024);
+        assert!(out.contains("MDR_PROBE_MDR=0") && out.contains("MDR_PROBE_NODE=1"));
+    }
+
+    /// Runs `script` (which prints one background pid) under `shell`, stops
+    /// it, and asserts that the shell's group and that pid are both gone.
+    #[cfg(unix)]
+    fn assert_stop_launcher_kills(command: Command) {
+        use std::io::BufRead;
+        let mut command = command;
+        command.stdout(Stdio::piped());
+        let (l, out) = spawn_reaped(command).unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(out.unwrap()).read_line(&mut line).unwrap();
+        let background: i32 = line.trim().parse().unwrap();
+        stop_launcher(&l, Duration::from_secs(2));
+        let pgid = l.pgid;
+        // Reaps the shell, the group's last trace.
+        drop(l);
+        // Generous: under load the job can take seconds to be reaped after
+        // the hangup; the wait ends as soon as both are gone.
+        wait_until(Duration::from_secs(15), || pid_gone(-pgid) && pid_gone(background));
+        assert!(pid_gone(-pgid), "process group {pgid} still alive");
+        assert!(pid_gone(background), "background job {background} still alive");
+    }
+
+    /// Whether no process has `pid` any more (a zombie still has it).
+    #[cfg(unix)]
+    fn pid_gone(pid: i32) -> bool {
+        // SAFETY: signal 0 only checks whether the process or group exists.
+        let alive = unsafe { libc::kill(pid, 0) } == 0;
+        !alive && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+    }
+
+    #[cfg(unix)]
+    fn wait_until(limit: Duration, done: impl Fn() -> bool) -> bool {
+        let deadline = Instant::now() + limit;
+        while !done() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        done()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_exited_launcher_keeps_its_pid_until_it_is_dropped() {
+        // Until the launcher is reaped its pid, and so its group id, cannot
+        // be reused by another process, so a stop never hits a stranger.
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "exit 3"]);
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        let (l, _) = spawn_reaped(command).unwrap();
+        assert!(l.wait(Duration::from_secs(5)));
+        assert_eq!(l.status(), Some(Some(3)));
+        let pid = l.pgid;
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!pid_gone(pid), "the exited shell was reaped while still a launcher");
+        drop(l);
+        assert!(wait_until(Duration::from_secs(2), || pid_gone(pid)), "never reaped");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn retiring_a_launcher_stops_jobs_its_exited_shell_left_behind() {
+        // zsh keeps its jobs in its own group; this one ignores the hangup
+        // and outlives the shell, which exits at once.
+        use std::io::BufRead;
+        let job = "/bin/sh -c \"trap '' HUP; echo \\$\\$; exec sleep 30\" &";
+        let mut command = shell_command("/bin/zsh", job);
+        command.stdout(Stdio::piped());
+        let (l, out) = spawn_reaped(command).unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(out.unwrap()).read_line(&mut line).unwrap();
+        let job: i32 = line.trim().parse().unwrap();
+        assert!(l.wait(Duration::from_secs(5)), "the shell did not exit");
+        let pgid = l.pgid;
+        let slot = Mutex::new(Some(l));
+        retire_launcher(&slot, Duration::from_millis(400));
+        assert!(slot.lock().unwrap().is_none());
+        let gone = wait_until(Duration::from_secs(3), || pid_gone(job));
+        if !gone {
+            signal_group(pgid, SIGKILL);
+        }
+        assert!(gone, "job {job} left by the exited shell still runs");
+        assert!(wait_until(Duration::from_secs(3), || pid_gone(-pgid)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_finished_launcher_is_reaped_once_its_group_is_empty() {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "exit 0"]);
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        let (l, _) = spawn_reaped(command).unwrap();
+        assert!(l.wait(Duration::from_secs(5)));
+        let pid = l.pgid;
+        let slot = Mutex::new(Some(l));
+        reap_finished_launcher(&slot, group_alive);
+        assert!(slot.lock().unwrap().is_none(), "the finished launcher was kept");
+        assert!(wait_until(Duration::from_secs(2), || pid_gone(pid)), "the exited shell was not reaped");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_launcher_still_running_or_with_live_jobs_is_kept_after_a_success() {
+        // Still running: kept.
+        let mut command = Command::new("/bin/sleep");
+        command.arg("30");
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        let (l, _) = spawn_reaped(command).unwrap();
+        let slot = Mutex::new(Some(l));
+        reap_finished_launcher(&slot, group_alive);
+        assert!(slot.lock().unwrap().is_some());
+        retire_launcher(&slot, Duration::from_millis(200));
+        // Exited, but its group still has a job: kept for a later stop.
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "exit 0"]);
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        let (l, _) = spawn_reaped(command).unwrap();
+        assert!(l.wait(Duration::from_secs(5)));
+        let slot = Mutex::new(Some(l));
+        reap_finished_launcher(&slot, |_| true);
+        assert!(slot.lock().unwrap().is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn quitting_during_a_held_wait_stops_that_launcher() {
+        // The reconcile's launcher sits in its own slot while it waits, so
+        // the quit hook can stop it; the wait then ends and the slot is empty.
+        let mut command = shell_command("/bin/sh", "sleep 30");
+        command.stdout(Stdio::null());
+        let (l, _) = spawn_reaped(command).unwrap();
+        let pgid = l.pgid;
+        let held: &'static Mutex<Option<Launcher>> = Box::leak(Box::new(Mutex::new(None)));
+        let other: &'static Mutex<Option<Launcher>> = Box::leak(Box::new(Mutex::new(None)));
+        let quit = std::thread::spawn(move || {
+            assert!(wait_until(Duration::from_secs(3), || held.lock().unwrap().is_some()));
+            retire_launchers(&[other, held], Duration::from_millis(400));
+        });
+        let t = Instant::now();
+        let exited = hold_launcher_until(held, l, Duration::from_secs(10));
+        quit.join().unwrap();
+        assert!(exited && t.elapsed() < Duration::from_secs(5), "took {:?}", t.elapsed());
+        assert!(held.lock().unwrap().is_none());
+        assert!(wait_until(Duration::from_secs(3), || pid_gone(-pgid)), "launcher group still alive");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn retiring_a_launcher_spares_a_server_in_its_own_session() {
+        // The CLI starts its server detached (its own session, bin/cli.js),
+        // so stopping the launcher at quit leaves it running.
+        use std::io::BufRead;
+        // The detached child prints its pid only once it has its own session.
+        let detach = "/usr/bin/perl -MPOSIX -e 'if (fork() == 0) { POSIX::setsid(); $| = 1; \
+            print qq($$\\n); open STDOUT, q(>/dev/null); sleep 30; exit 0 }'; sleep 30";
+        let mut command = shell_command("/bin/zsh", detach);
+        command.stdout(Stdio::piped());
+        let (l, out) = spawn_reaped(command).unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(out.unwrap()).read_line(&mut line).unwrap();
+        let server: i32 = line.trim().parse().unwrap();
+        let pgid = l.pgid;
+        let slot = Mutex::new(Some(l));
+        retire_launcher(&slot, Duration::from_millis(400));
+        assert!(wait_until(Duration::from_secs(3), || pid_gone(-pgid)), "launcher group still alive");
+        let survived = !pid_gone(server);
+        // SAFETY: the test's own detached process.
+        unsafe {
+            libc::kill(server, libc::SIGKILL);
+        }
+        assert!(survived, "the detached server was stopped with the launcher");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stopping_a_launcher_whose_group_is_empty_sends_nothing() {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "exit 0"]);
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        let (l, _) = spawn_reaped(command).unwrap();
+        assert!(l.wait(Duration::from_secs(5)));
+        let mut sent = vec![];
+        stop_group(l.pgid, Duration::from_millis(200), group_alive, |pgid, signal| sent.push((pgid, signal)));
+        assert_eq!(sent, vec![]);
+    }
+
+    #[test]
+    fn stop_sends_each_signal_only_while_the_group_lives() {
+        // `lives`: how many signals the group survives.
+        let run = |lives: usize| {
+            let sent = std::cell::RefCell::new(vec![]);
+            stop_group(
+                4242,
+                Duration::from_millis(40),
+                |pgid| {
+                    assert_eq!(pgid, 4242);
+                    sent.borrow().len() < lives
+                },
+                |pgid, signal| sent.borrow_mut().push((pgid, signal)),
+            );
+            sent.into_inner().into_iter().map(|(_, s)| s).collect::<Vec<_>>()
+        };
+        assert_eq!(run(0), Vec::<i32>::new());
+        assert_eq!(run(1), vec![SIGHUP]);
+        assert_eq!(run(2), vec![SIGHUP, SIGTERM]);
+        assert_eq!(run(3), vec![SIGHUP, SIGTERM, SIGKILL]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn group_alive_tells_a_live_group_from_a_gone_one() {
+        let mut command = Command::new("/bin/sleep");
+        command.arg("30");
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        let (l, _) = spawn_reaped(command).unwrap();
+        assert!(group_alive(l.pgid));
+        signal_group(l.pgid, SIGKILL);
+        assert!(l.wait(Duration::from_secs(3)));
+        assert!(!group_alive(l.pgid));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_launcher_kills_the_whole_group() {
+        // An interactive bash (/bin/sh here) runs each job in a group of its
+        // own; it still has to go.
+        assert_stop_launcher_kills(shell_command("/bin/sh", "sleep 30 & echo $!; sleep 30; wait"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_launcher_kills_a_job_that_ignores_hup_and_term() {
+        // zsh keeps its jobs in its own group and exits on the hangup at
+        // once; the job outlives it unless the group is killed anyway. The
+        // job prints its pid once its trap is set, so the stop cannot
+        // land before it.
+        let job = "/bin/sh -c \"trap '' HUP TERM; echo \\$\\$; sleep 30\" & sleep 30";
+        assert_stop_launcher_kills(shell_command("/bin/zsh", job));
+    }
+
+    /// Run from a terminal (`npm run app:dev`, the binary, `cargo test`), the
+    /// app has a controlling terminal. An interactive zsh in a background
+    /// group of that terminal stops on SIGTTIN and never runs its command.
+    /// Run alone by shell_runs_under_a_controlling_terminal, which gives this
+    /// test binary a terminal through script(1).
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "run with a controlling terminal by shell_runs_under_a_controlling_terminal"]
+    fn shell_runs_under_a_controlling_terminal_inner() {
+        let mut command = shell_command("/bin/zsh", "echo MDR_SHELL_RAN");
+        command.stdout(Stdio::piped()).stderr(Stdio::null());
+        let (l, out) = spawn_reaped(command).unwrap();
+        let exited = l.wait(Duration::from_secs(5));
+        if !exited {
+            stop_launcher(&l, Duration::from_millis(200));
+        }
+        assert!(exited, "the shell never ran (stopped by the terminal?)");
+        let mut text = String::new();
+        out.unwrap().read_to_string(&mut text).unwrap();
+        assert!(text.contains("MDR_SHELL_RAN"), "{text}");
+        println!("MDR_INNER_PASSED");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn shell_runs_under_a_controlling_terminal() {
+        let exe = std::env::current_exe().unwrap();
+        let out = Command::new("/usr/bin/script")
+            .args(["-q", "/dev/null"])
+            .arg(exe)
+            .args([
+                "tests::shell_runs_under_a_controlling_terminal_inner",
+                "--exact",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.contains("MDR_INNER_PASSED"), "{text}");
+    }
+
+    #[test]
+    fn without_a_launcher_the_poll_still_finds_a_server_started_another_way() {
+        // The shell could not be spawned: no exit to stop on, so the poll
+        // runs on and picks up a server that comes up meanwhile.
+        let mut calls = 0;
+        let found = poll_for_server(None, Duration::from_secs(5), Duration::from_millis(5), |_| {
+            calls += 1;
+            (calls == 40).then_some(6400)
+        });
+        assert_eq!(found, Some(6400));
+    }
+
+    #[test]
+    fn an_early_launcher_failure_ends_the_poll_after_the_grace() {
+        // The real start log (the maintainer's own) must not grow; the line
+        // goes to this test's log instead.
+        let real = std::env::var("HOME")
+            .ok()
+            .map(|h| PathBuf::from(h).join("Library/Logs/mdr/server-start.log"));
+        let real_len = || real.as_ref().and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len());
+        let before = real_len();
+        let dir = std::env::temp_dir().join(format!("mdr-test-start-log-{}", std::process::id()));
+        let log = dir.join("server-start.log");
+        let _ = std::fs::remove_file(&log);
+        TEST_START_LOG.with(|l| *l.borrow_mut() = Some(log.clone()));
+
+        let status = Arc::new(Mutex::new(Some(Some(127))));
+        let t = Instant::now();
+        let found: Option<u16> =
+            poll_for_server(Some(status), Duration::from_secs(30), Duration::from_millis(20), |_| None);
+        assert_eq!(found, None);
+        let took = t.elapsed();
+        assert!(took >= startup::EXIT_GRACE && took < Duration::from_secs(4), "took {took:?}");
+
+        let written = std::fs::read_to_string(&log).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(written.contains("gave up: mdr --no-open exited with 127"), "{written}");
+        if before.is_some() {
+            assert_eq!(real_len(), before, "the real start log was written to");
+        }
+    }
+
+    /// A loopback listener on an ephemeral port that accepts and then, per
+    /// connection, runs `serve` on the stream.
+    fn test_listener(serve: fn(TcpStream)) -> u16 {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                std::thread::spawn(move || serve(stream));
+            }
+        });
+        port
+    }
+
+    #[test]
+    fn a_request_to_a_listener_that_never_answers_ends_by_its_deadline() {
+        let port = test_listener(|_stream| std::thread::sleep(Duration::from_secs(20)));
+        let t = Instant::now();
+        let got = http_request_until(port, "GET", "/api/config", None, t + Duration::from_millis(300));
+        assert_eq!(got, None);
+        assert!(t.elapsed() < Duration::from_millis(600), "took {:?}", t.elapsed());
+    }
+
+    #[test]
+    fn a_request_to_a_listener_that_drips_ends_by_its_deadline() {
+        // One byte at a time, never finishing: a timeout per read would wait
+        // forever.
+        let port = test_listener(|mut stream| {
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\n");
+            for _ in 0..200 {
+                std::thread::sleep(Duration::from_millis(50));
+                if stream.write_all(b"x").is_err() {
+                    return;
+                }
+            }
+        });
+        let t = Instant::now();
+        let got = http_request_until(port, "GET", "/api/config", None, t + Duration::from_millis(400));
+        assert_eq!(got, None);
+        assert!(t.elapsed() < Duration::from_millis(700), "took {:?}", t.elapsed());
+    }
+
+    #[test]
+    fn an_early_exit_during_a_slow_search_still_ends_the_poll_after_the_grace() {
+        // The launcher fails while the search is held up (a listener that
+        // never answers, say); the search gives up at the cutoff it is handed.
+        let status = Arc::new(Mutex::new(None));
+        let exit = status.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            *exit.lock().unwrap() = Some(Some(127));
+        });
+        let t = Instant::now();
+        let found: Option<u16> =
+            poll_for_server(Some(status), Duration::from_secs(8), Duration::from_millis(20), |cutoff| {
+                while Instant::now() < cutoff() {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                None
+            });
+        assert_eq!(found, None);
+        let took = t.elapsed();
+        assert!(took >= startup::EXIT_GRACE && took < Duration::from_secs(4), "took {took:?}");
+    }
+
+    #[test]
+    fn a_server_that_comes_up_inside_the_grace_is_still_used() {
+        let status = Arc::new(Mutex::new(Some(Some(1))));
+        let t = Instant::now();
+        let found = poll_for_server(Some(status), Duration::from_secs(30), Duration::from_millis(20), |_| {
+            (t.elapsed() > Duration::from_secs(1)).then_some(6400)
+        });
+        assert_eq!(found, Some(6400));
+    }
+
+    #[test]
+    fn a_failure_under_a_live_app_skips_the_probe() {
+        let failed = startup::StartState::Error { kind: startup::StartErrorKind::Failed, found: None };
+        assert_eq!(failure_state(true, || panic!("probed")), failed);
+        let missing = startup::Probe { mdr: false, node: true, version: None };
+        assert_eq!(
+            failure_state(false, || Some(missing)),
+            startup::StartState::Error { kind: startup::StartErrorKind::Missing, found: None }
+        );
+    }
+
+    #[test]
+    fn failed_finder_open_is_replayed_with_its_grant() {
+        let q: Mutex<startup::StartQueue<(Option<Target>, bool)>> = Mutex::new(startup::StartQueue::new());
+        let finder = vec![(Some(Target::File("/a.md".into())), true)];
+        startup::run_start(&q, finder, || {}, || None, || {}, |_, _| panic!("no server yet"));
+        let mut got = vec![];
+        startup::run_start(&q, vec![(None, false)], || {}, || Some(1), || panic!("it started"), |port, batch| {
+            assert_eq!(port, 1);
+            got.extend(startup::drop_bare_when_targeted(batch));
+        });
+        assert_eq!(got.len(), 1);
+        assert!(matches!(&got[0], (Some(Target::File(p)), true) if p == "/a.md"));
+    }
+}
+
+/// The loading page's Retry. Only that page may call it: the ACL grants it
+/// to the bundled page alone (capabilities/default.json), and this checks
+/// again. It is refused while an attempt is running (startup::check_retry).
+/// A refusal is an error, so the page restores the error it showed.
+#[tauri::command]
+fn retry_start(app: AppHandle, webview: tauri::Webview) -> Result<(), String> {
+    let dev_url = loading_dev_url(&app);
+    let on_page = webview.url().map(|u| startup::is_bundled_page(&u, dev_url.as_ref())).unwrap_or(false);
+    let running = START_QUEUE.lock().unwrap_or_else(|e| e.into_inner()).is_running();
+    startup::check_retry(on_page, NAVIGATED.load(Ordering::SeqCst), running)?;
+    std::thread::spawn(move || open_targets(&app, vec![(None, false)]));
+    Ok(())
+}
+
+/// Under `tauri dev` the loading page comes from the CLI's own dev server
+/// (build.devUrl, set by the CLI) rather than tauri://localhost. Debug
+/// builds only: a release build trusts the bundled page alone.
+fn loading_dev_url<R: tauri::Runtime>(app: &impl Manager<R>) -> Option<Url> {
+    if cfg!(debug_assertions) && tauri::is_dev() {
+        app.config().build.dev_url.clone()
+    } else {
+        None
+    }
 }
 
 fn main() {
@@ -2323,7 +3416,7 @@ fn main() {
                         notify::ClickTarget::Review(id) => Target::Review(id),
                     };
                     let app = clicks.clone();
-                    std::thread::spawn(move || open_target(&app, Some(target), false));
+                    std::thread::spawn(move || open_targets(&app, vec![(Some(target), false)]));
                 };
                 notify::mac::install(
                     move || present.get_webview_window("main").is_some_and(|w| reader_present(&w)),
@@ -2334,10 +3427,11 @@ fn main() {
             }
             std::thread::spawn(move || {
                 reconcile_server_at_startup();
-                open_target(&handle, None, false);
+                open_targets(&handle, vec![(None, false)]);
             });
             Ok(())
         })
+        .invoke_handler(tauri::generate_handler![retry_start])
         .on_menu_event(|app, event| {
             #[cfg(target_os = "macos")]
             handle_menu(app, event.id().as_ref());
@@ -2346,11 +3440,11 @@ fn main() {
         })
         .on_window_event(|window, event| {
             // A drop of files on the window is a user gesture, like a Finder
-            // open, so it grants access the same way (see open_target).
+            // open, so it grants access the same way (see deliver).
             if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
                 if let Some(target) = drop_target(paths) {
                     let app = window.app_handle().clone();
-                    std::thread::spawn(move || open_target(&app, Some(target), true));
+                    std::thread::spawn(move || open_targets(&app, vec![(Some(target), true)]));
                 }
             }
             // Mac convention: closing the window (Shift-Cmd-W, or Cmd-W
@@ -2378,18 +3472,15 @@ fn main() {
             #[cfg(any(target_os = "macos", target_os = "ios"))]
             RunEvent::Opened { urls } => {
                 // Multi-file Finder opens arrive as one batch here and open
-                // one at a time, in order. On a cold launch the first one
-                // navigates the window to the app; the rest are held until
-                // that page has loaded (PendingOpens) and then wait for the
-                // SPA's hook (build_open_script), so every file opens as a
-                // tab and the last one is active.
+                // one at a time, in order, after one start attempt. On a
+                // cold launch the first one navigates the window to the app;
+                // the rest are held until that page has loaded (PendingOpens)
+                // and then wait for the SPA's hook (build_open_script), so
+                // every file opens as a tab and the last one is active.
                 let app = app.clone();
                 std::thread::spawn(move || {
-                    for url in urls {
-                        let grant = url.scheme() == "file";
-                        let target = target_from_url(&url);
-                        open_target(&app, target, grant);
-                    }
+                    let items = urls.iter().map(|u| (target_from_url(u), u.scheme() == "file")).collect();
+                    open_targets(&app, items);
                 });
             }
             #[cfg(target_os = "macos")]
@@ -2397,20 +3488,22 @@ fn main() {
                 if let Some(win) = app.get_webview_window("main") {
                     let _ = win.show();
                     let _ = win.set_focus();
-                    if !NAVIGATED.load(Ordering::SeqCst) {
-                        let _ = win.eval("document.body.classList.remove('error')");
-                    }
                     // Always re-ensure on Dock click: retries the server
                     // when we are stuck on the loading/error page, and
                     // revives one that died out from under a live SPA.
                     // No-op focus when everything is healthy.
                     let app = app.clone();
-                    std::thread::spawn(move || open_target(&app, None, false));
+                    std::thread::spawn(move || open_targets(&app, vec![(None, false)]));
                 } else {
                     let app = app.clone();
-                    std::thread::spawn(move || open_target(&app, None, false));
+                    std::thread::spawn(move || open_targets(&app, vec![(None, false)]));
                 }
             }
+            // A launcher still running at quit (a start attempt's, or the
+            // launch-time reconcile's), or jobs it left in its group, go with
+            // the app. The server the CLI started runs in a session of its
+            // own and keeps running.
+            RunEvent::Exit => retire_launchers(&[&LAUNCHER, &RECONCILE_LAUNCHER], Duration::from_secs(1)),
             _ => {}
         });
 }
