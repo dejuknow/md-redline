@@ -58,6 +58,8 @@ const sanitizeSchema = {
       ...(defaultSchema.attributes?.a || []),
       'dataMdrLocalMd',
       'dataMdrFragment',
+      'dataMdrLine',
+      'dataMdrLocalOther',
       'target',
       'rel',
     ],

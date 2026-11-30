@@ -18,6 +18,8 @@ export function sanitizeRenderedMarkdown(html: string): string {
       'data-comment-ids',
       'data-mdr-local-md',
       'data-mdr-fragment',
+      'data-mdr-line',
+      'data-mdr-local-other',
       // Blocks carry the markdown offsets they came from, which Copy as
       // Markdown slices by. Listed rather than left to DOMPurify's
       // ALLOW_DATA_ATTR default, so the allowlist states the dependency.
