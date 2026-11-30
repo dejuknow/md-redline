@@ -203,10 +203,10 @@ declare global {
 
 /** Where a click away from an open composer sets its draft aside. */
 const READING_AREA_SELECTOR =
-  '[data-doc-page-surface], [data-comments-rail], [data-comments-drawer]';
+  '[data-doc-page-surface], [data-comments-rail], [data-comments-drawer] aside';
 /** Presses that act on their own click, which a set-aside would swallow. */
 const CLICK_TARGET_SELECTOR =
-  'a, button, input, textarea, select, label, summary, mark, [role="button"], [role="link"], [contenteditable="true"]';
+  'a, button, input, textarea, select, label, summary, mark, [role="button"], [role="link"], [contenteditable="true"], [data-comment-ids], [data-draft-ids], .mermaid-comment-highlight, .mermaid-comment-draft';
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/.test(navigator.userAgent);
 const modKey = isMac ? '\u2318' : 'Ctrl';
 const prevTabShortcut = isMac ? '\u2318\u21e7[' : 'Ctrl+Shift+[';
@@ -1108,7 +1108,7 @@ export default function App() {
   // selection over an open composer keeps its text as a draft and takes over.
   const replaceLockedRef = useRef<((next: SelectionInfo) => boolean) | null>(null);
   // Likewise: a plain click away from an open composer sets its draft aside.
-  const clickAwayLockedRef = useRef<((target: Element | null) => void) | null>(null);
+  const clickAwayLockedRef = useRef<((event: MouseEvent) => void) | null>(null);
   const {
     selection,
     pendingSelection,
@@ -2117,8 +2117,16 @@ export default function App() {
   // return (#196).
   const composerHasDraft = draftSession.editingId !== null;
   clickAwayLockedRef.current = composerHasDraft
-    ? (target) => {
+    ? (event) => {
+        const target = event.target as HTMLElement | null;
         if (!target?.closest?.(READING_AREA_SELECTOR)) return;
+        // A press on a scrollbar lands on the scrolling element itself, past
+        // its content box.
+        if (
+          (target.clientWidth > 0 && event.offsetX >= target.clientWidth) ||
+          (target.clientHeight > 0 && event.offsetY >= target.clientHeight)
+        )
+          return;
         // Not a press on something that acts on its own click (a link, a
         // button, a comment or draft highlight): setting aside repaints the
         // page before the click arrives, which would swallow it.

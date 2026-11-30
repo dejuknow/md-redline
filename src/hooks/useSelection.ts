@@ -62,13 +62,15 @@ export function useSelection(
      */
     replaceLocked?: React.RefObject<((next: SelectionInfo) => boolean) | null>;
     /**
-     * Told when a plain click (one that selects nothing) lands outside the
-     * comment form while the selection is locked: the reader clicked away
-     * from an open composer. The caller decides what that means, such as
-     * setting a typed comment aside. Not for a press on the selection itself,
-     * which is how its context menu opens.
+     * Told when a plain primary click (one that selects nothing, started and
+     * ended outside the comment form) lands while the selection is locked:
+     * the reader clicked away from an open composer. The caller decides what
+     * that means, such as setting a typed comment aside. Not for a press on
+     * the selection itself (how its context menu opens), a right or middle
+     * click, a drag that began in the form, or a press that left text
+     * selected anywhere (copying from a comment card).
      */
-    clickAwayLocked?: React.RefObject<((target: Element | null) => void) | null>;
+    clickAwayLocked?: React.RefObject<((event: MouseEvent) => void) | null>;
   },
 ) {
   const replaceLockedRef = options?.replaceLocked;
@@ -306,8 +308,13 @@ export function useSelection(
       // replaceLocked arrives unlocked.
       if (lockedRef.current && !info) {
         // A click away from an open composer rather than a new selection.
-        if (replacing && !(e.target as Element)?.closest?.(SELECTION_MARK_SELECTOR)) {
-          clickAwayLockedRef?.current?.(e.target as Element | null);
+        const plainClick =
+          e.button === 0 &&
+          !isSecondaryClick(e) &&
+          !pointerInPreserved &&
+          window.getSelection()?.isCollapsed !== false;
+        if (replacing && plainClick && !(e.target as Element)?.closest?.(SELECTION_MARK_SELECTOR)) {
+          clickAwayLockedRef?.current?.(e);
         }
         return;
       }
