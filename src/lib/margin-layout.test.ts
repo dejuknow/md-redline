@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { resolveCollisions, MAX_LIFT, type MarginEntry } from './margin-layout';
+import { resolveCollisions, MAX_LIFT, COMPOSER_SLOT_ID, type MarginEntry } from './margin-layout';
 
 function entry(id: string, anchorTop: number | null, height = 100): MarginEntry {
   return { id, anchorTop, height };
@@ -145,5 +145,71 @@ describe('resolveCollisions', () => {
     expect(tops.get('c')).toBe(320); // pushed down past its 260 pin
     assertNoOverlap(entries, tops);
     assertLiftCapped(entries, tops);
+  });
+
+  describe('pinned composer slot', () => {
+    const opts = { pinnedId: COMPOSER_SLOT_ID };
+
+    it('pins the slot over an active comment', () => {
+      const entries = [entry('c', 300), entry(COMPOSER_SLOT_ID, 300, 160)];
+      const tops = resolveCollisions(entries, 'c', 8, opts);
+      expect(tops.get(COMPOSER_SLOT_ID)).toBe(300);
+      assertNoOverlap(entries, tops);
+    });
+
+    it('puts the slot first among equal anchors', () => {
+      const entries = [entry('a', 400), entry('b', 400), entry(COMPOSER_SLOT_ID, 400, 160)];
+      const tops = resolveCollisions(entries, null, 8, opts);
+      expect(tops.get(COMPOSER_SLOT_ID)).toBe(400);
+      expect(tops.get('a')!).toBeGreaterThan(400);
+      expect(tops.get('b')!).toBeGreaterThan(400);
+      assertNoOverlap(entries, tops);
+    });
+
+    it('pins the slot past MAX_LIFT', () => {
+      const entries = [
+        entry('a', 380, 120),
+        entry('b', 390, 120),
+        entry('c', 399, 120),
+        entry(COMPOSER_SLOT_ID, 400, 160),
+      ];
+      const tops = resolveCollisions(entries, null, 8, opts);
+      expect(tops.get(COMPOSER_SLOT_ID)).toBe(400);
+      for (const id of ['a', 'b', 'c']) {
+        expect(tops.get(id)! + 120 + 8).toBeLessThanOrEqual(400);
+      }
+      const lifted = entries.filter(
+        (e) => e.id !== COMPOSER_SLOT_ID && e.anchorTop! - tops.get(e.id)! > MAX_LIFT,
+      );
+      expect(lifted.length).toBeGreaterThanOrEqual(1);
+      assertNoOverlap(entries, tops);
+    });
+
+    it('stacks from the floor when the cards cannot fit above the pin', () => {
+      const entries = [
+        entry('o', null, 100),
+        entry('a', 120, 120),
+        entry('b', 129, 120),
+        entry(COMPOSER_SLOT_ID, 130, 160),
+      ];
+      const tops = resolveCollisions(entries, null, 8, opts);
+      expect(tops.get('o')).toBe(0);
+      expect(tops.get('a')).toBe(108);
+      expect(tops.get(COMPOSER_SLOT_ID)).toBe(100 + 8 + 2 * (120 + 8));
+      assertNoOverlap(entries, tops);
+    });
+
+    it("no pinnedId keeps today's layout", () => {
+      const fixtures: Array<[MarginEntry[], string | null]> = [
+        [[entry('o', null, 60), entry('a', 200), entry('b', 250), entry('c', 260)], 'c'],
+        [[entry('a', 100), entry('b', 120), entry('c', 140)], null],
+        [[entry('a', 100), entry('b', 120), entry('c', 140)], 'b'],
+      ];
+      for (const [es, active] of fixtures) {
+        const base = resolveCollisions(es, active);
+        expect(resolveCollisions(es, active, 8, undefined)).toEqual(base);
+        expect(resolveCollisions(es, active, 8, { pinnedId: null })).toEqual(base);
+      }
+    });
   });
 });

@@ -8,6 +8,9 @@ export interface MarginEntry {
 
 export const MARGIN_GAP = 8;
 
+/** Entry id of the comment-box slot when it takes part in the layout. */
+export const COMPOSER_SLOT_ID = 'composer';
+
 /**
  * Max distance (px) a non-active card may be lifted above its own anchor
  * by the active card's pin. Past the cap the pinned card moves down by
@@ -25,19 +28,33 @@ export const MAX_LIFT = 96;
  * upward toward the orphan-block floor (capped at MAX_LIFT above each card's
  * own anchor). When they cannot free enough room, the active card shifts down
  * by exactly the residual overflow instead. No two cards ever overlap.
+ *
+ * With options.pinnedId naming an anchored entry (the composer slot), that
+ * entry is pinned instead of activeId. It sorts first among equal anchors and
+ * cards above it lift without the MAX_LIFT cap, but never above the orphan
+ * floor: when they cannot all fit, they stack from the floor and the slot sits
+ * directly below them.
  */
 export function resolveCollisions(
   entries: MarginEntry[],
   activeId: string | null,
   gap: number = MARGIN_GAP,
+  options?: { pinnedId?: string | null },
 ): Map<string, number> {
   const tops = new Map<string, number>();
+
+  const slotId = options?.pinnedId ?? null;
+  const hasSlot = slotId !== null && entries.some((e) => e.id === slotId && e.anchorTop !== null);
 
   const orphans = entries.filter((e) => e.anchorTop === null);
   const anchored = entries
     .filter((e): e is MarginEntry & { anchorTop: number } => e.anchorTop !== null)
     .slice()
-    .sort((a, b) => a.anchorTop - b.anchorTop); // stable sort keeps array order on ties
+    .sort(
+      (a, b) =>
+        a.anchorTop - b.anchorTop ||
+        (hasSlot ? Number(b.id === slotId) - Number(a.id === slotId) : 0),
+    ); // stable sort keeps array order on ties
 
   let cursor = 0;
   for (const o of orphans) {
@@ -59,7 +76,9 @@ export function resolveCollisions(
   // tops walking up, then floor and stacking enforcement walking down). When
   // they cannot free enough room, the active card shifts down by exactly the
   // residual overflow. No two cards ever overlap.
-  const idx = activeId ? anchored.findIndex((e) => e.id === activeId) : -1;
+  const pinId = hasSlot ? slotId : activeId;
+  const maxLift = hasSlot ? Infinity : MAX_LIFT;
+  const idx = pinId ? anchored.findIndex((e) => e.id === pinId) : -1;
   if (idx >= 0) {
     const active = anchored[idx];
     const pinned = Math.max(active.anchorTop, floor);
@@ -70,7 +89,7 @@ export function resolveCollisions(
     let nextTop = pinned;
     for (let i = idx - 1; i >= 0; i--) {
       const ideal = Math.min(anchored[i].anchorTop, nextTop - anchored[i].height - gap);
-      desired[i] = Math.max(ideal, anchored[i].anchorTop - MAX_LIFT);
+      desired[i] = Math.max(ideal, anchored[i].anchorTop - maxLift);
       nextTop = desired[i];
     }
 
