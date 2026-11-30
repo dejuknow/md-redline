@@ -26,6 +26,7 @@ import {
   findNewReplyIds,
   parseComments,
 } from './lib/comment-parser';
+import { findLinkJumpBlock, type LocalLinkTarget } from './lib/source-jump';
 import { findHiddenHtmlComments } from './markdown/pipeline';
 import { getEffectiveStatus } from './types';
 import type { SelectionInfo } from './types';
@@ -102,7 +103,7 @@ import {
   rangeFromPaintedSelection,
   resolveSelectionMarkdown,
 } from './lib/copy-as-markdown';
-import { getParentDir } from './lib/path-utils';
+import { getParentDir, getPathBasename } from './lib/path-utils';
 import { useReviewSession, findActiveSessionForFile } from './hooks/useReviewSession';
 import { useOpenAddedReviewFiles } from './hooks/useOpenAddedReviewFiles';
 import { ReviewBanner, type ShownReview } from './components/ReviewBanner';
@@ -133,6 +134,9 @@ import {
 
 /** How long a notification click waits for its thread to load (#244). */
 const PENDING_THREAD_MS = 10_000;
+
+/** How long a link to a line or heading waits for its file to load. */
+const PENDING_LINK_JUMP_MS = 10_000;
 
 /** Shared empty result for the "no replies arrived" case. */
 const NO_REPLY_IDS: ReadonlySet<string> = new Set<string>();
@@ -230,16 +234,30 @@ export default function App() {
     ((path: string, priorContent: string, content: string, mtime?: number) => string) | null
   >(null);
   const migrateUnreadPathRef = useRef<((fromPath: string, toPath: string) => void) | null>(null);
+  // Where a link into a Markdown file asked to land (`notes.md:120`, `#setup`),
+  // held until that file is the active tab with its body on screen. Dropped
+  // after PENDING_LINK_JUMP_MS, so a file that never loads cannot pull the
+  // reader somewhere later. Declared up here so a path the load resolves
+  // differently (a symlink) carries the jump with it.
+  const pendingLinkJumpRef = useRef<{
+    file: string;
+    target: LocalLinkTarget;
+    behavior: ScrollBehavior;
+    until: number;
+    /** Set once the file has been the active tab: leaving it after that
+     *  abandons the jump, so a later visit restores as usual. */
+    arrived?: boolean;
+  } | null>(null);
   const onReloadedContent = useCallback(
     (path: string, priorContent: string, content: string, mtime?: number) =>
       applyExternalContentRef.current?.(path, priorContent, content, mtime) ?? content,
     [],
   );
-  const onPathResolved = useCallback(
-    (requestedPath: string, loadedPath: string) =>
-      migrateUnreadPathRef.current?.(requestedPath, loadedPath),
-    [],
-  );
+  const onPathResolved = useCallback((requestedPath: string, loadedPath: string) => {
+    const jump = pendingLinkJumpRef.current;
+    if (jump?.file === requestedPath) pendingLinkJumpRef.current = { ...jump, file: loadedPath };
+    migrateUnreadPathRef.current?.(requestedPath, loadedPath);
+  }, []);
   const {
     tabs,
     activeFilePath,
@@ -2023,14 +2041,61 @@ export default function App() {
       containerRef.current?.querySelector('mark[data-search-active]') != null,
     [showSearch, searchQuery],
   );
+  // The block a pending link jump lands on in the document now on screen, or
+  // null when there is no live jump for it or nothing to land on. Read both
+  // by the restore, which hands its scroll over only to a jump that will make
+  // one, and by the jump itself. The viewer writes its HTML and heading ids in
+  // its own layout effect, so both reads see the arriving document.
+  const resolveLinkJump = useCallback((): Element | null => {
+    const pending = pendingLinkJumpRef.current;
+    if (!pending || Date.now() > pending.until || pending.file !== activeFilePath) return null;
+    // Links are clicked in the rendered view, and the view mode is shared by
+    // every tab, so the jump arrives there too. The diff (readingView null)
+    // lays out neither view's text and gets no jump.
+    if (readingView !== 'rendered') return null;
+    const blocks = getViewerBlocks();
+    if (!blocks) return null;
+    const el = findLinkJumpBlock(
+      blocks,
+      pending.target,
+      rawMarkdownRef.current ?? '',
+      cleanMarkdownRef.current,
+    );
+    // A block with no box (inside a closed <details>) is nowhere to land.
+    return el && el.getClientRects().length > 0 ? el : null;
+  }, [activeFilePath, readingView, getViewerBlocks]);
+  // A link that lands somewhere in the arriving document takes the scroll the
+  // restore would have made. One with nowhere to land leaves the restore be.
+  const restoreYields = useCallback(
+    () => searchHoldsScroll() || resolveLinkJump() !== null,
+    [searchHoldsScroll, resolveLinkJump],
+  );
   const captureReadingPosition = useScrollMemory({
     containerRef,
     getBlocks: getViewerBlocks,
     activeFilePath,
     view: readingView,
     rendered: activeBodyShown,
-    restoreYields: searchHoldsScroll,
+    restoreYields,
   });
+
+  // Land a rendered block below the floating section breadcrumb rather than
+  // under it: the pill covers the top of the document once scrolled.
+  const scrollRenderedToBlock = useCallback(
+    (el: Element, behavior: ScrollBehavior) => {
+      const container = containerRef.current;
+      if (!container) return;
+      const top =
+        el.getBoundingClientRect().top -
+        container.getBoundingClientRect().top +
+        container.scrollTop;
+      // The breadcrumb only floats over a rail-capable view; elsewhere only
+      // the headings' own 16px margin applies.
+      const offset = railCapable ? HEADING_JUMP_OFFSET : 16;
+      container.scrollTo({ top: Math.max(0, top - offset), behavior });
+    },
+    [railCapable],
+  );
 
   const handleHeadingNavigate = useCallback(
     (id: string) => {
@@ -2043,21 +2108,72 @@ export default function App() {
         return;
       }
 
-      const container = containerRef.current;
-      const el = container?.querySelector(`#${CSS.escape(id)}`);
-      if (!container || !el) return;
-      // Land the heading below the floating section breadcrumb rather than
-      // under it: the pill covers the top of the document once scrolled.
-      const top =
-        el.getBoundingClientRect().top -
-        container.getBoundingClientRect().top +
-        container.scrollTop;
-      // The breadcrumb only floats over a rail-capable view; elsewhere only
-      // the headings' own 16px margin applies.
-      const offset = railCapable ? HEADING_JUMP_OFFSET : 16;
-      container.scrollTo({ top: Math.max(0, top - offset), behavior: 'smooth' });
+      const el = containerRef.current?.querySelector(`#${CSS.escape(id)}`);
+      if (el) scrollRenderedToBlock(el, 'smooth');
     },
-    [setActiveHeadingId, viewMode, railCapable, scrollSpyRafRef, spyDisabledRef],
+    [setActiveHeadingId, viewMode, scrollRenderedToBlock, scrollSpyRafRef, spyDisabledRef],
+  );
+
+  // A link to a Markdown file opens it in a tab and, when the link names a
+  // line (`notes.md:120`, `#L120`) or a heading (`#setup`), lands there once
+  // the file is on screen.
+  const [pendingLinkJumpToken, setPendingLinkJumpToken] = useState(0);
+  const handleLocalLinkClick = useCallback(
+    (path: string, target: LocalLinkTarget) => {
+      // Any link click replaces a jump still waiting from an earlier one.
+      pendingLinkJumpRef.current = null;
+      if (target.line !== undefined || target.fragment) {
+        pendingLinkJumpRef.current = {
+          file: path,
+          target,
+          // Within the document the reader watches it move; arriving in
+          // another, an animated scroll from the top would only delay them.
+          behavior: path === activeFilePath ? 'smooth' : 'instant',
+          until: Date.now() + PENDING_LINK_JUMP_MS,
+        };
+        setPendingLinkJumpToken((n) => n + 1);
+      }
+      openTab(path);
+    },
+    [activeFilePath, openTab],
+  );
+  useEffect(() => {
+    const pending = pendingLinkJumpRef.current;
+    if (!pending) return;
+    if (Date.now() > pending.until) {
+      pendingLinkJumpRef.current = null;
+      return;
+    }
+    if (activeFilePath !== pending.file) {
+      // The reader went elsewhere after the file opened: the jump is theirs
+      // no longer, and the file's next visit restores as any other.
+      if (pending.arrived) pendingLinkJumpRef.current = null;
+      return;
+    }
+    pending.arrived = true;
+    // Wait for the body, and for the rendered view: a link clicked in the
+    // diff opens a tab whose first commit may still show the diff.
+    if (!activeBodyShown || readingView !== 'rendered') return;
+    const el = resolveLinkJump();
+    pendingLinkJumpRef.current = null;
+    if (el) scrollRenderedToBlock(el, pending.behavior);
+  }, [
+    pendingLinkJumpToken,
+    activeFilePath,
+    activeBodyShown,
+    readingView,
+    html,
+    resolveLinkJump,
+    scrollRenderedToBlock,
+  ]);
+
+  const handleUnsupportedLocalLink = useCallback(
+    (path: string) =>
+      showToast(
+        `md-redline opens .md files only, so it can't open ${getPathBasename(path) || path}.`,
+        'info',
+      ),
+    [showToast],
   );
 
   const breadcrumbChain = useMemo(
@@ -4546,6 +4662,9 @@ export default function App() {
                                       diffLines={diffLines}
                                       keepLineBreaks={settings.keepLineBreaks}
                                       renderHtmlComments={settings.renderHtmlComments}
+                                      filePath={activeFilePath ?? undefined}
+                                      onLocalLinkClick={handleLocalLinkClick}
+                                      onUnsupportedLocalLink={handleUnsupportedLocalLink}
                                       hiddenCommentPrefixes={enabledHiddenCommentPrefixes}
                                     />
                                   ) : (
@@ -4569,9 +4688,8 @@ export default function App() {
                                         selectionText={paintedSelection?.text ?? null}
                                         selectionOffset={paintedSelection?.offset ?? null}
                                         onHighlightClick={handleHighlightClickWithPopover}
-                                        // Fragment arg is intentionally ignored in v1; openTab
-                                        // takes only the path. See spec §3 non-goals.
-                                        onLocalLinkClick={openTab}
+                                        onLocalLinkClick={handleLocalLinkClick}
+                                        onUnsupportedLocalLink={handleUnsupportedLocalLink}
                                         onContextMenu={handleViewerContextMenuUnlessOverlay}
                                         searchQuery={showSearch ? searchQuery : undefined}
                                         searchActiveIndex={activeSearchIndex}

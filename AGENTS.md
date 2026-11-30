@@ -2559,6 +2559,56 @@ App derives "an overlay is open"
 once (`overlayOpen`) for both this reveal and the Escape guard that keeps a
 selection when Escape closes an overlay (#100).
 
+### Links to local files
+
+`rewriteLocalUrls` (`src/markdown/rewriteLocalUrls.ts`) rewrites every link to a
+local path, relative or absolute, to `href="#"`: left as written, the browser
+resolves the path against the app's own origin and the server answers it with
+the app, so the click reloads md-redline. A link to a `.md` file carries
+`data-mdr-local-md` (the absolute path) and opens it in a tab
+(`handleLocalLinkClick`). Any other local path (a script, an image, a folder)
+carries `data-mdr-local-other` and its click shows a toast ("md-redline opens
+.md files only"). A query-only link (`?tab=2`), one to the app root
+(`/?file=...`), and a relative link with no file to resolve it against are
+left as written. The href is classified as the browser trims it
+(`browserTrimUrl`), so ` //host/a.txt` stays an external link, and the
+`data-mdr-*` attributes raw HTML writes itself are dropped before the rewrite,
+since sanitize allows them for the rewriter's sake. The rendered view and the
+rendered diff (`RenderedDiffView`, which renders with the document's path)
+share the click handling (`handleLocalLinkClick` in `src/lib/source-jump.ts`).
+
+A `.md` link can name a place in the file. `classifyUrl` reads an editor-style
+line suffix (`notes.md:120`, `notes.md:120:5`, the column ignored; this is how
+agents write file links, and without the strip `notes.md:` would read as a URL
+scheme) or a GitHub-style line fragment (`#L120`, `#L120C5`, `#L120-L130`)
+into `data-mdr-line`; any other fragment travels as `data-mdr-fragment`, a
+heading id. The click opens the tab and parks the target in
+`pendingLinkJumpRef` until that file is active with its body shown. Another
+link click replaces it, leaving the file after it became active abandons it,
+and it is dropped after `PENDING_LINK_JUMP_MS`; it moves with the tab across
+`onPathResolved` when the load resolves the path differently.
+`resolveLinkJump` (over `findLinkJumpBlock`) then finds the block: a line
+counts the file as saved, comment markers included, so it goes raw line to raw
+offset (`lineStartOffset`), to the marker-free offset (`rawToCleanOffset`), to
+the innermost rendered block whose `data-src-start`/`data-src-end` span holds
+it (`findBlockAtOffset` in `src/lib/source-jump.ts`; a gap between blocks takes
+the next one). A line in the frontmatter lands on the frontmatter box (a
+leading byte-order mark allowed for), and a line in a Mermaid block on its
+diagram or error box, which keeps the replaced `<pre>`'s span as
+`data-jump-start`/`data-jump-end` (not `data-src-*`, which would change what
+Copy as Markdown slices). A heading fragment is decoded and tried as written,
+then slugified (`#Setup` finds `setup`), but never as slugify's `heading`
+placeholder for text it strips to nothing; a heading wins over raw HTML that
+reuses its id. A block with no box (inside a closed `<details>`) counts as
+nowhere to land. The block lands below the section breadcrumb like an outline
+jump, instantly on arrival and smoothly within the same document. The reading
+position restore yields to the jump only when the jump resolves to a block, so
+a link whose heading is gone opens the file where the reader left it. Jumps
+land only in the rendered view (links are clicked there and the view mode is
+shared by every tab). While the diff shows, the jump waits for the rendered
+view (a link clicked in the diff opens a tab whose first commit may still show
+it), within the same time limit.
+
 ### Handoff button
 
 `src/components/HandOffButton.tsx` (last in the tab strip's controls, hidden while the
