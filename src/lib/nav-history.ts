@@ -4,16 +4,20 @@
  * tabs, as an editor's Go Back is, so Back after a link into another file
  * returns to the tab and the place the link was clicked from.
  *
- * Two stacks, as a browser's: a jump pushes where the reader was onto Back and
- * clears Forward; Back pops its top and pushes where the reader was onto
- * Forward, and Forward the reverse. Each entry is where the reader was at the
- * moment they left, so Forward returns to where they had scrolled to, not to
- * where the jump first put them.
+ * The history is the browser's own (useNavHistory adds an entry per jump), so
+ * every Back reaches it: the toolbar, a trackpad swipe, a mouse's gesture
+ * buttons, as well as md-redline's own keys. This module is the model of
+ * those entries: one place per entry, and which entry the page is on.
+ *
+ * An entry's place is where the reader was when they left it, written when
+ * they leave (`leaveNavEntry`), so Back returns to where they had scrolled to,
+ * not to where the jump first put them. The entry the page is on has no place
+ * until then.
  *
  * Stepping (the next search match, the next comment) is a run of jumps the
- * reader makes in one go. A run of steps of the same kind in one file keeps
- * only the place it started from, so one Back leaves the whole run instead of
- * walking it backwards a match at a time.
+ * reader makes in one go. A run of steps of the same kind in one file adds
+ * one entry, so one Back leaves the whole run instead of walking it backwards
+ * a match at a time.
  */
 
 import type { ViewportAnchor } from './viewport-anchor';
@@ -34,60 +38,67 @@ export interface NavLocation {
 export type NavStepKind = 'search' | 'comment-step';
 
 export interface NavHistory {
-  readonly back: readonly NavLocation[];
-  readonly forward: readonly NavLocation[];
+  /** One per browser history entry this page added, in order. Null for an
+   *  entry not left yet (the one the page is on, as a rule). */
+  readonly entries: readonly (NavLocation | null)[];
+  /** The entry the page is on. */
+  readonly index: number;
   /** The run of steps the last recorded jump belongs to, if it was a step. */
   readonly run: { readonly kind: NavStepKind; readonly path: string } | null;
 }
 
-export const EMPTY_NAV_HISTORY: NavHistory = { back: [], forward: [], run: null };
+export const EMPTY_NAV_HISTORY: NavHistory = { entries: [null], index: 0, run: null };
 
 /** Ends a run of steps (the find bar closed), so the next step starts one. */
 export function endNavRun(history: NavHistory): NavHistory {
   return history.run ? { ...history, run: null } : history;
 }
 
-/** Entries kept on each stack; older ones are dropped. */
-export const NAV_HISTORY_LIMIT = 50;
-
-/** Two places the reader could not tell apart: the same document and view,
- *  offsets within `near` pixels (by default the subpixel a scroll can land
- *  on). */
-function samePlace(a: NavLocation, b: NavLocation, near = 2): boolean {
-  return a.path === b.path && a.view === b.view && Math.abs(a.top - b.top) < near;
-}
-
-function pushCapped(stack: readonly NavLocation[], loc: NavLocation): NavLocation[] {
-  const top = stack[stack.length - 1];
-  if (top && samePlace(top, loc)) return [...stack];
-  const next = [...stack, loc];
-  return next.length > NAV_HISTORY_LIMIT ? next.slice(next.length - NAV_HISTORY_LIMIT) : next;
-}
-
-/** Records a jump about to leave `from`. `step` marks it as one of a run. */
+/**
+ * Records a jump about to leave `from`. Returns the history after it, and
+ * whether it adds an entry (the caller pushes one onto the browser's
+ * history). Every entry past the one the page is on goes, as a browser drops
+ * its Forward entries on a new navigation.
+ */
 export function recordNavJump(
   history: NavHistory,
   from: NavLocation,
   step?: NavStepKind,
-): NavHistory {
+): { history: NavHistory; push: boolean } {
   const run = step ? { kind: step, path: from.path } : null;
   const continuesRun =
     run !== null &&
     history.run !== null &&
     history.run.kind === run.kind &&
     history.run.path === run.path;
-  // A step that continues a run adds nothing to go back to. Any other jump
-  // starts a new path, so Forward goes, even when its origin is the place
-  // Back already holds.
-  if (continuesRun) return { ...history, run };
-  return { back: pushCapped(history.back, from), forward: [], run };
+  if (continuesRun) return { history: { ...history, run }, push: false };
+  const entries = history.entries.slice(0, history.index + 1);
+  entries[history.index] = from;
+  entries.push(null);
+  return { history: { entries, index: history.index + 1, run }, push: true };
+}
+
+/** Writes where the reader is into the entry the page is on, as they leave it. */
+export function leaveNavEntry(history: NavHistory, here: NavLocation | null): NavHistory {
+  if (!here) return history;
+  const entries = [...history.entries];
+  entries[history.index] = here;
+  return { ...history, entries };
+}
+
+/** Puts the page on entry `index`, which may lie past the entries known
+ *  (marked by a page whose saved history was lost): those have no place. Any
+ *  move ends a run. */
+export function arriveAtNavEntry(history: NavHistory, index: number): NavHistory {
+  if (index < history.entries.length) return { ...history, index, run: null };
+  const entries = [...history.entries];
+  while (entries.length <= index) entries.push(null);
+  return { entries, index, run: null };
 }
 
 /** Whether going to `target` from `current` would show the reader nothing
- *  new. Such entries are passed over and dropped. */
+ *  new. Such entries are passed over. */
 export type NavGoesNowhere = (target: NavLocation, current: NavLocation) => boolean;
-
-const sameSpot: NavGoesNowhere = (target, current) => samePlace(target, current);
 
 /**
  * In the same document, passes over a place within `near` pixels of the
@@ -107,50 +118,77 @@ export function goesNowhereWithin(
       Math.abs(landingTop(target) - current.top) < near);
 }
 
-function travel(
-  from: readonly NavLocation[],
-  to: readonly NavLocation[],
+/**
+ * The nearest entry from `from` in direction `dir` (-1 Back, 1 Forward) that
+ * would show the reader something, or null. With no `current` (every tab
+ * closed), any entry with a place will do.
+ */
+export function nextNavEntry(
+  history: NavHistory,
+  from: number,
+  dir: -1 | 1,
   current: NavLocation | null,
   goesNowhere: NavGoesNowhere,
-): { from: NavLocation[]; to: NavLocation[]; target: NavLocation } | null {
-  const rest = [...from];
-  let target = rest.pop();
-  // An entry the reader already stands at, or one that would barely move the
-  // page (a comment card clicked beside its own highlight), would make the
-  // key look dead.
-  while (target && current && goesNowhere(target, current)) target = rest.pop();
-  if (!target) return null;
-  // With no document open (every tab closed) there is no place to come back
-  // to, but the history is still there to go to.
-  return { from: rest, to: current ? pushCapped(to, current) : [...to], target };
+): number | null {
+  for (let i = from + dir; i >= 0 && i < history.entries.length; i += dir) {
+    const entry = history.entries[i];
+    if (entry && !(current && goesNowhere(entry, current))) return i;
+  }
+  return null;
 }
 
-/** Where Back goes from `current` (null with no document open), and the
- *  history after it; null with nowhere to go. Entries `goesNowhere` picks out
- *  are passed over (by default only the place the reader is at). */
-export function navBack(
-  history: NavHistory,
-  current: NavLocation | null,
-  goesNowhere: NavGoesNowhere = sameSpot,
-): { history: NavHistory; target: NavLocation } | null {
-  const moved = travel(history.back, history.forward, current, goesNowhere);
-  if (!moved) return null;
-  return {
-    history: { back: moved.from, forward: moved.to, run: null },
-    target: moved.target,
-  };
+/** Entries kept when the history is saved for a reload; older ones are
+ *  dropped (their browser entries stay, and do nothing). */
+export const NAV_HISTORY_SAVED_LIMIT = 200;
+
+/** The saved form, for sessionStorage. `offset` is how many entries were
+ *  dropped from the front. */
+export interface SavedNavHistory {
+  session: string;
+  offset: number;
+  entries: (NavLocation | null)[];
 }
 
-/** Where Forward goes from `current`, as navBack. */
-export function navForward(
-  history: NavHistory,
-  current: NavLocation | null,
-  goesNowhere: NavGoesNowhere = sameSpot,
-): { history: NavHistory; target: NavLocation } | null {
-  const moved = travel(history.forward, history.back, current, goesNowhere);
-  if (!moved) return null;
-  return {
-    history: { back: moved.to, forward: moved.from, run: null },
-    target: moved.target,
-  };
+export function saveNavHistory(session: string, history: NavHistory): SavedNavHistory {
+  const offset = Math.max(0, history.entries.length - NAV_HISTORY_SAVED_LIMIT);
+  return { session, offset, entries: history.entries.slice(offset) };
+}
+
+/**
+ * The history a reload comes back to: the saved entries, with the page on
+ * `index` (from the browser entry's own state). Null when the saved history is
+ * another page's, malformed, or does not reach `index`.
+ */
+export function restoreNavHistory(
+  saved: unknown,
+  session: string,
+  index: number,
+): NavHistory | null {
+  if (typeof saved !== 'object' || saved === null) return null;
+  const s = saved as Partial<SavedNavHistory>;
+  if (s.session !== session || typeof s.offset !== 'number' || !Array.isArray(s.entries)) {
+    return null;
+  }
+  const entries: (NavLocation | null)[] = new Array(s.offset).fill(null);
+  for (const e of s.entries) entries.push(isNavLocation(e) ? e : null);
+  if (!Number.isInteger(index) || index < 0 || index >= entries.length) return null;
+  return { entries, index, run: null };
+}
+
+function isNavLocation(value: unknown): value is NavLocation {
+  if (typeof value !== 'object' || value === null) return false;
+  const v = value as Record<string, unknown>;
+  if (typeof v.path !== 'string' || typeof v.top !== 'number' || !Number.isFinite(v.top)) {
+    return false;
+  }
+  if (v.view !== null && v.view !== 'rendered' && v.view !== 'raw') return false;
+  if (v.anchor === undefined) return true;
+  const a = v.anchor as Record<string, unknown> | null;
+  return (
+    typeof a === 'object' &&
+    a !== null &&
+    typeof a.key === 'string' &&
+    typeof a.ordinal === 'number' &&
+    typeof a.offset === 'number'
+  );
 }

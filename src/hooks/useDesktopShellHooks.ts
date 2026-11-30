@@ -22,7 +22,8 @@ declare global {
      *  (offset 1) and Previous Comment (offset -1). */
     __mdrJumpToComment?: (offset: number) => boolean;
     /** Set while the app is mounted; the desktop shell's Go menu Back (offset
-     *  -1, Cmd+[) and Forward (offset 1, Cmd+]). Returns whether it moved. */
+     *  -1, Cmd+[) and Forward (offset 1, Cmd+]), and a swipe between pages.
+     *  Returns whether it moved. */
     __mdrNavigate?: (offset: number) => boolean;
     /** Set while the app is mounted; the desktop shell's Settings (Cmd+,) and
      *  its About entry. Opens the dialog rather than toggling it. */
@@ -154,13 +155,11 @@ export function useDesktopShellHooks(actions: DesktopShellActions): void {
       if (offset !== 1 && offset !== -1) return false;
       return asCoreKey(() => a().jumpToComment(offset))();
     };
-    // The menu's Cmd+[ / ] reaches here only when the page left the key alone:
-    // focus in a text field (other than a comment draft's), where the key does
-    // nothing either, or nowhere to go.
+    // The Go menu and a swipe between pages. Works from any text field, as
+    // the page's Cmd+[ / ] does.
     window.__mdrNavigate = (offset) => {
       if (offset !== 1 && offset !== -1) return false;
       if (a().mermaidFullscreenOpen()) return false;
-      if (typingOutsideCommentDraft(document.activeElement)) return false;
       return a().navigate(offset);
     };
     window.__mdrOpenSettings = (section) =>

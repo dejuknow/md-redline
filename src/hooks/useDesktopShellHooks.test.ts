@@ -188,14 +188,13 @@ describe('useDesktopShellHooks', () => {
     expect(window.__mdrNavigate!(-1)).toBe(false);
   });
 
-  it('does not go back while typing outside a comment draft or under the Mermaid view', () => {
+  it('goes back from a text field, but not under the Mermaid view', () => {
     const typing = makeActions();
     renderHook(() => useDesktopShellHooks(typing));
     const input = document.createElement('input');
     document.body.appendChild(input);
     input.focus();
-    expect(window.__mdrNavigate!(-1)).toBe(false);
-    expect(typing.navigate).not.toHaveBeenCalled();
+    expect(window.__mdrNavigate!(-1)).toBe(true);
     input.remove();
 
     const fullscreen = makeActions({ mermaidFullscreenOpen: () => true });

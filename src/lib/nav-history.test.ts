@@ -1,12 +1,16 @@
 import { describe, it, expect } from 'vitest';
 import {
   EMPTY_NAV_HISTORY,
+  NAV_HISTORY_SAVED_LIMIT,
+  arriveAtNavEntry,
   endNavRun,
   goesNowhereWithin,
-  NAV_HISTORY_LIMIT,
-  navBack,
-  navForward,
+  leaveNavEntry,
+  nextNavEntry,
   recordNavJump,
+  restoreNavHistory,
+  saveNavHistory,
+  type NavHistory,
   type NavLocation,
 } from './nav-history';
 
@@ -14,162 +18,149 @@ function at(path: string, top = 0, view: NavLocation['view'] = 'rendered'): NavL
   return { path, view, top };
 }
 
+const exact = goesNowhereWithin(2);
+
+function jump(h: NavHistory, from: NavLocation, step?: 'search' | 'comment-step') {
+  return recordNavJump(h, from, step).history;
+}
+
+/** Back or Forward as the hook makes it: leave, find, arrive. */
+function move(h: NavHistory, here: NavLocation | null, dir: -1 | 1, near = exact) {
+  const left = leaveNavEntry(h, here);
+  const target = nextNavEntry(left, left.index, dir, here, near);
+  if (target === null) return null;
+  return { history: arriveAtNavEntry(left, target), place: left.entries[target]!, target };
+}
+
 describe('nav history', () => {
-  it('has nothing to go back or forward to at first', () => {
-    expect(navBack(EMPTY_NAV_HISTORY, at('a.md'))).toBeNull();
-    expect(navForward(EMPTY_NAV_HISTORY, at('a.md'))).toBeNull();
+  it('has nowhere to go at first', () => {
+    expect(move(EMPTY_NAV_HISTORY, at('a.md'), -1)).toBeNull();
+    expect(move(EMPTY_NAV_HISTORY, at('a.md'), 1)).toBeNull();
   });
 
-  it('goes back to where a jump left from, then forward to where Back was pressed', () => {
-    let h = recordNavJump(EMPTY_NAV_HISTORY, at('a.md', 100));
-    const back = navBack(h, at('b.md', 40));
-    expect(back?.target).toEqual(at('a.md', 100));
-    h = back!.history;
-    const forward = navForward(h, at('a.md', 120));
-    expect(forward?.target).toEqual(at('b.md', 40));
-    h = forward!.history;
-    expect(navForward(h, at('b.md', 40))).toBeNull();
-    expect(navBack(h, at('b.md', 40))?.target).toEqual(at('a.md', 120));
+  it('adds an entry per jump, and goes back and forward through them', () => {
+    const r = recordNavJump(EMPTY_NAV_HISTORY, at('a.md', 100));
+    expect(r.push).toBe(true);
+    expect(r.history.index).toBe(1);
+    const back = move(r.history, at('b.md', 40), -1)!;
+    expect(back.place).toEqual(at('a.md', 100));
+    // Forward returns to where Back was pressed.
+    const forward = move(back.history, at('a.md', 120), 1)!;
+    expect(forward.place).toEqual(at('b.md', 40));
+    expect(move(forward.history, at('b.md', 40), 1)).toBeNull();
+    // Back again finds where the reader had scrolled to in a.md.
+    expect(move(forward.history, at('b.md', 40), -1)!.place).toEqual(at('a.md', 120));
   });
 
-  it('walks back through several jumps in order', () => {
-    let h = recordNavJump(EMPTY_NAV_HISTORY, at('a.md', 10));
-    h = recordNavJump(h, at('b.md', 20));
-    h = recordNavJump(h, at('c.md', 30));
-    const one = navBack(h, at('d.md'))!;
-    expect(one.target).toEqual(at('c.md', 30));
-    const two = navBack(one.history, one.target)!;
-    expect(two.target).toEqual(at('b.md', 20));
-    const three = navBack(two.history, two.target)!;
-    expect(three.target).toEqual(at('a.md', 10));
-    expect(navBack(three.history, three.target)).toBeNull();
-  });
-
-  it('drops the forward entries when a new jump is made', () => {
-    let h = recordNavJump(EMPTY_NAV_HISTORY, at('a.md'));
-    h = navBack(h, at('b.md'))!.history;
-    h = recordNavJump(h, at('a.md', 50));
-    expect(navForward(h, at('c.md'))).toBeNull();
-  });
-
-  it('does not record the same place twice in a row', () => {
-    let h = recordNavJump(EMPTY_NAV_HISTORY, at('a.md', 100));
-    h = recordNavJump(h, at('a.md', 100));
-    const one = navBack(h, at('a.md', 900))!;
-    expect(one.target).toEqual(at('a.md', 100));
-    expect(navBack(one.history, one.target)).toBeNull();
-  });
-
-  it('skips an entry the reader is already at', () => {
-    let h = recordNavJump(EMPTY_NAV_HISTORY, at('a.md', 10));
-    h = recordNavJump(h, at('a.md', 500));
-    // The reader scrolled back up to 500 on their own after the second jump.
-    const back = navBack(h, at('a.md', 500))!;
-    expect(back.target).toEqual(at('a.md', 10));
-  });
-
-  it('passes over entries within the given distance of where the reader is', () => {
-    let h = recordNavJump(EMPTY_NAV_HISTORY, at('a.md', 100));
-    h = recordNavJump(h, at('a.md', 880));
-    const back = navBack(h, at('a.md', 900), goesNowhereWithin(200))!;
-    expect(back.target).toEqual(at('a.md', 100));
-    // Another file is never near.
-    const g = recordNavJump(EMPTY_NAV_HISTORY, at('b.md', 900));
-    expect(navBack(g, at('a.md', 900), goesNowhereWithin(200))!.target).toEqual(at('b.md', 900));
-  });
-
-  it('passes over places in the same document that the view on screen cannot show', () => {
-    let h = recordNavJump(EMPTY_NAV_HISTORY, at('b.md', 10, 'raw'));
-    h = recordNavJump(h, at('a.md', 100, 'raw'));
-    h = recordNavJump(h, at('a.md', 300, null));
-    // Reading a.md rendered: the raw place and the diff place show nothing.
-    const back = navBack(h, at('a.md', 900), goesNowhereWithin(2))!;
-    expect(back.target).toEqual(at('b.md', 10, 'raw'));
-    // From the diff, any place in the same document shows nothing.
-    const g = recordNavJump(EMPTY_NAV_HISTORY, at('a.md', 100));
-    expect(navBack(g, at('a.md', 0, null), goesNowhereWithin(2))).toBeNull();
-  });
-
-  it('clears Forward on a jump from the place Back already holds', () => {
-    let h = recordNavJump(EMPTY_NAV_HISTORY, at('a.md', 100));
-    h = recordNavJump(h, at('b.md', 0));
-    h = navBack(h, at('c.md', 0))!.history;
-    // Back at b.md, a jump from the very place Back holds next still starts
-    // a new path.
-    h = recordNavJump(h, at('a.md', 100));
-    expect(navForward(h, at('d.md', 0))).toBeNull();
-  });
-
-  it('measures closeness where the place would land now', () => {
-    const h = recordNavJump(EMPTY_NAV_HISTORY, at('a.md', 3000));
-    // The document shrank: 3000 now clamps to 1200, where the reader is.
-    const landing = (t: NavLocation) => Math.min(t.top, 1200);
-    expect(navBack(h, at('a.md', 1200), goesNowhereWithin(2, landing))).toBeNull();
-  });
-
-  it('goes back with no document open, keeping nothing to come back to', () => {
-    let h = recordNavJump(EMPTY_NAV_HISTORY, at('a.md', 100));
-    const back = navBack(h, null)!;
-    expect(back.target).toEqual(at('a.md', 100));
-    h = back.history;
-    expect(navForward(h, at('a.md', 100))).toBeNull();
+  it('drops the entries past the current one on a new jump', () => {
+    let h = jump(EMPTY_NAV_HISTORY, at('a.md'));
+    h = jump(h, at('b.md'));
+    h = move(h, at('c.md'), -1)!.history;
+    expect(h.index).toBe(1);
+    h = jump(h, at('b.md', 50));
+    expect(h.entries).toHaveLength(3);
+    expect(move(h, at('d.md'), 1)).toBeNull();
   });
 
   it('keeps one entry for a run of steps of the same kind in one file', () => {
-    let h = recordNavJump(EMPTY_NAV_HISTORY, at('a.md', 0), 'search');
-    h = recordNavJump(h, at('a.md', 300), 'search');
-    h = recordNavJump(h, at('a.md', 600), 'search');
-    const back = navBack(h, at('a.md', 900))!;
-    expect(back.target).toEqual(at('a.md', 0));
-    expect(navBack(back.history, back.target)).toBeNull();
+    let r = recordNavJump(EMPTY_NAV_HISTORY, at('a.md', 0), 'search');
+    expect(r.push).toBe(true);
+    r = recordNavJump(r.history, at('a.md', 300), 'search');
+    expect(r.push).toBe(false);
+    r = recordNavJump(r.history, at('a.md', 600), 'search');
+    const back = move(r.history, at('a.md', 900), -1)!;
+    expect(back.place).toEqual(at('a.md', 0));
+    expect(back.target).toBe(0);
   });
 
-  it('starts a new run after a different kind of jump', () => {
-    let h = recordNavJump(EMPTY_NAV_HISTORY, at('a.md', 0), 'comment-step');
-    h = recordNavJump(h, at('a.md', 300));
-    h = recordNavJump(h, at('a.md', 600), 'comment-step');
-    const one = navBack(h, at('a.md', 900))!;
-    expect(one.target).toEqual(at('a.md', 600));
-    expect(navBack(one.history, one.target)!.target).toEqual(at('a.md', 300));
+  it('starts a new run after another jump, in another file, after a move, or once ended', () => {
+    let h = jump(EMPTY_NAV_HISTORY, at('a.md', 0), 'comment-step');
+    h = jump(h, at('a.md', 300));
+    expect(recordNavJump(h, at('a.md', 600), 'comment-step').push).toBe(true);
+
+    h = jump(EMPTY_NAV_HISTORY, at('a.md', 0), 'search');
+    expect(recordNavJump(h, at('b.md', 50), 'search').push).toBe(true);
+
+    h = jump(EMPTY_NAV_HISTORY, at('a.md', 0), 'search');
+    h = move(h, at('a.md', 400), -1)!.history;
+    expect(recordNavJump(h, at('a.md', 0), 'search').push).toBe(true);
+
+    h = endNavRun(jump(EMPTY_NAV_HISTORY, at('a.md', 0), 'search'));
+    expect(recordNavJump(h, at('a.md', 300), 'search').push).toBe(true);
   });
 
-  it('starts a new run in another file, and after Back', () => {
-    let h = recordNavJump(EMPTY_NAV_HISTORY, at('a.md', 0), 'search');
-    h = recordNavJump(h, at('b.md', 50), 'search');
-    expect(navBack(h, at('b.md', 80))!.target).toEqual(at('b.md', 50));
-
-    let g = recordNavJump(EMPTY_NAV_HISTORY, at('a.md', 0), 'search');
-    g = navBack(g, at('a.md', 400))!.history;
-    g = recordNavJump(g, at('a.md', 0), 'search');
-    g = recordNavJump(g, at('a.md', 200), 'search');
-    expect(navBack(g, at('a.md', 300))!.target).toEqual(at('a.md', 0));
+  it('passes over near places, and in the same document ones the view cannot show', () => {
+    let h = jump(EMPTY_NAV_HISTORY, at('b.md', 10, 'raw'));
+    h = jump(h, at('a.md', 100, 'raw'));
+    h = jump(h, at('a.md', 300, null));
+    h = jump(h, at('a.md', 880));
+    // Reading a.md rendered at 900: 880 is near, raw and diff places show
+    // nothing; b.md's raw place is another file, so it counts.
+    const back = move(h, at('a.md', 900), -1, goesNowhereWithin(200))!;
+    expect(back.place).toEqual(at('b.md', 10, 'raw'));
+    expect(back.target).toBe(0);
   });
 
-  it('starts a new run once the run is ended', () => {
-    let h = recordNavJump(EMPTY_NAV_HISTORY, at('a.md', 0), 'search');
-    h = endNavRun(h);
-    h = recordNavJump(h, at('a.md', 300), 'search');
-    expect(navBack(h, at('a.md', 600))!.target).toEqual(at('a.md', 300));
+  it('measures closeness where the place would land now', () => {
+    const h = jump(EMPTY_NAV_HISTORY, at('a.md', 3000));
+    const landing = (t: NavLocation) => Math.min(t.top, 1200);
+    expect(move(h, at('a.md', 1200), -1, goesNowhereWithin(2, landing))).toBeNull();
   });
 
-  it('keeps only the most recent entries', () => {
-    let h = EMPTY_NAV_HISTORY;
-    for (let i = 0; i < NAV_HISTORY_LIMIT + 10; i++) h = recordNavJump(h, at('a.md', i * 10));
-    let current: NavLocation = at('b.md');
-    let steps = 0;
-    for (let r = navBack(h, current); r; r = navBack(r.history, current)) {
-      current = r.target;
-      steps++;
-    }
-    expect(steps).toBe(NAV_HISTORY_LIMIT);
-    expect(current).toEqual(at('a.md', 100));
+  it('goes back with no document open, writing nothing for the entry it leaves', () => {
+    const h = jump(EMPTY_NAV_HISTORY, at('a.md', 100));
+    const back = move(h, null, -1)!;
+    expect(back.place).toEqual(at('a.md', 100));
+    expect(back.history.entries[1]).toBeNull();
   });
 
   it('tells views apart', () => {
-    let h = recordNavJump(EMPTY_NAV_HISTORY, at('a.md', 100, 'raw'));
-    h = recordNavJump(h, at('a.md', 100, 'rendered'));
-    const one = navBack(h, at('b.md'))!;
-    expect(one.target.view).toBe('rendered');
-    expect(navBack(one.history, one.target)!.target.view).toBe('raw');
+    let h = jump(EMPTY_NAV_HISTORY, at('a.md', 100, 'raw'));
+    h = jump(h, at('a.md', 100, 'rendered'));
+    const one = move(h, at('b.md'), -1)!;
+    expect(one.place.view).toBe('rendered');
+    // From another file, a raw place in a.md counts.
+    expect(move(one.history, at('c.md'), -1)!.place.view).toBe('raw');
+  });
+
+  it('arrives past the known entries with no place for those between', () => {
+    const h = arriveAtNavEntry(EMPTY_NAV_HISTORY, 3);
+    expect(h.index).toBe(3);
+    expect(h.entries).toEqual([null, null, null, null]);
+  });
+
+  describe('saving for a reload', () => {
+    it('comes back with the page on the browser entry it reloads into', () => {
+      let h = jump(EMPTY_NAV_HISTORY, at('a.md', 100));
+      h = jump(h, at('b.md', 200));
+      const saved = JSON.parse(JSON.stringify(saveNavHistory('s1', h)));
+      const back = restoreNavHistory(saved, 's1', 1)!;
+      expect(back.index).toBe(1);
+      expect(back.entries).toEqual(h.entries);
+    });
+
+    it('refuses another session, a malformed save, or an index it does not reach', () => {
+      const saved = saveNavHistory('s1', jump(EMPTY_NAV_HISTORY, at('a.md')));
+      expect(restoreNavHistory(saved, 's2', 0)).toBeNull();
+      expect(restoreNavHistory({ session: 's1' }, 's1', 0)).toBeNull();
+      expect(restoreNavHistory(null, 's1', 0)).toBeNull();
+      expect(restoreNavHistory(saved, 's1', 5)).toBeNull();
+    });
+
+    it('drops a malformed entry rather than the whole history', () => {
+      const saved = { session: 's1', offset: 0, entries: [{ path: 3 }, at('b.md'), null] };
+      expect(restoreNavHistory(saved, 's1', 2)!.entries).toEqual([null, at('b.md'), null]);
+    });
+
+    it('keeps only the most recent entries, at their own positions', () => {
+      let h: NavHistory = EMPTY_NAV_HISTORY;
+      for (let i = 0; i < NAV_HISTORY_SAVED_LIMIT + 10; i++) h = jump(h, at('a.md', i * 10));
+      const saved = saveNavHistory('s1', h);
+      expect(saved.entries).toHaveLength(NAV_HISTORY_SAVED_LIMIT);
+      const back = restoreNavHistory(saved, 's1', h.index)!;
+      expect(back.entries).toHaveLength(h.entries.length);
+      expect(back.entries[h.index - 1]).toEqual(h.entries[h.index - 1]);
+      expect(back.entries[0]).toBeNull();
+    });
   });
 });

@@ -19,8 +19,9 @@ export interface LocalLinkHandlers {
   /** A link to a local path no tab can open (a script, an image, a folder). */
   onUnsupportedLocalLink?: (path: string) => void;
   /** A link to a place in the document itself (`#setup`), with its fragment.
-   *  Returns whether it took the link; a link it does not take (or every
-   *  such link, without the handler) is left to the browser. */
+   *  Returns whether it took the link; one it does not take (or every such
+   *  link, without the handler) is scrolled to as the browser would, by id or
+   *  name (findFragmentTarget), without the browser's history entry. */
   onFragmentLinkClick?: (fragment: string) => boolean;
 }
 
@@ -53,7 +54,7 @@ export function handleLocalLinkClick(
     !e.ctrlKey &&
     !e.shiftKey &&
     !e.altKey;
-  if (onFragmentLinkClick && plainClick) {
+  if (plainClick) {
     const inPage = e.target.closest<HTMLAnchorElement>('a[href^="#"]');
     const fragment = inPage?.getAttribute('href')?.slice(1);
     const sameWindow = !inPage?.target || inPage.target === '_self';
@@ -64,8 +65,13 @@ export function handleLocalLinkClick(
       !inPage.dataset.mdrLocalMd &&
       !inPage.dataset.mdrLocalOther
     ) {
-      if (!onFragmentLinkClick(fragment)) return false;
+      // Never the browser's: its own fragment navigation adds a history entry
+      // Back and Forward did not make (useNavHistory). What the handler does
+      // not take, the page scrolls to itself.
       e.preventDefault();
+      if (!onFragmentLinkClick?.(fragment)) {
+        findFragmentTarget(e.target.ownerDocument, fragment)?.scrollIntoView({ block: 'start' });
+      }
       return true;
     }
   }
@@ -83,6 +89,21 @@ export function handleLocalLinkClick(
     onUnsupportedLocalLink?.(link.dataset.mdrLocalOther);
   }
   return true;
+}
+
+/**
+ * The element a same-document fragment names, as the browser finds it: by id,
+ * else by name (a raw-HTML `<a name>` anchor). Decoded first; a malformed
+ * escape is matched as written.
+ */
+export function findFragmentTarget(doc: Document, fragment: string): Element | null {
+  let decoded = fragment;
+  try {
+    decoded = decodeURIComponent(fragment);
+  } catch {
+    /* matched as written */
+  }
+  return doc.getElementById(decoded) ?? doc.getElementsByName(decoded)[0] ?? null;
 }
 
 /**

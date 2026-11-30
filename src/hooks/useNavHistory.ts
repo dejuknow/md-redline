@@ -1,19 +1,24 @@
-import { useCallback, useEffect, useMemo, useRef, type RefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, type RefObject } from 'react';
 import {
   EMPTY_NAV_HISTORY,
+  arriveAtNavEntry,
   endNavRun,
   goesNowhereWithin,
-  navBack,
-  navForward,
+  leaveNavEntry,
+  nextNavEntry,
   recordNavJump,
+  restoreNavHistory,
+  saveNavHistory,
+  type NavGoesNowhere,
   type NavHistory,
   type NavLocation,
   type NavStepKind,
 } from '../lib/nav-history';
 import { isDesktopApp } from '../lib/desktop';
 import { isApplePlatform } from '../lib/platform';
+import { restoreAppUrl } from '../lib/app-url';
 import { captureViewportAnchor, viewportAnchorScrollTop } from '../lib/viewport-anchor';
-import { isTextEntry, typingOutsideCommentDraft } from './useDesktopShellHooks';
+import { isTextEntry } from './useDesktopShellHooks';
 import type { ReadingView } from './useScrollMemory';
 
 /** How long a Back or Forward into another file waits for it to show, as a
@@ -23,6 +28,41 @@ const PENDING_NAV_MS = 10_000;
 /** The browser's Back and Forward mouse buttons (MouseEvent.button). */
 const MOUSE_BACK = 3;
 const MOUSE_FORWARD = 4;
+
+/** How long a move md-redline asked the browser for may take to arrive as a
+ *  popstate before it is given up on (presses queued behind it go too). */
+const IN_FLIGHT_MS = 1_000;
+
+/** Where the history waits for a reload (see lib/nav-history.ts). */
+const STORAGE_KEY = 'md-redline-nav-history';
+
+/** The mark on each browser history entry the page added: which page's
+ *  history (a reload keeps it) and which entry. */
+interface NavEntryState {
+  session: string;
+  index: number;
+}
+
+function entryState(state: unknown): NavEntryState | null {
+  const mark = (state as { mdrNav?: unknown } | null)?.mdrNav as Partial<NavEntryState> | undefined;
+  if (!mark || typeof mark.session !== 'string' || typeof mark.index !== 'number') return null;
+  return { session: mark.session, index: mark.index };
+}
+
+function newSessionId(): string {
+  return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+function loadSaved(): unknown {
+  try {
+    const raw = sessionStorage.getItem(STORAGE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
 
 interface NavHistoryOptions {
   /** The scroll container the documents share (the raw view's, in raw). */
@@ -51,7 +91,8 @@ export interface NavHistoryApi {
   record: (step?: NavStepKind) => void;
   /** Ends a run of steps (see lib/nav-history.ts). */
   endRun: () => void;
-  /** Back (-1) or Forward (1). Returns whether there was somewhere to go. */
+  /** Back (-1) or Forward (1), through the browser's history. Returns
+   *  whether there was somewhere to go. */
   navigate: (offset: -1 | 1) => boolean;
   /** For useScrollMemory's restoreYields: true while a Back or Forward is
    *  about to land in the document arriving now. */
@@ -61,10 +102,19 @@ export interface NavHistoryApi {
 }
 
 /**
- * Back and Forward through the reader's jumps (lib/nav-history.ts), with the
- * Back and Forward mouse buttons, Cmd+[ / Cmd+] (Ctrl+ off the Mac) and
- * Alt+Left / Alt+Right. The history lives for the page; a reload starts it
- * empty.
+ * Back and Forward through the reader's jumps (lib/nav-history.ts), kept in
+ * the browser's own history: each jump pushes an entry, and every move
+ * arrives as a popstate, wherever it came from (the toolbar, a trackpad
+ * swipe, a mouse whose buttons send a swipe, the Back and Forward mouse
+ * buttons, Cmd+[ / Cmd+] (Ctrl+ off the Mac), Alt+Left / Alt+Right, the
+ * palette, the desktop Go menu). md-redline's own keys and buttons ask the
+ * browser for the move (`history.go`) rather than make it, so the browser's
+ * history and the page agree. The places are saved in sessionStorage, so a
+ * reload comes back to the same history.
+ *
+ * A move the browser makes onto an entry that would show nothing (see
+ * goesNowhereWithin) goes on to the next one that would, in the same
+ * direction.
  *
  * A move into another file opens or switches to its tab (reopening a closed
  * one) and lands once the body is on screen, taking the place of the scroll
@@ -75,21 +125,77 @@ export interface NavHistoryApi {
  * brings back only the file; in the document already on screen it is passed
  * over, as one a quarter of a screen away or less is.
  *
- * When there is nowhere to go, the key and the button are left to the
+ * When there is nowhere to go, md-redline's keys and buttons are left to the
  * browser, whose Back leaves md-redline as it would any page. Not in the
  * desktop app: there the web view's own Back (WebView2 takes the mouse button
- * and Alt+Left) would leave the app's page for whatever loaded before it. Nor
- * under a dialog, where the app owns the input and does nothing.
+ * and Alt+Left) would leave the app's page for the loading page before it.
+ * Nor under a dialog, where the app owns the input and does nothing. A Back
+ * the browser makes on its own (the toolbar, a swipe) is not held back by a
+ * dialog: the move happens behind it.
  */
 export function useNavHistory(options: NavHistoryOptions): NavHistoryApi {
   const opts = useRef(options);
   opts.current = options;
   const history = useRef<NavHistory>(EMPTY_NAV_HISTORY);
+  const session = useRef('');
   const pending = useRef<{ target: NavLocation; until: number; arrived?: boolean } | null>(null);
+  // A one-entry step asked of the browser and not arrived yet, and the
+  // presses made meanwhile, taken in order once it has.
+  const inFlight = useRef<{ dir: -1 | 1; at: number } | null>(null);
+  const queued = useRef<(-1 | 1)[]>([]);
+  // Set when the page went on past an entry that showed nothing: the next
+  // arrival leaves that entry as it was, since the reader never saw it.
+  const passingThrough = useRef(false);
+
+  const persist = useCallback(() => {
+    try {
+      sessionStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify(saveNavHistory(session.current, history.current)),
+      );
+    } catch {
+      /* a full or unavailable store costs the history a reload, nothing more */
+    }
+  }, []);
+
+  // Take over the history a reload left, or start one, marking the entry the
+  // page is on. Before the first record: a layout effect, ahead of App's
+  // effects (which keep the mark when they tidy the address).
+  useLayoutEffect(() => {
+    const mark = entryState(window.history.state);
+    const restored = mark ? restoreNavHistory(loadSaved(), mark.session, mark.index) : null;
+    if (mark && restored) {
+      session.current = mark.session;
+      history.current = restored;
+      return;
+    }
+    if (mark) {
+      // An entry this tab marked in an earlier load whose saved places are
+      // gone: carry on its numbering, so the browser's entries and the
+      // page's still agree, with no place for the entries before.
+      session.current = mark.session;
+      history.current = arriveAtNavEntry(EMPTY_NAV_HISTORY, mark.index);
+      persist();
+      return;
+    }
+    session.current = newSessionId();
+    history.current = EMPTY_NAV_HISTORY;
+    window.history.replaceState(
+      { ...(window.history.state ?? {}), mdrNav: { session: session.current, index: 0 } },
+      '',
+    );
+    persist();
+  }, [persist]);
 
   const here = useCallback((): NavLocation | null => {
     const { activeFilePath, view, containerRef, getBlocks } = opts.current;
     if (activeFilePath === null) return null;
+    // A move into this file still waiting for its body: the reader is, as far
+    // as they know, where it will land, not wherever the scroller sits now.
+    const waiting = pending.current;
+    if (waiting && waiting.target.path === activeFilePath && Date.now() <= waiting.until) {
+      return waiting.target;
+    }
     const el = containerRef.current;
     if (!el || view === null) return { path: activeFilePath, view: null, top: 0 };
     const blocks = view === 'rendered' ? getBlocks() : null;
@@ -124,46 +230,136 @@ export function useNavHistory(options: NavHistoryOptions): NavHistoryApi {
     [landingTop],
   );
 
+  // A place a quarter of a screen away or less is where the reader already
+  // is, as far as a move can show.
+  const goesNowhere = useCallback((): NavGoesNowhere => {
+    const near = Math.max(2, (opts.current.containerRef.current?.clientHeight ?? 0) / 4);
+    return goesNowhereWithin(near, landingTop);
+  }, [landingTop]);
+
   const record = useCallback(
     (step?: NavStepKind) => {
       const from = here();
-      if (from) history.current = recordNavJump(history.current, from, step);
+      if (!from) return;
+      const { history: next, push } = recordNavJump(history.current, from, step);
+      history.current = next;
+      passingThrough.current = false;
+      // A new jump drops Forward, and the presses still waiting with it.
+      queued.current = [];
+      if (push) {
+        window.history.pushState({ mdrNav: { session: session.current, index: next.index } }, '');
+      }
+      persist();
     },
-    [here],
+    [here, persist],
   );
 
   const endRun = useCallback(() => {
     history.current = endNavRun(history.current);
   }, []);
 
-  const navigate = useCallback(
-    (offset: -1 | 1): boolean => {
-      // Null with every tab closed: the history is still there to go to.
-      const current = here();
-      // A place a quarter of a screen away or less is where the reader
-      // already is, as far as the key can show.
-      const near = Math.max(2, (opts.current.containerRef.current?.clientHeight ?? 0) / 4);
-      const goesNowhere = goesNowhereWithin(near, landingTop);
-      const moved =
-        offset === -1
-          ? navBack(history.current, current, goesNowhere)
-          : navForward(history.current, current, goesNowhere);
-      if (!moved) return false;
-      history.current = moved.history;
-      const { target } = moved;
+  const goTo = useCallback(
+    (target: NavLocation, current: NavLocation | null) => {
       opts.current.onNavigate();
       pending.current = null;
       // In the same document, goesNowhere left only places this view shows.
       if (target.path === current?.path) {
         land(target);
-        return true;
+        return;
       }
       pending.current = { target, until: Date.now() + PENDING_NAV_MS };
       opts.current.openTab(target.path);
+    },
+    [land],
+  );
+
+  // One entry at a time, so the page always knows which entry it is on from
+  // the entry's own mark, whatever lies between (an entry the page did not
+  // add is stepped past).
+  const step = useCallback((dir: -1 | 1) => {
+    inFlight.current = { dir, at: Date.now() };
+    window.history.go(dir);
+  }, []);
+
+  // A move from the entry the page is on, if one would show something.
+  const move = useCallback(
+    (offset: -1 | 1): boolean => {
+      // Null with every tab closed: the history is still there to go to.
+      const current = here();
+      const h = history.current;
+      if (nextNavEntry(h, h.index, offset, current, goesNowhere()) === null) return false;
+      step(offset);
       return true;
     },
-    [here, land, landingTop],
+    [here, goesNowhere, step],
   );
+
+  const navigate = useCallback(
+    (offset: -1 | 1): boolean => {
+      const flight = inFlight.current;
+      if (flight && Date.now() - flight.at < IN_FLIGHT_MS) {
+        queued.current.push(offset);
+        return true;
+      }
+      queued.current = [];
+      return move(offset);
+    },
+    [move],
+  );
+
+  // Every move arrives here, whoever asked for it.
+  useEffect(() => {
+    const drain = () => {
+      while (queued.current.length > 0) {
+        if (move(queued.current.shift()!)) return;
+      }
+    };
+    const onPopState = (e: PopStateEvent) => {
+      const flight =
+        inFlight.current && Date.now() - inFlight.current.at < IN_FLIGHT_MS
+          ? inFlight.current
+          : null;
+      inFlight.current = null;
+      const mark = entryState(e.state);
+      if (!mark || mark.session !== session.current) {
+        // An entry the page did not add (an address typed with a fragment,
+        // or one from an earlier load in this tab): a move md-redline asked
+        // for goes on past it.
+        if (flight) step(flight.dir);
+        else queued.current = [];
+        return;
+      }
+      restoreAppUrl();
+      const from = history.current;
+      if (mark.index === from.index && !flight) return;
+      const dir = flight?.dir ?? (mark.index < from.index ? -1 : 1);
+      const current = here();
+      const left = passingThrough.current ? from : leaveNavEntry(from, current);
+      passingThrough.current = false;
+      const nowhere = goesNowhere();
+      const arrived = arriveAtNavEntry(left, mark.index);
+      const entry = arrived.entries[mark.index];
+      history.current = arrived;
+      persist();
+      if (entry && !(current && nowhere(entry, current))) {
+        goTo(entry, current);
+        drain();
+        return;
+      }
+      // An entry that would show nothing: on in the same direction, to the
+      // next one that would or to the end, so a Back pressed again from there
+      // leaves md-redline as the browser's Back does.
+      const end = dir < 0 ? 0 : arrived.entries.length - 1;
+      if (mark.index !== end) {
+        passingThrough.current = true;
+        step(dir);
+        return;
+      }
+      drain();
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [here, goesNowhere, goTo, persist, move, step]);
 
   // The pending move, while it can still land in the document on screen.
   const live = useCallback(() => {
@@ -222,10 +418,10 @@ export function useNavHistory(options: NavHistoryOptions): NavHistoryApi {
       // Alt+arrows move by word in a Mac text field. Off the Mac they edit
       // nothing there and are the browser's (or WebView2's) Back and
       // Forward, so they are kept from it: typing in a field never leaves the
-      // page. Cmd+[ / ] is nothing in a field, and goes on working from the
-      // comment form and the cards' fields, whose drafts are set aside and
-      // handed back as for a tab switch.
-      if (arrow ? isTextEntry(target) : typingOutsideCommentDraft(target)) {
+      // page. Cmd+[ / ] edit nothing in a field, so they work from any (the
+      // find bar while stepping through matches; a comment draft is set aside
+      // and handed back as for a tab switch).
+      if (arrow && isTextEntry(target)) {
         if (arrow && !isApplePlatform()) e.preventDefault();
         return;
       }

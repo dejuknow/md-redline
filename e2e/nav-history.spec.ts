@@ -48,9 +48,27 @@ async function expectLandedOn(page: Page, selector: string, text: string) {
     .toBeLessThanOrEqual(3);
 }
 
-/** The browser's Back (3) or Forward (4) mouse button. Playwright's mouse
- *  only has left, middle and right. */
+/**
+ * The mouse Back (3) or Forward (4) button. In Chromium through the DevTools
+ * protocol, which presses a trusted button the browser itself would go back
+ * on, so a pass shows the page kept it from the browser. Elsewhere a
+ * synthetic event, which only shows the page acts on it.
+ */
 async function mouseButton(page: Page, button: 3 | 4) {
+  if (page.context().browser()?.browserType().name() === 'chromium') {
+    const cdp = await page.context().newCDPSession(page);
+    for (const type of ['mousePressed', 'mouseReleased'] as const) {
+      await cdp.send('Input.dispatchMouseEvent', {
+        type,
+        x: 600,
+        y: 400,
+        button: button === 3 ? 'back' : 'forward',
+        clickCount: 1,
+      });
+    }
+    await cdp.detach();
+    return;
+  }
   await page.evaluate((button) => {
     const target = document.querySelector('.prose')!;
     for (const type of ['mousedown', 'mouseup']) {
@@ -146,16 +164,51 @@ test.describe('Back and Forward', () => {
     await expect.poll(() => scrollTop(page)).toBeLessThanOrEqual(1);
   });
 
-  test('Back with nowhere to go leaves the page alone', async ({ page }) => {
+  test("the browser's own Back and Forward (the toolbar, a swipe) move through the jumps", async ({
+    page,
+  }) => {
     await openBackForward(page);
-    await page.evaluate(() => {
-      (window as unknown as { __noReload?: boolean }).__noReload = true;
-    });
-    await page.keyboard.press('ControlOrMeta+BracketLeft');
-    await mouseButton(page, 3);
+    await page.locator('.prose a', { hasText: 'To the far section' }).click();
+    await expectLandedOn(page, 'h2', 'Far Section');
+
+    await page.goBack();
+    await expect.poll(() => scrollTop(page)).toBeLessThanOrEqual(1);
     await expect(page.locator('.prose h1', { hasText: 'Back and forward' })).toBeVisible();
-    expect(
-      await page.evaluate(() => (window as unknown as { __noReload?: boolean }).__noReload),
-    ).toBe(true);
+
+    await page.goForward();
+    await expectLandedOn(page, 'h2', 'Far Section');
+  });
+
+  test('a reload keeps the history', async ({ page }) => {
+    await openBackForward(page);
+    await page.locator('.prose a', { hasText: 'To the far section' }).click();
+    await expectLandedOn(page, 'h2', 'Far Section');
+
+    await page.reload();
+    await expect(page.locator('.prose h1', { hasText: 'Back and forward' })).toBeAttached({
+      timeout: 10_000,
+    });
+    await expectLandedOn(page, 'h2', 'Far Section');
+
+    await page.keyboard.press('ControlOrMeta+BracketLeft');
+    await expect.poll(() => scrollTop(page)).toBeLessThanOrEqual(1);
+  });
+
+  test("the mouse Back button with nowhere to go is the browser's Back", async ({
+    page,
+    browserName,
+  }) => {
+    test.skip(browserName !== 'chromium', 'needs a trusted button press (DevTools protocol)');
+    await page.goto('data:text/html,<h1>Before md-redline</h1>');
+    await openBackForward(page);
+    await page.locator('.prose a', { hasText: 'To the far section' }).click();
+    await expectLandedOn(page, 'h2', 'Far Section');
+
+    // The first press is md-redline's, the second the browser's.
+    await mouseButton(page, 3);
+    await expect.poll(() => scrollTop(page)).toBeLessThanOrEqual(1);
+    expect(page.url()).not.toMatch(/^data:/);
+    await mouseButton(page, 3);
+    await expect.poll(() => page.url()).toMatch(/^data:/);
   });
 });

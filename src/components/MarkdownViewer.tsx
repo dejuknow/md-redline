@@ -97,6 +97,11 @@ interface Props {
   searchQuery?: string;
   searchActiveIndex?: number;
   onSearchCount?: (count: number) => void;
+  /** Called right before the reader is scrolled to a search match they moved
+   *  to (a new query, the next or previous match), not on a document's
+   *  arrival or a repaint, and only when there is a match to go to: Back
+   *  records the jump from where they were (useNavHistory). */
+  onSearchJump?: () => void;
   theme?: string;
   mermaidSvgMap?: Map<string, MermaidResult>;
   onOpenMermaidFullscreen?: (source: string, blockIndex: number) => void;
@@ -228,6 +233,7 @@ export const MarkdownViewer = memo(
       searchQuery,
       searchActiveIndex,
       onSearchCount,
+      onSearchJump,
       theme,
       mermaidSvgMap: mermaidSvgMapProp,
       onOpenMermaidFullscreen,
@@ -241,6 +247,8 @@ export const MarkdownViewer = memo(
     const activeMarkRef = useRef<HTMLElement | null>(null);
     const searchCountCb = useRef(onSearchCount);
     searchCountCb.current = onSearchCount;
+    const searchJumpCb = useRef(onSearchJump);
+    searchJumpCb.current = onSearchJump;
     // Ref (not a dep) so an unstable onHighlightsPainted identity from the
     // caller doesn't re-trigger the highlight effect below.
     const highlightsPaintedCb = useRef(onHighlightsPainted);
@@ -872,12 +880,22 @@ export const MarkdownViewer = memo(
       // with the find bar open is neither: the reader stays where they are
       // reading, held there by the correction below.
       if (searchQuery) {
+        // A move through the matches (not an arrival) is a jump for Back,
+        // reported before the scroll starts, while the reader is still where
+        // they were, and only with a match to scroll to.
+        const reportJump = searchMoved && !arriving && !!searchJumpCb.current;
         const count = highlightSearchMatches(
           container,
           searchQuery,
           searchActiveIndex ?? 0,
-          searchMoved,
+          searchMoved && !reportJump,
         );
+        if (reportJump && count > 0) {
+          searchJumpCb.current?.();
+          container
+            .querySelector('mark[data-search-active]')
+            ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
         searchCountCb.current?.(count);
       } else {
         searchCountCb.current?.(0);

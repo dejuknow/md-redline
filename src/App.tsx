@@ -33,7 +33,7 @@ import {
   findNewReplyIds,
   parseComments,
 } from './lib/comment-parser';
-import { findLinkJumpBlock, type LocalLinkTarget } from './lib/source-jump';
+import { findFragmentTarget, findLinkJumpBlock, type LocalLinkTarget } from './lib/source-jump';
 import { findHiddenHtmlComments } from './markdown/pipeline';
 import { getEffectiveStatus } from './types';
 import type { CommentDraft, SelectionInfo } from './types';
@@ -103,6 +103,7 @@ import { useComments, focusRequestActivates, type CommentFocusOrigin } from './h
 import { useHeadingTracking } from './hooks/useHeadingTracking';
 import { ReadingPositionCapture, useScrollMemory, type ReadingView } from './hooks/useScrollMemory';
 import { useNavHistory } from './hooks/useNavHistory';
+import { replaceAppUrl } from './lib/app-url';
 import type { NavStepKind } from './lib/nav-history';
 import { useContextMenuItems } from './hooks/useContextMenuItems';
 import { getCopySelectionFallbackText } from './lib/copy-selection';
@@ -146,6 +147,18 @@ const PENDING_THREAD_MS = 10_000;
 
 /** How long a link to a line or heading waits for its file to load. */
 const PENDING_LINK_JUMP_MS = 10_000;
+
+/** Whether any highlight of the comment shows in the scroller's viewport. */
+function commentAnchorOnScreen(scroller: HTMLElement | null, commentId: string): boolean {
+  if (!scroller) return false;
+  const view = scroller.getBoundingClientRect();
+  for (const mark of scroller.querySelectorAll<HTMLElement>('[data-comment-ids]')) {
+    if (!(mark.dataset.commentIds ?? '').split(',').includes(commentId)) continue;
+    const box = mark.getBoundingClientRect();
+    if (box.bottom > view.top && box.top < view.bottom) return true;
+  }
+  return false;
+}
 
 /** Shared empty result for the "no replies arrived" case. */
 const NO_REPLY_IDS: ReadonlySet<string> = new Set<string>();
@@ -806,33 +819,24 @@ export default function App() {
     searchFocusTrigger,
     setSearchFocusTrigger,
     handleSearchCount,
-    handleSearchNext: searchNext,
-    handleSearchPrev: searchPrev,
+    handleSearchNext,
+    handleSearchPrev,
     handleSearchClose,
-    handleSearchQueryChange: searchQueryChange,
+    handleSearchQueryChange,
   } = useSearch(() => setActiveModal(null));
-  // Each scrolls to a match, as a run of steps for Back: one Back returns to
-  // where the search began.
-  const handleSearchNext = useCallback(() => {
-    recordNavJumpRef.current('search');
-    searchNext();
-  }, [searchNext]);
-  const handleSearchPrev = useCallback(() => {
-    recordNavJumpRef.current('search');
-    searchPrev();
-  }, [searchPrev]);
-  const handleSearchQueryChange = useCallback(
-    (query: string) => {
-      recordNavJumpRef.current('search');
-      searchQueryChange(query);
-    },
-    [searchQueryChange],
-  );
+  // Each move through the matches is a step of a run for Back (the viewer
+  // reports it, onSearchJump, only when it scrolls to a match): one Back
+  // returns to where the search began.
+  const handleSearchJump = useCallback(() => recordNavJumpRef.current('search'), []);
   // However the find bar closes (Escape, its button, another overlay taking
-  // its place), the run ends with it.
+  // its place), the run ends with it. So does a tab switch, for any run: N
+  // pressed back in a document after reading another starts a new one.
   useEffect(() => {
     if (!showSearch) navEndRunRef.current();
   }, [showSearch]);
+  useEffect(() => {
+    navEndRunRef.current();
+  }, [activeFilePath]);
 
   // Platform info for context menu labels
   const [revealLabel, setRevealLabel] = useState('Reveal in File Manager');
@@ -1733,9 +1737,11 @@ export default function App() {
     jumpToPrevComment();
   }, [jumpToPrevComment, hasOpenComment]);
   // A card clicked in the rail, the list or the drawer scrolls to its anchor.
+  // Not when the card's highlight is already on screen: the scroll to it
+  // barely moves the page, and the jump would still clear Forward.
   const handleCardActivate = useCallback(
     (commentId: string) => {
-      recordNavJumpRef.current();
+      if (!commentAnchorOnScreen(containerRef.current, commentId)) recordNavJumpRef.current();
       handleSidebarActivate(commentId);
     },
     [handleSidebarActivate],
@@ -2430,7 +2436,8 @@ export default function App() {
   );
   // A link to a place in the document itself (`#setup`) lands as a link to
   // the file would: below the breadcrumb, by the same heading match. One that
-  // match cannot find (a raw-HTML `<a name>` anchor) is the browser's.
+  // match cannot find (a raw-HTML `<a name>` anchor) is scrolled to by the
+  // shared handler instead.
   const handleFragmentLinkClick = useCallback(
     (fragment: string): boolean => {
       const blocks = getViewerBlocks();
@@ -2441,11 +2448,16 @@ export default function App() {
         rawMarkdownRef.current ?? '',
         cleanMarkdownRef.current,
       );
-      if (!el || el.getClientRects().length === 0) return false;
+      if (!el || el.getClientRects().length === 0) {
+        // Left to the shared handler, which scrolls to it as the browser
+        // would: still a jump to come Back from, if there is a target.
+        if (findFragmentTarget(document, fragment)) recordNavJump();
+        return false;
+      }
       handleLocalLinkClick(activeFilePath, { fragment });
       return true;
     },
-    [activeFilePath, getViewerBlocks, handleLocalLinkClick],
+    [activeFilePath, getViewerBlocks, handleLocalLinkClick, recordNavJump],
   );
   useEffect(() => {
     const pending = pendingLinkJumpRef.current;
@@ -3080,14 +3092,14 @@ export default function App() {
       const parent = getParentDir(urlFile);
       if (parent) setExplorerDir(parent);
       setInitialTargetKnown(true);
-      window.history.replaceState({}, '', window.location.pathname);
+      replaceAppUrl(window.location.pathname);
       return;
     }
     if (urlDir) {
       setExplorerDir(urlDir);
       setExplorerVisible(true);
       setInitialTargetKnown(true);
-      window.history.replaceState({}, '', window.location.pathname);
+      replaceAppUrl(window.location.pathname);
       return;
     }
     if (savedSession && savedSession.openTabs.length > 0) {
@@ -5031,6 +5043,7 @@ export default function App() {
                                         searchQuery={showSearch ? searchQuery : undefined}
                                         searchActiveIndex={activeSearchIndex}
                                         onSearchCount={handleSearchCount}
+                                        onSearchJump={handleSearchJump}
                                         sentCommentIds={sentCommentIds}
                                         theme={persistedTheme}
                                         mermaidSvgMap={mermaidSvgMap}

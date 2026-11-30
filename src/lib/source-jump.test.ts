@@ -144,6 +144,7 @@ describe('handleLocalLinkClick', () => {
     ) {
       const div = document.createElement('div');
       div.innerHTML = html;
+      document.body.appendChild(div);
       let prevented = false;
       const onFragmentLinkClick = vi.fn(() => takes);
       const handled = handleLocalLinkClick(
@@ -160,10 +161,28 @@ describe('handleLocalLinkClick', () => {
       expect(r.onFragmentLinkClick).toHaveBeenCalledWith('setup');
     });
 
-    it('is left to the browser when the handler does not take it', () => {
+    it('scrolls to an id or a name itself when the handler does not take it', () => {
+      document.body.innerHTML = '<a name="named"></a><h2 id="by-id"></h2>';
+      const scrolled: string[] = [];
+      Element.prototype.scrollIntoView = function (this: Element) {
+        scrolled.push(this.getAttribute('name') ?? this.id);
+      };
       const r = clickFragment('<a href="#named">t</a>', {}, false);
-      expect(r.handled).toBe(false);
-      expect(r.prevented).toBe(false);
+      expect(r.handled).toBe(true);
+      expect(r.prevented).toBe(true);
+      const div = document.createElement('div');
+      div.innerHTML = '<a href="#by-id">t</a>';
+      document.body.appendChild(div);
+      let prevented = false;
+      // No handler at all (the rendered diff): never the browser's either.
+      handleLocalLinkClick(
+        { target: div.firstElementChild, preventDefault: () => (prevented = true) },
+        {},
+      );
+      expect(prevented).toBe(true);
+      expect(scrolled).toEqual(['named', 'by-id']);
+      delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+      document.body.innerHTML = '';
     });
 
     it('is left to the browser on a modified click, a middle click or another target', () => {
