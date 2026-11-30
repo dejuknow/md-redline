@@ -29,6 +29,10 @@ Modes:
                     dist-app/local/md-redline-<version>-universal-unnotarized.dmg.
                     Cannot be combined with --draft.
 
+Every mode builds with the Tauri CLI that package-lock.json pins
+(node_modules/.bin/tauri, so run npm ci first) into dist-app/.build, and only
+one run builds at a time (dist-app/.build.lock).
+
 Options:
   --notes <file>    Release notes for --draft (default: a short generated body).
   -h, --help        Show this help.
@@ -92,6 +96,11 @@ fi
 # the caller's environment; they only travel as notarytool arguments and as the
 # Tauri build's own APPLE_* variables.
 export -n MDR_NOTARY_KEY_PATH MDR_NOTARY_KEY_ID MDR_NOTARY_ISSUER
+# No APPLE_* variable from the caller reaches any tool. The Tauri build gets its
+# own, exported only in the subshell that runs it.
+while IFS= read -r apple_var; do
+  unset "$apple_var"
+done < <(compgen -v APPLE_ || true)
 
 sha256_of() {
   if command -v shasum >/dev/null 2>&1; then
@@ -142,6 +151,20 @@ MIN_MDR_VERSION="$(sed -n 's/.*MIN_MDR_VERSION[^"]*"\([0-9][^"]*\)".*/\1/p' "$ST
 [[ -n "$MIN_MDR_VERSION" ]] || die "could not read MIN_MDR_VERSION from src-tauri/src/startup.rs"
 
 TAG="app-v$VERSION"
+
+# The Tauri CLI package-lock.json pins, run directly: npx could pick up another.
+TAURI="$REPO_ROOT/node_modules/.bin/tauri"
+[[ -x "$TAURI" ]] || die "the Tauri CLI is missing from node_modules/.bin/tauri; run npm ci"
+LOCKED_TAURI="$(node -e '
+  const lock = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+  const cli = (lock.packages || {})["node_modules/@tauri-apps/cli"];
+  process.stdout.write(String((cli && cli.version) || ""));
+' "$REPO_ROOT/package-lock.json")" || die "could not read package-lock.json"
+[[ -n "$LOCKED_TAURI" ]] || die "package-lock.json does not pin @tauri-apps/cli"
+tauri_out="$("$TAURI" --version 2>/dev/null)" || die "the Tauri CLI in node_modules/.bin/tauri does not run; run npm ci"
+TAURI_VERSION="$(printf '%s\n' "$tauri_out" | head -1 | awk '{print $NF}')"
+[[ "$TAURI_VERSION" == "$LOCKED_TAURI" ]] ||
+  die "node_modules has Tauri CLI ${TAURI_VERSION:-unknown}, but package-lock.json pins $LOCKED_TAURI; run npm ci"
 
 installed_targets="$(rustup target list --installed 2>/dev/null || true)"
 for t in aarch64-apple-darwin x86_64-apple-darwin; do
@@ -197,9 +220,14 @@ if $DRAFT; then
   if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
     die "tag $TAG already exists locally"
   fi
-  if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
-    die "tag $TAG already exists on origin"
+  # On the repo the release goes to, whatever origin points at.
+  tag_rc=0
+  tag_err="$(gh api "repos/$REPO_SLUG/git/ref/tags/$TAG" 2>&1 >/dev/null)" || tag_rc=$?
+  if [[ "$tag_rc" -eq 0 ]]; then
+    die "tag $TAG already exists on $REPO_SLUG"
   fi
+  grep -q 'HTTP 404' <<<"$tag_err" ||
+    die "could not tell whether tag $TAG exists on $REPO_SLUG (gh api failed: ${tag_err:-no output})"
   view_rc=0
   view_err="$(gh release view "$TAG" --repo "$REPO_SLUG" 2>&1 >/dev/null)" || view_rc=$?
   if [[ "$view_rc" -eq 0 ]]; then
@@ -229,33 +257,53 @@ else
 fi
 echo "md-redline $VERSION at $SHORT_SHA ($MODE)"
 
+BUILD_DIR="$REPO_ROOT/dist-app/.build"
+BUILD_LOCK="$REPO_ROOT/dist-app/.build.lock"
+LOCK_HELD=false
+
 STAGE="$(mktemp -d "${TMPDIR:-/tmp}/mdr-release.XXXXXX")"
 cleanup() {
   rm -rf "$STAGE"
+  # Only a lock this run took.
+  if $LOCK_HELD; then
+    rmdir "$BUILD_LOCK" 2>/dev/null || true
+  fi
 }
 trap cleanup EXIT
+
+# One run at a time builds in dist-app/.build, from before the build until the
+# verified app is copied into this run's stage.
+mkdir -p "$REPO_ROOT/dist-app"
+mkdir "$BUILD_LOCK" 2>/dev/null ||
+  die "another release build is running (dist-app/.build.lock exists). If none is, remove the lock: rmdir $BUILD_LOCK"
+LOCK_HELD=true
 
 # A failed run must never leave an older or partial release-named file behind.
 rm -f "$OUT_DIR/$DMG_NAME" "$OUT_DIR/$DMG_NAME.sha256" "$OUT_DIR/.$DMG_NAME.partial" "$OUT_DIR/.$DMG_NAME.sha256.partial"
 
 # --------------------------------------------------------------------- build
 
-BUILD_ENV=("APPLE_SIGNING_IDENTITY=$IDENTITY")
-if ! $SKIP_NOTARIZE; then
-  BUILD_ENV+=("APPLE_API_KEY=$MDR_NOTARY_KEY_ID" "APPLE_API_ISSUER=$MDR_NOTARY_ISSUER" "APPLE_API_KEY_PATH=$MDR_NOTARY_KEY_PATH")
-fi
+# A bundle left by an earlier build never stands in for this one.
+rm -rf "$BUILD_DIR/$TARGET_TRIPLE/release/bundle"
 
-echo "Building the universal app with Tauri"
-env -u APPLE_ID -u APPLE_PASSWORD -u APPLE_TEAM_ID -u APPLE_CERTIFICATE \
-  -u APPLE_CERTIFICATE_PASSWORD -u APPLE_API_KEY -u APPLE_API_ISSUER -u APPLE_API_KEY_PATH \
-  "${BUILD_ENV[@]}" npx tauri build --target "$TARGET_TRIPLE" ||
-  die "tauri build failed"
+echo "Building the universal app with Tauri $TAURI_VERSION"
+# The signing and notary values are exported in this subshell alone, so only
+# the build sees them, and never travel as command-line arguments.
+(
+  export CARGO_TARGET_DIR="$BUILD_DIR"
+  export APPLE_SIGNING_IDENTITY="$IDENTITY"
+  if ! $SKIP_NOTARIZE; then
+    export APPLE_API_KEY="$MDR_NOTARY_KEY_ID"
+    export APPLE_API_ISSUER="$MDR_NOTARY_ISSUER"
+    export APPLE_API_KEY_PATH="$MDR_NOTARY_KEY_PATH"
+  fi
+  exec "$TAURI" build --target "$TARGET_TRIPLE"
+) || die "tauri build failed"
 
 [[ "$(git rev-parse HEAD)" == "$HEAD_SHA" ]] || die "HEAD moved during the build"
 [[ -z "$(git status --porcelain)" ]] || die "the build left the git tree dirty"
 
-TARGET_DIR="${CARGO_TARGET_DIR:-$REPO_ROOT/src-tauri/target}"
-APP="$TARGET_DIR/$TARGET_TRIPLE/release/bundle/macos/$APP_BUNDLE"
+APP="$BUILD_DIR/$TARGET_TRIPLE/release/bundle/macos/$APP_BUNDLE"
 [[ -d "$APP" ]] || die "the built app is missing: $APP"
 
 # ------------------------------------------------- stage and verify the app
@@ -292,6 +340,10 @@ if ! $SKIP_NOTARIZE; then
   grep -q 'source=Notarized Developer ID' <<<"$app_assess" || die "the app is not notarized (Gatekeeper source is not Notarized Developer ID)"
   xcrun stapler validate "$SHIP_APP" >/dev/null || die "the app has no valid stapled ticket"
 fi
+
+# The verified app is in the stage; the build folder is free for another run.
+rmdir "$BUILD_LOCK"
+LOCK_HELD=false
 
 # ------------------------------------------------------------- build the dmg
 
@@ -341,19 +393,13 @@ fi
 codesign --verify "$DMG" || die "the dmg's code signature does not verify"
 
 DMG_HASH="$(sha256_of "$DMG")"
-printf '%s  %s\n' "$DMG_HASH" "$DMG_NAME" >"$DMG.sha256"
-
-# Only a fully verified dmg leaves the staging folder.
-mkdir -p "$OUT_DIR"
-mv -f "$DMG" "$OUT_DIR/.$DMG_NAME.partial"
-mv -f "$DMG.sha256" "$OUT_DIR/.$DMG_NAME.sha256.partial"
-mv -f "$OUT_DIR/.$DMG_NAME.partial" "$OUT_DIR/$DMG_NAME"
-mv -f "$OUT_DIR/.$DMG_NAME.sha256.partial" "$OUT_DIR/$DMG_NAME.sha256"
-echo "Wrote $OUT_DIR/$DMG_NAME"
-echo "SHA-256: $DMG_HASH"
+SUM="$DMG.sha256"
+printf '%s  %s\n' "$DMG_HASH" "$DMG_NAME" >"$SUM"
+SUM_HASH="$(sha256_of "$SUM")"
 
 # ------------------------------------------------------------ draft release
 
+# Uploaded from the stage, and read back, before anything reaches dist-app.
 if $DRAFT; then
   if [[ -n "$NOTES_FILE" ]]; then
     NOTES="$NOTES_FILE"
@@ -369,21 +415,56 @@ SHA-256: $DMG_HASH
 NOTES_EOF
   fi
 
+  INSPECT="The draft is left for inspection: gh release view $TAG --repo $REPO_SLUG ; remove it with: gh release delete $TAG --repo $REPO_SLUG --cleanup-tag"
+
   release_url="$(gh release create "$TAG" --repo "$REPO_SLUG" --target "$HEAD_SHA" --draft --latest=false \
     --title "md-redline for macOS $VERSION" --notes-file "$NOTES" \
-    "$OUT_DIR/$DMG_NAME" "$OUT_DIR/$DMG_NAME.sha256")" ||
+    "$DMG" "$SUM")" ||
     die "gh release create failed. Check for a partial draft: gh release view $TAG --repo $REPO_SLUG ; remove it with: gh release delete $TAG --repo $REPO_SLUG --cleanup-tag"
 
-  mkdir -p "$STAGE/download"
-  gh release download "$TAG" --repo "$REPO_SLUG" -p "$DMG_NAME" --dir "$STAGE/download" ||
-    die "could not download the draft's dmg back. Inspect: gh release view $TAG --repo $REPO_SLUG"
-  downloaded_hash="$(sha256_of "$STAGE/download/$DMG_NAME")"
-  if [[ "$downloaded_hash" != "$DMG_HASH" ]]; then
-    die "the draft's dmg hash ($downloaded_hash) differs from the local one ($DMG_HASH). Delete the draft: gh release delete $TAG --repo $REPO_SLUG --cleanup-tag"
-  fi
+  view_json="$(gh release view "$TAG" --repo "$REPO_SLUG" --json targetCommitish,isDraft)" ||
+    die "could not read the new release back. $INSPECT"
+  draft_info="$(printf '%s' "$view_json" | node -e '
+    let s = "";
+    process.stdin.on("data", (d) => (s += d)).on("end", () => {
+      try {
+        const j = JSON.parse(s);
+        process.stdout.write(String(j.targetCommitish || "") + "|" + String(j.isDraft === true));
+      } catch {
+        process.stdout.write("|false");
+      }
+    });
+  ')"
+  draft_target="${draft_info%%|*}"
+  draft_flag="${draft_info#*|}"
+  [[ "$draft_flag" == "true" ]] || die "the release for $TAG is not a draft. $INSPECT"
+  [[ "$draft_target" == "$HEAD_SHA" ]] ||
+    die "the draft targets ${draft_target:-nothing}, not $HEAD_SHA. $INSPECT"
 
+  mkdir -p "$STAGE/download"
+  gh release download "$TAG" --repo "$REPO_SLUG" -p "$DMG_NAME" -p "$DMG_NAME.sha256" --dir "$STAGE/download" ||
+    die "could not download the draft's assets back. $INSPECT"
+  downloaded_hash="$(sha256_of "$STAGE/download/$DMG_NAME")"
+  [[ "$downloaded_hash" == "$DMG_HASH" ]] ||
+    die "the draft's dmg hash ($downloaded_hash) differs from the local one ($DMG_HASH). $INSPECT"
+  [[ "$(sha256_of "$STAGE/download/$DMG_NAME.sha256")" == "$SUM_HASH" ]] ||
+    die "the draft's checksum file differs from the local one. $INSPECT"
+fi
+
+# ---------------------------------------------------------------- promote
+
+# Only a fully verified dmg leaves the staging folder, its checksum first, so
+# a release-named dmg never sits there without one.
+mkdir -p "$OUT_DIR"
+mv -f "$SUM" "$OUT_DIR/.$DMG_NAME.sha256.partial"
+mv -f "$DMG" "$OUT_DIR/.$DMG_NAME.partial"
+mv -f "$OUT_DIR/.$DMG_NAME.sha256.partial" "$OUT_DIR/$DMG_NAME.sha256"
+mv -f "$OUT_DIR/.$DMG_NAME.partial" "$OUT_DIR/$DMG_NAME"
+echo "Wrote $OUT_DIR/$DMG_NAME"
+echo "SHA-256: $DMG_HASH"
+
+if $DRAFT; then
   echo "Draft release: $release_url"
   echo "Commit: $HEAD_SHA"
-  echo "SHA-256: $DMG_HASH"
   echo "After publishing the release, update the README download links to point at $TAG."
 fi
