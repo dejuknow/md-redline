@@ -274,6 +274,15 @@ export default function App() {
      *  abandons the jump, so a later visit restores as usual. */
     arrived?: boolean;
   } | null>(null);
+  // Where a link that opened a new tab in the background (a middle click,
+  // Cmd/Ctrl-click) asked to land, by file: that tab's starting place, in
+  // place of the top. Spent by the tab's first reading-position restore
+  // (useScrollMemory's landArrival), landing only where that restore would
+  // have run, so whatever the restore yields to (a link, Find, Back or
+  // Forward) wins over it too. Dropped with the tab.
+  const backgroundLinkJumpsRef = useRef(new Map<string, LocalLinkTarget>());
+  // The paths of the open tabs, for onPathResolved, which runs above useTabs.
+  const openTabPathsRef = useRef(new Set<string>());
   // Records a jump for Back and Forward (useNavHistory). The hook needs state
   // set up further down; handlers defined before it call through this.
   const recordNavJumpRef = useRef<(step?: NavStepKind) => void>(() => {});
@@ -286,6 +295,22 @@ export default function App() {
   const onPathResolved = useCallback((requestedPath: string, loadedPath: string) => {
     const jump = pendingLinkJumpRef.current;
     if (jump?.file === requestedPath) pendingLinkJumpRef.current = { ...jump, file: loadedPath };
+    if (requestedPath !== loadedPath) {
+      const jumps = backgroundLinkJumpsRef.current;
+      const background = jumps.get(requestedPath);
+      jumps.delete(requestedPath);
+      // A link that resolves to a tab already open (a symlink to it) opened
+      // no tab: its place stays the reader's own. Called before the tabs
+      // change, so the set still holds only the tabs open before this one.
+      if (background && !openTabPathsRef.current.has(loadedPath)) {
+        jumps.set(loadedPath, background);
+      } else if (!background) {
+        // Another way into the file (a link without a place to land, through
+        // a symlink): the place a background open was keeping is not where
+        // this arrival asked to go.
+        jumps.delete(loadedPath);
+      }
+    }
     migrateUnreadPathRef.current?.(requestedPath, loadedPath);
   }, []);
   const {
@@ -318,6 +343,12 @@ export default function App() {
     readSettled,
     retryAllAccessDenied,
   } = useTabs({ onSaveError, onExternalContent: onReloadedContent, onPathResolved });
+  useEffect(() => {
+    const open = new Set(tabs.map((t) => t.filePath));
+    openTabPathsRef.current = open;
+    const jumps = backgroundLinkJumpsRef.current;
+    for (const path of jumps.keys()) if (!open.has(path)) jumps.delete(path);
+  }, [tabs]);
   // The active tab has no content to show yet. A reload keeps the old content
   // on screen while it loads, so it is not a first load.
   const firstLoadInProgress = isLoading && !rawMarkdown;
@@ -2386,6 +2417,15 @@ export default function App() {
     () => searchHoldsScroll() || resolveLinkJump() !== null || navRestoreYields(),
     [searchHoldsScroll, resolveLinkJump, navRestoreYields],
   );
+  // Defined below, once scrollRenderedToBlock is.
+  const landBackgroundJumpRef = useRef<
+    (path: string, view: ReadingView, yielded: boolean) => boolean
+  >(() => false);
+  const landArrival = useCallback(
+    (path: string, view: ReadingView, yielded: boolean) =>
+      landBackgroundJumpRef.current(path, view, yielded),
+    [],
+  );
   const captureReadingPosition = useScrollMemory({
     containerRef,
     getBlocks: getViewerBlocks,
@@ -2393,6 +2433,7 @@ export default function App() {
     view: readingView,
     rendered: activeBodyShown,
     restoreYields,
+    landArrival,
   });
 
   // Land a rendered block below the floating section breadcrumb rather than
@@ -2412,6 +2453,27 @@ export default function App() {
     },
     [railCapable],
   );
+  // A background-opened tab's first arrival, in the rendered view, lands on
+  // the place its link named. Spent either way; in the raw view, or when the
+  // restore yields, the tab opens as any other would.
+  landBackgroundJumpRef.current = (path, view, yielded) => {
+    const target = backgroundLinkJumpsRef.current.get(path);
+    if (!target) return false;
+    backgroundLinkJumpsRef.current.delete(path);
+    if (yielded || view !== 'rendered') return false;
+    const blocks = getViewerBlocks();
+    if (!blocks) return false;
+    const el = findLinkJumpBlock(
+      blocks,
+      target,
+      rawMarkdownRef.current ?? '',
+      cleanMarkdownRef.current,
+    );
+    // A block with no box (inside a closed <details>) is nowhere to land.
+    if (!el || el.getClientRects().length === 0) return false;
+    scrollRenderedToBlock(el, 'instant');
+    return true;
+  };
 
   const handleHeadingNavigate = useCallback(
     (id: string) => {
@@ -2445,9 +2507,11 @@ export default function App() {
   const handleLocalLinkClick = useCallback(
     (path: string, target: LocalLinkTarget) => {
       recordNavJump();
-      // Any link click replaces a jump still waiting from an earlier one, and
-      // a Back or Forward still on its way.
+      // Any link click replaces a jump still waiting from an earlier one, a
+      // Back or Forward still on its way, and a place a background open of
+      // this file was keeping for its first visit.
       pendingLinkJumpRef.current = null;
+      backgroundLinkJumpsRef.current.delete(path);
       cancelPendingNav();
       if (target.line !== undefined || target.fragment) {
         pendingLinkJumpRef.current = {
@@ -2463,6 +2527,26 @@ export default function App() {
       openTab(path);
     },
     [activeFilePath, openTab, recordNavJump, cancelPendingNav],
+  );
+  // The same link opened in a tab behind this one (a middle click, Cmd/Ctrl-
+  // click), as a browser would: the reader stays where they are, so it is no
+  // jump for Back. A new tab starts at the place the link names. A tab already
+  // open keeps the reader's own place in it. A link into the document on
+  // screen has no tab to open behind it, so it goes there as a plain click
+  // does.
+  const handleLocalLinkOpenInBackground = useCallback(
+    (path: string, target: LocalLinkTarget) => {
+      if (path === activeFilePath) {
+        handleLocalLinkClick(path, target);
+        return;
+      }
+      const alreadyOpen = tabs.some((t) => t.filePath === path);
+      if (!alreadyOpen && (target.line !== undefined || target.fragment)) {
+        backgroundLinkJumpsRef.current.set(path, target);
+      }
+      void openTabInBackground(path);
+    },
+    [activeFilePath, handleLocalLinkClick, openTabInBackground, tabs],
   );
   // A link to a place in the document itself (`#setup`) lands as a link to
   // the file would: below the breadcrumb, by the same heading match. One that
@@ -3451,6 +3535,15 @@ export default function App() {
       addRecentFile(path.trim());
     },
     [openTab, addRecentFile, recordFileOpen],
+  );
+  // A middle click or Cmd/Ctrl-click on a file: a tab behind the one on
+  // screen, so no jump for Back.
+  const handleExplorerOpenFileInBackground = useCallback(
+    (path: string) => {
+      void openTabInBackground(path.trim());
+      addRecentFile(path.trim());
+    },
+    [openTabInBackground, addRecentFile],
   );
 
   const { handlePositions, onHandlePointerDown } = useDragHandles({
@@ -4673,6 +4766,7 @@ export default function App() {
                           activeFilePath={activeFilePath}
                           homeDir={homeDir}
                           onOpenFile={handleExplorerOpenFile}
+                          onOpenFileInBackground={handleExplorerOpenFileInBackground}
                           onClose={() => setExplorerVisible(false)}
                           onContextMenu={handleExplorerContextMenu}
                           onTrustFolder={handleTrustFolder}
@@ -5054,6 +5148,7 @@ export default function App() {
                                       renderHtmlComments={settings.renderHtmlComments}
                                       filePath={activeFilePath ?? undefined}
                                       onLocalLinkClick={handleLocalLinkClick}
+                                      onLocalLinkOpenInBackground={handleLocalLinkOpenInBackground}
                                       onUnsupportedLocalLink={handleUnsupportedLocalLink}
                                       hiddenCommentPrefixes={enabledHiddenCommentPrefixes}
                                     />
@@ -5079,6 +5174,9 @@ export default function App() {
                                         selectionOffset={paintedSelection?.offset ?? null}
                                         onHighlightClick={handleHighlightClickWithPopover}
                                         onLocalLinkClick={handleLocalLinkClick}
+                                        onLocalLinkOpenInBackground={
+                                          handleLocalLinkOpenInBackground
+                                        }
                                         onUnsupportedLocalLink={handleUnsupportedLocalLink}
                                         onFragmentLinkClick={handleFragmentLinkClick}
                                         onContextMenu={handleViewerContextMenuUnlessOverlay}

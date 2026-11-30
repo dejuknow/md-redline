@@ -5,6 +5,7 @@
 
 import { getFrontmatterRange, rawToCleanOffset } from './comment-parser';
 import { slugify } from './heading-slugs';
+import { isBackgroundOpenClick } from './platform';
 
 /** Where in a linked Markdown file a link points: a 1-based source line
  *  (`notes.md:12`, `#L12`) or a heading id (`#setup`). */
@@ -16,6 +17,11 @@ export interface LocalLinkTarget {
 export interface LocalLinkHandlers {
   /** A link to a Markdown file, with the place in it the link names, if any. */
   onLocalLinkClick?: (path: string, target: LocalLinkTarget) => void;
+  /** The same link opened in a tab behind the one on screen: a middle click
+   *  (the view's auxclick) or Cmd/Ctrl-click (isBackgroundOpenClick). Without
+   *  it, Cmd/Ctrl-click opens the link as a plain click does, and a middle
+   *  click opens nothing (the views pass only this to their auxclick). */
+  onLocalLinkOpenInBackground?: (path: string, target: LocalLinkTarget) => void;
   /** A link to a local path no tab can open (a script, an image, a folder). */
   onUnsupportedLocalLink?: (path: string) => void;
   /** A link to a place in the document itself (`#setup`), with its fragment.
@@ -43,7 +49,12 @@ export function handleLocalLinkClick(
     shiftKey?: boolean;
     altKey?: boolean;
   },
-  { onLocalLinkClick, onUnsupportedLocalLink, onFragmentLinkClick }: LocalLinkHandlers,
+  {
+    onLocalLinkClick,
+    onLocalLinkOpenInBackground,
+    onUnsupportedLocalLink,
+    onFragmentLinkClick,
+  }: LocalLinkHandlers,
 ): boolean {
   if (!(e.target instanceof Element)) return false;
   // Only a plain click on a same-window link: a modified click (open in a new
@@ -91,10 +102,19 @@ export function handleLocalLinkClick(
   const path = link.dataset.mdrLocalMd;
   if (path) {
     const line = Number(link.dataset.mdrLine);
-    onLocalLinkClick?.(path, {
+    const target = {
       line: Number.isSafeInteger(line) && line >= 1 ? line : undefined,
       fragment: link.dataset.mdrFragment,
-    });
+    };
+    const background =
+      onLocalLinkOpenInBackground &&
+      isBackgroundOpenClick({
+        button: e.button ?? 0,
+        metaKey: !!e.metaKey,
+        ctrlKey: !!e.ctrlKey,
+      });
+    if (background) onLocalLinkOpenInBackground(path, target);
+    else onLocalLinkClick?.(path, target);
   } else if (link.dataset.mdrLocalOther) {
     onUnsupportedLocalLink?.(link.dataset.mdrLocalOther);
   }

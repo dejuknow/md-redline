@@ -114,6 +114,12 @@ interface ScrollMemoryOptions {
   /** Asked right before a restore. True hands the arriving document to a
    *  scroll already under way, which an instant restore would abort. */
   restoreYields?: () => boolean;
+  /** Asked once for each restore spent, with the arriving document and view
+   *  and whether the restore yielded: true when it put the reader somewhere
+   *  of its own instead (a background-opened tab's link target), so the
+   *  stored position is not restored over it. It takes the restore's place,
+   *  never a scroll the restore yields to. */
+  landArrival?: (path: string, view: ReadingView, yielded: boolean) => boolean;
 }
 
 /**
@@ -156,6 +162,7 @@ export function useScrollMemory({
   view,
   rendered,
   restoreYields,
+  landArrival,
 }: ScrollMemoryOptions): CaptureReadingPosition {
   // The document the scroller is showing, and in which view. Null with no
   // document open.
@@ -220,14 +227,14 @@ export function useScrollMemory({
     // never be saved again.
     restoreOwed.current = false;
     const el = containerRef.current;
-    if (!el) return;
-    if (restoreYields?.()) return;
+    const yielded = !el || !!restoreYields?.();
+    if (landArrival?.(activeFilePath, view, yielded) || !el || yielded) return;
     restorePosition(
       el,
       view === 'rendered' ? getBlocks() : null,
       loadPositions(view)[activeFilePath] ?? { top: 0 },
     );
-  }, [containerRef, getBlocks, activeFilePath, view, rendered, restoreYields]);
+  }, [containerRef, getBlocks, activeFilePath, view, rendered, restoreYields, landArrival]);
 
   return capture;
 }

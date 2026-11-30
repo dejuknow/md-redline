@@ -293,6 +293,7 @@ interface Props {
   /** The document's path, which its relative links and images resolve against. */
   filePath?: string;
   onLocalLinkClick?: LocalLinkHandlers['onLocalLinkClick'];
+  onLocalLinkOpenInBackground?: LocalLinkHandlers['onLocalLinkOpenInBackground'];
   onUnsupportedLocalLink?: LocalLinkHandlers['onUnsupportedLocalLink'];
 }
 
@@ -310,6 +311,7 @@ export const RenderedDiffView = forwardRef<RenderedDiffViewHandle, Props>(functi
     hiddenCommentPrefixes = DEFAULT_HIDDEN_COMMENT_PREFIXES,
     filePath,
     onLocalLinkClick,
+    onLocalLinkOpenInBackground,
     onUnsupportedLocalLink,
   },
   ref,
@@ -468,7 +470,17 @@ export const RenderedDiffView = forwardRef<RenderedDiffViewHandle, Props>(functi
       ref={containerRef}
       // Local links behave as in the rendered view: a click opens the file or
       // explains, never navigating the app to the path.
-      onClick={(e) => handleLocalLinkClick(e, { onLocalLinkClick, onUnsupportedLocalLink })}
+      onClick={(e) =>
+        handleLocalLinkClick(e, {
+          onLocalLinkClick,
+          onLocalLinkOpenInBackground,
+          onUnsupportedLocalLink,
+        })
+      }
+      onAuxClick={(e) => {
+        if (e.button !== 1) return;
+        handleLocalLinkClick(e, { onLocalLinkOpenInBackground, onUnsupportedLocalLink });
+      }}
       className="prose max-w-none prose-headings:scroll-mt-4 prose-headings:tracking-tight
           prose-h1:text-2xl prose-h1:font-bold
           prose-h2:text-xl prose-h2:font-semibold prose-h2:mt-8

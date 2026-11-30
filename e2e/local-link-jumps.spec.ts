@@ -51,6 +51,64 @@ async function expectLandedOn(page: Page, selector: string, text: string) {
     .toBeLessThanOrEqual(3);
 }
 
+test.describe('opening a link in a background tab', () => {
+  const tabFor = (page: Page, path: string) =>
+    page.locator(`[data-doc-strip] button.group[title="${path}"]`);
+
+  for (const [how, click] of [
+    ['a middle click', { button: 'middle' }],
+    ['Cmd/Ctrl-click', { modifiers: ['ControlOrMeta'] }],
+  ] as const) {
+    test(`${how} opens the file behind this one, landing on its line at the first visit`, async ({
+      page,
+      context,
+    }) => {
+      await openJumps(page);
+      const popup = context.waitForEvent('page', { timeout: 1_000 }).catch(() => null);
+      await page.locator('.prose a', { hasText: 'Item 80 by line suffix' }).click(click);
+
+      await expect(tabFor(page, LONG)).toBeVisible();
+      // The reader stays where they were, and the browser opened nothing.
+      await expect(page.locator('.prose h1', { hasText: 'Jump links' })).toBeVisible();
+      expect(await popup).toBeNull();
+      expect(context.pages()).toHaveLength(1);
+
+      await tabFor(page, LONG).click();
+      await expectLandedOn(page, 'li', 'Item 80');
+    });
+  }
+
+  test('a tab already open keeps the place the reader left it', async ({ page }) => {
+    await openJumps(page);
+    await page.locator('.prose a', { hasText: 'Item 80 by line suffix' }).click();
+    await expectLandedOn(page, 'li', 'Item 80');
+    await tabFor(page, JUMPS).click();
+    await expect(page.locator('.prose h1', { hasText: 'Jump links' })).toBeVisible();
+
+    await page
+      .locator('.prose a', { hasText: 'Deep section by heading' })
+      .click({ button: 'middle' });
+    await expect(page.locator('.prose h1', { hasText: 'Jump links' })).toBeVisible();
+    await tabFor(page, LONG).click();
+
+    await expectLandedOn(page, 'li', 'Item 80');
+  });
+
+  test('a link clicked to the file afterwards lands where it points, not where the background open did', async ({
+    page,
+  }) => {
+    await openJumps(page);
+    await page
+      .locator('.prose a', { hasText: 'Deep section by heading' })
+      .click({ button: 'middle' });
+    await expect(tabFor(page, LONG)).toBeVisible();
+
+    await page.locator('.prose a', { hasText: 'Item 80 by line suffix' }).click();
+
+    await expectLandedOn(page, 'li', 'Item 80');
+  });
+});
+
 test.describe('links to a line or heading in another Markdown file', () => {
   test('a .md:N link opens the file at that line, counting comment markers', async ({ page }) => {
     await openJumps(page);

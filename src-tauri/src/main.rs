@@ -123,11 +123,17 @@ fn change_zoom(app: &AppHandle, dir: i32) {
 /// silently swallows (no new-window handler), so clicks appear dead. This
 /// capturing listener turns an external-link click into a top-level
 /// navigation, which the shell's on_navigation handler then hands to the
-/// system browser. Local `.md` links (data-mdr-local-md) and same-origin
-/// links are left for the SPA's own click handler.
+/// system browser. A middle click (`auxclick`, or `click` in WebKit before
+/// Safari 18.2) and a
+/// modified click, which a browser would open in a new tab, go there too,
+/// except the Mac's Ctrl-click, which is the secondary click.
+/// Local `.md` links (data-mdr-local-md) and same-origin links are left for
+/// the SPA's own click handler.
 const EXTERNAL_LINK_SCRIPT: &str = r#"(function () {
-  document.addEventListener('click', function (e) {
-    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+  function openExternal(e) {
+    if (e.defaultPrevented || (e.button !== 0 && e.button !== 1)) return;
+    // Ctrl-click on a Mac is the secondary click: the context menu's.
+    if (e.ctrlKey && /Mac/.test(navigator.platform)) return;
     var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
     if (!a || a.hasAttribute('data-mdr-local-md')) return;
     var href = a.href;
@@ -139,7 +145,10 @@ const EXTERNAL_LINK_SCRIPT: &str = r#"(function () {
     e.preventDefault();
     e.stopPropagation();
     window.location.href = href;
-  }, true);
+  }
+  document.addEventListener('click', openExternal, true);
+  // A middle click: auxclick, or a click in WebKit before Safari 18.2.
+  document.addEventListener('auxclick', openExternal, true);
 })();"#;
 
 /// Overlay title bar support (macOS), injected so the shell styles the app's
