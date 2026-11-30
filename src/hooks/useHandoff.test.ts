@@ -230,4 +230,23 @@ describe('useHandoff', () => {
       expect(params.showToast).toHaveBeenCalledTimes(1);
     });
   });
+
+  describe('drafts', () => {
+    it('hands the draft count to the copy so its toast can note them', async () => {
+      const draftCountFor = vi.fn(() => 2);
+      const { params, result } = setup({ draftCountFor });
+      await act(() => result.current.handOff(['/a.md', '/b.md']));
+      expect(draftCountFor).toHaveBeenCalledWith(['/a.md', '/b.md']);
+      expect(params.copyAgentPrompt).toHaveBeenCalledWith(['/a.md', '/b.md'], undefined, 2);
+      // No toast of its own: it would replace the copy's confirmation.
+      expect(params.showToast).not.toHaveBeenCalled();
+    });
+
+    it('copies with the usual arguments when there are no drafts', async () => {
+      const { params, result } = setup({ draftCountFor: () => 0 });
+      await act(() => result.current.handOff(['/a.md']));
+      expect(params.copyAgentPrompt).toHaveBeenCalledWith(['/a.md']);
+      expect(params.showToast).not.toHaveBeenCalled();
+    });
+  });
 });

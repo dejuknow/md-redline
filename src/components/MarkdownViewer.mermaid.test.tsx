@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 
+import { createRef } from 'react';
 import { render, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { MarkdownViewer } from './MarkdownViewer';
+import { MarkdownViewer, type MarkdownViewerHandle } from './MarkdownViewer';
+import { getVisibleTextContent } from '../lib/visible-text';
 import { renderMarkdown } from '../markdown/pipeline';
 import type { MdComment } from '../types';
 
@@ -232,5 +234,101 @@ describe('MarkdownViewer: mermaid flowchart foreignObject labels', () => {
       expect(mark).not.toBeNull();
       expect((mark as HTMLElement).dataset.commentIds).toBe('c-token');
     });
+  });
+});
+
+describe('MarkdownViewer: a draft on a diagram label that also carries a comment', () => {
+  beforeEach(() => {
+    mockHasMermaidBlocks.mockReset();
+    mockRenderMermaidBlock.mockReset();
+    mockHasMermaidBlocks.mockReturnValue(true);
+    mockRenderMermaidBlock.mockResolvedValue({ svg: SEQUENCE_SVG });
+  });
+
+  it('keeps the comment id on the label and records the draft ids apart', async () => {
+    const comment: MdComment = {
+      id: 'c-auth',
+      anchor: 'POST /auth/login',
+      text: 'check',
+      author: 'A',
+      timestamp: new Date().toISOString(),
+    };
+    const props = { ...baseProps(), comments: [comment] };
+    const ref = createRef<MarkdownViewerHandle>();
+    const { container, rerender } = render(<MarkdownViewer ref={ref} {...props} />);
+    const textEl = await waitForMermaidText(container);
+    await waitFor(() => expect((textEl as HTMLElement).dataset.commentIds).toBe('c-auth'));
+    const offset = getVisibleTextContent(container).indexOf('POST /auth/login');
+    const sel = (text: string, at: number) => ({
+      text,
+      contextBefore: '',
+      contextAfter: '',
+      offset: at,
+    });
+    rerender(
+      <MarkdownViewer
+        ref={ref}
+        {...props}
+        drafts={[
+          { id: 'draft:a', selection: sel('POST', offset) },
+          { id: 'draft:b', selection: sel('login', offset + 'POST /auth/'.length) },
+        ]}
+      />,
+    );
+    const label = container.querySelector('.mermaid-block svg text') as HTMLElement;
+    await waitFor(() => expect(label.dataset.draftIds).toBe('draft:a,draft:b'));
+    expect(label.dataset.commentIds).toBe('c-auth');
+    expect(ref.current?.getDraftRect('draft:a')).not.toBeNull();
+    expect(ref.current?.getDraftRect('draft:b')).not.toBeNull();
+    const scrollIntoView = vi.fn();
+    label.scrollIntoView = scrollIntoView;
+    ref.current?.scrollToComment('c-auth');
+    expect(scrollIntoView).toHaveBeenCalled();
+  });
+});
+
+describe('MarkdownViewer: drafts while a diagram is loading', () => {
+  beforeEach(() => {
+    mockHasMermaidBlocks.mockReset();
+    mockRenderMermaidBlock.mockReset();
+    mockHasMermaidBlocks.mockReturnValue(true);
+  });
+
+  it('paints no draft until the SVG arrives, then paints it', async () => {
+    let resolveSvg!: (r: { svg: string }) => void;
+    mockRenderMermaidBlock.mockReturnValue(
+      new Promise<{ svg: string }>((r) => {
+        resolveSvg = r;
+      }),
+    );
+    const onHighlightsPainted = vi.fn();
+    // The heading's words sit before the diagram, so the saved offset reads
+    // the same either way: only the loading guard keeps it unpainted.
+    const offset = 'Authentication '.length;
+    const { container } = render(
+      <MarkdownViewer
+        {...baseProps()}
+        onHighlightsPainted={onHighlightsPainted}
+        drafts={[
+          {
+            id: 'draft:flow',
+            selection: { text: 'Flow', contextBefore: '', contextAfter: '', offset },
+          },
+        ]}
+      />,
+    );
+    // The diagram's source is still a code block.
+    expect(container.querySelector('code.language-mermaid')).not.toBeNull();
+    expect(container.querySelector('mark.comment-highlight-draft')).toBeNull();
+    expect(onHighlightsPainted).toHaveBeenLastCalledWith(null);
+
+    resolveSvg({ svg: SEQUENCE_SVG });
+    await waitForMermaidText(container);
+    await waitFor(() => {
+      const mark = container.querySelector('mark.comment-highlight-draft') as HTMLElement | null;
+      expect(mark?.textContent).toBe('Flow');
+      expect(mark?.dataset.commentIds).toBe('draft:flow');
+    });
+    expect(onHighlightsPainted).toHaveBeenLastCalledWith(new Set());
   });
 });

@@ -875,3 +875,199 @@ describe('useSelection right-clicks in WebKit (#229)', () => {
     platform.mockRestore();
   });
 });
+
+// Selecting new text while a comment is open and locked normally does nothing.
+// With replaceLocked, the caller gets the new selection first and may keep the
+// old one's comment as a draft, in which case the new selection takes over.
+describe('useSelection replacing a locked selection', () => {
+  const NEXT: SelectionInfo = { ...INFO, text: 'next text' };
+  let replaceLocked: { current: ((next: SelectionInfo) => boolean) | null };
+
+  function mountWith(callback: ((next: SelectionInfo) => boolean) | null) {
+    cleanup();
+    replaceLocked = { current: callback };
+    const containerRef = { current: document.body };
+    ({ result } = renderHook(() => useSelection(containerRef, undefined, { replaceLocked })));
+  }
+
+  function lockInfo() {
+    mockResolve.mockReturnValue(INFO);
+    pointerDown('mouse');
+    mouseUp();
+    act(() => hook().lockSelection());
+    expect(hook().selection).toEqual(INFO);
+  }
+
+  it('a locked selection is replaced when replaceLocked agrees', () => {
+    const cb = vi.fn(() => true);
+    mountWith(cb);
+    lockInfo();
+    mockResolve.mockReturnValue(NEXT);
+    pointerDown('mouse');
+    mouseUp();
+    expect(cb).toHaveBeenCalledTimes(1);
+    expect(cb).toHaveBeenCalledWith(NEXT);
+    expect(hook().selection).toEqual(NEXT);
+
+    // The lock is released: a later click that resolves to nothing clears it.
+    mockResolve.mockReturnValue(null);
+    pointerDown('mouse');
+    mouseUp();
+    expect(hook().selection).toBeNull();
+  });
+
+  // State writes batch inside act(), so reading `selection` from the callback
+  // cannot tell the order. A commit of the callback's own can: whichever write
+  // lands last wins.
+  const OTHER: SelectionInfo = { ...INFO, text: 'other text' };
+
+  it('the callback runs before the commit', () => {
+    mountWith(() => {
+      hook().adoptSelection(OTHER);
+      return true;
+    });
+    lockInfo();
+    mockResolve.mockReturnValue(NEXT);
+    pointerDown('mouse');
+    mouseUp();
+    expect(hook().selection).toEqual(NEXT);
+  });
+
+  it('the new range is resolved before the callback runs', () => {
+    let resolvesSeen = -1;
+    mountWith(() => {
+      if (resolvesSeen === -1) resolvesSeen = mockResolve.mock.calls.length;
+      return true;
+    });
+    lockInfo();
+    mockResolve.mockClear();
+    mockResolve.mockReturnValue(NEXT);
+    pointerDown('mouse');
+    mouseUp();
+    expect(resolvesSeen).toBe(1);
+  });
+
+  it('the touch callback runs before the pending capture', () => {
+    mountWith(() => {
+      hook().adoptSelection(OTHER);
+      return true;
+    });
+    lockInfo();
+    mockResolve.mockReturnValue(NEXT);
+    pointerDown('touch');
+    selectionChange();
+    expect(hook().pendingSelection).toEqual(NEXT);
+    expect(hook().selection).toBeNull();
+  });
+
+  it('the touch range is resolved before the callback runs', () => {
+    let resolvesSeen = -1;
+    mountWith(() => {
+      if (resolvesSeen === -1) resolvesSeen = mockResolve.mock.calls.length;
+      return true;
+    });
+    lockInfo();
+    mockResolve.mockClear();
+    mockResolve.mockReturnValue(NEXT);
+    pointerDown('touch');
+    selectionChange();
+    expect(resolvesSeen).toBe(1);
+  });
+
+  it('a locked selection stays when replaceLocked refuses', () => {
+    const cb = vi.fn(() => false);
+    mountWith(cb);
+    lockInfo();
+    mockResolve.mockReturnValue(NEXT);
+    pointerDown('mouse');
+    mouseUp();
+    expect(cb).toHaveBeenCalledTimes(1);
+    expect(hook().selection).toEqual(INFO);
+
+    // Still locked: a click that resolves to nothing leaves it alone.
+    mockResolve.mockReturnValue(null);
+    pointerDown('mouse');
+    mouseUp();
+    expect(hook().selection).toEqual(INFO);
+  });
+
+  it('does not call replaceLocked when the new press resolves to nothing', () => {
+    const cb = vi.fn(() => true);
+    mountWith(cb);
+    lockInfo();
+    mockResolve.mockReturnValue(null);
+    pointerDown('mouse');
+    mouseUp();
+    expect(cb).not.toHaveBeenCalled();
+    expect(hook().selection).toEqual(INFO);
+  });
+
+  it('the multi-click continuation still widens without calling replaceLocked', () => {
+    const WORD: SelectionInfo = { ...INFO, text: 'gets' };
+    const LINE: SelectionInfo = { ...INFO, text: 'a whole line' };
+    const cb = vi.fn(() => true);
+    mountWith(cb);
+    const click = (detail: number) => {
+      pointerDown('mouse');
+      act(() => {
+        document.dispatchEvent(new MouseEvent('mouseup', { button: 0, detail, bubbles: true }));
+      });
+    };
+    mockResolve.mockReturnValue(null);
+    click(1);
+    mockResolve.mockReturnValue(WORD);
+    click(2);
+    act(() => hook().lockSelection());
+    mockResolve.mockReturnValue(LINE);
+    click(3);
+    expect(hook().selection).toEqual(LINE);
+    expect(cb).not.toHaveBeenCalled();
+  });
+
+  it('a touch selection replaces a locked one through capturePending', () => {
+    const cb = vi.fn(() => true);
+    mountWith(cb);
+    lockInfo();
+    mockResolve.mockReturnValue(NEXT);
+    pointerDown('touch');
+    selectionChange();
+    expect(cb).toHaveBeenCalledTimes(1);
+    expect(cb).toHaveBeenCalledWith(NEXT);
+    expect(hook().pendingSelection).toEqual(NEXT);
+    expect(hook().selection).toBeNull();
+  });
+
+  it('a touch selection stays out when replaceLocked refuses', () => {
+    mountWith(() => false);
+    lockInfo();
+    mockResolve.mockReturnValue(NEXT);
+    pointerDown('touch');
+    selectionChange();
+    expect(hook().pendingSelection).toBeNull();
+    expect(hook().selection).toEqual(INFO);
+  });
+
+  it('a press inside the comment form never calls replaceLocked', () => {
+    const cb = vi.fn(() => true);
+    mountWith(cb);
+    lockInfo();
+    const form = document.createElement('div');
+    form.setAttribute('data-comment-form', '');
+    document.body.appendChild(form);
+    mockResolve.mockReturnValue(NEXT);
+    pointerDown('mouse');
+    mouseUp(0, form);
+    expect(cb).not.toHaveBeenCalled();
+    expect(hook().selection).toEqual(INFO);
+    form.remove();
+  });
+
+  it('a null callback ref keeps the locked selection', () => {
+    mountWith(null);
+    lockInfo();
+    mockResolve.mockReturnValue(NEXT);
+    pointerDown('mouse');
+    mouseUp();
+    expect(hook().selection).toEqual(INFO);
+  });
+});

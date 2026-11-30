@@ -8,6 +8,8 @@ export interface CommentsButtonProps {
   surfaceVisible: boolean;
   /** Shown on the toggle, which also carries the rail's "N open". */
   openCount: number;
+  /** Unsent drafts in the open file. Shown apart from the open count. */
+  draftCount: number;
   toggleLabel: string;
   onToggle: () => void;
   /** Null where the rail cannot show (the drawer takes its place): no layout choice then. */
@@ -42,6 +44,7 @@ const menuItemClass =
 export function CommentsButton({
   surfaceVisible,
   openCount,
+  draftCount,
   toggleLabel,
   onToggle,
   density,
@@ -77,6 +80,7 @@ export function CommentsButton({
     action();
   };
 
+  const draftCountLabel = draftCount === 1 ? '1 unsent draft' : `${draftCount} unsent drafts`;
   const canResolveAll = resolveEnabled && openCount > 0 && !!onBulkResolve;
   // Either mode: a file can carry resolved markers with the workflow off.
   const canClearResolved = resolvedCount > 0 && !!onBulkDeleteResolved;
@@ -115,6 +119,19 @@ export function CommentsButton({
           </svg>
           {openCount > 0 && <span className="tabular-nums">{openCount}</span>}
         </button>
+        {draftCount > 0 && (
+          <span
+            data-draft-marker
+            className="flex items-center px-1 text-content-muted"
+            title={draftCountLabel}
+          >
+            <span
+              className="w-1.5 h-1.5 rounded-full border border-dashed border-current"
+              aria-hidden="true"
+            />
+            <span className="sr-only">{draftCountLabel}</span>
+          </span>
+        )}
         <span className="w-px bg-border" aria-hidden="true" />
         <button
           type="button"

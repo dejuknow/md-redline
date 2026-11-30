@@ -2,7 +2,7 @@ import { test, expect, type APIRequestContext, type Page } from '@playwright/tes
 import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
-import { addComment } from './helpers/comments';
+import { addComment, selectText } from './helpers/comments';
 import { withMod } from './helpers/shortcuts';
 import { TEST_DOC_BASELINE } from './helpers/fixture-baselines';
 import { resetTestAppState } from './helpers/test-state';
@@ -872,6 +872,49 @@ test.describe('Settings, empty rail and desktop shell hooks', () => {
     await addComment(page, 'valid credentials', 'First note');
     await expect(page.locator('[data-rail-empty]')).toHaveCount(0);
     await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  test('the gutter opens when the composer expands on a comment-free file and stays open after it closes', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1700, height: 950 });
+    await openFixture(page);
+    const sheet = page.locator('[data-doc-page]');
+    await expect(page.locator('[data-rail-empty]')).toHaveCount(0);
+    // Let the empty page settle at its comment-free width.
+    await page.waitForTimeout(400);
+    const before = await sheet.evaluate((el) => el.style.width);
+
+    // The pill alone does not move the page.
+    await selectText(page, 'valid credentials');
+    const form = page.locator('[data-comment-form]');
+    const commentBtn = form.getByRole('button', { name: 'Comment' });
+    await expect(commentBtn).toBeVisible({ timeout: 5000 });
+    await page.waitForTimeout(400);
+    expect(await sheet.evaluate((el) => el.style.width)).toBe(before);
+
+    // Expanding the box reserves the gutter, once.
+    await commentBtn.click();
+    await expect(page.getByPlaceholder('Add your comment...')).toBeVisible();
+    await expect.poll(() => sheet.evaluate((el) => el.style.width)).not.toBe(before);
+    await page.waitForTimeout(400);
+    const open = await sheet.evaluate((el) => el.style.width);
+
+    // Closing the box with nothing kept leaves the gutter as it is, with no note.
+    await page.keyboard.press('Escape');
+    await expect(page.getByPlaceholder('Add your comment...')).toHaveCount(0);
+    await page.waitForTimeout(400);
+    expect(await sheet.evaluate((el) => el.style.width)).toBe(open);
+    await expect(page.locator('[data-rail-empty]')).toHaveCount(0);
+
+    // The comments toggle reads pressed, and one click closes the gutter
+    // without passing through the "No comments yet" note.
+    const toggle = strip(page).getByRole('button', { name: /Toggle comments rail/ });
+    await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    await toggle.click();
+    await expect(page.locator('[data-rail-empty]')).toHaveCount(0);
+    await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    await expect.poll(() => sheet.evaluate((el) => el.style.width)).toBe(before);
   });
 
   test('many tabs shrink before the strip scrolls', async ({ page }) => {

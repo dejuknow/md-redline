@@ -4,6 +4,7 @@ import { useAutoResize } from '../hooks/useAutoResize';
 import { useSettings } from '../contexts/SettingsContext';
 import { getPrimaryModifierLabel } from '../lib/platform';
 import { SELECTION_MARK_SELECTOR } from '../lib/selection-mark';
+import { isMeaningfulDraftText } from '../lib/comment-drafts';
 
 interface Props {
   selection: SelectionInfo;
@@ -75,9 +76,24 @@ interface Props {
    * failed submit and the status pill say so instead of blaming the text.
    */
   failedReason?: 'changed' | 'diff';
+  /**
+   * Escape with text worth keeping calls this instead of onCancel, so the
+   * draft is set aside rather than thrown away. Without it Escape cancels.
+   */
+  onSetAside?: () => void;
+  /** Told whether the form is expanded, on mount and on every change. */
+  onExpandedChange?: (expanded: boolean) => void;
+  /** When given, the expanded form offers a Discard button that calls it. */
+  onDiscard?: () => void;
 }
 
 const noop = () => {};
+
+/**
+ * The way back from a failed post where Escape keeps the draft. Cancel keeps
+ * it as a card too, so "copy it and cancel" would end in a duplicate.
+ */
+const SET_ASIDE_HINT = 'Press Escape to set it aside, then use Select new text on its card';
 
 export function CommentForm({
   selection,
@@ -93,6 +109,9 @@ export function CommentForm({
   initialDraft,
   onDraftChange,
   failedReason,
+  onSetAside,
+  onExpandedChange,
+  onDiscard,
 }: Props) {
   const { settings } = useSettings();
   const TEMPLATES = settings.templates;
@@ -168,6 +187,10 @@ export function CommentForm({
       el.setSelectionRange(len, len);
     }
   }, [isExpanded]);
+
+  useEffect(() => {
+    onExpandedChange?.(isExpanded);
+  }, [onExpandedChange, isExpanded]);
 
   useEffect(() => {
     onDraftChange?.({ selection, text, prefillPristine, failed: anchorFailed });
@@ -473,6 +496,10 @@ export function CommentForm({
         setPrefillPristine(false);
         return;
       }
+      if (onSetAside && isMeaningfulDraftText(text, prefillPristine)) {
+        onSetAside();
+        return;
+      }
       onCancel();
     }
   };
@@ -761,32 +788,41 @@ export function CommentForm({
               <>
                 <p className="font-semibold">The file changed since you selected this text.</p>
                 <p className="mt-0.5">
-                  Your draft is still here. Copy it, cancel, and select the text again.
+                  {onSetAside
+                    ? `Your draft is still here. ${SET_ASIDE_HINT}.`
+                    : 'Your draft is still here. Copy it, cancel, and select the text again.'}
                 </p>
               </>
             ) : failedReason === 'diff' ? (
               <>
                 <p className="font-semibold">This text was selected in the diff view.</p>
                 <p className="mt-0.5">
-                  Your draft is still here. Copy it, cancel, and select the text again here, or show
-                  the diff to post it there.
+                  {onSetAside
+                    ? `Your draft is still here. ${SET_ASIDE_HINT}, or show the diff to post it there.`
+                    : 'Your draft is still here. Copy it, cancel, and select the text again here, or show the diff to post it there.'}
                 </p>
               </>
             ) : (
               <>
                 <p className="font-semibold">Can&rsquo;t find this text in the file.</p>
                 <p className="mt-0.5">
-                  Your draft is still here. Copy it, cancel, and select nearby text to try again.
+                  {onSetAside
+                    ? `Your draft is still here. ${SET_ASIDE_HINT} to pick nearby text.`
+                    : 'Your draft is still here. Copy it, cancel, and select nearby text to try again.'}{' '}
                   Symbols like &amp; and footnote numbers often cause this.
                 </p>
               </>
             )}
           </div>
         )}
-        <div className="flex items-center justify-between mt-2">
-          <div className="flex items-center gap-2">
+        {/* The buttons never shrink, so nothing pushes Comment out of the form.
+            With Discard in the row there is no room for the shortcut hint. */}
+        <div className="flex items-center justify-between gap-2 mt-2">
+          <div className="flex items-center gap-2 min-w-0">
             {/* Comment is off until the selection changes, so its shortcut is too. */}
-            {!anchorFailed && <span className="text-xs text-content-muted">{modLabel}+Enter</span>}
+            {!anchorFailed && !onDiscard && (
+              <span className="text-xs text-content-muted">{modLabel}+Enter</span>
+            )}
             {/* A template click replaces the text, so it would overwrite the draft. */}
             {!anchorFailed && (
               <button
@@ -815,10 +851,22 @@ export function CommentForm({
               </button>
             )}
           </div>
-          <div className="flex gap-2">
+          <div
+            data-comment-form-actions
+            className={`flex shrink-0 ${onDiscard ? 'gap-1' : 'gap-2'}`}
+          >
+            {onDiscard && (
+              <button
+                onClick={onDiscard}
+                aria-label="Discard draft"
+                className="text-xs px-2 py-1.5 text-content-secondary hover:bg-tint rounded-md transition-colors"
+              >
+                Discard
+              </button>
+            )}
             <button
               onClick={onCancel}
-              className="text-xs px-3 py-1.5 text-content-secondary hover:bg-tint rounded-md transition-colors"
+              className={`text-xs ${onDiscard ? 'px-2' : 'px-3'} py-1.5 text-content-secondary hover:bg-tint rounded-md transition-colors`}
             >
               Cancel
             </button>

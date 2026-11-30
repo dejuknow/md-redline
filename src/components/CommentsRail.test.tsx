@@ -14,6 +14,7 @@ import { SettingsProvider } from '../contexts/SettingsContext';
 import { CommentsRail } from './CommentsRail';
 import type { MarginLayout } from '../hooks/useMarginLayout';
 import type { MdComment } from '../types';
+import type { DraftView } from '../hooks/useDraftSession';
 
 const comments: MdComment[] = [
   {
@@ -65,7 +66,7 @@ class ResizeObserverStub {
   disconnect() {}
 }
 
-function renderRail(props: Partial<React.ComponentProps<typeof CommentsRail>> = {}) {
+function renderRailDefaults(props: Partial<React.ComponentProps<typeof CommentsRail>> = {}) {
   const defaults: React.ComponentProps<typeof CommentsRail> = {
     density: 'anchored',
     scrollRef: nullScrollRef,
@@ -84,6 +85,11 @@ function renderRail(props: Partial<React.ComponentProps<typeof CommentsRail>> = 
     onDeleteReply: vi.fn(),
     onBulkDelete: vi.fn(),
   };
+  return { ...defaults, ...props };
+}
+
+function renderRail(props: Partial<React.ComponentProps<typeof CommentsRail>> = {}) {
+  const defaults = renderRailDefaults();
   return {
     props: { ...defaults, ...props },
     ...render(
@@ -304,5 +310,189 @@ describe('CommentsRail', () => {
       for (const cb of callbacks) cb([], {} as ResizeObserver);
       expect(panel.style.height).toBe('847px');
     });
+  });
+});
+
+describe('CommentsRail - draft cards', () => {
+  function dView(id: string, over: Partial<DraftView> = {}): DraftView {
+    return {
+      draft: {
+        id,
+        commentId: `c-${id}`,
+        file: '/a.md',
+        author: 'Dennis',
+        text: `text of ${id}`,
+        prefillPristine: false,
+        failed: false,
+        selection: { text: 'first anchor', contextBefore: '', contextAfter: '', offset: 0 },
+        underDiff: false,
+        docHash: 'h',
+        rev: 1,
+        createdAt: 1,
+        updatedAt: 1,
+      },
+      stale: null,
+      editing: false,
+      retargeting: false,
+      waitingForSave: false,
+      ...over,
+    };
+  }
+  const handlers = () => ({
+    onDraftResume: vi.fn(),
+    onDraftPost: vi.fn(),
+    onDraftDiscard: vi.fn(),
+    onDraftSelectNewText: vi.fn(),
+    onDraftCancelRetarget: vi.fn(),
+  });
+  const cardEl = (container: HTMLElement, id: string) =>
+    [...container.querySelectorAll<HTMLElement>('[data-margin-card-id]')].find(
+      (el) => el.dataset.marginCardId === id,
+    ) ?? null;
+
+  it('places a draft card beside its mark', () => {
+    const { container } = renderRail({
+      draftViews: [dView('draft:1')],
+      layout: layout({
+        tops: new Map([
+          ['c1', 100],
+          ['c2', 0],
+          ['draft:1', 260],
+        ]),
+        anchorTops: new Map([
+          ['c1', 100],
+          ['draft:1', 260],
+        ]),
+        measuredIds: new Set(['c1', 'c2', 'draft:1']),
+      }),
+      ...handlers(),
+    });
+    const el = cardEl(container, 'draft:1')!;
+    expect(el.style.top).toBe('260px');
+    expect(el.style.visibility).toBe('');
+    expect(el.querySelector('[data-draft-card="draft:1"]')).not.toBeNull();
+  });
+
+  it('holds a draft card until its anchor settles', () => {
+    const base = {
+      tops: new Map([['draft:1', 0]]),
+      measuredIds: new Set(['draft:1']),
+      anchorTops: new Map<string, number>(),
+    };
+    const { container, rerender } = renderRail({
+      draftViews: [dView('draft:1')],
+      layout: layout(base),
+      ...handlers(),
+    });
+    expect(cardEl(container, 'draft:1')!.style.visibility).toBe('hidden');
+    rerender(
+      <SettingsProvider>
+        <CommentsRail
+          {...(renderRailDefaults({
+            draftViews: [dView('draft:1')],
+            unpaintedDraftIds: new Set(['draft:1']),
+            layout: layout(base),
+            ...handlers(),
+          }) as React.ComponentProps<typeof CommentsRail>)}
+        />
+      </SettingsProvider>,
+    );
+    expect(cardEl(container, 'draft:1')!.style.visibility).toBe('');
+  });
+
+  it('a stale draft card sits in the orphan stack', () => {
+    const { container } = renderRail({
+      draftViews: [dView('draft:1', { stale: 'changed' })],
+      layout: layout({
+        tops: new Map([
+          ['draft:1', 0],
+          ['c1', 160],
+        ]),
+        measuredIds: new Set(['c1', 'draft:1']),
+        orphanIds: ['draft:1'],
+      }),
+      ...handlers(),
+    });
+    const el = cardEl(container, 'draft:1')!;
+    expect(el.style.visibility).toBe('');
+    expect(el.style.top).toBe('0px');
+    expect(screen.getByRole('button', { name: 'Select new text' })).toBeTruthy();
+  });
+
+  it('draft cards and comment cards never overlap', () => {
+    const { container } = renderRail({
+      draftViews: [dView('draft:1')],
+      layout: layout({
+        tops: new Map([
+          ['c1', 100],
+          ['c2', 0],
+          ['draft:1', 230],
+        ]),
+        anchorTops: new Map([
+          ['c1', 100],
+          ['draft:1', 230],
+        ]),
+        measuredIds: new Set(['c1', 'c2', 'draft:1']),
+      }),
+      ...handlers(),
+    });
+    // Every card is its own absolutely positioned slot at the top the layout
+    // resolved, so distinct tops mean distinct slots.
+    const tops = ['c1', 'c2', 'draft:1'].map((id) => cardEl(container, id)!.style.top);
+    expect(new Set(tops).size).toBe(3);
+  });
+
+  it('wires the card actions to the handlers', () => {
+    const h = handlers();
+    renderRail({
+      draftViews: [dView('draft:1')],
+      layout: layout({
+        tops: new Map([['draft:1', 0]]),
+        anchorTops: new Map([['draft:1', 0]]),
+        measuredIds: new Set(['draft:1']),
+      }),
+      ...h,
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Post draft' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Discard draft' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Resume draft' }));
+    expect(h.onDraftPost).toHaveBeenCalledWith('draft:1');
+    expect(h.onDraftDiscard).toHaveBeenCalledWith('draft:1');
+    expect(h.onDraftResume).toHaveBeenCalledWith('draft:1');
+  });
+
+  it('is not an empty rail when only drafts exist', () => {
+    const { container } = renderRail({
+      anchoredComments: [],
+      allComments: [],
+      draftViews: [dView('draft:1')],
+      layout: layout({
+        tops: new Map([['draft:1', 0]]),
+        anchorTops: new Map([['draft:1', 0]]),
+        measuredIds: new Set(['draft:1']),
+      }),
+      ...handlers(),
+    });
+    expect(container.querySelector('[data-comments-rail]')!.className).not.toContain(
+      'pointer-events-none',
+    );
+    expect(screen.getByRole('button', { name: 'Resume draft' })).toBeTruthy();
+  });
+
+  it('never shows a draft that is open in its box', () => {
+    const { container } = renderRail({
+      draftViews: [dView('draft:1', { editing: true })],
+      layout: layout({ tops: new Map([['draft:1', 0]]), measuredIds: new Set(['draft:1']) }),
+      ...handlers(),
+    });
+    expect(cardEl(container, 'draft:1')).toBeNull();
+  });
+
+  it('the List-density rail forwards drafts', () => {
+    const h = handlers();
+    renderRail({ density: 'list', draftViews: [dView('draft:1')], ...h });
+    expect(screen.getByText('Drafts (1)')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Discard draft' }));
+    expect(h.onDraftDiscard).toHaveBeenCalledWith('draft:1');
   });
 });

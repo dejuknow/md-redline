@@ -27,6 +27,7 @@ import { ReviewSessionStore, type PendingAsk, type PersistedStoreState } from '.
 import { deliverInlineAskReplies, registerReviewSessionRoutes } from './routes/review-sessions';
 import { BaselineStore } from './baselines';
 import { registerBaselineRoutes } from './routes/baselines';
+import { registerCommentDraftRoutes } from './routes/comment-drafts';
 import {
   baselinesDirPath,
   createBaselinePersister,
@@ -776,6 +777,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
   });
 
   registerBaselineRoutes(app, baselines, { resolveAndValidate });
+  registerCommentDraftRoutes(app, { homeDir, resolveAndValidate });
 
   app.get('/api/config', (c) => {
     return c.json({ initialFile, initialDir, homeDir });

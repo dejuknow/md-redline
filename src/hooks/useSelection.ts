@@ -51,7 +51,19 @@ function rangeAtTextOffsets(container: Node, start: number, end: number): Range 
 export function useSelection(
   containerRef: React.RefObject<HTMLElement | null>,
   escapeOwnedElsewhere?: React.RefObject<() => boolean>,
+  options?: {
+    /**
+     * Asked when a new selection resolves while the current one is locked,
+     * before anything is committed. Returning true means the caller has kept
+     * what the locked selection was holding (a typed comment, as a draft), so
+     * the lock is released and the new selection takes over. Returning false,
+     * or holding no callback, leaves the locked selection as it is. The
+     * replacement arrives unlocked: the caller locks it if it wants it locked.
+     */
+    replaceLocked?: React.RefObject<((next: SelectionInfo) => boolean) | null>;
+  },
 ) {
+  const replaceLockedRef = options?.replaceLocked;
   const [selection, setSelection] = useState<SelectionInfo | null>(null);
   // Selections made by touch or pen are captured here instead of opening the
   // comment form directly. Native selection-handle drags happen in browser
@@ -268,7 +280,10 @@ export function useSelection(
         e.detail >= 2 &&
         e.detail === lastCommit.detail + 1 &&
         epochRef.current === lastCommit.epoch + 1;
-      if (lockedRef.current && !continuesCommit) return;
+      // A press that is not that continuation can still replace the locked
+      // selection, but only when the caller offered to take it over.
+      const replacing = lockedRef.current && !continuesCommit;
+      if (replacing && !replaceLockedRef?.current) return;
       if ((e.target as Element)?.closest?.('[data-comment-form]')) return;
       if ((e.target as Element)?.closest?.('[data-drag-handle]')) return;
       if ((e.target as Element)?.closest?.('[data-preserve-selection]')) return;
@@ -276,10 +291,17 @@ export function useSelection(
       if (!containerRef.current) return;
 
       const info = resolveSelection(containerRef.current);
-      // That press may replace a locked selection but never clear it, and the
-      // lock carries over to the replacement: the composer does not remount,
-      // so nothing would lock it again.
+      // That press may replace a locked selection but never clear it. The lock
+      // carries over only for the multi-click continuation, whose composer does
+      // not remount, so nothing would lock it again. A replacement through
+      // replaceLocked arrives unlocked.
       if (lockedRef.current && !info) return;
+      // Asked after the range is resolved, so nothing can repaint it first, and
+      // before the commit, so the caller still sees the old selection.
+      if (replacing) {
+        if (!info || !replaceLockedRef?.current?.(info)) return;
+        lockedRef.current = false;
+      }
       // Also clears any pending touch selection: the mouse gesture supersedes
       // it, whether it resolved to something or collapsed to nothing.
       commitSelection(info);
@@ -351,7 +373,7 @@ export function useSelection(
       // way a new mouse drag does. Gating on hasSelectionRef here dropped every
       // touch selection made while a mouse pill was up, silently, with the stale
       // pill left floating over the old text.
-      if (lockedRef.current) return;
+      if (lockedRef.current && !replaceLockedRef?.current) return;
       const armedEpoch = epochRef.current;
       if (document.body.classList.contains('anchor-dragging')) return;
       if (!containerRef.current) return;
@@ -371,7 +393,8 @@ export function useSelection(
         // Re-check inside the callback, not only before scheduling: a commit or
         // a lock landing during the 150ms window would otherwise let this write
         // pendingSelection while a selection is already committed.
-        if (lockedRef.current) return;
+        const locked = lockedRef.current;
+        if (locked && !replaceLockedRef?.current) return;
         // Anything that wrote state or started a new gesture since this timer
         // was armed supersedes it.
         if (epochRef.current !== armedEpoch) return;
@@ -382,6 +405,12 @@ export function useSelection(
         // because DragHandles stops it, so the flag is still set from that tap
         // long after it mattered.
         if (info === null && pointerInPreserved) return;
+        if (locked) {
+          // A locked selection is replaced, never cleared, and only when the
+          // caller takes it over (see the mouse path).
+          if (!info || !replaceLockedRef?.current?.(info)) return;
+          lockedRef.current = false;
+        }
         capturePending(info);
       }, 150);
     };
@@ -497,7 +526,7 @@ export function useSelection(
       document.removeEventListener('selectionchange', handleSelectionChange);
       clearTimeout(selectionDebounce);
     };
-  }, [containerRef, commitSelection, capturePending, escapeOwnedElsewhere]);
+  }, [containerRef, commitSelection, capturePending, escapeOwnedElsewhere, replaceLockedRef]);
 
   return {
     selection,

@@ -366,6 +366,177 @@ describe('/api/shutdown', () => {
   });
 });
 
+describe('/api/comment-drafts', () => {
+  function storedDraft(file: string, over: Record<string, unknown> = {}) {
+    return {
+      id: 'draft:route-1',
+      commentId: 'c-1',
+      file,
+      author: 'Dennis',
+      text: 'hello',
+      prefillPristine: false,
+      failed: false,
+      selection: { text: 'Root', contextBefore: '# ', contextAfter: '\n', offset: 2 },
+      underDiff: false,
+      docHash: 'h1',
+      rev: 1,
+      createdAt: 1,
+      updatedAt: 1,
+      ...over,
+    };
+  }
+  const putInit = (body: unknown, type = 'application/json'): RequestInit => ({
+    method: 'PUT',
+    headers: { 'content-type': type },
+    body: typeof body === 'string' ? body : JSON.stringify(body),
+  });
+  const postInit = (body: unknown): RequestInit => ({
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const q = (p: string) => `/api/comment-drafts?path=${encodeURIComponent(p)}`;
+
+  beforeEach(async () => {
+    await rm(join(fakeHome, '.md-redline', 'drafts.json'), { force: true });
+  });
+
+  it('round-trips a draft under an allowed file', async () => {
+    const put = await requestJson(
+      app,
+      '/api/comment-drafts/draft:route-1',
+      putInit(storedDraft(rootFile)),
+    );
+    expect(put.response.status).toBe(200);
+    expect(put.body.applied).toBe(true);
+    const got = await requestJson(app, q(rootFile));
+    expect((got.body.drafts as Array<{ id: string }>).map((d) => d.id)).toEqual(['draft:route-1']);
+  });
+
+  it('stores and lists a symlinked path under the real path', async () => {
+    await requestJson(
+      app,
+      '/api/comment-drafts/draft:route-2',
+      putInit(storedDraft(allowedSymlinkFile, { id: 'draft:route-2' })),
+    );
+    const got = await requestJson(app, q(rootFile));
+    const drafts = got.body.drafts as Array<{ id: string; file: string }>;
+    const found = drafts.find((d) => d.id === 'draft:route-2');
+    expect(found?.file).toBe(rootFile);
+  });
+
+  it('rejects a path outside the allowed roots with 403', async () => {
+    const get = await requestJson(app, q(externalFile));
+    expect(get.response.status).toBe(200);
+    expect(get.body).toEqual({ drafts: [], skipped: [externalFile] });
+    const put = await requestJson(
+      app,
+      '/api/comment-drafts/draft:route-3',
+      putInit(storedDraft(externalFile, { id: 'draft:route-3' })),
+    );
+    expect(put.response.status).toBe(403);
+    const del = await requestJson(
+      app,
+      '/api/comment-drafts/draft:route-3/delete',
+      postInit({ file: externalFile, rev: 2 }),
+    );
+    expect(del.response.status).toBe(403);
+  });
+
+  it('a GET with one untrusted path still returns the other files drafts', async () => {
+    await requestJson(
+      app,
+      '/api/comment-drafts/draft:route-7',
+      putInit(storedDraft(rootFile, { id: 'draft:route-7' })),
+    );
+    const got = await requestJson(
+      app,
+      `/api/comment-drafts?path=${encodeURIComponent(externalFile)}&path=${encodeURIComponent(rootFile)}`,
+    );
+    expect(got.response.status).toBe(200);
+    expect((got.body.drafts as Array<{ id: string }>).map((d) => d.id)).toEqual(['draft:route-7']);
+    expect(got.body.skipped).toEqual([externalFile]);
+  });
+
+  it('rejects a text/plain PUT with 415', async () => {
+    const put = await requestJson(
+      app,
+      '/api/comment-drafts/draft:route-1',
+      putInit(JSON.stringify(storedDraft(rootFile)), 'text/plain'),
+    );
+    expect(put.response.status).toBe(415);
+  });
+
+  it('rejects a malformed body with 400', async () => {
+    const put = await requestJson(
+      app,
+      '/api/comment-drafts/draft:route-1',
+      putInit({ id: 'draft:route-1' }),
+    );
+    expect(put.response.status).toBe(400);
+  });
+
+  it('delete is idempotent and a stale write cannot revive the draft', async () => {
+    const id = 'draft:route-4';
+    await requestJson(app, `/api/comment-drafts/${id}`, putInit(storedDraft(rootFile, { id })));
+    for (let i = 0; i < 2; i++) {
+      const del = await requestJson(
+        app,
+        `/api/comment-drafts/${id}/delete`,
+        postInit({ file: rootFile, rev: 2 }),
+      );
+      expect(del.body.ok).toBe(true);
+    }
+    const late = await requestJson(
+      app,
+      `/api/comment-drafts/${id}`,
+      putInit(storedDraft(rootFile, { id })),
+    );
+    expect(late.body.applied).toBe(false);
+  });
+
+  it('rejects an id without the draft: prefix with 400', async () => {
+    const put = await requestJson(
+      app,
+      '/api/comment-drafts/not-a-draft',
+      putInit(storedDraft(rootFile, { id: 'not-a-draft' })),
+    );
+    expect(put.response.status).toBe(400);
+    const del = await requestJson(
+      app,
+      '/api/comment-drafts/not-a-draft/delete',
+      postInit({ file: rootFile, rev: 2 }),
+    );
+    expect(del.response.status).toBe(400);
+  });
+
+  it('delete answers with the tombstone rev', async () => {
+    const id = 'draft:route-6';
+    await requestJson(
+      app,
+      `/api/comment-drafts/${id}`,
+      putInit(storedDraft(rootFile, { id, rev: 7 })),
+    );
+    const del = await requestJson(
+      app,
+      `/api/comment-drafts/${id}/delete`,
+      postInit({ file: rootFile, rev: 2 }),
+    );
+    expect(del.body).toEqual({ ok: true, rev: 7 });
+  });
+
+  it('refuses to move a draft to another file with 409', async () => {
+    const id = 'draft:route-5';
+    await requestJson(app, `/api/comment-drafts/${id}`, putInit(storedDraft(rootFile, { id })));
+    const moved = await requestJson(
+      app,
+      `/api/comment-drafts/${id}`,
+      putInit(storedDraft(docsFile, { id, rev: 2 })),
+    );
+    expect(moved.response.status).toBe(409);
+  });
+});
+
 describe('/api/preferences', () => {
   it('returns {} when no dotfile exists', async () => {
     const { response, body } = await requestJson(app, '/api/preferences');

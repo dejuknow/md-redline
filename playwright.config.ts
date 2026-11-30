@@ -46,6 +46,10 @@ export default defineConfig({
         'handoff-clipboard.spec.ts',
         // Tab dragging: the desktop app draws its strip in WebKit.
         'tab-reorder.spec.ts',
+        // Comment drafts: set aside on a new selection, kept across reloads.
+        // The desktop app is where drafts are mostly written.
+        'multi-drafts.spec.ts',
+        'comment-draft.spec.ts',
       ],
     },
   ],

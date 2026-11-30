@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { MdComment } from '../types';
 import { resolveCollisions, type MarginEntry } from '../lib/margin-layout';
 import { measureAnchorTopsWithin } from '../lib/anchor-measure';
 
@@ -36,7 +35,8 @@ export interface MarginLayout {
 export function useMarginLayout(
   _scrollRef: React.RefObject<HTMLElement | null>,
   pageRef: React.RefObject<HTMLElement | null>,
-  comments: MdComment[],
+  /** Everything that gets a card: comments and drafts, by id. */
+  comments: ReadonlyArray<{ id: string }>,
   activeCommentId: string | null,
   active: boolean,
   paintTick: number,
