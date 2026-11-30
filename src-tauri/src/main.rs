@@ -1029,8 +1029,12 @@ fn log_start(line: &str) {
 /// passes its environment on to the server it starts. The home folder stays
 /// trusted when the user's trusted folders include it, as they do by default.
 ///
-/// In its own process group, so stopping it stops whatever its rc files
-/// started too. The server the CLI starts detaches into its own session.
+/// In a session of its own, so stopping its group stops whatever its rc files
+/// started too. Not just a group: launched from a terminal, a group in the
+/// terminal's session is a background one, and an interactive zsh stops on
+/// SIGTTIN there and never runs `arg`. With no terminal it runs without job
+/// control, so its jobs stay in its group. The server the CLI starts detaches
+/// into its own session.
 fn shell_command(shell: &str, arg: &str) -> Command {
     let mut command = Command::new(shell);
     command
@@ -1048,7 +1052,19 @@ fn shell_command(shell: &str, arg: &str) -> Command {
         }
     }
     #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: runs in the forked child before exec and only calls
+        // setsid, which is async-signal-safe. The child is never a group
+        // leader, so it cannot fail; its pgid becomes its pid, which
+        // stop_launcher signals.
+        unsafe {
+            command.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+    }
     command
 }
 
@@ -2511,6 +2527,51 @@ mod tests {
         let mut command = shell_command("/bin/zsh", job);
         command.env("ZDOTDIR", std::env::temp_dir().join("mdr-test-empty-zdotdir"));
         assert_stop_launcher_kills(command);
+    }
+
+    /// Run from a terminal (`npm run app:dev`, the binary, `cargo test`), the
+    /// app has a controlling terminal. An interactive zsh in a background
+    /// group of that terminal stops on SIGTTIN and never runs its command.
+    /// Run alone by shell_runs_under_a_controlling_terminal, which gives this
+    /// test binary a terminal through script(1).
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "run with a controlling terminal by shell_runs_under_a_controlling_terminal"]
+    fn shell_runs_under_a_controlling_terminal_inner() {
+        let mut command = shell_command("/bin/zsh", "echo MDR_SHELL_RAN");
+        command.env("ZDOTDIR", std::env::temp_dir().join("mdr-test-empty-zdotdir"));
+        command.stdout(Stdio::piped()).stderr(Stdio::null());
+        let (l, out) = spawn_reaped(command).unwrap();
+        let exited = l.wait(Duration::from_secs(5));
+        if !exited {
+            stop_launcher(&l, Duration::from_millis(200));
+        }
+        assert!(exited, "the shell never ran (stopped by the terminal?)");
+        let mut text = String::new();
+        out.unwrap().read_to_string(&mut text).unwrap();
+        assert!(text.contains("MDR_SHELL_RAN"), "{text}");
+        println!("MDR_INNER_PASSED");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn shell_runs_under_a_controlling_terminal() {
+        let exe = std::env::current_exe().unwrap();
+        let out = Command::new("/usr/bin/script")
+            .args(["-q", "/dev/null"])
+            .arg(exe)
+            .args([
+                "tests::shell_runs_under_a_controlling_terminal_inner",
+                "--exact",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.contains("MDR_INNER_PASSED"), "{text}");
     }
 
     #[test]
