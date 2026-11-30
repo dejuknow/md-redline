@@ -85,6 +85,9 @@ interface Props {
   onHighlightClick: (commentId: string) => void;
   /** A link to a Markdown file, with the place in it the link names, if any. */
   onLocalLinkClick?: (path: string, target: LocalLinkTarget) => void;
+  /** The same link opened in a tab behind this one: a middle click or
+   *  Cmd/Ctrl-click. */
+  onLocalLinkOpenInBackground?: (path: string, target: LocalLinkTarget) => void;
   /** A link to a local path no tab can open (a script, an image, a folder). */
   onUnsupportedLocalLink?: (path: string) => void;
   /** A link to a place in this document (`#setup`); returns whether it took
@@ -230,6 +233,7 @@ export const MarkdownViewer = memo(
       selectionOffset,
       onHighlightClick,
       onLocalLinkClick,
+      onLocalLinkOpenInBackground,
       onUnsupportedLocalLink,
       onFragmentLinkClick,
       onContextMenu: onCtxMenu,
@@ -1028,7 +1032,12 @@ export const MarkdownViewer = memo(
 
     const handleClick = (e: React.MouseEvent) => {
       if (
-        handleLocalLinkClick(e, { onLocalLinkClick, onUnsupportedLocalLink, onFragmentLinkClick })
+        handleLocalLinkClick(e, {
+          onLocalLinkClick,
+          onLocalLinkOpenInBackground,
+          onUnsupportedLocalLink,
+          onFragmentLinkClick,
+        })
       ) {
         return;
       }
@@ -1139,6 +1148,13 @@ export const MarkdownViewer = memo(
           prose-th:font-semibold
           prose-code:rounded prose-code:px-1 prose-code:py-0.5 prose-code:text-sm prose-code:font-normal prose-code:before:content-none prose-code:after:content-none"
         onClick={handleClick}
+        // A middle click sends no click, only auxclick (WebKit before Safari
+        // 18.2 sends a click, which handleClick takes). On a local link (whose
+        // href is `#`) the browser would open the app itself in a new window.
+        onAuxClick={(e) => {
+          if (e.button !== 1) return;
+          handleLocalLinkClick(e, { onLocalLinkOpenInBackground, onUnsupportedLocalLink });
+        }}
         onContextMenu={handleContextMenu}
       />
     );

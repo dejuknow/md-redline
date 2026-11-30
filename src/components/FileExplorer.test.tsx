@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, cleanup, act, waitFor } from '@testing-library/react';
+import { render, screen, cleanup, act, waitFor, fireEvent } from '@testing-library/react';
 import { FileExplorer } from './FileExplorer';
 
 interface BrowseResult {
@@ -549,5 +549,59 @@ describe('FileExplorer: refused start folder', () => {
     const urls = fetchMock.mock.calls.map(([url]) => String(url));
     expect(urls.at(-1)).toBe(`/api/browse?dir=${encodeURIComponent('/Users/reader/project')}`);
     expect(urls).not.toContain(`/api/browse?dir=${encodeURIComponent('/Users/reader')}`);
+  });
+});
+
+describe('FileExplorer: opening a file in the background', () => {
+  const originalPlatform = Object.getOwnPropertyDescriptor(navigator, 'platform');
+  afterEach(() => {
+    if (originalPlatform) Object.defineProperty(navigator, 'platform', originalPlatform);
+    else delete (navigator as unknown as Record<string, unknown>).platform;
+  });
+
+  async function renderExplorer() {
+    Object.defineProperty(navigator, 'platform', { value: 'MacIntel', configurable: true });
+    const onOpenFile = vi.fn();
+    const onOpenFileInBackground = vi.fn();
+    render(
+      <FileExplorer
+        initialDir="/docs"
+        activeFilePath="/docs/a.md"
+        onOpenFile={onOpenFile}
+        onOpenFileInBackground={onOpenFileInBackground}
+        onClose={vi.fn()}
+      />,
+    );
+    const row = await screen.findByTitle('/docs/b.md');
+    return { row, onOpenFile, onOpenFileInBackground };
+  }
+
+  it('opens in the background on a middle click', async () => {
+    const { row, onOpenFile, onOpenFileInBackground } = await renderExplorer();
+    fireEvent.mouseDown(row, { button: 1 });
+    fireEvent(row, new MouseEvent('auxclick', { button: 1, bubbles: true, cancelable: true }));
+    expect(onOpenFileInBackground).toHaveBeenCalledWith('/docs/b.md');
+    expect(onOpenFile).not.toHaveBeenCalled();
+  });
+
+  it('opens in the background on Cmd-click', async () => {
+    const { row, onOpenFile, onOpenFileInBackground } = await renderExplorer();
+    fireEvent.click(row, { metaKey: true });
+    expect(onOpenFileInBackground).toHaveBeenCalledWith('/docs/b.md');
+    expect(onOpenFile).not.toHaveBeenCalled();
+  });
+
+  it('still opens and switches on a plain click', async () => {
+    const { row, onOpenFile, onOpenFileInBackground } = await renderExplorer();
+    fireEvent.click(row);
+    expect(onOpenFile).toHaveBeenCalledWith('/docs/b.md');
+    expect(onOpenFileInBackground).not.toHaveBeenCalled();
+  });
+
+  it('ignores the side buttons', async () => {
+    const { row, onOpenFile, onOpenFileInBackground } = await renderExplorer();
+    fireEvent(row, new MouseEvent('auxclick', { button: 3, bubbles: true }));
+    expect(onOpenFile).not.toHaveBeenCalled();
+    expect(onOpenFileInBackground).not.toHaveBeenCalled();
   });
 });

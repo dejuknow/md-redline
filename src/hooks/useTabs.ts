@@ -110,6 +110,9 @@ interface LoadedTabUpdate {
   tabData: Map<string, TabState>;
   tabOrder: string[];
   activeFilePath: string | null;
+  /** The path resolved to a tab already open and loaded, which kept its own
+   *  content: the response's mtime is not that content's either. */
+  keptExisting: boolean;
 }
 
 type FileResponse = {
@@ -185,17 +188,24 @@ export function applyLoadedTabState(
       tabData: nextData,
       tabOrder: prevOrder,
       activeFilePath: prevActiveFilePath,
+      keptExisting: false,
     };
   }
 
   const nextOrder = prevOrder.filter((path) => path !== requestedPath);
-  const hasLoadedPath = nextData.has(loadedPath);
+  const existing = nextData.get(loadedPath);
+  const hasLoadedPath = existing !== undefined;
+  // A path that resolves to a tab already open and loaded (a symlink to it)
+  // only drops its own provisional tab. The open tab's content may be newer
+  // than this response, read while a save was on its way (the tab stays on
+  // screen and editable while a background open loads); the watcher brings
+  // any later change from disk.
+  const keptExisting = hasLoadedPath && !existing.isLoading && existing.error === null;
 
   nextData.delete(requestedPath);
-  nextData.set(
-    loadedPath,
-    hasLoadedPath ? { ...nextData.get(loadedPath)!, ...loadedTabState } : loadedTabState,
-  );
+  if (!keptExisting) {
+    nextData.set(loadedPath, hasLoadedPath ? { ...existing, ...loadedTabState } : loadedTabState);
+  }
 
   if (!hasLoadedPath) {
     const requestedIndex = prevOrder.indexOf(requestedPath);
@@ -206,6 +216,7 @@ export function applyLoadedTabState(
     tabData: nextData,
     tabOrder: nextOrder,
     activeFilePath: prevActiveFilePath === requestedPath ? loadedPath : prevActiveFilePath,
+    keptExisting,
   };
 }
 
@@ -376,6 +387,7 @@ export function useTabs(options?: {
       setTabDataState(next.tabData);
       setTabOrderState(next.tabOrder);
       setActiveFilePathState(next.activeFilePath);
+      return next.keptExisting;
     },
     [forgetClosedTab, setActiveFilePathState, setTabDataState, setTabOrderState],
   );
@@ -416,8 +428,8 @@ export function useTabs(options?: {
           throw new Error(getApiErrorMessage(res, data, 'Failed to load file'));
         }
         if (!isCurrentLoadRequest(path, requestId)) return;
-        applyLoadedResponse(path, data.path, data.content);
-        if (data.mtime != null) updateTab(data.path, { mtime: data.mtime });
+        const kept = applyLoadedResponse(path, data.path, data.content);
+        if (!kept && data.mtime != null) updateTab(data.path, { mtime: data.mtime });
         finishLoadRequest(path, requestId);
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') return;
@@ -492,8 +504,8 @@ export function useTabs(options?: {
           throw new Error(getApiErrorMessage(res, data, 'Failed to load file'));
         }
         if (!isCurrentLoadRequest(path, requestId)) return;
-        applyLoadedResponse(path, data.path, data.content);
-        if (data.mtime != null) updateTab(data.path, { mtime: data.mtime });
+        const kept = applyLoadedResponse(path, data.path, data.content);
+        if (!kept && data.mtime != null) updateTab(data.path, { mtime: data.mtime });
         finishLoadRequest(path, requestId);
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') return;
@@ -949,8 +961,8 @@ export function useTabs(options?: {
           throw new Error(getApiErrorMessage(res, data, 'Failed to load file'));
         }
         if (!isCurrentLoadRequest(path, requestId)) continue;
-        applyLoadedResponse(path, data.path, data.content);
-        if (data.mtime != null) updateTab(data.path, { mtime: data.mtime });
+        const kept = applyLoadedResponse(path, data.path, data.content);
+        if (!kept && data.mtime != null) updateTab(data.path, { mtime: data.mtime });
         finishLoadRequest(path, requestId);
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') continue;

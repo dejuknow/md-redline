@@ -120,6 +120,7 @@ interface HarnessProps {
   view?: ReadingView | null;
   rendered?: boolean;
   yields?: () => boolean;
+  landArrival?: (path: string, view: ReadingView, yielded: boolean) => boolean;
   /** No scroller mounted at all, so containerRef is null. */
   scrollerMissing?: boolean;
 }
@@ -136,6 +137,7 @@ function Harness({
   view = 'rendered',
   rendered = true,
   yields,
+  landArrival,
   scrollerMissing = false,
 }: HarnessProps) {
   const containerRef = useRef<HTMLElement | null>(null);
@@ -152,6 +154,7 @@ function Harness({
     view,
     rendered,
     restoreYields: yields,
+    landArrival,
   });
   const current = path === null ? undefined : docs[path];
   const blocks = rendered && current ? current.blocks : NO_BLOCKS;
@@ -540,6 +543,70 @@ describe('useScrollMemory', () => {
     searching = false;
     app.update({ docs: { ...docs } });
     expect(app.scroller().scrollTop).toBe(1000);
+  });
+
+  describe('an arrival landing of its own', () => {
+    it('takes the place of the restore, once', () => {
+      const docs = { '/a.md': doc('a', 100), '/b.md': doc('b', 100) };
+      const calls: [string, ReadingView, boolean][] = [];
+      let land = true;
+      const app = mount({ docs, path: '/a.md' });
+      app.update({
+        landArrival: (path, view, yielded) => {
+          calls.push([path, view, yielded]);
+          if (!land || path !== '/b.md') return false;
+          app.scroller().scrollTop = 2000;
+          return true;
+        },
+      });
+
+      app.update({ path: '/b.md' });
+      expect(app.scroller().scrollTop).toBe(2000);
+      expect(calls).toEqual([['/b.md', 'rendered', false]]);
+
+      // The next arrival restores as usual: where the reader left it.
+      land = false;
+      app.scroller().scrollTop = 700;
+      app.update({ path: '/a.md' });
+      app.update({ path: '/b.md' });
+      expect(app.scroller().scrollTop).toBe(700);
+    });
+
+    it('is told when the restore yields, and never moves a scroll under way', () => {
+      const docs = { '/a.md': doc('a', 100), '/b.md': doc('b', 100) };
+      const calls: boolean[] = [];
+      const app = mount({
+        docs,
+        path: '/a.md',
+        yields: () => true,
+        landArrival: (_path, _view, yielded) => {
+          calls.push(yielded);
+          return false;
+        },
+      });
+      scrolls = [];
+      app.update({ path: '/b.md' });
+      expect(calls.at(-1)).toBe(true);
+      expect(scrolls).toEqual([]);
+    });
+
+    it('waits under the diff for the view beneath it', () => {
+      const docs = { '/a.md': doc('a', 100), '/b.md': doc('b', 100) };
+      const calls: [string, ReadingView][] = [];
+      const app = mount({
+        docs,
+        path: '/a.md',
+        landArrival: (path, view) => {
+          calls.push([path, view]);
+          return false;
+        },
+      });
+      calls.length = 0;
+      app.update({ path: '/b.md', view: null });
+      expect(calls).toEqual([]);
+      app.update({ view: 'raw' });
+      expect(calls).toEqual([['/b.md', 'raw']]);
+    });
   });
 
   it('restores a document reopened after its tab was the last one closed', () => {

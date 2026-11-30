@@ -1022,6 +1022,13 @@ the window. `Cmd+Alt+Shift+[` / `]` (the palette's Move tab left / right) moves
 the active tab one place, stopping at the ends rather than wrapping. The order
 is the one saved with the session, and `Cmd+1`-`Cmd+9` follow it.
 
+A tab opens under the path asked for and moves to the path the server read
+(`applyLoadedTabState`) when that differs, a symlink or another spelling.
+When the read path is a tab already open and loaded, only the provisional tab
+goes: the open one keeps its content and mtime (`keptExisting`), which may be
+newer than a response read while one of its saves was on the way, and the
+watcher brings any later change from disk.
+
 Closed tabs can come back. `useTabs` keeps the 20 most recently closed tabs
 (`closedTabs`, newest first, one entry per path, in memory only) with the
 index each had, filled by every close path: Close, Close Others, Close Tabs to
@@ -2784,6 +2791,32 @@ browser would: to the element it names in the document shown
 (`findFragmentTarget`: by id, else an `<a name>`), opening any closed
 `<details>` around it, or for `#` or `#top` naming nothing, to the top.
 
+A middle click or the platform's modifier-click (`isBackgroundOpenClick` in
+`src/lib/platform.ts`: Cmd on a Mac, Ctrl elsewhere, never the Mac's
+Ctrl-click, which is the secondary click) on a `.md` link opens the file in a
+tab behind the one shown (`onLocalLinkOpenInBackground`,
+`openTabInBackground`), as a browser opens a link in a background tab. A
+middle click sends only `auxclick`, which both viewers listen for (WebKit
+before Safari 18.2, on the older macOS versions the desktop app supports,
+sends a `click` instead, which the click handlers take: `isBackgroundOpenClick`
+counts button 1); without that, the browser opened the link's `href="#"`, a
+second copy of the app. On a path no tab can open it shows the
+same toast as a click. The reader stays put, so it is no jump for Back.
+
+A line or heading the link names becomes the new tab's starting place, in
+place of the top: it waits in `backgroundLinkJumpsRef` (by file) for the tab's
+first reading-position restore, which hands it over through
+`useScrollMemory`'s `landArrival` instead of restoring. So it lands only where
+that restore would have run, and loses to whatever the restore yields to: a
+link clicked to the file since (which also drops it), Find holding the scroll,
+Back or Forward landing there. Arriving in the raw view, or where the target
+is nowhere to land, spends it and the tab opens as any other. A tab already
+open keeps the reader's place (no target is kept for it, nor for a symlinked
+path `onPathResolved` finds already open; a symlinked load that brings no
+target drops the one its file was keeping), closing the tab drops the target,
+and a background link into the document shown lands there as a plain click
+does.
+
 ### Back and Forward
 
 `useNavHistory` (`src/hooks/useNavHistory.ts`, over the pure model in
@@ -3235,7 +3268,11 @@ The app logo and the settings gear live only in the sidebar.
 
 ### File explorer
 
-Sidebar view (`Cmd+B`) for browsing and opening markdown files. The panel sizes
+Sidebar view (`Cmd+B`) for browsing and opening markdown files. A middle click
+or Cmd/Ctrl-click on a file (`isBackgroundOpenClick`) opens it in a tab behind
+the one shown (`onOpenFileInBackground`), added to recent files but no jump for
+Back; the row cancels the middle button's press so Windows and Linux do not
+start autoscrolling. The panel sizes
 itself `flex-1 min-h-0` so a long listing scrolls inside the panel instead of
 pushing the settings button out of the sidebar's bottom corner.
 
@@ -4104,7 +4141,9 @@ nothing builds or tests it there yet.
   loopback UI only start-dragging and toggle-maximize.
 - External links (`<a target="_blank">` in rendered markdown) open in the
   system browser, not the webview. An injected init script turns an
-  external-link click into a top-level navigation, and the window's
+  external-link click into a top-level navigation (a middle click, which sends
+  only `auxclick`, and a modified click too, since the webview opens no new
+  windows), and the window's
   `on_navigation` handler (`classify_navigation`) sends every http(s)/mailto/tel
   URL to `open` and cancels the in-webview load, except loopback on the one
   port the shell picked for its UI (`UI_PORT`, set before it navigates there);

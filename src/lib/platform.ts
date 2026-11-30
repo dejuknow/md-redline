@@ -28,3 +28,21 @@ export function getPrimaryModifierLabel(): 'Cmd' | 'Ctrl' {
 export function isSecondaryClick(e: { button: number; ctrlKey: boolean }): boolean {
   return e.button === 2 || (e.button === 0 && e.ctrlKey && isApplePlatform());
 }
+
+/**
+ * Whether a click asks to open what it hit in a tab of its own, behind the
+ * one on screen: the middle button, or the platform's modifier-click (Cmd on
+ * a Mac, Ctrl elsewhere), as a browser does with a link. Ctrl-click on a Mac
+ * is the secondary click (isSecondaryClick), never this. A middle click
+ * arrives as `auxclick` in current browsers, and as `click` in WebKit before
+ * Safari 18.2 (WKWebView on older macOS), so click handlers take button 1 too.
+ */
+export function isBackgroundOpenClick(e: {
+  button: number;
+  metaKey: boolean;
+  ctrlKey: boolean;
+}): boolean {
+  if (e.button === 1) return true;
+  if (e.button !== 0) return false;
+  return isApplePlatform() ? e.metaKey : e.ctrlKey;
+}

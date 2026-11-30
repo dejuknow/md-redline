@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   findBlockAtOffset,
   findLinkJumpBlock,
@@ -128,6 +128,62 @@ describe('handleLocalLinkClick', () => {
     const r = clickOn('<a href="#" data-mdr-local-other="/a/run.sh">t</a>');
     expect(r.prevented).toBe(true);
     expect(r.onUnsupportedLocalLink).toHaveBeenCalledWith('/a/run.sh');
+  });
+
+  describe('opening in the background', () => {
+    const originalPlatform = Object.getOwnPropertyDescriptor(navigator, 'platform');
+    afterEach(() => {
+      if (originalPlatform) Object.defineProperty(navigator, 'platform', originalPlatform);
+      else delete (navigator as unknown as Record<string, unknown>).platform;
+    });
+    function backgroundClick(html: string, mods: { button?: number; metaKey?: boolean }) {
+      Object.defineProperty(navigator, 'platform', { value: 'MacIntel', configurable: true });
+      const div = document.createElement('div');
+      div.innerHTML = html;
+      let prevented = false;
+      const onLocalLinkClick = vi.fn();
+      const onLocalLinkOpenInBackground = vi.fn();
+      const onUnsupportedLocalLink = vi.fn();
+      const handled = handleLocalLinkClick(
+        { target: div.firstElementChild!, preventDefault: () => (prevented = true), ...mods },
+        { onLocalLinkClick, onLocalLinkOpenInBackground, onUnsupportedLocalLink },
+      );
+      return {
+        handled,
+        prevented,
+        onLocalLinkClick,
+        onLocalLinkOpenInBackground,
+        onUnsupportedLocalLink,
+      };
+    }
+    const md = '<a href="#" data-mdr-local-md="/a/b.md" data-mdr-line="12">t</a>';
+
+    it('opens a .md link in the background on a middle click or Cmd-click', () => {
+      for (const mods of [{ button: 1 }, { metaKey: true }]) {
+        const r = backgroundClick(md, mods);
+        expect(r.handled).toBe(true);
+        expect(r.prevented).toBe(true);
+        expect(r.onLocalLinkClick).not.toHaveBeenCalled();
+        expect(r.onLocalLinkOpenInBackground).toHaveBeenCalledWith('/a/b.md', {
+          line: 12,
+          fragment: undefined,
+        });
+      }
+    });
+
+    it('still opens a .md link on a plain click', () => {
+      const r = backgroundClick(md, {});
+      expect(r.onLocalLinkClick).toHaveBeenCalledOnce();
+      expect(r.onLocalLinkOpenInBackground).not.toHaveBeenCalled();
+    });
+
+    it('explains a path no tab can open, whatever the button', () => {
+      const r = backgroundClick('<a href="#" data-mdr-local-other="/a/run.sh">t</a>', {
+        button: 1,
+      });
+      expect(r.prevented).toBe(true);
+      expect(r.onUnsupportedLocalLink).toHaveBeenCalledWith('/a/run.sh');
+    });
   });
 
   it('leaves every other click to the caller', () => {
