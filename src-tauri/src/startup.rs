@@ -198,12 +198,21 @@ pub(crate) fn is_bundled_page(url: &url::Url, dev_url: Option<&url::Url>) -> boo
 }
 
 /// The loading page's Retry: refused (an error, so the page puts its error
-/// back) unless it came from the loading page while that is still showing.
-pub(crate) fn check_retry(on_loading_page: bool, navigated: bool) -> Result<(), String> {
-    if on_loading_page && !navigated {
-        Ok(())
-    } else {
+/// back) unless it came from the loading page while that is still showing
+/// and no attempt is running. A Retry that joined a running attempt as it
+/// published its failure would be kept for a later attempt, and the page
+/// would show "starting" with nothing behind it.
+pub(crate) fn check_retry(
+    on_loading_page: bool,
+    navigated: bool,
+    running: bool,
+) -> Result<(), String> {
+    if !on_loading_page || navigated {
         Err("retry is only available on the loading page".into())
+    } else if running {
+        Err("a start attempt is already running".into())
+    } else {
+        Ok(())
     }
 }
 
@@ -253,7 +262,6 @@ impl<T> StartQueue<T> {
         false
     }
 
-    #[cfg(test)]
     pub(crate) fn is_running(&self) -> bool {
         self.running
     }
@@ -523,9 +531,12 @@ mod tests {
 
     #[test]
     fn a_refused_retry_is_an_error() {
-        assert_eq!(check_retry(true, false), Ok(()));
-        assert!(check_retry(false, false).is_err());
-        assert!(check_retry(true, true).is_err());
+        assert_eq!(check_retry(true, false, false), Ok(()));
+        assert!(check_retry(false, false, false).is_err());
+        assert!(check_retry(true, true, false).is_err());
+        // An attempt still running (one publishing its failure, say) would
+        // keep the Retry's opens for later and leave the page spinning.
+        assert!(check_retry(true, false, true).is_err());
     }
 
     #[test]

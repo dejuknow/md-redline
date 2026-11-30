@@ -3012,13 +3012,14 @@ mod tests {
 
 /// The loading page's Retry. Only that page may call it: the ACL grants it
 /// to the bundled page alone (capabilities/default.json), and this checks
-/// again. A Retry during an attempt joins it (startup::run_start).
+/// again. It is refused while an attempt is running (startup::check_retry).
 /// A refusal is an error, so the page restores the error it showed.
 #[tauri::command]
 fn retry_start(app: AppHandle, webview: tauri::Webview) -> Result<(), String> {
     let dev_url = loading_dev_url(&app);
     let on_page = webview.url().map(|u| startup::is_bundled_page(&u, dev_url.as_ref())).unwrap_or(false);
-    startup::check_retry(on_page, NAVIGATED.load(Ordering::SeqCst))?;
+    let running = START_QUEUE.lock().unwrap_or_else(|e| e.into_inner()).is_running();
+    startup::check_retry(on_page, NAVIGATED.load(Ordering::SeqCst), running)?;
     std::thread::spawn(move || open_targets(&app, vec![(None, false)]));
     Ok(())
 }
