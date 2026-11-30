@@ -61,9 +61,18 @@ export function useSelection(
      * replacement arrives unlocked: the caller locks it if it wants it locked.
      */
     replaceLocked?: React.RefObject<((next: SelectionInfo) => boolean) | null>;
+    /**
+     * Told when a plain click (one that selects nothing) lands outside the
+     * comment form while the selection is locked: the reader clicked away
+     * from an open composer. The caller decides what that means, such as
+     * setting a typed comment aside. Not for a press on the selection itself,
+     * which is how its context menu opens.
+     */
+    clickAwayLocked?: React.RefObject<((target: Element | null) => void) | null>;
   },
 ) {
   const replaceLockedRef = options?.replaceLocked;
+  const clickAwayLockedRef = options?.clickAwayLocked;
   const [selection, setSelection] = useState<SelectionInfo | null>(null);
   // Selections made by touch or pen are captured here instead of opening the
   // comment form directly. Native selection-handle drags happen in browser
@@ -295,7 +304,13 @@ export function useSelection(
       // carries over only for the multi-click continuation, whose composer does
       // not remount, so nothing would lock it again. A replacement through
       // replaceLocked arrives unlocked.
-      if (lockedRef.current && !info) return;
+      if (lockedRef.current && !info) {
+        // A click away from an open composer rather than a new selection.
+        if (replacing && !(e.target as Element)?.closest?.(SELECTION_MARK_SELECTOR)) {
+          clickAwayLockedRef?.current?.(e.target as Element | null);
+        }
+        return;
+      }
       // Asked after the range is resolved, so nothing can repaint it first, and
       // before the commit, so the caller still sees the old selection.
       if (replacing) {
@@ -526,7 +541,14 @@ export function useSelection(
       document.removeEventListener('selectionchange', handleSelectionChange);
       clearTimeout(selectionDebounce);
     };
-  }, [containerRef, commitSelection, capturePending, escapeOwnedElsewhere, replaceLockedRef]);
+  }, [
+    containerRef,
+    commitSelection,
+    capturePending,
+    escapeOwnedElsewhere,
+    replaceLockedRef,
+    clickAwayLockedRef,
+  ]);
 
   return {
     selection,

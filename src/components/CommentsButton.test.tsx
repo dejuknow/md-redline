@@ -149,18 +149,25 @@ describe('CommentsButton', () => {
     expect(screen.queryByRole('menu')).toBeNull();
   });
 
-  it('shows unsent drafts separately from the open count', () => {
-    renderButton({ draftCount: 2 });
+  it('shows unsent drafts as a count apart from the open count while the panel is closed', () => {
+    renderButton({ draftCount: 2, surfaceVisible: false });
     const toggle = screen.getByRole('button', { name: 'Toggle comments rail (Cmd+\\)' });
     // The open count is untouched by drafts.
     expect(toggle.querySelector('.tabular-nums')!.textContent).toBe('3');
-    const marker = screen.getByText('2 unsent drafts');
-    expect(marker.textContent).not.toContain('3');
+    const marker = document.querySelector('[data-draft-marker]')!;
+    expect(marker.getAttribute('title')).toBe('2 unsent drafts');
+    expect(marker.textContent).toContain('2');
+    expect(screen.getByText('2 unsent drafts')).toBeTruthy();
     expect(toggle.contains(marker)).toBe(false);
   });
 
+  it('hides the draft count while the panel is open, where the cards show', () => {
+    renderButton({ draftCount: 2, surfaceVisible: true });
+    expect(document.querySelector('[data-draft-marker]')).toBeNull();
+  });
+
   it('says 1 unsent draft in the singular and nothing for none', () => {
-    const { rerender, props } = renderButton({ draftCount: 1 });
+    const { rerender, props } = renderButton({ draftCount: 1, surfaceVisible: false });
     expect(screen.getByText('1 unsent draft')).toBeTruthy();
     rerender(<CommentsButton {...props} draftCount={0} />);
     expect(screen.queryByText(/unsent draft/)).toBeNull();

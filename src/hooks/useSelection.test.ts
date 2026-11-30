@@ -1071,3 +1071,78 @@ describe('useSelection replacing a locked selection', () => {
     expect(hook().selection).toEqual(INFO);
   });
 });
+
+// A plain click away from an open, locked composer, as opposed to a new
+// selection: the caller hears about it through clickAwayLocked and decides
+// what to keep. The selection itself is left for the caller to clear.
+describe('useSelection clicking away from a locked selection', () => {
+  let clickAway: { current: ((target: Element | null) => void) | null };
+
+  function mount(callback: ((target: Element | null) => void) | null) {
+    cleanup();
+    clickAway = { current: callback };
+    const replaceLocked = { current: () => true };
+    const containerRef = { current: document.body };
+    ({ result } = renderHook(() =>
+      useSelection(containerRef, undefined, { replaceLocked, clickAwayLocked: clickAway }),
+    ));
+  }
+
+  function lockInfo() {
+    mockResolve.mockReturnValue(INFO);
+    pointerDown('mouse');
+    mouseUp();
+    act(() => hook().lockSelection());
+  }
+
+  it('reports a click that selects nothing while locked', () => {
+    const cb = vi.fn();
+    mount(cb);
+    lockInfo();
+    mockResolve.mockReturnValue(null);
+    pointerDown('mouse');
+    mouseUp();
+    expect(cb).toHaveBeenCalledTimes(1);
+    expect(hook().selection).toEqual(INFO);
+  });
+
+  it('does not report a click on the selection itself', () => {
+    const cb = vi.fn();
+    mount(cb);
+    lockInfo();
+    const mark = document.createElement('mark');
+    mark.className = 'selection-highlight';
+    document.body.appendChild(mark);
+    mockResolve.mockReturnValue(null);
+    pointerDown('mouse');
+    mouseUp(0, mark);
+    expect(cb).not.toHaveBeenCalled();
+    mark.remove();
+  });
+
+  it('does not report a click inside the comment form', () => {
+    const cb = vi.fn();
+    mount(cb);
+    lockInfo();
+    const form = document.createElement('div');
+    form.setAttribute('data-comment-form', '');
+    document.body.appendChild(form);
+    mockResolve.mockReturnValue(null);
+    pointerDown('mouse');
+    mouseUp(0, form);
+    expect(cb).not.toHaveBeenCalled();
+    form.remove();
+  });
+
+  it('does not report a click while nothing is locked', () => {
+    const cb = vi.fn();
+    mount(cb);
+    mockResolve.mockReturnValue(INFO);
+    pointerDown('mouse');
+    mouseUp();
+    mockResolve.mockReturnValue(null);
+    pointerDown('mouse');
+    mouseUp();
+    expect(cb).not.toHaveBeenCalled();
+  });
+});
