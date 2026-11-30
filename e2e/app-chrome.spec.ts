@@ -906,6 +906,15 @@ test.describe('Settings, empty rail and desktop shell hooks', () => {
     await page.waitForTimeout(400);
     expect(await sheet.evaluate((el) => el.style.width)).toBe(open);
     await expect(page.locator('[data-rail-empty]')).toHaveCount(0);
+
+    // The comments toggle reads pressed, and one click closes the gutter
+    // without passing through the "No comments yet" note.
+    const toggle = strip(page).getByRole('button', { name: /Toggle comments rail/ });
+    await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    await toggle.click();
+    await expect(page.locator('[data-rail-empty]')).toHaveCount(0);
+    await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    await expect.poll(() => sheet.evaluate((el) => el.style.width)).toBe(before);
   });
 
   test('many tabs shrink before the strip scrolls', async ({ page }) => {

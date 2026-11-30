@@ -13,6 +13,7 @@ import { useSelection } from './hooks/useSelection';
 import { useCommentDrafts } from './hooks/useCommentDrafts';
 import { useDraftStore } from './hooks/useDraftStore';
 import { useDraftSession, type DraftView } from './hooks/useDraftSession';
+import { sameDraftRailViews } from './lib/draft-rail-views';
 import { usePaintedDrafts } from './hooks/usePaintedDrafts';
 import { hashDocKey, isDraftId } from './lib/comment-drafts';
 import { useCardDrafts } from './hooks/useCardDrafts';
@@ -1519,8 +1520,9 @@ export default function App() {
     if (!railCapable || !geometry.railFits) {
       setDrawerOpen((p) => !p);
     } else if (anchoredRailEmpty) {
-      if (sidebarVisible && emptyRailRequested) {
+      if (sidebarVisible && (emptyRailRequested || gutterHeld)) {
         setEmptyRailRequested(false);
+        setGutterHeld(false);
       } else {
         if (!sidebarVisible) toggleSidebarPane();
         setEmptyRailRequested(true);
@@ -1535,6 +1537,7 @@ export default function App() {
     anchoredRailEmpty,
     sidebarVisible,
     emptyRailRequested,
+    gutterHeld,
   ]);
   // Whether the comments toggle reads as on: a rail that draws something, or
   // the drawer.
@@ -1671,9 +1674,14 @@ export default function App() {
     [handleSidebarActivate, revealCommentThread],
   );
   // Comments and drafts share one stack, so a card never lands on another.
+  const railDraftIdSig = railDraftViews.map((v) => v.draft.id).join('|');
+  const railDraftIds = useMemo(
+    () => (railDraftIdSig === '' ? [] : railDraftIdSig.split('|')),
+    [railDraftIdSig],
+  );
   const marginCards = useMemo(
-    () => [...marginComments, ...railDraftViews.map((v) => ({ id: v.draft.id }))],
-    [marginComments, railDraftViews],
+    () => [...marginComments, ...railDraftIds.map((id) => ({ id }))],
+    [marginComments, railDraftIds],
   );
   const marginLayout = useMarginLayout(
     containerRef as RefObject<HTMLElement | null>,
@@ -2018,7 +2026,7 @@ export default function App() {
   const sessionViews = draftSession.views;
   useLayoutEffect(() => {
     setAllDraftViews((prev) =>
-      prev.length === sessionViews.length && prev.every((v, i) => v === sessionViews[i])
+      sameDraftRailViews(prev, sessionViews)
         ? prev
         : sessionViews.length === 0
           ? NO_DRAFT_VIEWS
