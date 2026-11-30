@@ -463,7 +463,20 @@ export function CommentForm({
   // height, pushing the buttons off the bottom of the viewport. The alert for
   // a comment the file could not place grows the form the same way, and the
   // pill's unavailable status is taller and narrower than its buttons.
+  // Not in the margin, where the size is the slot's and nothing reads it: a
+  // margin measurement (four fixed lines, the slot's width) would place the
+  // floating form after a fallback for a smaller box than it is. Leaving the
+  // margin changes inMargin, so the fallback's commit measures the floating
+  // form before paint, after useAutoResize has refitted its textarea and the
+  // placement cleanup below has taken the slot's width away (layout effect
+  // cleanups run before any layout effect of the commit). In the margin the
+  // pill's size is dropped too, so a slot not known yet places the form by the
+  // open form's default size rather than the pill's.
   useLayoutEffect(() => {
+    if (inMargin) {
+      setFormSize(null);
+      return;
+    }
     const node = formRef.current;
     if (!node) return;
 
@@ -475,7 +488,16 @@ export function CommentForm({
     setFormSize((current) =>
       current?.height === nextSize.height && current?.width === nextSize.width ? current : nextSize,
     );
-  }, [isExpanded, showTemplates, text, selectionKey, anchorFailed, placeable, statusRegionReady]);
+  }, [
+    isExpanded,
+    showTemplates,
+    text,
+    selectionKey,
+    anchorFailed,
+    placeable,
+    statusRegionReady,
+    inMargin,
+  ]);
 
   // The margin form's place, written straight to its style: it follows its
   // slot through every scroll frame, and a React state update per frame would
@@ -496,9 +518,11 @@ export function CommentForm({
       marginPlacedRef.current = true;
     } else if (!marginPlacedRef.current) {
       // No slot yet and no place to keep: where the floating form would be,
-      // rather than wherever the page's flow happens to put a fixed box.
+      // at its width, rather than wherever the page's flow happens to put a
+      // fixed box, shrunk to fit.
       node.style.left = `${floatingPositionRef.current.left}px`;
       node.style.top = `${floatingPositionRef.current.top}px`;
+      node.style.width = '320px';
     }
     const clip = clipRectRef.current?.() ?? null;
     if (!clip) {
@@ -533,7 +557,12 @@ export function CommentForm({
         placeInMargin();
       });
     };
-    document.addEventListener('scroll', schedule, { capture: true, passive: true });
+    // The textarea scrolling its own text moves nothing.
+    const onScroll = (e: Event) => {
+      if (e.target instanceof Node && node?.contains(e.target)) return;
+      schedule();
+    };
+    document.addEventListener('scroll', onScroll, { capture: true, passive: true });
     window.addEventListener('resize', schedule);
     const scroller = getDocScroller();
     const observer =
@@ -541,7 +570,7 @@ export function CommentForm({
     if (scroller) observer?.observe(scroller);
     return () => {
       if (frame) cancelAnimationFrame(frame);
-      document.removeEventListener('scroll', schedule, { capture: true } as EventListenerOptions);
+      document.removeEventListener('scroll', onScroll, { capture: true } as EventListenerOptions);
       window.removeEventListener('resize', schedule);
       observer?.disconnect();
       marginPlacedRef.current = false;
@@ -556,10 +585,12 @@ export function CommentForm({
   }, [inMargin, placeInMargin]);
 
   // After the placement above, so the height is measured at the slot's width.
+  // Only in the margin, where a slot is laid out for it; the floating form
+  // places itself and is not measured on every render.
   const reportedHeightRef = useRef<number | null>(null);
   useLayoutEffect(() => {
     const node = formRef.current;
-    if (!isExpanded || !onHeightChange || !node) {
+    if (!inMargin || !onHeightChange || !node) {
       reportedHeightRef.current = null;
       return;
     }

@@ -1172,6 +1172,51 @@ describe('CommentForm in a margin slot', () => {
     expect(formRoot().style.top).toBe('180px');
   });
 
+  it('opens at the floating place and width while the slot is not known yet', async () => {
+    fetchPreferences.mockResolvedValue({ settings: { templates: TEMPLATES_3 } });
+    renderInMargin({ initialDraft: draft, marginSlot: () => null });
+    await screen.findByPlaceholderText('Add your comment...');
+
+    expect(formRoot().style.left).toBe('150px');
+    expect(formRoot().style.top).toBe('228px');
+    // Never shrunk to fit its content.
+    expect(formRoot().style.width).toBe('320px');
+  });
+
+  it('ignores the textarea scrolling its own text', async () => {
+    fetchPreferences.mockResolvedValue({ settings: { templates: TEMPLATES_3 } });
+    const { frames } = holdFrames();
+    renderInMargin({
+      initialDraft: draft,
+      marginSlot: () => ({ left: 700, top: 180, width: 280 }),
+    });
+    const textarea = await screen.findByPlaceholderText('Add your comment...');
+
+    fireEvent.scroll(textarea);
+    expect(frames).toHaveLength(0);
+    fireEvent.scroll(document.body);
+    expect(frames).toHaveLength(1);
+  });
+
+  it('measures the floating box after a fallback from the margin', async () => {
+    fetchPreferences.mockResolvedValue({ settings: { templates: TEMPLATES_3 } });
+    // A long draft: four fixed lines in the margin, grown to fit when floating.
+    stubFormRect(() => (formRoot()?.className.includes('w-80') ? 600 : 200));
+    const { update } = renderInMargin({
+      initialDraft: draft,
+      marginSlot: () => ({ left: 700, top: 180, width: 280 }),
+    });
+    await screen.findByPlaceholderText('Add your comment...');
+
+    update({ marginSlot: undefined });
+
+    // Below the selection would run off a 768 tall window and above it has
+    // no room, so the whole form is clamped inside the window's padding.
+    const top = parseFloat(formRoot().style.top);
+    expect(top + 600).toBeLessThanOrEqual(window.innerHeight - 12);
+    expect(top).toBe(156);
+  });
+
   it('repositions when the document scrollport resizes', async () => {
     fetchPreferences.mockResolvedValue({ settings: { templates: TEMPLATES_3 } });
     const { flush } = holdFrames();
@@ -1249,11 +1294,14 @@ describe('CommentForm in a margin slot', () => {
 
   it('keeps the floating box as it was', async () => {
     fetchPreferences.mockResolvedValue({ settings: { templates: TEMPLATES_3 } });
-    renderInMargin({ initialDraft: draft, authorName: 'Dennis' });
+    const onHeightChange = vi.fn();
+    renderInMargin({ initialDraft: draft, authorName: 'Dennis', onHeightChange });
     const textarea = (await screen.findByPlaceholderText(
       'Add your comment...',
     )) as HTMLTextAreaElement;
 
+    // No slot to lay out for it.
+    expect(onHeightChange).not.toHaveBeenCalled();
     expect(screen.getByText('Commenting on:')).toBeTruthy();
     expect(screen.queryByText('Dennis')).toBeNull();
     expect(textarea.rows).toBe(1);
