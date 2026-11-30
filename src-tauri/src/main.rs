@@ -1814,13 +1814,18 @@ enum NavDecision {
 /// mailto:/tel:, is external: loading it here would replace the app.
 /// Everything else (tauri://, about:blank, and any other internal scheme,
 /// plus Windows' http://tauri.localhost for the bundled loading page) stays
-/// in the webview so the shell never blocks its own chrome.
-fn classify_navigation(url: &Url, ui_port: u16) -> NavDecision {
+/// in the webview so the shell never blocks its own chrome. So does the
+/// loading page itself under `tauri dev`, served from the CLI's dev server
+/// (`dev_url`, debug builds only, the same check Retry makes): it loads
+/// before any UI port is picked, and again when the window is rebuilt.
+fn classify_navigation(url: &Url, ui_port: u16, dev_url: Option<&Url>) -> NavDecision {
     let host = url.host_str().unwrap_or("");
     let loopback = host == "127.0.0.1" || host == "localhost";
     let ours = ui_port != 0 && url.port_or_known_default() == Some(ui_port);
+    let dev_loading_page = dev_url.is_some() && startup::is_bundled_page(url, dev_url);
     match url.scheme() {
         "http" | "https" if loopback && ours => NavDecision::Allow,
+        "http" | "https" if dev_loading_page => NavDecision::Allow,
         "http" | "https" if host == "tauri.localhost" => NavDecision::Allow,
         "http" | "https" | "mailto" | "tel" => NavDecision::External,
         _ => NavDecision::Allow,
@@ -1844,6 +1849,7 @@ fn build_main_window(app: &AppHandle, url: WebviewUrl) -> Option<WebviewWindow> 
         NAVIGATED.store(false, Ordering::SeqCst);
     }
     let zoom = current_zoom();
+    let dev_url = loading_dev_url(app);
     // Built hidden: the window-state plugin moves and sizes it to where it
     // was last (in its window-ready hook, during build), keep_on_screen
     // checks the result, and only then is it shown, so it never jumps.
@@ -1874,7 +1880,7 @@ fn build_main_window(app: &AppHandle, url: WebviewUrl) -> Option<WebviewWindow> 
         .traffic_light_position(tauri::LogicalPosition::new(20.0, 33.0))
         .initialization_script(SHELL_CHROME_SCRIPT.replace("__MDR_ZOOM__", &zoom.to_string()));
     let win = builder
-        .on_navigation(|url| match classify_navigation(url, UI_PORT.load(Ordering::SeqCst)) {
+        .on_navigation(move |url| match classify_navigation(url, UI_PORT.load(Ordering::SeqCst), dev_url.as_ref()) {
             NavDecision::Allow => true,
             NavDecision::External => {
                 open_external(url.as_str());
@@ -2217,7 +2223,7 @@ mod tests {
     #[test]
     fn classify_navigation_keeps_the_app_in_and_sends_links_out() {
         let allow =
-            |u: &str| classify_navigation(&Url::parse(u).unwrap(), 6373) == NavDecision::Allow;
+            |u: &str| classify_navigation(&Url::parse(u).unwrap(), 6373, None) == NavDecision::Allow;
         // In-app: the SPA and loading chrome.
         assert!(allow("http://127.0.0.1:6373/?file=%2Ftmp%2Fa.md"));
         assert!(allow("http://localhost:6373/"));
@@ -2238,11 +2244,29 @@ mod tests {
         assert!(!allow("http://localhost:5188/"));
         // A server adopted from the port file on a custom port, or the dev
         // client, is allowed once it is the UI port.
-        let on = |u: &str, port: u16| classify_navigation(&Url::parse(u).unwrap(), port);
+        let on = |u: &str, port: u16| classify_navigation(&Url::parse(u).unwrap(), port, None);
         assert_eq!(on("http://127.0.0.1:7100/", 7100), NavDecision::Allow);
         assert_eq!(on("http://127.0.0.1:5188/?file=a.md", 5188), NavDecision::Allow);
         // Before a port is picked, no loopback page loads.
         assert_eq!(on("http://127.0.0.1:6373/", 0), NavDecision::External);
+    }
+
+    #[test]
+    fn under_tauri_dev_the_loading_page_stays_in_the_window() {
+        // Before a UI port is picked the dev server's loading page is the
+        // window's own page, not a link for the browser.
+        let dev = Url::parse("http://localhost:1430/").unwrap();
+        let nav = |u: &str, port: u16| classify_navigation(&Url::parse(u).unwrap(), port, Some(&dev));
+        assert_eq!(nav("http://localhost:1430/", 0), NavDecision::Allow);
+        assert_eq!(nav("http://localhost:1430/index.html", 0), NavDecision::Allow);
+        assert_eq!(nav("http://localhost:1430/", 6373), NavDecision::Allow);
+        // Only that exact page (Retry's own check), not the rest of its server.
+        assert_eq!(nav("http://localhost:1430/other.html", 0), NavDecision::External);
+        assert_eq!(nav("http://localhost:1430/?x=1", 0), NavDecision::External);
+        assert_eq!(nav("http://localhost:1431/", 0), NavDecision::External);
+        assert_eq!(nav("http://127.0.0.1:1430/", 0), NavDecision::External);
+        // A release build passes no dev URL: the page is external there.
+        assert_eq!(classify_navigation(&dev, 0, None), NavDecision::External);
     }
 
     #[test]
