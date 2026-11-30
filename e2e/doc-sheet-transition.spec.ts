@@ -62,10 +62,11 @@ test('reopening a commented document does not animate the rail gutter open', asy
   await page.locator('.prose').waitFor({ timeout: 10_000 });
   await addComment(page, 'valid credentials', 'A margin note');
   await expect(page.locator('.margin-note-pos')).toHaveCount(1);
-  // Adding the first comment while reading is a change the reader made, so the
-  // gutter opening still animates.
-  await expect.poll(() => widthRuns(page)).toContain('page');
+  // The first comment's gutter opens with its comment box, which sits in the
+  // margin, so the gutter opens at once: animating, it would leave the box over
+  // a column still opening. The resize test below shows the recorder works.
   await expect.poll(() => readFileSync(fixturePath, 'utf8')).toContain('A margin note');
+  expect(await widthRuns(page)).toEqual([]);
   // The comment arrives with the file's content, after the sheet has already
   // measured the empty page, and reserves the rail's gutter. A reload would
   // open nothing: the app drops ?file= from the URL once it has opened it.
