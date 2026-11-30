@@ -1433,8 +1433,11 @@ same selection fails the same way: Comment stays disabled until the selection
 changes or the text returns to the file, the quoted anchor gets a danger border,
 the templates, their toggle and the shortcut hint hide (a template click would
 overwrite the draft), and the alert (linked to the textarea by
-`aria-describedby`) tells the reader to copy the draft, cancel, and select
-nearby text. Selecting new text while the composer holds a typed draft sets
+`aria-describedby`) tells the reader to press Escape to set the draft aside
+and use `Select new text` on its card (Cancel also keeps it as a card, so
+"copy it and cancel" would leave a duplicate). The Mermaid fullscreen form,
+which has no set aside, still says to copy the draft, cancel, and select the
+text again. Selecting new text while the composer holds a typed draft sets
 the draft aside as a card (see Unsent comment drafts) rather than being
 ignored.
 
@@ -1541,10 +1544,17 @@ rail, the raw view, the diff overlay) drafts are a `Drafts (N)` section above
 the comments, outside the status filter and the search. A row's Resume leaves
 the raw view first (`Resume in rendered view`). The comments button shows a
 separate dashed dot when the file has drafts (title `1 unsent draft` / `N
-unsent drafts`), never in the open count. Hand off sends posted comments only;
-when the handed-off files have drafts (stale ones included) its toast ends
-with `1 draft not included.` / `N drafts not included.` and the hand off goes
-ahead. The Mermaid fullscreen view's own form is not covered.
+unsent drafts`), never in the open count. The dot and the `Drafts (N)` heading
+count the same set (`DraftSession.draftCount`): every draft of the file except
+one whose post is waiting on its save (its comment is already in the content
+and counts as a comment), plus the one open in the composer while the composer
+holds text. So the heading can be one more than its rows while a draft is
+being written. Hand off sends posted comments only; when the handed-off files
+have drafts (stale ones included) its toast ends with `1 draft not included.`
+/ `N drafts not included.` and the hand off goes ahead. A draft whose comment
+is already in its file's content (`commentIdsByFile`, a post waiting on its
+save) is not in that count, since its comment is handed off. The Mermaid
+fullscreen view's own form is not covered.
 
 **Stale drafts.** A draft is postable only on the markdown its selection was
 made on (#196, #212). Each draft stores a fingerprint, `docHash`: a hash of
@@ -1615,17 +1625,28 @@ replaced. There is no expiry: a draft is deleted only by Discard or once its
 comment is in the file and saved. A draft whose file is gone or no longer
 trusted stays on disk and shows again when the file can be opened.
 
-`useDraftStore` debounces typing (300 ms) and writes at once on set aside,
-post and discard. A failed write retries after 1, 2 and 4 seconds, then every
-10; after three failures in a row the page shows `Drafts aren't being saved.
-Retrying.` (`DraftSaveNotice`). A write the server refuses (400, 403, 409) is
-not retried. `pagehide` flushes pending writes with `keepalive` requests. The
-desktop app holds its first quit (`RunEvent::ExitRequested` in `main.rs`) and
-calls `window.__mdrFlushDrafts`, then polls `window.__mdrDraftsPending` until
-nothing is left or 1.5 seconds pass, so Cmd+Q right after typing keeps the
-draft. Drafts load per open tab when it opens; the stale check runs once the
-file's text is ready. The browser and the desktop app read the same store, so
-a draft started in one shows in the other.
+`useDraftStore` debounces typing (300 ms, `DRAFT_SAVE_DEBOUNCE_MS`), with a
+2 second max wait (`DRAFT_SAVE_MAX_WAIT_MS`) so typing that never pauses is
+still written, and writes at once on set aside, post and discard. A keystroke
+in the composer is a quiet upsert: recorded in the store and queued for the
+write without re-rendering the app (nothing on screen reads the editing
+draft's text from the store); closing the composer, posting and discarding
+write again and notify. A failed write retries after 1, 2 and 4 seconds, then
+every 10; after three failures in a row the page shows `Drafts aren't being
+saved. Retrying.` (`DraftSaveNotice`). A write the server refuses (400, 403,
+409) is not retried. `pagehide` flushes pending writes with `keepalive`
+requests. In the desktop app, the app menu's Quit (Cmd+Q) is a custom item
+(`MENU_QUIT`, not `PredefinedMenuItem::quit`, whose `terminate:` tao turns
+straight into `RunEvent::Exit`): it calls `window.__mdrFlushDrafts`, then
+polls `window.__mdrDraftsPending` until nothing is left or 1.5 seconds pass (a
+poll with no reply in time counts as pending), then exits, so Cmd+Q right
+after typing keeps the draft. A second Cmd+Q meanwhile exits at once. An exit
+request that reaches `RunEvent::ExitRequested` gets the same hold. Quit from
+the Dock and logout still send `terminate:` and skip the hold; on Windows and
+Linux, closing the last window relies on `pagehide` and `keepalive`. Drafts
+load per open tab when it opens; the stale check runs once the file's text is
+ready. The browser and the desktop app read the same store, so a draft
+started in one shows in the other.
 
 The tab shortcut (`Cmd+Shift+[` / `]`) works from inside the comment form's
 field and a comment card's reply and edit fields (`data-card-editor`), the
@@ -1813,11 +1834,12 @@ there, one step further along a path the reader is already on.
 
 **A menu resolved from a live range carries that range's text** (`liveText` on
 `ViewerContextMenuInfo`), and the consumer refuses when it does not match the
-committed selection. A fresh drag over a locked selection now replaces it (see
-Unsent comment drafts), but a range moved without a release (assistive tech, an
-extension, a script) still leaves the two holding different text, and a menu
-built from the committed one would sit over one passage while every item acted
-on another.
+committed selection. A fresh drag over a locked selection now replaces it:
+a composer holding a draft sets the draft aside as a card first, and an empty
+one simply closes, with nothing kept (see Unsent comment drafts). But a range
+moved without a release (assistive tech, an extension, a script) still leaves
+the two holding different text, and a menu built from the committed one would
+sit over one passage while every item acted on another.
 
 **Shift+right-click** returns before every branch, so the browser's own menu is
 never suppressed. That matches what the chord already means in Chrome on
