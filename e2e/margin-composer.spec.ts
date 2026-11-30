@@ -623,6 +623,274 @@ test.describe('in the margin', () => {
   });
 });
 
+/**
+ * Three cards on the paragraph before the target and one earlier in the
+ * target's own paragraph: the slot has to push them all up to sit at its
+ * passage.
+ */
+const STACKED_DOC = TEST_DOC_BASELINE.replace(
+  'The authentication system supports',
+  `${marker('s-1', 'The authentication system', 'Before one')}The authentication system supports`,
+)
+  .replace(
+    'Users must provide valid credentials',
+    `${marker('s-2', 'Users must provide', 'Before two')}Users must provide valid credentials`,
+  )
+  .replace(
+    'The system validates all inputs',
+    `${marker('s-3', 'The system validates', 'Before three')}The system validates all inputs`,
+  )
+  .replace(
+    'Rate limiting prevents',
+    `${marker('s-4', 'Rate limiting', 'Same paragraph')}Rate limiting prevents`,
+  );
+
+/**
+ * Samples every card's and the box's rectangle on each animation frame for
+ * `ms` after the next `event` (capture phase, so before the app handles it),
+ * and returns the pairs that overlapped in any frame. Nested matches (a draft
+ * card inside its positioned wrapper) count once, as the outer element.
+ */
+async function startOverlapSampler(page: Page, event: 'click' | 'keydown', ms = 300) {
+  await page.evaluate(
+    ({ event, ms }) => {
+      const w = window as unknown as { __overlaps?: string[] | null };
+      w.__overlaps = null;
+      window.addEventListener(
+        event,
+        () => {
+          const found = new Set<string>();
+          const start = performance.now();
+          const sample = () => {
+            const all = [
+              ...document.querySelectorAll<HTMLElement>(
+                '[data-margin-card-id], [data-draft-card], [data-comment-form]',
+              ),
+            ];
+            const outer = all.filter((el) => !all.some((o) => o !== el && o.contains(el)));
+            const rects = outer
+              .map((el) => {
+                const r = el.getBoundingClientRect();
+                const name =
+                  el.dataset.marginCardId ??
+                  el.dataset.draftCard ??
+                  (el.hasAttribute('data-comment-form') ? 'box' : '?');
+                return { name, r };
+              })
+              .filter(({ r }) => r.width > 0 && r.height > 0);
+            for (let i = 0; i < rects.length; i++) {
+              for (let j = i + 1; j < rects.length; j++) {
+                const a = rects[i].r;
+                const b = rects[j].r;
+                // 1px of rounding allowed on every edge.
+                if (
+                  a.left < b.right - 1 &&
+                  b.left < a.right - 1 &&
+                  a.top < b.bottom - 1 &&
+                  b.top < a.bottom - 1
+                ) {
+                  found.add(
+                    `${rects[i].name}@${Math.round(a.top)}..${Math.round(a.bottom)} x ` +
+                      `${rects[j].name}@${Math.round(b.top)}..${Math.round(b.bottom)}`,
+                  );
+                }
+              }
+            }
+            if (performance.now() - start < ms) requestAnimationFrame(sample);
+            else w.__overlaps = [...found];
+          };
+          requestAnimationFrame(sample);
+        },
+        { capture: true, once: true },
+      );
+    },
+    { event, ms },
+  );
+}
+
+async function sampledOverlaps(page: Page) {
+  const handle = await page.waitForFunction(
+    () => (window as unknown as { __overlaps?: string[] | null }).__overlaps,
+  );
+  return (await handle.jsonValue()) as string[];
+}
+
+/** Waits for a couple of frames, so a rAF-driven placement has run. */
+const frames = (page: Page) =>
+  page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+
+test.describe('crowded margins, scrolling and a missing passage', () => {
+  test('keeps the box beside its passage in a crowded margin', async ({ page }) => {
+    await openDoc(page, STACKED_DOC);
+    await expect(page.locator('[data-margin-card-id="s-4"]')).toBeVisible();
+    await openBox(page);
+    await expectInMargin(page);
+    const box = (await rectOf(page, '[data-comment-form]'))!;
+    const mark = (await rectOf(page, 'mark.selection-highlight'))!;
+    expect(Math.abs(box.y - mark.y)).toBeLessThanOrEqual(CARD_HEIGHT);
+    // The four cards made room: none is under the box.
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const b = document.querySelector('[data-comment-form]')!.getBoundingClientRect();
+          return [...document.querySelectorAll<HTMLElement>('[data-margin-card-id]')]
+            .filter((card) => {
+              const r = card.getBoundingClientRect();
+              return r.height > 0 && r.top < b.bottom - 1 && r.bottom > b.top + 1;
+            })
+            .map((card) => card.dataset.marginCardId);
+        }),
+      )
+      .toEqual([]);
+  });
+
+  test('no overlap during the transition', async ({ page }) => {
+    await openDoc(page, CROWDED_DOC);
+    await expect(page.locator('[data-margin-card-id="c-orphan"]')).toBeVisible();
+    await dragSelect(page, TARGET);
+
+    await startOverlapSampler(page, 'click');
+    await pillComment(page).click();
+    expect(await sampledOverlaps(page), 'overlaps while opening').toEqual([]);
+    await expect(field(page)).toBeFocused();
+    await expectInMargin(page);
+
+    // Closing with text: the box becomes a draft card in the same place.
+    await field(page).fill('Set aside mid-thought');
+    await startOverlapSampler(page, 'keydown');
+    await page.keyboard.press('Escape');
+    expect(await sampledOverlaps(page), 'overlaps while closing').toEqual([]);
+    await expect(field(page)).toHaveCount(0);
+    await expect(
+      page.locator('[data-draft-card]', { hasText: 'Set aside mid-thought' }),
+    ).toBeVisible();
+  });
+
+  test('scrolls with its passage', async ({ page }) => {
+    // Room to scroll a full 300px either way from the target.
+    const tail = Array.from(
+      { length: 20 },
+      (_, i) => `Tail paragraph ${i + 1} leaves room to scroll on past the passage.`,
+    ).join('\n\n');
+    await openDoc(page, `${LONG_DOC}\n${tail}\n`);
+    await openBox(page);
+    await expectInMargin(page);
+    await page.keyboard.type('Still typing');
+    const before = (await rectOf(page, '[data-comment-form]'))!;
+    const scrollBefore = await scrollTopOf(page);
+
+    // Up when there is room for it, so the box moves down into plain view.
+    const wanted = scrollBefore >= 300 ? -300 : 300;
+    // Instant: the scroller scrolls smoothly, and the test wants one step.
+    await page.evaluate((delta) => {
+      const scroller = document.querySelector('[data-doc-page]')!.parentElement!;
+      scroller.scrollTo({ top: scroller.scrollTop + delta, behavior: 'instant' });
+    }, wanted);
+    await frames(page);
+    const scrolled = (await scrollTopOf(page)) - scrollBefore;
+    expect(Math.abs(scrolled)).toBeGreaterThan(250);
+    const after = (await rectOf(page, '[data-comment-form]'))!;
+    expect(Math.abs(after.y - before.y + scrolled)).toBeLessThanOrEqual(2);
+    expect(Math.abs(after.x - before.x)).toBeLessThanOrEqual(1);
+    await expect(field(page)).toBeFocused();
+    await expect(field(page)).toHaveValue('Still typing');
+    await expectInMargin(page);
+
+    // A width transition with no scroll (the explorer closing or opening
+    // moves the sheet, and its rail, over a few frames): the box keeps to the
+    // rail's column in every frame of it.
+    const scrollAtWidth = await scrollTopOf(page);
+    const toggleExplorer = () =>
+      page.evaluate(() => {
+        // Read where each frame paints: after layout, where the scroller's
+        // resize is reported, by an observer made after the box's own. A
+        // read in requestAnimationFrame would come before that frame's
+        // layout, and see the box a frame behind whatever it does.
+        const scroller = document.querySelector('[data-doc-page]')!.parentElement!;
+        const offsets: number[] = [];
+        const observer = new ResizeObserver(() => {
+          const box = document.querySelector('[data-comment-form]')!.getBoundingClientRect();
+          const railBox = document.querySelector('[data-comments-rail]')!.getBoundingClientRect();
+          offsets.push(Math.round((box.x - railBox.x) * 10) / 10);
+        });
+        observer.observe(scroller);
+        // Clicked in script, so focus stays in the box.
+        const toggle =
+          document.querySelector<HTMLButtonElement>('button[aria-label="Close panel"]') ??
+          document.querySelector<HTMLButtonElement>('button[title^="Show Explorer"]');
+        toggle!.click();
+        return new Promise<number[]>((done) =>
+          setTimeout(() => {
+            observer.disconnect();
+            done(offsets);
+          }, 400),
+        );
+      });
+    // Both ways: the rail moves one way, then back.
+    for (const direction of ['first', 'back']) {
+      const railBefore = (await rectOf(page, '[data-comments-rail]'))!;
+      const drift = await toggleExplorer();
+      const railAfter = (await rectOf(page, '[data-comments-rail]'))!;
+      expect(Math.abs(railAfter.x - railBefore.x), direction).toBeGreaterThan(20);
+      expect(drift.length, direction).toBeGreaterThan(5);
+      expect(
+        drift.filter((d) => Math.abs(d) > 1),
+        `${direction}: offsets per frame ${drift.join(', ')}`,
+      ).toEqual([]);
+    }
+    await expectInMargin(page);
+    expect(await scrollTopOf(page)).toBe(scrollAtWidth);
+    await expect(field(page)).toBeFocused();
+    await expect(field(page)).toHaveValue('Still typing');
+  });
+
+  test('shows the quote when the passage is gone', async ({ page }) => {
+    const path = await openDoc(page);
+    await openBox(page);
+    await expectInMargin(page);
+    // The passage is highlighted beside the box, so no quote.
+    await expect(form(page).getByText('Commenting on:')).toHaveCount(0);
+    await field(page).fill('Typed before the agent edited');
+    const before = (await rectOf(page, '[data-comment-form]'))!;
+
+    // Same length, so nothing reflows: the box has no reason to move.
+    const edited = TEST_DOC_BASELINE.replace(TARGET, 'Failed signin attempts are logged');
+    expect(edited.length).toBe(TEST_DOC_BASELINE.length);
+    await expect(async () => {
+      writeFileSync(path, edited);
+      await expect(page.locator('.prose')).toContainText('Failed signin attempts are logged', {
+        timeout: 2000,
+      });
+    }).toPass({ timeout: 15_000 });
+    await expect(selectionMark(page)).toHaveCount(0);
+
+    await expect(form(page).getByText('Commenting on:')).toBeVisible();
+    await expect(form(page)).toContainText(TARGET);
+    await expect(field(page)).toHaveValue('Typed before the agent edited');
+    await expect(async () => {
+      const box = (await rectOf(page, '[data-comment-form]'))!;
+      const railBox = (await rectOf(page, '[data-comments-rail]'))!;
+      expect(Math.abs(box.x - railBox.x)).toBeLessThanOrEqual(1);
+      expect(Math.abs(box.width - RAIL_WIDTH)).toBeLessThanOrEqual(1);
+      expect(Math.abs(box.y - before.y)).toBeLessThanOrEqual(2);
+    }).toPass({ timeout: 3000 });
+  });
+
+  test('the click-away on a comment card still sets the draft aside', async ({ page }) => {
+    await openDoc(page, ONE_COMMENT_DOC);
+    await openBox(page);
+    await expectInMargin(page);
+    await field(page).fill('Set aside by a card click');
+
+    const card = page.locator('[data-margin-card-id="c-far"]');
+    await card.getByText('Which bcrypt cost?').click();
+    await expect(field(page)).toHaveCount(0);
+    await expect(
+      page.locator('[data-draft-card]', { hasText: 'Set aside by a card click' }),
+    ).toBeVisible();
+  });
+});
+
 test.describe('leaving the margin while open', () => {
   const typed = 'Hello margin world';
   const caret = 5;
