@@ -1071,3 +1071,124 @@ describe('useSelection replacing a locked selection', () => {
     expect(hook().selection).toEqual(INFO);
   });
 });
+
+// A plain click away from an open, locked composer, as opposed to a new
+// selection: the caller hears about it through clickAwayLocked and decides
+// what to keep. The selection itself is left for the caller to clear.
+describe('useSelection clicking away from a locked selection', () => {
+  let clickAway: { current: ((event: MouseEvent) => void) | null };
+
+  function mount(callback: ((event: MouseEvent) => void) | null) {
+    cleanup();
+    clickAway = { current: callback };
+    const replaceLocked = { current: () => true };
+    const containerRef = { current: document.body };
+    ({ result } = renderHook(() =>
+      useSelection(containerRef, undefined, { replaceLocked, clickAwayLocked: clickAway }),
+    ));
+  }
+
+  function lockInfo() {
+    mockResolve.mockReturnValue(INFO);
+    pointerDown('mouse');
+    mouseUp();
+    act(() => hook().lockSelection());
+  }
+
+  it('reports a click that selects nothing while locked', () => {
+    const cb = vi.fn();
+    mount(cb);
+    lockInfo();
+    mockResolve.mockReturnValue(null);
+    pointerDown('mouse');
+    mouseUp();
+    expect(cb).toHaveBeenCalledTimes(1);
+    expect(hook().selection).toEqual(INFO);
+  });
+
+  it('does not report a click on the selection itself', () => {
+    const cb = vi.fn();
+    mount(cb);
+    lockInfo();
+    const mark = document.createElement('mark');
+    mark.className = 'selection-highlight';
+    document.body.appendChild(mark);
+    mockResolve.mockReturnValue(null);
+    pointerDown('mouse');
+    mouseUp(0, mark);
+    expect(cb).not.toHaveBeenCalled();
+    mark.remove();
+  });
+
+  it('does not report a click inside the comment form', () => {
+    const cb = vi.fn();
+    mount(cb);
+    lockInfo();
+    const form = document.createElement('div');
+    form.setAttribute('data-comment-form', '');
+    document.body.appendChild(form);
+    mockResolve.mockReturnValue(null);
+    pointerDown('mouse');
+    mouseUp(0, form);
+    expect(cb).not.toHaveBeenCalled();
+    form.remove();
+  });
+
+  it('does not report a right or middle click', () => {
+    const cb = vi.fn();
+    mount(cb);
+    lockInfo();
+    mockResolve.mockReturnValue(null);
+    for (const button of [1, 2]) {
+      pointerDown('mouse', button);
+      mouseUp(button);
+    }
+    expect(cb).not.toHaveBeenCalled();
+  });
+
+  it('does not report a drag that began inside the comment form', () => {
+    const cb = vi.fn();
+    mount(cb);
+    lockInfo();
+    const form = document.createElement('div');
+    form.setAttribute('data-comment-form', '');
+    document.body.appendChild(form);
+    const down = new Event('pointerdown', { bubbles: true });
+    Object.defineProperty(down, 'pointerType', { value: 'mouse' });
+    Object.defineProperty(down, 'button', { value: 0 });
+    act(() => {
+      form.dispatchEvent(down);
+      form.dispatchEvent(new MouseEvent('mousedown', { button: 0, buttons: 1, bubbles: true }));
+    });
+    mockResolve.mockReturnValue(null);
+    mouseUp();
+    expect(cb).not.toHaveBeenCalled();
+    form.remove();
+  });
+
+  it('does not report a press that left text selected elsewhere', () => {
+    const cb = vi.fn();
+    mount(cb);
+    lockInfo();
+    const spy = vi
+      .spyOn(window, 'getSelection')
+      .mockReturnValue({ isCollapsed: false } as unknown as Selection);
+    mockResolve.mockReturnValue(null);
+    pointerDown('mouse');
+    mouseUp();
+    spy.mockRestore();
+    expect(cb).not.toHaveBeenCalled();
+  });
+
+  it('does not report a click while nothing is locked', () => {
+    const cb = vi.fn();
+    mount(cb);
+    mockResolve.mockReturnValue(INFO);
+    pointerDown('mouse');
+    mouseUp();
+    mockResolve.mockReturnValue(null);
+    pointerDown('mouse');
+    mouseUp();
+    expect(cb).not.toHaveBeenCalled();
+  });
+});

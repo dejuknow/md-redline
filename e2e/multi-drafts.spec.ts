@@ -232,7 +232,13 @@ test.describe('Multiple comment drafts', () => {
     // Not a comment anywhere: not in the file, the tab badge or the open count.
     await expect(badge).toHaveText('1');
     await expect(commentsToggle(page)).toHaveText('1');
+    // The toolbar count shows only while the panel is closed; open, the
+    // cards are in view.
+    await expect(page.locator('[data-draft-marker]')).toHaveCount(0);
+    await commentsToggle(page).click();
     await expect(page.locator('[data-draft-marker]')).toHaveAttribute('title', '1 unsent draft');
+    await expect(page.locator('[data-draft-marker]')).toHaveText(/1/);
+    await commentsToggle(page).click();
     expect(readFileSync(fixturePath, 'utf8')).toBe(seeded);
   });
 
@@ -518,7 +524,7 @@ test.describe('Multiple comment drafts', () => {
     await openFixture(page);
     await parkDraft(page, 'valid credentials', 'First listed draft');
     await parkDraft(page, 'brute force attacks', 'Second listed draft');
-    await expect(page.locator('[data-draft-marker]')).toHaveAttribute('title', '2 unsent drafts');
+    await expect(page.locator('[data-draft-marker]')).toHaveCount(0);
     // Drafts never reach the open count.
     await expect(commentsToggle(page)).toHaveText('');
 

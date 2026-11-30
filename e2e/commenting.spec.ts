@@ -702,10 +702,10 @@ test.describe('Comment form placement', () => {
 
     await expect(form).toBeInViewport({ ratio: 1 });
     await expect(form.getByRole('button', { name: 'Comment' })).toBeInViewport({ ratio: 1 });
-    await expect(form.getByRole('button', { name: 'Cancel' })).toBeInViewport({ ratio: 1 });
-    // Typed text makes it a draft, which adds Discard to the same row. Every
+    // Typed text makes it a draft, so Discard stands where Cancel was. Every
     // button still sits inside the form, not clipped by its edge.
     await expect(form.getByRole('button', { name: 'Discard draft' })).toBeInViewport({ ratio: 1 });
+    await expect(form.getByRole('button', { name: 'Cancel' })).toHaveCount(0);
     const formBox = (await form.boundingBox())!;
     const commentBox = (await form.getByRole('button', { name: 'Comment' }).boundingBox())!;
     expect(commentBox.x + commentBox.width).toBeLessThanOrEqual(formBox.x + formBox.width);

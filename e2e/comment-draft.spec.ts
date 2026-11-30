@@ -270,11 +270,17 @@ test.describe('An unsent comment draft', () => {
     await expectStaleCard(page, draft);
   });
 
-  test('is set aside as a card by Cancel, and does not reopen its form', async ({ page }) => {
+  test('is set aside as a card by a click away, and does not reopen its form', async ({ page }) => {
     await openFixture(page);
     const draft = 'Not now, but not thrown away';
     await startDraft(page, 'brute force attacks', draft);
-    await form(page).getByRole('button', { name: 'Cancel' }).click();
+    // Once there is a draft, Discard takes Cancel's place: there is no way
+    // to lose the text by closing the form.
+    await expect(form(page).getByRole('button', { name: 'Cancel' })).toHaveCount(0);
+    // A plain click on the page, away from the form and any link or highlight.
+    const heading = page.locator('.prose h1').first();
+    const box = (await heading.boundingBox())!;
+    await page.mouse.click(box.x + box.width + 40, box.y + box.height / 2);
     await expect(form(page)).toHaveCount(0);
     await expect(draftCard(page, draft)).toBeVisible();
 
