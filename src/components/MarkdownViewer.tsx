@@ -133,6 +133,19 @@ export const COMMENT_MARK_SELECTOR =
 const DRAFT_MARK_SELECTOR = '.comment-highlight-draft, .mermaid-comment-draft';
 
 /**
+ * The draft ids a painted draft element answers for. An HTML mark is its own
+ * element and carries its id in data-comment-ids (so the margin layout finds
+ * it); an SVG label can also be a comment's, so its draft ids live apart in
+ * data-draft-ids and never touch the comment list.
+ */
+function draftIdsOf(el: HTMLElement): string[] {
+  const raw = el.classList.contains('mermaid-comment-draft')
+    ? el.dataset.draftIds
+    : el.dataset.commentIds;
+  return raw ? raw.split(',') : [];
+}
+
+/**
  * The mark a pointer event should act on. `closest` returns the innermost, and
  * for anchors that OVERLAP without matching, the innermost is whichever group
  * happened to be painted last: wrapText walks into existing marks, so a
@@ -281,7 +294,7 @@ export const MarkdownViewer = memo(
         // carry a colon.
         let rect: DOMRect | null = null;
         for (const el of container.querySelectorAll<HTMLElement>(DRAFT_MARK_SELECTOR)) {
-          if (!el.dataset.commentIds?.split(',').includes(draftId)) continue;
+          if (!draftIdsOf(el).includes(draftId)) continue;
           const r = el.getBoundingClientRect();
           rect = rect
             ? new DOMRect(
@@ -666,10 +679,11 @@ export const MarkdownViewer = memo(
       }
 
       // --- Draft highlights ---
-      // After the comments, so a draft nests inside (or around) a comment's
-      // mark rather than splitting it. Each one must land on the recorded
-      // occurrence (offset and context), or it is reported unpainted: a draft
-      // is never painted on whichever copy of its words comes first.
+      // After the comments. A draft wholly inside a comment's mark nests in
+      // it; one that overlaps partway splits the comment's mark (wrapText
+      // extracts the overlapping contents). Each one must land at its recorded
+      // offset, where the visible text still reads as the draft's words, or it
+      // is reported unpainted: a draft is never painted on another copy.
       const unpaintedDraftIds = new Set<string>();
       if (drafts && drafts.length > 0) {
         const style = getComputedStyle(document.documentElement);
@@ -688,11 +702,14 @@ export const MarkdownViewer = memo(
             sel.contextBefore,
             sel.contextAfter,
             // SVG <text> takes a sibling rect, as for comments, in the draft's
-            // quieter ink. The click path reads the same data attribute.
+            // quieter ink. Its id goes in its own attribute, appended, so the
+            // label's comment ids (and two drafts on one label) stay intact.
             (textEl, matchStart, matchEnd) => {
               if (!textEl.closest('.mermaid-block')) return;
               textEl.classList.add('mermaid-comment-draft');
-              textEl.dataset.commentIds = draft.id;
+              const existing = textEl.dataset.draftIds ? textEl.dataset.draftIds.split(',') : [];
+              if (!existing.includes(draft.id)) existing.push(draft.id);
+              textEl.dataset.draftIds = existing.join(',');
               applyMermaidSvgTextHighlight(
                 textEl,
                 draftTheme,
@@ -704,6 +721,7 @@ export const MarkdownViewer = memo(
             },
             true,
             textIndex,
+            true,
           );
           if (!painted) unpaintedDraftIds.add(draft.id);
         }
@@ -933,8 +951,9 @@ export const MarkdownViewer = memo(
       // The innermost of the two wins: a draft painted inside a comment's mark
       // opens the draft, a comment painted inside a draft opens the comment.
       const draftMark = target.closest<HTMLElement>(DRAFT_MARK_SELECTOR);
-      if (draftMark?.dataset.commentIds && (!mark || mark.contains(draftMark))) {
-        onDraftClick?.(draftMark.dataset.commentIds.split(',')[0]);
+      const draftIds = draftMark ? draftIdsOf(draftMark) : [];
+      if (draftMark && draftIds.length > 0 && (!mark || mark.contains(draftMark))) {
+        onDraftClick?.(draftIds[0]);
         return;
       }
       if (mark?.dataset.commentIds) {
@@ -1064,6 +1083,12 @@ export function wrapText(
   onSvgText?: (textEl: SVGElement, matchStart: number, matchEnd: number) => void,
   exactHint = false,
   textIndex?: WrapTextIndex,
+  /**
+   * Paint only where `hintOffset` says, or not at all: no context scoring and
+   * no fallback tiers. For callers whose offset is exact and who would rather
+   * report a miss than mark another copy of the same words.
+   */
+  strictAtHint = false,
 ): boolean {
   const index = textIndex && textIndex.container === container ? textIndex : undefined;
   const indexed = index?.segments != null;
@@ -1100,8 +1125,11 @@ export function wrapText(
   // bold "source" opening a row painted the "knowledge source" ending the row
   // above. Comment hints come from the markdown, where table pipes push them
   // off the rendered text, so they keep the window.
-  const matchRange =
-    exactHint && hintOffset !== undefined && fullText.startsWith(text, hintOffset)
+  const matchRange = strictAtHint
+    ? hintOffset !== undefined && fullText.startsWith(text, hintOffset)
+      ? { start: hintOffset, end: hintOffset + text.length }
+      : null
+    : exactHint && hintOffset !== undefined && fullText.startsWith(text, hintOffset)
       ? { start: hintOffset, end: hintOffset + text.length }
       : findMatchRange(fullText, text, hintOffset, contextBefore, contextAfter);
   if (!matchRange) return false;

@@ -13,6 +13,7 @@ import { useSelection } from './hooks/useSelection';
 import { useCommentDrafts } from './hooks/useCommentDrafts';
 import { useDraftStore } from './hooks/useDraftStore';
 import { useDraftSession } from './hooks/useDraftSession';
+import { usePaintedDrafts } from './hooks/usePaintedDrafts';
 import { hashDocKey, isDraftId } from './lib/comment-drafts';
 import { useCardDrafts } from './hooks/useCardDrafts';
 import { CardDraftsContext } from './contexts/CardDraftsContext';
@@ -1978,14 +1979,7 @@ export default function App() {
   // What the viewer paints: drafts that can be placed. A stale one never
   // paints, and the one open in the composer is already shown by the selection
   // highlight.
-  const draftViews = draftSession.views;
-  const paintedDrafts = useMemo(
-    () =>
-      draftViews
-        .filter((v) => v.stale === null && !v.editing)
-        .map((v) => ({ id: v.draft.id, selection: v.draft.selection })),
-    [draftViews],
-  );
+  const paintedDrafts = usePaintedDrafts(draftSession.views);
   // Tagged with the key the composer was rendered under, so a report from a
   // form on its way out is ignored. Stable per key, since the form's report
   // effect lists it as a dependency.

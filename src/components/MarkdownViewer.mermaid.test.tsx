@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 
+import { createRef } from 'react';
 import { render, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { MarkdownViewer } from './MarkdownViewer';
+import { MarkdownViewer, type MarkdownViewerHandle } from './MarkdownViewer';
+import { getVisibleTextContent } from '../lib/visible-text';
 import { renderMarkdown } from '../markdown/pipeline';
 import type { MdComment } from '../types';
 
@@ -232,5 +234,55 @@ describe('MarkdownViewer: mermaid flowchart foreignObject labels', () => {
       expect(mark).not.toBeNull();
       expect((mark as HTMLElement).dataset.commentIds).toBe('c-token');
     });
+  });
+});
+
+describe('MarkdownViewer: a draft on a diagram label that also carries a comment', () => {
+  beforeEach(() => {
+    mockHasMermaidBlocks.mockReset();
+    mockRenderMermaidBlock.mockReset();
+    mockHasMermaidBlocks.mockReturnValue(true);
+    mockRenderMermaidBlock.mockResolvedValue({ svg: SEQUENCE_SVG });
+  });
+
+  it('keeps the comment id on the label and records the draft ids apart', async () => {
+    const comment: MdComment = {
+      id: 'c-auth',
+      anchor: 'POST /auth/login',
+      text: 'check',
+      author: 'A',
+      timestamp: new Date().toISOString(),
+    };
+    const props = { ...baseProps(), comments: [comment] };
+    const ref = createRef<MarkdownViewerHandle>();
+    const { container, rerender } = render(<MarkdownViewer ref={ref} {...props} />);
+    const textEl = await waitForMermaidText(container);
+    await waitFor(() => expect((textEl as HTMLElement).dataset.commentIds).toBe('c-auth'));
+    const offset = getVisibleTextContent(container).indexOf('POST /auth/login');
+    const sel = (text: string, at: number) => ({
+      text,
+      contextBefore: '',
+      contextAfter: '',
+      offset: at,
+    });
+    rerender(
+      <MarkdownViewer
+        ref={ref}
+        {...props}
+        drafts={[
+          { id: 'draft:a', selection: sel('POST', offset) },
+          { id: 'draft:b', selection: sel('login', offset + 'POST /auth/'.length) },
+        ]}
+      />,
+    );
+    const label = container.querySelector('.mermaid-block svg text') as HTMLElement;
+    await waitFor(() => expect(label.dataset.draftIds).toBe('draft:a,draft:b'));
+    expect(label.dataset.commentIds).toBe('c-auth');
+    expect(ref.current?.getDraftRect('draft:a')).not.toBeNull();
+    expect(ref.current?.getDraftRect('draft:b')).not.toBeNull();
+    const scrollIntoView = vi.fn();
+    label.scrollIntoView = scrollIntoView;
+    ref.current?.scrollToComment('c-auth');
+    expect(scrollIntoView).toHaveBeenCalled();
   });
 });
