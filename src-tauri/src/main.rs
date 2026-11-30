@@ -872,14 +872,31 @@ impl Target {
     }
 }
 
+/// The most one request to mdr may take, connect to last byte.
+const REQUEST_LIMIT: Duration = Duration::from_millis(1500);
+
 /// Minimal HTTP/1.1 request over loopback. Returns (status, full response
 /// text). Hand-rolled to keep the shell dependency-free; both endpoints we
 /// talk to are mdr's own, on 127.0.0.1 only.
 fn http_request(port: u16, method: &str, path: &str, json_body: Option<&str>) -> Option<(u16, String)> {
+    http_request_until(port, method, path, json_body, Instant::now() + REQUEST_LIMIT)
+}
+
+/// http_request, over by `until` (and REQUEST_LIMIT) whatever the other end
+/// does: a listener that never answers, or answers a byte at a time, cannot
+/// hold it longer.
+fn http_request_until(
+    port: u16,
+    method: &str,
+    path: &str,
+    json_body: Option<&str>,
+    until: Instant,
+) -> Option<(u16, String)> {
+    let until = until.min(Instant::now() + REQUEST_LIMIT);
+    let left = || Some(until.saturating_duration_since(Instant::now())).filter(|d| !d.is_zero());
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(800)).ok()?;
-    stream.set_read_timeout(Some(Duration::from_millis(1500))).ok()?;
-    stream.set_write_timeout(Some(Duration::from_millis(1500))).ok()?;
+    let mut stream = TcpStream::connect_timeout(&addr, left()?.min(Duration::from_millis(800))).ok()?;
+    stream.set_write_timeout(Some(left()?)).ok()?;
     let body = json_body.unwrap_or("");
     let content_type = if json_body.is_some() { "Content-Type: application/json\r\n" } else { "" };
     let request = format!(
@@ -888,10 +905,29 @@ fn http_request(port: u16, method: &str, path: &str, json_body: Option<&str>) ->
     );
     stream.write_all(request.as_bytes()).ok()?;
     let mut raw = Vec::new();
-    stream.read_to_end(&mut raw).ok()?;
+    let mut chunk = [0u8; 8192];
+    loop {
+        stream.set_read_timeout(Some(left()?)).ok()?;
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => raw.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return None,
+        }
+    }
     let text = String::from_utf8_lossy(&raw).into_owned();
     let status = text.split_whitespace().nth(1)?.parse::<u16>().ok()?;
     Some((status, text))
+}
+
+/// When a search for the server must end. Discovery checks it before each
+/// request and hands it to the request, so a slow listener cannot carry the
+/// search past it.
+type Cutoff<'a> = &'a dyn Fn() -> Instant;
+
+/// No end of its own: each request still ends within REQUEST_LIMIT.
+fn no_cutoff() -> Instant {
+    Instant::now() + REQUEST_LIMIT
 }
 
 /// The home this app serves: MD_REDLINE_HOME when set and not blank, else
@@ -942,38 +978,48 @@ fn config_serves_home(body: &str, home: &str) -> bool {
 /// Same probe as the CLI: /api/config must answer 200 with mdr's config
 /// (a homeDir field, so another dev server's SPA fallback cannot fool us),
 /// and that home must be ours.
-fn check_server(port: u16) -> bool {
+fn check_server(port: u16, cutoff: Cutoff) -> bool {
     let Some(home) = own_home() else { return false };
-    matches!(http_request(port, "GET", "/api/config", None),
+    Instant::now() < cutoff()
+        && matches!(http_request_until(port, "GET", "/api/config", None, cutoff()),
         Some((200, text)) if config_serves_home(response_body(&text), &home))
 }
 
 /// Vite dev client probe: the dev middleware answers "mdr" on /__mdr__ and
 /// names the API port it proxies to in x-mdr-api-port. Only a client for
 /// `api_port` counts, so another checkout's dev stack is never opened.
-fn check_client(port: u16, api_port: u16) -> bool {
-    matches!(http_request(port, "GET", "/__mdr__", None),
+fn check_client(port: u16, api_port: u16, cutoff: Cutoff) -> bool {
+    Instant::now() < cutoff()
+        && matches!(http_request_until(port, "GET", "/__mdr__", None, cutoff()),
         Some((200, text)) if response_body(&text) == "mdr"
             && response_header(&text, "x-mdr-api-port") == Some(api_port.to_string().as_str()))
 }
 
 fn find_server_port() -> Option<u16> {
+    find_server_port_by(&no_cutoff)
+}
+
+fn find_server_port_by(cutoff: Cutoff) -> Option<u16> {
     // Port file fast path. Node's os.tmpdir() and Rust's env::temp_dir()
     // both resolve $TMPDIR, so this is the same file the CLI writes. Every
     // mdr server writes it, the e2e suite's included, so it is only a hint:
     // check_server still has to accept the port.
     if let Ok(saved) = std::fs::read_to_string(std::env::temp_dir().join("md-redline.port")) {
         if let Ok(port) = saved.trim().parse::<u16>() {
-            if check_server(port) {
+            if check_server(port, cutoff) {
                 return Some(port);
             }
         }
     }
-    (DEFAULT_SERVER_PORT..DEFAULT_SERVER_PORT + MAX_PORT_SCAN).find(|&p| check_server(p))
+    (DEFAULT_SERVER_PORT..DEFAULT_SERVER_PORT + MAX_PORT_SCAN).find(|&p| check_server(p, cutoff))
 }
 
 fn find_client_port(api_port: u16) -> Option<u16> {
-    (DEFAULT_CLIENT_PORT..DEFAULT_CLIENT_PORT + MAX_PORT_SCAN).find(|&p| check_client(p, api_port))
+    find_client_port_by(api_port, &no_cutoff)
+}
+
+fn find_client_port_by(api_port: u16, cutoff: Cutoff) -> Option<u16> {
+    (DEFAULT_CLIENT_PORT..DEFAULT_CLIENT_PORT + MAX_PORT_SCAN).find(|&p| check_client(p, api_port, cutoff))
 }
 
 /// The port the UI should load right now: the dev client for our server when
@@ -1411,8 +1457,8 @@ fn run_probe() -> Option<startup::Probe> {
 /// Whether the server at `port` serves the app page itself. A production
 /// server (dist/server.js) does; a dev API server does not, and its page
 /// comes from the Vite client instead.
-fn serves_page(port: u16) -> bool {
-    matches!(http_request(port, "GET", "/", None), Some((200, _)))
+fn serves_page(port: u16, cutoff: Cutoff) -> bool {
+    matches!(http_request_until(port, "GET", "/", None, cutoff()), Some((200, _)))
 }
 
 /// Once per app launch, delegate server-version reconciliation to the CLI:
@@ -1477,16 +1523,16 @@ fn ensure_server_running() -> Option<u16> {
         status
     });
 
-    poll_for_server(status, Duration::from_secs(30), Duration::from_millis(500), || {
-        let server_port = find_server_port()?;
-        if serves_page(server_port) {
+    poll_for_server(status, Duration::from_secs(30), Duration::from_millis(500), |cutoff| {
+        let server_port = find_server_port_by(cutoff)?;
+        if serves_page(server_port, cutoff) {
             return Some(server_port);
         }
         // A dev API server: its Vite client follows shortly. Give it a
-        // moment before falling back to the server port.
+        // moment (within the cutoff) before falling back to the server port.
         let client_deadline = Instant::now() + Duration::from_secs(8);
-        while Instant::now() < client_deadline {
-            if let Some(port) = find_client_port(server_port) {
+        while Instant::now() < client_deadline.min(cutoff()) {
+            if let Some(port) = find_client_port_by(server_port, cutoff) {
                 return Some(port);
             }
             std::thread::sleep(Duration::from_millis(400));
@@ -1500,36 +1546,43 @@ fn ensure_server_running() -> Option<u16> {
 /// failed early will not start a server later, so the poll ends a short
 /// grace after it (startup::exit_grace) rather than at `limit`; one that
 /// exited 0 may still be handing over, and one that failed late (the CLI's
-/// own start timeout) may have left a server still booting.
+/// own start timeout) may have left a server still booting. `find` is handed
+/// that end as a cutoff, read afresh each time, so a search held up by a slow
+/// listener stops at the deadline, or at the grace once the launcher fails.
 fn poll_for_server<T>(
     status: Option<Arc<Mutex<Option<Option<i32>>>>>,
     limit: Duration,
     every: Duration,
-    mut find: impl FnMut() -> Option<T>,
+    mut find: impl FnMut(&dyn Fn() -> Instant) -> Option<T>,
 ) -> Option<T> {
     let spawned = Instant::now();
     let deadline = spawned + limit;
-    let mut exited_at = None;
-    while Instant::now() < deadline {
-        // Read before looking for the server, so a server that came up just
-        // before the shell exited is still found.
-        let exit = status.as_ref().and_then(|s| *s.lock().unwrap_or_else(|e| e.into_inner()));
-        if let Some(found) = find() {
+    let exited_at = std::cell::Cell::new(None);
+    let exit = || status.as_ref().and_then(|s| *s.lock().unwrap_or_else(|e| e.into_inner()));
+    let grace_end = || {
+        let at = exited_at.get()?;
+        startup::exit_grace(exit(), at - spawned).map(|grace| at + grace)
+    };
+    let cutoff = || {
+        if exit().is_some() && exited_at.get().is_none() {
+            exited_at.set(Some(Instant::now()));
+        }
+        grace_end().map_or(deadline, |end| end.min(deadline))
+    };
+    // The cutoff is read before each search, so a server that came up just
+    // before the shell exited is still found.
+    while Instant::now() < cutoff() {
+        if let Some(found) = find(&cutoff) {
             return Some(found);
         }
-        if exit.is_some() {
-            let at = *exited_at.get_or_insert_with(Instant::now);
-            if let Some(grace) = startup::exit_grace(exit, at - spawned) {
-                if Instant::now() >= at + grace {
-                    let code = exit.flatten().map_or("a signal".to_string(), |c| c.to_string());
-                    log_start(&format!("gave up: mdr --no-open exited with {code}"));
-                    return None;
-                }
-            }
-        }
-        std::thread::sleep(every);
+        std::thread::sleep(every.min(cutoff().saturating_duration_since(Instant::now())));
     }
-    log_start(&format!("gave up: no mdr server for this home after {}s", limit.as_secs()));
+    if grace_end().is_some_and(|end| end < deadline) {
+        let code = exit().flatten().map_or("a signal".to_string(), |c| c.to_string());
+        log_start(&format!("gave up: mdr --no-open exited with {code}"));
+    } else {
+        log_start(&format!("gave up: no mdr server for this home after {}s", limit.as_secs()));
+    }
     None
 }
 
@@ -2961,7 +3014,7 @@ mod tests {
         // The shell could not be spawned: no exit to stop on, so the poll
         // runs on and picks up a server that comes up meanwhile.
         let mut calls = 0;
-        let found = poll_for_server(None, Duration::from_secs(5), Duration::from_millis(5), || {
+        let found = poll_for_server(None, Duration::from_secs(5), Duration::from_millis(5), |_| {
             calls += 1;
             (calls == 40).then_some(6400)
         });
@@ -2985,7 +3038,7 @@ mod tests {
         let status = Arc::new(Mutex::new(Some(Some(127))));
         let t = Instant::now();
         let found: Option<u16> =
-            poll_for_server(Some(status), Duration::from_secs(30), Duration::from_millis(20), || None);
+            poll_for_server(Some(status), Duration::from_secs(30), Duration::from_millis(20), |_| None);
         assert_eq!(found, None);
         let took = t.elapsed();
         assert!(took >= startup::EXIT_GRACE && took < Duration::from_secs(4), "took {took:?}");
@@ -2998,11 +3051,75 @@ mod tests {
         }
     }
 
+    /// A loopback listener on an ephemeral port that accepts and then, per
+    /// connection, runs `serve` on the stream.
+    fn test_listener(serve: fn(TcpStream)) -> u16 {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                std::thread::spawn(move || serve(stream));
+            }
+        });
+        port
+    }
+
+    #[test]
+    fn a_request_to_a_listener_that_never_answers_ends_by_its_deadline() {
+        let port = test_listener(|_stream| std::thread::sleep(Duration::from_secs(20)));
+        let t = Instant::now();
+        let got = http_request_until(port, "GET", "/api/config", None, t + Duration::from_millis(300));
+        assert_eq!(got, None);
+        assert!(t.elapsed() < Duration::from_millis(600), "took {:?}", t.elapsed());
+    }
+
+    #[test]
+    fn a_request_to_a_listener_that_drips_ends_by_its_deadline() {
+        // One byte at a time, never finishing: a timeout per read would wait
+        // forever.
+        let port = test_listener(|mut stream| {
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\n");
+            for _ in 0..200 {
+                std::thread::sleep(Duration::from_millis(50));
+                if stream.write_all(b"x").is_err() {
+                    return;
+                }
+            }
+        });
+        let t = Instant::now();
+        let got = http_request_until(port, "GET", "/api/config", None, t + Duration::from_millis(400));
+        assert_eq!(got, None);
+        assert!(t.elapsed() < Duration::from_millis(700), "took {:?}", t.elapsed());
+    }
+
+    #[test]
+    fn an_early_exit_during_a_slow_search_still_ends_the_poll_after_the_grace() {
+        // The launcher fails while the search is held up (a listener that
+        // never answers, say); the search gives up at the cutoff it is handed.
+        let status = Arc::new(Mutex::new(None));
+        let exit = status.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            *exit.lock().unwrap() = Some(Some(127));
+        });
+        let t = Instant::now();
+        let found: Option<u16> =
+            poll_for_server(Some(status), Duration::from_secs(8), Duration::from_millis(20), |cutoff| {
+                while Instant::now() < cutoff() {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                None
+            });
+        assert_eq!(found, None);
+        let took = t.elapsed();
+        assert!(took >= startup::EXIT_GRACE && took < Duration::from_secs(4), "took {took:?}");
+    }
+
     #[test]
     fn a_server_that_comes_up_inside_the_grace_is_still_used() {
         let status = Arc::new(Mutex::new(Some(Some(1))));
         let t = Instant::now();
-        let found = poll_for_server(Some(status), Duration::from_secs(30), Duration::from_millis(20), || {
+        let found = poll_for_server(Some(status), Duration::from_secs(30), Duration::from_millis(20), |_| {
             (t.elapsed() > Duration::from_secs(1)).then_some(6400)
         });
         assert_eq!(found, Some(6400));
