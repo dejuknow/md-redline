@@ -328,6 +328,9 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
       const d = cur.store.get(id);
       if (!d || d.file !== cur.file || postingRef.current.has(id)) return;
       if (editingIdRef.current === id) return;
+      // Its comment is already in the unsaved content: the post is waiting on
+      // a save, and a composer opened on it could only be refused.
+      if (cur.inMemoryCommentIds.has(d.commentId)) return;
       // No mark to open at in the raw view or the diff overlay: leave them,
       // and open once the rendered view has painted.
       if (!cur.rendered || cur.underDiff) {
@@ -414,10 +417,11 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
           if (!cur.isTabOpen(file)) return;
           const state = cur.getSaveState(file);
           if (state === 'saving') continue;
-          const rec = cur.store.get(id);
-          if (!rec) return;
-          if (state === 'saved') cur.store.remove(id);
-          else cur.store.upsert({ ...fields(rec), failed: true }, { immediate: true });
+          // A failed save keeps the record as it is. Its comment sits in the
+          // tab's unsaved content, which holds Post off (waitingForSave); once
+          // a reload drops that comment the draft is postable again. `failed`
+          // is only for a selection the file cannot place (#191).
+          if (state === 'saved' && cur.store.get(id)) cur.store.remove(id);
           return;
         }
       } finally {
@@ -484,7 +488,8 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
       const cur = pRef.current;
       const d = cur.store.get(id);
       if (!d || d.file !== file || postingRef.current.has(id)) return;
-      if (cur.commentIds.has(d.commentId) || draftStaleReason(d, cur)) return;
+      if (cur.commentIds.has(d.commentId) || cur.inMemoryCommentIds.has(d.commentId)) return;
+      if (draftStaleReason(d, cur)) return;
       open(d);
     };
 

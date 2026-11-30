@@ -436,7 +436,7 @@ test.describe('Multiple comment drafts', () => {
       .click();
     await expect.poll(() => refused).toBe(true);
 
-    // Back as a draft, marked failed, with its text.
+    // Back as a draft with its text. Not anchor-failed: its selection is fine.
     const card = draftCard(page, 'Posted into a conflict');
     await expect(card).toBeVisible({ timeout: 5000 });
     // Its comment is still in the unsaved content, so Post waits on the save.
@@ -444,23 +444,23 @@ test.describe('Multiple comment drafts', () => {
     await expect(post).toBeDisabled();
     await expect(post).toHaveAttribute('title', 'Waiting for the file to save');
     await expect(card.getByRole('button', { name: 'Select new text' })).toHaveCount(0);
+    // Nothing to edit while the post waits: the body does not open the composer.
+    await expect(card.getByRole('button', { name: 'Resume draft' })).toBeDisabled();
     expect(readFileSync(fixturePath, 'utf8')).toBe(TEST_DOC_BASELINE);
     await expect
       .poll(storedDrafts, { timeout: 5000 })
-      .toEqual([{ text: 'Posted into a conflict', failed: true }]);
+      .toEqual([{ text: 'Posted into a conflict', failed: false }]);
 
     await page.unroute('**/api/file');
     await page.reload();
     await openFixture(page);
 
-    // Still there after the reload, without its comment, and still marked
-    // failed: Select new text puts it back on its passage, and it posts once.
+    // Still there after the reload, without its comment, on the same file:
+    // postable straight from the card, and it posts once.
     await expect(card).toBeVisible();
-    await expect(card.getByRole('button', { name: 'Post draft' })).toBeDisabled();
-    await card.getByRole('button', { name: 'Select new text' }).click();
-    await selectText(page, 'valid credentials');
-    await expect(draftField(page)).toHaveValue('Posted into a conflict');
-    await form(page).getByRole('button', { name: 'Comment' }).click();
+    await expect(card.getByRole('button', { name: 'Select new text' })).toHaveCount(0);
+    await expect(card.getByRole('button', { name: 'Post draft' })).toBeEnabled();
+    await card.getByRole('button', { name: 'Post draft' }).click();
     await expect
       .poll(() => readFileSync(fixturePath, 'utf8'), { timeout: 5000 })
       .toMatch(/<!-- @comment\{[^\n]*Posted into a conflict[^\n]*\} -->valid credentials/);

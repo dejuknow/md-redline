@@ -559,6 +559,21 @@ describe('useDraftSession', () => {
       expect(h.result.current.editingId).toBe(d.id);
     });
 
+    it('does not open a draft whose post is waiting on its save', () => {
+      const d = storedDraft();
+      // Its comment is in the unsaved content after a failed save.
+      const h = setup({ inMemoryCommentIds: new Set([d.commentId]) }, [d], {
+        saveState: 'failed',
+      });
+      expect(h.result.current.views[0].waitingForSave).toBe(true);
+      const key = h.result.current.formKey;
+      act(() => h.result.current.resume(d.id));
+      expect(h.adoptSelection).not.toHaveBeenCalled();
+      expect(h.result.current.editingId).toBeNull();
+      expect(h.result.current.initialDraft).toBeNull();
+      expect(h.result.current.formKey).toBe(key);
+    });
+
     it('a stale draft starts retargeting instead', () => {
       const d = storedDraft({ docHash: EDITED_HASH });
       const h = setup({}, [d]);
@@ -748,10 +763,11 @@ describe('useDraftSession', () => {
         await h.env.saved.promise;
       });
 
-      expect(h.fake.map.get(d.id)!.failed).toBe(true);
+      // Kept, and not marked anchor-failed: Post waits on the save instead.
+      expect(h.fake.map.get(d.id)!.failed).toBe(false);
       const [v] = h.result.current.views;
       expect(v.draft.id).toBe(d.id);
-      expect(v.draft.failed).toBe(true);
+      expect(v.draft.failed).toBe(false);
       expect(v.waitingForSave).toBe(true);
 
       // A later save of the tab succeeds: the next check removes the record.

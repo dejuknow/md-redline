@@ -18,15 +18,13 @@ export interface DraftCardProps {
 }
 
 const SELECT_NEW_TEXT = 'Select new text to post this draft';
+const WAITING_FOR_SAVE = 'Waiting for the file to save';
 
 /** Why Post is off for this draft, or null when it can post. */
 function postReason(view: DraftView, maxLength: number | undefined): string | null {
   const { draft } = view;
-  if (view.stale !== null) return SELECT_NEW_TEXT;
-  // A failed save leaves the comment in the unsaved content: the post is
-  // pending there, not lost, so new text would not help.
-  if (view.waitingForSave) return 'Waiting for the file to save';
-  if (draft.failed) return SELECT_NEW_TEXT;
+  if (view.stale !== null || draft.failed) return SELECT_NEW_TEXT;
+  if (view.waitingForSave) return WAITING_FOR_SAVE;
   if (!isMeaningfulDraftText(draft.text, draft.prefillPristine)) return 'Write something to post';
   if (maxLength !== undefined && draft.text.length > maxLength) {
     return `Too long to post (limit ${maxLength})`;
@@ -51,7 +49,7 @@ export function DraftCard({
   onCancelRetarget,
 }: DraftCardProps) {
   const { draft } = view;
-  const needsNewText = view.stale !== null || (draft.failed && !view.waitingForSave);
+  const needsNewText = view.stale !== null || draft.failed;
   const reason = postReason(view, maxLength);
   // Only a draft with no highlight to point at needs its passage spelled out.
   const showQuote = needsNewText || view.retargeting;
@@ -64,9 +62,17 @@ export function DraftCard({
       <button
         type="button"
         aria-label={resumeInRendered ? 'Resume in rendered view' : 'Resume draft'}
-        title={resumeInRendered ? 'Resume in rendered view' : undefined}
+        // Its post is waiting on a save: there is nothing to edit until then.
+        disabled={view.waitingForSave}
+        title={
+          view.waitingForSave
+            ? WAITING_FOR_SAVE
+            : resumeInRendered
+              ? 'Resume in rendered view'
+              : undefined
+        }
         onClick={() => onResume(draft.id)}
-        className="block w-full text-left px-3 pt-2 pb-1 cursor-pointer hover:bg-tint transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-ring"
+        className="block w-full text-left px-3 pt-2 pb-1 cursor-pointer hover:bg-tint transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-ring disabled:cursor-default disabled:hover:bg-transparent"
       >
         <span className="flex items-center gap-1.5 text-xs text-content-muted">
           <span className="font-medium uppercase tracking-wide text-[10px]">Draft</span>

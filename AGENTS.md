@@ -1451,7 +1451,8 @@ are `draft:<uuid>`, checked with `isDraftId` wherever ids mix.
 The pieces:
 
 - `src/lib/comment-drafts.ts`: the `StoredDraft` record (id, the comment id it
-  will post as, file, author, text, `prefillPristine`, `failed`, the selection's
+  will post as, file, author, text, `prefillPristine`, `failed` (only the #191
+  anchor failure: the file could not place the selection), the selection's
   text, offset and context, `underDiff`, `docHash`, `rev`, timestamps), the
   fingerprint hash (`hashDocKey`), `isMeaningfulDraftText`, `draftStaleReason`
   and `draftPostBlocker`.
@@ -1587,9 +1588,12 @@ post through `handleAddComment` with the draft's comment id. A card post
 leaves an open composer and its selection alone and takes no focus. The draft
 is hidden while its save is in flight and removed only once the save carrying
 its comment has landed (`'saved'`). A save that fails or conflicts (409) brings
-the draft back marked `failed`: while its comment still sits in the tab's
-unsaved content, Post waits on the save; after a reload without the comment,
-it needs Select new text. A draft whose comment id is already in the file
+the draft back as it was, not marked `failed`: while its comment still sits in
+the tab's unsaved content (`waitingForSave`), Post says it is waiting for the
+file to save and the card's body does not open the composer (`resume` is a
+no-op for it, as is the hand-back on returning to the file). After a reload
+drops that comment, an unchanged file makes the draft postable straight away.
+`failed` is only ever the #191 anchor failure. A draft whose comment id is already in the file
 (the save went through but the answer, or the draft's delete, was lost) is
 dropped when the file loads instead of posting twice. A post whose anchor
 cannot be placed marks the draft `failed` with the toast "Couldn't anchor that
