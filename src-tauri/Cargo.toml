@@ -14,6 +14,10 @@ tauri = { version = "2", features = [] }
 tauri-plugin-window-state = "=2.4.1"
 url = "2"
 
+# killpg for the shells the app starts (the launcher and the probe).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 # macOS: the About panel (AppKit), and agent notifications (#244):
 # UNUserNotificationCenter, plus the WebKit setting that keeps a hidden page
 # from being suspended while they are on. Same versions wry already pulls in.

@@ -161,7 +161,10 @@ pub(crate) fn is_bundled_page(url: &url::Url) -> bool {
 /// A batch of only bare activations collapses to the first one.
 pub(crate) fn drop_bare_when_targeted<X>(batch: Vec<(Option<X>, bool)>) -> Vec<(Option<X>, bool)> {
     if batch.iter().any(|(target, _)| target.is_some()) {
-        batch.into_iter().filter(|(target, _)| target.is_some()).collect()
+        batch
+            .into_iter()
+            .filter(|(target, _)| target.is_some())
+            .collect()
     } else {
         batch.into_iter().take(1).collect()
     }
@@ -200,6 +203,7 @@ impl<T> StartQueue<T> {
         false
     }
 
+    #[cfg(test)]
     pub(crate) fn is_running(&self) -> bool {
         self.running
     }
@@ -207,6 +211,30 @@ impl<T> StartQueue<T> {
 
 fn lock<T>(queue: &Mutex<StartQueue<T>>) -> MutexGuard<'_, StartQueue<T>> {
     queue.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The owner's hold on an attempt. Dropped without finishing (a callback
+/// panicked), it finishes the attempt as failed so the next open can start one.
+struct Owner<'a, T> {
+    queue: &'a Mutex<StartQueue<T>>,
+    done: bool,
+}
+
+impl<T> Owner<'_, T> {
+    /// `StartQueue::finish`, remembering when the attempt is over.
+    fn finish(&mut self, ok: bool) -> bool {
+        let again = lock(self.queue).finish(ok);
+        self.done = !again;
+        again
+    }
+}
+
+impl<T> Drop for Owner<'_, T> {
+    fn drop(&mut self) {
+        if !self.done {
+            lock(self.queue).finish(false);
+        }
+    }
 }
 
 /// Runs a start attempt if none is running, otherwise just queues the items for
@@ -222,20 +250,21 @@ pub(crate) fn run_start<T>(
     if !lock(queue).enqueue_all(items) {
         return;
     }
+    let mut owner = Owner { queue, done: false };
     loop {
         on_starting();
         match start() {
             Some(port) => {
                 let batch = lock(queue).take();
                 deliver(port, batch);
-                if !lock(queue).finish(true) {
+                if !owner.finish(true) {
                     break;
                 }
             }
             None => {
                 // Still the owner here, so nothing else can start while we publish.
                 on_failure();
-                lock(queue).finish(false);
+                owner.finish(false);
                 break;
             }
         }
@@ -248,12 +277,22 @@ mod tests {
 
     #[test]
     fn probe_runs_directly_in_posix_shells_and_through_sh_elsewhere() {
-        for sh in ["/bin/zsh", "/bin/bash", "/bin/sh", "/bin/dash", "/opt/homebrew/bin/bash"] {
+        for sh in [
+            "/bin/zsh",
+            "/bin/bash",
+            "/bin/sh",
+            "/bin/dash",
+            "/opt/homebrew/bin/bash",
+        ] {
             let arg = probe_shell_arg(sh);
             assert!(arg.starts_with("if command -v mdr"), "{sh}: {arg}");
         }
         let fish = probe_shell_arg("/opt/homebrew/bin/fish");
-        assert!(fish.starts_with("/bin/sh -c '") && fish.ends_with('\'') && fish.matches('\'').count() == 2);
+        assert!(
+            fish.starts_with("/bin/sh -c '")
+                && fish.ends_with('\'')
+                && fish.matches('\'').count() == 2
+        );
         for marker in ["MDR_PROBE_MDR=", "MDR_PROBE_NODE=", "MDR_PROBE_VERSION="] {
             assert!(fish.contains(marker));
         }
@@ -262,16 +301,32 @@ mod tests {
     #[test]
     fn probe_script_really_runs_in_sh() {
         // Runs the POSIX form under /bin/sh with an empty PATH: no mdr, no node.
-        let out = std::process::Command::new("/bin/sh").args(["-c", &probe_shell_arg("/bin/sh")])
-            .env("PATH", "/nonexistent").output().unwrap();
-        assert_eq!(parse_probe(&String::from_utf8_lossy(&out.stdout)),
-            Some(Probe { mdr: false, node: false, version: None }));
+        let out = std::process::Command::new("/bin/sh")
+            .args(["-c", &probe_shell_arg("/bin/sh")])
+            .env("PATH", "/nonexistent")
+            .output()
+            .unwrap();
+        assert_eq!(
+            parse_probe(&String::from_utf8_lossy(&out.stdout)),
+            Some(Probe {
+                mdr: false,
+                node: false,
+                version: None
+            })
+        );
     }
 
     #[test]
     fn parse_probe_reads_markers_out_of_rc_noise() {
         let out = "Welcome\nnvm: using node 20\nMDR_PROBE_MDR=1\nMDR_PROBE_NODE=1\nMDR_PROBE_VERSION=0.15.0\nbye\n";
-        assert_eq!(parse_probe(out), Some(Probe { mdr: true, node: true, version: Some("0.15.0".into()) }));
+        assert_eq!(
+            parse_probe(out),
+            Some(Probe {
+                mdr: true,
+                node: true,
+                version: Some("0.15.0".into())
+            })
+        );
         assert_eq!(parse_probe("zsh: command not found: whatever\n"), None);
     }
 
@@ -288,19 +343,47 @@ mod tests {
 
     #[test]
     fn classify_covers_each_kind() {
-        let p = |mdr, node, v: Option<&str>| Probe { mdr, node, version: v.map(String::from) };
-        let err = |kind, found: Option<&str>| StartState::Error { kind, found: found.map(String::from) };
-        assert_eq!(classify(Some(&p(false, false, None)), MIN_MDR_VERSION), err(StartErrorKind::Missing, None));
-        assert_eq!(classify(Some(&p(true, false, None)), MIN_MDR_VERSION), err(StartErrorKind::NoNode, None));
-        assert_eq!(classify(Some(&p(true, true, Some("0.15.0"))), MIN_MDR_VERSION), err(StartErrorKind::Outdated, Some("0.15.0")));
-        assert_eq!(classify(Some(&p(true, true, Some("0.16.0"))), MIN_MDR_VERSION), err(StartErrorKind::Failed, Some("0.16.0")));
-        assert_eq!(classify(Some(&p(true, true, Some("??"))), MIN_MDR_VERSION), err(StartErrorKind::Failed, None));
-        assert_eq!(classify(None, MIN_MDR_VERSION), err(StartErrorKind::Failed, None));
+        let p = |mdr, node, v: Option<&str>| Probe {
+            mdr,
+            node,
+            version: v.map(String::from),
+        };
+        let err = |kind, found: Option<&str>| StartState::Error {
+            kind,
+            found: found.map(String::from),
+        };
+        assert_eq!(
+            classify(Some(&p(false, false, None)), MIN_MDR_VERSION),
+            err(StartErrorKind::Missing, None)
+        );
+        assert_eq!(
+            classify(Some(&p(true, false, None)), MIN_MDR_VERSION),
+            err(StartErrorKind::NoNode, None)
+        );
+        assert_eq!(
+            classify(Some(&p(true, true, Some("0.15.0"))), MIN_MDR_VERSION),
+            err(StartErrorKind::Outdated, Some("0.15.0"))
+        );
+        assert_eq!(
+            classify(Some(&p(true, true, Some("0.16.0"))), MIN_MDR_VERSION),
+            err(StartErrorKind::Failed, Some("0.16.0"))
+        );
+        assert_eq!(
+            classify(Some(&p(true, true, Some("??"))), MIN_MDR_VERSION),
+            err(StartErrorKind::Failed, None)
+        );
+        assert_eq!(
+            classify(None, MIN_MDR_VERSION),
+            err(StartErrorKind::Failed, None)
+        );
     }
 
     #[test]
     fn start_state_script_stores_then_renders_and_escapes_lt() {
-        let s = start_state_script(&StartState::Error { kind: StartErrorKind::Outdated, found: Some("0.15.0</script>".into()) });
+        let s = start_state_script(&StartState::Error {
+            kind: StartErrorKind::Outdated,
+            found: Some("0.15.0</script>".into()),
+        });
         assert!(s.starts_with("window.__mdrStartPending = {"));
         assert!(s.ends_with("if (typeof window.__mdrStartState === 'function') window.__mdrStartState(window.__mdrStartPending);"));
         assert!(s.contains(r#""kind":"outdated""#) && s.contains(r#""min":"0.16.0""#));
@@ -311,24 +394,45 @@ mod tests {
     #[test]
     fn launcher_gave_up_only_on_nonzero_or_signal() {
         assert!(!launcher_gave_up(None) && !launcher_gave_up(Some(Some(0))));
-        assert!(launcher_gave_up(Some(Some(1))) && launcher_gave_up(Some(Some(127))) && launcher_gave_up(Some(None)));
+        assert!(
+            launcher_gave_up(Some(Some(1)))
+                && launcher_gave_up(Some(Some(127)))
+                && launcher_gave_up(Some(None))
+        );
     }
 
     #[test]
     fn bundled_page_is_exact() {
         let ok = |s: &str| is_bundled_page(&url::Url::parse(s).unwrap());
-        assert!(ok("tauri://localhost") && ok("tauri://localhost/") && ok("tauri://localhost/index.html"));
-        for bad in ["http://127.0.0.1:6373/", "tauri://localhost/other.html", "tauri://evil/",
-                    "tauri://localhost/?x=1", "tauri://localhost/#a", "tauri://u:p@localhost/",
-                    "tauri://localhost:8080/", "http://tauri.localhost/"] {
+        assert!(
+            ok("tauri://localhost")
+                && ok("tauri://localhost/")
+                && ok("tauri://localhost/index.html")
+        );
+        for bad in [
+            "http://127.0.0.1:6373/",
+            "tauri://localhost/other.html",
+            "tauri://evil/",
+            "tauri://localhost/?x=1",
+            "tauri://localhost/#a",
+            "tauri://u:p@localhost/",
+            "tauri://localhost:8080/",
+            "http://tauri.localhost/",
+        ] {
             assert!(!ok(bad), "{bad}");
         }
     }
 
     #[test]
     fn bare_activations_drop_out_of_a_targeted_batch() {
-        assert_eq!(drop_bare_when_targeted(vec![(None, false), (Some("r"), false), (None, false)]), vec![(Some("r"), false)]);
-        assert_eq!(drop_bare_when_targeted::<&str>(vec![(None, false), (None, false)]), vec![(None, false)]);
+        assert_eq!(
+            drop_bare_when_targeted(vec![(None, false), (Some("r"), false), (None, false)]),
+            vec![(Some("r"), false)]
+        );
+        assert_eq!(
+            drop_bare_when_targeted::<&str>(vec![(None, false), (None, false)]),
+            vec![(None, false)]
+        );
     }
 
     #[test]
@@ -353,21 +457,136 @@ mod tests {
         let starts = Arc::new(Mutex::new(0));
         let (in_probe_tx, in_probe_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel::<()>();
-        let owner = { let (q, starts) = (q.clone(), starts.clone());
-            std::thread::spawn(move || run_start(&q, vec!["finder"], || {}, || { *starts.lock().unwrap() += 1; None },
-                || { in_probe_tx.send(()).unwrap(); release_rx.recv().unwrap(); }, |_, _| panic!("no server"))) };
+        let owner = {
+            let (q, starts) = (q.clone(), starts.clone());
+            std::thread::spawn(move || {
+                run_start(
+                    &q,
+                    vec!["finder"],
+                    || {},
+                    || {
+                        *starts.lock().unwrap() += 1;
+                        None
+                    },
+                    || {
+                        in_probe_tx.send(()).unwrap();
+                        release_rx.recv().unwrap();
+                    },
+                    |_, _| panic!("no server"),
+                )
+            })
+        };
         in_probe_rx.recv().unwrap();
-        run_start(&q, vec!["dock"], || {}, || panic!("second attempt"), || panic!(), |_, _| panic!());
-        run_start(&q, vec!["retry"], || {}, || panic!("second attempt"), || panic!(), |_, _| panic!());
+        run_start(
+            &q,
+            vec!["dock"],
+            || {},
+            || panic!("second attempt"),
+            || panic!(),
+            |_, _| panic!(),
+        );
+        run_start(
+            &q,
+            vec!["retry"],
+            || {},
+            || panic!("second attempt"),
+            || panic!(),
+            |_, _| panic!(),
+        );
         assert!(q.lock().unwrap().is_running());
-        release_tx.send(()).unwrap(); owner.join().unwrap();
+        release_tx.send(()).unwrap();
+        owner.join().unwrap();
         assert_eq!(*starts.lock().unwrap(), 1);
         // Next Retry succeeds and gets every open, in order, outside the lock.
         let got = Arc::new(Mutex::new(vec![]));
-        { let (g, q2) = (got.clone(), q.clone());
-          run_start(&q, vec!["retry2"], || {}, || Some(6400), || panic!(),
-              move |port, batch| { assert_eq!(port, 6400); assert!(q2.try_lock().is_ok()); g.lock().unwrap().extend(batch) }); }
-        assert_eq!(*got.lock().unwrap(), vec!["finder", "dock", "retry", "retry2"]);
+        {
+            let (g, q2) = (got.clone(), q.clone());
+            run_start(
+                &q,
+                vec!["retry2"],
+                || {},
+                || Some(6400),
+                || panic!(),
+                move |port, batch| {
+                    assert_eq!(port, 6400);
+                    assert!(q2.try_lock().is_ok());
+                    g.lock().unwrap().extend(batch)
+                },
+            );
+        }
+        assert_eq!(
+            *got.lock().unwrap(),
+            vec!["finder", "dock", "retry", "retry2"]
+        );
         assert!(!q.lock().unwrap().is_running());
+    }
+
+    #[test]
+    fn run_start_loops_again_for_opens_that_arrive_during_deliver() {
+        use std::cell::{Cell, RefCell};
+        let q = Mutex::new(StartQueue::new());
+        let (starting, starts) = (Cell::new(0), Cell::new(0));
+        let delivered = RefCell::new(vec![]);
+        run_start(
+            &q,
+            vec!["first"],
+            || starting.set(starting.get() + 1),
+            || {
+                starts.set(starts.get() + 1);
+                Some(6400)
+            },
+            || panic!("no failure"),
+            |_, batch| {
+                if delivered.borrow().is_empty() {
+                    // Another open arrives while the first batch is delivered.
+                    run_start(
+                        &q,
+                        vec!["late"],
+                        || panic!(),
+                        || panic!(),
+                        || panic!(),
+                        |_, _| panic!(),
+                    );
+                }
+                delivered.borrow_mut().push(batch);
+            },
+        );
+        assert_eq!(*delivered.borrow(), vec![vec!["first"], vec!["late"]]);
+        assert_eq!((starting.get(), starts.get()), (2, 2));
+        assert!(!q.lock().unwrap().is_running());
+    }
+
+    #[test]
+    fn a_panicking_attempt_does_not_leave_the_queue_running() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+        let q = Mutex::new(StartQueue::new());
+        let r = catch_unwind(AssertUnwindSafe(|| {
+            run_start(&q, vec![1], || {}, || panic!("start"), || {}, |_, _| {})
+        }));
+        assert!(r.is_err());
+        assert!(!lock(&q).is_running());
+        let r = catch_unwind(AssertUnwindSafe(|| {
+            run_start(
+                &q,
+                vec![2],
+                || {},
+                || Some(6400),
+                || {},
+                |_, _| panic!("deliver"),
+            )
+        }));
+        assert!(r.is_err());
+        assert!(!lock(&q).is_running());
+        // And the next open owns a fresh attempt.
+        let mut got = vec![];
+        run_start(
+            &q,
+            vec![3],
+            || {},
+            || Some(6400),
+            || {},
+            |_, batch| got.extend(batch),
+        );
+        assert_eq!(got, vec![3]); // 1 and 2 went to the deliver that panicked
     }
 }

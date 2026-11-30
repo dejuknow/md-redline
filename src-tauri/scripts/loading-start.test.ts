@@ -122,6 +122,20 @@ describe('loading page start states', () => {
     expect(text('outdated')).toContain('You have 0.15.0');
   });
 
+  it('a rejected invoke does not undo a state that arrived meanwhile', async () => {
+    let reject!: (e: unknown) => void;
+    w.__TAURI_INTERNALS__ = {
+      invoke: vi.fn(() => new Promise((_, r) => (reject = r))),
+    };
+    boot();
+    w.__mdrStartState(err('missing'));
+    click('missing', 'retry');
+    w.__mdrStartState(err('failed'));
+    reject(new Error('no'));
+    await flush();
+    expect(visiblePanel()).toBe('failed');
+  });
+
   it('a later state replaces the spinner after a Retry', () => {
     w.__TAURI_INTERNALS__ = { invoke: vi.fn(() => new Promise(() => {})) };
     boot();
@@ -151,26 +165,12 @@ describe('loading page start states', () => {
     expect(writeText).toHaveBeenCalledWith('npm install -g md-redline');
     expect(btn.textContent).toBe(before);
     expect(btn.textContent).not.toContain('Copied');
+    expect(window.getSelection()?.toString()).toBe('npm install -g md-redline');
 
     writeText.mockImplementation(() => Promise.resolve() as never);
     btn.click();
     expect(btn.textContent).toBe(before);
     await flush();
     expect(btn.textContent).toBe('Copied');
-  });
-
-  it('body.error alone shows the failed panel (until the shell sends states)', async () => {
-    boot();
-    document.body.classList.add('error');
-    await flush();
-    expect(visiblePanel()).toBe('failed');
-  });
-
-  it('body.error does not override an error state already rendered', async () => {
-    boot();
-    w.__mdrStartState(err('missing'));
-    document.body.classList.add('error');
-    await flush();
-    expect(visiblePanel()).toBe('missing');
   });
 });

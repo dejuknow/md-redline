@@ -4,7 +4,7 @@
   for (var i = 0; i < all.length; i++) panels[all[i].getAttribute('data-panel')] = all[i];
 
   var shownError = null; // the last error state rendered, kept for Retry
-  var errorRendered = false;
+  var renders = 0; // bumped by every state, so a late Retry failure never undoes a newer one
 
   function show(name) {
     for (var key in panels) panels[key].hidden = key !== name;
@@ -17,12 +17,12 @@
 
   function render(state) {
     if (!state || typeof state !== 'object') return;
+    renders++;
     if (state.state === 'error' && panels[state.kind]) {
       var panel = panels[state.kind];
       setText(panel, '[data-min]', state.min == null ? '' : String(state.min));
       setText(panel, '[data-found]', state.found == null ? 'no version' : String(state.found));
       shownError = state;
-      errorRendered = true;
       show(state.kind);
     } else if (state.state === 'starting') {
       shownError = null;
@@ -32,6 +32,7 @@
 
   function retry() {
     var previous = shownError;
+    var at = renders;
     show('starting');
     var internals = window.__TAURI_INTERNALS__;
     var result;
@@ -41,7 +42,7 @@
       result = Promise.reject(e);
     }
     Promise.resolve(result).then(null, function () {
-      if (previous) render(previous);
+      if (previous && renders === at) render(previous);
     });
   }
 
@@ -87,15 +88,6 @@
     if (action === 'retry') retry();
     else if (action === 'copy') copy(button);
   });
-
-  // The current shell still marks failure with body.error and sends no state.
-  // Until it does, treat that alone as the generic failed panel.
-  new MutationObserver(function () {
-    if (document.body.classList.contains('error') && !errorRendered) {
-      render({ state: 'error', kind: 'failed', found: null, min: '' });
-      errorRendered = false;
-    }
-  }).observe(document.body, { attributes: true, attributeFilter: ['class'] });
 
   window.__mdrStartState = render;
   show('starting');
