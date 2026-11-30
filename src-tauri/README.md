@@ -24,9 +24,10 @@ words.
 
 - macOS. Windows and Linux are not supported yet.
 - `mdr` on your `PATH`, from npm (`npm install -g md-redline`) or linked from
-  this checkout (`npm link`), at version 0.16.0 or later, with Node.js 20 or later. The app starts the server
-  through an interactive login shell (`$SHELL -lic`), so `mdr` must resolve in
-  a normal terminal; a `PATH` set up in `~/.zshrc`, as nvm does, is picked up.
+  this checkout (`npm link`), at version 0.16.0 or later, with Node.js 20 or
+  later. The app starts the server through an interactive login shell
+  (`$SHELL -lic`), so `mdr` must resolve in a normal terminal; a `PATH` set up
+  in `~/.zshrc`, as nvm does, is picked up.
 - A Rust toolchain (`rustup default stable`). Built and tested with Rust 1.97
   and Tauri 2.11.
 - The repo's npm dependencies (`npm ci`), which include the Tauri CLI.
@@ -155,7 +156,7 @@ find. One of four messages appears, each with a Retry button:
   `npm install -g md-redline`.
 - **Update md-redline to use the app**: `mdr` is older than 0.16.0. Update it with
   `npm install -g md-redline@latest`.
-- **md-redline needs Node.js**: `mdr` is there but Node.js 20 or later is not.
+- **md-redline needs Node.js**: `mdr` is there but `node` is not found.
 - **md-redline could not start**: everything is installed but the server still failed.
   Check `~/Library/Logs/mdr/server-start.log`.
 

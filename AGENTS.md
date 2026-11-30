@@ -3735,10 +3735,13 @@ origin/main, npm must already carry the minimum md-redline version; writes
 asset back and checks its hash; `--notes <file>` sets the body); and
 `--skip-notarize` (local signed build in `dist-app/local/`, never drafts, not
 combinable with `--draft`). Credentials come from the env file at
-`MDR_NOTARY_ENV` (default `~/.config/md-redline/notary.env`), which sets
-`MDR_NOTARY_KEY_PATH`, `MDR_NOTARY_KEY_ID` and `MDR_NOTARY_ISSUER`;
+`MDR_NOTARY_ENV` (default `~/.config/md-redline/notary.env`), read only when
+`MDR_NOTARY_KEY_PATH`, `MDR_NOTARY_KEY_ID` and `MDR_NOTARY_ISSUER` are not
+already all set in the environment;
 `MDR_SIGN_IDENTITY` picks the Developer ID identity (default: the only one in
-the keychain). The notary values are kept out of child processes, and a
+the keychain). The notary values are left unexported so other child processes do not
+inherit them; they reach only the Tauri build (as its `APPLE_API_*` variables)
+and `notarytool` (as arguments. A
 notarization that is not `Accepted`, a garbled reply or a failed staple leaves
 no release-named dmg and uploads nothing. Order: merge the code, release to
 npm, `npm run app:release -- --draft`, review the draft, publish it, then
