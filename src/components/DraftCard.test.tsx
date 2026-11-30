@@ -101,6 +101,18 @@ describe('DraftCard', () => {
     expect(screen.getByRole('button', { name: 'Select new text' })).toBeTruthy();
   });
 
+  // A post whose save failed is marked failed while its comment still sits in
+  // the tab's unsaved content. Selecting new text cannot help it there (the
+  // post is refused while that comment is in the content), so the card says
+  // it is waiting for the save instead.
+  it('a failed draft still waiting on its save says so and offers no Select new text', () => {
+    renderCard(view({ waitingForSave: true }, { failed: true }));
+    const post = screen.getByRole('button', { name: 'Post draft' }) as HTMLButtonElement;
+    expect(post.disabled).toBe(true);
+    expect(post.title).toBe('Waiting for the file to save');
+    expect(screen.queryByRole('button', { name: 'Select new text' })).toBeNull();
+  });
+
   it('gives a reason for each other blocked Post', () => {
     cleanup();
     renderCard(view({ waitingForSave: true }));

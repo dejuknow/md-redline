@@ -22,8 +22,11 @@ const SELECT_NEW_TEXT = 'Select new text to post this draft';
 /** Why Post is off for this draft, or null when it can post. */
 function postReason(view: DraftView, maxLength: number | undefined): string | null {
   const { draft } = view;
-  if (view.stale !== null || draft.failed) return SELECT_NEW_TEXT;
+  if (view.stale !== null) return SELECT_NEW_TEXT;
+  // A failed save leaves the comment in the unsaved content: the post is
+  // pending there, not lost, so new text would not help.
   if (view.waitingForSave) return 'Waiting for the file to save';
+  if (draft.failed) return SELECT_NEW_TEXT;
   if (!isMeaningfulDraftText(draft.text, draft.prefillPristine)) return 'Write something to post';
   if (maxLength !== undefined && draft.text.length > maxLength) {
     return `Too long to post (limit ${maxLength})`;
@@ -48,7 +51,7 @@ export function DraftCard({
   onCancelRetarget,
 }: DraftCardProps) {
   const { draft } = view;
-  const needsNewText = view.stale !== null || draft.failed;
+  const needsNewText = view.stale !== null || (draft.failed && !view.waitingForSave);
   const reason = postReason(view, maxLength);
   // Only a draft with no highlight to point at needs its passage spelled out.
   const showQuote = needsNewText || view.retargeting;
