@@ -1139,6 +1139,12 @@ mark.comment-highlight-draft:hover {
     box-shadow 150ms ease;
 }
 
+/* The comment box's slot was inserted, removed or resized: the box moves at
+   once, so its neighbours do too rather than sliding under it. */
+.margin-notes-instant .margin-note-pos {
+  transition: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .margin-note-pos {
     transition: box-shadow 150ms ease;

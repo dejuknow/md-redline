@@ -5,6 +5,7 @@ import { fileURLToPath } from 'url';
 import { TEST_DOC_BASELINE } from './helpers/fixture-baselines';
 import { clearPersistedPreferences, resetTestAppState } from './helpers/test-state';
 import { addComment } from './helpers/comments';
+import { setRailDensity } from './helpers/strip';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const TEMP_FIXTURE_DIR = resolve(__dirname, '..', 'node_modules', '.md-redline-e2e');
@@ -195,6 +196,9 @@ test.describe('triple-click with quick comment on', () => {
     await expect(page.getByRole('heading', { name: 'Section One' })).toBeVisible({
       timeout: 10_000,
     });
+    // The floating box, which quotes its selection. In the margin the quote
+    // gives way to the passage's own highlight (margin-composer.spec.ts).
+    await setRailDensity(page, 'list');
 
     const point = await page.evaluate(() => {
       const heading = [...document.querySelectorAll('.prose h2')].find((h) =>

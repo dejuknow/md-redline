@@ -1,0 +1,729 @@
+import { test, expect, type Page } from '@playwright/test';
+import { mkdirSync, rmSync, writeFileSync } from 'fs';
+import { resolve, dirname } from 'path';
+import { fileURLToPath } from 'url';
+import { TEST_DOC_BASELINE } from './helpers/fixture-baselines';
+import { setRailDensity } from './helpers/strip';
+import { withMod } from './helpers/shortcuts';
+import { resetTestAppState } from './helpers/test-state';
+
+/**
+ * The comment box opens in the comments margin, beside its passage, whenever
+ * the margin can show in Anchored density, and floats as before everywhere
+ * else. One box: leaving the margin while it is open moves the same textarea
+ * to the floating place, text, caret and focus intact, and it stays floating
+ * until it closes.
+ */
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const TEMP_FIXTURE_DIR = resolve(__dirname, '..', 'node_modules', '.md-redline-e2e');
+
+/** The layout's estimate of a card's height; "beside" means within one. */
+const CARD_HEIGHT = 120;
+/** The rail's width (RAIL in page-geometry) and the floating box's (w-80). */
+const RAIL_WIDTH = 280;
+const FLOAT_WIDTH = 320;
+
+const TARGET = 'Failed login attempts are tracked';
+
+function marker(id: string, anchor: string, text: string) {
+  return `<!-- @comment${JSON.stringify({
+    id,
+    anchor,
+    text,
+    author: 'Reviewer',
+    timestamp: '2026-11-01T00:00:00.000Z',
+    replies: [],
+  })} -->`;
+}
+
+/** One comment, far from the target, so the rail has content and a toggle hides it. */
+const ONE_COMMENT_DOC = TEST_DOC_BASELINE.replace(
+  'All passwords are hashed',
+  `${marker('c-far', 'All passwords', 'Which bcrypt cost?')}All passwords are hashed`,
+);
+
+/** Cards all around the target, and an orphan at the top of the rail. */
+const CROWDED_DOC =
+  TEST_DOC_BASELINE.replace(
+    'Users must provide valid credentials',
+    `${marker('c-1', 'Users must provide', 'Above one')}Users must provide valid credentials`,
+  )
+    .replace(
+      'The system validates all inputs',
+      `${marker('c-2', 'The system validates', 'Above two')}The system validates all inputs`,
+    )
+    .replace(
+      'Rate limiting prevents',
+      `${marker('c-3', 'Rate limiting', 'Same line')}Rate limiting prevents`,
+    )
+    .replace('per IP address', `${marker('c-4', 'per IP address', 'Right after')}per IP address`)
+    .replace(
+      'temporarily locked',
+      `${marker('c-5', 'temporarily locked', 'Below one')}temporarily locked`,
+    ) + `\n${marker('c-orphan', 'a phrase this file never had', 'Lost its anchor')}\n`;
+
+/**
+ * Long enough to scroll, with the target well below the first screen. It has a
+ * comment, so its gutter is open before the box opens and nothing reflows.
+ */
+const LONG_DOC = (() => {
+  const filler = (n: number) =>
+    `Filler paragraph ${n} keeps the page long enough to scroll, so a jump would show.`;
+  const before = Array.from({ length: 14 }, (_, i) => filler(i + 1)).join('\n\n');
+  const after = Array.from({ length: 14 }, (_, i) => filler(i + 15)).join('\n\n');
+  return ONE_COMMENT_DOC.replace('## Section Two', `${before}\n\n## Section Two`) + `\n${after}\n`;
+})();
+
+let fixtureDir = '';
+
+test.beforeEach(async ({ page }, testInfo) => {
+  mkdirSync(TEMP_FIXTURE_DIR, { recursive: true });
+  fixtureDir = resolve(
+    TEMP_FIXTURE_DIR,
+    `margin-composer-${process.pid}-${testInfo.retry}-${Date.now()}`,
+  );
+  mkdirSync(fixtureDir, { recursive: true });
+  // Wide enough for the margin rail.
+  await page.setViewportSize({ width: 1500, height: 950 });
+  await resetTestAppState(page);
+});
+
+test.afterEach(() => {
+  if (fixtureDir) rmSync(fixtureDir, { recursive: true, force: true });
+});
+
+const form = (page: Page) => page.locator('[data-comment-form]');
+const field = (page: Page) => page.getByPlaceholder('Add your comment...');
+const rail = (page: Page) => page.locator('[data-comments-rail]');
+const selectionMark = (page: Page) => page.locator('mark.selection-highlight').first();
+
+function writeFixture(name: string, content: string) {
+  const path = resolve(fixtureDir, name);
+  writeFileSync(path, content);
+  return path;
+}
+
+async function openDoc(
+  page: Page,
+  content = TEST_DOC_BASELINE,
+  name = 'margin-doc.md',
+  { withBaseline = false } = {},
+) {
+  const path = writeFixture(name, content);
+  if (withBaseline) {
+    // Saved before the file opens, so the app knows a diff is there to show.
+    const captured = await page.request.post('/api/baselines', {
+      headers: { 'content-type': 'application/json' },
+      data: { filePaths: [path], agentName: 'Claude' },
+    });
+    expect(captured.status()).toBe(201);
+    // And a change after it, away from the passage, so the diff has a document to show.
+    writeFileSync(path, content.replace('cookie pattern.', 'cookie pattern. Tokens rotate daily.'));
+  }
+  await page.goto(`/?file=${path}`);
+  await expect(page.getByRole('heading', { name: 'Test Document', exact: true })).toBeVisible({
+    timeout: 10_000,
+  });
+  return path;
+}
+
+/** Viewport points at the start and end of the first rendered `text`, scrolled into view. */
+async function textEnds(page: Page, text: string) {
+  return page.evaluate((target) => {
+    const walker = document.createTreeWalker(
+      document.querySelector('[data-prose-column]')!,
+      NodeFilter.SHOW_TEXT,
+    );
+    let node: Text | null;
+    while ((node = walker.nextNode() as Text | null)) {
+      const idx = node.textContent!.indexOf(target);
+      if (idx < 0) continue;
+      const whole = document.createRange();
+      whole.setStart(node, idx);
+      whole.setEnd(node, idx + target.length);
+      const r = whole.getBoundingClientRect();
+      const scroller = document.querySelector('[data-doc-page]')!.parentElement!;
+      const s = scroller.getBoundingClientRect();
+      const scrolled = r.top < s.top + 40 || r.bottom > s.bottom - 40;
+      if (scrolled) scroller.scrollTop += r.top - (s.top + s.height / 3);
+      const first = document.createRange();
+      first.setStart(node, idx);
+      first.setEnd(node, idx + 1);
+      const last = document.createRange();
+      last.setStart(node, idx + target.length - 1);
+      last.setEnd(node, idx + target.length);
+      const a = first.getBoundingClientRect();
+      const b = last.getBoundingClientRect();
+      return {
+        start: { x: a.left + 1, y: a.top + a.height / 2 },
+        end: { x: b.right - 1, y: b.top + b.height / 2 },
+        scrolled,
+      };
+    }
+    throw new Error(`Text "${target}" not found`);
+  }, text);
+}
+
+/**
+ * `textEnds`, read until two reads agree: a width transition (the rail coming
+ * or going) moves the text for a few frames.
+ */
+async function settledTextEnds(page: Page, text: string) {
+  let ends = await textEnds(page, text);
+  for (let i = 0; i < 20; i++) {
+    await page.evaluate(
+      () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))),
+    );
+    const again = await textEnds(page, text);
+    if (!again.scrolled && JSON.stringify(again) === JSON.stringify(ends)) break;
+    ends = again;
+  }
+  return ends;
+}
+
+/** A real drag across `text`, so the selection arrives the way a reader makes it. */
+async function dragSelect(page: Page, text: string) {
+  const ends = await settledTextEnds(page, text);
+  await page.mouse.move(ends.start.x, ends.start.y);
+  await page.mouse.down();
+  await page.mouse.move(ends.end.x, ends.end.y, { steps: 6 });
+  await page.mouse.up();
+  await expect(form(page)).toBeVisible({ timeout: 5000 });
+}
+
+const pillComment = (page: Page) => form(page).getByRole('button', { name: 'Comment' });
+
+/** Select by mouse and open the box from the pill. */
+async function openBox(page: Page, text = TARGET) {
+  await dragSelect(page, text);
+  await pillComment(page).click();
+  await expect(field(page)).toBeFocused();
+}
+
+interface Rect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  right: number;
+  bottom: number;
+}
+
+async function rectOf(page: Page, selector: string): Promise<Rect | null> {
+  return page.evaluate((sel) => {
+    const el = document.querySelector(sel);
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return { x: r.x, y: r.y, width: r.width, height: r.height, right: r.right, bottom: r.bottom };
+  }, selector);
+}
+
+const scrollTopOf = (page: Page) =>
+  page.evaluate(() => document.querySelector('[data-doc-page]')!.parentElement!.scrollTop);
+
+/** The box sits in the rail's column, beside the selection's first mark. */
+async function expectInMargin(page: Page) {
+  await expect(async () => {
+    const box = (await rectOf(page, '[data-comment-form]'))!;
+    const railBox = (await rectOf(page, '[data-comments-rail]'))!;
+    const mark = (await rectOf(page, 'mark.selection-highlight'))!;
+    expect(railBox).not.toBeNull();
+    expect(Math.abs(box.x - railBox.x)).toBeLessThanOrEqual(1);
+    expect(Math.abs(box.width - RAIL_WIDTH)).toBeLessThanOrEqual(1);
+    expect(Math.abs(box.y - mark.y)).toBeLessThanOrEqual(CARD_HEIGHT);
+  }).toPass({ timeout: 3000 });
+}
+
+/** Today's floating place: the floating width, just under the selection. */
+async function expectFloating(page: Page) {
+  await expect(async () => {
+    const box = (await rectOf(page, '[data-comment-form]'))!;
+    expect(Math.abs(box.width - FLOAT_WIDTH)).toBeLessThanOrEqual(1);
+    const mark = await rectOf(page, 'mark.selection-highlight');
+    if (mark) {
+      // Below the selection, or above it when there is no room below.
+      const below = Math.abs(box.y - (mark.bottom + 8)) <= 4;
+      const above = Math.abs(box.bottom - (mark.y - 8)) <= 4;
+      expect(below || above, JSON.stringify({ box, mark })).toBe(true);
+    }
+  }).toPass({ timeout: 3000 });
+}
+
+/**
+ * Floating after leaving the margin: the floating width, inside the window.
+ * Where exactly is the floating box's own rule, from the selection's snapshot,
+ * which a reflow (a narrower window) leaves behind; that is unchanged here.
+ */
+async function expectFloatingAfterFallback(page: Page) {
+  await expect(async () => {
+    const box = (await rectOf(page, '[data-comment-form]'))!;
+    const viewport = page.viewportSize()!;
+    expect(Math.abs(box.width - FLOAT_WIDTH)).toBeLessThanOrEqual(1);
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.right).toBeLessThanOrEqual(viewport.width);
+    expect(box.y).toBeGreaterThanOrEqual(0);
+    expect(box.bottom).toBeLessThanOrEqual(viewport.height);
+  }).toPass({ timeout: 3000 });
+}
+
+/** Marks the textarea node, so a test can tell it is the same element later. */
+async function tagField(page: Page) {
+  await field(page).evaluate((el) => {
+    (el as HTMLTextAreaElement & { __marginTag?: boolean }).__marginTag = true;
+  });
+}
+
+async function expectSameFieldWithCaret(page: Page, text: string, caret: number) {
+  await expect(field(page)).toHaveValue(text);
+  const state = await field(page).evaluate((el) => ({
+    tagged: (el as HTMLTextAreaElement & { __marginTag?: boolean }).__marginTag === true,
+    start: (el as HTMLTextAreaElement).selectionStart,
+    end: (el as HTMLTextAreaElement).selectionEnd,
+  }));
+  expect(state.tagged).toBe(true);
+  expect(state.start).toBe(caret);
+  expect(state.end).toBe(caret);
+}
+
+test.describe('in the margin', () => {
+  test('opens the box in the margin beside its passage', async ({ page }) => {
+    await openDoc(page);
+    await openBox(page);
+    await expectInMargin(page);
+
+    // Nothing of the passage or the paragraph after it is under the box.
+    const box = (await rectOf(page, '[data-comment-form]'))!;
+    const prose = (await rectOf(page, '[data-prose-column]'))!;
+    expect(box.x).toBeGreaterThanOrEqual(prose.right);
+    const next = await page.evaluate(() => {
+      const p = [...document.querySelectorAll('.prose p')].find((el) =>
+        el.textContent?.includes('All passwords are hashed'),
+      )!;
+      const r = p.getBoundingClientRect();
+      return { x: r.x, right: r.right, y: r.y, bottom: r.bottom };
+    });
+    const overlaps = box.x < next.right && box.right > next.x && box.y < next.bottom;
+    expect(overlaps).toBe(false);
+  });
+
+  for (const scenario of ['comment-free', 'no comments yet', 'crowded'] as const) {
+    test(`first frame: ${scenario}`, async ({ page }) => {
+      await openDoc(page, scenario === 'crowded' ? CROWDED_DOC : TEST_DOC_BASELINE);
+      if (scenario === 'no comments yet') {
+        await page.keyboard.press(withMod('\\'));
+        await expect(page.locator('[data-rail-empty]')).toBeVisible();
+      }
+      if (scenario === 'crowded') {
+        await expect(page.locator('[data-margin-card-id="c-orphan"]')).toBeVisible();
+      }
+      await dragSelect(page, TARGET);
+
+      // Read on the first animation frame after the click: what paints first.
+      await page.evaluate(() => {
+        const w = window as unknown as { __firstFrame?: unknown };
+        w.__firstFrame = null;
+        window.addEventListener(
+          'click',
+          () => {
+            requestAnimationFrame(() => {
+              const rect = (el: Element | null) => {
+                if (!el) return null;
+                const r = el.getBoundingClientRect();
+                return { x: r.x, y: r.y, right: r.right, bottom: r.bottom, width: r.width };
+              };
+              const formEl = document.querySelector('[data-comment-form]');
+              w.__firstFrame = {
+                form: rect(formEl),
+                visible: formEl ? getComputedStyle(formEl).visibility !== 'hidden' : false,
+                focused: document.activeElement?.tagName === 'TEXTAREA',
+                prose: rect(document.querySelector('[data-prose-column]')),
+                mark: rect(document.querySelector('mark.selection-highlight')),
+                orphan: rect(document.querySelector('[data-margin-card-id="c-orphan"]')),
+              };
+            });
+          },
+          { capture: true, once: true },
+        );
+      });
+      await pillComment(page).click();
+      const frame = await page.waitForFunction(
+        () => (window as unknown as { __firstFrame?: unknown }).__firstFrame,
+      );
+      const f = (await frame.jsonValue()) as {
+        form: Rect | null;
+        visible: boolean;
+        focused: boolean;
+        prose: Rect;
+        mark: Rect | null;
+        orphan: Rect | null;
+      };
+      expect(f.form).not.toBeNull();
+      expect(f.visible).toBe(true);
+      expect(f.focused).toBe(true);
+      // Not over the prose column.
+      expect(f.form!.x).toBeGreaterThanOrEqual(f.prose.right);
+      // At its passage, not in the orphan stack at the top of the rail.
+      expect(f.mark).not.toBeNull();
+      expect(Math.abs(f.form!.y - f.mark!.y)).toBeLessThanOrEqual(CARD_HEIGHT);
+      if (f.orphan) {
+        const overlaps = f.form!.y < f.orphan.bottom && f.form!.bottom > f.orphan.y;
+        expect(overlaps).toBe(false);
+      }
+      await expectInMargin(page);
+      // In a crowded rail the neighbours move out of the way: nothing overlaps the box.
+      const overlapping = await page.evaluate(() => {
+        const box = document.querySelector('[data-comment-form]')!.getBoundingClientRect();
+        return [...document.querySelectorAll<HTMLElement>('[data-margin-card-id]')]
+          .filter((card) => {
+            const r = card.getBoundingClientRect();
+            return r.height > 0 && r.top < box.bottom && r.bottom > box.top;
+          })
+          .map((card) => card.dataset.marginCardId);
+      });
+      await expect
+        .poll(
+          () =>
+            page.evaluate(() => {
+              const box = document.querySelector('[data-comment-form]')!.getBoundingClientRect();
+              return [...document.querySelectorAll<HTMLElement>('[data-margin-card-id]')].filter(
+                (card) => {
+                  const r = card.getBoundingClientRect();
+                  return r.height > 0 && r.top < box.bottom && r.bottom > box.top;
+                },
+              ).length;
+            }),
+          { message: `cards under the box: ${overlapping.join(', ')}` },
+        )
+        .toBe(0);
+    });
+  }
+
+  test('types immediately after opening: pill Comment', async ({ page }) => {
+    await openDoc(page);
+    await dragSelect(page, TARGET);
+    await pillComment(page).click();
+    await page.keyboard.type('first keystroke lands');
+    await expect(field(page)).toHaveValue('first keystroke lands');
+    await expectInMargin(page);
+  });
+
+  test('types immediately after opening: Cmd+Enter', async ({ page }) => {
+    await openDoc(page);
+    await dragSelect(page, TARGET);
+    await page.keyboard.press(withMod('Enter'));
+    await page.keyboard.type('first keystroke lands');
+    await expect(field(page)).toHaveValue('first keystroke lands');
+    await expectInMargin(page);
+  });
+
+  test('types immediately after opening: quick comment', async ({ page }) => {
+    await page.request.put('/api/preferences', { data: { settings: { quickComment: true } } });
+    await openDoc(page);
+    await dragSelect(page, TARGET);
+    await page.keyboard.type('first keystroke lands');
+    await expect(field(page)).toHaveValue('first keystroke lands');
+    await expectInMargin(page);
+    await page.request.put('/api/preferences', { data: { settings: { quickComment: false } } });
+  });
+
+  test('set aside and resume stay at the passage', async ({ page }) => {
+    await openDoc(page);
+    await openBox(page);
+    await expectInMargin(page);
+    const boxBefore = (await rectOf(page, '[data-comment-form]'))!;
+    await field(page).fill('Kept for later');
+    await page.keyboard.press('Escape');
+    await expect(field(page)).toHaveCount(0);
+
+    const card = page.locator('[data-margin-card-id]', { hasText: 'Kept for later' });
+    await expect(card).toBeVisible();
+    const cardBox = (await card.boundingBox())!;
+    const railBox = (await rail(page).boundingBox())!;
+    expect(Math.abs(cardBox.x - railBox.x)).toBeLessThanOrEqual(1);
+    expect(Math.abs(cardBox.y - boxBefore.y)).toBeLessThanOrEqual(CARD_HEIGHT);
+
+    await card.getByRole('button', { name: 'Resume draft' }).click();
+    await expect(field(page)).toHaveValue('Kept for later');
+    await expectInMargin(page);
+    const boxAfter = (await rectOf(page, '[data-comment-form]'))!;
+    expect(Math.abs(boxAfter.y - cardBox.y)).toBeLessThanOrEqual(CARD_HEIGHT);
+  });
+
+  test('posting leaves the new card at the passage, not active', async ({ page }) => {
+    await openDoc(page);
+    await openBox(page);
+    const boxBefore = (await rectOf(page, '[data-comment-form]'))!;
+    await field(page).fill('Posted from the margin');
+    await page.keyboard.press(withMod('Enter'));
+    await expect(field(page)).toHaveCount(0);
+
+    const card = page.locator('[data-margin-card-id]', { hasText: 'Posted from the margin' });
+    await expect(card).toBeVisible();
+    await expect(card).not.toHaveClass(/border-primary-border/);
+    const cardBox = (await card.boundingBox())!;
+    expect(Math.abs(cardBox.y - boxBefore.y)).toBeLessThanOrEqual(CARD_HEIGHT);
+  });
+
+  test('opening near the bottom scrolls the box into view', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await openDoc(page);
+    // The last paragraph, low in the window: the box beside it would run past
+    // the bottom.
+    await dragSelect(page, 'double-submit cookie pattern');
+    const markBefore = (await rectOf(page, 'mark.selection-highlight'))!;
+    const scrollBefore = await scrollTopOf(page);
+    expect(markBefore.y + 150).toBeGreaterThan(720);
+    await pillComment(page).click();
+    await expect(field(page)).toBeFocused();
+    await expectInMargin(page);
+
+    const commentButton = form(page).getByRole('button', { name: 'Comment' });
+    await expect(commentButton).toBeInViewport({ ratio: 1 });
+    const box = (await rectOf(page, '[data-comment-form]'))!;
+    expect(box.bottom).toBeLessThanOrEqual(720);
+    expect(box.y).toBeGreaterThanOrEqual(0);
+    const scrolled = (await scrollTopOf(page)) - scrollBefore;
+    expect(scrolled).toBeGreaterThan(0);
+    expect(scrolled).toBeLessThan(box.height + 24);
+  });
+
+  test('opening where the box fits does not scroll', async ({ page }) => {
+    await openDoc(page);
+    await dragSelect(page, TARGET);
+    const scrollBefore = await scrollTopOf(page);
+    await pillComment(page).click();
+    await expect(field(page)).toBeFocused();
+    await expectInMargin(page);
+    expect(await scrollTopOf(page)).toBe(scrollBefore);
+  });
+
+  test('Cmd+Shift+M only locks the selection', async ({ page }) => {
+    await openDoc(page);
+    await dragSelect(page, TARGET);
+    await page.keyboard.press(withMod('Shift+M'));
+    await expect(selectionMark(page)).toBeVisible();
+    await expect(pillComment(page)).toBeVisible();
+    await expect(field(page)).toHaveCount(0);
+  });
+
+  test('raw view round trip hands the box back at its passage without scrolling', async ({
+    page,
+  }) => {
+    await openDoc(page, LONG_DOC);
+    const roundTrip = async () => {
+      await page.locator('button[title="View raw markdown"]').click();
+      await expect(page.locator('.raw-view')).toBeVisible({ timeout: 5000 });
+      await page.locator('button[title="Switch to rendered view"]').click();
+      await expect(page.locator('.raw-view')).toHaveCount(0);
+    };
+    const settledScroll = async () => {
+      await page.evaluate(
+        () => new Promise((r) => setTimeout(() => requestAnimationFrame(() => r(null)), 300)),
+      );
+      return scrollTopOf(page);
+    };
+
+    // Where the round trip leaves the page with no box open: the raw view
+    // keeps a scroll of its own, and the page comes back to it.
+    await settledTextEnds(page, TARGET);
+    const scrollBefore = await scrollTopOf(page);
+    expect(scrollBefore).toBeGreaterThan(100);
+    await roundTrip();
+    const landing = await settledScroll();
+
+    await page.evaluate((top) => {
+      document.querySelector('[data-doc-page]')!.parentElement!.scrollTop = top;
+    }, scrollBefore);
+    await dragSelect(page, TARGET);
+    // Opening the box in the margin does not move the page either.
+    const scrollAtOpen = await scrollTopOf(page);
+    await pillComment(page).click();
+    await expect(field(page)).toBeFocused();
+    expect(await settledScroll()).toBe(scrollAtOpen);
+    await expectInMargin(page);
+    await field(page).fill('Across the raw view');
+    await roundTrip();
+
+    // The box comes back with its text, at its passage, and the page lands
+    // where it would have without it.
+    await expect(field(page)).toHaveValue('Across the raw view');
+    await expectInMargin(page);
+    expect(Math.abs((await settledScroll()) - landing)).toBeLessThanOrEqual(1);
+  });
+
+  test('a tab switch hands the box back without scrolling', async ({ page }) => {
+    const other = writeFixture('other-doc.md', '# Other Document\n\nNothing to see here.\n');
+    await openDoc(page, LONG_DOC);
+    await page.locator('button[title="Open file"]').click();
+    await page.getByPlaceholder('File path or name...').fill(other);
+    await page.getByPlaceholder('File path or name...').press('Enter');
+    await expect(page.getByRole('heading', { name: 'Other Document' })).toBeVisible();
+    await page.keyboard.press(withMod('Shift+BracketLeft'));
+    await expect(page.getByRole('heading', { name: 'Test Document', exact: true })).toBeVisible();
+
+    await openBox(page);
+    await expectInMargin(page);
+    await field(page).fill('Across a tab switch');
+    const scrollBefore = await scrollTopOf(page);
+    expect(scrollBefore).toBeGreaterThan(100);
+
+    await page.keyboard.press(withMod('Shift+BracketRight'));
+    await expect(page.getByRole('heading', { name: 'Other Document' })).toBeVisible();
+    await page.keyboard.press(withMod('Shift+BracketLeft'));
+    await expect(page.getByRole('heading', { name: 'Test Document', exact: true })).toBeVisible();
+
+    await expect(field(page)).toHaveValue('Across a tab switch');
+    await expectInMargin(page);
+    expect(Math.abs((await scrollTopOf(page)) - scrollBefore)).toBeLessThanOrEqual(1);
+  });
+});
+
+test.describe('leaving the margin while open', () => {
+  const typed = 'Hello margin world';
+  const caret = 5;
+
+  async function openAndType(page: Page) {
+    await openBox(page);
+    await expectInMargin(page);
+    await page.keyboard.type(typed);
+    await field(page).evaluate((el, at) => {
+      (el as HTMLTextAreaElement).setSelectionRange(at, at);
+    }, caret);
+    await tagField(page);
+  }
+
+  async function expectFellBack(page: Page) {
+    await expectFloatingAfterFallback(page);
+    await expectSameFieldWithCaret(page, typed, caret);
+    await expect(field(page)).toBeFocused();
+  }
+
+  test('keeps text, caret and focus when the window narrows', async ({ page }) => {
+    await openDoc(page);
+    await openAndType(page);
+    await page.setViewportSize({ width: 900, height: 950 });
+    await expect(rail(page)).toHaveCount(0);
+    await expectFellBack(page);
+  });
+
+  test('keeps text, caret and focus when comments are toggled off', async ({ page }) => {
+    await openDoc(page, ONE_COMMENT_DOC);
+    await openAndType(page);
+    await page.keyboard.press(withMod('\\'));
+    await expect(rail(page)).toHaveCount(0);
+    await expectFellBack(page);
+  });
+
+  test('keeps text, caret and focus when comments are toggled off on a comment-free file', async ({
+    page,
+  }) => {
+    await openDoc(page);
+    await openAndType(page);
+    await page.keyboard.press(withMod('\\'));
+    await expectFellBack(page);
+  });
+
+  test('keeps text, caret and focus on a switch to List density', async ({ page }) => {
+    await openDoc(page, ONE_COMMENT_DOC);
+    await openAndType(page);
+    // Dispatched rather than clicked: a click would put focus on the menu,
+    // and what is under test is that the box keeps it.
+    await page.locator('[data-rail-actions]').dispatchEvent('click');
+    await page.locator('[data-rail-density="list"]').dispatchEvent('click');
+    await expectFellBack(page);
+  });
+
+  test('keeps text, caret and focus when the diff overlay comes on', async ({ page }) => {
+    await openDoc(page, TEST_DOC_BASELINE, 'margin-doc.md', { withBaseline: true });
+    await openAndType(page);
+    await page
+      .locator('[data-doc-strip]')
+      .getByRole('button', { name: 'View options' })
+      .dispatchEvent('click');
+    const menu = page.getByRole('menu', { name: 'View options' });
+    await expect(menu.getByRole('menuitemcheckbox')).toBeEnabled();
+    await menu.getByRole('menuitemcheckbox').dispatchEvent('click');
+    await expectFellBack(page);
+  });
+
+  test('stays floating when the margin comes back', async ({ page }) => {
+    await openDoc(page);
+    await openAndType(page);
+    await page.setViewportSize({ width: 900, height: 950 });
+    await expectFellBack(page);
+    await page.setViewportSize({ width: 1500, height: 950 });
+    await expect(rail(page)).toHaveCount(1);
+    // Give a wrongly returning box its frames to move.
+    await page.evaluate(
+      () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))),
+    );
+    await expectFellBack(page);
+  });
+
+  test('a keyboard-opened menu keeps its focus', async ({ page }) => {
+    await openDoc(page, ONE_COMMENT_DOC);
+    await openAndType(page);
+    const trigger = page.locator('[data-rail-actions]');
+    await trigger.focus();
+    await page.keyboard.press('Enter');
+    const menu = page.getByRole('menu', { name: 'Comment options' });
+    await expect(menu).toBeVisible();
+    // Focused directly: WebKit's Tab skips buttons unless the system says otherwise.
+    const item = menu.locator('[data-rail-density="anchored"]');
+    await item.focus();
+    await expect(item).toBeFocused();
+
+    // The margin goes away under the open menu: the box falls back, and the
+    // menu keeps the keyboard.
+    await page.keyboard.press(withMod('\\'));
+    await expectFloatingAfterFallback(page);
+    await expect(item).toBeFocused();
+    await expect(field(page)).not.toBeFocused();
+    await expectSameFieldWithCaret(page, typed, caret);
+  });
+});
+
+test.describe('where the margin does not show', () => {
+  test('floats in List density', async ({ page }) => {
+    await openDoc(page);
+    await setRailDensity(page, 'list');
+    await openBox(page);
+    await expectFloating(page);
+  });
+
+  test('floats with comments hidden', async ({ page }) => {
+    await openDoc(page, ONE_COMMENT_DOC);
+    await page.keyboard.press(withMod('\\'));
+    await expect(rail(page)).toHaveCount(0);
+    await openBox(page);
+    await expectFloating(page);
+  });
+
+  test('floats in focus mode', async ({ page }) => {
+    await openDoc(page);
+    await page.keyboard.press(withMod('.'));
+    await expect(rail(page)).toHaveCount(0);
+    await openBox(page);
+    await expectFloating(page);
+  });
+
+  test('floats over the diff overlay', async ({ page }) => {
+    await openDoc(page, TEST_DOC_BASELINE, 'margin-doc.md', { withBaseline: true });
+    await page.locator('[data-doc-strip]').getByRole('button', { name: 'View options' }).click();
+    const menu = page.getByRole('menu', { name: 'View options' });
+    await expect(menu.getByRole('menuitemcheckbox')).toBeEnabled();
+    await menu.getByRole('menuitemcheckbox').click();
+    await expect(rail(page)).toHaveCount(0);
+    await openBox(page);
+    await expectFloating(page);
+  });
+
+  test('floats in a narrow window', async ({ page }) => {
+    await page.setViewportSize({ width: 900, height: 950 });
+    await openDoc(page);
+    await expect(rail(page)).toHaveCount(0);
+    await openBox(page);
+    await expectFloating(page);
+  });
+});

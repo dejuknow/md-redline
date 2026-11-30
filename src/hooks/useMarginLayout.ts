@@ -35,6 +35,8 @@ export interface MarginLayout {
   composerTop: number | null;
   /** True once the slot's anchor came from the painted selection, not the fallback. */
   composerAnchorMeasured: boolean;
+  /** Page-relative anchor the slot is laid out against (measured or fallback); null without a slot. */
+  composerAnchorTop: number | null;
 }
 
 /**
@@ -250,5 +252,6 @@ export function useMarginLayout(
     measuredIds,
     composerTop: composerHeight !== null ? (tops.get(COMPOSER_SLOT_ID) ?? null) : null,
     composerAnchorMeasured,
+    composerAnchorTop: composerHeight !== null ? composerSlotTop : null,
   };
 }

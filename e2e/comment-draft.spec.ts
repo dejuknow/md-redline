@@ -4,6 +4,7 @@ import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { TEST_DOC_BASELINE, TEST_DOC_2_BASELINE } from './helpers/fixture-baselines';
 import { selectText, selectTextOccurrence } from './helpers/comments';
+import { setRailDensity } from './helpers/strip';
 import { withMod } from './helpers/shortcuts';
 import { resetTestAppState } from './helpers/test-state';
 
@@ -330,6 +331,10 @@ test.describe('An unsent comment draft', () => {
   }) => {
     await page.setViewportSize({ width: 1280, height: 900 });
     await openFixture(page);
+    // The floating box, which keeps itself in the window. A box in the margin
+    // stays at its passage, and the hand-back does not scroll to it
+    // (margin-composer.spec.ts).
+    await setRailDensity(page, 'list');
     await openFile(page, FIXTURE_2, 'Second Test Document');
     await tab(page, 'test-doc.md').click();
     await expect(page.getByRole('heading', { name: 'Test Document', exact: true })).toBeVisible();

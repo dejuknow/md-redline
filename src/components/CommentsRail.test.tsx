@@ -50,6 +50,7 @@ function layout(overrides: Partial<MarginLayout> = {}): MarginLayout {
     layerHeight: 400,
     composerTop: null,
     composerAnchorMeasured: false,
+    composerAnchorTop: null,
     ...overrides,
   };
 }
