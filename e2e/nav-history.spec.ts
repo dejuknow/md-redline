@@ -129,6 +129,46 @@ test.describe('Back and Forward', () => {
     await expectLandedOn(page, 'h2', 'Deep Section');
   });
 
+  test('Back after opening a file from the explorer returns to the file before', async ({
+    page,
+  }) => {
+    await openBackForward(page);
+    await page.locator('.prose a', { hasText: 'To the far section' }).click();
+    await expectLandedOn(page, 'h2', 'Far Section');
+    const before = await scrollTop(page);
+
+    if ((await page.locator('[data-sidebar-panel]').count()) === 0) {
+      await page.keyboard.press('ControlOrMeta+b');
+    }
+    const longInExplorer = page.locator('button.w-full[title$="/long.md"]');
+    await expect(longInExplorer).toBeVisible({ timeout: 5_000 });
+    await longInExplorer.click();
+    await expect(page.locator('.prose h1', { hasText: 'Long Document' })).toBeVisible();
+
+    await page.keyboard.press('ControlOrMeta+BracketLeft');
+    await expect(page.locator('.prose h1', { hasText: 'Back and forward' })).toBeVisible();
+    await expect
+      .poll(async () => Math.abs((await scrollTop(page)) - before))
+      .toBeLessThanOrEqual(2);
+  });
+
+  test('Back after a file opened from outside (mdr foo.md, an mdr:// link) returns to the file before', async ({
+    page,
+  }) => {
+    await openBackForward(page);
+    const longPath = BACK_FORWARD.replace('back-forward.md', 'long.md');
+    // The desktop shell's way in for `mdr foo.md` and mdr:// links.
+    await page.evaluate((file) => window.__mdrOpenTarget?.({ file }), longPath);
+    await expect(page.locator('.prose h1', { hasText: 'Long Document' })).toBeVisible();
+
+    await page.keyboard.press('ControlOrMeta+BracketLeft');
+    await expect(page.locator('.prose h1', { hasText: 'Back and forward' })).toBeVisible();
+    // Opening the file already shown is no jump: nothing to go back to.
+    await page.evaluate((file) => window.__mdrOpenTarget?.({ file }), BACK_FORWARD);
+    await page.keyboard.press('ControlOrMeta+BracketRight');
+    await expect(page.locator('.prose h1', { hasText: 'Long Document' })).toBeVisible();
+  });
+
   test('Forward reopens a tab closed since', async ({ page }) => {
     await openBackForward(page);
     await page.locator('.prose a', { hasText: 'Into the long doc' }).click();

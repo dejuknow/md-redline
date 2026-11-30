@@ -3129,14 +3129,22 @@ export default function App() {
       .finally(() => setInitialTargetKnown(true));
   }, [openTab, addRecentFile, setExplorerVisible, savedSession]);
 
+  // Opening a file is a jump for Back, wherever the reader asked for it (the
+  // file opener, recent files, the explorer, `mdr foo.md`, an mdr:// link);
+  // not a click on a tab already open, nor a tab an agent adds.
+  const recordFileOpen = useCallback((path: string) => {
+    if (path !== activeFilePathRef.current) recordNavJumpRef.current();
+  }, []);
+
   const handleOpenFile = useCallback(
     (path: string) => {
       if (path.trim()) {
+        recordFileOpen(path.trim());
         openTab(path.trim());
         addRecentFile(path.trim());
       }
     },
-    [openTab, addRecentFile],
+    [openTab, addRecentFile, recordFileOpen],
   );
 
   // A thread to focus once its file is the active tab and parsed: a desktop
@@ -3166,6 +3174,7 @@ export default function App() {
   useEffect(() => {
     const openTarget: NonNullable<typeof window.__mdrOpenTarget> = (target) => {
       if ('file' in target) {
+        recordFileOpen(target.file);
         openTab(target.file);
         addRecentFile(target.file);
         const parent = getParentDir(target.file);
@@ -3185,6 +3194,7 @@ export default function App() {
         // take activation), and the explorer moves beside it.
         const [first, ...rest] = target.files;
         if (!first) return;
+        recordFileOpen(first);
         openTab(first);
         for (const path of rest) void openTabInBackground(path);
         // One update, the active first file newest.
@@ -3211,6 +3221,7 @@ export default function App() {
     setExplorerDir,
     revealDirInExplorer,
     openReviewSessionTabs,
+    recordFileOpen,
   ]);
 
   // What is on top of the document when a desktop shell shortcut arrives.
@@ -3402,10 +3413,11 @@ export default function App() {
 
   const handleExplorerOpenFile = useCallback(
     (path: string) => {
+      recordFileOpen(path.trim());
       openTab(path.trim());
       addRecentFile(path.trim());
     },
-    [openTab, addRecentFile],
+    [openTab, addRecentFile, recordFileOpen],
   );
 
   const { handlePositions, onHandlePointerDown } = useDragHandles({

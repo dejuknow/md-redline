@@ -2805,8 +2805,14 @@ before a review finished never brings its `?review=` back.
   entries, only with an open comment to step to), a jump to an agent's
   question, and a search step in the rendered view (the viewer reports it,
   `onSearchJump`, right before it scrolls to a match the reader moved to: a
-  new query or the next or previous match, never a query with no match). Tab switches and scrolling are not jumps. Handlers defined above
-  the hook call it through `recordNavJumpRef`.
+  new query or the next or previous match, never a query with no match), and
+  opening a file other than the one shown (`recordFileOpen`): the file
+  opener, recent files, the explorer, and the desktop app's way in for
+  `mdr foo.md`, `mdr://` links, files dropped on the window and notification
+  clicks (`__mdrOpenTarget`). In a browser, `mdr foo.md` opens a new browser
+  tab, which starts a history of its own. A click on a tab already open, the
+  tab-switch keys, tabs an agent adds and scrolling are not jumps. Handlers
+  defined above the hook call it through `recordNavJumpRef`.
 - An entry's place is where the reader was when they left it, written as
   they leave (by a jump or by a move), so Forward returns to where the reader
   had scrolled to, not to where the jump first put them. A jump drops every
