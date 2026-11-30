@@ -72,6 +72,20 @@ export function liveDrafts(
   return drafts.filter((d) => !commentIds.has(d.commentId));
 }
 
+/**
+ * Drafts whose comment is not in the file's content, for Hand off's
+ * `N drafts not included` note. One whose comment is there was posted and is
+ * only waiting on a save, so its comment is handed off with the rest.
+ */
+export function countUnpostedDrafts(
+  drafts: readonly StoredDraft[],
+  contentCommentIds: readonly string[] | undefined,
+): number {
+  if (!contentCommentIds || contentCommentIds.length === 0) return drafts.length;
+  const posted = new Set(contentCommentIds);
+  return drafts.filter((d) => !posted.has(d.commentId)).length;
+}
+
 export function draftPostBlocker(
   d: StoredDraft,
   now: { docHash: string; underDiff: boolean; maxLength: number },

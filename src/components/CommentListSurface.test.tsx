@@ -395,6 +395,25 @@ describe('drafts in the list', () => {
     expect(screen.getByRole('button', { name: 'Post draft' })).toBeTruthy();
   });
 
+  it('counts the drafts the comments button counts', () => {
+    // App passes the session's count: here one waiting row left out and the
+    // draft open in the composer (no row) counted.
+    renderSurface({
+      draftViews: [dView('draft:1'), dView('draft:2', { waitingForSave: true })],
+      draftCount: 2,
+      ...handlers(),
+    });
+    expect(screen.getByText('Drafts (2)')).toBeTruthy();
+  });
+
+  it('without a count, leaves out the rows waiting on their save', () => {
+    renderSurface({
+      draftViews: [dView('draft:1'), dView('draft:2', { waitingForSave: true })],
+      ...handlers(),
+    });
+    expect(screen.getByText('Drafts (1)')).toBeTruthy();
+  });
+
   it('shows drafts in a file with no comments', () => {
     renderSurface({ comments: [], draftViews: [dView('draft:1')], ...handlers() });
     expect(screen.getByText('Drafts (1)')).toBeTruthy();

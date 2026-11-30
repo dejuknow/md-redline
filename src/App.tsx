@@ -17,7 +17,7 @@ import { useDraftDiscardUndo } from './hooks/useDraftDiscardUndo';
 import { DraftSaveNotice } from './components/DraftSaveNotice';
 import { sameDraftRailViews } from './lib/draft-rail-views';
 import { usePaintedDrafts } from './hooks/usePaintedDrafts';
-import { hashDocKey, isDraftId } from './lib/comment-drafts';
+import { countUnpostedDrafts, hashDocKey, isDraftId } from './lib/comment-drafts';
 import { useCardDrafts } from './hooks/useCardDrafts';
 import { CardDraftsContext } from './contexts/CardDraftsContext';
 import { CardDraftNotice } from './components/CardDraftNotice';
@@ -1949,7 +1949,13 @@ export default function App() {
   // a tab switch or the raw view set the typed text aside as a draft, and
   // resuming one opens the composer on it again.
   const draftStore = useDraftStore(useMemo(() => tabs.map((t) => t.filePath), [tabs]));
-  draftCountForRef.current = (paths) => paths.reduce((n, p) => n + draftStore.countFor(p), 0);
+  // Not a draft already posted into its file's content (its post waiting on
+  // a save): that comment is handed off, so the draft is not left out.
+  draftCountForRef.current = (paths) =>
+    paths.reduce(
+      (n, p) => n + countUnpostedDrafts(draftStore.draftsFor(p), commentIdsByFile.get(p)),
+      0,
+    );
   const offerDraftUndo = useDraftDiscardUndo({
     undoSlot,
     restore: draftStore.restore,
@@ -4536,7 +4542,7 @@ export default function App() {
                     <CommentsButton
                       surfaceVisible={commentsSurfaceVisible}
                       openCount={commentCount}
-                      draftCount={allDraftViews.length}
+                      draftCount={draftSession.draftCount}
                       toggleLabel={`Toggle comments rail (${getPrimaryModifierLabel()}+\\)`}
                       onToggle={toggleCommentsSurface}
                       density={railCapable && geometry.railFits ? railDensity : null}
@@ -4806,6 +4812,7 @@ export default function App() {
                                     onFocusHandled={() => setRequestedCommentFocus(null)}
                                     unreadReplyIds={unreadReplyIds}
                                     draftViews={railDraftViews}
+                                    draftCount={draftSession.draftCount}
                                     unpaintedDraftIds={
                                       renderedViewerActive
                                         ? unpaintedDraftIds
@@ -5018,6 +5025,7 @@ export default function App() {
             sentCommentIds={sentCommentIds}
             answeredCommentIds={answeredCommentIds}
             draftViews={railDraftViews}
+            draftCount={draftSession.draftCount}
             draftMaxLength={settings.commentMaxLength}
             draftResumeInRendered={!renderedViewerActive}
             onDraftResume={draftSession.resume}

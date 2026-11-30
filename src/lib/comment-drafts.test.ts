@@ -5,6 +5,7 @@ import {
   hashDocKey,
   isDraftId,
   isMeaningfulDraftText,
+  countUnpostedDrafts,
   liveDrafts,
   newDraftIds,
   type StoredDraft,
@@ -59,6 +60,14 @@ describe('comment drafts', () => {
     const a = draft({ id: 'draft:a', commentId: 'ca' });
     const b = draft({ id: 'draft:b', commentId: 'cb' });
     expect(liveDrafts([a, b], new Set(['ca']))).toEqual([b]);
+  });
+
+  it('countUnpostedDrafts leaves out a draft whose comment is in the content', () => {
+    const a = draft({ id: 'draft:a', commentId: 'ca' });
+    const b = draft({ id: 'draft:b', commentId: 'cb' });
+    expect(countUnpostedDrafts([a, b], ['ca', 'other'])).toBe(1);
+    expect(countUnpostedDrafts([a, b], [])).toBe(2);
+    expect(countUnpostedDrafts([a, b], undefined)).toBe(2);
   });
 
   it('draftPostBlocker applies stale, failed, empty, too-long in order', () => {

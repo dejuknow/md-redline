@@ -320,6 +320,8 @@ describe('CommentForm selection pill', () => {
     );
     const alert = screen.getByRole('alert');
     expect(alert.textContent).toMatch(/Can.t find this text in the file/);
+    // No onSetAside (the Mermaid fullscreen form): Cancel discards, so copying
+    // first is still the way back.
     expect(alert.textContent).toContain(
       'Your draft is still here. Copy it, cancel, and select nearby text to try again.',
     );
@@ -656,6 +658,48 @@ describe('CommentForm on a selection the file cannot place', () => {
     update({ placeable: true, failedReason: undefined });
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
     expect(screen.getByRole('button', { name: 'Comment' })).toHaveProperty('disabled', false);
+  });
+
+  // Where Escape sets the draft aside, Cancel keeps it as a card too, so
+  // "copy it and cancel" would leave a duplicate: the alert points at the card.
+  it.each([
+    [
+      'changed' as const,
+      'Your draft is still here. Press Escape to set it aside, then use Select new text on its card.',
+    ],
+    [
+      'diff' as const,
+      'Your draft is still here. Press Escape to set it aside, then use Select new text on its card, or show the diff to post it there.',
+    ],
+  ])('tells a reader who can set the draft aside to use its card (%s)', async (reason, copy) => {
+    fetchPreferences.mockResolvedValue({
+      settings: { templates: TEMPLATES_3, quickComment: true },
+    });
+    const { update } = renderControlledForm({ placeable: true, onSetAside: vi.fn() });
+
+    const field = await screen.findByPlaceholderText('Add your comment...');
+    fireEvent.change(field, { target: { value: 'half a thought' } });
+    update({ placeable: false, failedReason: reason, onSetAside: vi.fn() });
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain(copy);
+    expect(alert.textContent).not.toMatch(/Copy it, cancel/);
+  });
+
+  it('tells a reader who can set aside an unplaceable draft to use its card', async () => {
+    fetchPreferences.mockResolvedValue({ settings: { templates: TEMPLATES_3 } });
+    renderForm({ onSubmit: vi.fn(() => false), onSetAside: vi.fn() });
+
+    fireEvent.click(await screen.findByRole('button', { name: /Comment/ }));
+    const textarea = await screen.findByPlaceholderText('Add your comment...');
+    fireEvent.change(textarea, { target: { value: 'A long comment worth keeping' } });
+    fireEvent.keyDown(textarea, { key: 'Enter', ctrlKey: true });
+
+    const alert = screen.getByRole('alert');
+    expect(alert.textContent).toContain(
+      'Your draft is still here. Press Escape to set it aside, then use Select new text on its card to pick nearby text.',
+    );
+    expect(alert.textContent).not.toMatch(/Copy it, cancel/);
   });
 
   it('keeps a typed draft open when its selection widens to unplaceable text', async () => {

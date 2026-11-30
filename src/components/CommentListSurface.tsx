@@ -56,6 +56,11 @@ interface Props {
   onReanchorToSelection?: (commentId: string, newAnchor: string, hintOffset?: number) => void;
   /** The file's unsent drafts, for the Drafts section above the comments. */
   draftViews?: DraftView[];
+  /**
+   * The heading's count, the comments button's rule (DraftSession.draftCount).
+   * Defaults to the rows not waiting on their save.
+   */
+  draftCount?: number;
   draftMaxLength?: number;
   /** Resuming a draft switches to the rendered view first (raw view or diff). */
   draftResumeInRendered?: boolean;
@@ -128,6 +133,7 @@ export function CommentListSurface({
   selectionOffset,
   onReanchorToSelection,
   draftViews = NO_DRAFTS,
+  draftCount,
   draftMaxLength,
   draftResumeInRendered = false,
   onDraftResume = noop,
@@ -344,7 +350,7 @@ export function CommentListSurface({
         <div className="flex items-center gap-2 pb-1">
           <div className="h-px flex-1 bg-border-subtle" />
           <span className="text-xs text-content-muted font-medium">
-            Drafts ({draftViews.length})
+            Drafts ({draftCount ?? draftViews.filter((v) => !v.waitingForSave).length})
           </span>
           <div className="h-px flex-1 bg-border-subtle" />
         </div>

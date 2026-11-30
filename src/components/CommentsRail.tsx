@@ -57,6 +57,8 @@ interface CommentsRailProps {
   showEmptyState?: boolean;
   /** The file's unsent drafts, without the one open in its box. */
   draftViews?: DraftView[];
+  /** The List density's `Drafts (N)` count (DraftSession.draftCount). */
+  draftCount?: number;
   /** Drafts the viewer tried to paint and could not place. */
   unpaintedDraftIds?: ReadonlySet<string>;
   draftMaxLength?: number;
@@ -159,6 +161,7 @@ export function CommentsRail(props: CommentsRailProps) {
               selectionOffset={props.selectionOffset}
               onReanchorToSelection={props.onReanchorToSelection}
               draftViews={props.draftViews}
+              draftCount={props.draftCount}
               draftMaxLength={props.draftMaxLength}
               onDraftResume={props.onDraftResume}
               onDraftPost={props.onDraftPost}
