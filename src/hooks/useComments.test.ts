@@ -897,6 +897,34 @@ describe('useComments', () => {
       expect(setAutoExpandForm).toHaveBeenCalledWith(false);
     });
 
+    it('a post from a card scrolls to the new comment without taking focus', () => {
+      // A list row or margin card posts while a composer may be open; the
+      // 'creation' origin would move DOM focus out of it into the new card.
+      const requestCommentFocus = vi.fn();
+      const raw = 'Hello world';
+      const params = defaultParams({
+        rawMarkdown: raw,
+        rawMarkdownRef: { current: raw } as unknown as UseCommentsParams['rawMarkdownRef'],
+        requestCommentFocus,
+      });
+      const { result } = renderHook(() => useComments(params));
+
+      act(() => {
+        result.current.handleAddComment(
+          'Hello',
+          'Nice greeting',
+          undefined,
+          undefined,
+          undefined,
+          true,
+          'c-card',
+          true,
+        );
+      });
+
+      expect(requestCommentFocus).toHaveBeenCalledWith('c-card', 'highlight');
+    });
+
     it('handleAddComment uses the given commentId', () => {
       // A draft carries the comment id it posts as, so a post that landed can
       // be recognized in the file later.

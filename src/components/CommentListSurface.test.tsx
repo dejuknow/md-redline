@@ -16,6 +16,7 @@ vi.mock('next-themes', () => ({
 import { SettingsProvider } from '../contexts/SettingsContext';
 import { CommentListSurface } from './CommentListSurface';
 import type { MdComment } from '../types';
+import type { DraftView } from '../hooks/useDraftSession';
 
 class ResizeObserverStub {
   observe() {}
@@ -336,5 +337,92 @@ describe('CommentListSurface - unpainted anchors get their own quiet badge, not 
     await screen.findByText(OPEN_COMMENT.text);
     expect(screen.queryByText('Not shown')).toBeNull();
     expect(screen.queryByText(/Needs re-anchoring/)).toBeNull();
+  });
+});
+
+describe('drafts in the list', () => {
+  function dView(id: string, over: Partial<DraftView> = {}): DraftView {
+    return {
+      draft: {
+        id,
+        commentId: `c-${id}`,
+        file: '/a.md',
+        author: 'Dennis',
+        text: `text of ${id}`,
+        prefillPristine: false,
+        failed: false,
+        selection: { text: 'first anchor', contextBefore: '', contextAfter: '', offset: 0 },
+        underDiff: false,
+        docHash: 'h',
+        rev: 1,
+        createdAt: 1,
+        updatedAt: 1,
+      },
+      stale: null,
+      editing: false,
+      retargeting: false,
+      waitingForSave: false,
+      ...over,
+    };
+  }
+  const handlers = () => ({
+    onDraftResume: vi.fn(),
+    onDraftPost: vi.fn(),
+    onDraftDiscard: vi.fn(),
+    onDraftSelectNewText: vi.fn(),
+    onDraftCancelRetarget: vi.fn(),
+  });
+
+  it('lists drafts in their own section above comments', async () => {
+    const { container } = renderSurface({
+      draftViews: [dView('draft:1'), dView('draft:2')],
+      ...handlers(),
+    });
+    const heading = await screen.findByText('Drafts (2)');
+    const comment = screen.getByText(OPEN_COMMENT.text);
+    expect(
+      heading.compareDocumentPosition(comment) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(container.querySelectorAll('[data-draft-card]')).toHaveLength(2);
+  });
+
+  it('the Drafts section ignores the status filter and the search', async () => {
+    renderSurface({ draftViews: [dView('draft:1')], ...handlers() });
+    await selectResolvedFilter();
+    expect(screen.getByText('Drafts (1)')).toBeTruthy();
+    fireEvent.change(screen.getByPlaceholderText('Search'), { target: { value: 'zzz-no-match' } });
+    expect(screen.getByText('Drafts (1)')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Post draft' })).toBeTruthy();
+  });
+
+  it('shows drafts in a file with no comments', () => {
+    renderSurface({ comments: [], draftViews: [dView('draft:1')], ...handlers() });
+    expect(screen.getByText('Drafts (1)')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Resume draft' })).toBeTruthy();
+  });
+
+  it('keeps the no comments message when there are no drafts either', () => {
+    renderSurface({ comments: [], draftViews: [] });
+    expect(screen.getByText('No comments yet')).toBeTruthy();
+    expect(screen.queryByText(/^Drafts/)).toBeNull();
+  });
+
+  it('wires the card actions to the handlers', () => {
+    const h = handlers();
+    renderSurface({ draftViews: [dView('draft:1')], ...h });
+    fireEvent.click(screen.getByRole('button', { name: 'Post draft' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Discard draft' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Resume draft' }));
+    expect(h.onDraftPost).toHaveBeenCalledWith('draft:1');
+    expect(h.onDraftDiscard).toHaveBeenCalledWith('draft:1');
+    expect(h.onDraftResume).toHaveBeenCalledWith('draft:1');
+  });
+
+  it('labels the resume action when it has to leave the raw view or the diff', () => {
+    const h = handlers();
+    renderSurface({ draftViews: [dView('draft:1')], draftResumeInRendered: true, ...h });
+    fireEvent.click(screen.getByRole('button', { name: 'Resume in rendered view' }));
+    expect(h.onDraftResume).toHaveBeenCalledWith('draft:1');
+    expect(screen.queryByRole('button', { name: 'Resume draft' })).toBeNull();
   });
 });

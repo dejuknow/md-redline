@@ -8,6 +8,7 @@ import { ThreadCard } from './ThreadCard';
 import { useSurfaceCardEditor } from '../contexts/CardDraftsContext';
 import { useSettings } from '../contexts/SettingsContext';
 import { ConfirmDialog } from './ConfirmDialog';
+import { DraftCard } from './DraftCard';
 
 export interface SidebarContextMenuInfo {
   commentId: string;
@@ -56,12 +57,17 @@ interface Props {
   /** The file's unsent drafts, for the Drafts section above the comments. */
   draftViews?: DraftView[];
   draftMaxLength?: number;
+  /** Resuming a draft switches to the rendered view first (raw view or diff). */
+  draftResumeInRendered?: boolean;
   onDraftResume?: (id: string) => void;
   onDraftPost?: (id: string) => void;
   onDraftDiscard?: (id: string) => void;
   onDraftSelectNewText?: (id: string) => void;
   onDraftCancelRetarget?: () => void;
 }
+
+const NO_DRAFTS: DraftView[] = [];
+const noop = () => {};
 
 type FilterMode = 'all' | 'open' | 'resolved';
 
@@ -121,6 +127,14 @@ export function CommentListSurface({
   selectionText,
   selectionOffset,
   onReanchorToSelection,
+  draftViews = NO_DRAFTS,
+  draftMaxLength,
+  draftResumeInRendered = false,
+  onDraftResume = noop,
+  onDraftPost = noop,
+  onDraftDiscard = noop,
+  onDraftSelectNewText = noop,
+  onDraftCancelRetarget = noop,
 }: Props) {
   const activeRef = useRef<HTMLDivElement>(null);
   const commentRefs = useRef(new Map<string, HTMLDivElement>());
@@ -297,7 +311,7 @@ export function CommentListSurface({
   const activeComments = activeCommentsAll.filter((c) => !missingAnchors.has(c.id));
   const resolvedComments = filtered.filter((c) => getEffectiveStatus(c) === 'resolved');
 
-  if (comments.length === 0) {
+  if (comments.length === 0 && draftViews.length === 0) {
     return (
       <div className="flex flex-col items-center justify-center h-full text-content-muted px-6">
         <svg
@@ -320,6 +334,36 @@ export function CommentListSurface({
       </div>
     );
   }
+
+  // Unsent drafts: their own section, outside the status filter and the
+  // search, which are about posted comments.
+  const draftSection =
+    draftViews.length > 0 ? (
+      <>
+        <div className="flex items-center gap-2 pb-1">
+          <div className="h-px flex-1 bg-border-subtle" />
+          <span className="text-xs text-content-muted font-medium">
+            Drafts ({draftViews.length})
+          </span>
+          <div className="h-px flex-1 bg-border-subtle" />
+        </div>
+        {draftViews.map((view) => (
+          <DraftCard
+            key={view.draft.id}
+            view={view}
+            quote={view.draft.selection.text}
+            maxLength={draftMaxLength}
+            resumeInRendered={draftResumeInRendered}
+            onResume={onDraftResume}
+            onPost={onDraftPost}
+            onDiscard={onDraftDiscard}
+            onSelectNewText={onDraftSelectNewText}
+            onCancelRetarget={onDraftCancelRetarget}
+          />
+        ))}
+        <div className="h-2" />
+      </>
+    ) : null;
 
   const FILTER_TABS: { key: FilterMode; label: string }[] = [
     { key: 'all', label: 'All' },
@@ -370,6 +414,7 @@ export function CommentListSurface({
 
       {/* Comment list */}
       <div data-comment-list-scroll className="flex-1 overflow-y-auto px-3 pb-3 space-y-2">
+        {draftSection}
         {orphanActiveComments.length > 0 && (
           <>
             <div className="flex items-center gap-2 pb-1">
@@ -508,7 +553,7 @@ export function CommentListSurface({
           />
         ))}
 
-        {filtered.length === 0 && (
+        {comments.length > 0 && filtered.length === 0 && (
           <div className="text-center py-6">
             <p className="text-xs text-content-muted">
               {search ? 'No comments match your search' : 'No comments in this category'}

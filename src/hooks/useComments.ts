@@ -438,7 +438,9 @@ export function useComments(params: UseCommentsParams) {
         return false;
       }
       updateAndSave(newRaw);
-      requestCommentFocus(newCommentId, 'creation');
+      // A post from a card can happen with a composer open: scroll to the new
+      // comment but leave DOM focus where the reader is typing.
+      requestCommentFocus(newCommentId, fromCard ? 'highlight' : 'creation');
       if (!fromCard) {
         clearSelection();
         setAutoExpandForm(false);

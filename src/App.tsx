@@ -13,6 +13,8 @@ import { useSelection } from './hooks/useSelection';
 import { useCommentDrafts } from './hooks/useCommentDrafts';
 import { useDraftStore } from './hooks/useDraftStore';
 import { useDraftSession, type DraftView } from './hooks/useDraftSession';
+import { useDraftDiscardUndo } from './hooks/useDraftDiscardUndo';
+import { DraftSaveNotice } from './components/DraftSaveNotice';
 import { sameDraftRailViews } from './lib/draft-rail-views';
 import { usePaintedDrafts } from './hooks/usePaintedDrafts';
 import { hashDocKey, isDraftId } from './lib/comment-drafts';
@@ -1726,6 +1728,9 @@ export default function App() {
     [],
   );
 
+  // The draft store is built further down; a hand off reads its counts here.
+  const draftCountForRef = useRef<(paths: string[]) => number>(() => 0);
+  const draftCountFor = useCallback((paths: string[]) => draftCountForRef.current(paths), []);
   const { handOff: handleHandoff, prepareSend: prepareBannerSend } = useHandoff({
     activeFilePath,
     rawMarkdownRef,
@@ -1735,6 +1740,7 @@ export default function App() {
     copyAgentPrompt: handleCopyAgentPrompt,
     captureReferences,
     showToast,
+    draftCountFor,
   });
 
   // Strip `?review=<id>` from the address bar once a review resolves, so
@@ -1940,6 +1946,12 @@ export default function App() {
   // a tab switch or the raw view set the typed text aside as a draft, and
   // resuming one opens the composer on it again.
   const draftStore = useDraftStore(useMemo(() => tabs.map((t) => t.filePath), [tabs]));
+  draftCountForRef.current = (paths) => paths.reduce((n, p) => n + draftStore.countFor(p), 0);
+  const offerDraftUndo = useDraftDiscardUndo({
+    undoSlot,
+    restore: draftStore.restore,
+    showToast,
+  });
   const draftDocHash = useMemo(() => hashDocKey(draftDocText), [draftDocText]);
   // Comment ids in the tab's content now, saved or not.
   const contentCommentIds = useMemo(() => new Set(comments.map((c) => c.id)), [comments]);
@@ -2017,6 +2029,7 @@ export default function App() {
       setDiffEnabled(false);
     },
     escapeOwnedElsewhere: escapeOwnedElsewhereRef,
+    onDiscard: offerDraftUndo,
   });
   replaceLockedRef.current = draftSession.replaceLocked;
   // What the viewer paints: drafts that can be placed. A stale one never
@@ -4520,6 +4533,7 @@ export default function App() {
                     <CommentsButton
                       surfaceVisible={commentsSurfaceVisible}
                       openCount={commentCount}
+                      draftCount={allDraftViews.length}
                       toggleLabel={`Toggle comments rail (${getPrimaryModifierLabel()}+\\)`}
                       onToggle={toggleCommentsSurface}
                       density={railCapable && geometry.railFits ? railDensity : null}
@@ -4962,6 +4976,8 @@ export default function App() {
             kind={toast.kind}
           />
 
+          <DraftSaveNotice saveError={draftStore.saveError} />
+
           {/* Update-available notice: persistent sibling of the toast */}
           <UpdateNotice
             latest={updateLatest}
@@ -4998,6 +5014,14 @@ export default function App() {
             onFocusHandled={() => setRequestedCommentFocus(null)}
             sentCommentIds={sentCommentIds}
             answeredCommentIds={answeredCommentIds}
+            draftViews={railDraftViews}
+            draftMaxLength={settings.commentMaxLength}
+            draftResumeInRendered={!renderedViewerActive}
+            onDraftResume={draftSession.resume}
+            onDraftPost={draftSession.post}
+            onDraftDiscard={draftSession.discard}
+            onDraftSelectNewText={draftSession.startRetarget}
+            onDraftCancelRetarget={draftSession.cancelRetarget}
           />
 
           {/* Command palette */}

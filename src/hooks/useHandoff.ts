@@ -20,6 +20,8 @@ export interface UseHandoffParams {
   copyAgentPrompt: (filePaths: string[], ready?: Promise<boolean>) => Promise<boolean>;
   captureReferences: (entries: ReadonlyMap<string, string>, origin: 'handoff') => void;
   showToast: ShowToast;
+  /** Unsent drafts in these files. A hand off never includes them. */
+  draftCountFor?: (filePaths: string[]) => number;
 }
 
 /**
@@ -41,6 +43,7 @@ export function useHandoff({
   copyAgentPrompt,
   captureReferences,
   showToast,
+  draftCountFor,
 }: UseHandoffParams) {
   const ensureSaved = useCallback(
     async (filePaths: string[]): Promise<boolean> => {
@@ -92,9 +95,21 @@ export function useHandoff({
         : (await ensureSaved(filePaths)) && (await copyAgentPrompt(filePaths));
       if (!copied) return false;
       captureReferences(atClick, 'handoff');
+      const drafts = draftCountFor?.(filePaths) ?? 0;
+      if (drafts > 0) {
+        showToast(drafts === 1 ? '1 draft not included' : `${drafts} drafts not included`, 'info');
+      }
       return true;
     },
-    [ensureSaved, contentsOf, getSaveState, copyAgentPrompt, captureReferences],
+    [
+      ensureSaved,
+      contentsOf,
+      getSaveState,
+      copyAgentPrompt,
+      captureReferences,
+      draftCountFor,
+      showToast,
+    ],
   );
 
   /**

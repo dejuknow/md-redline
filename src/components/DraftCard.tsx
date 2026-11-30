@@ -8,6 +8,8 @@ export interface DraftCardProps {
   quote: string;
   /** The longest comment the settings allow; past it Post stays off. */
   maxLength?: number;
+  /** Resuming has to leave the raw view or the diff first; say so. */
+  resumeInRendered?: boolean;
   onResume(id: string): void;
   onPost(id: string): void;
   onDiscard(id: string): void;
@@ -38,6 +40,7 @@ export function DraftCard({
   view,
   quote,
   maxLength,
+  resumeInRendered = false,
   onResume,
   onPost,
   onDiscard,
@@ -57,7 +60,8 @@ export function DraftCard({
     >
       <button
         type="button"
-        aria-label="Resume draft"
+        aria-label={resumeInRendered ? 'Resume in rendered view' : 'Resume draft'}
+        title={resumeInRendered ? 'Resume in rendered view' : undefined}
         onClick={() => onResume(draft.id)}
         className="block w-full text-left px-3 pt-2 pb-1 cursor-pointer hover:bg-tint transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-ring"
       >

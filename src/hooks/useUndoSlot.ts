@@ -6,8 +6,8 @@ import { useCallback, useRef, useState } from 'react';
  */
 export interface UndoEntry {
   /** What it undoes. Only a comment delete can empty a file's open comments. */
-  kind: 'comment-delete' | 'reply-delete' | 'diff-reset';
-  /** Finishes the palette's "Undo ..." label: 'delete', 'diff reset'. */
+  kind: 'comment-delete' | 'reply-delete' | 'diff-reset' | 'draft-discard';
+  /** Finishes the palette's "Undo ..." label: 'delete', 'diff reset', 'draft'. */
   what: string;
   /** Cmd+Z and the palette offer it only while this file is open. */
   filePath: string | null;

@@ -230,4 +230,35 @@ describe('useHandoff', () => {
       expect(params.showToast).toHaveBeenCalledTimes(1);
     });
   });
+
+  describe('drafts', () => {
+    it('hand off notes drafts it did not include', async () => {
+      const draftCountFor = vi.fn(() => 2);
+      const { params, result } = setup({ draftCountFor });
+      await act(() => result.current.handOff(['/a.md', '/b.md']));
+      expect(draftCountFor).toHaveBeenCalledWith(['/a.md', '/b.md']);
+      expect(params.showToast).toHaveBeenCalledWith('2 drafts not included', 'info');
+    });
+
+    it('says 1 draft not included in the singular', async () => {
+      const { params, result } = setup({ draftCountFor: () => 1 });
+      await act(() => result.current.handOff(['/a.md']));
+      expect(params.showToast).toHaveBeenCalledWith('1 draft not included', 'info');
+    });
+
+    it('hand off says nothing with no drafts', async () => {
+      const { params, result } = setup({ draftCountFor: () => 0 });
+      await act(() => result.current.handOff(['/a.md']));
+      expect(params.showToast).not.toHaveBeenCalled();
+    });
+
+    it('says nothing when the hand off failed', async () => {
+      const { params, result } = setup({
+        draftCountFor: () => 3,
+        copyAgentPrompt: vi.fn(() => Promise.resolve(false)),
+      });
+      await act(() => result.current.handOff(['/a.md']));
+      expect(params.showToast).not.toHaveBeenCalled();
+    });
+  });
 });

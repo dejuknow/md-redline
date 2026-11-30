@@ -10,6 +10,7 @@ type Props = React.ComponentProps<typeof CommentsButton>;
 const baseProps = (): Props => ({
   surfaceVisible: true,
   openCount: 3,
+  draftCount: 0,
   toggleLabel: 'Toggle comments rail (Cmd+\\)',
   onToggle: vi.fn(),
   density: 'anchored',
@@ -146,5 +147,22 @@ describe('CommentsButton', () => {
     expect(screen.getByRole('menu')).toBeTruthy();
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.queryByRole('menu')).toBeNull();
+  });
+
+  it('shows unsent drafts separately from the open count', () => {
+    renderButton({ draftCount: 2 });
+    const toggle = screen.getByRole('button', { name: 'Toggle comments rail (Cmd+\\)' });
+    // The open count is untouched by drafts.
+    expect(toggle.querySelector('.tabular-nums')!.textContent).toBe('3');
+    const marker = screen.getByText('2 unsent drafts');
+    expect(marker.textContent).not.toContain('3');
+    expect(toggle.contains(marker)).toBe(false);
+  });
+
+  it('says 1 unsent draft in the singular and nothing for none', () => {
+    const { rerender, props } = renderButton({ draftCount: 1 });
+    expect(screen.getByText('1 unsent draft')).toBeTruthy();
+    rerender(<CommentsButton {...props} draftCount={0} />);
+    expect(screen.queryByText(/unsent draft/)).toBeNull();
   });
 });

@@ -487,4 +487,12 @@ describe('CommentsRail - draft cards', () => {
     });
     expect(cardEl(container, 'draft:1')).toBeNull();
   });
+
+  it('the List-density rail forwards drafts', () => {
+    const h = handlers();
+    renderRail({ density: 'list', draftViews: [dView('draft:1')], ...h });
+    expect(screen.getByText('Drafts (1)')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Discard draft' }));
+    expect(h.onDraftDiscard).toHaveBeenCalledWith('draft:1');
+  });
 });

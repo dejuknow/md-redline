@@ -99,4 +99,16 @@ describe('useUndoSlot', () => {
     expect(result.current.available).toBeNull();
     expect(result.current.undoLast()).toBe(false);
   });
+
+  it('holds a draft discard like any other entry', () => {
+    const { result } = renderHook(() => useUndoSlot('a.md'));
+    const run = vi.fn();
+    const e: UndoEntry = { kind: 'draft-discard', what: 'draft', filePath: 'a.md', run };
+    act(() => result.current.offer(e));
+    expect(result.current.holds(e)).toBe(true);
+    act(() => {
+      result.current.undoLast();
+    });
+    expect(run).toHaveBeenCalledTimes(1);
+  });
 });
