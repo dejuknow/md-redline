@@ -18,7 +18,8 @@ declare global {
     /** Set while the draft store is mounted; the desktop shell calls it before
      *  quitting. Starts every pending draft write now and resolves when they settle. */
     __mdrFlushDrafts?: () => Promise<void>;
-    /** Number of draft writes in flight or queued. Read synchronously by the shell. */
+    /** Number of draft writes in flight or queued, a flush's superseded ones
+     *  included until they settle. Read synchronously by the shell. */
     __mdrDraftsPending?: () => number;
   }
 }
@@ -53,7 +54,10 @@ interface Entry {
   queuedAt: number;
   inflight: Promise<void> | null;
   failures: number;
-  /** The latest op issued while `current` was still unfinished; it runs after. */
+  /**
+   * The latest op issued while `current` was still unfinished; it runs after,
+   * or at once on a flush (sendNextNow).
+   */
   next: QueuedOp | null;
 }
 
@@ -70,6 +74,11 @@ export function useDraftStore(openFiles: readonly string[]): DraftStore {
   /** Locally removed ids with the rev their delete carried. */
   const tombstones = useRef(new Map<string, { file: string; rev: number }>());
   const entries = useRef(new Map<string, Entry>());
+  /**
+   * Attempts a flush sent a newer op past while still on the wire. Their
+   * entry has moved on; they are only waited for and counted.
+   */
+  const detached = useRef(new Set<Promise<void>>());
   const loaded = useRef(new Set<string>());
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const loadRetry = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -178,6 +187,13 @@ export function useDraftStore(openFiles: readonly string[]): DraftStore {
           }
         }
         entry.inflight = null;
+        // A flush sent a newer op for this id past this one: that op owns
+        // the id now, and the server keeps the higher rev whichever lands
+        // last, so there is nothing left to do here, even on a failure.
+        if (entries.current.get(id) !== entry) {
+          scheduleRef.current();
+          return;
+        }
         if (ok) {
           if (entry.next) {
             const { notBefore, queuedAt, ...rest } = entry.next;
@@ -245,21 +261,51 @@ export function useDraftStore(openFiles: readonly string[]): DraftStore {
     [schedule, start],
   );
 
+  /**
+   * Sends the op queued behind an attempt still on the wire now, rather than
+   * once that attempt answers: a page going away or a quit may not wait that
+   * long. Safe because the server keeps the higher rev and ignores a lower
+   * one, whichever order the two land in. The attempt is kept, waited for
+   * and counted, until it settles.
+   */
+  const sendNextNow = useCallback(
+    (id: string, e: Entry, keepalive: boolean) => {
+      if (!e.inflight || !e.next) return;
+      const sent = e.inflight;
+      detached.current.add(sent);
+      void sent.then(() => detached.current.delete(sent));
+      const { notBefore, queuedAt, ...rest } = e.next;
+      e.next = null;
+      entries.current.set(id, {
+        current: rest as Op,
+        notBefore,
+        queuedAt,
+        inflight: null,
+        failures: 0,
+        next: null,
+      });
+      start(id, keepalive);
+    },
+    [start],
+  );
+
   const flushNow = useCallback(
     async (keepalive: boolean) => {
       for (let round = 0; round < FLUSH_ROUNDS; round++) {
         const waits: Promise<void>[] = [];
         for (const [id, e] of [...entries.current]) {
-          if (!e.inflight) start(id, keepalive);
+          if (e.inflight) sendNextNow(id, e, keepalive);
+          else start(id, keepalive);
           const latest = entries.current.get(id);
           if (latest?.inflight) waits.push(latest.inflight);
         }
+        waits.push(...detached.current);
         if (waits.length === 0) break;
         await Promise.all(waits);
       }
       schedule();
     },
-    [schedule, start],
+    [schedule, start, sendNextNow],
   );
 
   const upsert = useCallback<DraftStore['upsert']>(
@@ -346,7 +392,7 @@ export function useDraftStore(openFiles: readonly string[]): DraftStore {
     schedule();
     const onPageHide = () => void flushNow(true);
     const flushAll = () => flushNow(true);
-    const pending = () => entries.current.size;
+    const pending = () => entries.current.size + detached.current.size;
     window.addEventListener('pagehide', onPageHide);
     window.__mdrFlushDrafts = flushAll;
     window.__mdrDraftsPending = pending;

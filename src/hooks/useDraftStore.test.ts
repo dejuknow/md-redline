@@ -23,6 +23,8 @@ function installServer() {
     getFailures: 0,
     rejectFiles: new Set<string>(),
     holdGet: null as null | Promise<void>,
+    /** Held until it resolves: the next PUT only. */
+    holdNextPut: null as null | Promise<void>,
     deleteRevBump: 0,
   };
   const json = (body: unknown, status = 200) =>
@@ -52,6 +54,11 @@ function installServer() {
     }
     const id = decodeURIComponent(url.split('/')[3]);
     if (method === 'PUT') {
+      if (state.holdNextPut) {
+        const hold = state.holdNextPut;
+        state.holdNextPut = null;
+        await hold;
+      }
       const d = body as unknown as StoredDraft;
       const t = tombs.get(id);
       if (t !== undefined && d.rev <= t) return json({ applied: false, draft: null });
@@ -260,6 +267,80 @@ describe('useDraftStore', () => {
     const w = writes(server.calls);
     expect(w).toHaveLength(1);
     expect(w[0].init.keepalive).toBe(true);
+  });
+
+  it('pagehide sends a write queued behind one in flight at once, with keepalive', async () => {
+    const { result } = setup();
+    await advance(0);
+    let release!: () => void;
+    server.state.holdNextPut = new Promise<void>((r) => (release = r));
+    act(() => {
+      result.current.upsert(draft({ text: 'first' }), { immediate: true });
+    });
+    await act(async () => {
+      await flushMicrotasks();
+    });
+    expect(writes(server.calls)).toHaveLength(1);
+    // Typed while the first write is still on the wire: queued behind it.
+    act(() => {
+      result.current.upsert(draft({ text: 'newer' }), { quiet: true });
+    });
+    expect(writes(server.calls)).toHaveLength(1);
+    expect(window.__mdrDraftsPending?.()).toBe(1);
+
+    await act(async () => {
+      window.dispatchEvent(new Event('pagehide'));
+      await flushMicrotasks();
+    });
+    const w = writes(server.calls);
+    expect(w).toHaveLength(2);
+    expect(w[1].method).toBe('PUT');
+    expect(w[1].body).toMatchObject({ text: 'newer', rev: 2 });
+    expect(w[1].init.keepalive).toBe(true);
+    expect(server.stored.get('draft:a')?.text).toBe('newer');
+    // The first is still on the wire and still counted.
+    expect(window.__mdrDraftsPending?.()).toBe(1);
+
+    // It lands last and loses to the higher rev.
+    await act(async () => {
+      release();
+      await flushMicrotasks();
+    });
+    expect(server.stored.get('draft:a')?.text).toBe('newer');
+    expect(result.current.get('draft:a')?.text).toBe('newer');
+    expect(window.__mdrDraftsPending?.()).toBe(0);
+    await advance(5000);
+    expect(writes(server.calls)).toHaveLength(2);
+  });
+
+  it('__mdrFlushDrafts waits for a superseded write still on the wire', async () => {
+    const { result } = setup();
+    await advance(0);
+    let release!: () => void;
+    server.state.holdNextPut = new Promise<void>((r) => (release = r));
+    act(() => {
+      result.current.upsert(draft({ text: 'first' }), { immediate: true });
+    });
+    await act(async () => {
+      await flushMicrotasks();
+    });
+    act(() => {
+      result.current.upsert(draft({ text: 'newer' }), { quiet: true });
+    });
+    let settled = false;
+    await act(async () => {
+      void window.__mdrFlushDrafts!().then(() => (settled = true));
+      await flushMicrotasks();
+    });
+    expect(writes(server.calls)).toHaveLength(2);
+    expect(settled).toBe(false);
+    expect(window.__mdrDraftsPending?.()).toBe(1);
+    await act(async () => {
+      release();
+      await flushMicrotasks();
+    });
+    expect(settled).toBe(true);
+    expect(window.__mdrDraftsPending?.()).toBe(0);
   });
 
   it('remove sends DELETE with the bumped rev and drops it from draftsFor', async () => {
