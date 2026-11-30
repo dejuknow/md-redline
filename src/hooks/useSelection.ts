@@ -57,7 +57,8 @@ export function useSelection(
      * before anything is committed. Returning true means the caller has kept
      * what the locked selection was holding (a typed comment, as a draft), so
      * the lock is released and the new selection takes over. Returning false,
-     * or holding no callback, leaves the locked selection as it is.
+     * or holding no callback, leaves the locked selection as it is. The
+     * replacement arrives unlocked: the caller locks it if it wants it locked.
      */
     replaceLocked?: React.RefObject<((next: SelectionInfo) => boolean) | null>;
   },
@@ -290,9 +291,10 @@ export function useSelection(
       if (!containerRef.current) return;
 
       const info = resolveSelection(containerRef.current);
-      // That press may replace a locked selection but never clear it, and the
-      // lock carries over to the replacement: the composer does not remount,
-      // so nothing would lock it again.
+      // That press may replace a locked selection but never clear it. The lock
+      // carries over only for the multi-click continuation, whose composer does
+      // not remount, so nothing would lock it again. A replacement through
+      // replaceLocked arrives unlocked.
       if (lockedRef.current && !info) return;
       // Asked after the range is resolved, so nothing can repaint it first, and
       // before the commit, so the caller still sees the old selection.

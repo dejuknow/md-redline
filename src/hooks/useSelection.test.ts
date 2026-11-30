@@ -916,18 +916,62 @@ describe('useSelection replacing a locked selection', () => {
     expect(hook().selection).toBeNull();
   });
 
+  // State writes batch inside act(), so reading `selection` from the callback
+  // cannot tell the order. A commit of the callback's own can: whichever write
+  // lands last wins.
+  const OTHER: SelectionInfo = { ...INFO, text: 'other text' };
+
   it('the callback runs before the commit', () => {
-    let seen: SelectionInfo | null | undefined;
     mountWith(() => {
-      seen = hook().selection;
+      hook().adoptSelection(OTHER);
       return true;
     });
     lockInfo();
     mockResolve.mockReturnValue(NEXT);
     pointerDown('mouse');
     mouseUp();
-    expect(seen).toEqual(INFO);
     expect(hook().selection).toEqual(NEXT);
+  });
+
+  it('the new range is resolved before the callback runs', () => {
+    let resolvesSeen = -1;
+    mountWith(() => {
+      if (resolvesSeen === -1) resolvesSeen = mockResolve.mock.calls.length;
+      return true;
+    });
+    lockInfo();
+    mockResolve.mockClear();
+    mockResolve.mockReturnValue(NEXT);
+    pointerDown('mouse');
+    mouseUp();
+    expect(resolvesSeen).toBe(1);
+  });
+
+  it('the touch callback runs before the pending capture', () => {
+    mountWith(() => {
+      hook().adoptSelection(OTHER);
+      return true;
+    });
+    lockInfo();
+    mockResolve.mockReturnValue(NEXT);
+    pointerDown('touch');
+    selectionChange();
+    expect(hook().pendingSelection).toEqual(NEXT);
+    expect(hook().selection).toBeNull();
+  });
+
+  it('the touch range is resolved before the callback runs', () => {
+    let resolvesSeen = -1;
+    mountWith(() => {
+      if (resolvesSeen === -1) resolvesSeen = mockResolve.mock.calls.length;
+      return true;
+    });
+    lockInfo();
+    mockResolve.mockClear();
+    mockResolve.mockReturnValue(NEXT);
+    pointerDown('touch');
+    selectionChange();
+    expect(resolvesSeen).toBe(1);
   });
 
   it('a locked selection stays when replaceLocked refuses', () => {
