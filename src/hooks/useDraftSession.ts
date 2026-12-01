@@ -48,6 +48,12 @@ export interface DraftSession {
   editingId: string | null;
   /** The draft waiting for the reader's next selection, or null. */
   retargetId: string | null;
+  /**
+   * The composer holds text worth keeping. False once it is emptied, so its
+   * way out reads Cancel again, though the record keeps the last text until
+   * it closes.
+   */
+  composerHasText: boolean;
   /** The composer's key: a change mounts it afresh. */
   formKey: number;
   /** What the composer opens on, for a draft resumed into it. */
@@ -754,6 +760,7 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
     draftCount,
     editingId,
     retargetId,
+    composerHasText,
     formKey,
     initialDraft,
     onComposerChange: actions.onComposerChange,

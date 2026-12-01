@@ -295,6 +295,22 @@ test.describe('Multiple comment drafts', () => {
     expect(readFileSync(fixturePath, 'utf8')).toBe(TEST_DOC_BASELINE);
   });
 
+  test('emptying the box turns Discard back into Cancel', async ({ page }) => {
+    await openFixture(page);
+    await startDraft(page, 'valid credentials', 'Typed then erased');
+    const actions = form(page).locator('[data-comment-form-actions]');
+    await expect(actions.getByRole('button', { name: 'Discard draft' })).toBeVisible();
+
+    await draftField(page).fill('');
+    await expect(actions.getByRole('button', { name: 'Cancel' })).toBeVisible();
+    await expect(actions.getByRole('button', { name: 'Discard draft' })).toHaveCount(0);
+
+    await actions.getByRole('button', { name: 'Cancel' }).click();
+    await expect(form(page)).toHaveCount(0);
+    await expect(draftCards(page)).toHaveCount(0);
+    await expect.poll(storedDraftTexts, { timeout: 5000 }).toEqual([]);
+  });
+
   test('Discard removes a draft, and Cmd+Z brings it back', async ({ page }) => {
     await openFixture(page);
     await parkDraft(page, 'valid credentials', 'Discarded by mistake');
