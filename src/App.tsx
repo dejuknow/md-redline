@@ -2647,8 +2647,14 @@ export default function App() {
   ]);
 
   // Heading tracking / table of contents
-  const { tocHeadings, activeHeadingId, setActiveHeadingId, spyDisabledRef, scrollSpyRafRef } =
-    useHeadingTracking(containerRef, viewerRef, html);
+  const {
+    tocHeadings,
+    activeHeadingId,
+    setActiveHeadingId,
+    spyDisabledRef,
+    scrollSpyRafRef,
+    resumeSpy,
+  } = useHeadingTracking(containerRef, viewerRef, html);
 
   // Each document keeps its own place in the scroll container, which is shared
   // between them, as a block in the viewer's container so it comes back to the
@@ -2722,6 +2728,9 @@ export default function App() {
     blocked: () => navBlockedRef.current(),
     onNavigate: () => {
       pendingLinkJumpRef.current = null;
+      // The outline follows the move rather than holding a heading clicked
+      // before it.
+      resumeSpy();
     },
   });
   const {
