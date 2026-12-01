@@ -315,6 +315,49 @@ test.describe('Table of Contents', () => {
     await expect(tocHeading(page, 'Conclusion')).not.toHaveClass(/bg-primary-bg/);
   });
 
+  test('Back and Forward after a heading click move the highlight with the document', async ({
+    page,
+  }) => {
+    await openFixture(page);
+    await ensureLeftPanelOpen(page);
+    await switchToOutline(page);
+
+    // A heading the document can scroll to the top: at the very end the spy
+    // reads the heading above the last one, as it does without a click.
+    await tocHeading(page, 'Requirements').click();
+    await page.waitForTimeout(800); // wait for smooth scroll
+    await expect(tocHeading(page, 'Requirements')).toHaveClass(/bg-primary-bg/);
+
+    // The browser's own Back (a swipe, the desktop Go menu): no input on the
+    // page to end the click's hold, so the move itself has to.
+    await page.goBack();
+    await expect(tocHeading(page, 'Project Specification')).toHaveClass(/bg-primary-bg/);
+    await expect(tocHeading(page, 'Requirements')).not.toHaveClass(/bg-primary-bg/);
+
+    await page.goForward();
+    await expect(tocHeading(page, 'Requirements')).toHaveClass(/bg-primary-bg/);
+    await expect(tocHeading(page, 'Project Specification')).not.toHaveClass(/bg-primary-bg/);
+  });
+
+  test('a key press re-enables the spy after a heading click', async ({ page }) => {
+    await openFixture(page);
+    await ensureLeftPanelOpen(page);
+    await switchToOutline(page);
+
+    await tocHeading(page, 'Conclusion').click();
+    await page.waitForTimeout(800); // wait for smooth scroll
+    await expect(tocHeading(page, 'Conclusion')).toHaveClass(/bg-primary-bg/);
+
+    // Page Up and the like scroll with no wheel event.
+    await page.keyboard.press('Shift');
+    await page.evaluate(() => {
+      const scrollEl = document.querySelector('.prose')?.closest('.overflow-y-auto');
+      if (scrollEl) (scrollEl as HTMLElement).scrollTop = 0;
+    });
+    await expect(tocHeading(page, 'Project Specification')).toHaveClass(/bg-primary-bg/);
+    await expect(tocHeading(page, 'Conclusion')).not.toHaveClass(/bg-primary-bg/);
+  });
+
   test('outline shows empty state when no headings', async ({ page }) => {
     // Write a file with no headings
     writeFileSync(FIXTURE, 'Just a paragraph.\n\nAnother paragraph.');
