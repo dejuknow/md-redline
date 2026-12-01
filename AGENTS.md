@@ -246,6 +246,15 @@ triggered by server-side session state, the caller cannot direct what it writes,
 and it only ever removes a stale flag. The rule above is about writes a caller
 chooses, not about every byte that can reach disk during a request.
 
+**Agent before copies** (`server/routes/baselines.ts`; see `mdr_baseline`)
+
+- `POST /api/baselines`: `{ filePaths, agentName?, onlyIfMissing? }`, saves the
+  current content of each markdown file as the diff view's before copy. Each path
+  goes through the folder trust check; `onlyIfMissing: true` keeps an existing
+  copy (the `mdr baseline` CLI always sends it). 400 for a malformed body.
+- `GET /api/baselines`: the files that have a before copy, without content.
+- `GET /api/baselines/content?path=`: one file's before copy, 404 when none.
+
 **Comment drafts** (`server/routes/comment-drafts.ts`, store in
 `server/comment-drafts.ts`; see Unsent comment drafts)
 
