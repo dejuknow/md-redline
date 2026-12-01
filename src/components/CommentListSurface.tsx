@@ -9,6 +9,7 @@ import { useSurfaceCardEditor } from '../contexts/CardDraftsContext';
 import { useSettings } from '../contexts/SettingsContext';
 import { ConfirmDialog } from './ConfirmDialog';
 import { DraftCard } from './DraftCard';
+import { deleteAllMessage } from '../lib/delete-all-copy';
 
 export interface SidebarContextMenuInfo {
   commentId: string;
@@ -151,8 +152,11 @@ export function CommentListSurface({
   const confirmIdsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     if (!confirmDeleteAll) return;
-    if (!comments.some((c) => confirmIdsRef.current.has(c.id))) setConfirmDeleteAll(false);
-  }, [comments, confirmDeleteAll]);
+    const ids = confirmIdsRef.current;
+    if (!comments.some((c) => ids.has(c.id)) && !draftViews.some((v) => ids.has(v.draft.id))) {
+      setConfirmDeleteAll(false);
+    }
+  }, [comments, draftViews, confirmDeleteAll]);
   const { settings } = useSettings();
   const resolveEnabled = settings.enableResolve;
   const resolvedCount = comments.filter((c) => getEffectiveStatus(c) === 'resolved').length;
@@ -618,13 +622,16 @@ export function CommentListSurface({
             Clear Resolved
           </button>
         )}
-        {!resolveEnabled && comments.length > 0 && (
+        {!resolveEnabled && (comments.length > 0 || listedDrafts.length > 0) && (
           <button
             type="button"
             className={`${footerButtonClass} hover:text-danger`}
             onClick={(e) => {
               e.stopPropagation();
-              confirmIdsRef.current = new Set(comments.map((c) => c.id));
+              confirmIdsRef.current = new Set([
+                ...comments.map((c) => c.id),
+                ...listedDrafts.map((v) => v.draft.id),
+              ]);
               setConfirmDeleteAll(true);
             }}
             title="Delete all comments"
@@ -637,7 +644,7 @@ export function CommentListSurface({
       <ConfirmDialog
         open={confirmDeleteAll}
         title="Delete all comments"
-        message="This will permanently delete all comments. This cannot be undone."
+        message={deleteAllMessage(listedDrafts.length)}
         confirmLabel="Delete All"
         onConfirm={() => {
           setConfirmDeleteAll(false);

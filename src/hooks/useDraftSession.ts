@@ -53,12 +53,6 @@ export interface DraftSession {
   /** What the composer opens on, for a draft resumed into it. */
   initialDraft: { text: string; prefillPristine: boolean; failed: boolean } | null;
   /**
-   * The composer under the current formKey is the draft handed back on
-   * returning to its file, not one the reader asked for. That opening moves
-   * nothing on the page.
-   */
-  handedBack: boolean;
-  /**
    * The composer's onDraftChange, tagged with the formKey it was rendered
    * under. Reports from an older form are ignored.
    */
@@ -76,6 +70,11 @@ export interface DraftSession {
   /** Posts a draft as a comment. False when it cannot be posted now. */
   post(id: string): boolean;
   discard(id: string): void;
+  /**
+   * Delete all: every draft on the open file goes, with no undo, and the
+   * comment box closes.
+   */
+  discardAll(): void;
 }
 
 export interface DraftSessionParams {
@@ -198,8 +197,6 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
   const [editingId, setEditingIdState] = useState<string | null>(null);
   const editingIdRef = useRef<string | null>(null);
   const [initialDraft, setInitialDraft] = useState<DraftSession['initialDraft']>(null);
-  // The formKey of the last composer opened by the hand-back.
-  const [handBackKey, setHandBackKey] = useState<number | null>(null);
   const [retargetId, setRetargetIdState] = useState<string | null>(null);
   const retargetIdRef = useRef<string | null>(null);
   // The selection on screen when retargeting began, which is not the target.
@@ -320,7 +317,7 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
     };
 
     /** Opens the composer on a draft at its passage. */
-    const open = (d: StoredDraft, handBack = false) => {
+    const open = (d: StoredDraft) => {
       const { rectFor, adoptSelection } = pRef.current;
       const rect = rectFor(d.id) ?? lastRectRef.current.get(d.id) ?? new DOMRect(0, 0, 0, 0);
       const info: SelectionInfo = { ...toDraftSelection(d.selection), rect };
@@ -331,7 +328,6 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
       setEditing(d.id);
       setInitialDraft({ text: d.text, prefillPristine: d.prefillPristine, failed: d.failed });
       bumpFormKey();
-      if (handBack) setHandBackKey(formKeyRef.current);
     };
 
     const forget = (id: string) => {
@@ -544,6 +540,19 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
 
     const discard = (id: string) => discardDraft(id, true);
 
+    const discardAll = () => {
+      const cur = pRef.current;
+      if (!cur.file) return;
+      // The open box goes too, typed or not.
+      if (editingIdRef.current !== null || composerRef.current !== null) resetComposer();
+      cur.clearSelection();
+      for (const d of cur.store.draftsFor(cur.file)) {
+        forget(d.id);
+        if (retargetIdRef.current === d.id) setRetarget(null);
+        cur.store.remove(d.id);
+      }
+    };
+
     /** Reopens the draft left open in a file the reader comes back to. */
     const resumeRemembered = (file: string) => {
       const id = editingByFileRef.current.get(file);
@@ -554,7 +563,7 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
       if (!d || d.file !== file || postingRef.current.has(id)) return;
       if (cur.commentIds.has(d.commentId) || cur.inMemoryCommentIds.has(d.commentId)) return;
       if (draftStaleReason(d, cur)) return;
-      open(d, true);
+      open(d);
     };
 
     /** The rendered view has painted: a resume asked for from elsewhere goes ahead. */
@@ -655,6 +664,7 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
       cancelRetarget,
       post,
       discard,
+      discardAll,
       resumePending,
       takeRetarget,
       surfaceChanged,
@@ -746,7 +756,6 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
     retargetId,
     formKey,
     initialDraft,
-    handedBack: handBackKey === formKey,
     onComposerChange: actions.onComposerChange,
     replaceLocked: actions.replaceLocked,
     setAside: actions.setAside,
@@ -756,5 +765,6 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
     cancelRetarget: actions.cancelRetarget,
     post: actions.post,
     discard: actions.discard,
+    discardAll: actions.discardAll,
   };
 }

@@ -121,6 +121,15 @@ describe('CommentsButton', () => {
     expect(screen.queryByText('Delete all comments…')).toBeNull();
   });
 
+  it('offers Delete all for drafts alone, and says they go too', () => {
+    const { props } = renderButton({ openCount: 0, totalCount: 0, draftCount: 2 });
+    openMenu();
+    fireEvent.click(screen.getByText('Delete all comments…'));
+    expect(screen.getByText(/delete all comments and drafts/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Delete All' }));
+    expect(props.onBulkDelete).toHaveBeenCalledTimes(1);
+  });
+
   it('drops an open delete dialog when the comments disappear underneath it', () => {
     const { props, rerender } = renderButton();
     openMenu();

@@ -1540,12 +1540,13 @@ while the box is waiting to be measured. Hidden, the quote stays in the form
 as `sr-only` text, so a screen reader still says what the comment is about.
 The floating form keeps its quote and its look.
 
-**Scrolling into view.** An opening the reader asks for (pill Comment, a
-template, quick comment, `Cmd+Enter`, Resume) scrolls the document, at once and
+**Scrolling into view.** Every opening in the margin (pill Comment, a
+template, quick comment, `Cmd+Enter`, Resume, and the automatic hand-back on
+returning to a file or leaving the raw view) scrolls the document, at once and
 by the least amount, so the whole form is in view; nothing moves when it
-already is. The automatic hand-back on returning to a file or leaving the raw
-view never scrolls (`draftSession.handedBack`), even when that leaves the form
-below the bottom of a window that got shorter meanwhile.
+already is. So a handed-back form that would land below the bottom of a window
+that got shorter meanwhile comes into view rather than taking keystrokes
+off-screen.
 
 **Leaving the margin while open.** If the margin stops qualifying while the
 form is open (the window narrows, comments are toggled off, List density,
@@ -1556,7 +1557,11 @@ counts, so a scrollbar or a layout flicker that drops the rail for one frame
 does not trip it. `Cmd+\` on a comment-free file with the form in the margin
 floats the form and collapses the empty gutter, the way it puts away the "No
 comments yet" note; the saved comments-pane setting is left alone, so comments
-still show on the next file that has them.
+still show on the next file that has them. Text typed in the form makes a draft,
+but one with no card, so it does not count as rail content
+(`anchoredRailEmpty` reads `railDraftViews`, which leaves out the draft being
+edited): the same press floats a typed form, and typing in a floating form
+never reopens the gutter.
 
 Everything else is the form as it was: Cancel and Discard, Escape and the #100
 overlay rules, click-away (a click on a comment card's body sets the draft
@@ -1655,7 +1660,8 @@ does the same (`onDraftClick`). A resume the reader asks for (a card, a list
 row, a highlight) first scrolls an offscreen passage to the middle of the
 document, at once rather than smoothly (`revealDraft` on the viewer's handle),
 then opens the composer at where the mark landed; the hand-back on returning
-to a file does not scroll. A margin card quotes its passage only when it has
+to a file does not center its passage, and only brings the margin form into
+view. A margin card quotes its passage only when it has
 no highlight beside it (stale, failed, retargeting). A disabled Post explains itself in its title:
 `Select new text to post this draft`, `Waiting for the file to save`, `Write
 something to post`, `Too long to post (limit N)`.
@@ -2279,10 +2285,14 @@ count. The chevron (`[data-rail-actions]`, "Comment options") opens a menu:
 left out where the rail cannot show), previous/next comment (`[data-rail-prev]`,
 `[data-rail-next]`, wired to the same `handleJumpToPrev` / `handleJumpToNext` as
 the `P`/`N` shortcuts it names; disabled with no comments), then, while the file
-has comments, the bulk actions: **Resolve all open** (resolve workflow on, open
-comments exist), **Clear resolved** (resolved comments exist, in either mode),
-and **Delete all comments...** (behind a `ConfirmDialog`, which closes itself if
-the comments disappear underneath it). These duplicate `CommentListSurface`'s
+has comments or unsent drafts, the bulk actions: **Resolve all open** (resolve
+workflow on, open comments exist), **Clear resolved** (resolved comments exist,
+in either mode), and **Delete all comments...** (behind a `ConfirmDialog`, which
+closes itself if the comments and drafts disappear underneath it). Delete all,
+from here, the List footer or the palette, also deletes the file's drafts and
+closes the open comment box (`handleDeleteAll`: `draftSession.discardAll`, then
+`handleBulkDelete`); the confirm says "all comments and drafts" when there are
+drafts. Like the rest of Delete all, the drafts have no Undo. These duplicate `CommentListSurface`'s
 footer buttons on purpose: the footer only exists in List density and the
 drawer, so the menu is the one route that works in Anchored density too.
 Picking a layout also brings the rail up.

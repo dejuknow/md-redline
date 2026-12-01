@@ -131,6 +131,7 @@ import { PAD_L, PAD_R, RAIL, DOC_WIDTH_COLS } from './lib/page-geometry';
 import { composerSlotRect, toPageTop } from './lib/composer-slot';
 import { getEnabledHiddenCommentPrefixes } from './lib/settings';
 import { desktopNotificationsSupported, isDesktopApp } from './lib/desktop';
+import { deleteAllMessage } from './lib/delete-all-copy';
 import { useAgentNotifications } from './hooks/useAgentNotifications';
 import { useDesktopShellHooks } from './hooks/useDesktopShellHooks';
 import { DISMISS_POPUPS_EVENT } from './hooks/useDismiss';
@@ -1404,8 +1405,10 @@ export default function App() {
   const [allDraftViews, setAllDraftViews] = useState<DraftView[]>(NO_DRAFT_VIEWS);
   // The ones that get a card; the draft open in its box has none.
   const railDraftViews = useMemo(() => allDraftViews.filter((v) => !v.editing), [allDraftViews]);
+  // The draft open in the comment box has no card, so it leaves the rail
+  // empty: Cmd+\ then floats the box rather than turning the pane setting off.
   const anchoredRailEmpty =
-    railDensity === 'anchored' && marginComments.length === 0 && allDraftViews.length === 0;
+    railDensity === 'anchored' && marginComments.length === 0 && railDraftViews.length === 0;
   // The gutter opens when the comment box expands on a file whose rail is
   // empty, and stays open until the file changes, so the page reflows once, as
   // the reader starts writing, and never again when the box closes with
@@ -2200,6 +2203,13 @@ export default function App() {
     onDiscard: offerDraftUndo,
   });
   replaceLockedRef.current = draftSession.replaceLocked;
+  // Delete all, from any of its entry points: the file's drafts go with its
+  // comments, and so does the open comment box.
+  const sessionDiscardAll = draftSession.discardAll;
+  const handleDeleteAll = useCallback(() => {
+    sessionDiscardAll();
+    handleBulkDelete();
+  }, [sessionDiscardAll, handleBulkDelete]);
   // What the viewer paints: drafts that can be placed. A stale one never
   // paints, and the one open in the composer is already shown by the selection
   // highlight.
@@ -2228,11 +2238,9 @@ export default function App() {
   // the form was rendered under: a form on its way out reports closing after
   // its replacement may have opened, and must not clear the new placement.
   const composerSlotCounterRef = useRef(0);
-  // An opening the reader asked for (Comment, quick comment, Cmd+Enter, a
-  // resumed draft) brings its whole box into view once it has a slot; the
-  // draft handed back on returning to a file moves nothing (#196).
-  const composerHandedBackRef = useRef(draftSession.handedBack);
-  composerHandedBackRef.current = draftSession.handedBack;
+  // Every opening in the margin brings its whole box into view once it has a
+  // slot, the draft handed back on returning to a file included: focus never
+  // sits in a box the reader cannot see.
   const composerRevealSlotRef = useRef<number | null>(null);
   const composerPlacementRef = useRef(composerPlacement);
   composerPlacementRef.current = composerPlacement;
@@ -2256,7 +2264,7 @@ export default function App() {
       }
       composerSlotCounterRef.current += 1;
       const slot = composerSlotCounterRef.current;
-      composerRevealSlotRef.current = margin && !composerHandedBackRef.current ? slot : null;
+      composerRevealSlotRef.current = margin ? slot : null;
       setComposerPlacement({ sessionKey: draftFormKey, kind: margin ? 'margin' : 'float', slot });
     },
     [draftFormKey],
@@ -4359,7 +4367,7 @@ export default function App() {
     }
     // Gated on the total, not the open count: with the resolve workflow on, a
     // file whose comments are all resolved still has comments to delete.
-    if (comments.length > 0) {
+    if (comments.length > 0 || draftSession.draftCount > 0) {
       cmds.push({
         id: 'delete-all',
         label: 'Delete all comments',
@@ -4442,6 +4450,7 @@ export default function App() {
     handleResolve,
     handleUnresolve,
     handleDelete,
+    draftSession.draftCount,
   ]);
 
   // Cmd+Z's palette twin, named for what it would undo.
@@ -5004,7 +5013,7 @@ export default function App() {
                       onJumpNext={handleJumpToNext}
                       onBulkResolve={handleBulkResolve}
                       onBulkDeleteResolved={handleBulkDeleteResolved}
-                      onBulkDelete={handleBulkDelete}
+                      onBulkDelete={handleDeleteAll}
                       filePath={activeFilePath}
                     />
                   }
@@ -5252,7 +5261,7 @@ export default function App() {
                                     onEdit={handleEdit}
                                     onEditReply={handleEditReply}
                                     onDeleteReply={handleDeleteReply}
-                                    onBulkDelete={handleBulkDelete}
+                                    onBulkDelete={handleDeleteAll}
                                     onBulkResolve={handleBulkResolve}
                                     onBulkDeleteResolved={handleBulkDeleteResolved}
                                     onContextMenu={handleSidebarContextMenu}
@@ -5478,7 +5487,7 @@ export default function App() {
             onReply={handleReply}
             onEditReply={handleEditReply}
             onDeleteReply={handleDeleteReply}
-            onBulkDelete={handleBulkDelete}
+            onBulkDelete={handleDeleteAll}
             onBulkResolve={handleBulkResolve}
             onBulkDeleteResolved={handleBulkDeleteResolved}
             onContextMenu={handleSidebarContextMenu}
@@ -5623,11 +5632,11 @@ export default function App() {
           <ConfirmDialog
             open={confirmDeleteAll}
             title="Delete all comments"
-            message="This will permanently delete all comments. This cannot be undone."
+            message={deleteAllMessage(draftSession.draftCount)}
             confirmLabel="Delete All"
             onConfirm={() => {
               setConfirmDeleteAll(false);
-              handleBulkDelete();
+              handleDeleteAll();
             }}
             onCancel={() => setConfirmDeleteAll(false)}
           />

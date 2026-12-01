@@ -1141,6 +1141,24 @@ describe('useDraftSession', () => {
       expect(h.result.current.editingId).toBeNull();
     });
   });
+
+  describe('discardAll', () => {
+    it("removes every draft on the open file, the open box's too, with no undo", () => {
+      const parked = storedDraft();
+      const other = storedDraft({ id: 'elsewhere', file: '/other.md' });
+      const sel = makeSelection('words');
+      const h = setup({ selection: sel }, [parked, other]);
+      h.type(sel, 'being written');
+      const editing = h.result.current.editingId!;
+      act(() => h.result.current.discardAll());
+      expect(h.fake.map.has(parked.id)).toBe(false);
+      expect(h.fake.map.has(editing)).toBe(false);
+      expect(h.fake.map.has(other.id)).toBe(true);
+      expect(h.result.current.editingId).toBeNull();
+      expect(h.clearSelection).toHaveBeenCalled();
+      expect(h.onDiscard).not.toHaveBeenCalled();
+    });
+  });
 });
 
 // The replacement useSelection commits arrives unlocked. Under quick comment

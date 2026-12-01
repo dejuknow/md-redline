@@ -219,6 +219,23 @@ async function rectOf(page: Page, selector: string): Promise<Rect | null> {
   }, selector);
 }
 
+/** The whole box is inside the document's scrollport; returns both rects. */
+async function expectBoxInView(page: Page) {
+  let out: { box: { y: number; bottom: number }; port: { top: number; bottom: number } } | null =
+    null;
+  await expect(async () => {
+    const box = (await rectOf(page, '[data-comment-form]'))!;
+    const port = await page.evaluate(() => {
+      const r = document.querySelector('[data-doc-page]')!.parentElement!.getBoundingClientRect();
+      return { top: r.top, bottom: r.bottom };
+    });
+    expect(box.y).toBeGreaterThanOrEqual(port.top - 1);
+    expect(box.bottom).toBeLessThanOrEqual(port.bottom + 1);
+    out = { box, port };
+  }).toPass({ timeout: 3000 });
+  return out!;
+}
+
 const scrollTopOf = (page: Page) =>
   page.evaluate(() => document.querySelector('[data-doc-page]')!.parentElement!.scrollTop);
 
@@ -655,9 +672,7 @@ test.describe('in the margin', () => {
     await expect(field(page)).toHaveCount(0);
   });
 
-  test('raw view round trip hands the box back at its passage without scrolling', async ({
-    page,
-  }) => {
+  test('raw view round trip hands the box back at its passage, in view', async ({ page }) => {
     await openDoc(page, LONG_DOC);
     const roundTrip = async () => {
       await page.locator('button[title="View raw markdown"]').click();
@@ -701,11 +716,16 @@ test.describe('in the margin', () => {
     expect(quote.frames).toBeGreaterThan(5);
     expect(quote.seen).toEqual([]);
 
-    // The box comes back with its text, at its passage, and the page lands
-    // where it would have without it.
+    // The box comes back with its text, at its passage. The page lands where
+    // it would have without it, then moves only as far as shows the whole box.
     await expect(field(page)).toHaveValue('Across the raw view');
     await expectInMargin(page);
-    expect(Math.abs((await settledScroll()) - landing)).toBeLessThanOrEqual(1);
+    const end = await settledScroll();
+    const { box, port } = await expectBoxInView(page);
+    if (Math.abs(end - landing) > 1) {
+      const atEdge = Math.min(Math.abs(box.y - port.top), Math.abs(box.bottom - port.bottom));
+      expect(atEdge).toBeLessThanOrEqual(2);
+    }
   });
 
   test('a tab switch hands the box back without scrolling', async ({ page }) => {
@@ -739,12 +759,10 @@ test.describe('in the margin', () => {
     expect(Math.abs((await scrollTopOf(page)) - scrollBefore)).toBeLessThanOrEqual(1);
   });
 
-  test('a box handed back below a shorter window stays at its passage, off-screen', async ({
-    page,
-  }) => {
-    // An opening the reader asks for scrolls its box into view; the hand-back
-    // on returning to a file must not, even when its box comes back below the
-    // bottom of a window that got shorter meanwhile (#196).
+  test('a box handed back below a shorter window scrolls into view', async ({ page }) => {
+    // The hand-back focuses its box, so a box that comes back below the bottom
+    // of a window that got shorter meanwhile is scrolled into view rather than
+    // taking keystrokes off-screen.
     await page.setViewportSize({ width: 1280, height: 900 });
     const other = writeFixture('other-doc.md', '# Other Document\n\nNothing to see here.\n');
     await openDoc(page, ONE_COMMENT_DOC);
@@ -770,17 +788,10 @@ test.describe('in the margin', () => {
     await expect(field(page)).toHaveValue('Written low in a tall window');
     await expect(field(page)).toBeFocused();
     await expectInMargin(page);
-    // Give a wrong reveal its frames to scroll.
-    await page.evaluate(
-      () => new Promise((r) => setTimeout(() => requestAnimationFrame(() => r(null)), 300)),
-    );
-    const box = (await rectOf(page, '[data-comment-form]'))!;
-    const port = await page.evaluate(() => {
-      const r = document.querySelector('[data-doc-page]')!.parentElement!.getBoundingClientRect();
-      return { top: r.top, bottom: r.bottom };
-    });
-    expect(box.bottom > port.bottom || box.y < port.top).toBe(true);
-    expect(await scrollTopOf(page)).toBe(scrollBefore);
+    // Scrolled by the least that shows it: its bottom sits at the window's.
+    const { box, port } = await expectBoxInView(page);
+    expect(Math.abs(box.bottom - port.bottom)).toBeLessThanOrEqual(2);
+    expect(await scrollTopOf(page)).toBeGreaterThan(scrollBefore);
   });
 });
 
@@ -1358,6 +1369,40 @@ test.describe('leaving the margin while open', () => {
 
     // Only the empty margin was put away: the comments setting is unchanged,
     // so a file with comments still shows them.
+    await page.locator('button[title="Open file"]').click();
+    await page.getByPlaceholder('File path or name...').fill(withComment);
+    await page.getByPlaceholder('File path or name...').press('Enter');
+    await expect(page.locator('[data-margin-card-id="c-far"]')).toBeVisible();
+  });
+
+  test('Cmd+\\ with a typed box in an empty margin keeps the comments setting', async ({
+    page,
+  }) => {
+    const withComment = writeFixture('with-comment.md', ONE_COMMENT_DOC);
+    await openDoc(page);
+    // Typed, so the box holds a draft. It has no card, so the margin is still
+    // empty and Cmd+\\ only puts that margin away.
+    await openAndType(page);
+    await page.keyboard.press(withMod('\\'));
+    await expectFellBack(page);
+    await expect(rail(page)).toHaveCount(1);
+    // More typing in the floating box leaves the gutter shut.
+    const pageWidth = async () => (await rectOf(page, '[data-doc-page]'))!.width;
+    // The gutter collapses with a transition; sample once it has finished.
+    let settled = -1;
+    await expect(async () => {
+      const a = await pageWidth();
+      await page.waitForTimeout(250);
+      settled = await pageWidth();
+      expect(settled).toBe(a);
+    }).toPass({ timeout: 3000 });
+    await page.keyboard.type(' and more');
+    await page.evaluate(
+      () => new Promise((r) => setTimeout(() => requestAnimationFrame(() => r(null)), 400)),
+    );
+    expect(await pageWidth()).toBe(settled);
+    await expectFloatingAfterFallback(page);
+
     await page.locator('button[title="Open file"]').click();
     await page.getByPlaceholder('File path or name...').fill(withComment);
     await page.getByPlaceholder('File path or name...').press('Enter');
