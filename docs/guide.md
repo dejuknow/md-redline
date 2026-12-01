@@ -239,8 +239,9 @@ All of these environment variables are optional.
 
 ## Reaching md-redline from another device
 
-md-redline binds to `127.0.0.1` and has **no authentication of any kind**. That is
-safe today because only your own machine can reach it.
+md-redline binds to `127.0.0.1` and has **no authentication of any kind**. Binding
+to loopback keeps other machines on your network from reaching it directly. It is
+not a login: any program running on your machine can still talk to it.
 
 `MD_REDLINE_ALLOWED_HOSTS` lets you put a reverse proxy in front of it
 (`tailscale serve`, nginx, Caddy) and review from a tablet. It does not change the
@@ -249,8 +250,10 @@ security boundary, from "my machine" to "anything that can reach the proxy".
 
 Whatever reaches the proxy can read and write every markdown file under your
 trusted roots, browse those directories, see their absolute paths and your recent
-files, open native file pickers and reveal files in Finder **on your machine**,
-answer agent review sessions, and shut the server down. There is no login.
+files, read the images those files embed, the before copies saved for the diff
+view and your unsent comment drafts, open native file pickers and reveal files in
+Finder **on your machine**, answer agent review sessions, and shut the server down.
+There is no login.
 
 So if you set it:
 
@@ -283,20 +286,21 @@ Server-Sent Events. md-redline sends `X-Accel-Buffering: no`, which nginx honour
 if your proxy ignores it, disable buffering for that path or edits will not appear
 until a buffer fills.
 
-**Why a hostile page cannot drive these endpoints.** Every endpoint that changes
-something is a `POST` or a `PUT` requiring a JSON content type, which a web page
-cannot send to another origin without the browser asking this server for
+**Why a hostile page cannot drive these endpoints.** Every endpoint that makes a
+change you ask for is a `POST` or a `PUT` requiring a JSON content type, which a
+web page cannot send to another origin without the browser asking this server for
 permission first. That is what stops a page you visit, a link in a chat message,
 or an image embedded in a markdown file you are reviewing from quietly triggering
 an endpoint here. md-redline additionally rejects requests a browser labels
 cross-site, but only as a second layer: clients that send no such metadata, like
-the CLI and the MCP server, are deliberately unaffected.
+the CLI and the MCP server, are deliberately unaffected. One read has a side
+effect of its own: `GET /api/file` clears agent-question flags left behind by a
+review session that no longer exists, and saves the file. It removes only those
+stale flags and leaves the rest of the file untouched.
 
-**The full surface**, if you want to audit it: `GET`/`PUT /api/file`,
-`GET /api/browse`, `GET /api/files`, `GET /api/asset`, `GET`/`PUT /api/preferences`,
-`GET /api/config`, `GET /api/version`, `GET /api/platform`,
-`POST /api/pick-file`, `POST /api/pick-folder`, `POST /api/reveal`,
-`GET /api/watch`, `POST /api/shutdown`, and `/api/review-sessions/*`.
+**The full surface.** Every route is listed, with what it accepts and returns, in
+the [API endpoints](https://github.com/dejuknow/md-redline/blob/main/AGENTS.md#api-endpoints)
+section of `AGENTS.md`, which is kept in step with the server.
 `POST /api/grant-access` only re-checks a path against roots you already approved
 rather than adding new ones.
 
