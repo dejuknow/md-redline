@@ -68,6 +68,13 @@ interface Props {
   onDraftDiscard?: (id: string) => void;
   onDraftSelectNewText?: (id: string) => void;
   onDraftCancelRetarget?: () => void;
+  /**
+   * The file's unsent drafts that Delete all takes with it, the one typed in
+   * the open comment box included. Defaults to the listed drafts.
+   */
+  fileDraftCount?: number;
+  /** The open file: a confirm opened for one file never deletes another's. */
+  filePath?: string | null;
 }
 
 const NO_DRAFTS: DraftView[] = [];
@@ -139,6 +146,8 @@ export function CommentListSurface({
   onDraftDiscard = noop,
   onDraftSelectNewText = noop,
   onDraftCancelRetarget = noop,
+  fileDraftCount,
+  filePath = null,
 }: Props) {
   const activeRef = useRef<HTMLDivElement>(null);
   const commentRefs = useRef(new Map<string, HTMLDivElement>());
@@ -146,17 +155,24 @@ export function CommentListSurface({
   const [filter, setFilter] = useState<FilterMode>('all');
   const [activeEditor, setActiveEditor] = useSurfaceCardEditor(requestedEditor, comments);
   const [confirmDeleteAll, setConfirmDeleteAll] = useState(false);
-  // The comments the delete-all confirmation was opened for. If none of them
-  // is still listed (the reader switched files by keyboard with the dialog
-  // up), the dialog closes rather than delete another file's comments.
+  const deletableDrafts = fileDraftCount ?? draftViews.filter((v) => !v.waitingForSave).length;
+  // The delete-all confirmation closes when the file changes under it (the
+  // reader switched files by keyboard with the dialog up), so it never
+  // deletes another file's comments, and when nothing is left to delete.
+  useEffect(() => {
+    setConfirmDeleteAll(false);
+  }, [filePath]);
+  useEffect(() => {
+    if (comments.length === 0 && deletableDrafts === 0) setConfirmDeleteAll(false);
+  }, [comments.length, deletableDrafts]);
+  // The comments it was opened for: once none of them is listed (another
+  // file's list, or an agent rewrote them all), the confirm is out of date.
   const confirmIdsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
-    if (!confirmDeleteAll) return;
     const ids = confirmIdsRef.current;
-    if (!comments.some((c) => ids.has(c.id)) && !draftViews.some((v) => ids.has(v.draft.id))) {
-      setConfirmDeleteAll(false);
-    }
-  }, [comments, draftViews, confirmDeleteAll]);
+    if (!confirmDeleteAll || ids.size === 0) return;
+    if (!comments.some((c) => ids.has(c.id))) setConfirmDeleteAll(false);
+  }, [comments, confirmDeleteAll]);
   const { settings } = useSettings();
   const resolveEnabled = settings.enableResolve;
   const resolvedCount = comments.filter((c) => getEffectiveStatus(c) === 'resolved').length;
@@ -622,16 +638,13 @@ export function CommentListSurface({
             Clear Resolved
           </button>
         )}
-        {!resolveEnabled && (comments.length > 0 || listedDrafts.length > 0) && (
+        {!resolveEnabled && (comments.length > 0 || deletableDrafts > 0) && (
           <button
             type="button"
             className={`${footerButtonClass} hover:text-danger`}
             onClick={(e) => {
               e.stopPropagation();
-              confirmIdsRef.current = new Set([
-                ...comments.map((c) => c.id),
-                ...listedDrafts.map((v) => v.draft.id),
-              ]);
+              confirmIdsRef.current = new Set(comments.map((c) => c.id));
               setConfirmDeleteAll(true);
             }}
             title="Delete all comments"
@@ -644,7 +657,7 @@ export function CommentListSurface({
       <ConfirmDialog
         open={confirmDeleteAll}
         title="Delete all comments"
-        message={deleteAllMessage(listedDrafts.length)}
+        message={deleteAllMessage(deletableDrafts)}
         confirmLabel="Delete All"
         onConfirm={() => {
           setConfirmDeleteAll(false);

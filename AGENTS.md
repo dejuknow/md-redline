@@ -2291,8 +2291,12 @@ in either mode), and **Delete all comments...** (behind a `ConfirmDialog`, which
 closes itself if the comments and drafts disappear underneath it). Delete all,
 from here, the List footer or the palette, also deletes the file's drafts and
 closes the open comment box (`handleDeleteAll`: `draftSession.discardAll`, then
-`handleBulkDelete`); the confirm says "all comments and drafts" when there are
-drafts. Like the rest of Delete all, the drafts have no Undo. These duplicate `CommentListSurface`'s
+`handleBulkDelete` only when the file has comments, so a drafts-only file is not
+written). Every entry point counts the draft typed in the open box
+(`draftSession.draftCount`; the List surface takes it as `fileDraftCount`), and
+the confirm says "all comments and drafts" when there are drafts. Each confirm
+closes itself when the file changes under it or nothing is left to delete. Like
+the rest of Delete all, the drafts have no Undo. These duplicate `CommentListSurface`'s
 footer buttons on purpose: the footer only exists in List density and the
 drawer, so the menu is the one route that works in Anchored density too.
 Picking a layout also brings the rail up.

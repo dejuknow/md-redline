@@ -2206,10 +2206,22 @@ export default function App() {
   // Delete all, from any of its entry points: the file's drafts go with its
   // comments, and so does the open comment box.
   const sessionDiscardAll = draftSession.discardAll;
+  // A file with drafts and no comments is not saved: there is nothing in it
+  // to remove.
+  const hasComments = comments.length > 0;
   const handleDeleteAll = useCallback(() => {
     sessionDiscardAll();
-    handleBulkDelete();
-  }, [sessionDiscardAll, handleBulkDelete]);
+    if (hasComments) handleBulkDelete();
+  }, [sessionDiscardAll, handleBulkDelete, hasComments]);
+  // The palette's confirm, like the rail's and the List footer's, closes when
+  // the file changes under it or nothing is left to delete.
+  const hasDrafts = draftSession.draftCount > 0;
+  useEffect(() => {
+    setConfirmDeleteAll(false);
+  }, [activeFilePath]);
+  useEffect(() => {
+    if (!hasComments && !hasDrafts) setConfirmDeleteAll(false);
+  }, [hasComments, hasDrafts]);
   // What the viewer paints: drafts that can be placed. A stale one never
   // paints, and the one open in the composer is already shown by the selection
   // highlight.
@@ -5273,6 +5285,8 @@ export default function App() {
                                     onFocusHandled={() => setRequestedCommentFocus(null)}
                                     unreadReplyIds={unreadReplyIds}
                                     draftViews={railDraftViews}
+                                    fileDraftCount={draftSession.draftCount}
+                                    filePath={activeFilePath}
                                     unpaintedDraftIds={
                                       renderedViewerActive
                                         ? unpaintedDraftIds
@@ -5497,6 +5511,8 @@ export default function App() {
             sentCommentIds={sentCommentIds}
             answeredCommentIds={answeredCommentIds}
             draftViews={railDraftViews}
+            fileDraftCount={draftSession.draftCount}
+            filePath={activeFilePath}
             draftMaxLength={settings.commentMaxLength}
             draftResumeInRendered={!renderedViewerActive}
             onDraftResume={draftSession.resume}
