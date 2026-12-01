@@ -216,7 +216,7 @@ insertion knows about and detection does not, is what silently loses comments.
 - `GET /api/file?path=` — read markdown file. Also repairs the file's watcher if it is still bound to a file an atomic save replaced (`ensureCurrent`), so later changes reach it. It does not broadcast: the read catches its caller up, and a broadcast would reach a tab holding unsaved edits that the read deliberately leaves alone
 - `PUT /api/file` — write markdown file (supports optimistic concurrency via `expectedMtime`)
 - `GET /api/files?dir=` — list markdown files in a directory
-- `GET /api/browse?dir=` — browse directory structure (files + folders)
+- `GET /api/browse?dir=` — browse directory structure (files + folders), with `parent` and `ancestors` (the allowed folders above `dir`, outermost first, stopping at the first one outside the allowed roots)
 - `GET /api/asset?path=` — serve image assets (PNG, JPG, SVG, etc.)
 - `GET /api/watch?path=` — SSE stream of external file changes
 - `GET /api/diagnostics/watch` — the file watchers' state, for diagnosing a tab that missed an external change: per watched file the subscriber count and the watched vs on-disk inode, plus the last 500 watcher events (subscribe, fs event, reattach, stale repair, broadcast with client count, skip reason). Paths and counts only, never content; in memory, since the CLI and the desktop app discard the server's output
@@ -3440,6 +3440,32 @@ Back; the row cancels the middle button's press so Windows and Linux do not
 start autoscrolling. The panel sizes
 itself `flex-1 min-h-0` so a long listing scrolls inside the panel instead of
 pushing the settings button out of the sidebar's bottom corner.
+
+**Folder path.** `ExplorerPath` heads the listing with the path to the folder
+on screen, built from the browse response's `ancestors`, so only folders the
+server allows appear (the home folder reads `~`). Each folder above the current
+one is a button that goes there, and each `›` after a folder opens a menu of
+the folders in it (fetched from `/api/browse` on open), with the one on the
+path checked, to go to a sibling. Folders that do not fit fold, outermost
+first, into a `…` button whose menu lists them; the fit is measured from a
+hidden copy of the whole path and redone when the panel resizes, and the
+folder on screen always shows. Going up a level is the list's first row
+(`..`, titled "Go up to <folder>"), shown when the folder has an allowed
+parent.
+
+**Where the panel was left.** `FileExplorer` unmounts whenever it is hidden
+(the Outline tab, a closed panel, focus mode), so it reports each folder it
+lists through `onRemember` as an `ExplorerMemory` (`dir`, plus the
+`initialDir` and `revealNonce` that last placed it), which `App` keeps in a
+ref. On remount it browses the remembered `dir` only when both still match its
+props: a reveal, or a file opened from outside in another folder than the one
+the panel was placed in, moved the panel since and wins (an outside open into
+that same folder changes neither, as it would not move a mounted panel
+either). A remembered folder that fails to list (deleted, no longer trusted)
+falls back to `initialDir` before any error shows.
+The match is checked in the panel rather than by `App` clearing the memory in
+an effect, because a reveal mounts the panel in the same render that bumps the
+nonce, before any `App` effect runs.
 
 **Reveal in explorer.** `revealDirInExplorer(dir, filePath?)` in `App.tsx` backs
 both the tab context menu's "Reveal in Explorer Sidebar" and the explorer's

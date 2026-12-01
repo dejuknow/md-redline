@@ -1095,6 +1095,7 @@ describe('/api/browse', () => {
     expect(body).toEqual({
       dir: docsDir,
       parent: cwdRoot,
+      ancestors: [cwdRoot],
       directories: [{ name: 'nested', path: join(docsDir, 'nested') }],
       files: [
         { name: 'alpha.md', path: join(docsDir, 'alpha.md') },
@@ -1125,6 +1126,7 @@ describe('/api/browse', () => {
     expect(body).toEqual({
       dir: nestedDir,
       parent: docsDir,
+      ancestors: [cwdRoot, docsDir],
       directories: [],
       files: [{ name: 'nested.md', path: join(nestedDir, 'nested.md') }],
     });
@@ -1150,6 +1152,7 @@ describe('/api/browse', () => {
     expect(body).toEqual({
       dir: initialDir,
       parent: null,
+      ancestors: [],
       directories: [],
       files: [
         { name: 'follow-up.md', path: initialSiblingFile },

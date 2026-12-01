@@ -55,7 +55,7 @@ import { ReviewBand } from './components/ReviewBand';
 import { PageNotice } from './components/PageNotice';
 import { CommentsButton } from './components/CommentsButton';
 import { TabBar } from './components/TabBar';
-import { FileExplorer } from './components/FileExplorer';
+import { FileExplorer, type ExplorerMemory } from './components/FileExplorer';
 import { FileOpener } from './components/FileOpener';
 import { AccessRequest } from './components/AccessRequest';
 import { NoFileOpen } from './components/NoFileOpen';
@@ -544,7 +544,15 @@ export default function App() {
     [activeFilePath, retryAllAccessDenied],
   );
 
-  const [explorerDir, setExplorerDir] = useState<string | undefined>(undefined);
+  // The folder the app points the explorer at, and a count of every time it
+  // does, so a move back to a folder it was in before still counts as a move
+  // (the explorer's memory of where it was left is keyed on it).
+  const [explorerPlace, setExplorerPlace] = useState<{ dir?: string; n: number }>({ n: 0 });
+  const explorerDir = explorerPlace.dir;
+  const setExplorerDir = useCallback(
+    (dir: string | undefined) => setExplorerPlace((p) => ({ dir, n: p.n + 1 })),
+    [],
+  );
   const sidebarSwitchRef = useRef<HTMLDivElement>(null);
   const [switchLabelsFit, sidebarTopRef] = useLabelsFit(sidebarSwitchRef);
   // Which document opens first, and which folder the explorer starts in, are
@@ -646,6 +654,14 @@ export default function App() {
     [focusMode, exitFocusMode, setExplorerVisible],
   );
 
+  // Where the reader left the explorer, which unmounts whenever it is hidden
+  // (the Outline tab, a closed panel, focus mode).
+  const explorerMemoryRef = useRef<ExplorerMemory | null>(null);
+  const getExplorerMemory = useCallback(() => explorerMemoryRef.current, []);
+  const rememberExplorer = useCallback((memory: ExplorerMemory) => {
+    explorerMemoryRef.current = memory;
+  }, []);
+
   const handleExplorerRevealConsumed = useCallback((nonce: number) => {
     explorerRevealConsumedRef.current = nonce;
   }, []);
@@ -659,7 +675,7 @@ export default function App() {
       setLeftPanelView('explorer');
       setExplorerVisibleGuarded(true);
     },
-    [setLeftPanelView, setExplorerVisibleGuarded],
+    [setLeftPanelView, setExplorerVisibleGuarded, setExplorerDir],
   );
 
   const setSidebarVisibleGuarded = useCallback(
@@ -3655,7 +3671,7 @@ export default function App() {
       })
       .catch(() => {})
       .finally(() => setInitialTargetKnown(true));
-  }, [openTab, addRecentFile, setExplorerVisible, savedSession]);
+  }, [openTab, addRecentFile, setExplorerVisible, savedSession, setExplorerDir]);
 
   // Opening a file is a jump for Back, wherever the reader asked for it (the
   // file opener, recent files, the explorer, `mdr foo.md`, an mdr:// link);
@@ -5171,6 +5187,7 @@ export default function App() {
                       {explorerDirKnown && (
                         <FileExplorer
                           initialDir={explorerDir}
+                          placement={explorerPlace.n}
                           revealNonce={explorerRevealNonce}
                           revealPath={explorerRevealPath}
                           revealConsumedNonce={explorerRevealConsumedRef.current}
@@ -5185,6 +5202,8 @@ export default function App() {
                           trustPending={trustFolderPending}
                           grantNonce={grantNonce}
                           grantedDir={grantedDir}
+                          memory={getExplorerMemory}
+                          onRemember={rememberExplorer}
                           hideHeader
                         />
                       )}
