@@ -114,8 +114,8 @@ export interface CreateAppOptions {
    * the trust boundary from "this machine" to "anything that can reach the
    * proxy", which then has unauthenticated read/write over every markdown file
    * under the trusted roots and can trigger native dialogs on the host. Put
-   * authentication in front of it yourself. See the README section "Reaching
-   * md-redline from another device". */
+   * authentication in front of it yourself. See "Reaching md-redline from another
+   * device" in docs/guide.md. */
   allowedHosts?: string[];
 }
 

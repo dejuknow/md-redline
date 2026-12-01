@@ -11,8 +11,8 @@ import {
 } from './env';
 
 describe('resolveApiPort', () => {
-  // The prefixed name and the bare alias are both documented in the README's
-  // config table, so this table is the contract for which one wins and for what
+  // The prefixed name and the bare alias are both documented in the config
+  // table in docs/guide.md, so this table is the contract for which one wins and for what
   // counts as "set".
   it.each([
     ['neither set', {}, FALLBACK_PORT],

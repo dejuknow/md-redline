@@ -27,7 +27,7 @@ const BIN = join(__dirname, 'md-redline');
 
 // Both browser variables blanked, then whatever the test sets on top. Spreading
 // process.env raw means a contributor who exports MD_REDLINE_BROWSER (the
-// README's own example) either fails these tests or, worse, has npm test spawn
+// user guide's own example) either fails these tests or, worse, has npm test spawn
 // their real browser. Empty string rather than delete, because the launcher takes
 // the first NON-EMPTY value, so blank reads as unset while ALSO keeping the
 // legacy-name test honest: under the old `??` resolution an empty new name

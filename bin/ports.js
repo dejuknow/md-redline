@@ -12,7 +12,7 @@
  * `server/update-check.ts`. The CLI is dependency-free with no build step of its
  * own, so a TypeScript module would have to be hand-copied into it, and a hand-copy
  * is what this file exists to delete. The three readers used to disagree for real:
- * `PORT=7100`, an alias the README documents, bound the server and aimed the dev
+ * `PORT=7100`, an alias the user guide documents, bound the server and aimed the dev
  * proxy at 7100 while the CLI scanned from 6373, because the CLI's copy read only
  * the prefixed name.
  */
