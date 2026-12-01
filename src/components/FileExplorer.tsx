@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { getApiErrorMessage, readJsonResponse, type ApiErrorPayload } from '../lib/http';
 import { getParentDir, getPathBasename } from '../lib/path-utils';
+import { isBackgroundOpenClick } from '../lib/platform';
 import { AccessRequest } from './AccessRequest';
 
 interface BrowseResult {
@@ -45,6 +46,10 @@ interface Props {
   /** User's home directory; used to tilde-shorten the path in the trust prompt. */
   homeDir?: string;
   onOpenFile: (path: string) => void;
+  /** A file opened in a tab behind the one on screen: a middle click or
+   *  Cmd/Ctrl-click. Without it, Cmd/Ctrl-click opens the file as a plain
+   *  click does, and a middle click does nothing. */
+  onOpenFileInBackground?: (path: string) => void;
   onClose: () => void;
   onContextMenu?: (info: ExplorerContextMenuInfo) => void;
   hideHeader?: boolean;
@@ -78,6 +83,7 @@ export function FileExplorer({
   activeFilePath,
   homeDir = '',
   onOpenFile,
+  onOpenFileInBackground,
   onClose,
   onContextMenu: onCtxMenu,
   hideHeader,
@@ -397,7 +403,22 @@ export function FileExplorer({
                   if (file.path === revealPath) revealFileRef.current = el;
                   if (isActive) activeFileRef.current = el;
                 }}
-                onClick={() => onOpenFile(file.path)}
+                onClick={(e) => {
+                  if (onOpenFileInBackground && isBackgroundOpenClick(e)) {
+                    onOpenFileInBackground(file.path);
+                  } else {
+                    onOpenFile(file.path);
+                  }
+                }}
+                // A middle press would start autoscroll on Windows and Linux.
+                onMouseDown={(e) => {
+                  if (e.button === 1 && onOpenFileInBackground) e.preventDefault();
+                }}
+                onAuxClick={(e) => {
+                  if (e.button !== 1 || !onOpenFileInBackground) return;
+                  e.preventDefault();
+                  onOpenFileInBackground(file.path);
+                }}
                 onContextMenu={(e) => {
                   if (!onCtxMenu) return;
                   e.preventDefault();

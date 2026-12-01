@@ -13,3 +13,5 @@
 [A heading that is not there](./long.md#no-such-heading)
 
 [A script](./tool.sh)
+
+[This page by name](./jumps.md#jump-links)

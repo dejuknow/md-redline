@@ -6,6 +6,7 @@ import { resetTestAppState } from './helpers/test-state';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const JUMPS = resolve(__dirname, 'fixtures/local-links/jumps.md');
 const LONG = resolve(__dirname, 'fixtures/local-links/long.md');
+const BACK_FORWARD = resolve(__dirname, 'fixtures/local-links/back-forward.md');
 
 /**
  * Where a jump lands a block: below the floating section breadcrumb
@@ -50,6 +51,110 @@ async function expectLandedOn(page: Page, selector: string, text: string) {
     })
     .toBeLessThanOrEqual(3);
 }
+
+test.describe('opening a link in a background tab', () => {
+  const tabFor = (page: Page, path: string) =>
+    page.locator(`[data-doc-strip] button.group[title="${path}"]`);
+
+  for (const [how, click] of [
+    ['a middle click', { button: 'middle' }],
+    ['Cmd/Ctrl-click', { modifiers: ['ControlOrMeta'] }],
+  ] as const) {
+    test(`${how} opens the file behind this one, landing on its line at the first visit`, async ({
+      page,
+      context,
+    }) => {
+      await openJumps(page);
+      const popup = context.waitForEvent('page', { timeout: 1_000 }).catch(() => null);
+      await page.locator('.prose a', { hasText: 'Item 80 by line suffix' }).click(click);
+
+      await expect(tabFor(page, LONG)).toBeVisible();
+      // The reader stays where they were, and the browser opened nothing.
+      await expect(page.locator('.prose h1', { hasText: 'Jump links' })).toBeVisible();
+      expect(await popup).toBeNull();
+      expect(context.pages()).toHaveLength(1);
+
+      await tabFor(page, LONG).click();
+      await expectLandedOn(page, 'li', 'Item 80');
+    });
+  }
+
+  test('a tab already open keeps the place the reader left it', async ({ page }) => {
+    await openJumps(page);
+    await page.locator('.prose a', { hasText: 'Item 80 by line suffix' }).click();
+    await expectLandedOn(page, 'li', 'Item 80');
+    await tabFor(page, JUMPS).click();
+    await expect(page.locator('.prose h1', { hasText: 'Jump links' })).toBeVisible();
+
+    await page
+      .locator('.prose a', { hasText: 'Deep section by heading' })
+      .click({ button: 'middle' });
+    await expect(page.locator('.prose h1', { hasText: 'Jump links' })).toBeVisible();
+    await tabFor(page, LONG).click();
+
+    await expectLandedOn(page, 'li', 'Item 80');
+  });
+
+  test('a link clicked to the file afterwards lands where it points, not where the background open did', async ({
+    page,
+  }) => {
+    await openJumps(page);
+    await page
+      .locator('.prose a', { hasText: 'Deep section by heading' })
+      .click({ button: 'middle' });
+    await expect(tabFor(page, LONG)).toBeVisible();
+
+    await page.locator('.prose a', { hasText: 'Item 80 by line suffix' }).click();
+
+    await expectLandedOn(page, 'li', 'Item 80');
+  });
+});
+
+test.describe('opening a link into this document in the background', () => {
+  const SAME_DOC_TOAST = 'That link points to this document';
+
+  async function scrollTop(page: Page) {
+    return page.evaluate(() => document.querySelector('[data-doc-page]')!.parentElement!.scrollTop);
+  }
+
+  test('a middle click on a #heading link keeps the reader in place and says why', async ({
+    page,
+    context,
+  }) => {
+    await page.goto(`/?file=${BACK_FORWARD}`);
+    const link = page.locator('.prose a', { hasText: 'To the far section' });
+    await expect(link).toBeVisible({ timeout: 10_000 });
+    const historyLength = await page.evaluate(() => history.length);
+    const popup = context.waitForEvent('page', { timeout: 1_000 }).catch(() => null);
+
+    await link.click({ button: 'middle' });
+
+    await expect(page.getByRole('status').filter({ hasText: SAME_DOC_TOAST })).toBeVisible();
+    expect(await popup).toBeNull();
+    expect(await scrollTop(page)).toBe(0);
+    expect(await page.evaluate(() => history.length)).toBe(historyLength);
+
+    // A plain click still goes there.
+    await link.click();
+    await expect.poll(() => scrollTop(page)).toBeGreaterThan(0);
+  });
+
+  test('Cmd/Ctrl-click on a link to this file by name keeps the reader in place', async ({
+    page,
+  }) => {
+    await openJumps(page);
+    const link = page.locator('.prose a', { hasText: 'This page by name' });
+    await expect(link).toHaveAttribute('data-mdr-local-md', JUMPS);
+    const historyLength = await page.evaluate(() => history.length);
+
+    await link.click({ modifiers: ['ControlOrMeta'] });
+
+    await expect(page.getByRole('status').filter({ hasText: SAME_DOC_TOAST })).toBeVisible();
+    expect(await page.locator('[data-doc-strip] button.group').count()).toBe(1);
+    // No jump recorded: a plain click would have pushed a Back entry.
+    expect(await page.evaluate(() => history.length)).toBe(historyLength);
+  });
+});
 
 test.describe('links to a line or heading in another Markdown file', () => {
   test('a .md:N link opens the file at that line, counting comment markers', async ({ page }) => {

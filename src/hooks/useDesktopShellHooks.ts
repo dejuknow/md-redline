@@ -21,6 +21,10 @@ declare global {
     /** Set while the app is mounted; the desktop shell's Go menu Next Comment
      *  (offset 1) and Previous Comment (offset -1). */
     __mdrJumpToComment?: (offset: number) => boolean;
+    /** Set while the app is mounted; the desktop shell's Go menu Back (offset
+     *  -1, Cmd+[) and Forward (offset 1, Cmd+]), and a swipe between pages.
+     *  Returns whether it moved. */
+    __mdrNavigate?: (offset: number) => boolean;
     /** Set while the app is mounted; the desktop shell's Settings (Cmd+,) and
      *  its About entry. Opens the dialog rather than toggling it. */
     __mdrOpenSettings?: (section?: 'about') => boolean;
@@ -54,6 +58,9 @@ export interface DesktopShellActions {
   toggleComments: () => void;
   toggleFocusMode: () => void;
   jumpToComment: (offset: 1 | -1) => void;
+  /** Back (-1) or Forward (1) through the reader's jumps; false with nowhere
+   *  to go or while an overlay holds the document. */
+  navigate: (offset: 1 | -1) => boolean;
   openSettings: (section?: 'about') => void;
   showShortcuts: () => void;
   /** Shows the active tab's file in the file manager; false with no tab. */
@@ -68,6 +75,7 @@ const HOOK_NAMES = [
   '__mdrToggleComments',
   '__mdrToggleFocusMode',
   '__mdrJumpToComment',
+  '__mdrNavigate',
   '__mdrOpenSettings',
   '__mdrShowShortcuts',
   '__mdrRevealActiveFile',
@@ -146,6 +154,13 @@ export function useDesktopShellHooks(actions: DesktopShellActions): void {
     window.__mdrJumpToComment = (offset) => {
       if (offset !== 1 && offset !== -1) return false;
       return asCoreKey(() => a().jumpToComment(offset))();
+    };
+    // The Go menu and a swipe between pages. Works from any text field, as
+    // the page's Cmd+[ / ] does.
+    window.__mdrNavigate = (offset) => {
+      if (offset !== 1 && offset !== -1) return false;
+      if (a().mermaidFullscreenOpen()) return false;
+      return a().navigate(offset);
     };
     window.__mdrOpenSettings = (section) =>
       asCoreKey(() => a().openSettings(section === 'about' ? 'about' : undefined))();

@@ -20,6 +20,7 @@ function makeActions(overrides: Partial<DesktopShellActions> = {}): DesktopShell
     toggleComments: vi.fn(),
     toggleFocusMode: vi.fn(),
     jumpToComment: vi.fn(),
+    navigate: vi.fn(() => true),
     openSettings: vi.fn(),
     showShortcuts: vi.fn(),
     revealActiveFile: vi.fn(() => true),
@@ -170,6 +171,36 @@ describe('useDesktopShellHooks', () => {
     expect(window.__mdrShowShortcuts!()).toBe(false);
     expect(actions.toggleExplorer).not.toHaveBeenCalled();
     expect(actions.openSettings).not.toHaveBeenCalled();
+  });
+
+  it('goes back and forward, and reports when there is nowhere to go', () => {
+    const actions = makeActions();
+    renderHook(() => useDesktopShellHooks(actions));
+    expect(window.__mdrNavigate!(-1)).toBe(true);
+    expect(window.__mdrNavigate!(1)).toBe(true);
+    expect(window.__mdrNavigate!(2)).toBe(false);
+    expect(actions.navigate).toHaveBeenNthCalledWith(1, -1);
+    expect(actions.navigate).toHaveBeenNthCalledWith(2, 1);
+    expect(actions.navigate).toHaveBeenCalledTimes(2);
+
+    const stuck = makeActions({ navigate: vi.fn(() => false) });
+    renderHook(() => useDesktopShellHooks(stuck));
+    expect(window.__mdrNavigate!(-1)).toBe(false);
+  });
+
+  it('goes back from a text field, but not under the Mermaid view', () => {
+    const typing = makeActions();
+    renderHook(() => useDesktopShellHooks(typing));
+    const input = document.createElement('input');
+    document.body.appendChild(input);
+    input.focus();
+    expect(window.__mdrNavigate!(-1)).toBe(true);
+    input.remove();
+
+    const fullscreen = makeActions({ mermaidFullscreenOpen: () => true });
+    renderHook(() => useDesktopShellHooks(fullscreen));
+    expect(window.__mdrNavigate!(-1)).toBe(false);
+    expect(fullscreen.navigate).not.toHaveBeenCalled();
   });
 
   it('opens settings, its About section, and the shortcuts panel', () => {

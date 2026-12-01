@@ -13,6 +13,8 @@ const mod = isApplePlatform() ? '\u2318' : 'Ctrl+';
 const shift = isApplePlatform() ? '\u21e7' : 'Shift+';
 // Ctrl+Alt+Shift off the Mac, in the order the command palette shows it.
 const modAltShift = isApplePlatform() ? '\u2325\u2318\u21e7' : 'Ctrl+Alt+Shift+';
+const goBack = isApplePlatform() ? '\u2318[' : 'Alt+\u2190';
+const goForward = isApplePlatform() ? '\u2318]' : 'Alt+\u2192';
 const ctrlTab = isApplePlatform() ? '\u2303\u21e5' : 'Ctrl+Tab';
 const ctrlShiftTab = isApplePlatform() ? '\u2303\u21e7\u21e5' : 'Ctrl+Shift+Tab';
 
@@ -37,6 +39,8 @@ const sections: Section[] = [
     shortcuts: [
       { keys: 'N / J', label: 'Next comment' },
       { keys: 'P / K', label: 'Previous comment' },
+      { keys: goBack, label: 'Go back (or the mouse Back button)' },
+      { keys: goForward, label: 'Go forward (or the mouse Forward button)' },
       { keys: `${mod}F`, label: 'Find in document' },
       { keys: `${mod}K`, label: 'Command palette' },
       { keys: `${mod}${shift}[`, label: 'Previous tab' },
