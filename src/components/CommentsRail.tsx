@@ -57,6 +57,9 @@ interface CommentsRailProps {
   showEmptyState?: boolean;
   /** The file's unsent drafts, without the one open in its box. */
   draftViews?: DraftView[];
+  /** For the List footer's Delete all: see CommentListSurface. */
+  fileDraftCount?: number;
+  filePath?: string | null;
   /** Drafts the viewer tried to paint and could not place. */
   unpaintedDraftIds?: ReadonlySet<string>;
   draftMaxLength?: number;
@@ -65,6 +68,24 @@ interface CommentsRailProps {
   onDraftDiscard?: (id: string) => void;
   onDraftSelectNewText?: (id: string) => void;
   onDraftCancelRetarget?: () => void;
+  /**
+   * Page-relative top of the comment box's slot while the box sits in this
+   * margin. The box itself is not drawn here (it keeps its own host); the rail
+   * draws its connector, and keeps the card layer up even with no cards.
+   */
+  composerSlotTop?: number | null;
+  /**
+   * Cards jump to their tops instead of sliding, for the frame the box's slot
+   * is inserted, removed or resized: the box moves at once, and a neighbour
+   * sliding out of its way would pass under it.
+   */
+  suppressCardTransitions?: boolean;
+  /**
+   * Cards jump to new tops instead of sliding for as long as this holds (the
+   * comment box is open in the margin): a card whose passage moves from one
+   * side of the box to the other would otherwise slide through it.
+   */
+  holdCardPositions?: boolean;
 }
 
 const NO_DRAFTS: DraftView[] = [];
@@ -159,6 +180,8 @@ export function CommentsRail(props: CommentsRailProps) {
               selectionOffset={props.selectionOffset}
               onReanchorToSelection={props.onReanchorToSelection}
               draftViews={props.draftViews}
+              fileDraftCount={props.fileDraftCount}
+              filePath={props.filePath}
               draftMaxLength={props.draftMaxLength}
               onDraftResume={props.onDraftResume}
               onDraftPost={props.onDraftPost}
@@ -168,7 +191,7 @@ export function CommentsRail(props: CommentsRailProps) {
             />
           </div>
         </div>
-      ) : anchoredEmpty && props.showEmptyState ? (
+      ) : anchoredEmpty && props.showEmptyState && props.composerSlotTop == null ? (
         <div
           data-rail-empty
           className="mt-11 px-4 py-4 border border-dashed border-border rounded-lg flex flex-col gap-1 text-center text-[13px]"
@@ -220,6 +243,9 @@ function AnchoredCards({
   onDraftDiscard = noop,
   onDraftSelectNewText = noop,
   onDraftCancelRetarget = noop,
+  composerSlotTop = null,
+  suppressCardTransitions = false,
+  holdCardPositions = false,
 }: CommentsRailProps) {
   const [hoveredId, setHoveredId] = useState<string | null>(null);
 
@@ -271,11 +297,28 @@ function AnchoredCards({
 
   if (!layout.active) return null;
 
-  // One connector at a time: the active card wins over the hovered card.
-  const connectorId = activeCommentId ?? hoveredId;
-  const connectorAnchorTop = connectorId !== null ? layout.anchorTops.get(connectorId) : undefined;
-  const connectorCardTop = connectorId !== null ? layout.tops.get(connectorId) : undefined;
-  const connectorIsActive = connectorId !== null && connectorId === activeCommentId;
+  // One connector at a time: the comment box's slot wins (it is what the
+  // reader is writing), then the active card, then the hovered card.
+  // Only to a passage measured on the page: a missing one (the file changed
+  // under the box) leaves the slot on its last top, with nothing there to
+  // point at.
+  const composerConnector =
+    composerSlotTop !== null &&
+    layout.composerAnchorTop !== null &&
+    layout.composerAnchorMeasured === true;
+  const connectorId = composerConnector ? null : (activeCommentId ?? hoveredId);
+  const connectorAnchorTop = composerConnector
+    ? (layout.composerAnchorTop ?? undefined)
+    : connectorId !== null
+      ? layout.anchorTops.get(connectorId)
+      : undefined;
+  const connectorCardTop = composerConnector
+    ? (composerSlotTop ?? undefined)
+    : connectorId !== null
+      ? layout.tops.get(connectorId)
+      : undefined;
+  const connectorIsActive =
+    composerConnector || (connectorId !== null && connectorId === activeCommentId);
 
   return (
     // Absolutely positioned (not `relative`, in-flow) so the sticky
@@ -287,7 +330,9 @@ function AnchoredCards({
     // rather than reserving flow space above it.
     <div
       data-margin-notes
-      className="absolute inset-x-0 top-0"
+      className={`absolute inset-x-0 top-0${holdCardPositions ? ' margin-notes-still' : ''}${
+        suppressCardTransitions ? ' margin-notes-instant' : ''
+      }`}
       style={{ height: layout.layerHeight }}
     >
       {/* Connector: vertical along the layer's left edge from the anchor

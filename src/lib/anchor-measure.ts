@@ -1,7 +1,12 @@
+const ANCHOR_SELECTOR = '[data-comment-ids], [data-draft-ids]';
+const COMPOSER_SELECTOR = '[data-composer-anchor]';
+
 /**
- * The ids an element answers for: its comments, plus any drafts. A draft on a
+ * The ids an element answers for: its comments and any drafts. A draft on a
  * diagram label shares the SVG <text> with comments, so its ids ride in
- * data-draft-ids rather than data-comment-ids.
+ * data-draft-ids rather than data-comment-ids. The pending selection is not
+ * an id: it is measured on its own by measureComposerAnchorWithin, so a
+ * comment whose id happens to match any name for it is never confused with it.
  */
 function idsOf(el: HTMLElement): string[] {
   const comments = el.dataset.commentIds?.split(',') ?? [];
@@ -17,9 +22,7 @@ function idsOf(el: HTMLElement): string[] {
 export function measureAnchorTops(container: HTMLElement): Map<string, number> {
   const containerRect = container.getBoundingClientRect();
   const tops = new Map<string, number>();
-  for (const el of container.querySelectorAll<HTMLElement>(
-    '[data-comment-ids], [data-draft-ids]',
-  )) {
+  for (const el of container.querySelectorAll<HTMLElement>(ANCHOR_SELECTOR)) {
     const ids = idsOf(el);
     const top = el.getBoundingClientRect().top - containerRect.top + container.scrollTop;
     for (const id of ids) {
@@ -30,21 +33,67 @@ export function measureAnchorTops(container: HTMLElement): Map<string, number> {
   return tops;
 }
 
+/** Where an anchor starts: its topmost mark's top and that mark's left edge. */
+export interface AnchorPosition {
+  top: number;
+  left: number;
+}
+
+/**
+ * Left edge of where an element's text starts: the first line box of an
+ * inline mark that wraps (the union box's left is the column's edge), else the
+ * element's box.
+ */
+function startLeft(el: Element): number {
+  const first = el.getClientRects()[0];
+  return (first ?? el.getBoundingClientRect()).left;
+}
+
+/**
+ * Folds one mark into an anchor's position: the top is the topmost mark's
+ * (exact, as before), and the left is the leftmost of the marks on that line
+ * (tops equal to the whole pixel), which is where the anchor starts.
+ */
+function foldMark(prev: AnchorPosition | undefined, top: number, left: number): AnchorPosition {
+  if (prev === undefined) return { top, left };
+  const line = Math.round(top) - Math.round(prev.top);
+  if (line < 0) return { top, left };
+  if (line > 0) return prev;
+  const next = { top: Math.min(top, prev.top), left: Math.min(left, prev.left) };
+  return next.top === prev.top && next.left === prev.left ? prev : next;
+}
+
 /**
  * Page-relative variant: measures painted marks against an element that
  * scrolls together with them, so no scrollTop term is needed. Used by the
- * margin layer now that it lives inside the page.
+ * margin layer now that it lives inside the page. Each id maps to where its
+ * anchor starts (topmost mark's top, and that line's leftmost mark's left), so
+ * the margin can order anchors on the same line by where they start.
  */
-export function measureAnchorTopsWithin(scope: HTMLElement): Map<string, number> {
+export function measureAnchorPositionsWithin(scope: HTMLElement): Map<string, AnchorPosition> {
   const scopeRect = scope.getBoundingClientRect();
-  const tops = new Map<string, number>();
-  for (const el of scope.querySelectorAll<HTMLElement>('[data-comment-ids], [data-draft-ids]')) {
+  const positions = new Map<string, AnchorPosition>();
+  for (const el of scope.querySelectorAll<HTMLElement>(ANCHOR_SELECTOR)) {
     const ids = idsOf(el);
     const top = el.getBoundingClientRect().top - scopeRect.top;
-    for (const id of ids) {
-      const existing = tops.get(id);
-      if (existing === undefined || top < existing) tops.set(id, top);
-    }
+    const left = startLeft(el) - scopeRect.left;
+    for (const id of ids) positions.set(id, foldMark(positions.get(id), top, left));
   }
-  return tops;
+  return positions;
+}
+
+/**
+ * Page-relative start of the pending selection's painted marks (the composer's
+ * anchor: the topmost mark's top and that line's leftmost left), or undefined
+ * when none is painted. Kept apart from the comment map on purpose: comment
+ * ids are arbitrary strings.
+ */
+export function measureComposerAnchorWithin(scope: HTMLElement): AnchorPosition | undefined {
+  const scopeRect = scope.getBoundingClientRect();
+  let position: AnchorPosition | undefined;
+  for (const el of scope.querySelectorAll<HTMLElement>(COMPOSER_SELECTOR)) {
+    const top = el.getBoundingClientRect().top - scopeRect.top;
+    position = foldMark(position, top, startLeft(el) - scopeRect.left);
+  }
+  return position;
 }

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ConfirmDialog } from './ConfirmDialog';
 import { useDismiss } from '../hooks/useDismiss';
 import type { RailDensity } from '../hooks/usePaneLayout';
+import { deleteAllMessage } from '../lib/delete-all-copy';
 
 export interface CommentsButtonProps {
   /** Whether a comments surface (rail or drawer) is on screen. */
@@ -69,8 +70,8 @@ export function CommentsButton({
   // an agent rewriting the document), so the delete-all dialog would ask about
   // comments that are already gone.
   useEffect(() => {
-    if (totalCount === 0) setConfirmDeleteAll(false);
-  }, [totalCount]);
+    if (totalCount === 0 && draftCount === 0) setConfirmDeleteAll(false);
+  }, [totalCount, draftCount]);
   useEffect(() => {
     setConfirmDeleteAll(false);
   }, [filePath]);
@@ -211,7 +212,7 @@ export function CommentsButton({
             <span className="flex-1">Next comment</span>
             <kbd className="text-[12px] text-content-muted font-sans">N</kbd>
           </button>
-          {totalCount > 0 && (
+          {(totalCount > 0 || draftCount > 0) && (
             <>
               <div className="my-1 h-px bg-border-subtle" aria-hidden="true" />
               {canResolveAll && (
@@ -250,7 +251,7 @@ export function CommentsButton({
       <ConfirmDialog
         open={confirmDeleteAll}
         title="Delete all comments"
-        message="This will permanently delete all comments. This cannot be undone."
+        message={deleteAllMessage(draftCount)}
         confirmLabel="Delete All"
         onConfirm={() => {
           setConfirmDeleteAll(false);

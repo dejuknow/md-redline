@@ -70,6 +70,11 @@ export interface DraftSession {
   /** Posts a draft as a comment. False when it cannot be posted now. */
   post(id: string): boolean;
   discard(id: string): void;
+  /**
+   * Delete all: every draft on the open file goes, with no undo, and the
+   * comment box closes.
+   */
+  discardAll(): void;
 }
 
 export interface DraftSessionParams {
@@ -535,6 +540,19 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
 
     const discard = (id: string) => discardDraft(id, true);
 
+    const discardAll = () => {
+      const cur = pRef.current;
+      if (!cur.file) return;
+      // The open box goes too, typed or not.
+      if (editingIdRef.current !== null || composerRef.current !== null) resetComposer();
+      cur.clearSelection();
+      for (const d of cur.store.draftsFor(cur.file)) {
+        forget(d.id);
+        if (retargetIdRef.current === d.id) setRetarget(null);
+        cur.store.remove(d.id);
+      }
+    };
+
     /** Reopens the draft left open in a file the reader comes back to. */
     const resumeRemembered = (file: string) => {
       const id = editingByFileRef.current.get(file);
@@ -646,6 +664,7 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
       cancelRetarget,
       post,
       discard,
+      discardAll,
       resumePending,
       takeRetarget,
       surfaceChanged,
@@ -746,5 +765,6 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
     cancelRetarget: actions.cancelRetarget,
     post: actions.post,
     discard: actions.discard,
+    discardAll: actions.discardAll,
   };
 }

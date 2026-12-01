@@ -1,5 +1,5 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { TABLE_DUPLICATES_DOC_BASELINE, TEST_DOC_BASELINE } from './helpers/fixture-baselines';
@@ -13,7 +13,7 @@ import {
   switchToListDensity,
 } from './helpers/comments';
 import { grantClipboard } from './helpers/clipboard';
-import { setRailDensity } from './helpers/strip';
+import { openCommentOptions, setRailDensity } from './helpers/strip';
 import { withMod } from './helpers/shortcuts';
 import { persistedDraftsFile, resetTestAppState } from './helpers/test-state';
 
@@ -313,6 +313,85 @@ test.describe('Multiple comment drafts', () => {
     await expect(draftCard(page, 'Discarded by mistake')).toBeVisible();
     await expect(draftMarks(page)).toHaveText(['valid credentials']);
     await expect.poll(storedDraftTexts, { timeout: 5000 }).toEqual(['Discarded by mistake']);
+  });
+
+  test('Delete all takes the drafts with the comments', async ({ page }) => {
+    await openFixture(page);
+    await parkDraft(page, 'valid credentials', 'Parked before Delete all');
+    await expect.poll(storedDraftTexts, { timeout: 5000 }).toEqual(['Parked before Delete all']);
+    // No comments to remove, so the file is not written.
+    const written = statSync(fixturePath).mtimeMs;
+
+    // A file with drafts and no comments still offers Delete all.
+    const menu = await openCommentOptions(page);
+    await menu.getByText('Delete all comments…').click();
+    const dialog = page.getByRole('alertdialog');
+    await expect(dialog).toContainText('delete all comments and drafts');
+    await dialog.getByRole('button', { name: 'Delete All' }).click();
+
+    await expect(draftCards(page)).toHaveCount(0);
+    await expect(draftMarks(page)).toHaveCount(0);
+    await expect.poll(storedDraftTexts, { timeout: 5000 }).toEqual([]);
+    await page.reload();
+    await openFixture(page);
+    await expect(draftCards(page)).toHaveCount(0);
+    expect(readFileSync(fixturePath, 'utf8')).toBe(TEST_DOC_BASELINE);
+    expect(statSync(fixturePath).mtimeMs).toBe(written);
+  });
+
+  test("the List footer's Delete all counts the open box and removes comments and drafts", async ({
+    page,
+  }) => {
+    writeFileSync(
+      fixturePath,
+      TEST_DOC_BASELINE.replace(
+        'All passwords are hashed',
+        '<!-- @comment{"id":"agent-1","anchor":"All passwords","text":"Which cost factor?","author":"Agent","timestamp":"2024-01-01T00:00:00.000Z","status":"open","replies":[]} -->All passwords are hashed',
+      ),
+    );
+    await openFixture(page);
+    await setRailDensity(page, 'list');
+    await parkDraft(page, 'valid credentials', 'Parked beside a comment');
+    await startDraft(page, 'brute force attacks', 'Typed in the open box');
+    await expect
+      .poll(async () => (await storedDraftTexts()).sort(), { timeout: 5000 })
+      .toEqual(['Parked beside a comment', 'Typed in the open box']);
+
+    await page.getByRole('button', { name: 'Delete All' }).click();
+    const dialog = page.getByRole('alertdialog');
+    await expect(dialog).toContainText('delete all comments and drafts');
+    await dialog.getByRole('button', { name: 'Delete All' }).click();
+
+    await expect(form(page)).toHaveCount(0);
+    await expect(draftCards(page)).toHaveCount(0);
+    await expect.poll(storedDraftTexts, { timeout: 5000 }).toEqual([]);
+    await expect
+      .poll(() => commentMarkers(readFileSync(fixturePath, 'utf8')), { timeout: 10_000 })
+      .toBe(0);
+  });
+
+  test('Delete all from the palette closes the open comment box and drops its draft', async ({
+    page,
+  }) => {
+    await openFixture(page);
+    await parkDraft(page, 'valid credentials', 'Parked one');
+    await startDraft(page, 'brute force attacks', 'Open in the box');
+    await expect
+      .poll(async () => (await storedDraftTexts()).sort(), { timeout: 5000 })
+      .toEqual(['Open in the box', 'Parked one']);
+
+    await page.keyboard.press(withMod('k'));
+    await page.getByPlaceholder('Type a command...').fill('delete all comments');
+    await page.locator('button[data-selected]', { hasText: 'Delete all comments' }).click();
+    const dialog = page.getByRole('alertdialog');
+    await expect(dialog).toContainText('delete all comments and drafts');
+    await dialog.getByRole('button', { name: 'Delete All' }).click();
+
+    await expect(form(page)).toHaveCount(0);
+    await expect(draftCards(page)).toHaveCount(0);
+    await expect(draftMarks(page)).toHaveCount(0);
+    await expect.poll(storedDraftTexts, { timeout: 5000 }).toEqual([]);
+    expect(readFileSync(fixturePath, 'utf8')).toBe(TEST_DOC_BASELINE);
   });
 
   test('drafts survive a reload', async ({ page }) => {

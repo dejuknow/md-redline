@@ -50,7 +50,7 @@ import {
 import { TableOfContents } from './components/TableOfContents';
 import { CommentPopover } from './components/CommentPopover';
 import { computeAnsweredCommentIds, effectiveSentCommentIds } from './lib/answered-comments';
-import { CommentForm } from './components/CommentForm';
+import { CommentForm, type MarginSlotPosition } from './components/CommentForm';
 import { ReviewBand } from './components/ReviewBand';
 import { PageNotice } from './components/PageNotice';
 import { CommentsButton } from './components/CommentsButton';
@@ -129,15 +129,17 @@ import { CommentsRail } from './components/CommentsRail';
 import { IconButton } from './components/IconButton';
 import { getPrimaryModifierLabel } from './lib/platform';
 import { CommentsDrawer } from './components/CommentsDrawer';
-import { useMarginLayout } from './hooks/useMarginLayout';
+import { useMarginLayout, type ComposerSlotRequest } from './hooks/useMarginLayout';
 import { DensityStrip } from './components/DensityStrip';
 import { useCommentTicks } from './hooks/useCommentTicks';
 import { SectionBreadcrumb } from './components/SectionBreadcrumb';
 import { headingChain } from './lib/heading-chain';
 import { usePageGeometry } from './hooks/usePageGeometry';
-import { PAD_L, DOC_WIDTH_COLS } from './lib/page-geometry';
+import { PAD_L, PAD_R, RAIL, DOC_WIDTH_COLS } from './lib/page-geometry';
+import { composerSlotRect, toPageTop } from './lib/composer-slot';
 import { getEnabledHiddenCommentPrefixes } from './lib/settings';
 import { desktopNotificationsSupported, isDesktopApp } from './lib/desktop';
+import { deleteAllMessage } from './lib/delete-all-copy';
 import { useAgentNotifications } from './hooks/useAgentNotifications';
 import { useDesktopShellHooks } from './hooks/useDesktopShellHooks';
 import { DISMISS_POPUPS_EVENT } from './hooks/useDismiss';
@@ -244,6 +246,30 @@ function draftDocKey(cleanMarkdown: string, html: string) {
 }
 
 const EMPTY_ID_SET: ReadonlySet<string> = new Set();
+
+/**
+ * Finishes any width transition running on these elements (the sheet and its
+ * prose column animate together when the gutter opens or closes), so they are
+ * at their end width now. Says whether there was one. Dropping the transition
+ * class is not enough for one already running: the property falls back to the
+ * initial `all 0s`, which still lists width, so the transition runs on.
+ */
+function finishWidthTransitions(...els: Array<HTMLElement | null>): boolean {
+  let finished = false;
+  for (const el of els) {
+    for (const a of el?.getAnimations?.() ?? []) {
+      if (
+        a.playState === 'running' &&
+        'transitionProperty' in a &&
+        (a as CSSTransition).transitionProperty === 'width'
+      ) {
+        a.finish();
+        finished = true;
+      }
+    }
+  }
+  return finished;
+}
 
 export default function App() {
   // Load saved session lazily (deferred to first render, not module import time)
@@ -1437,8 +1463,10 @@ export default function App() {
   const [allDraftViews, setAllDraftViews] = useState<DraftView[]>(NO_DRAFT_VIEWS);
   // The ones that get a card; the draft open in its box has none.
   const railDraftViews = useMemo(() => allDraftViews.filter((v) => !v.editing), [allDraftViews]);
+  // The draft open in the comment box has no card, so it leaves the rail
+  // empty: Cmd+\ then floats the box rather than turning the pane setting off.
   const anchoredRailEmpty =
-    railDensity === 'anchored' && marginComments.length === 0 && allDraftViews.length === 0;
+    railDensity === 'anchored' && marginComments.length === 0 && railDraftViews.length === 0;
   // The gutter opens when the comment box expands on a file whose rail is
   // empty, and stays open until the file changes, so the page reflows once, as
   // the reader starts writing, and never again when the box closes with
@@ -1449,16 +1477,52 @@ export default function App() {
   }, [activeFilePath]);
   const anchoredRailEmptyRef = useRef(anchoredRailEmpty);
   anchoredRailEmptyRef.current = anchoredRailEmpty;
-  const handleComposerExpandedChange = useCallback((expanded: boolean) => {
-    if (expanded && anchoredRailEmptyRef.current) setGutterHeld(true);
-  }, []);
+  // Where the open comment box sits: in the margin beside its passage, or
+  // floating by its selection. Decided when the box opens (from the margin
+  // eligibility below), for the form rendered under `sessionKey`; `slot`
+  // names this opening for the margin layout. It only ever goes from the
+  // margin to floating while open, never back.
+  const [composerPlacement, setComposerPlacement] = useState<{
+    sessionKey: number;
+    kind: 'margin' | 'float';
+    slot: number;
+  } | null>(null);
+  const composerInMargin = composerPlacement?.kind === 'margin';
+  // The box's outer height in the margin, as it reports it, and the anchor its
+  // slot is laid out against until the selection's mark is measured. Both
+  // belong to one opening (`slot`).
+  const [composerSlotHeight, setComposerSlotHeight] = useState<number | null>(null);
+  const [composerFallback, setComposerFallback] = useState<{
+    slot: number;
+    top: number | null;
+  } | null>(null);
+  // The page skips its width transition for the commit that opens the gutter
+  // for a box in the margin, or that opens the box while the gutter is still
+  // animating open: the box is placed in the gutter's column at once, and a
+  // column still animating open would put it over the prose. One already
+  // running is finished where the box opens (finishWidthTransitions).
+  const [instantGutter, setInstantGutter] = useState(false);
+  useEffect(() => {
+    if (!instantGutter) return;
+    let second = 0;
+    const first = requestAnimationFrame(() => {
+      second = requestAnimationFrame(() => setInstantGutter(false));
+    });
+    return () => {
+      cancelAnimationFrame(first);
+      cancelAnimationFrame(second);
+    };
+  }, [instantGutter]);
   useEffect(() => {
     setEmptyRailRequested(false);
   }, [activeFilePath]);
   useEffect(() => {
     if (!anchoredRailEmpty) setEmptyRailRequested(false);
   }, [anchoredRailEmpty]);
-  const railHasContent = !anchoredRailEmpty || emptyRailRequested || gutterHeld;
+  // A box in the margin holds its gutter open whatever else lets it go.
+  const railHasContent = !anchoredRailEmpty || emptyRailRequested || gutterHeld || composerInMargin;
+  const railHasContentRef = useRef(railHasContent);
+  railHasContentRef.current = railHasContent;
   const geometry = usePageGeometry(
     containerRef as RefObject<HTMLElement | null>,
     railAllowed,
@@ -1470,12 +1534,21 @@ export default function App() {
     settingsHydrated && !isLoading ? activeFilePath : null,
   );
   const railShown = geometry.railShown;
+  // The comment box opens in the margin when the margin shows in Anchored
+  // density: the rendered view without the diff overlay, comments on, not
+  // focus mode, and a window wide enough for the rail (all of it railShown).
+  // Read when the box opens; while it is open, only a loss counts (see the
+  // fallback effect below).
+  const marginComposerEligible = railShown && railDensity === 'anchored';
+  const marginComposerEligibleRef = useRef(marginComposerEligible);
+  marginComposerEligibleRef.current = marginComposerEligible;
   // Off until the loaded document's width has painted, so opening or
   // switching to a document does not animate the sheet from the placeholder
   // width, or from the collapsed gutter to one its comments reserve.
-  const pageWidthTransition = geometry.settled
-    ? 'motion-safe:transition-[width] motion-safe:duration-150'
-    : '';
+  const pageWidthTransition =
+    geometry.settled && !instantGutter
+      ? 'motion-safe:transition-[width] motion-safe:duration-150'
+      : '';
 
   // Whether the rail would draw this comment's thread at all, setting aside
   // whether it happens to be on screen. Anchored density draws only
@@ -1610,9 +1683,16 @@ export default function App() {
     if (!railCapable || !geometry.railFits) {
       setDrawerOpen((p) => !p);
     } else if (anchoredRailEmpty) {
-      if (sidebarVisible && (emptyRailRequested || gutterHeld)) {
+      if (sidebarVisible && (emptyRailRequested || gutterHeld || composerInMargin)) {
         setEmptyRailRequested(false);
         setGutterHeld(false);
+        // The gutter is holding the open comment box: the box floats, so the
+        // gutter can collapse the way it does for a floating box or the empty
+        // note. The pane setting is left alone, so comments still show on the
+        // next file that has them.
+        if (composerInMargin) {
+          setComposerPlacement((p) => (p?.kind === 'margin' ? { ...p, kind: 'float' } : p));
+        }
       } else {
         if (!sidebarVisible) toggleSidebarPane();
         setEmptyRailRequested(true);
@@ -1628,6 +1708,7 @@ export default function App() {
     sidebarVisible,
     emptyRailRequested,
     gutterHeld,
+    composerInMargin,
   ]);
   // Whether the comments toggle reads as on: a rail that draws something, or
   // the drawer.
@@ -1801,6 +1882,16 @@ export default function App() {
     () => [...marginComments, ...railDraftIds.map((id) => ({ id }))],
     [marginComments, railDraftIds],
   );
+  // The open box's slot, laid out like a card while it sits in the margin.
+  const composerSlotRequest: ComposerSlotRequest | null =
+    composerPlacement?.kind === 'margin' && composerSlotHeight !== null
+      ? {
+          sessionKey: composerPlacement.slot,
+          height: composerSlotHeight,
+          fallbackAnchorTop:
+            composerFallback?.slot === composerPlacement.slot ? composerFallback.top : null,
+        }
+      : null;
   const marginLayout = useMarginLayout(
     containerRef as RefObject<HTMLElement | null>,
     pageRef as RefObject<HTMLElement | null>,
@@ -1808,7 +1899,38 @@ export default function App() {
     activeCommentId,
     railShown,
     highlightPaintTick,
+    composerSlotRequest,
   );
+  // The slot's place for the box, read on every frame the box places itself.
+  const composerTopRef = useRef(marginLayout.composerTop);
+  composerTopRef.current = marginLayout.composerTop;
+  // Cards jump rather than slide for the frame the slot is inserted, removed,
+  // resized or moved: the box moves at once, and a card sliding past it would
+  // run underneath. Set in the render that changes the slot, so the cards
+  // take their new tops and lose their transition in the same commit.
+  const composerSlotSig =
+    marginLayout.composerTop === null
+      ? null
+      : `${marginLayout.composerTop}:${composerSlotHeight ?? ''}`;
+  const [seenComposerSlotSig, setSeenComposerSlotSig] = useState(composerSlotSig);
+  const [suppressCardTransitions, setSuppressCardTransitions] = useState(false);
+  if (composerSlotSig !== seenComposerSlotSig) {
+    setSeenComposerSlotSig(composerSlotSig);
+    setSuppressCardTransitions(true);
+  }
+  useEffect(() => {
+    if (!suppressCardTransitions) return;
+    // Two frames: the first can run before the style recalculation that
+    // takes the new tops, and a transition put back then would still animate.
+    let second = 0;
+    const first = requestAnimationFrame(() => {
+      second = requestAnimationFrame(() => setSuppressCardTransitions(false));
+    });
+    return () => {
+      cancelAnimationFrame(first);
+      cancelAnimationFrame(second);
+    };
+  }, [suppressCardTransitions, composerSlotSig]);
 
   const densityEnabled = railCapable;
   const commentTicks = useCommentTicks(containerRef, comments, densityEnabled, highlightPaintTick);
@@ -2170,6 +2292,25 @@ export default function App() {
     onDiscard: offerDraftUndo,
   });
   replaceLockedRef.current = draftSession.replaceLocked;
+  // Delete all, from any of its entry points: the file's drafts go with its
+  // comments, and so does the open comment box.
+  const sessionDiscardAll = draftSession.discardAll;
+  // A file with drafts and no comments is not saved: there is nothing in it
+  // to remove.
+  const hasComments = comments.length > 0;
+  const handleDeleteAll = useCallback(() => {
+    sessionDiscardAll();
+    if (hasComments) handleBulkDelete();
+  }, [sessionDiscardAll, handleBulkDelete, hasComments]);
+  // The palette's confirm, like the rail's and the List footer's, closes when
+  // the file changes under it or nothing is left to delete.
+  const hasDrafts = draftSession.draftCount > 0;
+  useEffect(() => {
+    setConfirmDeleteAll(false);
+  }, [activeFilePath]);
+  useEffect(() => {
+    if (!hasComments && !hasDrafts) setConfirmDeleteAll(false);
+  }, [hasComments, hasDrafts]);
   // What the viewer paints: drafts that can be placed. A stale one never
   // paints, and the one open in the composer is already shown by the selection
   // highlight.
@@ -2193,6 +2334,172 @@ export default function App() {
     (d: CommentDraft) => sessionComposerChange(draftFormKey, d),
     [sessionComposerChange, draftFormKey],
   );
+  // The box reports opening from a layout effect, so its placement, its
+  // gutter and its slot all land before the first paint. Tagged with the key
+  // the form was rendered under: a form on its way out reports closing after
+  // its replacement may have opened, and must not clear the new placement.
+  const composerSlotCounterRef = useRef(0);
+  // Every opening in the margin brings its whole box into view once it has a
+  // slot, the draft handed back on returning to a file included: focus never
+  // sits in a box the reader cannot see.
+  const composerRevealSlotRef = useRef<number | null>(null);
+  const composerPlacementRef = useRef(composerPlacement);
+  composerPlacementRef.current = composerPlacement;
+  const handleComposerExpandedChange = useCallback(
+    (expanded: boolean) => {
+      if (!expanded) {
+        setComposerPlacement((p) => (p?.sessionKey === draftFormKey ? null : p));
+        return;
+      }
+      // The gutter opens when the box expands on a file whose rail is empty.
+      if (anchoredRailEmptyRef.current) setGutterHeld(true);
+      // This form's placement stands, and so does its pending reveal.
+      if (composerPlacementRef.current?.sessionKey === draftFormKey) return;
+      const margin = marginComposerEligibleRef.current;
+      // The gutter is about to open, or is still animating open (Cmd+\ showed
+      // the empty margin a moment ago): its width ends in this commit, so the
+      // box is placed in the column it will stay in, never over the prose.
+      if (margin) {
+        const wasAnimating = finishWidthTransitions(pageRef.current, proseRef.current);
+        if (wasAnimating || !railHasContentRef.current) setInstantGutter(true);
+      }
+      composerSlotCounterRef.current += 1;
+      const slot = composerSlotCounterRef.current;
+      composerRevealSlotRef.current = margin ? slot : null;
+      setComposerPlacement({ sessionKey: draftFormKey, kind: margin ? 'margin' : 'float', slot });
+    },
+    [draftFormKey],
+  );
+  // A placement from another form (closed, or replaced under a new key) is no
+  // placement for this one.
+  const currentComposerPlacement =
+    composerPlacement?.sessionKey === draftFormKey ? composerPlacement : null;
+
+  // Where the selection was on screen, with the scroll it was taken at, for a
+  // slot that opens with no mark painted to measure.
+  const selectionScrollRef = useRef<{ selection: SelectionInfo | null; scrollTop: number }>({
+    selection: null,
+    scrollTop: 0,
+  });
+  useLayoutEffect(() => {
+    selectionScrollRef.current = {
+      selection: commentSelection,
+      scrollTop: containerRef.current?.scrollTop ?? 0,
+    };
+  }, [commentSelection]);
+  // The page-relative top the box's passage is at now: the selection's first
+  // mark, else the resumed draft's mark, else the stored selection rect moved
+  // by how far the page has scrolled since it was taken.
+  const composerAnchorNowRef = useRef<(pageRect: DOMRect) => number | null>(() => null);
+  composerAnchorNowRef.current = (pageRect) => {
+    let top: number | null = null;
+    for (const el of pageRef.current?.querySelectorAll('[data-composer-anchor]') ?? []) {
+      const t = el.getBoundingClientRect().top;
+      if (top === null || t < top) top = t;
+    }
+    if (top !== null) return toPageTop(top, pageRect);
+    const editing = draftSession.editingId;
+    const draftRect = editing !== null ? viewerRef.current?.getDraftRect(editing) : null;
+    if (draftRect) return toPageTop(draftRect.top, pageRect);
+    if (!commentSelection) return null;
+    const snap = selectionScrollRef.current;
+    const scrolled =
+      snap.selection === commentSelection
+        ? (containerRef.current?.scrollTop ?? 0) - snap.scrollTop
+        : 0;
+    return toPageTop(commentSelection.rect.top - scrolled, pageRect);
+  };
+  // Measured once per opening, after the commit that opened the gutter, so
+  // the prose has already rewrapped to the column it will be read in.
+  useLayoutEffect(() => {
+    if (composerPlacement?.kind !== 'margin') return;
+    if (composerFallback?.slot === composerPlacement.slot) return;
+    const page = pageRef.current;
+    const top = page ? composerAnchorNowRef.current(page.getBoundingClientRect()) : null;
+    setComposerFallback({ slot: composerPlacement.slot, top });
+  }, [composerPlacement, composerFallback]);
+  useLayoutEffect(() => {
+    if (composerPlacement === null) setComposerSlotHeight(null);
+  }, [composerPlacement]);
+  // The reveal: once, in the commit that first lays out the slot (the box has
+  // already placed itself there in its own layout effect, which runs first),
+  // the document scrolls by the least that puts the whole box inside the
+  // scrollport, at once rather than smoothly. The box follows the scroll on
+  // its own. Nothing moves when the box is already in full view.
+  const composerSlotTop = marginLayout.composerTop;
+  useLayoutEffect(() => {
+    const slot = composerRevealSlotRef.current;
+    if (slot === null || composerSlotTop === null) return;
+    if (composerPlacement?.kind !== 'margin' || composerPlacement.slot !== slot) return;
+    composerRevealSlotRef.current = null;
+    const scroller = containerRef.current;
+    const box = document.querySelector('[data-comment-form]');
+    if (!scroller || !box) return;
+    const port = scroller.getBoundingClientRect();
+    const rect = box.getBoundingClientRect();
+    // The top wins for a box taller than the scrollport.
+    const delta =
+      rect.top < port.top
+        ? rect.top - port.top
+        : rect.bottom > port.bottom
+          ? Math.min(rect.bottom - port.bottom, rect.top - port.top)
+          : 0;
+    if (delta !== 0) scroller.scrollTo({ top: scroller.scrollTop + delta, behavior: 'instant' });
+  }, [composerPlacement, composerSlotTop]);
+
+  // One-way fallback: once the margin has been gone for two frames in a row,
+  // the open box floats until it closes. One frame is not enough: a scrollbar
+  // or a layout flicker can drop the rail for a single frame.
+  useEffect(() => {
+    if (composerPlacement?.kind !== 'margin' || marginComposerEligible) return;
+    let second = 0;
+    const first = requestAnimationFrame(() => {
+      if (marginComposerEligibleRef.current) return;
+      second = requestAnimationFrame(() => {
+        if (marginComposerEligibleRef.current) return;
+        setComposerPlacement((p) => (p?.kind === 'margin' ? { ...p, kind: 'float' } : p));
+      });
+    });
+    return () => {
+      cancelAnimationFrame(first);
+      cancelAnimationFrame(second);
+    };
+  }, [composerPlacement, marginComposerEligible]);
+
+  // The slot's box on screen, from the page's geometry, so it exists before
+  // the rail's layer does. The rail sits PAD_R in from the page's right edge
+  // (CommentsRail), measured inside the page's border like the cards. Until
+  // the layout has a top for the slot, the passage's own top stands in. Null
+  // while the margin is gone, which keeps the box where it is for the frames
+  // before it falls back.
+  const marginComposerSlot = useCallback((): MarginSlotPosition | null => {
+    if (!marginComposerEligibleRef.current) return null;
+    const page = pageRef.current;
+    if (!page) return null;
+    const pageRect = page.getBoundingClientRect();
+    const top = composerTopRef.current ?? composerAnchorNowRef.current(pageRect);
+    if (top === null) return null;
+    return composerSlotRect({
+      pageRect,
+      railLeftInPage: page.clientLeft + page.clientWidth - PAD_R - RAIL,
+      railWidth: RAIL,
+      slotTopInPage: page.clientTop + top,
+    });
+  }, []);
+  const composerClipRect = useCallback(
+    () => containerRef.current?.getBoundingClientRect() ?? null,
+    [],
+  );
+  // Before the box opens, the margin is offered whenever it is eligible, so
+  // the box's first expanded render is already the margin's.
+  const composerMarginSlot = currentComposerPlacement
+    ? currentComposerPlacement.kind === 'margin'
+      ? marginComposerSlot
+      : undefined
+    : marginComposerEligible
+      ? marginComposerSlot
+      : undefined;
+
   const sessionSetAside = draftSession.setAside;
   const handleComposerSetAside = useCallback(() => {
     sessionSetAside();
@@ -4322,7 +4629,7 @@ export default function App() {
     }
     // Gated on the total, not the open count: with the resolve workflow on, a
     // file whose comments are all resolved still has comments to delete.
-    if (comments.length > 0) {
+    if (comments.length > 0 || draftSession.draftCount > 0) {
       cmds.push({
         id: 'delete-all',
         label: 'Delete all comments',
@@ -4405,6 +4712,7 @@ export default function App() {
     handleResolve,
     handleUnresolve,
     handleDelete,
+    draftSession.draftCount,
   ]);
 
   // Cmd+Z's palette twin, named for what it would undo.
@@ -4975,7 +5283,7 @@ export default function App() {
                       onJumpNext={handleJumpToNext}
                       onBulkResolve={handleBulkResolve}
                       onBulkDeleteResolved={handleBulkDeleteResolved}
-                      onBulkDelete={handleBulkDelete}
+                      onBulkDelete={handleDeleteAll}
                       filePath={activeFilePath}
                     />
                   }
@@ -5236,7 +5544,7 @@ export default function App() {
                                     onEdit={handleEdit}
                                     onEditReply={handleEditReply}
                                     onDeleteReply={handleDeleteReply}
-                                    onBulkDelete={handleBulkDelete}
+                                    onBulkDelete={handleDeleteAll}
                                     onBulkResolve={handleBulkResolve}
                                     onBulkDeleteResolved={handleBulkDeleteResolved}
                                     onContextMenu={handleSidebarContextMenu}
@@ -5248,6 +5556,8 @@ export default function App() {
                                     onFocusHandled={() => setRequestedCommentFocus(null)}
                                     unreadReplyIds={unreadReplyIds}
                                     draftViews={railDraftViews}
+                                    fileDraftCount={draftSession.draftCount}
+                                    filePath={activeFilePath}
                                     unpaintedDraftIds={
                                       renderedViewerActive
                                         ? unpaintedDraftIds
@@ -5259,6 +5569,13 @@ export default function App() {
                                     onDraftDiscard={draftSession.discard}
                                     onDraftSelectNewText={draftSession.startRetarget}
                                     onDraftCancelRetarget={draftSession.cancelRetarget}
+                                    composerSlotTop={
+                                      currentComposerPlacement?.kind === 'margin'
+                                        ? marginLayout.composerTop
+                                        : null
+                                    }
+                                    suppressCardTransitions={suppressCardTransitions}
+                                    holdCardPositions={composerInMargin}
                                   />
                                 )}
                                 {popoverCommentId &&
@@ -5362,6 +5679,11 @@ export default function App() {
                   initialDraft={draftSession.initialDraft ?? undefined}
                   onDraftChange={handleComposerChange}
                   onExpandedChange={handleComposerExpandedChange}
+                  marginSlot={composerMarginSlot}
+                  showQuote={marginLayout.composerAnchorMeasured === false}
+                  onHeightChange={setComposerSlotHeight}
+                  clipRect={composerClipRect}
+                  authorName={author}
                   failedReason={unplaceableReason ?? undefined}
                   placeable={selectionPlaceable}
                   hidden={viewerCtxMenu.isOpen}
@@ -5450,7 +5772,7 @@ export default function App() {
             onReply={handleReply}
             onEditReply={handleEditReply}
             onDeleteReply={handleDeleteReply}
-            onBulkDelete={handleBulkDelete}
+            onBulkDelete={handleDeleteAll}
             onBulkResolve={handleBulkResolve}
             onBulkDeleteResolved={handleBulkDeleteResolved}
             onContextMenu={handleSidebarContextMenu}
@@ -5460,6 +5782,8 @@ export default function App() {
             sentCommentIds={sentCommentIds}
             answeredCommentIds={answeredCommentIds}
             draftViews={railDraftViews}
+            fileDraftCount={draftSession.draftCount}
+            filePath={activeFilePath}
             draftMaxLength={settings.commentMaxLength}
             draftResumeInRendered={!renderedViewerActive}
             onDraftResume={draftSession.resume}
@@ -5595,11 +5919,11 @@ export default function App() {
           <ConfirmDialog
             open={confirmDeleteAll}
             title="Delete all comments"
-            message="This will permanently delete all comments. This cannot be undone."
+            message={deleteAllMessage(draftSession.draftCount)}
             confirmLabel="Delete All"
             onConfirm={() => {
               setConfirmDeleteAll(false);
-              handleBulkDelete();
+              handleDeleteAll();
             }}
             onCancel={() => setConfirmDeleteAll(false)}
           />

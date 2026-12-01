@@ -14,7 +14,8 @@ jobs:
     # Playwright 1.58 can't install Chromium there. Unpin once Playwright is
     # on a release that supports 26.04.
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    # The Chromium e2e suite alone runs about 25 minutes on one worker.
+    timeout-minutes: 45
 
     steps:
       - name: Check out repository

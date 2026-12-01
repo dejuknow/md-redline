@@ -140,6 +140,14 @@ describe('MarkdownViewer: mermaid sequence-diagram comment highlights', () => {
     expect(svgText.textContent).toBe('POST /auth/login');
   });
 
+  it('tags a selected diagram label as the composer anchor', async () => {
+    const { container } = render(
+      <MarkdownViewer {...baseProps()} selectionText="auth" selectionOffset={null} />,
+    );
+    const svgText = await waitForMermaidText(container);
+    expect((svgText as SVGElement).dataset.composerAnchor).toBeDefined();
+  });
+
   it('leaves a resolved anchor unpainted on an SVG <text> label', async () => {
     // A trace in a diagram would have to be a rect drawn over the label, which
     // is not faint by any reading. Diagrams keep the pre-trace behaviour.

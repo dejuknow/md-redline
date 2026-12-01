@@ -1351,13 +1351,15 @@ the first two templates from Settings for one-tap prefill, and a **More template
 kebab when more than two templates are configured. The kebab expands an in-place
 menu (`data-pill-template-menu`) listing the remaining templates; picking one
 behaves like the inline one-tap buttons (prefills the form). Clicking **Comment**
-or any template opens the full form with the template grid hidden; the footer's
+or any template opens the full form (in the margin when it shows, see Comment
+box in the margin) with the template grid hidden; the footer's
 "Quick templates" toggle still opens the grid on demand. The pill follows its
 selection while the document scrolls (live DOM selection when available, a
 scroll-delta fallback for locked selections) and hides while the selected text is
-off-screen. Only the pill hides. The open form does not follow its text, so
+off-screen. Only the pill hides. A floating form does not follow its text, so
 nothing would bring it back: it is clamped into the window instead, wherever
-its selection's saved rect is. The **Quick comment** setting skips the pill entirely and opens the
+its selection's saved rect is. A form in the margin scrolls with its passage
+instead, like a card. The **Quick comment** setting skips the pill entirely and opens the
 full form immediately on selection, as before. That form locks its selection on
 mount, which lands between a triple-click's second and third presses, so
 `useSelection` lets the next press of the multi-click that committed a locked
@@ -1448,6 +1450,133 @@ text again. Selecting new text while the composer holds a typed draft sets
 the draft aside as a card (see Unsent comment drafts) rather than being
 ignored.
 
+### Comment box in the margin
+
+The expanded comment form opens in the comments margin, as a card beside its
+passage, whenever the margin shows in Anchored density, and floats under the
+selection everywhere else. The pill still floats next to the selection in both
+cases; only the expanded form moves.
+
+**Where it opens.** App's `marginComposerEligible` is
+`railShown && railDensity === 'anchored'`, and `railShown` covers the rest: the
+rendered view, no diff overlay, comments on (`sidebarVisible`), not focus mode,
+and a window wide enough for the rail. It is read when the form mounts
+expanded or expands (pill Comment, a template, quick comment, `Cmd+Enter`,
+Resume, and the tab or raw view hand-back, which mounts already expanded). List density, comments hidden,
+focus mode, the diff overlay, the raw view and a narrow window (drawer) keep
+the floating form exactly as it was. A file with no comments counts: the
+gutter opens in the same commit as the form (`gutterHeld`), and the page skips
+its 150ms width transition for that commit (`instantGutter`), so the form is
+in the gutter's column on its first frame rather than over a column still
+animating open. A gutter that is already animating open when the form opens
+(`Cmd+\` showed the empty margin a moment before `Cmd+Enter`) is finished in
+the opening commit (`finishWidthTransitions` in `App.tsx`, then
+`instantGutter`): dropping the transition class alone would not stop it, since
+the property falls back to the initial `all 0s`, which still lists width.
+
+**One box, two places.** There is still one `CommentForm`, in the same place in
+the DOM, `position: fixed` and never re-parented or portaled into the rail.
+In the margin, App passes `marginSlot` (a callback returning the slot's screen
+box from the page's geometry, `composerSlotRect`) and the form writes its own
+`left`, `top` and `width` from it: before paint on every render, once per frame
+on scroll and window resize, and in the `ResizeObserver` callback on the
+document scroller and the page (`[data-doc-page]`), so a width transition (the
+explorer opening, say, and the page's own width transition that trails it when
+the sheet's width is not capped) moves it in the same frame as its column. It never re-renders to follow a scroll. It is
+clipped to the scrollport with `clip-path` (`clipRect`), never hidden with
+`display` or `visibility`, which would blur the textarea. Because the element
+never moves, the text, the caret, an IME composition and focus survive every
+placement change. In the margin the form takes focus with `preventScroll`, so
+focusing it never scrolls the page.
+
+**The slot.** The margin layout (`useMarginLayout`, `resolveCollisions` with
+`pinnedId: COMPOSER_SLOT_ID`) gets one more entry with the form's reported
+height (`onHeightChange`), anchored at the start of the selection's first painted
+mark (`data-composer-anchor`, measured by `measureComposerAnchorWithin`,
+apart from the comment marks). The comment parser accepts any string as an id,
+so the slot never shares a namespace with comments: the measurement keeps the
+selection out of the comment map, and while the slot is in the layout every
+comment entry is keyed `c:<id>` (`commentLayoutId`) and the slot
+`slot:composer`. A comment whose id is `composer` is a card like any other.
+While the form is open the slot is the pinned entry, even over an active
+comment (which keeps its highlight but yields the pin). It keeps its place in
+document order like every card (by line, then by where the passage starts on
+the line; see Comments rail), so a box opened on a word
+after a comment on the same line sits below that comment's card, and one
+opened before it sits above. It wants its anchor, or the orphans' floor when
+its anchor is above that (it never covers the orphan stack): the cards before
+it may be lifted past `MAX_LIFT`, never above the floor, to keep it there, and
+when they still cannot all fit they stack from the floor and the slot moves
+down to sit directly below them. It never jumps ahead of an earlier card. The
+cards after it stack below it. A box on its fallback anchor has no left edge,
+so it follows the cards on its line.
+With no mark to measure (the selection could not be painted, or a
+file change took it away) the slot keeps its last measured anchor; a form that
+opens without one uses the selection's position at open time. It never goes to
+the orphan stack. A resumed draft's card is hidden while it is open, so its
+slot becomes the form's: setting aside and resuming look like the card
+collapsing and expanding in place.
+
+**First frame and transitions.** The form is visible and focused on the first
+frame after the click, at a provisional place (the rail's column and the
+selection's position) that the measured slot then settles by a few pixels at
+most. In the commit where the slot is inserted, removed, moved or resized, the
+cards and the connector drop their 150ms slide (`suppressCardTransitions` on
+`CommentsRail`, `.margin-notes-instant`), so the neighbours jump with the form
+and never slide under it. For as long as the form is open in the margin the
+cards' tops do not transition at all (`holdCardPositions`,
+`.margin-notes-still`; hover and active shadows still ease), so a card whose
+passage moves past the form (an agent's edit) jumps rather than sliding through
+it. The connector runs to the form, ahead of the active
+or hovered card, while its passage is measured on the page
+(`composerAnchorMeasured === true`); a form whose passage is gone has none.
+
+**What it looks like.** The rail card's width (280px), the raised look and
+border of the active card, and the author byline in its header. Its height is
+fixed: the textarea is four lines tall and scrolls inside past that, and the
+character counter near the limit takes the shortcut hint's place in the footer
+rather than a line of its own, so typing never resizes the slot or moves a
+card. It changes height only in steps: the templates row opening or closing,
+and a can't-place alert appearing. The "Commenting on" quote is hidden while
+its passage is highlighted beside it, and shown (`showQuote`, App's
+`marginLayout.composerAnchorMeasured === false`) when a measurement found no
+mark, such as after the file changed under it, so the reader still sees what
+the comment is about. `composerAnchorMeasured` is three-state: `null` until
+the first measurement of this opening, so the quote never shows (or flashes)
+while the box is waiting to be measured. Hidden, the quote stays in the form
+as `sr-only` text, so a screen reader still says what the comment is about.
+The floating form keeps its quote and its look.
+
+**Scrolling into view.** Every opening in the margin (pill Comment, a
+template, quick comment, `Cmd+Enter`, Resume, and the automatic hand-back on
+returning to a file or leaving the raw view) scrolls the document, at once and
+by the least amount, so the whole form is in view; nothing moves when it
+already is. So a handed-back form that would land below the bottom of a window
+that got shorter meanwhile comes into view rather than taking keystrokes
+off-screen.
+
+**Leaving the margin while open.** If the margin stops qualifying while the
+form is open (the window narrows, comments are toggled off, List density,
+focus mode, the diff overlay), the same form moves to its floating place with
+its text, caret and focus, and stays floating until it closes, even if the
+margin comes back. Only a loss that holds for two animation frames in a row
+counts, so a scrollbar or a layout flicker that drops the rail for one frame
+does not trip it. `Cmd+\` on a comment-free file with the form in the margin
+floats the form and collapses the empty gutter, the way it puts away the "No
+comments yet" note; the saved comments-pane setting is left alone, so comments
+still show on the next file that has them. Text typed in the form makes a draft,
+but one with no card, so it does not count as rail content
+(`anchoredRailEmpty` reads `railDraftViews`, which leaves out the draft being
+edited): the same press floats a typed form, and typing in a floating form
+never reopens the gutter.
+
+Everything else is the form as it was: Cancel and Discard, Escape and the #100
+overlay rules, click-away (a click on a comment card's body sets the draft
+aside), set aside, resume, posting (in Anchored density a new comment is not
+made active) and `Cmd+Shift+M` (it only locks the selection). The Mermaid
+fullscreen view's own form is unchanged. Covered end to end by
+`e2e/margin-composer.spec.ts` in both engines.
+
 ### Unsent comment drafts
 
 A comment the reader has typed and not posted is a draft, and a file can have
@@ -1468,7 +1597,7 @@ The pieces:
   and `draftPostBlocker`.
 - `src/hooks/useDraftStore.ts`: the drafts of every open tab, loaded from the
   server when a tab opens and written back per draft (see Storage below).
-- `src/hooks/useDraftSession.ts`: binds the one floating composer to at most
+- `src/hooks/useDraftSession.ts`: binds the one composer to at most
   one draft at a time, and owns set aside, resume, post, discard and
   retargeting. Its `views` (one `DraftView` per draft of the active file:
   stale reason, editing, retargeting, `waitingForSave`) feed every surface.
@@ -1538,7 +1667,8 @@ does the same (`onDraftClick`). A resume the reader asks for (a card, a list
 row, a highlight) first scrolls an offscreen passage to the middle of the
 document, at once rather than smoothly (`revealDraft` on the viewer's handle),
 then opens the composer at where the mark landed; the hand-back on returning
-to a file does not scroll. A margin card quotes its passage only when it has
+to a file does not center its passage, and only brings the margin form into
+view. A margin card quotes its passage only when it has
 no highlight beside it (stale, failed, retargeting). A disabled Post explains itself in its title:
 `Select new text to post this draft`, `Waiting for the file to save`, `Write
 something to post`, `Too long to post (limit N)`.
@@ -1546,7 +1676,7 @@ something to post`, `Too long to post (limit N)`.
 The passage gets a draft highlight, `mark.comment-highlight-draft` (lighter
 than a comment's, dashed, never `comment-highlight-active`), painted in the
 same pass as comments and after them. Its mark carries the draft id in
-`data-comment-ids` so `measureAnchorTopsWithin` can place the card; a Mermaid
+`data-comment-ids` so `measureAnchorPositionsWithin` can place the card; a Mermaid
 label takes it in `data-draft-ids` instead, beside the label's comment ids.
 A draft paints only at its recorded occurrence (offset and context, never the
 first match), so a draft on the second copy of repeated words highlights that
@@ -2162,10 +2292,18 @@ count. The chevron (`[data-rail-actions]`, "Comment options") opens a menu:
 left out where the rail cannot show), previous/next comment (`[data-rail-prev]`,
 `[data-rail-next]`, wired to the same `handleJumpToPrev` / `handleJumpToNext` as
 the `P`/`N` shortcuts it names; disabled with no comments), then, while the file
-has comments, the bulk actions: **Resolve all open** (resolve workflow on, open
-comments exist), **Clear resolved** (resolved comments exist, in either mode),
-and **Delete all comments...** (behind a `ConfirmDialog`, which closes itself if
-the comments disappear underneath it). These duplicate `CommentListSurface`'s
+has comments or unsent drafts, the bulk actions: **Resolve all open** (resolve
+workflow on, open comments exist), **Clear resolved** (resolved comments exist,
+in either mode), and **Delete all comments...** (behind a `ConfirmDialog`, which
+closes itself if the comments and drafts disappear underneath it). Delete all,
+from here, the List footer or the palette, also deletes the file's drafts and
+closes the open comment box (`handleDeleteAll`: `draftSession.discardAll`, then
+`handleBulkDelete` only when the file has comments, so a drafts-only file is not
+written). Every entry point counts the draft typed in the open box
+(`draftSession.draftCount`; the List surface takes it as `fileDraftCount`), and
+the confirm says "all comments and drafts" when there are drafts. Each confirm
+closes itself when the file changes under it or nothing is left to delete. Like
+the rest of Delete all, the drafts have no Undo. These duplicate `CommentListSurface`'s
 footer buttons on purpose: the footer only exists in List density and the
 drawer, so the menu is the one route that works in Anchored density too.
 Picking a layout also brings the rail up.
@@ -2283,11 +2421,17 @@ accent:
   in full but does not clear the marks by itself, so a reply read there stays
   marked until the reader opens that comment. A connector line runs
   from the anchor to the active (or hovered) card along the rail's left edge.
-  Cards never overlap: they resolve top-down by anchor position, and the
+  Cards never overlap: they resolve top-down in document order (by line, the
+  anchor's top rounded to a whole pixel, then by the left edge of where the
+  anchor starts on that line, `anchorLeft`, measured with the top by
+  `measureAnchorPositionsWithin`; full ties keep list order), and the
   active card gets priority to sit at its anchor, compressing cards above it
   upward when needed, capped at `MAX_LIFT` (96px) above each card's own
   anchor (`src/lib/margin-layout.ts`); past the cap the active card shifts
-  down by the residual instead of lifting other cards further. Comments
+  down by the residual instead of lifting other cards further. While the
+  comment box is open in the margin its slot takes the pin instead, without
+  the cap; cards before it that cannot fit above it push it down rather than
+  going below it (see Comment box in the margin). Comments
   whose anchor text can't be found in the document (orphans) stack in a
   block at the top of the rail, above the
   anchored cards.
@@ -2376,7 +2520,9 @@ accent:
   long as resolved comments painted nothing.
   Geometry comes from `useMarginLayout`; card and connector position changes
   animate over 150ms via `.margin-note-pos`, disabled under
-  `prefers-reduced-motion`.
+  `prefers-reduced-motion`, for the commit where the comment box's slot
+  changes (`.margin-notes-instant`), and for card tops while the box is open
+  in the margin (`.margin-notes-still`).
 
 - **List**: a pinned instance of `CommentListSurface`, a column inside the page
   that runs to the page's right edge behind a single left divider (no card of
@@ -3936,8 +4082,8 @@ nothing builds or tests it there yet.
 - Start failures (`src-tauri/src/startup.rs`, wiring in `main.rs`). The
   launcher runs in a session of its own (`setsid` before exec; its pgid is
   its pid, stopped with `killpg`), so stopping it also stops whatever the
-  login shell spawned, and a terminal the app was started from (`npm run
-  app:dev`) cannot stop the interactive shell with SIGTTIN. Without a
+  login shell spawned, and a terminal the app was started from
+  (`npm run app:dev`) cannot stop the interactive shell with SIGTTIN. Without a
   terminal the shell's jobs stay in its group after it exits, so the group
   is stopped whenever anything in it still runs, not only while the shell
   does: before every new attempt, Retry included (`retire_launcher`), after

@@ -48,6 +48,9 @@ function layout(overrides: Partial<MarginLayout> = {}): MarginLayout {
     orphanIds: ['c2'],
     registerCardRef: vi.fn(),
     layerHeight: 400,
+    composerTop: null,
+    composerAnchorMeasured: false,
+    composerAnchorTop: null,
     ...overrides,
   };
 }
@@ -109,6 +112,46 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+});
+
+describe('CommentsRail - card motion while the comment box is in the margin', () => {
+  const layer = (container: HTMLElement) =>
+    container.querySelector<HTMLElement>('[data-margin-notes]')!;
+
+  it('holds card positions still (no top transition) while the box is open', () => {
+    const { container } = renderRail({ holdCardPositions: true });
+    expect(layer(container).className).toContain('margin-notes-still');
+  });
+
+  it('lets cards slide again once it closes', () => {
+    const { container } = renderRail({ holdCardPositions: false });
+    expect(layer(container).className).not.toContain('margin-notes-still');
+  });
+});
+
+describe('CommentsRail - comment ids', () => {
+  it('a comment whose id is "composer" gets its card like any other', () => {
+    const named: MdComment[] = [{ ...comments[0], id: 'composer' }];
+    const { container } = renderRail({
+      anchoredComments: named,
+      allComments: named,
+      missingAnchors: new Set(),
+      layout: layout({
+        tops: new Map([['composer', 100]]),
+        anchorTops: new Map([['composer', 100]]),
+        measuredIds: new Set(['composer']),
+        orphanIds: [],
+        composerTop: 400,
+        composerAnchorTop: 400,
+        composerAnchorMeasured: true,
+      }),
+      composerSlotTop: 400,
+    });
+    const card = container.querySelector<HTMLElement>('[data-margin-card-id="composer"]');
+    expect(card).not.toBeNull();
+    expect(card!.style.visibility).toBe('');
+    expect(card!.style.top).toBe('100px');
+  });
 });
 
 describe('CommentsRail - a card is hidden until its height is measured', () => {
@@ -494,5 +537,31 @@ describe('CommentsRail - draft cards', () => {
     expect(screen.getByText('Drafts (1)')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Discard draft' }));
     expect(h.onDraftDiscard).toHaveBeenCalledWith('draft:1');
+  });
+});
+
+describe('CommentsRail - the comment box connector', () => {
+  const connectors = (container: HTMLElement) => [
+    ...container.querySelectorAll<HTMLElement>('.margin-connector'),
+  ];
+
+  it('runs from the measured passage to the box', () => {
+    const { container } = renderRail({
+      composerSlotTop: 400,
+      layout: layout({ composerTop: 400, composerAnchorTop: 200, composerAnchorMeasured: true }),
+    });
+    const vertical = connectors(container).find((el) => el.style.height === '200px');
+    expect(vertical?.style.top).toBe('210px');
+  });
+
+  it('is not drawn before the passage is measured or once it is gone', () => {
+    for (const composerAnchorMeasured of [null, false]) {
+      const { container } = renderRail({
+        composerSlotTop: 400,
+        layout: layout({ composerTop: 400, composerAnchorTop: 200, composerAnchorMeasured }),
+      });
+      expect(connectors(container), String(composerAnchorMeasured)).toEqual([]);
+      cleanup();
+    }
   });
 });

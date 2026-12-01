@@ -877,6 +877,7 @@ export const MarkdownViewer = memo(
           selectionText,
           (mark) => {
             mark.className = SELECTION_MARK_CLASS;
+            mark.dataset.composerAnchor = '';
           },
           selectionOffset ?? undefined,
           undefined,
@@ -885,6 +886,7 @@ export const MarkdownViewer = memo(
           // stays visible on sequence-diagram labels while the composer is open.
           (textEl, matchStart, matchEnd) => {
             if (!textEl.closest('.mermaid-block')) return;
+            textEl.setAttribute('data-composer-anchor', '');
             applyMermaidSvgTextHighlight(textEl, mermaidTheme, true, matchStart, matchEnd);
           },
           // The selection resolver measured this offset over the same text

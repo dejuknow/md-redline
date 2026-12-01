@@ -1139,6 +1139,24 @@ mark.comment-highlight-draft:hover {
     box-shadow 150ms ease;
 }
 
+/* The comment box is open in the margin: cards jump to new tops rather than
+   slide, so one whose passage moves past the box never slides through it.
+   Hover and active shadows still ease. Before the instant rule, which wins
+   when both apply. */
+.margin-notes-still .margin-note-pos {
+  transition: box-shadow 150ms ease;
+}
+.margin-notes-still .margin-connector {
+  transition: none;
+}
+
+/* The comment box's slot was inserted, removed or resized: the box moves at
+   once, so its neighbours and its connector do too rather than sliding. */
+.margin-notes-instant .margin-note-pos,
+.margin-notes-instant .margin-connector {
+  transition: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .margin-note-pos {
     transition: box-shadow 150ms ease;
