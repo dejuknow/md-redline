@@ -114,6 +114,21 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe('CommentsRail - card motion while the comment box is in the margin', () => {
+  const layer = (container: HTMLElement) =>
+    container.querySelector<HTMLElement>('[data-margin-notes]')!;
+
+  it('holds card positions still (no top transition) while the box is open', () => {
+    const { container } = renderRail({ holdCardPositions: true });
+    expect(layer(container).className).toContain('margin-notes-still');
+  });
+
+  it('lets cards slide again once it closes', () => {
+    const { container } = renderRail({ holdCardPositions: false });
+    expect(layer(container).className).not.toContain('margin-notes-still');
+  });
+});
+
 describe('CommentsRail - comment ids', () => {
   it('a comment whose id is "composer" gets its card like any other', () => {
     const named: MdComment[] = [{ ...comments[0], id: 'composer' }];

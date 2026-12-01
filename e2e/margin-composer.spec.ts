@@ -809,64 +809,70 @@ const STACKED_DOC = TEST_DOC_BASELINE.replace(
 /**
  * Samples every card's and the box's rectangle on each animation frame for
  * `ms` after the next `event` (capture phase, so before the app handles it),
- * and returns the pairs that overlapped in any frame. Nested matches (a draft
- * card inside its positioned wrapper) count once, as the outer element.
+ * or from now, and returns the pairs that overlapped in any frame. Nested
+ * matches (a draft card inside its positioned wrapper) count once, as the
+ * outer element. `stopOverlapSampler` ends a run early.
  */
-async function startOverlapSampler(page: Page, event: 'click' | 'keydown', ms = 300) {
+async function startOverlapSampler(page: Page, event: 'click' | 'keydown' | 'now', ms = 300) {
   await page.evaluate(
     ({ event, ms }) => {
-      const w = window as unknown as { __overlaps?: string[] | null };
+      const w = window as unknown as { __overlaps?: string[] | null; __stopOverlaps?: boolean };
       w.__overlaps = null;
-      window.addEventListener(
-        event,
-        () => {
-          const found = new Set<string>();
-          const start = performance.now();
-          const sample = () => {
-            const all = [
-              ...document.querySelectorAll<HTMLElement>(
-                '[data-margin-card-id], [data-draft-card], [data-comment-form]',
-              ),
-            ];
-            const outer = all.filter((el) => !all.some((o) => o !== el && o.contains(el)));
-            const rects = outer
-              .map((el) => {
-                const r = el.getBoundingClientRect();
-                const name =
-                  el.dataset.marginCardId ??
-                  el.dataset.draftCard ??
-                  (el.hasAttribute('data-comment-form') ? 'box' : '?');
-                return { name, r };
-              })
-              .filter(({ r }) => r.width > 0 && r.height > 0);
-            for (let i = 0; i < rects.length; i++) {
-              for (let j = i + 1; j < rects.length; j++) {
-                const a = rects[i].r;
-                const b = rects[j].r;
-                // 1px of rounding allowed on every edge.
-                if (
-                  a.left < b.right - 1 &&
-                  b.left < a.right - 1 &&
-                  a.top < b.bottom - 1 &&
-                  b.top < a.bottom - 1
-                ) {
-                  found.add(
-                    `${rects[i].name}@${Math.round(a.top)}..${Math.round(a.bottom)} x ` +
-                      `${rects[j].name}@${Math.round(b.top)}..${Math.round(b.bottom)}`,
-                  );
-                }
+      w.__stopOverlaps = false;
+      const run = () => {
+        const found = new Set<string>();
+        const start = performance.now();
+        const sample = () => {
+          const all = [
+            ...document.querySelectorAll<HTMLElement>(
+              '[data-margin-card-id], [data-draft-card], [data-comment-form]',
+            ),
+          ];
+          const outer = all.filter((el) => !all.some((o) => o !== el && o.contains(el)));
+          const rects = outer
+            .map((el) => {
+              const r = el.getBoundingClientRect();
+              const name =
+                el.dataset.marginCardId ??
+                el.dataset.draftCard ??
+                (el.hasAttribute('data-comment-form') ? 'box' : '?');
+              return { name, r };
+            })
+            .filter(({ r }) => r.width > 0 && r.height > 0);
+          for (let i = 0; i < rects.length; i++) {
+            for (let j = i + 1; j < rects.length; j++) {
+              const a = rects[i].r;
+              const b = rects[j].r;
+              // 1px of rounding allowed on every edge.
+              if (
+                a.left < b.right - 1 &&
+                b.left < a.right - 1 &&
+                a.top < b.bottom - 1 &&
+                b.top < a.bottom - 1
+              ) {
+                found.add(
+                  `${rects[i].name}@${Math.round(a.top)}..${Math.round(a.bottom)} x ` +
+                    `${rects[j].name}@${Math.round(b.top)}..${Math.round(b.bottom)}`,
+                );
               }
             }
-            if (performance.now() - start < ms) requestAnimationFrame(sample);
-            else w.__overlaps = [...found];
-          };
-          requestAnimationFrame(sample);
-        },
-        { capture: true, once: true },
-      );
+          }
+          if (performance.now() - start < ms && !w.__stopOverlaps) requestAnimationFrame(sample);
+          else w.__overlaps = [...found];
+        };
+        requestAnimationFrame(sample);
+      };
+      if (event === 'now') run();
+      else window.addEventListener(event, run, { capture: true, once: true });
     },
     { event, ms },
   );
+}
+
+async function stopOverlapSampler(page: Page) {
+  await page.evaluate(() => {
+    (window as unknown as { __stopOverlaps?: boolean }).__stopOverlaps = true;
+  });
 }
 
 async function sampledOverlaps(page: Page) {
@@ -1066,6 +1072,51 @@ test.describe('crowded margins, scrolling and a missing passage', () => {
     expect(await scrollTopOf(page)).toBe(scrollAtWidth);
     await expect(field(page)).toBeFocused();
     await expect(field(page)).toHaveValue('Through the transition');
+  });
+
+  test('a card whose passage moves past the open box jumps, never sliding through it', async ({
+    page,
+  }) => {
+    const above = TEST_DOC_BASELINE.replace(
+      'This is a test document',
+      `${marker('m-1', 'This is a test document', 'Moving card')}This is a test document`,
+    );
+    const below = TEST_DOC_BASELINE.replace(
+      'All passwords are hashed',
+      `${marker('m-1', 'All passwords are hashed', 'Moving card')}All passwords are hashed`,
+    );
+    const path = await openDoc(page, above);
+    const card = page.locator('[data-margin-card-id="m-1"]');
+    await expect(card).toBeVisible();
+    await openBox(page);
+    await expectInMargin(page);
+    await field(page).fill('Open while the agent edits');
+    const box = (await rectOf(page, '[data-comment-form]'))!;
+    expect((await card.boundingBox())!.y).toBeLessThan(box.y);
+    // While the box is open, the cards' tops do not transition at all.
+    expect(await card.evaluate((el) => getComputedStyle(el).transitionProperty)).not.toContain(
+      'top',
+    );
+
+    // The agent moves the comment from above the passage to below it.
+    await startOverlapSampler(page, 'now', 15_000);
+    writeFileSync(path, below);
+    await expect(async () => {
+      const now = (await card.boundingBox())!;
+      const boxNow = (await rectOf(page, '[data-comment-form]'))!;
+      expect(now.y).toBeGreaterThanOrEqual(boxNow.bottom);
+    }).toPass({ timeout: 15_000 });
+    await frames(page);
+    await stopOverlapSampler(page);
+    expect(await sampledOverlaps(page), 'overlaps while the card moved').toEqual([]);
+    await expect(field(page)).toHaveValue('Open while the agent edits');
+
+    // Closed, cards slide again.
+    await page.keyboard.press('Escape');
+    await expect(field(page)).toHaveCount(0);
+    await expect
+      .poll(() => card.evaluate((el) => getComputedStyle(el).transitionProperty))
+      .toContain('top');
   });
 
   test('a comment whose id is "composer" is a card like any other', async ({ page }) => {

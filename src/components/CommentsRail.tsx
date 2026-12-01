@@ -77,6 +77,12 @@ interface CommentsRailProps {
    * sliding out of its way would pass under it.
    */
   suppressCardTransitions?: boolean;
+  /**
+   * Cards jump to new tops instead of sliding for as long as this holds (the
+   * comment box is open in the margin): a card whose passage moves from one
+   * side of the box to the other would otherwise slide through it.
+   */
+  holdCardPositions?: boolean;
 }
 
 const NO_DRAFTS: DraftView[] = [];
@@ -234,6 +240,7 @@ function AnchoredCards({
   onDraftCancelRetarget = noop,
   composerSlotTop = null,
   suppressCardTransitions = false,
+  holdCardPositions = false,
 }: CommentsRailProps) {
   const [hoveredId, setHoveredId] = useState<string | null>(null);
 
@@ -318,7 +325,9 @@ function AnchoredCards({
     // rather than reserving flow space above it.
     <div
       data-margin-notes
-      className={`absolute inset-x-0 top-0${suppressCardTransitions ? ' margin-notes-instant' : ''}`}
+      className={`absolute inset-x-0 top-0${holdCardPositions ? ' margin-notes-still' : ''}${
+        suppressCardTransitions ? ' margin-notes-instant' : ''
+      }`}
       style={{ height: layout.layerHeight }}
     >
       {/* Connector: vertical along the layer's left edge from the anchor

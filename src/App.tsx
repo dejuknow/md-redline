@@ -5281,6 +5281,7 @@ export default function App() {
                                         : null
                                     }
                                     suppressCardTransitions={suppressCardTransitions}
+                                    holdCardPositions={composerInMargin}
                                   />
                                 )}
                                 {popoverCommentId &&

@@ -1512,7 +1512,11 @@ selection's position) that the measured slot then settles by a few pixels at
 most. In the commit where the slot is inserted, removed, moved or resized, the
 cards and the connector drop their 150ms slide (`suppressCardTransitions` on
 `CommentsRail`, `.margin-notes-instant`), so the neighbours jump with the form
-and never slide under it. The connector runs to the form, ahead of the active
+and never slide under it. For as long as the form is open in the margin the
+cards' tops do not transition at all (`holdCardPositions`,
+`.margin-notes-still`; hover and active shadows still ease), so a card whose
+passage moves past the form (an agent's edit) jumps rather than sliding through
+it. The connector runs to the form, ahead of the active
 or hovered card, while its passage is measured on the page
 (`composerAnchorMeasured === true`); a form whose passage is gone has none.
 
@@ -2488,8 +2492,9 @@ accent:
   long as resolved comments painted nothing.
   Geometry comes from `useMarginLayout`; card and connector position changes
   animate over 150ms via `.margin-note-pos`, disabled under
-  `prefers-reduced-motion` and for the commit where the comment box's slot
-  changes (`.margin-notes-instant`).
+  `prefers-reduced-motion`, for the commit where the comment box's slot
+  changes (`.margin-notes-instant`), and for card tops while the box is open
+  in the margin (`.margin-notes-still`).
 
 - **List**: a pinned instance of `CommentListSurface`, a column inside the page
   that runs to the page's right edge behind a single left divider (no card of
