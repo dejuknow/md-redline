@@ -4,7 +4,7 @@ import { bodyLimit } from 'hono/body-limit';
 import { serve } from '@hono/node-server';
 import { readFile, readdir, stat, realpath, open, unlink } from 'fs/promises';
 import { promises as fsPromises } from 'fs';
-import { watch, statSync, realpathSync, readFileSync, unlinkSync, type FSWatcher } from 'fs';
+import { statSync, realpathSync, readFileSync, unlinkSync } from 'fs';
 import { join, extname, resolve, dirname, isAbsolute } from 'path';
 import { platform, tmpdir } from 'os';
 import { execFile } from 'child_process';
@@ -22,6 +22,7 @@ import {
 // frame. For agent writes the browser IS the consumer of the SSE, so the user
 // needs to see the marker arrive; the user-edit handler sets the entry inline.
 import { atomicWriteFile } from './fs-retry';
+import { followFile, type FollowedFile, type WatchLogEntry } from './file-watch';
 import { injectSvgDimensions } from './svg-dimensions';
 import { ReviewSessionStore, type PendingAsk, type PersistedStoreState } from './review-sessions';
 import { deliverInlineAskReplies, registerReviewSessionRoutes } from './routes/review-sessions';
@@ -494,7 +495,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
   const fileWatchers = new Map<
     string,
     {
-      watcher: FSWatcher;
+      followed: FollowedFile;
       clients: Set<WritableStreamDefaultWriter>;
       cleanup: () => void;
       /**
@@ -507,6 +508,19 @@ export function createAppFull(options: CreateAppOptions = {}) {
       broadcast: (opts?: { internal?: boolean }) => Promise<void>;
     }
   >();
+
+  // The last few hundred watcher events, for diagnosing a tab that missed an
+  // external change (GET /api/diagnostics/watch). Paths and counts only,
+  // never file content. In memory: the server's output is discarded when the
+  // CLI or the desktop app starts it, so a log line would be lost.
+  const WATCH_LOG_LIMIT = 500;
+  const watchLog: WatchLogEntry[] = [];
+  const logWatch = (entry: WatchLogEntry) => {
+    watchLog.push(entry);
+    if (watchLog.length > WATCH_LOG_LIMIT) watchLog.splice(0, watchLog.length - WATCH_LOG_LIMIT);
+  };
+  const noteWatch = (path: string, kind: string, detail?: string) =>
+    logWatch({ t: Date.now(), path, kind, ...(detail ? { detail } : {}) });
 
   const reviewSessions = new ReviewSessionStore();
   const baselines = new BaselineStore();
@@ -898,6 +912,11 @@ export function createAppFull(options: CreateAppOptions = {}) {
       } finally {
         await fd.close();
       }
+      // A tab reads the file when it suspects it missed a change (window
+      // focus, a dropped connection). If the watcher it relies on is still
+      // bound to a file an atomic save replaced, reattach it now; any change
+      // it missed is then broadcast to every tab watching the file.
+      fileWatchers.get(resolved)?.followed.ensureCurrent();
       // Restart recovery: clear pending-question flags whose session no
       // longer exists, or whose ask a restore closed (#273), and answer with
       // the cleared content when there was something to clear. After the
@@ -1362,9 +1381,12 @@ export function createAppFull(options: CreateAppOptions = {}) {
     const writer = stream.writable.getWriter();
 
     for (const resolved of resolvedPaths) {
+      // A reconnecting tab joins the watcher it left behind. If that watcher
+      // lost track of the file, this is a moment to notice. A repair that
+      // fails removes the watcher, and a fresh one is made below.
+      fileWatchers.get(resolved)?.followed.ensureCurrent();
       if (!fileWatchers.has(resolved)) {
         const clients = new Set<WritableStreamDefaultWriter>();
-        let debounce: ReturnType<typeof setTimeout> | null = null;
         let lastBroadcast: string | null = null;
 
         const broadcastChange = async (opts?: { internal?: boolean }) => {
@@ -1374,6 +1396,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
               // Don't load gigabyte-scale files into memory on every fs
               // event. Surface the same "file_gone" channel so the client
               // shows an error rather than silently stalling.
+              noteWatch(resolved, 'too-large');
               const frame = sseFrame(
                 'error',
                 JSON.stringify({ path: resolved, reason: 'too_large' }),
@@ -1386,8 +1409,14 @@ export function createAppFull(options: CreateAppOptions = {}) {
               return;
             }
             const content = await readFile(resolved, 'utf-8');
-            if (lastWrittenContent.get(resolved) === content) return;
-            if (content === lastBroadcast) return;
+            if (lastWrittenContent.get(resolved) === content) {
+              noteWatch(resolved, 'skip', 'own write');
+              return;
+            }
+            if (content === lastBroadcast) {
+              noteWatch(resolved, 'skip', 'unchanged');
+              return;
+            }
             // Suppress the EXTERNAL CHANGE warn log when the broadcast came
             // from an internal write (notifyFileChanged after agent-comments
             // writes). The browser still receives the SSE frame — the log
@@ -1402,6 +1431,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
             lastWrittenContent.delete(resolved);
             lastBroadcast = content;
             const fileStat = await stat(resolved);
+            noteWatch(resolved, 'broadcast', `${clients.size} client(s)`);
             const frame = sseFrame(
               'change',
               JSON.stringify({ content, path: resolved, mtime: fileStat.mtimeMs }),
@@ -1412,65 +1442,42 @@ export function createAppFull(options: CreateAppOptions = {}) {
               });
             }
           } catch {
-            const frame = sseFrame(
-              'error',
-              JSON.stringify({ path: resolved, reason: 'file_gone' }),
-            );
-            for (const client of clients) {
-              client.write(frame).catch(() => {
-                clients.delete(client);
-              });
-            }
-            cleanUpWatcher();
+            fileGone();
           }
         };
 
-        const onFsEvent = (eventType: string) => {
-          if (debounce) clearTimeout(debounce);
-          debounce = setTimeout(async () => {
-            await broadcastChange();
-            // On macOS, fs.watch uses kqueue which tracks by file descriptor.
-            // Atomic writes (rename-over) create a new inode, leaving the old
-            // watcher stale.  Re-attach after every rename so we keep watching
-            // the current file.
-            if (eventType === 'rename') {
-              reattachWatcher();
-            }
-          }, 150);
-        };
-
-        let activeWatcher = watch(resolved, onFsEvent);
-
-        const reattachWatcher = () => {
-          activeWatcher.close();
-          try {
-            activeWatcher = watch(resolved, onFsEvent);
-            activeWatcher.on('error', cleanUpWatcher);
-            const entry = fileWatchers.get(resolved);
-            if (entry) entry.watcher = activeWatcher;
-          } catch {
-            // File deleted — clean up entirely
-            cleanUpWatcher();
+        // Tell every tab the file is gone, then stop watching it. Also what
+        // the watcher reports when it cannot reattach, so its subscribers get
+        // the same error rather than a bare disconnect.
+        const fileGone = () => {
+          noteWatch(resolved, 'file-gone');
+          const frame = sseFrame('error', JSON.stringify({ path: resolved, reason: 'file_gone' }));
+          for (const client of clients) {
+            client.write(frame).catch(() => {
+              clients.delete(client);
+            });
           }
+          cleanUpWatcher();
         };
 
         const cleanUpWatcher = () => {
-          if (debounce) {
-            clearTimeout(debounce);
-            debounce = null;
-          }
           for (const client of clients) {
             client.close().catch(() => {});
           }
           clients.clear();
-          activeWatcher.close();
+          followed.close();
           fileWatchers.delete(resolved);
           lastWrittenContent.delete(resolved);
         };
 
-        activeWatcher.on('error', cleanUpWatcher);
+        const followed: FollowedFile = followFile(
+          resolved,
+          { onSettled: () => broadcastChange(), onGone: fileGone },
+          { log: logWatch },
+        );
+
         fileWatchers.set(resolved, {
-          watcher: activeWatcher,
+          followed,
           clients,
           cleanup: cleanUpWatcher,
           broadcast: broadcastChange,
@@ -1479,6 +1486,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
 
       const entry = fileWatchers.get(resolved)!;
       entry.clients.add(writer);
+      noteWatch(resolved, 'subscribe', `${entry.clients.size} client(s)`);
     }
 
     for (const resolved of resolvedPaths) {
@@ -1490,6 +1498,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
         const entry = fileWatchers.get(resolved);
         if (!entry) continue;
         entry.clients.delete(writer);
+        noteWatch(resolved, 'unsubscribe', `${entry.clients.size} client(s)`);
         if (entry.clients.size === 0) {
           entry.cleanup();
         }
@@ -1508,6 +1517,28 @@ export function createAppFull(options: CreateAppOptions = {}) {
         'X-Accel-Buffering': 'no',
       },
     });
+  });
+
+  // What the file watchers are doing, for diagnosing a tab that missed an
+  // agent's edit: each watched file's subscriber count and whether its
+  // watcher is still bound to the file the path names, plus the recent
+  // event log. Paths only, no content.
+  app.get('/api/diagnostics/watch', (c) => {
+    const watchers = [...fileWatchers.entries()].map(([path, entry]) => {
+      let diskInode: number | null = null;
+      try {
+        diskInode = statSync(path).ino;
+      } catch {
+        // gone
+      }
+      return {
+        path,
+        clients: entry.clients.size,
+        watchedInode: entry.followed.watchedInode(),
+        diskInode,
+      };
+    });
+    return c.json({ watchers, log: watchLog });
   });
 
   app.get('/api/platform', (c) => {

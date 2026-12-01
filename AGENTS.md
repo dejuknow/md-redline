@@ -44,6 +44,7 @@ An optional MCP stdio server lets AI agents request human review and wait for fe
 ## High-value files
 
 - `server/index.ts`: file I/O API, preferences, native picker, SSE watch, reveal-in-file-manager
+- `server/file-watch.ts`: `followFile`, the watcher behind `/api/watch`. It follows the path, not the inode it attached to: every atomic save replaces the file (a new inode, which a macOS kqueue watcher cannot see past), so it reattaches when any event in a debounce window was a `rename` or when the path now names a different inode. `ensureCurrent()` runs that check on demand
 - `server/review-sessions.ts`: review session store (create, batch, finish, abort, heartbeat, sweep)
 - `server/routes/review-sessions.ts`: HTTP routes for review session endpoints
 - `server/baselines.ts`: in-memory store of agent "before" copies behind `mdr_baseline` (newest copy per path, 64 entries, 2 MiB each, 24h lazy expiry)
@@ -212,12 +213,13 @@ insertion knows about and detection does not, is what silently loses comments.
 
 **Files**
 
-- `GET /api/file?path=` — read markdown file
+- `GET /api/file?path=` — read markdown file. Also repairs the file's watcher if it is still bound to a file an atomic save replaced (`ensureCurrent`), so a change the watcher missed is broadcast to every tab watching it
 - `PUT /api/file` — write markdown file (supports optimistic concurrency via `expectedMtime`)
 - `GET /api/files?dir=` — list markdown files in a directory
 - `GET /api/browse?dir=` — browse directory structure (files + folders)
 - `GET /api/asset?path=` — serve image assets (PNG, JPG, SVG, etc.)
 - `GET /api/watch?path=` — SSE stream of external file changes
+- `GET /api/diagnostics/watch` — the file watchers' state, for diagnosing a tab that missed an external change: per watched file the subscriber count and the watched vs on-disk inode, plus the last 500 watcher events (subscribe, fs event, reattach, stale repair, broadcast with client count, skip reason). Paths and counts only, never content; in memory, since the CLI and the desktop app discard the server's output
 - `POST /api/pick-file` — native file picker (macOS/Linux/Windows)
 - `POST /api/pick-folder` — native folder picker
 
@@ -3555,7 +3557,14 @@ Keep them when restyling or refactoring:
   reconnect with `connected` only and a change made in the gap never arrived
   (the setting does not matter for this); a tab with unsaved edits keeps them
   and only reports agent replies, and a read that answers after a newer change
-  for that path, or after the watcher closed, is dropped. Round counts are a
+  for that path, or after the watcher closed, is dropped. The active tab also
+  reads its file when the window gains focus and when the page becomes
+  visible again (`catchUpWithDisk` in App), because a watcher can miss a
+  change with no error to show for it, and with the setting on nothing else
+  would rebuild it: the hand-off is "paste into the terminal, come back", so
+  coming back is when to check. The read goes through `readSettled`, drops
+  its answer if a newer change for the path arrived meanwhile, and keeps a
+  dirty tab's edits the same way. Round counts are a
   high-water mark, so an out-of-order poll answer never makes a round look
   new again. Known limits: a take hands items
   over once, so one lost between the page and macOS (a reload inside the 3s

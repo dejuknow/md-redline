@@ -1273,6 +1273,66 @@ describe('/api/watch', () => {
     expect(connectedPaths).toEqual([docsFile]);
   });
 
+  it('keeps delivering changes after an atomic replace, and reports itself in diagnostics', async () => {
+    const file = join(docsDir, 'watched-swap.md');
+    await writeFile(file, 'v0\n');
+    const response = await app.request(
+      `http://localhost/api/watch?path=${encodeURIComponent(file)}`,
+    );
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+    let buffered = '';
+    // One read stays pending across polls: a read dropped on timeout would
+    // swallow the chunk it later resolves with.
+    let pending: ReturnType<typeof reader.read> | null = null;
+    // Waits for a `change` frame carrying `content`, reading as frames arrive.
+    const nextChange = async (content: string) => {
+      const deadline = Date.now() + 4000;
+      while (Date.now() < deadline) {
+        const changes = parseSseEvents(buffered)
+          .filter((e) => e.event === 'change')
+          .map((e) => JSON.parse(e.data).content);
+        if (changes.includes(content)) return;
+        pending ??= reader.read();
+        const result = await Promise.race([
+          pending,
+          new Promise<null>((r) => setTimeout(() => r(null), 100)),
+        ]);
+        if (!result) continue;
+        pending = null;
+        if (result.done) break;
+        if (result.value) buffered += decoder.decode(result.value, { stream: true });
+      }
+      throw new Error(`no change frame with ${JSON.stringify(content)}; got ${buffered}`);
+    };
+
+    try {
+      // An editor's atomic save replaces the file (a new inode on macOS)...
+      await writeFile(`${file}.tmp`, 'v1 replaced\n');
+      await rename(`${file}.tmp`, file);
+      await nextChange('v1 replaced\n');
+      // ...and the next write in place still reaches the tab.
+      await new Promise((r) => setTimeout(r, 300));
+      await writeFile(file, 'v2 in place\n');
+      await nextChange('v2 in place\n');
+
+      const { body: raw } = await requestJson(app, '/api/diagnostics/watch');
+      const body = raw as unknown as {
+        watchers: { path: string; clients: number; watchedInode: number; diskInode: number }[];
+        log: { path: string; kind: string }[];
+      };
+      const watcher = body.watchers.find((w) => w.path === file);
+      expect(watcher).toMatchObject({ clients: 1 });
+      expect(watcher!.watchedInode).toBe(watcher!.diskInode);
+      const kinds = body.log.filter((e) => e.path === file).map((e) => e.kind);
+      expect(kinds).toContain('subscribe');
+      expect(kinds.filter((k) => k === 'broadcast')).toHaveLength(2);
+      expect(JSON.stringify(body.log)).not.toContain('v2 in place');
+    } finally {
+      reader.cancel().catch(() => {});
+    }
+  });
+
   it('returns 400 when all paths in a multi-path request are invalid', async () => {
     const bad1 = join(externalDir, 'outside.md');
     const bad2 = join(externalDir, 'also-outside.md');

@@ -52,6 +52,9 @@ export default defineConfig({
         'comment-draft.spec.ts',
         // The comment box in the margin: placement, focus and the fallback.
         'margin-composer.spec.ts',
+        // The catch-up on focus: the desktop app keeps its watchers open
+        // while hidden, so coming back to the window is when it checks.
+        'file-watcher-catch-up.spec.ts',
       ],
     },
   ],
