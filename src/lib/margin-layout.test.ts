@@ -1,8 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import { resolveCollisions, MAX_LIFT, COMPOSER_SLOT_ID, type MarginEntry } from './margin-layout';
 
-function entry(id: string, anchorTop: number | null, height = 100): MarginEntry {
-  return { id, anchorTop, height };
+function entry(
+  id: string,
+  anchorTop: number | null,
+  height = 100,
+  anchorLeft?: number,
+): MarginEntry {
+  return anchorLeft === undefined
+    ? { id, anchorTop, height }
+    : { id, anchorTop, height, anchorLeft };
+}
+
+/** Ids in the order their cards sit, top to bottom. */
+function stackOrder(tops: Map<string, number>): string[] {
+  return [...tops].sort((a, b) => a[1] - b[1]).map(([id]) => id);
 }
 
 /** Assert no two cards overlap and none sits above the top floor. */
@@ -48,6 +60,25 @@ describe('resolveCollisions', () => {
     const tops = resolveCollisions(entries, null);
     expect(tops.get('early')).toBe(50);
     expect(tops.get('late')).toBe(500);
+  });
+
+  it('orders cards on the same line by where their anchors start', () => {
+    const entries = [entry('right', 300, 100, 400), entry('left', 300, 100, 80)];
+    const tops = resolveCollisions(entries, null);
+    expect(tops.get('left')).toBe(300);
+    expect(tops.get('right')).toBe(408);
+    assertNoOverlap(entries, tops);
+  });
+
+  it('treats tops equal to the whole pixel as one line', () => {
+    // 300.4 and 299.8 are both line 300: the left decides, not the subpixel top.
+    const entries = [entry('right', 299.8, 100, 400), entry('left', 300.4, 100, 80)];
+    expect(stackOrder(resolveCollisions(entries, null))).toEqual(['left', 'right']);
+  });
+
+  it('orders by line before left', () => {
+    const entries = [entry('lower', 330, 100, 10), entry('upper', 300, 100, 500)];
+    expect(stackOrder(resolveCollisions(entries, null))).toEqual(['upper', 'lower']);
   });
 
   it('pins the active card at its anchor and pushes the card above upward', () => {
@@ -157,16 +188,36 @@ describe('resolveCollisions', () => {
       assertNoOverlap(entries, tops);
     });
 
-    it('puts the slot first among equal anchors', () => {
-      const entries = [entry('a', 400), entry('b', 400), entry(COMPOSER_SLOT_ID, 400, 160)];
+    it('a slot later on the same line goes after the earlier comment', () => {
+      // The slot is first in the array; its left puts it after the comment.
+      const entries = [entry(COMPOSER_SLOT_ID, 300, 160, 240), entry('a', 300, 100, 40)];
       const tops = resolveCollisions(entries, null, 8, opts);
-      expect(tops.get(COMPOSER_SLOT_ID)).toBe(400);
-      expect(tops.get('a')!).toBeGreaterThan(400);
-      expect(tops.get('b')!).toBeGreaterThan(400);
+      expect(tops.get(COMPOSER_SLOT_ID)).toBe(300);
+      // The earlier comment lifts to clear the slot rather than going below it.
+      expect(tops.get('a')).toBe(300 - 8 - 100);
+      expect(stackOrder(tops)).toEqual(['a', COMPOSER_SLOT_ID]);
       assertNoOverlap(entries, tops);
     });
 
-    it('pins the slot past MAX_LIFT', () => {
+    it('a slot earlier on the same line goes before it', () => {
+      const entries = [entry('a', 300, 100, 240), entry(COMPOSER_SLOT_ID, 300, 160, 40)];
+      const tops = resolveCollisions(entries, null, 8, opts);
+      expect(tops.get(COMPOSER_SLOT_ID)).toBe(300);
+      expect(tops.get('a')).toBe(300 + 160 + 8);
+      expect(stackOrder(tops)).toEqual([COMPOSER_SLOT_ID, 'a']);
+      assertNoOverlap(entries, tops);
+    });
+
+    it('a slot without a left follows the cards that start on its line', () => {
+      // The fallback anchor has no left: the slot keeps the comment ahead of it.
+      const entries = [entry(COMPOSER_SLOT_ID, 300, 160), entry('a', 300, 100, 500)];
+      const tops = resolveCollisions(entries, null, 8, opts);
+      expect(stackOrder(tops)).toEqual(['a', COMPOSER_SLOT_ID]);
+      expect(tops.get(COMPOSER_SLOT_ID)).toBe(300);
+      assertNoOverlap(entries, tops);
+    });
+
+    it('cards before the slot lift past MAX_LIFT to keep it at its anchor', () => {
       const entries = [
         entry('a', 380, 120),
         entry('b', 390, 120),
@@ -175,17 +226,16 @@ describe('resolveCollisions', () => {
       ];
       const tops = resolveCollisions(entries, null, 8, opts);
       expect(tops.get(COMPOSER_SLOT_ID)).toBe(400);
-      for (const id of ['a', 'b', 'c']) {
-        expect(tops.get(id)! + 120 + 8).toBeLessThanOrEqual(400);
-      }
-      const lifted = entries.filter(
-        (e) => e.id !== COMPOSER_SLOT_ID && e.anchorTop! - tops.get(e.id)! > MAX_LIFT,
-      );
-      expect(lifted.length).toBeGreaterThanOrEqual(1);
+      expect(tops.get('c')).toBe(400 - 8 - 120);
+      expect(tops.get('b')).toBe(400 - 2 * 128);
+      expect(tops.get('a')).toBe(400 - 3 * 128);
+      // a sits 364px above its anchor, far past the cap a plain active card has.
+      expect(380 - tops.get('a')!).toBeGreaterThan(MAX_LIFT);
+      expect(stackOrder(tops)).toEqual(['a', 'b', 'c', COMPOSER_SLOT_ID]);
       assertNoOverlap(entries, tops);
     });
 
-    it('moves the cards that cannot fit above the pin below it', () => {
+    it('cards that cannot fit above stack from the floor and the slot sits below them in order', () => {
       const entries = [
         entry('o', null, 100),
         entry('a', 120, 120),
@@ -194,14 +244,16 @@ describe('resolveCollisions', () => {
       ];
       const tops = resolveCollisions(entries, null, 8, opts);
       expect(tops.get('o')).toBe(0);
-      // Neither card fits between the orphan floor (108) and the pin (130).
-      expect(tops.get(COMPOSER_SLOT_ID)).toBe(130);
-      expect(tops.get('a')).toBe(130 + 160 + 8);
-      expect(tops.get('b')).toBe(130 + 160 + 8 + 120 + 8);
+      // Neither card fits between the orphan floor (108) and the anchor (130):
+      // they stack from the floor and the slot moves down below them.
+      expect(tops.get('a')).toBe(108);
+      expect(tops.get('b')).toBe(108 + 128);
+      expect(tops.get(COMPOSER_SLOT_ID)).toBe(108 + 2 * 128);
+      expect(stackOrder(tops)).toEqual(['o', 'a', 'b', COMPOSER_SLOT_ID]);
       assertNoOverlap(entries, tops);
     });
 
-    it('keeps the slot at its anchor when four cards crowd in just above it', () => {
+    it('keeps document order when four cards crowd in just above the slot', () => {
       const entries = [
         entry('a', 100, 120),
         entry('b', 110, 120),
@@ -211,18 +263,18 @@ describe('resolveCollisions', () => {
         entry(COMPOSER_SLOT_ID, 150, 160),
       ];
       const tops = resolveCollisions(entries, null, 8, opts);
-      expect(tops.get(COMPOSER_SLOT_ID)).toBe(150);
-      // One card fits between the top and the pin; it lifts to clear the slot.
-      expect(tops.get('a')).toBe(150 - 8 - 120);
-      // The rest go below in their original order, ahead of the later card.
-      expect(tops.get('b')).toBe(150 + 160 + 8);
-      expect(tops.get('c')).toBe(tops.get('b')! + 128);
-      expect(tops.get('d')).toBe(tops.get('c')! + 128);
-      expect(tops.get('z')).toBe(Math.max(600, tops.get('d')! + 128));
+      // All four stack from the top; the slot sits right below the last.
+      expect(tops.get('a')).toBe(0);
+      expect(tops.get('b')).toBe(128);
+      expect(tops.get('c')).toBe(256);
+      expect(tops.get('d')).toBe(384);
+      expect(tops.get(COMPOSER_SLOT_ID)).toBe(512);
+      expect(tops.get('z')).toBe(512 + 160 + 8);
+      expect(stackOrder(tops)).toEqual(['a', 'b', 'c', 'd', COMPOSER_SLOT_ID, 'z']);
       assertNoOverlap(entries, tops);
     });
 
-    it('pins at the orphan floor and sends every card above it below', () => {
+    it('pins at the orphan floor and keeps an earlier card above it', () => {
       const entries = [
         entry('o', null, 200),
         entry('a', 50, 100),
@@ -230,9 +282,17 @@ describe('resolveCollisions', () => {
         entry('b', 300, 100),
       ];
       const tops = resolveCollisions(entries, null, 8, opts);
+      expect(tops.get('a')).toBe(208);
+      expect(tops.get(COMPOSER_SLOT_ID)).toBe(208 + 108);
+      expect(tops.get('b')).toBe(208 + 108 + 168);
+      assertNoOverlap(entries, tops);
+    });
+
+    it('pins at the orphan floor when its anchor is above it', () => {
+      const entries = [entry('o', null, 200), entry(COMPOSER_SLOT_ID, 60, 160), entry('b', 70)];
+      const tops = resolveCollisions(entries, null, 8, opts);
       expect(tops.get(COMPOSER_SLOT_ID)).toBe(208);
-      expect(tops.get('a')).toBe(208 + 160 + 8);
-      expect(tops.get('b')).toBe(tops.get('a')! + 108);
+      expect(tops.get('b')).toBe(208 + 168);
       assertNoOverlap(entries, tops);
     });
 

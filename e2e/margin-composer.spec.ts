@@ -806,6 +806,37 @@ const STACKED_DOC = TEST_DOC_BASELINE.replace(
     `${marker('s-4', 'Rate limiting', 'Same paragraph')}Rate limiting prevents`,
   );
 
+/** A comment on the first words of the target's line. */
+const LINE_START_DOC = TEST_DOC_BASELINE.replace(
+  'Rate limiting prevents',
+  `${marker('l-1', 'Rate limiting', 'Line start')}Rate limiting prevents`,
+);
+
+/** A comment later on that line than its first words. */
+const LINE_LATER_DOC = TEST_DOC_BASELINE.replace(
+  'brute force attacks',
+  `${marker('l-2', 'brute force', 'Mid line')}brute force attacks`,
+);
+
+/**
+ * The comment's mark and the selection's start on one line, and the margin in
+ * document order: the card above the box (`card-first`) or below it.
+ */
+async function expectSameLineOrder(page: Page, id: string, order: 'card-first' | 'box-first') {
+  await expect(async () => {
+    const commentMark = (await rectOf(page, `[data-comment-ids="${id}"]`))!;
+    const mark = (await rectOf(page, 'mark.selection-highlight'))!;
+    expect(Math.abs(commentMark.y - mark.y), 'both on one line').toBeLessThanOrEqual(1);
+    const box = (await rectOf(page, '[data-comment-form]'))!;
+    const card = (await rectOf(page, `[data-margin-card-id="${id}"]`))!;
+    if (order === 'card-first') {
+      expect(box.y).toBeGreaterThanOrEqual(card.bottom);
+    } else {
+      expect(card.y).toBeGreaterThanOrEqual(box.bottom);
+    }
+  }).toPass({ timeout: 3000 });
+}
+
 /**
  * Samples every card's and the box's rectangle on each animation frame for
  * `ms` after the next `event` (capture phase, so before the app handles it),
@@ -969,17 +1000,26 @@ async function expectBoxFollowsExplorerToggles(page: Page, { railMoves = true } 
 }
 
 test.describe('crowded margins, scrolling and a missing passage', () => {
-  test('keeps the box beside its passage in a crowded margin', async ({ page }) => {
+  test('keeps document order around the box in a crowded margin', async ({ page }) => {
     await openDoc(page, STACKED_DOC);
     await expect(page.locator('[data-margin-card-id="s-4"]')).toBeVisible();
     await openBox(page);
     await expectInMargin(page);
-    // No orphans, so nothing can push the box below its passage: the cards
-    // that do not fit above it go below it instead.
+    // All four cards come before the passage in the document (s-4 earlier on
+    // its line). They lift toward the top to make room, and what still does
+    // not fit pushes the box down: it sits below them, in order, never above
+    // its passage and never ahead of an earlier card.
     await expect(async () => {
       const box = (await rectOf(page, '[data-comment-form]'))!;
       const mark = (await rectOf(page, 'mark.selection-highlight'))!;
-      expect(Math.abs(box.y - mark.y)).toBeLessThanOrEqual(4);
+      expect(box.y).toBeGreaterThanOrEqual(mark.y - 1);
+      let prevBottom = -Infinity;
+      for (const id of ['s-1', 's-2', 's-3', 's-4']) {
+        const card = (await rectOf(page, `[data-margin-card-id="${id}"]`))!;
+        expect(card.y, `${id} below the card before it`).toBeGreaterThanOrEqual(prevBottom);
+        prevBottom = card.bottom;
+      }
+      expect(box.y, 'the box below s-4').toBeGreaterThanOrEqual(prevBottom);
     }).toPass({ timeout: 3000 });
     // The four cards made room: none is under the box.
     await expect
@@ -995,6 +1035,24 @@ test.describe('crowded margins, scrolling and a missing passage', () => {
         }),
       )
       .toEqual([]);
+  });
+
+  test("a selection later on the same line opens below the earlier comment's card", async ({
+    page,
+  }) => {
+    // The comment is on the line's first words; the box opens on a word after it.
+    await openDoc(page, LINE_START_DOC);
+    const card = page.locator('[data-margin-card-id="l-1"]');
+    await expect(card).toBeVisible();
+    await openBox(page, 'brute force');
+    await expectSameLineOrder(page, 'l-1', 'card-first');
+  });
+
+  test('a selection earlier on the same line opens above the later comment', async ({ page }) => {
+    await openDoc(page, LINE_LATER_DOC);
+    await expect(page.locator('[data-margin-card-id="l-2"]')).toBeVisible();
+    await openBox(page, 'Rate limiting');
+    await expectSameLineOrder(page, 'l-2', 'box-first');
   });
 
   test('no overlap during the transition', async ({ page }) => {

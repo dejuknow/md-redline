@@ -5,7 +5,7 @@ import {
   resolveCollisions,
   type MarginEntry,
 } from '../lib/margin-layout';
-import { measureAnchorTopsWithin, measureComposerAnchorTopWithin } from '../lib/anchor-measure';
+import { measureAnchorPositionsWithin, measureComposerAnchorWithin } from '../lib/anchor-measure';
 
 export interface ComposerSlotRequest {
   /** Changes for every newly opened box (the form's key), so state from a previous box never leaks in. */
@@ -68,6 +68,9 @@ export function useMarginLayout(
   composer: ComposerSlotRequest | null = null,
 ): MarginLayout {
   const [anchorTops, setAnchorTops] = useState<Map<string, number>>(new Map());
+  // Where each anchor starts on its line, kept apart from anchorTops so that
+  // map (and every consumer of it) is exactly what it was before lefts.
+  const [anchorLefts, setAnchorLefts] = useState<Map<string, number>>(new Map());
   const [heights, setHeights] = useState<Map<string, number>>(new Map());
   const cardNodes = useRef(new Map<string, HTMLDivElement>());
   const heightObserver = useRef<ResizeObserver | null>(null);
@@ -86,6 +89,8 @@ export function useMarginLayout(
     key: number;
     /** The last measured top; null when no mark was ever measured this opening. */
     top: number | null;
+    /** The last measured left of the selection's first mark, beside `top`. */
+    left: number | null;
     present: boolean;
   } | null>(null);
   if (composerKey !== null && session?.key !== composerKey) {
@@ -101,37 +106,40 @@ export function useMarginLayout(
     if (!active) return;
     const page = pageRef.current;
     if (!page) return;
-    const next = measureAnchorTopsWithin(page);
-    const composerMeasured = measureComposerAnchorTopWithin(page);
+    const positions = measureAnchorPositionsWithin(page);
+    const next = new Map<string, number>();
+    const lefts = new Map<string, number>();
+    for (const [id, p] of positions) {
+      next.set(id, p.top);
+      lefts.set(id, p.left);
+    }
+    const composerMeasured = measureComposerAnchorWithin(page);
     if (composerKey !== null && startTick !== null && paintTick >= startTick) {
       setComposerAnchor((prev) => {
         const sameKey = prev?.key === composerKey;
         if (composerMeasured !== undefined) {
-          return sameKey && prev.present && prev.top === composerMeasured
+          return sameKey &&
+            prev.present &&
+            prev.top === composerMeasured.top &&
+            prev.left === composerMeasured.left
             ? prev
-            : { key: composerKey, top: composerMeasured, present: true };
+            : {
+                key: composerKey,
+                top: composerMeasured.top,
+                left: composerMeasured.left,
+                present: true,
+              };
         }
         // No mark on the first measurement: the opening has none to measure,
         // and the slot stays on its fallback anchor.
-        if (!sameKey) return { key: composerKey, top: null, present: false };
+        if (!sameKey) return { key: composerKey, top: null, left: null, present: false };
         // Mark gone: keep the last good top, but it is no longer measured.
         if (!prev.present) return prev;
         return { ...prev, present: false };
       });
     }
-    setAnchorTops((prev) => {
-      if (prev.size === next.size) {
-        let same = true;
-        for (const [k, v] of next) {
-          if (prev.get(k) !== v) {
-            same = false;
-            break;
-          }
-        }
-        if (same) return prev;
-      }
-      return next;
-    });
+    setAnchorTops((prev) => (sameValues(prev, next) ? prev : next));
+    setAnchorLefts((prev) => (sameValues(prev, lefts) ? prev : lefts));
   }, [active, pageRef, comments, paintTick, remeasureTick, composerKey, startTick]);
 
   // Mermaid stabilization and image loads can shift prose height after the
@@ -220,11 +228,16 @@ export function useMarginLayout(
     composerAnchor !== null && composerAnchor.key === composerKey ? composerAnchor : null;
   const composerAnchorMeasured = sessionAnchor?.present ?? null;
   const composerSlotTop = composerKey === null ? null : (sessionAnchor?.top ?? fallbackAnchorTop);
+  // The left goes with a measured top only; on the fallback it is unknown, and
+  // the slot then follows the cards that start on its line.
+  const composerSlotLeft =
+    sessionAnchor !== null && sessionAnchor.top !== null ? sessionAnchor.left : null;
 
   const { tops, orphanIds, layerHeight, measuredIds, composerTop } = useMemo(() => {
     const entries: MarginEntry[] = comments.map((c) => ({
       id: c.id,
       anchorTop: anchorTops.get(c.id) ?? null,
+      anchorLeft: anchorLefts.get(c.id),
       height: heights.get(c.id) ?? 120, // estimate until measured
     }));
     const hasSlot = composerHeight !== null && composerSlotTop !== null;
@@ -235,7 +248,12 @@ export function useMarginLayout(
       // comment entry is keyed through commentLayoutId, a namespace the slot's
       // id is outside of, and mapped back to its own id afterwards.
       const keyed: MarginEntry[] = entries.map((e) => ({ ...e, id: commentLayoutId(e.id) }));
-      keyed.push({ id: COMPOSER_SLOT_ID, anchorTop: composerSlotTop, height: composerHeight });
+      keyed.push({
+        id: COMPOSER_SLOT_ID,
+        anchorTop: composerSlotTop,
+        anchorLeft: composerSlotLeft ?? undefined,
+        height: composerHeight,
+      });
       const byKey = resolveCollisions(
         keyed,
         activeCommentId && commentLayoutId(activeCommentId),
@@ -275,7 +293,16 @@ export function useMarginLayout(
       measuredIds: measured,
       composerTop: slotTop,
     };
-  }, [comments, anchorTops, heights, activeCommentId, composerHeight, composerSlotTop]);
+  }, [
+    comments,
+    anchorTops,
+    anchorLefts,
+    heights,
+    activeCommentId,
+    composerHeight,
+    composerSlotTop,
+    composerSlotLeft,
+  ]);
 
   return {
     active,
@@ -289,4 +316,11 @@ export function useMarginLayout(
     composerAnchorMeasured,
     composerAnchorTop: composerHeight !== null ? composerSlotTop : null,
   };
+}
+
+/** Whether two id maps hold the same values, so a re-measure that changed nothing keeps the old map. */
+function sameValues(a: Map<string, number>, b: Map<string, number>): boolean {
+  if (a.size !== b.size) return false;
+  for (const [k, v] of b) if (a.get(k) !== v) return false;
+  return true;
 }

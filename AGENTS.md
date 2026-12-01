@@ -1484,21 +1484,24 @@ focusing it never scrolls the page.
 
 **The slot.** The margin layout (`useMarginLayout`, `resolveCollisions` with
 `pinnedId: COMPOSER_SLOT_ID`) gets one more entry with the form's reported
-height (`onHeightChange`), anchored at the top of the selection's first painted
-mark (`data-composer-anchor`, measured by `measureComposerAnchorTopWithin`,
+height (`onHeightChange`), anchored at the start of the selection's first painted
+mark (`data-composer-anchor`, measured by `measureComposerAnchorWithin`,
 apart from the comment marks). The comment parser accepts any string as an id,
 so the slot never shares a namespace with comments: the measurement keeps the
 selection out of the comment map, and while the slot is in the layout every
 comment entry is keyed `c:<id>` (`commentLayoutId`) and the slot
 `slot:composer`. A comment whose id is `composer` is a card like any other.
 While the form is open the slot is the pinned entry, even over an active
-comment (which keeps its highlight but yields the pin), it comes first among
-entries at the same anchor, and the cards above it may be lifted past
-`MAX_LIFT` to keep it at its passage. It always sits at its anchor, or at the
-orphans' floor when its anchor is above that (it never covers the orphan
-stack): the cards anchored above it keep their place only while they fit
-between the floor and the slot, and from the first one that does not, they go
-below the slot in their original order, ahead of the cards anchored below it.
+comment (which keeps its highlight but yields the pin). It keeps its place in
+document order like every card (by line, then by where the passage starts on
+the line; see Comments rail), so a box opened on a word
+after a comment on the same line sits below that comment's card, and one
+opened before it sits above. It wants its anchor, or the orphans' floor when
+its anchor is above that (it never covers the orphan stack): the cards before
+it may be lifted past `MAX_LIFT`, never above the floor, to keep it there, and
+when they still cannot all fit they stack from the floor and the slot moves
+down to sit directly below them. It never jumps ahead of an earlier card. The
+cards after it stack below it.
 With no mark to measure (the selection could not be painted, or a
 file change took it away) the slot keeps its last measured anchor; a form that
 opens without one uses the selection's position at open time. It never goes to
@@ -1659,7 +1662,7 @@ something to post`, `Too long to post (limit N)`.
 The passage gets a draft highlight, `mark.comment-highlight-draft` (lighter
 than a comment's, dashed, never `comment-highlight-active`), painted in the
 same pass as comments and after them. Its mark carries the draft id in
-`data-comment-ids` so `measureAnchorTopsWithin` can place the card; a Mermaid
+`data-comment-ids` so `measureAnchorPositionsWithin` can place the card; a Mermaid
 label takes it in `data-draft-ids` instead, beside the label's comment ids.
 A draft paints only at its recorded occurrence (offset and context, never the
 first match), so a draft on the second copy of repeated words highlights that
@@ -2396,14 +2399,17 @@ accent:
   in full but does not clear the marks by itself, so a reply read there stays
   marked until the reader opens that comment. A connector line runs
   from the anchor to the active (or hovered) card along the rail's left edge.
-  Cards never overlap: they resolve top-down by anchor position, and the
+  Cards never overlap: they resolve top-down in document order (by line, the
+  anchor's top rounded to a whole pixel, then by the left edge of where the
+  anchor starts on that line, `anchorLeft`, measured with the top by
+  `measureAnchorPositionsWithin`; full ties keep list order), and the
   active card gets priority to sit at its anchor, compressing cards above it
   upward when needed, capped at `MAX_LIFT` (96px) above each card's own
   anchor (`src/lib/margin-layout.ts`); past the cap the active card shifts
   down by the residual instead of lifting other cards further. While the
   comment box is open in the margin its slot takes the pin instead, without
-  the cap, and cards that cannot fit above it go below it rather than
-  pushing it down (see Comment box in the margin). Comments
+  the cap; cards before it that cannot fit above it push it down rather than
+  going below it (see Comment box in the margin). Comments
   whose anchor text can't be found in the document (orphans) stack in a
   block at the top of the rail, above the
   anchored cards.

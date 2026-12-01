@@ -2,6 +2,12 @@ export interface MarginEntry {
   id: string;
   /** Anchor offsetTop in scroll-content pixels; null when the comment is an orphan. */
   anchorTop: number | null;
+  /**
+   * Left edge of the anchor's first mark, in the same coordinate space as
+   * anchorTop. Orders entries whose anchors start on the same line (equal
+   * anchorTop to the whole pixel); without it, ties keep array order.
+   */
+  anchorLeft?: number;
   /** Measured card height in pixels. */
   height: number;
 }
@@ -32,22 +38,40 @@ export function commentLayoutId(id: string): string {
 export const MAX_LIFT = 96;
 
 /**
+ * Document order for anchored entries: by line (anchorTop rounded to a whole
+ * pixel), then by where the anchor starts on that line (anchorLeft). An entry
+ * without anchorLeft goes after those with one on its line; two without keep
+ * their array order (the sort is stable).
+ */
+function compareAnchored(
+  a: MarginEntry & { anchorTop: number },
+  b: MarginEntry & { anchorTop: number },
+): number {
+  const byLine = Math.round(a.anchorTop) - Math.round(b.anchorTop);
+  if (byLine !== 0) return byLine;
+  if (a.anchorLeft === undefined) return b.anchorLeft === undefined ? 0 : 1;
+  if (b.anchorLeft === undefined) return -1;
+  return a.anchorLeft - b.anchorLeft;
+}
+
+/**
  * Compute card top positions for margin notes.
  *
- * Orphans stack in a block from 0. Anchored cards sort by anchor position and
- * resolve top-down (push-down on overlap). The active card gets best-effort
- * priority: it pins at its anchor when possible, and cards above compress
- * upward toward the orphan-block floor (capped at MAX_LIFT above each card's
- * own anchor). When they cannot free enough room, the active card shifts down
- * by exactly the residual overflow instead. No two cards ever overlap.
+ * Orphans stack in a block from 0. Anchored cards sort in document order (see
+ * compareAnchored) and resolve top-down (push-down on overlap). The active
+ * card gets best-effort priority: it pins at its anchor when possible, and
+ * cards above compress upward toward the orphan-block floor (capped at
+ * MAX_LIFT above each card's own anchor). When they cannot free enough room,
+ * the active card shifts down by exactly the residual overflow instead. No
+ * two cards ever overlap.
  *
  * With options.pinnedId naming an anchored entry (the composer slot), that
- * entry is pinned instead of activeId, always at max(its anchor, the orphan
- * floor). It sorts first among equal anchors. Cards above it lift without the
- * MAX_LIFT cap, but never above the orphan floor, and the slot never moves
- * down for them: the cards that cannot fit between the floor and the slot are
- * placed below it instead, in their original order, ahead of the cards
- * anchored below it.
+ * entry is pinned instead of activeId, and it keeps its place in document
+ * order like any other entry. Its desired top is max(its anchor, the orphan
+ * floor). The cards before it lift without the MAX_LIFT cap to make room, but
+ * never above the orphan floor; when they still cannot all fit, they stack
+ * from the floor and the slot sits directly below them. The cards after it
+ * stack below it.
  */
 export function resolveCollisions(
   entries: MarginEntry[],
@@ -64,11 +88,7 @@ export function resolveCollisions(
   const anchored = entries
     .filter((e): e is MarginEntry & { anchorTop: number } => e.anchorTop !== null)
     .slice()
-    .sort(
-      (a, b) =>
-        a.anchorTop - b.anchorTop ||
-        (hasSlot ? Number(b.id === slotId) - Number(a.id === slotId) : 0),
-    ); // stable sort keeps array order on ties
+    .sort(compareAnchored); // stable sort keeps array order on full ties
 
   let cursor = 0;
   for (const o of orphans) {
@@ -142,12 +162,11 @@ export function resolveCollisions(
 }
 
 /**
- * The composer slot's placement: the slot sits at max(its anchor, floor), no
- * matter how crowded the cards above it are. The cards anchored before it
- * keep their place above it only while they fit between the floor and the
- * slot; from the first one that does not, they go below the slot in their
- * original order, so the box always sits beside its passage (the orphan stack
- * is the one thing that can push it lower).
+ * The composer slot's placement. The slot wants max(its anchor, floor); the
+ * cards before it in document order lift toward the floor to make room (any
+ * distance, but never above the floor), and when they cannot all fit they
+ * stack from the floor and the slot moves down to sit directly below them.
+ * It never jumps ahead of an earlier card. The cards after it stack below.
  */
 function placeAroundSlot(
   anchored: Array<MarginEntry & { anchorTop: number }>,
@@ -159,38 +178,30 @@ function placeAroundSlot(
   const slot = anchored[idx];
   const pinned = Math.max(slot.anchorTop, floor);
 
-  // How many of the preceding cards fit above the slot: stacked tight from the
-  // floor (any lift allowed), the first card whose bottom plus a gap passes the
-  // pin ends the run. The rest overflow below.
-  let fit = 0;
-  let cursor = floor;
-  while (fit < idx && cursor + anchored[fit].height + gap <= pinned) {
-    cursor += anchored[fit].height + gap;
-    fit++;
-  }
-
   // Walking up from the slot: each card at its anchor or just above the one
-  // below it, whichever is higher on the page. The run fits, so this never
-  // goes above the floor, but the floor pass keeps that explicit.
-  const desired = new Array<number>(fit);
+  // below it, whichever is higher on the page. No MAX_LIFT cap here.
+  const desired = new Array<number>(idx);
   let nextTop = pinned;
-  for (let i = fit - 1; i >= 0; i--) {
+  for (let i = idx - 1; i >= 0; i--) {
     desired[i] = Math.min(anchored[i].anchorTop, nextTop - anchored[i].height - gap);
     nextTop = desired[i];
   }
+
+  // Walking down: enforce the floor and re-stack without overlap.
   let prevBottom = floor - gap;
-  for (let i = 0; i < fit; i++) {
+  for (let i = 0; i < idx; i++) {
     const top = Math.max(desired[i], prevBottom + gap);
     tops.set(anchored[i].id, top);
     prevBottom = top + anchored[i].height;
   }
 
-  tops.set(slot.id, pinned);
+  // The slot sits at its pin unless the cards before it still reach past it.
+  const slotTop = Math.max(pinned, prevBottom + gap);
+  tops.set(slot.id, slotTop);
 
-  // Below the slot: the overflow first, then the cards anchored after it.
-  const below = [...anchored.slice(fit, idx), ...anchored.slice(idx + 1)];
-  let pb = pinned + slot.height;
-  for (const e of below) {
+  let pb = slotTop + slot.height;
+  for (let i = idx + 1; i < anchored.length; i++) {
+    const e = anchored[i];
     const top = Math.max(e.anchorTop, pb + gap);
     tops.set(e.id, top);
     pb = top + e.height;
