@@ -1501,7 +1501,8 @@ its anchor is above that (it never covers the orphan stack): the cards before
 it may be lifted past `MAX_LIFT`, never above the floor, to keep it there, and
 when they still cannot all fit they stack from the floor and the slot moves
 down to sit directly below them. It never jumps ahead of an earlier card. The
-cards after it stack below it.
+cards after it stack below it. A box on its fallback anchor has no left edge,
+so it follows the cards on its line.
 With no mark to measure (the selection could not be painted, or a
 file change took it away) the slot keeps its last measured anchor; a form that
 opens without one uses the selection's position at open time. It never goes to

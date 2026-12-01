@@ -1020,6 +1020,10 @@ test.describe('crowded margins, scrolling and a missing passage', () => {
         prevBottom = card.bottom;
       }
       expect(box.y, 'the box below s-4').toBeGreaterThanOrEqual(prevBottom);
+      // And no lower than it has to be: at its passage, or just under s-4.
+      expect(box.y, 'the box no lower than needed').toBeLessThanOrEqual(
+        Math.max(mark.y, prevBottom + 8) + 2,
+      );
     }).toPass({ timeout: 3000 });
     // The four cards made room: none is under the box.
     await expect
