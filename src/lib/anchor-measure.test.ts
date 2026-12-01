@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
-import { measureAnchorTops, measureAnchorTopsWithin } from './anchor-measure';
-import { COMPOSER_SLOT_ID } from './margin-layout';
+import {
+  measureAnchorTops,
+  measureAnchorTopsWithin,
+  measureComposerAnchorTopWithin,
+} from './anchor-measure';
 
 describe('measureAnchorTopsWithin', () => {
   it('measures marks relative to the scope element without scrollTop', () => {
@@ -32,7 +35,7 @@ describe('measureAnchorTopsWithin', () => {
     scope.remove();
   });
 
-  it('measures the selection under the composer id', () => {
+  it('measures the selection apart from the comment map', () => {
     const scope = document.createElement('div');
     const a = document.createElement('mark');
     const b = document.createElement('mark');
@@ -43,8 +46,31 @@ describe('measureAnchorTopsWithin', () => {
     scope.getBoundingClientRect = () => ({ top: 100 }) as DOMRect;
     a.getBoundingClientRect = () => ({ top: 400 }) as DOMRect;
     b.getBoundingClientRect = () => ({ top: 250 }) as DOMRect;
-    expect(measureAnchorTopsWithin(scope).get(COMPOSER_SLOT_ID)).toBe(150);
-    expect(measureAnchorTops(scope).get(COMPOSER_SLOT_ID)).toBe(150);
+    expect(measureComposerAnchorTopWithin(scope)).toBe(150);
+    expect(measureAnchorTopsWithin(scope).size).toBe(0);
+    expect(measureAnchorTops(scope).size).toBe(0);
     scope.remove();
+  });
+
+  it('keeps a comment with id "composer" apart from the selection', () => {
+    const scope = document.createElement('div');
+    const comment = document.createElement('mark');
+    comment.dataset.commentIds = 'composer';
+    const selection = document.createElement('mark');
+    selection.dataset.composerAnchor = '';
+    scope.append(comment, selection);
+    document.body.appendChild(scope);
+    scope.getBoundingClientRect = () => ({ top: 0 }) as DOMRect;
+    comment.getBoundingClientRect = () => ({ top: 80 }) as DOMRect;
+    selection.getBoundingClientRect = () => ({ top: 300 }) as DOMRect;
+    expect(measureAnchorTopsWithin(scope).get('composer')).toBe(80);
+    expect(measureAnchorTops(scope).get('composer')).toBe(80);
+    expect(measureComposerAnchorTopWithin(scope)).toBe(300);
+    scope.remove();
+  });
+
+  it('reports no composer anchor when nothing is painted', () => {
+    const scope = document.createElement('div');
+    expect(measureComposerAnchorTopWithin(scope)).toBeUndefined();
   });
 });

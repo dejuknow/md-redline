@@ -114,6 +114,31 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe('CommentsRail - comment ids', () => {
+  it('a comment whose id is "composer" gets its card like any other', () => {
+    const named: MdComment[] = [{ ...comments[0], id: 'composer' }];
+    const { container } = renderRail({
+      anchoredComments: named,
+      allComments: named,
+      missingAnchors: new Set(),
+      layout: layout({
+        tops: new Map([['composer', 100]]),
+        anchorTops: new Map([['composer', 100]]),
+        measuredIds: new Set(['composer']),
+        orphanIds: [],
+        composerTop: 400,
+        composerAnchorTop: 400,
+        composerAnchorMeasured: true,
+      }),
+      composerSlotTop: 400,
+    });
+    const card = container.querySelector<HTMLElement>('[data-margin-card-id="composer"]');
+    expect(card).not.toBeNull();
+    expect(card!.style.visibility).toBe('');
+    expect(card!.style.top).toBe('100px');
+  });
+});
+
 describe('CommentsRail - a card is hidden until its height is measured', () => {
   // An unmeasured card is positioned against useMarginLayout's 120px estimate,
   // which is shorter than a real card, so it lands on top of its neighbour and

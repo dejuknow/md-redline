@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { COMPOSER_SLOT_ID, resolveCollisions, type MarginEntry } from '../lib/margin-layout';
-import { measureAnchorTopsWithin } from '../lib/anchor-measure';
+import {
+  COMPOSER_SLOT_ID,
+  commentLayoutId,
+  resolveCollisions,
+  type MarginEntry,
+} from '../lib/margin-layout';
+import { measureAnchorTopsWithin, measureComposerAnchorTopWithin } from '../lib/anchor-measure';
 
 export interface ComposerSlotRequest {
   /** Changes for every newly opened box (the form's key), so state from a previous box never leaks in. */
@@ -96,10 +101,8 @@ export function useMarginLayout(
     if (!active) return;
     const page = pageRef.current;
     if (!page) return;
-    const all = measureAnchorTopsWithin(page);
-    const next = new Map(all);
-    next.delete(COMPOSER_SLOT_ID);
-    const composerMeasured = all.get(COMPOSER_SLOT_ID);
+    const next = measureAnchorTopsWithin(page);
+    const composerMeasured = measureComposerAnchorTopWithin(page);
     if (composerKey !== null && startTick !== null && paintTick >= startTick) {
       setComposerAnchor((prev) => {
         const sameKey = prev?.key === composerKey;
@@ -218,30 +221,46 @@ export function useMarginLayout(
   const composerAnchorMeasured = sessionAnchor?.present ?? null;
   const composerSlotTop = composerKey === null ? null : (sessionAnchor?.top ?? fallbackAnchorTop);
 
-  const { tops, orphanIds, layerHeight, measuredIds } = useMemo(() => {
+  const { tops, orphanIds, layerHeight, measuredIds, composerTop } = useMemo(() => {
     const entries: MarginEntry[] = comments.map((c) => ({
       id: c.id,
       anchorTop: anchorTops.get(c.id) ?? null,
       height: heights.get(c.id) ?? 120, // estimate until measured
     }));
-    if (composerHeight !== null && composerSlotTop !== null) {
-      entries.push({ id: COMPOSER_SLOT_ID, anchorTop: composerSlotTop, height: composerHeight });
+    const hasSlot = composerHeight !== null && composerSlotTop !== null;
+    let resolved: Map<string, number>;
+    let slotTop: number | null = null;
+    if (hasSlot) {
+      // Comment ids are arbitrary strings, so with the slot in the layout every
+      // comment entry is keyed through commentLayoutId, a namespace the slot's
+      // id is outside of, and mapped back to its own id afterwards.
+      const keyed: MarginEntry[] = entries.map((e) => ({ ...e, id: commentLayoutId(e.id) }));
+      keyed.push({ id: COMPOSER_SLOT_ID, anchorTop: composerSlotTop, height: composerHeight });
+      const byKey = resolveCollisions(
+        keyed,
+        activeCommentId && commentLayoutId(activeCommentId),
+        undefined,
+        {
+          pinnedId: COMPOSER_SLOT_ID,
+        },
+      );
+      resolved = new Map();
+      for (const e of entries) {
+        const top = byKey.get(commentLayoutId(e.id));
+        if (top !== undefined) resolved.set(e.id, top);
+      }
+      slotTop = byKey.get(COMPOSER_SLOT_ID) ?? null;
+    } else {
+      resolved = resolveCollisions(entries, activeCommentId);
     }
-    const resolved = resolveCollisions(
-      entries,
-      activeCommentId,
-      undefined,
-      composerHeight !== null && composerSlotTop !== null
-        ? { pinnedId: COMPOSER_SLOT_ID }
-        : undefined,
-    );
-    const orphans = entries
-      .filter((e) => e.anchorTop === null && e.id !== COMPOSER_SLOT_ID)
-      .map((e) => e.id);
+    const orphans = entries.filter((e) => e.anchorTop === null).map((e) => e.id);
     let bottom = 0;
     for (const e of entries) {
       const top = resolved.get(e.id);
       if (top !== undefined) bottom = Math.max(bottom, top + e.height);
+    }
+    if (slotTop !== null && composerHeight !== null) {
+      bottom = Math.max(bottom, slotTop + composerHeight);
     }
     // Height only. Whether a card is safe to SHOW also depends on its anchor
     // being resolved, but that question is answered deterministically by
@@ -249,7 +268,13 @@ export function useMarginLayout(
     // on paint, so the caller settles it instead of this hook guessing from
     // tick ordering. Three attempts at guessing produced three wrong answers.
     const measured = new Set(entries.filter((e) => heights.has(e.id)).map((e) => e.id));
-    return { tops: resolved, orphanIds: orphans, layerHeight: bottom + 24, measuredIds: measured };
+    return {
+      tops: resolved,
+      orphanIds: orphans,
+      layerHeight: bottom + 24,
+      measuredIds: measured,
+      composerTop: slotTop,
+    };
   }, [comments, anchorTops, heights, activeCommentId, composerHeight, composerSlotTop]);
 
   return {
@@ -260,7 +285,7 @@ export function useMarginLayout(
     registerCardRef,
     layerHeight,
     measuredIds,
-    composerTop: composerHeight !== null ? (tops.get(COMPOSER_SLOT_ID) ?? null) : null,
+    composerTop,
     composerAnchorMeasured,
     composerAnchorTop: composerHeight !== null ? composerSlotTop : null,
   };

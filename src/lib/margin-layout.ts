@@ -8,8 +8,20 @@ export interface MarginEntry {
 
 export const MARGIN_GAP = 8;
 
-/** Entry id of the comment-box slot when it takes part in the layout. */
-export const COMPOSER_SLOT_ID = 'composer';
+/**
+ * Entry id of the comment-box slot when it takes part in the layout.
+ *
+ * The comment parser accepts any string as an id (even "composer" or ""), so
+ * no string is safe from collision on its own. Callers that mix the slot with
+ * comments key every comment entry through `commentLayoutId` ("c:" + id),
+ * and this id has no "c:" prefix, so a comment can never share it.
+ */
+export const COMPOSER_SLOT_ID = 'slot:composer';
+
+/** Layout entry id for a comment or draft when the composer slot shares the layout. */
+export function commentLayoutId(id: string): string {
+  return `c:${id}`;
+}
 
 /**
  * Max distance (px) a non-active card may be lifted above its own anchor

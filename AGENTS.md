@@ -1479,10 +1479,15 @@ placement change. In the margin the form takes focus with `preventScroll`, so
 focusing it never scrolls the page.
 
 **The slot.** The margin layout (`useMarginLayout`, `resolveCollisions` with
-`pinnedId: COMPOSER_SLOT_ID`) gets one more entry, `composer`, with the form's
-reported height (`onHeightChange`), anchored at the top of the selection's first
-painted mark (`data-composer-anchor`, measured with the comment marks). While
-the form is open the slot is the pinned entry, even over an active comment
+`pinnedId: COMPOSER_SLOT_ID`) gets one more entry with the form's reported
+height (`onHeightChange`), anchored at the top of the selection's first painted
+mark (`data-composer-anchor`, measured by `measureComposerAnchorTopWithin`,
+apart from the comment marks). The comment parser accepts any string as an id,
+so the slot never shares a namespace with comments: the measurement keeps the
+selection out of the comment map, and while the slot is in the layout every
+comment entry is keyed `c:<id>` (`commentLayoutId`) and the slot
+`slot:composer`. A comment whose id is `composer` is a card like any other.
+While the form is open the slot is the pinned entry, even over an active comment
 (which keeps its highlight but yields the pin), it comes first among entries at
 the same anchor, and the cards above it may be lifted past `MAX_LIFT` to keep
 it at its passage. It never covers the orphan stack: when the cards above

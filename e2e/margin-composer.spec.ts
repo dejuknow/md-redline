@@ -978,6 +978,41 @@ test.describe('crowded margins, scrolling and a missing passage', () => {
     await expect(field(page)).toHaveValue('Through the transition');
   });
 
+  test('a comment whose id is "composer" is a card like any other', async ({ page }) => {
+    const doc = TEST_DOC_BASELINE.replace(
+      'This is a test document',
+      `${marker('composer', 'This is a test document', 'Named like the box')}This is a test document`,
+    );
+    await openDoc(page, doc);
+    const card = page.locator('[data-margin-card-id="composer"]');
+    const cardBesideItsMark = async () => {
+      const mark = await page.evaluate(() => {
+        const el = document.querySelector(
+          '[data-comment-ids~="composer"], [data-comment-ids="composer"]',
+        );
+        return el ? el.getBoundingClientRect().y : null;
+      });
+      expect(mark).not.toBeNull();
+      const r = (await card.boundingBox())!;
+      expect(Math.abs(r.y - mark!)).toBeLessThanOrEqual(4);
+    };
+    await expect(card).toBeVisible();
+    await expect(cardBesideItsMark).toPass({ timeout: 3000 });
+
+    await openBox(page);
+    await expectInMargin(page);
+    // The box sits at the selection, not at the comment's mark.
+    await expect(async () => {
+      const box = (await rectOf(page, '[data-comment-form]'))!;
+      const mark = (await rectOf(page, 'mark.selection-highlight'))!;
+      expect(Math.abs(box.y - mark.y)).toBeLessThanOrEqual(4);
+    }).toPass({ timeout: 3000 });
+    await expect(card).toBeVisible();
+    await expect(cardBesideItsMark).toPass({ timeout: 3000 });
+    // The passage is highlighted, so the box shows no quote.
+    await expect(form(page).locator('[data-composer-quote]')).toHaveCount(0);
+  });
+
   test('shows the quote when the passage is gone', async ({ page }) => {
     const path = await openDoc(page);
     await openBox(page);

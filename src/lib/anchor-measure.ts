@@ -1,18 +1,17 @@
-import { COMPOSER_SLOT_ID } from './margin-layout';
-
-const ANCHOR_SELECTOR = '[data-comment-ids], [data-draft-ids], [data-composer-anchor]';
+const ANCHOR_SELECTOR = '[data-comment-ids], [data-draft-ids]';
+const COMPOSER_SELECTOR = '[data-composer-anchor]';
 
 /**
- * The ids an element answers for: its comments, any drafts, and the composer
- * slot when it paints the pending selection. A draft on a
+ * The ids an element answers for: its comments and any drafts. A draft on a
  * diagram label shares the SVG <text> with comments, so its ids ride in
- * data-draft-ids rather than data-comment-ids.
+ * data-draft-ids rather than data-comment-ids. The pending selection is not
+ * an id: it is measured on its own by measureComposerAnchorTopWithin, so a
+ * comment whose id happens to match any name for it is never confused with it.
  */
 function idsOf(el: HTMLElement): string[] {
-  const composer = el.dataset.composerAnchor !== undefined ? [COMPOSER_SLOT_ID] : [];
   const comments = el.dataset.commentIds?.split(',') ?? [];
   const drafts = el.dataset.draftIds?.split(',') ?? [];
-  return [...comments, ...drafts, ...composer];
+  return [...comments, ...drafts];
 }
 
 /**
@@ -51,4 +50,19 @@ export function measureAnchorTopsWithin(scope: HTMLElement): Map<string, number>
     }
   }
   return tops;
+}
+
+/**
+ * Page-relative top of the pending selection's topmost painted mark (the
+ * composer's anchor), or undefined when none is painted. Kept apart from the
+ * comment map on purpose: comment ids are arbitrary strings.
+ */
+export function measureComposerAnchorTopWithin(scope: HTMLElement): number | undefined {
+  const scopeRect = scope.getBoundingClientRect();
+  let top: number | undefined;
+  for (const el of scope.querySelectorAll<HTMLElement>(COMPOSER_SELECTOR)) {
+    const t = el.getBoundingClientRect().top - scopeRect.top;
+    if (top === undefined || t < top) top = t;
+  }
+  return top;
 }
