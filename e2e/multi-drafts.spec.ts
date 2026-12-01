@@ -339,6 +339,31 @@ test.describe('Multiple comment drafts', () => {
     expect(statSync(fixturePath).mtimeMs).toBe(written);
   });
 
+  test('Delete all drops the Undo an earlier Discard left behind', async ({ page }) => {
+    await openFixture(page);
+    await parkDraft(page, 'valid credentials', 'Discarded first');
+    await parkDraft(page, 'brute force attacks', 'Still parked');
+    await expect
+      .poll(() => storedDraftTexts().sort(), { timeout: 5000 })
+      .toEqual(['Discarded first', 'Still parked']);
+
+    await draftCard(page, 'Discarded first').getByRole('button', { name: 'Discard draft' }).click();
+    await expect(page.getByText('Draft discarded.')).toBeVisible();
+
+    const menu = await openCommentOptions(page);
+    await menu.getByText('Delete all comments…').click();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Delete All' }).click();
+    await expect(draftCards(page)).toHaveCount(0);
+    await expect.poll(storedDraftTexts, { timeout: 5000 }).toEqual([]);
+
+    // Delete all has no Undo, so the earlier discard must not come back.
+    await page.locator('body').click({ position: { x: 5, y: 5 } });
+    await page.keyboard.press(withMod('z'));
+    await page.waitForTimeout(500);
+    await expect(draftCards(page)).toHaveCount(0);
+    expect(storedDraftTexts()).toEqual([]);
+  });
+
   test("the List footer's Delete all counts the open box and removes comments and drafts", async ({
     page,
   }) => {
@@ -354,7 +379,7 @@ test.describe('Multiple comment drafts', () => {
     await parkDraft(page, 'valid credentials', 'Parked beside a comment');
     await startDraft(page, 'brute force attacks', 'Typed in the open box');
     await expect
-      .poll(async () => (await storedDraftTexts()).sort(), { timeout: 5000 })
+      .poll(() => storedDraftTexts().sort(), { timeout: 5000 })
       .toEqual(['Parked beside a comment', 'Typed in the open box']);
 
     await page.getByRole('button', { name: 'Delete All' }).click();
@@ -377,7 +402,7 @@ test.describe('Multiple comment drafts', () => {
     await parkDraft(page, 'valid credentials', 'Parked one');
     await startDraft(page, 'brute force attacks', 'Open in the box');
     await expect
-      .poll(async () => (await storedDraftTexts()).sort(), { timeout: 5000 })
+      .poll(() => storedDraftTexts().sort(), { timeout: 5000 })
       .toEqual(['Open in the box', 'Parked one']);
 
     await page.keyboard.press(withMod('k'));

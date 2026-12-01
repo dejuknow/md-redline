@@ -2309,8 +2309,14 @@ export default function App() {
   const hasComments = comments.length > 0;
   const handleDeleteAll = useCallback(() => {
     sessionDiscardAll();
+    // Delete all has no Undo, so an Undo left by an earlier Discard on this
+    // file must not bring that draft back (#294).
+    const pending = peekUndo();
+    if (pending?.kind === 'draft-discard' && pending.filePath === activeFilePath) {
+      takeUndo(pending);
+    }
     if (hasComments) handleBulkDelete();
-  }, [sessionDiscardAll, handleBulkDelete, hasComments]);
+  }, [sessionDiscardAll, peekUndo, takeUndo, activeFilePath, handleBulkDelete, hasComments]);
   // The palette's confirm, like the rail's and the List footer's, closes when
   // the file changes under it or nothing is left to delete.
   const hasDrafts = draftSession.draftCount > 0;
