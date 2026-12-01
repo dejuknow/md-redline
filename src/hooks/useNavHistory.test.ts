@@ -50,10 +50,23 @@ function mouseUp(button: number) {
   return e;
 }
 
-/** Lets a history move the page asked for arrive (and any it chains). */
+/** Moves asked of the browser that have not arrived as a popstate yet. */
+let unarrived = 0;
+const arrive = () => {
+  unarrived = Math.max(0, unarrived - 1);
+};
+
+/** Lets every history move asked for arrive, including any one chains, then
+ *  a little longer for what they set off. Counting moves rather than waiting
+ *  a fixed time keeps a chain of moves from outrunning a slow machine. */
 async function settle() {
   await act(async () => {
-    for (let i = 0; i < 4; i++) await new Promise((r) => setTimeout(r, 10));
+    const giveUpAt = Date.now() + 2_000;
+    let quiet = 0;
+    while (quiet < 2 && Date.now() < giveUpAt) {
+      await new Promise((r) => setTimeout(r, 10));
+      quiet = unarrived === 0 ? quiet + 1 : 0;
+    }
   });
 }
 
@@ -63,9 +76,20 @@ const FORWARD = { code: 'BracketRight', key: ']', metaKey: true };
 beforeEach(() => {
   sessionStorage.clear();
   window.history.replaceState(null, '');
+  unarrived = 0;
+  for (const method of ['go', 'back', 'forward'] as const) {
+    const original = window.history[method].bind(window.history) as (...args: number[]) => void;
+    vi.spyOn(window.history, method).mockImplementation((...args: number[]) => {
+      unarrived++;
+      original(...args);
+    });
+  }
+  window.addEventListener('popstate', arrive);
 });
 
 afterEach(() => {
+  window.removeEventListener('popstate', arrive);
+  vi.restoreAllMocks();
   cleanup();
   document.body.innerHTML = '';
   delete (window as { __mdrDesktop?: boolean }).__mdrDesktop;
