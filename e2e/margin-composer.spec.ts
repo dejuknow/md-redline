@@ -856,9 +856,13 @@ test.describe('crowded margins, scrolling and a missing passage', () => {
     await expect(page.locator('[data-margin-card-id="s-4"]')).toBeVisible();
     await openBox(page);
     await expectInMargin(page);
-    const box = (await rectOf(page, '[data-comment-form]'))!;
-    const mark = (await rectOf(page, 'mark.selection-highlight'))!;
-    expect(Math.abs(box.y - mark.y)).toBeLessThanOrEqual(CARD_HEIGHT);
+    // No orphans, so nothing can push the box below its passage: the cards
+    // that do not fit above it go below it instead.
+    await expect(async () => {
+      const box = (await rectOf(page, '[data-comment-form]'))!;
+      const mark = (await rectOf(page, 'mark.selection-highlight'))!;
+      expect(Math.abs(box.y - mark.y)).toBeLessThanOrEqual(4);
+    }).toPass({ timeout: 3000 });
     // The four cards made room: none is under the box.
     await expect
       .poll(() =>

@@ -185,7 +185,7 @@ describe('resolveCollisions', () => {
       assertNoOverlap(entries, tops);
     });
 
-    it('stacks from the floor when the cards cannot fit above the pin', () => {
+    it('moves the cards that cannot fit above the pin below it', () => {
       const entries = [
         entry('o', null, 100),
         entry('a', 120, 120),
@@ -194,8 +194,45 @@ describe('resolveCollisions', () => {
       ];
       const tops = resolveCollisions(entries, null, 8, opts);
       expect(tops.get('o')).toBe(0);
-      expect(tops.get('a')).toBe(108);
-      expect(tops.get(COMPOSER_SLOT_ID)).toBe(100 + 8 + 2 * (120 + 8));
+      // Neither card fits between the orphan floor (108) and the pin (130).
+      expect(tops.get(COMPOSER_SLOT_ID)).toBe(130);
+      expect(tops.get('a')).toBe(130 + 160 + 8);
+      expect(tops.get('b')).toBe(130 + 160 + 8 + 120 + 8);
+      assertNoOverlap(entries, tops);
+    });
+
+    it('keeps the slot at its anchor when four cards crowd in just above it', () => {
+      const entries = [
+        entry('a', 100, 120),
+        entry('b', 110, 120),
+        entry('c', 120, 120),
+        entry('d', 130, 120),
+        entry('z', 600, 120),
+        entry(COMPOSER_SLOT_ID, 150, 160),
+      ];
+      const tops = resolveCollisions(entries, null, 8, opts);
+      expect(tops.get(COMPOSER_SLOT_ID)).toBe(150);
+      // One card fits between the top and the pin; it lifts to clear the slot.
+      expect(tops.get('a')).toBe(150 - 8 - 120);
+      // The rest go below in their original order, ahead of the later card.
+      expect(tops.get('b')).toBe(150 + 160 + 8);
+      expect(tops.get('c')).toBe(tops.get('b')! + 128);
+      expect(tops.get('d')).toBe(tops.get('c')! + 128);
+      expect(tops.get('z')).toBe(Math.max(600, tops.get('d')! + 128));
+      assertNoOverlap(entries, tops);
+    });
+
+    it('pins at the orphan floor and sends every card above it below', () => {
+      const entries = [
+        entry('o', null, 200),
+        entry('a', 50, 100),
+        entry(COMPOSER_SLOT_ID, 60, 160),
+        entry('b', 300, 100),
+      ];
+      const tops = resolveCollisions(entries, null, 8, opts);
+      expect(tops.get(COMPOSER_SLOT_ID)).toBe(208);
+      expect(tops.get('a')).toBe(208 + 160 + 8);
+      expect(tops.get('b')).toBe(tops.get('a')! + 108);
       assertNoOverlap(entries, tops);
     });
 

@@ -1487,12 +1487,15 @@ so the slot never shares a namespace with comments: the measurement keeps the
 selection out of the comment map, and while the slot is in the layout every
 comment entry is keyed `c:<id>` (`commentLayoutId`) and the slot
 `slot:composer`. A comment whose id is `composer` is a card like any other.
-While the form is open the slot is the pinned entry, even over an active comment
-(which keeps its highlight but yields the pin), it comes first among entries at
-the same anchor, and the cards above it may be lifted past `MAX_LIFT` to keep
-it at its passage. It never covers the orphan stack: when the cards above
-cannot all fit, they stack from the orphans' floor and the slot sits right
-below them. With no mark to measure (the selection could not be painted, or a
+While the form is open the slot is the pinned entry, even over an active
+comment (which keeps its highlight but yields the pin), it comes first among
+entries at the same anchor, and the cards above it may be lifted past
+`MAX_LIFT` to keep it at its passage. It always sits at its anchor, or at the
+orphans' floor when its anchor is above that (it never covers the orphan
+stack): the cards anchored above it keep their place only while they fit
+between the floor and the slot, and from the first one that does not, they go
+below the slot in their original order, ahead of the cards anchored below it.
+With no mark to measure (the selection could not be painted, or a
 file change took it away) the slot keeps its last measured anchor; a form that
 opens without one uses the selection's position at open time. It never goes to
 the orphan stack. A resumed draft's card is hidden while it is open, so its
@@ -2391,7 +2394,8 @@ accent:
   anchor (`src/lib/margin-layout.ts`); past the cap the active card shifts
   down by the residual instead of lifting other cards further. While the
   comment box is open in the margin its slot takes the pin instead, without
-  the cap (see Comment box in the margin). Comments
+  the cap, and cards that cannot fit above it go below it rather than
+  pushing it down (see Comment box in the margin). Comments
   whose anchor text can't be found in the document (orphans) stack in a
   block at the top of the rail, above the
   anchored cards.
