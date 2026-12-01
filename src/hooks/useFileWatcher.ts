@@ -57,11 +57,24 @@ export function useFileWatcher({
     let closed = false;
     es.addEventListener('change', (e) => {
       changes++;
+      let event: { content: string; mtime?: number; path?: unknown };
       try {
-        const { content, mtime, path } = JSON.parse(e.data);
-        callbackRef.current(content, mtime, typeof path === 'string' ? path : filePath);
+        event = JSON.parse(e.data);
       } catch {
-        // Ignore malformed events
+        return; // a malformed event
+      }
+      if (typeof event?.content !== 'string') return;
+      // Outside the parse's try: a failure applying the change used to be
+      // swallowed as if the event were malformed, leaving the tab stale with
+      // nothing to show why.
+      try {
+        callbackRef.current(
+          event.content,
+          event.mtime,
+          typeof event.path === 'string' ? event.path : filePath,
+        );
+      } catch (err) {
+        console.error('[file watcher] applying an external change failed:', err);
       }
     });
 

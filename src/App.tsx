@@ -1099,6 +1099,12 @@ export default function App() {
   // first, dropping its corrected timestamps until some later event happened to
   // re-trigger it.
   const backfillTimersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  // Paths whose backfill PUT is out. With the timers above, what a catch-up
+  // read waits out: read in between, it would get the file without the
+  // stamps the tab already holds and put that back in the tab.
+  const backfillInFlightRef = useRef(new Set<string>());
+  const backfillBusy = (path: string) =>
+    backfillTimersRef.current.has(path) || backfillInFlightRef.current.has(path);
   useEffect(
     () => () => {
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
@@ -1138,6 +1144,7 @@ export default function App() {
           // it prevents is a PUT of pre-close content, with a pre-close
           // expectedMtime, for a file the reader has already put away.
           if (!getTabSnapshot(path)) return;
+          backfillInFlightRef.current.add(path);
           try {
             const res = await fetch('/api/file', {
               method: 'PUT',
@@ -1159,6 +1166,8 @@ export default function App() {
             // 409s are expected and benign here (see above) — ignore.
           } catch {
             // Network errors: the next SSE event will re-trigger the backfill.
+          } finally {
+            backfillInFlightRef.current.delete(path);
           }
         }, BACKFILL_WRITE_DELAY_MS),
       );
@@ -3082,9 +3091,16 @@ export default function App() {
     );
   }, [activeCommentId, activeFilePath, comments, markRepliesRead]);
 
+  // How many external changes each path has taken in, so a catch-up read
+  // that answers after a newer change from the watcher can tell it is stale.
+  const externalChangeSeqRef = useRef(new Map<string, number>());
+  const bumpExternalChangeSeq = (path: string) =>
+    externalChangeSeqRef.current.set(path, (externalChangeSeqRef.current.get(path) ?? 0) + 1);
+
   // File watcher — live reload from server SSE (Feature 8: detect status transitions)
   const onExternalChange = useCallback(
     (content: string, mtime: number | undefined, path: string) => {
+      bumpExternalChangeSeq(path);
       // The event names the file it was raised for, which is not necessarily
       // the active tab by the time it lands: the callback is re-pointed on
       // every render while the EventSource is only closed in an effect
@@ -3234,11 +3250,14 @@ export default function App() {
   // newer change arrived, so an older read never lands over it.
   const onWatcherReconnect = useCallback(
     (path: string, isCurrent: () => boolean) => {
+      // A focus catch-up that answered first has newer text than this read.
+      const seq = externalChangeSeqRef.current.get(path) ?? 0;
       // After this tab's own writes land, for the reason given at readSettled.
       readSettled(path)
         .then((read) => (read?.res.ok ? read.data : null))
         .then((data) => {
           if (typeof data?.content !== 'string' || !isCurrent()) return;
+          if ((externalChangeSeqRef.current.get(path) ?? 0) !== seq) return;
           if (data.content === rawMarkdownRef.current) return;
           if (getTabSnapshot(path)?.dirty === true) {
             reportAgentFileChange(path, rawMarkdownRef.current, data.content);
@@ -3278,6 +3297,7 @@ export default function App() {
     const params = paths.map((p) => `path=${encodeURIComponent(p)}`).join('&');
     const es = new EventSource(`/api/watch?${params}`);
     const applyChange = (content: string, path: string, mtime: number | undefined) => {
+      bumpExternalChangeSeq(path);
       const snapshot = getTabSnapshot(path);
       // Skip dirty background tabs. The user has unsaved local edits we'd
       // otherwise overwrite (in memory AND on disk via the backfill write
@@ -3311,12 +3331,20 @@ export default function App() {
     };
     const changesByPath = new Map<string, number>();
     es.addEventListener('change', (e) => {
+      let event: { content: string; path: string; mtime?: number };
       try {
-        const { content, path, mtime } = JSON.parse(e.data);
-        changesByPath.set(path, (changesByPath.get(path) ?? 0) + 1);
-        applyChange(content, path, mtime);
+        event = JSON.parse(e.data);
       } catch {
-        // ignore malformed events
+        return; // a malformed event
+      }
+      if (typeof event?.content !== 'string' || typeof event.path !== 'string') return;
+      changesByPath.set(event.path, (changesByPath.get(event.path) ?? 0) + 1);
+      // Kept apart from the parse, so a failure applying the change is
+      // reported instead of passing for a malformed event.
+      try {
+        applyChange(event.content, event.path, event.mtime);
+      } catch (err) {
+        console.error('[file watcher] applying an external change failed:', err);
       }
     });
     // A dropped connection reconnects by itself, but the server only says
@@ -3334,10 +3362,12 @@ export default function App() {
         const { path } = JSON.parse(e.data) as { path?: string };
         if (!path || !missed.delete(path)) return;
         const seen = changesByPath.get(path) ?? 0;
+        const seq = externalChangeSeqRef.current.get(path) ?? 0;
         fetch(`/api/file?path=${encodeURIComponent(path)}`)
           .then((res) => (res.ok ? res.json() : null))
           .then((data: { content?: string; mtime?: number } | null) => {
             if (closed || (changesByPath.get(path) ?? 0) !== seen) return;
+            if ((externalChangeSeqRef.current.get(path) ?? 0) !== seq) return;
             if (typeof data?.content === 'string') applyChange(data.content, path, data.mtime);
           })
           .catch(() => {});
@@ -3360,9 +3390,71 @@ export default function App() {
     updateTab,
   ]);
 
-  // When the browser tab becomes visible again, fetch the active file and
-  // route through onExternalChange so the user gets toast/blue-dot notifications
-  // for changes that happened while SSE was disconnected.
+  /**
+   * Reads the active file and takes in whatever changed on disk, the way a
+   * watcher event would. The watcher can miss a change without anyone
+   * noticing (its connection closed while the page was hidden, or it went
+   * deaf), so the page also checks at the moments the reader comes back to
+   * it: the page becoming visible, and the window gaining focus. The second
+   * matters in the desktop app, where the connection stays open while the
+   * window is hidden and the hand-off flow is "paste into the terminal, come
+   * back". The read also lets the server repair a watcher that lost the file.
+   *
+   * One read at a time: a newer one aborts the older, so coming back to a
+   * hidden window (visible, then focused) reads once. Returns the controller,
+   * so a caller can abort the read when it moves on. `reloadOnError` falls
+   * back to a reload when the read fails; only the return from hidden asks
+   * for it, so a server that is down does not reload on every click.
+   */
+  const catchUpRef = useRef<AbortController | null>(null);
+  const catchUpWithDisk = useCallback(
+    (
+      path: string,
+      { reloadOnError = false }: { reloadOnError?: boolean } = {},
+    ): AbortController => {
+      catchUpRef.current?.abort();
+      const controller = new AbortController();
+      catchUpRef.current = controller;
+      // Right after an agent's reply came in, the tab holds it stamped while
+      // the file does not yet: nothing to catch up on, and a read would
+      // put the unstamped text back.
+      if (backfillBusy(path)) return controller;
+      const seq = externalChangeSeqRef.current.get(path) ?? 0;
+      // Read once this tab's own writes to the file have landed (#270): read
+      // while one is out, the old text would come back with the old mtime,
+      // the write's answer would move the mtime forward, and the next comment
+      // would save over the write.
+      readSettled(path, { signal: controller.signal })
+        .then((read) => (read?.res.ok ? read.data : null))
+        .then((data) => {
+          if (controller.signal.aborted || typeof data?.content !== 'string') return;
+          // A change that reached the tab while this read was out is newer
+          // than what the read saw.
+          if ((externalChangeSeqRef.current.get(path) ?? 0) !== seq) return;
+          if (backfillBusy(path)) return;
+          if (data.content === rawMarkdownRef.current) return;
+          // Edits this tab could not save stay until the reader reloads on
+          // purpose: replacing them here would clear the failure a hand-off
+          // checks for. An agent's reply in the file still notifies.
+          if (getTabSnapshot(path)?.dirty === true) {
+            reportAgentFileChange(path, rawMarkdownRef.current, data.content);
+            return;
+          }
+          onExternalChangeRef.current(data.content, data.mtime, path);
+        })
+        .catch((err) => {
+          if (err instanceof DOMException && err.name === 'AbortError') return;
+          // Network error: fall back to a silent reload, unless that would
+          // replace edits the tab could not save.
+          if (reloadOnError && getTabSnapshot(path)?.dirty !== true) reloadFile();
+        });
+      return controller;
+    },
+    [readSettled, getTabSnapshot, reportAgentFileChange, reloadFile],
+  );
+
+  // When the browser tab becomes visible again, catch up on what changed
+  // while SSE was disconnected; the toast and unread marks come with it.
   const wasHiddenRef = useRef(false);
   useEffect(() => {
     if (!pageVisible) {
@@ -3371,34 +3463,25 @@ export default function App() {
     }
     if (wasHiddenRef.current && activeFilePath) {
       wasHiddenRef.current = false;
-      const controller = new AbortController();
-      // Read once this tab's own writes to the file have landed (#270): read
-      // while one is out, the old text would come back with the old mtime,
-      // the write's answer would move the mtime forward, and the next comment
-      // would save over the write.
-      readSettled(activeFilePath, { signal: controller.signal })
-        .then((read) => (read?.res.ok ? read.data : null))
-        .then((data) => {
-          if (!data?.content) return;
-          if (data.content === rawMarkdownRef.current) return;
-          // Edits this tab could not save stay until the reader reloads on
-          // purpose: replacing them here would clear the failure a hand-off
-          // checks for. An agent's reply in the file still notifies.
-          if (getTabSnapshot(activeFilePath)?.dirty === true) {
-            reportAgentFileChange(activeFilePath, rawMarkdownRef.current, data.content);
-            return;
-          }
-          onExternalChangeRef.current(data.content, data.mtime, activeFilePath);
-        })
-        .catch((err) => {
-          if (err instanceof DOMException && err.name === 'AbortError') return;
-          // Network error: fall back to a silent reload, unless that would
-          // replace edits the tab could not save.
-          if (getTabSnapshot(activeFilePath)?.dirty !== true) reloadFile();
-        });
+      const controller = catchUpWithDisk(activeFilePath, { reloadOnError: true });
       return () => controller.abort();
     }
-  }, [pageVisible, activeFilePath, reloadFile, readSettled, getTabSnapshot, reportAgentFileChange]);
+  }, [pageVisible, activeFilePath, catchUpWithDisk]);
+
+  // And when the window gains focus.
+  useEffect(() => {
+    if (!activeFilePath) return;
+    let inFlight: AbortController | null = null;
+    const onFocus = () => {
+      if (document.visibilityState !== 'visible') return;
+      inFlight = catchUpWithDisk(activeFilePath);
+    };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      inFlight?.abort();
+    };
+  }, [activeFilePath, catchUpWithDisk]);
 
   // Fetch the server's homeDir on mount so the trust prompt can show paths
   // in tilde-shortened form. Independent of the initial-file effect below
