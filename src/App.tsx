@@ -2528,16 +2528,22 @@ export default function App() {
     },
     [activeFilePath, openTab, recordNavJump, cancelPendingNav],
   );
+  // A middle click or Cmd/Ctrl-click on a link into the document on screen
+  // (`#setup`, or this file by name): there is no tab to open behind this one,
+  // and the gesture asks to keep the reader's place, so nothing moves and no
+  // jump is recorded. The toast says why and how to go there.
+  const handleSameDocumentLinkInBackground = useCallback(
+    () => showToast('That link points to this document. Click it to go there.', 'info'),
+    [showToast],
+  );
   // The same link opened in a tab behind this one (a middle click, Cmd/Ctrl-
   // click), as a browser would: the reader stays where they are, so it is no
   // jump for Back. A new tab starts at the place the link names. A tab already
-  // open keeps the reader's own place in it. A link into the document on
-  // screen has no tab to open behind it, so it goes there as a plain click
-  // does.
+  // open keeps the reader's own place in it.
   const handleLocalLinkOpenInBackground = useCallback(
     (path: string, target: LocalLinkTarget) => {
       if (path === activeFilePath) {
-        handleLocalLinkClick(path, target);
+        handleSameDocumentLinkInBackground();
         return;
       }
       const alreadyOpen = tabs.some((t) => t.filePath === path);
@@ -2546,7 +2552,7 @@ export default function App() {
       }
       void openTabInBackground(path);
     },
-    [activeFilePath, handleLocalLinkClick, openTabInBackground, tabs],
+    [activeFilePath, handleSameDocumentLinkInBackground, openTabInBackground, tabs],
   );
   // A link to a place in the document itself (`#setup`) lands as a link to
   // the file would: below the breadcrumb, by the same heading match. One that
@@ -5149,6 +5155,9 @@ export default function App() {
                                       filePath={activeFilePath ?? undefined}
                                       onLocalLinkClick={handleLocalLinkClick}
                                       onLocalLinkOpenInBackground={handleLocalLinkOpenInBackground}
+                                      onSameDocumentLinkInBackground={
+                                        handleSameDocumentLinkInBackground
+                                      }
                                       onUnsupportedLocalLink={handleUnsupportedLocalLink}
                                       hiddenCommentPrefixes={enabledHiddenCommentPrefixes}
                                     />
@@ -5176,6 +5185,9 @@ export default function App() {
                                         onLocalLinkClick={handleLocalLinkClick}
                                         onLocalLinkOpenInBackground={
                                           handleLocalLinkOpenInBackground
+                                        }
+                                        onSameDocumentLinkInBackground={
+                                          handleSameDocumentLinkInBackground
                                         }
                                         onUnsupportedLocalLink={handleUnsupportedLocalLink}
                                         onFragmentLinkClick={handleFragmentLinkClick}
