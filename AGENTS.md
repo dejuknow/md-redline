@@ -1461,7 +1461,11 @@ the floating form exactly as it was. A file with no comments counts: the
 gutter opens in the same commit as the form (`gutterHeld`), and the page skips
 its 150ms width transition for that commit (`instantGutter`), so the form is
 in the gutter's column on its first frame rather than over a column still
-animating open.
+animating open. A gutter that is already animating open when the form opens
+(`Cmd+\` showed the empty margin a moment before `Cmd+Enter`) is finished in
+the opening commit (`finishWidthTransitions` in `App.tsx`, then
+`instantGutter`): dropping the transition class alone would not stop it, since
+the property falls back to the initial `all 0s`, which still lists width.
 
 **One box, two places.** There is still one `CommentForm`, in the same place in
 the DOM, `position: fixed` and never re-parented or portaled into the rail.

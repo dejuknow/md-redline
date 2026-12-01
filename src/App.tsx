@@ -236,6 +236,30 @@ function draftDocKey(cleanMarkdown: string, html: string) {
 
 const EMPTY_ID_SET: ReadonlySet<string> = new Set();
 
+/**
+ * Finishes any width transition running on these elements (the sheet and its
+ * prose column animate together when the gutter opens or closes), so they are
+ * at their end width now. Says whether there was one. Dropping the transition
+ * class is not enough for one already running: the property falls back to the
+ * initial `all 0s`, which still lists width, so the transition runs on.
+ */
+function finishWidthTransitions(...els: Array<HTMLElement | null>): boolean {
+  let finished = false;
+  for (const el of els) {
+    for (const a of el?.getAnimations?.() ?? []) {
+      if (
+        a.playState === 'running' &&
+        'transitionProperty' in a &&
+        (a as CSSTransition).transitionProperty === 'width'
+      ) {
+        a.finish();
+        finished = true;
+      }
+    }
+  }
+  return finished;
+}
+
 export default function App() {
   // Load saved session lazily (deferred to first render, not module import time)
   const [savedSession] = useState(() => loadSession());
@@ -1412,8 +1436,10 @@ export default function App() {
     top: number | null;
   } | null>(null);
   // The page skips its width transition for the commit that opens the gutter
-  // for a box in the margin: the box is placed in the gutter's column at
-  // once, and a column still animating open would put it over the prose.
+  // for a box in the margin, or that opens the box while the gutter is still
+  // animating open: the box is placed in the gutter's column at once, and a
+  // column still animating open would put it over the prose. One already
+  // running is finished where the box opens (finishWidthTransitions).
   const [instantGutter, setInstantGutter] = useState(false);
   useEffect(() => {
     if (!instantGutter) return;
@@ -2221,7 +2247,13 @@ export default function App() {
       // This form's placement stands, and so does its pending reveal.
       if (composerPlacementRef.current?.sessionKey === draftFormKey) return;
       const margin = marginComposerEligibleRef.current;
-      if (margin && !railHasContentRef.current) setInstantGutter(true);
+      // The gutter is about to open, or is still animating open (Cmd+\ showed
+      // the empty margin a moment ago): its width ends in this commit, so the
+      // box is placed in the column it will stay in, never over the prose.
+      if (margin) {
+        const wasAnimating = finishWidthTransitions(pageRef.current, proseRef.current);
+        if (wasAnimating || !railHasContentRef.current) setInstantGutter(true);
+      }
       composerSlotCounterRef.current += 1;
       const slot = composerSlotCounterRef.current;
       composerRevealSlotRef.current = margin && !composerHandedBackRef.current ? slot : null;

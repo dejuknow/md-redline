@@ -461,6 +461,92 @@ test.describe('in the margin', () => {
     });
   }
 
+  test('opening while the empty margin is still expanding keeps the box off the prose', async ({
+    page,
+    browserName,
+  }) => {
+    // Playwright's WebKit matches the sheet's motion-safe width transition
+    // nowhere (its computed transition stays `all 0s`), so the empty margin
+    // appears at its full width at once and there is no expansion to open in.
+    test.skip(browserName === 'webkit', 'no sheet width transition in WebKit here');
+    await openDoc(page);
+    await dragSelect(page, TARGET);
+    // In script, so the box opens inside the gutter's width transition, which
+    // a round trip per key press might miss: Cmd+\ shows the empty margin,
+    // and Cmd+Enter comes once its width is seen animating.
+    const result = await page.evaluate(
+      () =>
+        new Promise<{ runningAtOpen: boolean; frames: number; overProse: string[] }>((done) => {
+          const docPage = document.querySelector<HTMLElement>('[data-doc-page]')!;
+          const prose = document.querySelector<HTMLElement>('[data-prose-column]')!;
+          const press = (key: string) =>
+            document.body.dispatchEvent(
+              new KeyboardEvent('keydown', { key, metaKey: true, bubbles: true, cancelable: true }),
+            );
+          const widening = () =>
+            [docPage, prose].some((el) =>
+              el
+                .getAnimations()
+                .some(
+                  (a) =>
+                    a.playState === 'running' &&
+                    'transitionProperty' in a &&
+                    (a as CSSTransition).transitionProperty === 'width',
+                ),
+            );
+          let runningAtOpen = false;
+          let frames = 0;
+          const overProse: string[] = [];
+          // Every frame after the open, where it paints: a ResizeObserver on
+          // the page reports after layout, and a frame is sampled in
+          // requestAnimationFrame too, in case nothing resizes.
+          let opened = 0;
+          const sample = () => {
+            if (!opened) return;
+            const formEl = document.querySelector<HTMLElement>('[data-comment-form] textarea')
+              ? document.querySelector<HTMLElement>('[data-comment-form]')
+              : null;
+            if (!formEl || getComputedStyle(formEl).visibility === 'hidden') return;
+            frames++;
+            const box = formEl.getBoundingClientRect();
+            const col = prose.getBoundingClientRect();
+            if (box.x < col.right - 1) {
+              overProse.push(`box.x ${Math.round(box.x)} < prose.right ${Math.round(col.right)}`);
+            }
+          };
+          const observer = new ResizeObserver(sample);
+          observer.observe(docPage);
+          observer.observe(prose);
+          press('\\');
+          const start = performance.now();
+          const tick = () => {
+            if (!opened && widening()) {
+              runningAtOpen = true;
+              opened = performance.now();
+              press('Enter');
+            } else if (!opened && performance.now() - start > 1000) {
+              opened = performance.now();
+              press('Enter');
+            }
+            if (opened) sample();
+            if (opened && performance.now() - opened > 400) {
+              observer.disconnect();
+              done({ runningAtOpen, frames, overProse });
+            } else {
+              requestAnimationFrame(tick);
+            }
+          };
+          requestAnimationFrame(tick);
+        }),
+    );
+    expect(result.runningAtOpen).toBe(true);
+    expect(result.frames).toBeGreaterThan(5);
+    expect(result.overProse).toEqual([]);
+    await expect(page.locator('[data-rail-empty]')).toHaveCount(0);
+    await expect(field(page)).toBeFocused();
+    await expectInMargin(page);
+  });
+
   test('types immediately after opening: pill Comment', async ({ page }) => {
     await openDoc(page);
     await dragSelect(page, TARGET);
