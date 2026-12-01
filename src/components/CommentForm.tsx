@@ -1110,8 +1110,9 @@ export function CommentForm({
           </div>
           <div data-comment-form-actions className="flex shrink-0 gap-2">
             {/* One way out, named for what it does: Cancel closes a form with
-                nothing kept yet; once there is a draft, Discard deletes it
-                (with Undo). Clicking away, Escape or a new selection keeps it. */}
+                nothing worth keeping (never typed in, or emptied again); once
+                there is text, Discard deletes the draft (with Undo). Clicking
+                away, Escape or a new selection keeps it. */}
             {onDiscard ? (
               <button
                 onClick={onDiscard}

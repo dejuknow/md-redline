@@ -5809,7 +5809,7 @@ export default function App() {
                     setAutoExpandForm(false);
                   }}
                   onDiscard={
-                    draftSession.editingId !== null
+                    draftSession.editingId !== null && draftSession.composerHasText
                       ? () => {
                           draftSession.discard(draftSession.editingId!);
                           setAutoExpandForm(false);
