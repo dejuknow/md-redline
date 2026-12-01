@@ -1,12 +1,15 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { getApiErrorMessage, readJsonResponse, type ApiErrorPayload } from '../lib/http';
 import { getParentDir, getPathBasename } from '../lib/path-utils';
 import { isBackgroundOpenClick } from '../lib/platform';
 import { AccessRequest } from './AccessRequest';
+import { ExplorerPath } from './ExplorerPath';
 
 interface BrowseResult {
   dir: string;
   parent: string | null;
+  /** The folders above `dir` the explorer may go to, outermost first. */
+  ancestors?: string[];
   directories: { name: string; path: string }[];
   files: { name: string; path: string }[];
 }
@@ -14,6 +17,17 @@ interface BrowseResult {
 type BrowseResponse = BrowseResult & ApiErrorPayload;
 
 const LOADING_INDICATOR_DELAY_MS = 300;
+
+/**
+ * Where the reader left the panel, and what had last moved it there (the
+ * folder the app pointed it at and the reveal count). The panel unmounts when
+ * hidden; on its return it opens here again unless the app has moved it since.
+ */
+export interface ExplorerMemory {
+  dir: string;
+  placement: number;
+  revealNonce: number;
+}
 
 export interface ExplorerContextMenuInfo {
   type: 'file' | 'directory' | 'blank';
@@ -25,6 +39,9 @@ export interface ExplorerContextMenuInfo {
 
 interface Props {
   initialDir?: string;
+  /** Counts every time the app points the panel at a folder, the same one
+   *  again included: each one re-browses `initialDir`. */
+  placement?: number;
   /**
    * Bumped by the app on an explicit reveal. Forces a re-browse of `initialDir`
    * even when it did not change, since the user may have navigated the panel
@@ -72,10 +89,15 @@ interface Props {
   grantNonce?: number;
   /** The folder the latest grant trusted, reported alongside grantNonce. */
   grantedDir?: string | null;
+  /** Where the panel was left, kept above it since it unmounts when hidden. */
+  memory?: () => ExplorerMemory | null;
+  /** Reports each folder the panel lists. */
+  onRemember?: (memory: ExplorerMemory) => void;
 }
 
 export function FileExplorer({
   initialDir,
+  placement = 0,
   revealNonce = 0,
   revealPath,
   revealConsumedNonce = null,
@@ -91,6 +113,8 @@ export function FileExplorer({
   trustPending,
   grantNonce = 0,
   grantedDir = null,
+  memory,
+  onRemember,
 }: Props) {
   const [data, setData] = useState<BrowseResult | null>(null);
   const [loading, setLoading] = useState(false);
@@ -130,10 +154,22 @@ export function FileExplorer({
   // retrying the start folder, which stays refused when they picked another.
   const startFolderRefusedRef = useRef(false);
 
-  const browse = useCallback(async (dir?: string, forRevealNonce?: number) => {
+  const memoryRef = useRef(memory);
+  memoryRef.current = memory;
+  const rememberRef = useRef(onRemember);
+  rememberRef.current = onRemember;
+  const placedRef = useRef({ placement, revealNonce });
+  placedRef.current = { placement, revealNonce };
+
+  // `onFail` takes over a failed listing before it shows (a remembered folder
+  // gone since, or no longer trusted).
+  const browse = useCallback(async (dir?: string, forRevealNonce?: number, onFail?: () => void) => {
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
+    // What placed the panel when this listing was asked for: a listing that
+    // lands after the app has moved the panel on is not where it was left.
+    const placed = placedRef.current;
 
     setLoading(true);
     setError(null);
@@ -156,8 +192,13 @@ export function FileExplorer({
       }
       setData(result);
       dataRevealNonceRef.current = forRevealNonce ?? null;
+      rememberRef.current?.({ dir: result.dir, ...placed });
     } catch (err) {
       if (controller.signal.aborted) return;
+      if (onFail) {
+        onFail();
+        return;
+      }
       const msg = err instanceof Error ? err.message : 'Failed to browse';
       setError(msg);
       if (err instanceof Error && err.message.startsWith('Access denied')) {
@@ -172,11 +213,23 @@ export function FileExplorer({
   }, []);
 
   useEffect(() => {
-    browse(initialDir, revealNonce);
+    // Back where the reader left the panel, unless the app moved it since
+    // (a reveal, a file opened from outside).
+    const left = memoryRef.current?.();
+    const resume =
+      left && left.placement === placement && left.revealNonce === revealNonce
+        ? left.dir
+        : undefined;
+    if (resume !== undefined) {
+      // A folder gone or refused since falls back to the one the app placed.
+      browse(resume, revealNonce, () => browse(initialDir, revealNonce));
+    } else {
+      browse(initialDir, revealNonce);
+    }
     return () => {
       abortRef.current?.abort();
     };
-  }, [browse, initialDir, revealNonce]);
+  }, [browse, initialDir, placement, revealNonce]);
 
   // Retry a refused browse when a grant lands anywhere in the app, which covers
   // the grant made from the document area's card. Gated on this panel actually
@@ -246,7 +299,26 @@ export function FileExplorer({
     error && !data && errorKind === 'access-denied' && onTrustFolder && accessDeniedDir,
   );
 
-  const dirName = getPathBasename(data?.dir || '') || data?.dir || 'Files';
+  // The folders in a folder on the path, for the menu under its arrow.
+  const listFolders = useCallback(async (dir: string) => {
+    const res = await fetch(`/api/browse?dir=${encodeURIComponent(dir)}`);
+    const result = await readJsonResponse<BrowseResponse>(res);
+    if (!res.ok || !result) throw new Error(getApiErrorMessage(res, result, 'Failed to browse'));
+    return result.directories;
+  }, []);
+
+  // The path to the folder on screen, each folder above it one click away.
+  const crumbs = useMemo(
+    () => (data ? [...(data.ancestors ?? (data.parent ? [data.parent] : [])), data.dir] : []),
+    [data],
+  );
+  const crumbLabel = useCallback(
+    (path: string) => {
+      const home = homeDir.replace(/[\\/]+$/, '');
+      return home && path === home ? '~' : getPathBasename(path) || path;
+    },
+    [homeDir],
+  );
 
   return (
     <div className="flex-1 min-h-0 flex flex-col">
@@ -275,29 +347,15 @@ export function FileExplorer({
         </div>
       )}
 
-      {/* Breadcrumb navigation */}
+      {/* The folder path */}
       {data && (
-        <div className="px-1.5 py-1 border-b border-border-subtle flex items-center gap-0.5">
-          {data.parent && (
-            <button
-              onClick={() => browse(data.parent!)}
-              className="p-1 rounded text-content-muted hover:text-content-secondary hover:bg-tint transition-colors shrink-0"
-              title="Go up"
-            >
-              <svg
-                className="w-3.5 h-3.5"
-                fill="none"
-                viewBox="0 0 24 24"
-                stroke="currentColor"
-                strokeWidth={2}
-              >
-                <path strokeLinecap="round" strokeLinejoin="round" d="M15 19l-7-7 7-7" />
-              </svg>
-            </button>
-          )}
-          <span className="text-xs text-content-secondary truncate px-1" title={data.dir}>
-            {dirName}
-          </span>
+        <div className="px-1.5 py-1 border-b border-border-subtle flex items-center">
+          <ExplorerPath
+            crumbs={crumbs}
+            label={crumbLabel}
+            onGo={(path) => browse(path)}
+            listFolders={listFolders}
+          />
         </div>
       )}
 
@@ -354,6 +412,34 @@ export function FileExplorer({
             });
           }}
         >
+          {/* Up to the folder above, first in the list */}
+          {data.parent && (
+            <button
+              onClick={() => browse(data.parent!)}
+              // No app menu for it; keep the browser's own from showing.
+              onContextMenu={(e) => e.preventDefault()}
+              title={`Go up to ${crumbLabel(data.parent)}`}
+              aria-label={`Go up to ${crumbLabel(data.parent)}`}
+              className="w-full text-left px-3 py-1.5 text-xs flex items-center gap-2 text-content-muted hover:text-content-secondary hover:bg-tint transition-colors"
+            >
+              <svg
+                className="w-3.5 h-3.5 shrink-0"
+                fill="none"
+                viewBox="0 0 24 24"
+                stroke="currentColor"
+                strokeWidth={2}
+                aria-hidden
+              >
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  d="M9 14L4 9l5-5M4 9h10a6 6 0 016 6v5"
+                />
+              </svg>
+              <span>..</span>
+            </button>
+          )}
+
           {/* Directories */}
           {data.directories.map((dir) => (
             <button

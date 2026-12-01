@@ -1131,18 +1131,25 @@ export function createAppFull(options: CreateAppOptions = {}) {
         .map((entry) => ({ name: entry.name, path: join(resolved, entry.name) }))
         .sort((a, b) => a.name.localeCompare(b.name));
 
-      const parent = dirname(resolved);
-      let parentAllowed = false;
-      try {
-        await resolveAndValidate(parent);
-        parentAllowed = true;
-      } catch {
-        /* parent outside allowed roots */
+      // The folders above this one the explorer may go to, outermost first,
+      // for its clickable path. Stops at the first one outside the allowed
+      // roots (or the filesystem root).
+      const ancestors: string[] = [];
+      for (let child = resolved, up = dirname(resolved); up !== child; ) {
+        try {
+          await resolveAndValidate(up);
+        } catch {
+          break; /* outside allowed roots */
+        }
+        ancestors.unshift(up);
+        child = up;
+        up = dirname(up);
       }
 
       return c.json({
         dir: resolved,
-        parent: parentAllowed && parent !== resolved ? parent : null,
+        parent: ancestors.at(-1) ?? null,
+        ancestors,
         directories,
         files,
       });
