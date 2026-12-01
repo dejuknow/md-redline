@@ -710,6 +710,32 @@ test.describe('Comment form placement', () => {
     const commentBox = (await form.getByRole('button', { name: 'Comment' }).boundingBox())!;
     expect(commentBox.x + commentBox.width).toBeLessThanOrEqual(formBox.x + formBox.width);
   });
+
+  test('the comment box grows for text that wraps without an input event', async ({ page }) => {
+    await openFixture(page);
+    // The box floats outside Anchored density. In the margin it is four lines
+    // tall and scrolls, so it never grows there.
+    await switchToListDensity(page);
+    await selectText(page, 'This is a test document');
+    await page.locator('[data-comment-form] button', { hasText: 'Comment' }).click();
+    const textarea = page.getByPlaceholder('Add your comment...');
+    await expect(textarea).toBeFocused();
+    await page.keyboard.insertText('which of these activity sources are');
+
+    // macOS inline predictions in WebKit draw the rest of a word after the
+    // caret, wrapping it onto a second line, and fire no input event. Setting
+    // the value directly is the nearest Chromium gets: the text wraps while
+    // React's value stays the same, so nothing that waits on it re-measures.
+    // The box used to stay one line tall with the second line clipped.
+    const clipped = await textarea.evaluate(async (el: HTMLTextAreaElement) => {
+      const oneLine = el.clientHeight;
+      el.value = `${el.value} reliable enough to act on, and which ones are hours old`;
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      return { oneLine, now: el.clientHeight, content: el.scrollHeight };
+    });
+    expect(clipped.now).toBeGreaterThan(clipped.oneLine);
+    expect(clipped.content).toBeLessThanOrEqual(clipped.now);
+  });
 });
 
 test.describe('Sidebar toggle', () => {
