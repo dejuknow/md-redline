@@ -179,7 +179,7 @@ describe('followFile', () => {
     expect(onSettled.mock.calls.length).toBeGreaterThanOrEqual(3);
   });
 
-  it('ensureCurrent repairs a watcher left on a replaced file and settles once', async () => {
+  it('ensureCurrent repairs a watcher left on a replaced file, without settling', async () => {
     const fs = fakeFs(path);
     const onSettled = vi.fn(async () => {});
     const followed = followFile(path, { onSettled, onGone: vi.fn() }, fs.deps);
@@ -188,11 +188,13 @@ describe('followFile', () => {
     fs.replace({ silent: true });
     expect(followed.ensureCurrent()).toBe(true);
     await vi.advanceTimersByTimeAsync(150);
-    expect(onSettled).toHaveBeenCalledTimes(1);
+    // The caller is reading the file itself; a broadcast here could reach a
+    // tab holding unsaved edits that read leaves alone.
+    expect(onSettled).not.toHaveBeenCalled();
 
     fs.writeInPlace();
     await vi.advanceTimersByTimeAsync(150);
-    expect(onSettled).toHaveBeenCalledTimes(2);
+    expect(onSettled).toHaveBeenCalledTimes(1);
   });
 
   it('ensureCurrent leaves a current watcher alone', async () => {

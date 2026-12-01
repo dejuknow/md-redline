@@ -914,8 +914,9 @@ export function createAppFull(options: CreateAppOptions = {}) {
       }
       // A tab reads the file when it suspects it missed a change (window
       // focus, a dropped connection). If the watcher it relies on is still
-      // bound to a file an atomic save replaced, reattach it now; any change
-      // it missed is then broadcast to every tab watching the file.
+      // bound to a file an atomic save replaced, reattach it now so later
+      // changes reach it. The read itself catches the tab up; no broadcast,
+      // which would reach a tab holding unsaved edits the read leaves alone.
       fileWatchers.get(resolved)?.followed.ensureCurrent();
       // Restart recovery: clear pending-question flags whose session no
       // longer exists, or whose ask a restore closed (#273), and answer with
@@ -1388,10 +1389,16 @@ export function createAppFull(options: CreateAppOptions = {}) {
       if (!fileWatchers.has(resolved)) {
         const clients = new Set<WritableStreamDefaultWriter>();
         let lastBroadcast: string | null = null;
+        // Set once this watcher is cleaned up. A read it started before then
+        // can answer after a new watcher for the same path took its place,
+        // and must not act on that one's state.
+        let disposed = false;
 
         const broadcastChange = async (opts?: { internal?: boolean }) => {
+          if (disposed) return;
           try {
             const watchStat = await stat(resolved);
+            if (disposed) return;
             if (watchStat.size > MAX_FILE_BYTES) {
               // Don't load gigabyte-scale files into memory on every fs
               // event. Surface the same "file_gone" channel so the client
@@ -1409,6 +1416,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
               return;
             }
             const content = await readFile(resolved, 'utf-8');
+            if (disposed) return;
             if (lastWrittenContent.get(resolved) === content) {
               noteWatch(resolved, 'skip', 'own write');
               return;
@@ -1442,7 +1450,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
               });
             }
           } catch {
-            fileGone();
+            if (!disposed) fileGone();
           }
         };
 
@@ -1461,13 +1469,18 @@ export function createAppFull(options: CreateAppOptions = {}) {
         };
 
         const cleanUpWatcher = () => {
+          if (disposed) return;
+          disposed = true;
           for (const client of clients) {
             client.close().catch(() => {});
           }
           clients.clear();
           followed.close();
-          fileWatchers.delete(resolved);
-          lastWrittenContent.delete(resolved);
+          // Only this watcher's own entry: a newer one may hold the path now.
+          if (fileWatchers.get(resolved)?.followed === followed) {
+            fileWatchers.delete(resolved);
+            lastWrittenContent.delete(resolved);
+          }
         };
 
         const followed: FollowedFile = followFile(
@@ -1538,7 +1551,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
         diskInode,
       };
     });
-    return c.json({ watchers, log: watchLog });
+    return c.json({ watchers, log: watchLog }, 200, { 'Cache-Control': 'no-store' });
   });
 
   app.get('/api/platform', (c) => {

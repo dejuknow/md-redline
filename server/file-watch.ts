@@ -23,8 +23,9 @@ export interface FollowFileDeps {
 export interface FollowedFile {
   /**
    * Reattach when the path now names a different file than the one being
-   * watched, and settle once so subscribers catch up on what the stale
-   * watcher missed. Returns whether it had to.
+   * watched, so later changes reach the watcher. It does not settle: the
+   * caller is reading the file and catches up from that. Returns whether it
+   * had to.
    */
   ensureCurrent(): boolean;
   /** The inode the watcher is bound to, for diagnostics. */
@@ -144,7 +145,6 @@ export function followFile(
       const was = watchedInode;
       if (!reattach()) return true;
       log('stale-repaired', `inode ${was} -> ${now}`);
-      schedule();
       return true;
     },
     watchedInode: () => watchedInode,

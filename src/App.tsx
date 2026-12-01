@@ -1099,6 +1099,12 @@ export default function App() {
   // first, dropping its corrected timestamps until some later event happened to
   // re-trigger it.
   const backfillTimersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  // Paths whose backfill PUT is out. With the timers above, what a catch-up
+  // read waits out: read in between, it would get the file without the
+  // stamps the tab already holds and put that back in the tab.
+  const backfillInFlightRef = useRef(new Set<string>());
+  const backfillBusy = (path: string) =>
+    backfillTimersRef.current.has(path) || backfillInFlightRef.current.has(path);
   useEffect(
     () => () => {
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
@@ -1138,6 +1144,7 @@ export default function App() {
           // it prevents is a PUT of pre-close content, with a pre-close
           // expectedMtime, for a file the reader has already put away.
           if (!getTabSnapshot(path)) return;
+          backfillInFlightRef.current.add(path);
           try {
             const res = await fetch('/api/file', {
               method: 'PUT',
@@ -1159,6 +1166,8 @@ export default function App() {
             // 409s are expected and benign here (see above) — ignore.
           } catch {
             // Network errors: the next SSE event will re-trigger the backfill.
+          } finally {
+            backfillInFlightRef.current.delete(path);
           }
         }, BACKFILL_WRITE_DELAY_MS),
       );
@@ -3241,11 +3250,14 @@ export default function App() {
   // newer change arrived, so an older read never lands over it.
   const onWatcherReconnect = useCallback(
     (path: string, isCurrent: () => boolean) => {
+      // A focus catch-up that answered first has newer text than this read.
+      const seq = externalChangeSeqRef.current.get(path) ?? 0;
       // After this tab's own writes land, for the reason given at readSettled.
       readSettled(path)
         .then((read) => (read?.res.ok ? read.data : null))
         .then((data) => {
           if (typeof data?.content !== 'string' || !isCurrent()) return;
+          if ((externalChangeSeqRef.current.get(path) ?? 0) !== seq) return;
           if (data.content === rawMarkdownRef.current) return;
           if (getTabSnapshot(path)?.dirty === true) {
             reportAgentFileChange(path, rawMarkdownRef.current, data.content);
@@ -3350,10 +3362,12 @@ export default function App() {
         const { path } = JSON.parse(e.data) as { path?: string };
         if (!path || !missed.delete(path)) return;
         const seen = changesByPath.get(path) ?? 0;
+        const seq = externalChangeSeqRef.current.get(path) ?? 0;
         fetch(`/api/file?path=${encodeURIComponent(path)}`)
           .then((res) => (res.ok ? res.json() : null))
           .then((data: { content?: string; mtime?: number } | null) => {
             if (closed || (changesByPath.get(path) ?? 0) !== seen) return;
+            if ((externalChangeSeqRef.current.get(path) ?? 0) !== seq) return;
             if (typeof data?.content === 'string') applyChange(data.content, path, data.mtime);
           })
           .catch(() => {});
@@ -3401,6 +3415,10 @@ export default function App() {
       catchUpRef.current?.abort();
       const controller = new AbortController();
       catchUpRef.current = controller;
+      // Right after an agent's reply came in, the tab holds it stamped while
+      // the file does not yet: nothing to catch up on, and a read would
+      // put the unstamped text back.
+      if (backfillBusy(path)) return controller;
       const seq = externalChangeSeqRef.current.get(path) ?? 0;
       // Read once this tab's own writes to the file have landed (#270): read
       // while one is out, the old text would come back with the old mtime,
@@ -3413,6 +3431,7 @@ export default function App() {
           // A change that reached the tab while this read was out is newer
           // than what the read saw.
           if ((externalChangeSeqRef.current.get(path) ?? 0) !== seq) return;
+          if (backfillBusy(path)) return;
           if (data.content === rawMarkdownRef.current) return;
           // Edits this tab could not save stay until the reader reloads on
           // purpose: replacing them here would clear the failure a hand-off

@@ -213,7 +213,7 @@ insertion knows about and detection does not, is what silently loses comments.
 
 **Files**
 
-- `GET /api/file?path=` — read markdown file. Also repairs the file's watcher if it is still bound to a file an atomic save replaced (`ensureCurrent`), so a change the watcher missed is broadcast to every tab watching it
+- `GET /api/file?path=` — read markdown file. Also repairs the file's watcher if it is still bound to a file an atomic save replaced (`ensureCurrent`), so later changes reach it. It does not broadcast: the read catches its caller up, and a broadcast would reach a tab holding unsaved edits that the read deliberately leaves alone
 - `PUT /api/file` — write markdown file (supports optimistic concurrency via `expectedMtime`)
 - `GET /api/files?dir=` — list markdown files in a directory
 - `GET /api/browse?dir=` — browse directory structure (files + folders)
@@ -3563,8 +3563,10 @@ Keep them when restyling or refactoring:
   change with no error to show for it, and with the setting on nothing else
   would rebuild it: the hand-off is "paste into the terminal, come back", so
   coming back is when to check. The read goes through `readSettled`, drops
-  its answer if a newer change for the path arrived meanwhile, and keeps a
-  dirty tab's edits the same way. Round counts are a
+  its answer if a newer change for the path arrived meanwhile (reconnect
+  reads check the same per-path count), keeps a dirty tab's edits the same
+  way, and is skipped while a reply-timestamp backfill for the path is
+  pending or in flight, when the file still lacks stamps the tab holds. Round counts are a
   high-water mark, so an out-of-order poll answer never makes a round look
   new again. Known limits: a take hands items
   over once, so one lost between the page and macOS (a reload inside the 3s
