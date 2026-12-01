@@ -890,6 +890,12 @@ const frames = (page: Page) =>
  * Closes the explorer and opens it again, a width transition with no scroll
  * (it moves the sheet, and its rail, over a few frames), and expects the box
  * to keep to the rail's column in every frame of both.
+ *
+ * Every width transition runs four times slower for the check, and each run
+ * lasts until they have all finished rather than for a fixed time: how many
+ * frames a 150ms transition gets depends on how busy the machine is, and a
+ * busy one (late in a full WebKit run) painted too few of them to count as a
+ * transition at all. Slower, the same check samples many more frames.
  */
 async function expectBoxFollowsExplorerToggles(page: Page, { railMoves = true } = {}) {
   const toggleExplorer = () =>
@@ -912,17 +918,37 @@ async function expectBoxFollowsExplorerToggles(page: Page, { railMoves = true } 
       });
       observer.observe(scroller);
       observer.observe(docPage);
+      const widthTransitions = () =>
+        document
+          .getAnimations()
+          .filter(
+            (a) => 'transitionProperty' in a && (a as CSSTransition).transitionProperty === 'width',
+          );
       // Clicked in script, so focus stays in the box.
       const toggle =
         document.querySelector<HTMLButtonElement>('button[aria-label="Close panel"]') ??
         document.querySelector<HTMLButtonElement>('button[title^="Show Explorer"]');
       toggle!.click();
-      return new Promise<{ offsets: number[]; pageWidths: number }>((done) =>
-        setTimeout(() => {
-          observer.disconnect();
-          done({ offsets, pageWidths: pageWidths.size });
-        }, 400),
-      );
+      return new Promise<{ offsets: number[]; pageWidths: number }>((done) => {
+        const start = performance.now();
+        let idle = 0;
+        const tick = () => {
+          const running = widthTransitions().filter((a) => a.playState === 'running');
+          // Each new transition (the page's is retargeted as the scroller
+          // narrows) is slowed in the frame it first shows up.
+          for (const a of running) if (a.playbackRate === 1) a.playbackRate = 0.25;
+          idle = running.length === 0 ? idle + 1 : 0;
+          // Settled: nothing animating for a few frames in a row (the page's
+          // transition starts a frame or two after the explorer's).
+          if ((idle >= 4 && performance.now() - start > 100) || performance.now() - start > 8000) {
+            observer.disconnect();
+            done({ offsets, pageWidths: pageWidths.size });
+          } else {
+            requestAnimationFrame(tick);
+          }
+        };
+        requestAnimationFrame(tick);
+      });
     });
   const runs: Array<{ offsets: number[]; pageWidths: number }> = [];
   // Both ways: the rail moves one way, then back.
