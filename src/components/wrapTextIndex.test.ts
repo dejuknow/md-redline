@@ -122,19 +122,31 @@ function expectSameAsUnindexed(html: string, seed: number, count: number): numbe
   return indexedCalls;
 }
 
-describe('wrapText with a shared index', () => {
-  it('paints a rendered document exactly as the full walk does', () => {
-    const html = sanitizeRenderedMarkdown(renderMarkdown(MARKDOWN, '/tmp/notes.md'));
-    for (const seed of [1, 2, 3, 4, 5]) {
-      // Most calls take the indexed path; the rest fell back after a wrap
-      // changed what the index records.
-      expect(expectSameAsUnindexed(html, seed, 80)).toBeGreaterThan(40);
-    }
-  });
+/** The two randomized comparisons below take about a second each on a laptop
+ *  and several times that on a busy CI runner, past the default 5s. */
+const RANDOMIZED_TIMEOUT_MS = 30_000;
 
-  it('matches the full walk where wraps change the top level or drop whitespace', () => {
-    for (const seed of [11, 12, 13, 14, 15, 16]) expectSameAsUnindexed(HAND_HTML, seed, 60);
-  });
+describe('wrapText with a shared index', () => {
+  it(
+    'paints a rendered document exactly as the full walk does',
+    () => {
+      const html = sanitizeRenderedMarkdown(renderMarkdown(MARKDOWN, '/tmp/notes.md'));
+      for (const seed of [1, 2, 3, 4, 5]) {
+        // Most calls take the indexed path; the rest fell back after a wrap
+        // changed what the index records.
+        expect(expectSameAsUnindexed(html, seed, 80)).toBeGreaterThan(40);
+      }
+    },
+    RANDOMIZED_TIMEOUT_MS,
+  );
+
+  it(
+    'matches the full walk where wraps change the top level or drop whitespace',
+    () => {
+      for (const seed of [11, 12, 13, 14, 15, 16]) expectSameAsUnindexed(HAND_HTML, seed, 60);
+    },
+    RANDOMIZED_TIMEOUT_MS,
+  );
 
   it('notices a wrap across top-level text that moves an empty node into its mark', () => {
     // The first wrap, inside the paragraph, builds the index. The second runs
