@@ -1,6 +1,6 @@
 # md-redline
 
-Use [README.md](./README.md) as the canonical product, usage, and feature reference.
+Use [README.md](./README.md) and [docs/guide.md](./docs/guide.md) as the canonical product, usage, and feature reference. The README is the short landing page (it is also the npm page); the guide holds the full reference.
 
 **This is the single source of truth for agent-facing docs.** CLAUDE.md contains only
 Claude-specific skill routing and points here. Do not duplicate content between the two files.
@@ -501,14 +501,14 @@ stripped from `PUT /api/preferences` because persisted roots hydrate into
 `allowedRoots` on the next launch (accepting it let a client grant itself a
 directory and read it back after a restart), and every route that lets a caller
 direct a change must use POST or PUT, the two verbs the `application/json` guard
-checks. See the README section "Reaching md-redline from another device" for the
+checks. See "Reaching md-redline from another device" in `docs/guide.md` for the
 operator-facing version.
 
 **Environment variables** that a user sets use the `MD_REDLINE_` prefix. New
 user-facing variables take the prefix.
 
 Two aliases predate the convention and still work, because both shipped and are
-documented in the README's config table: `MDR_BROWSER` for `MD_REDLINE_BROWSER`,
+documented in the config table in `docs/guide.md`: `MDR_BROWSER` for `MD_REDLINE_BROWSER`,
 and a bare `PORT` for `MD_REDLINE_PORT`. Do not remove either without a major. In
 both pairs the prefixed name wins, but only if it is non-EMPTY. Blank counts as
 unset everywhere, because a plain `??` keeps an empty string and an empty string
@@ -4414,7 +4414,7 @@ the previous tag and HEAD, then write notes matching the established pattern.
 
 ## Documentation policy
 
-- Update `README.md` first when product behavior changes.
+- Update `docs/guide.md` first when product behavior changes, and `README.md` too if it touches install, agent setup, the review table or permissions.
 - Keep this file as the single source of agent-facing docs. CLAUDE.md has only Claude-specific skill routing.
 - Do not duplicate content between AGENTS.md and CLAUDE.md.
 
