@@ -2,10 +2,10 @@ import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { bodyLimit } from 'hono/body-limit';
 import { serve } from '@hono/node-server';
-import { readFile, readdir, stat, realpath, open, unlink } from 'fs/promises';
+import { readFile, readdir, stat, lstat, realpath, open, unlink } from 'fs/promises';
 import { promises as fsPromises } from 'fs';
 import { statSync, realpathSync, readFileSync, unlinkSync } from 'fs';
-import { join, extname, resolve, dirname, isAbsolute } from 'path';
+import { join, extname, resolve, dirname, basename, isAbsolute } from 'path';
 import { platform, tmpdir } from 'os';
 import { execFile } from 'child_process';
 import { fileURLToPath, pathToFileURL } from 'url';
@@ -28,6 +28,7 @@ import { ReviewSessionStore, type PendingAsk, type PersistedStoreState } from '.
 import { deliverInlineAskReplies, registerReviewSessionRoutes } from './routes/review-sessions';
 import { BaselineStore } from './baselines';
 import { registerBaselineRoutes } from './routes/baselines';
+import { PathMissingError } from './path-missing';
 import { registerCommentDraftRoutes } from './routes/comment-drafts';
 import {
   baselinesDirPath,
@@ -127,15 +128,27 @@ function canonicalize(p: string): string {
   }
 }
 
-function normalizePathForComparison(path: string, caseInsensitive: boolean): string {
-  const normalized = path.replace(/[\\/]+/g, '/').replace(/\/+$/, '');
+// A backslash separates folders only on Windows. On macOS and Linux it is an
+// ordinary character in a name, so `/work/docs\archive` is a sibling of
+// `/work/docs`, not inside it.
+function normalizePathForComparison(
+  path: string,
+  caseInsensitive: boolean,
+  windowsSeparators: boolean,
+): string {
+  const normalized = path.replace(windowsSeparators ? /[\\/]+/g : /\/+/g, '/').replace(/\/+$/, '');
   const comparable = normalized || '/';
   return caseInsensitive ? comparable.toLowerCase() : comparable;
 }
 
-export function isPathInsideRoot(path: string, root: string, caseInsensitive = false): boolean {
-  const normalizedPath = normalizePathForComparison(path, caseInsensitive);
-  const normalizedRoot = normalizePathForComparison(root, caseInsensitive);
+export function isPathInsideRoot(
+  path: string,
+  root: string,
+  caseInsensitive = false,
+  windowsSeparators = process.platform === 'win32',
+): boolean {
+  const normalizedPath = normalizePathForComparison(path, caseInsensitive, windowsSeparators);
+  const normalizedRoot = normalizePathForComparison(root, caseInsensitive, windowsSeparators);
   if (normalizedRoot === '/') return true;
   return normalizedPath === normalizedRoot || normalizedPath.startsWith(`${normalizedRoot}/`);
 }
@@ -445,6 +458,36 @@ export function createAppFull(options: CreateAppOptions = {}) {
     });
   }
 
+  /**
+   * Where a path that does not exist would be, in canonical form: the deepest
+   * folder above it that does exist, resolved through any symlink or alias
+   * (`/tmp` for `/private/tmp`, another letter case), with the missing names
+   * after it. Null unless every missing name is plainly absent: a permission
+   * error, or a name that exists but does not resolve (a dangling symlink,
+   * which points who knows where), says nothing about where the path is.
+   */
+  async function canonicalMissingPath(path: string): Promise<string | null> {
+    const missing: string[] = [];
+    let at = path;
+    for (;;) {
+      try {
+        return join(await realpath(at), ...missing);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return null;
+      }
+      try {
+        await lstat(at);
+        return null; // there, but it does not resolve: a dangling link
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return null;
+      }
+      const up = dirname(at);
+      if (up === at) return null;
+      missing.unshift(basename(at));
+      at = up;
+    }
+  }
+
   async function resolveAndValidate(inputPath: string): Promise<string> {
     const expanded = expandHomePath(inputPath, homeDir);
     const resolved = resolve(cwd, expanded);
@@ -458,7 +501,20 @@ export function createAppFull(options: CreateAppOptions = {}) {
         const realParent = await realpath(parent);
         real = join(realParent, resolved.slice(parent.length + 1));
       } catch {
-        // Parent doesn't exist either — cannot safely validate the path
+        // Parent doesn't exist either — cannot safely validate the path.
+        // When the folders really are gone and the deepest one left is
+        // inside an allowed root (a deleted folder, a removed worktree), the
+        // path is simply missing: say so, since refusing it sent the reader
+        // to an Allow card no grant could satisfy. Anything else (a folder
+        // that resolves outside the roots, a permission error, a dangling
+        // symlink) stays refused as before.
+        const missingAt = await canonicalMissingPath(resolved);
+        if (
+          missingAt !== null &&
+          allowedRoots.some((root) => isPathInsideRoot(missingAt, root, caseInsensitivePaths))
+        ) {
+          throw new PathMissingError(resolved);
+        }
         throw new Error('Access denied: cannot resolve path');
       }
     }
@@ -929,7 +985,9 @@ export function createAppFull(options: CreateAppOptions = {}) {
       if (err instanceof Error && err.message.startsWith('Access denied')) {
         return c.json({ error: err.message }, 403);
       }
-      console.error('GET /api/file failed:', err);
+      // A missing folder is an ordinary 404 (a tab left on a deleted
+      // folder reloads on every focus), not a failure worth a stack trace.
+      if (!(err instanceof PathMissingError)) console.error('GET /api/file failed:', err);
       return c.json({ error: 'File not found or not readable' }, 404);
     }
   });
@@ -1034,6 +1092,9 @@ export function createAppFull(options: CreateAppOptions = {}) {
       if (err instanceof Error && err.message.startsWith('Access denied')) {
         return c.json({ error: err.message }, 403);
       }
+      if (err instanceof PathMissingError) {
+        return c.json({ error: 'Folder not found' }, 404);
+      }
       console.error('PUT /api/file failed:', err);
       return c.json({ error: 'Failed to write file' }, 500);
     }
@@ -1083,7 +1144,9 @@ export function createAppFull(options: CreateAppOptions = {}) {
       if (err instanceof Error && err.message.startsWith('Access denied')) {
         return c.json({ error: err.message }, 403);
       }
-      console.error('GET /api/asset failed:', err);
+      // A missing folder is an ordinary 404 (a tab left on a deleted
+      // folder reloads on every focus), not a failure worth a stack trace.
+      if (!(err instanceof PathMissingError)) console.error('GET /api/asset failed:', err);
       return c.json({ error: 'File not found or not readable' }, 404);
     }
   });
@@ -1103,7 +1166,9 @@ export function createAppFull(options: CreateAppOptions = {}) {
       if (err instanceof Error && err.message.startsWith('Access denied')) {
         return c.json({ error: err.message }, 403);
       }
-      console.error('GET /api/files failed:', err);
+      // A missing folder is an ordinary 404 (a tab left on a deleted
+      // folder reloads on every focus), not a failure worth a stack trace.
+      if (!(err instanceof PathMissingError)) console.error('GET /api/files failed:', err);
       return c.json({ error: 'Directory not found' }, 404);
     }
   });
@@ -1163,7 +1228,9 @@ export function createAppFull(options: CreateAppOptions = {}) {
           403,
         );
       }
-      console.error('GET /api/browse failed:', err);
+      // A missing folder is an ordinary 404 (a tab left on a deleted
+      // folder reloads on every focus), not a failure worth a stack trace.
+      if (!(err instanceof PathMissingError)) console.error('GET /api/browse failed:', err);
       return c.json({ error: 'Directory not found or not accessible' }, 404);
     }
   });
@@ -1618,6 +1685,9 @@ export function createAppFull(options: CreateAppOptions = {}) {
       if (err instanceof Error && err.message.startsWith('Access denied')) {
         return c.json({ error: err.message }, 403);
       }
+      if (err instanceof PathMissingError) {
+        return c.json({ error: 'Folder not found' }, 404);
+      }
       console.error('POST /api/reveal failed:', err);
       return c.json({ error: 'Failed to reveal file' }, 500);
     }
@@ -1706,7 +1776,9 @@ export function createAppFull(options: CreateAppOptions = {}) {
         try {
           await checkSessionFile(p);
         } catch (err) {
-          const unresolvable = err instanceof Error && err.message.includes('cannot resolve path');
+          const unresolvable =
+            err instanceof PathMissingError ||
+            (err instanceof Error && err.message.includes('cannot resolve path'));
           const underRoot = allowedRoots.some((root) =>
             isPathInsideRoot(p, root, caseInsensitivePaths),
           );

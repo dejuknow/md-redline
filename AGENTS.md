@@ -301,7 +301,7 @@ chooses, not about every byte that can reach disk during a request.
 
 **Baselines (agent before copies)**
 
-- `POST /api/baselines` — `{ filePaths, agentName?, onlyIfMissing? }`, at most 64 paths (400 above that). With `onlyIfMissing: true`, a path whose copy the store already holds is left alone and reported in `kept` instead of being re-read; every other check still applies to it. A non-boolean `onlyIfMissing` is 400. Checks each path with the same allowed-roots rule as session creation, then stats and reads it. A path that does not exist yet (its parent does) is captured as an empty copy, so a file the agent is about to create diffs as fully added. All-or-nothing: 403 outside the roots, for a missing parent directory, or on a permission error; 400 for a malformed body or `agentName` (non-string, empty, or over 64 characters), non-`.md`, a directory, or another read error; 413 over 2 MiB (checked from the stat, before reading). Nothing is stored on any failure. 201 `{ baselines: [{ path, capturedAt, agentName?, bytes }], kept: [path] }`.
+- `POST /api/baselines` — `{ filePaths, agentName?, onlyIfMissing? }`, at most 64 paths (400 above that). With `onlyIfMissing: true`, a path whose copy the store already holds is left alone and reported in `kept` instead of being re-read; every other check still applies to it. A non-boolean `onlyIfMissing` is 400. Checks each path with the same allowed-roots rule as session creation, then stats and reads it. A path that does not exist yet (its parent does) is captured as an empty copy, so a file the agent is about to create diffs as fully added. All-or-nothing: 403 outside the roots or on a permission error; 404 for a missing parent directory under a root (`PathMissingError`); 400 for a malformed body or `agentName` (non-string, empty, or over 64 characters), non-`.md`, a directory, or another read error; 413 over 2 MiB (checked from the stat, before reading). Nothing is stored on any failure. 201 `{ baselines: [{ path, capturedAt, agentName?, bytes }], kept: [path] }`.
 - `GET /api/baselines` — metadata only, newest first. The browser polls this every 5s.
 - `GET /api/baselines/content?path=` — one full record `{ path, content, capturedAt, agentName?, bytes }`; 400 without a path or for non-`.md`, 403 outside the roots, 404 when nothing is held.
 
@@ -1195,6 +1195,28 @@ over the sheet (`variant="page"`), the explorer renders the quieter
 whenever the card is up. Three surfaces shouting the same absolute path in
 `text-danger` was the state this replaced; if a fourth surface ever needs to
 report a refused folder, give it a variant here rather than its own copy.
+
+**A missing folder is not a refusal.** `resolveAndValidate` cannot resolve a
+path whose folder does not exist, so it cannot check the real path against the
+roots directly. `canonicalMissingPath` resolves the deepest folder above it
+that does exist (through symlinks and aliases such as `/tmp` for
+`/private/tmp`) and rejoins the missing names. When every missing name is
+plainly absent (ENOENT, not a permission error or a dangling symlink) and that
+canonical path sits under an allowed root (a deleted folder, a removed
+worktree a tab was left on), it throws `PathMissingError`
+(`server/path-missing.ts`), so the tab shows its load error rather than an
+Allow card no grant could satisfy. Anything else stays `Access denied: cannot
+resolve path` (403), as before. Statuses for `PathMissingError`: 404 from
+`/api/file` (read and write), `/api/asset`, `/api/files`, `/api/browse`,
+single-path `/api/watch`, `/api/reveal`, `/api/baselines` and its content
+route; 400 with a `Not found:` message from the review-session and
+comment-draft routes, whose status rule maps anything but an `Access denied`
+error to 400 (they still answer 403 for a refused path; a 404 there would
+break `mdr_add_files`, which reads an unexpected 404 from
+`/review-sessions/:id/files` as an older server). The
+GET routes answer it without logging, since a tab on a deleted folder reloads
+on every focus. Session restore treats it as unresolvable and keeps such a
+file, which still sits under a trusted folder.
 
 **The card covers the document, it does not replace it.** It is an
 `absolute inset-0` overlay inside the viewer's relative wrapper, and the viewer

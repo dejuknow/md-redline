@@ -12,7 +12,7 @@ import {
   utimes,
   writeFile,
 } from 'fs/promises';
-import { join } from 'path';
+import { dirname, join } from 'path';
 import { tmpdir } from 'os';
 import {
   createApp,
@@ -654,8 +654,14 @@ describe('isPathInsideRoot', () => {
   });
 
   it('handles Windows separators and case-insensitive matching', () => {
-    expect(isPathInsideRoot('C:\\Work\\Docs\\Spec.md', 'c:\\work', true)).toBe(true);
-    expect(isPathInsideRoot('D:\\Work\\Docs\\Spec.md', 'c:\\work', true)).toBe(false);
+    expect(isPathInsideRoot('C:\\Work\\Docs\\Spec.md', 'c:\\work', true, true)).toBe(true);
+    expect(isPathInsideRoot('D:\\Work\\Docs\\Spec.md', 'c:\\work', true, true)).toBe(false);
+  });
+
+  it('on POSIX, a backslash is part of a name, not a separator', () => {
+    // `docs\archive` is a sibling folder of `docs` there, not inside it.
+    expect(isPathInsideRoot('/work/docs\\archive/spec.md', '/work/docs', false, false)).toBe(false);
+    expect(isPathInsideRoot('/work/docs/archive/spec.md', '/work/docs', false, false)).toBe(true);
   });
 
   it('accepts all paths when root is /', () => {
@@ -683,6 +689,87 @@ describe('/api/file', () => {
       path: docsFile,
       content: '# Alpha\n\nHello world\n',
     });
+  });
+
+  it('reports a file whose folder is gone, under an allowed root, as not found', async () => {
+    // A tab left on a deleted worktree: refusing it as outside the roots sent
+    // the reader to an Allow card no grant could satisfy.
+    const gone = join(cwdRoot, 'deleted-worktree', 'docs', 'guide.md');
+    const { response, body } = await requestJson(app, `/api/file?path=${encodeURIComponent(gone)}`);
+
+    expect(response.status).toBe(404);
+    expect(body).toEqual({ error: 'File not found or not readable' });
+  });
+
+  it('a gone folder reached through an alias of an allowed root is not found too', async () => {
+    // The roots are canonical (/private/tmp/...); a tab may hold another
+    // spelling (/tmp/...) or a symlink to the root.
+    const alias = join(dirname(cwdRoot), `alias-${Date.now()}`);
+    await symlink(cwdRoot, alias);
+    try {
+      const gone = join(alias, 'deleted-worktree', 'docs', 'guide.md');
+      const { response } = await requestJson(app, `/api/file?path=${encodeURIComponent(gone)}`);
+      expect(response.status).toBe(404);
+    } finally {
+      await rm(alias, { force: true });
+    }
+  });
+
+  it('a gone folder behind a symlink that leads outside the roots stays refused', async () => {
+    const gone = join(outsideSymlinkDir, 'deleted', 'deeper', 'guide.md');
+    const { response, body } = await requestJson(app, `/api/file?path=${encodeURIComponent(gone)}`);
+    expect(response.status).toBe(403);
+    expect(body).toEqual({ error: 'Access denied: cannot resolve path' });
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'a gone sibling folder whose name only starts like a root, with a backslash, stays refused',
+    async () => {
+      // On POSIX `<root>\\x` is a folder beside the root, not inside it.
+      const gone = `${cwdRoot}\\archive/docs/guide.md`;
+      const { response, body } = await requestJson(
+        app,
+        `/api/file?path=${encodeURIComponent(gone)}`,
+      );
+      expect(response.status).toBe(403);
+      expect(body).toEqual({ error: 'Access denied: cannot resolve path' });
+    },
+  );
+
+  it('a path through a dangling symlink stays refused: it points who knows where', async () => {
+    const dangling = join(cwdRoot, `dangling-${Date.now()}`);
+    await symlink(join(dirname(cwdRoot), `nowhere-${Date.now()}`), dangling);
+    try {
+      const gone = join(dangling, 'a', 'guide.md');
+      const { response, body } = await requestJson(
+        app,
+        `/api/file?path=${encodeURIComponent(gone)}`,
+      );
+      expect(response.status).toBe(403);
+      expect(body).toEqual({ error: 'Access denied: cannot resolve path' });
+    } finally {
+      await rm(dangling, { force: true });
+    }
+  });
+
+  it('a save into a folder that is gone is not found, not a server failure', async () => {
+    const gone = join(cwdRoot, 'deleted-worktree', 'docs', 'guide.md');
+    const { response, body } = await requestJson(app, '/api/file', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: gone, content: '# Guide\n' }),
+    });
+
+    expect(response.status).toBe(404);
+    expect(body).toEqual({ error: 'Folder not found' });
+  });
+
+  it('still refuses a missing folder outside the allowed roots, telling nothing of it', async () => {
+    const gone = join(dirname(cwdRoot), 'not-a-root-folder', 'docs', 'guide.md');
+    const { response, body } = await requestJson(app, `/api/file?path=${encodeURIComponent(gone)}`);
+
+    expect(response.status).toBe(403);
+    expect(body).toEqual({ error: 'Access denied: cannot resolve path' });
   });
 
   it('rejects tilde paths when home directory is outside allowed roots', async () => {
@@ -5699,10 +5786,10 @@ describe('baselines API', () => {
     expect(response.status).toBe(400);
   });
 
-  it('POST is 403 when the parent directory does not exist', async () => {
+  it('POST is 404 when the parent directory does not exist', async () => {
     const missing = join(cwdRoot, 'no-such-dir', 'x.md');
     const { response, body } = await post({ filePaths: [missing] });
-    expect(response.status).toBe(403);
+    expect(response.status).toBe(404);
     expect(String(body.error)).toContain(missing);
   });
 
