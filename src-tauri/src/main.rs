@@ -2,7 +2,7 @@
 // local mdr server and points a single webview window at it. All product
 // logic lives in the web app; this binary only handles window lifecycle,
 // the menus and keys browsers keep for themselves, page zoom, the mdr://
-// deep link, .md file associations, files dropped on the window, and
+// deep link, markdown file associations, files dropped on the window, and
 // delivering the agent notifications the web app words (notify.rs).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -127,7 +127,7 @@ fn change_zoom(app: &AppHandle, dir: i32) {
 /// Safari 18.2) and a
 /// modified click, which a browser would open in a new tab, go there too,
 /// except the Mac's Ctrl-click, which is the secondary click.
-/// Local `.md` links (data-mdr-local-md) and same-origin links are left for
+/// Local markdown links (data-mdr-local-md) and same-origin links are left for
 /// the SPA's own click handler.
 const EXTERNAL_LINK_SCRIPT: &str = r#"(function () {
   function openExternal(e) {
@@ -2448,7 +2448,7 @@ fn deliver(app: &AppHandle, ui_port: u16, target: Option<Target>, grant: bool) {
     });
 }
 
-/// file:// URLs come from .md file associations, mdr://open?file=... from
+/// file:// URLs come from markdown file associations, mdr://open?file=... from
 /// the CLI deep link. Both funnel into open_targets.
 fn target_from_url(url: &Url) -> Option<Target> {
     if url.scheme() == "file" {

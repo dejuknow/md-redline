@@ -16,7 +16,7 @@ window at `http://127.0.0.1:PORT`. If nothing is running it starts the stack
 by running `mdr --no-open`.
 
 All product logic lives in the web app. This crate only handles the window,
-the `mdr://` link, the `.md` file association, sending external links to
+the `mdr://` link, the markdown file association, sending external links to
 the system browser, and delivering the agent notifications the web app
 words.
 
@@ -49,7 +49,7 @@ release bundle at `src-tauri/target/release/bundle/macos/md-redline.app` (under
 builds were named `mdr.app`: quit and delete that copy first, since both
 share the `com.dejuknow.mdr` identifier and macOS may open either one.
 
-Launch the built app once so macOS registers its `mdr://` scheme and `.md`
+Launch the built app once so macOS registers its `mdr://` scheme and markdown
 file association:
 
 ```bash

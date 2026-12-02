@@ -213,14 +213,14 @@ insertion knows about and detection does not, is what silently loses comments.
 
 **Files**
 
-- `GET /api/file?path=` — read markdown file (`.md` or `.markdown`, any case; anything else is a 400 `Only markdown files (.md, .markdown) are supported`). The rule lives in `src/lib/markdown-path.ts` (`isMarkdownExtension` for the server with Node's `extname`, `isMarkdownPath` for the SPA); `bin/cli.js`, `vite.config.ts` and `src-tauri/src/main.rs` (`is_markdown_ext`) keep their own copy of the list with a pointer to it. Also repairs the file's watcher if it is still bound to a file an atomic save replaced (`ensureCurrent`), so later changes reach it. It does not broadcast: the read catches its caller up, and a broadcast would reach a tab holding unsaved edits that the read deliberately leaves alone
+- `GET /api/file?path=` — read markdown file (`.md` or `.markdown`, any case; anything else is a 400 `Only markdown files (.md, .markdown) are supported`). The rule lives in `src/lib/markdown-path.ts` (`isMarkdownExtension` for the server with Node's `extname`, `isMarkdownPath` for the SPA, `isMarkdownUrlPath` for classifying a decoded link path, where a backslash is part of the name); `vite.config.ts` imports the helper, and only `bin/cli.js` and `src-tauri/src/main.rs` (`is_markdown_ext`) keep their own copy of the list with a pointer to it. Also repairs the file's watcher if it is still bound to a file an atomic save replaced (`ensureCurrent`), so later changes reach it. It does not broadcast: the read catches its caller up, and a broadcast would reach a tab holding unsaved edits that the read deliberately leaves alone
 - `PUT /api/file` — write markdown file (supports optimistic concurrency via `expectedMtime`)
 - `GET /api/files?dir=` — list markdown files in a directory
 - `GET /api/browse?dir=` — browse directory structure (files + folders), with `parent` and `ancestors` (the allowed folders above `dir`, outermost first, stopping at the first one outside the allowed roots) and `otherFiles` (`{ name, path }`, the visible non-markdown files, sorted by name; dotfiles are left out)
 - `GET /api/asset?path=` — serve image assets (PNG, JPG, SVG, etc.)
 - `GET /api/watch?path=` — SSE stream of external file changes
 - `GET /api/diagnostics/watch` — the file watchers' state, for diagnosing a tab that missed an external change: per watched file the subscriber count and the watched vs on-disk inode, plus the last 500 watcher events (subscribe, fs event, reattach, stale repair, broadcast with client count, skip reason). Paths and counts only, never content; in memory, since the CLI and the desktop app discard the server's output
-- `POST /api/pick-file` — native file picker (macOS/Linux/Windows). A cancel (including an empty pick on Windows) is `{ cancelled: true }`; a refused pick is a 400 with the reason, which the file opener shows as an error toast after closing
+- `POST /api/pick-file` — native file picker (macOS/Linux/Windows). A cancel (including an empty pick on Windows) is `{ cancelled: true }`; a picker that cannot start (command missing or not executable, unsupported platform) is a 500 `Could not open the system file picker`; a refused pick is a 400 with the reason, which the file opener shows as an error toast after closing
 - `POST /api/pick-folder` — native folder picker
 
 These two are POST despite reading like reads. They spawn a native OS dialog and
@@ -280,7 +280,7 @@ chooses, not about every byte that can reach disk during a request.
 - `GET /api/review-sessions/:id` — get session details
 - `POST /api/review-sessions/:id/batch` — send a batch of comments to the waiting agent. When the agent is busy with the previous batch, or no `/wait` poll is parked, the batch is queued instead (`{ ok: true, queued: true }`): its ids count as sent right away, and the next `/wait` delivers it with a prompt rebuilt from `commentCounts`. Optional `commentCounts` (`{ [filePath]: n }`) keeps the per-file counts in that prompt accurate; keys outside the session's files are ignored. Optional `replyIds` (array of strings, else 400) names the reviewer replies the batch carries, one per thread being sent that has a reviewer reply last. Each entry is a reply id plus a hash of the reply text (`replyKey` in `src/lib/answered-comments.ts`), so an edited reply, which keeps its id, counts as new; the server treats entries as opaque. They are recorded, deduplicated, in the session's `sentReplyIds` next to `sentCommentIds`, and never join `commentIds`, which the agent's prompt is built from verbatim. The banner uses `sentReplyIds` to stop offering a reply that already went out.
 - `POST /api/review-sessions/:id/finish` — send final batch and close session (`{ prompt?, commentIds?, replyIds?, commentCounts? }`). A batch still queued is delivered with the finishing result, not dropped: the terminal prompt is rebuilt for the queued ids plus `commentIds`, with `commentCounts` taking precedence over the counts recorded at queue time, and replaces any `prompt` sent. With nothing queued the `prompt` passes through unchanged. `replyIds` is validated and recorded exactly as on `/batch`. Pending asks do not block finish: inline replies found in the markers are delivered to the agent first, and remaining unanswered asks close as `done_without_reply` with their markers preserved (flags cleared).
-- `POST /api/review-sessions/:id/files` — add files to an open session (`{ filePaths }`, #117). Paths go through the same checks as creating a session (`resolveReviewPaths`: canonical, allowed roots, `.md` only), at most 64 per call and 256 per session (the total is checked in `ReviewSessionStore.addFiles` on the live list, so concurrent adds can't overshoot). Records each added file's time in `fileAddedAt`. Returns `{ sessionId, filePaths, added }`; 404 for an unknown session, 409 for one that has ended. A tab showing the session opens each newly added file in the background and toasts "{author} added b.md to this review" (`useOpenAddedReviewFiles`). A file counts as added when it appears after the tab first saw the session, or, for the review the page's `?review=` link opened, when its `fileAddedAt` is after the page loaded (covers a file added before the first poll; other reviews skip this, so a long-lived tab that only now shows a review doesn't open its older additions). Each opens at most once per page, so a file the reader closed is never reopened.
+- `POST /api/review-sessions/:id/files` — add files to an open session (`{ filePaths }`, #117). Paths go through the same checks as creating a session (`resolveReviewPaths`: canonical, allowed roots, markdown files (`.md`, `.markdown`) only), at most 64 per call and 256 per session (the total is checked in `ReviewSessionStore.addFiles` on the live list, so concurrent adds can't overshoot). Records each added file's time in `fileAddedAt`. Returns `{ sessionId, filePaths, added }`; 404 for an unknown session, 409 for one that has ended. A tab showing the session opens each newly added file in the background and toasts "{author} added b.md to this review" (`useOpenAddedReviewFiles`). A file counts as added when it appears after the tab first saw the session, or, for the review the page's `?review=` link opened, when its `fileAddedAt` is after the page loaded (covers a file added before the first poll; other reviews skip this, so a long-lived tab that only now shows a review doesn't open its older additions). Each opens at most once per page, so a file the reader closed is never reopened.
 - `POST /api/review-sessions/:id/abort` — cancel session
 - `POST /api/review-sessions/:id/heartbeat` — keep session alive (each browser tab sends every 10s for sessions covering a file it has open)
 - `GET /api/review-sessions/:id/wait` — long-poll for the user-batch flow; agent blocks here until a batch or finish arrives. 409 on agent-origin sessions (use `/agent-wait`). Optional `?timeout=<seconds>` returns `{ status: 'pending' }` for re-polling clients.
@@ -2910,7 +2910,7 @@ selection when Escape closes an overlay (#100).
 `rewriteLocalUrls` (`src/markdown/rewriteLocalUrls.ts`) rewrites every link to a
 local path, relative or absolute, to `href="#"`: left as written, the browser
 resolves the path against the app's own origin and the server answers it with
-the app, so the click reloads md-redline. A link to a `.md` file carries
+the app, so the click reloads md-redline. A link to a markdown file (`.md` or `.markdown`) carries
 `data-mdr-local-md` (the absolute path) and opens it in a tab
 (`handleLocalLinkClick`). Any other local path (a script, an image, a folder)
 carries `data-mdr-local-other` and its click calls `onLocalOtherLink(path, at,
@@ -2925,7 +2925,7 @@ since sanitize allows them for the rewriter's sake. The rendered view and the
 rendered diff (`RenderedDiffView`, which renders with the document's path)
 share the click handling (`handleLocalLinkClick` in `src/lib/source-jump.ts`).
 
-A `.md` link can name a place in the file. `classifyUrl` reads an editor-style
+A markdown link can name a place in the file. `classifyUrl` reads an editor-style
 line suffix (`notes.md:120`, `notes.md:120:5`, the column ignored; this is how
 agents write file links, and without the strip `notes.md:` would read as a URL
 scheme) or a GitHub-style line fragment (`#L120`, `#L120C5`, `#L120-L130`)
@@ -4273,8 +4273,8 @@ nothing builds or tests it there yet.
   failure would be kept for a later attempt and leave the page on its
   spinner. Retry then runs `open_targets` with a bare activation.
 - The `mdr://open?file=...` link (registered via `src-tauri/Info.plist`) and
-  the `.md` file association both arrive through `RunEvent::Opened`. Only `.md`
-  is associated, because the server opens nothing else. Once the SPA is
+  the `.md` file association both arrive through `RunEvent::Opened`. Only markdown
+  files (`.md`, `.markdown`) are associated, because the server opens nothing else. Once the SPA is
   loaded, opens are delivered in place by eval'ing `window.__mdrOpenTarget`
   (see Desktop shell hooks). The script waits up to ~5s for the hook (it is
   registered once React mounts, which can be after the page has loaded) and
@@ -4291,8 +4291,8 @@ nothing builds or tests it there yet.
   ran in the page being replaced and was lost. Bare activations never
   navigate away from an open doc.
 - Dropping files on the window (Tauri's `DragDrop` window event) opens every
-  `.md` file among them in the order dropped, the first one active, through
-  `{files}`; with no `.md` file, the first folder is shown in the explorer as
+  markdown file (`.md`, `.markdown`) among them in the order dropped, the first one active, through
+  `{files}`; with no markdown file, the first folder is shown in the explorer as
   `mdr <dir>` shows it; anything else is ignored (`drop_target`). A drop is a
   user gesture like a Finder open, so it grants access the same way (each
   path, through `/api/grant-access`); an `mdr://` link still never does. When
