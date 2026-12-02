@@ -23,7 +23,7 @@
     ],
     "fileAssociations": [
       {
-        "ext": ["md"],
+        "ext": ["md", "markdown"],
         "name": "Markdown",
         "description": "Markdown document",
         "role": "Editor"

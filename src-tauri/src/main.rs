@@ -2271,12 +2271,18 @@ fn keep_on_screen(win: &WebviewWindow) -> bool {
     }
 }
 
-/// What a drop of `paths` on the window opens: every .md file, in the order
+/// Whether `ext` (no dot) names a markdown file. Kept in step with
+/// MARKDOWN_EXTENSIONS in src/lib/markdown-path.ts.
+fn is_markdown_ext(ext: &str) -> bool {
+    ["md", "markdown"].iter().any(|m| ext.eq_ignore_ascii_case(m))
+}
+
+/// What a drop of `paths` on the window opens: every markdown file, in the order
 /// dropped (the first one active), or with none, the first folder, shown in
 /// the explorer as `mdr <dir>` shows it. Anything else (an image, a .txt) is
 /// ignored, as the server would refuse it; so is a drop with nothing to open.
 fn drop_target(paths: &[PathBuf]) -> Option<Target> {
-    let is_md = |p: &Path| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("md"));
+    let is_md = |p: &Path| p.extension().and_then(|e| e.to_str()).is_some_and(is_markdown_ext);
     let files: Vec<String> = paths
         .iter()
         .filter(|p| p.is_file() && is_md(p))
@@ -2469,14 +2475,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn file_associations_are_md_only() {
-        // The server only opens .md files, so the bundle must not claim any
-        // other extension (a Finder open of one would fail).
+    fn file_associations_are_markdown_only() {
+        // The server only opens markdown files (.md, .markdown), so the bundle
+        // must not claim any other extension (a Finder open of one would fail).
         let conf: serde_json::Value =
             serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
         let assocs = conf["bundle"]["fileAssociations"].as_array().expect("file associations");
         assert_eq!(assocs.len(), 1);
-        assert_eq!(assocs[0]["ext"], serde_json::json!(["md"]));
+        assert_eq!(assocs[0]["ext"], serde_json::json!(["md", "markdown"]));
     }
 
     #[test]
@@ -2765,7 +2771,7 @@ mod tests {
     }
 
     #[test]
-    fn drop_target_opens_md_files_in_order_or_else_a_folder() {
+    fn drop_target_opens_markdown_files_in_order_or_else_a_folder() {
         let dir = std::env::temp_dir().join(format!("mdr-drop-test-{}", std::process::id()));
         let sub = dir.join("notes");
         std::fs::create_dir_all(&sub).unwrap();
@@ -2773,22 +2779,24 @@ mod tests {
         let a = dir.join("A.MD");
         let txt = dir.join("c.txt");
         let markdown = dir.join("d.markdown");
-        for f in [&b, &a, &txt, &markdown] {
+        let upper = dir.join("E.Markdown");
+        let mdx = dir.join("f.mdx");
+        for f in [&b, &a, &txt, &markdown, &upper, &mdx] {
             std::fs::write(f, "# x\n").unwrap();
         }
         let s = |p: &PathBuf| p.to_str().unwrap().to_string();
-        // Files win over folders, keep the drop's order, and only .md opens.
-        match drop_target(&[sub.clone(), b.clone(), txt.clone(), a.clone(), markdown.clone()]) {
-            Some(Target::Files(files)) => assert_eq!(files, vec![s(&b), s(&a)]),
-            _ => panic!("expected the .md files"),
+        // Files win over folders, keep the drop's order, and only markdown opens.
+        match drop_target(&[sub.clone(), b.clone(), txt.clone(), a.clone(), markdown.clone(), upper.clone(), mdx.clone()]) {
+            Some(Target::Files(files)) => assert_eq!(files, vec![s(&b), s(&a), s(&markdown), s(&upper)]),
+            _ => panic!("expected the markdown files"),
         }
-        // No .md file: the first folder is shown.
+        // No markdown file: the first folder is shown.
         match drop_target(&[txt.clone(), sub.clone(), dir.clone()]) {
             Some(Target::Dir(d)) => assert_eq!(d, s(&sub)),
             _ => panic!("expected the folder"),
         }
         // Nothing to open: ignored. A missing path is not a file.
-        assert!(drop_target(&[txt.clone(), markdown.clone()]).is_none());
+        assert!(drop_target(&[txt.clone(), mdx.clone()]).is_none());
         assert!(drop_target(&[dir.join("gone.md")]).is_none());
         assert!(drop_target(&[]).is_none());
         std::fs::remove_dir_all(&dir).unwrap();
