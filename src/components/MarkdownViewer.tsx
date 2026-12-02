@@ -91,8 +91,8 @@ interface Props {
   /** A middle click or Cmd/Ctrl-click on a link to a place in this document,
    *  which has no tab to open behind this one. */
   onSameDocumentLinkInBackground?: () => void;
-  /** A link to a local path no tab can open (a script, an image, a folder). */
-  onUnsupportedLocalLink?: (path: string) => void;
+  /** A plain click or Enter on a link to a local path no tab can open. */
+  onLocalOtherLink?: (path: string, at: { x: number; y: number }, viaKeyboard: boolean) => void;
   /** A link to a place in this document (`#setup`); returns whether it took
    *  it. The browser follows a link it does not take, or every such link
    *  without it. */
@@ -238,7 +238,7 @@ export const MarkdownViewer = memo(
       onLocalLinkClick,
       onLocalLinkOpenInBackground,
       onSameDocumentLinkInBackground,
-      onUnsupportedLocalLink,
+      onLocalOtherLink,
       onFragmentLinkClick,
       onContextMenu: onCtxMenu,
       sentCommentIds,
@@ -1042,7 +1042,7 @@ export const MarkdownViewer = memo(
           onLocalLinkClick,
           onLocalLinkOpenInBackground,
           onSameDocumentLinkInBackground,
-          onUnsupportedLocalLink,
+          onLocalOtherLink,
           onFragmentLinkClick,
         })
       ) {
@@ -1163,7 +1163,7 @@ export const MarkdownViewer = memo(
           handleLocalLinkClick(e, {
             onLocalLinkOpenInBackground,
             onSameDocumentLinkInBackground,
-            onUnsupportedLocalLink,
+            onLocalOtherLink,
           });
         }}
         onContextMenu={handleContextMenu}

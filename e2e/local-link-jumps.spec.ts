@@ -211,23 +211,38 @@ test.describe('links to a line or heading in another Markdown file', () => {
     await expectLandedOn(page, 'li', 'Item 80');
   });
 
-  test('a link to a non-Markdown local file explains instead of reloading the app', async ({
-    page,
-  }) => {
+  async function expectRevealed(page: Page, act: () => Promise<void>) {
+    const posts: unknown[] = [];
+    await page.route('**/api/reveal', async (route) => {
+      posts.push(route.request().postDataJSON());
+      await route.fulfill({ status: 200, json: { success: true } });
+    });
     await openJumps(page);
     // Survives only if the page is not reloaded.
     await page.evaluate(() => {
       (window as unknown as { __noReload?: boolean }).__noReload = true;
     });
 
-    await page.locator('.prose a', { hasText: 'A script' }).click();
+    await act();
 
-    await expect(page.getByRole('status').filter({ hasText: "can't open tool.sh" })).toBeVisible({
-      timeout: 5_000,
-    });
+    await expect.poll(() => posts).toEqual([{ path: resolve(dirname(JUMPS), 'tool.sh') }]);
     expect(
       await page.evaluate(() => (window as unknown as { __noReload?: boolean }).__noReload),
     ).toBe(true);
+    await expect(page.getByRole('status').filter({ hasText: /Could not/ })).toHaveCount(0);
     await expect(page.locator('.prose h1', { hasText: 'Jump links' })).toBeVisible();
+  }
+
+  test('a link to a non-Markdown local file reveals it instead of reloading the app', async ({
+    page,
+  }) => {
+    await expectRevealed(page, () => page.locator('.prose a', { hasText: 'A script' }).click());
+  });
+
+  test('Enter on a focused non-Markdown link reveals it', async ({ page }) => {
+    await expectRevealed(page, async () => {
+      await page.locator('.prose a', { hasText: 'A script' }).focus();
+      await page.keyboard.press('Enter');
+    });
   });
 });

@@ -2963,15 +2963,6 @@ export default function App() {
     scrollRenderedToBlock,
   ]);
 
-  const handleUnsupportedLocalLink = useCallback(
-    (path: string) =>
-      showToast(
-        `md-redline opens .md files only, so it can't open ${getPathBasename(path) || path}.`,
-        'info',
-      ),
-    [showToast],
-  );
-
   const breadcrumbChain = useMemo(
     () => headingChain(tocHeadings, activeHeadingId),
     [tocHeadings, activeHeadingId],
@@ -5595,7 +5586,18 @@ export default function App() {
                                       onSameDocumentLinkInBackground={
                                         handleSameDocumentLinkInBackground
                                       }
-                                      onUnsupportedLocalLink={handleUnsupportedLocalLink}
+                                      onLocalOtherLink={(path, at, viaKeyboard) =>
+                                        handleOtherFileActivate(
+                                          {
+                                            type: 'other',
+                                            path,
+                                            name: getPathBasename(path) || path,
+                                            x: at.x,
+                                            y: at.y,
+                                          },
+                                          viaKeyboard,
+                                        )
+                                      }
                                       hiddenCommentPrefixes={enabledHiddenCommentPrefixes}
                                     />
                                   ) : (
@@ -5626,7 +5628,18 @@ export default function App() {
                                         onSameDocumentLinkInBackground={
                                           handleSameDocumentLinkInBackground
                                         }
-                                        onUnsupportedLocalLink={handleUnsupportedLocalLink}
+                                        onLocalOtherLink={(path, at, viaKeyboard) =>
+                                          handleOtherFileActivate(
+                                            {
+                                              type: 'other',
+                                              path,
+                                              name: getPathBasename(path) || path,
+                                              x: at.x,
+                                              y: at.y,
+                                            },
+                                            viaKeyboard,
+                                          )
+                                        }
                                         onFragmentLinkClick={handleFragmentLinkClick}
                                         onContextMenu={handleViewerContextMenuUnlessOverlay}
                                         searchQuery={showSearch ? searchQuery : undefined}

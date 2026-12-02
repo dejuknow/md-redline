@@ -295,7 +295,7 @@ interface Props {
   onLocalLinkClick?: LocalLinkHandlers['onLocalLinkClick'];
   onLocalLinkOpenInBackground?: LocalLinkHandlers['onLocalLinkOpenInBackground'];
   onSameDocumentLinkInBackground?: LocalLinkHandlers['onSameDocumentLinkInBackground'];
-  onUnsupportedLocalLink?: LocalLinkHandlers['onUnsupportedLocalLink'];
+  onLocalOtherLink?: LocalLinkHandlers['onLocalOtherLink'];
 }
 
 function escapeHtmlAttr(s: string): string {
@@ -314,7 +314,7 @@ export const RenderedDiffView = forwardRef<RenderedDiffViewHandle, Props>(functi
     onLocalLinkClick,
     onLocalLinkOpenInBackground,
     onSameDocumentLinkInBackground,
-    onUnsupportedLocalLink,
+    onLocalOtherLink,
   },
   ref,
 ) {
@@ -477,7 +477,7 @@ export const RenderedDiffView = forwardRef<RenderedDiffViewHandle, Props>(functi
           onLocalLinkClick,
           onLocalLinkOpenInBackground,
           onSameDocumentLinkInBackground,
-          onUnsupportedLocalLink,
+          onLocalOtherLink,
         })
       }
       onAuxClick={(e) => {
@@ -485,7 +485,7 @@ export const RenderedDiffView = forwardRef<RenderedDiffViewHandle, Props>(functi
         handleLocalLinkClick(e, {
           onLocalLinkOpenInBackground,
           onSameDocumentLinkInBackground,
-          onUnsupportedLocalLink,
+          onLocalOtherLink,
         });
       }}
       className="prose max-w-none prose-headings:scroll-mt-4 prose-headings:tracking-tight
