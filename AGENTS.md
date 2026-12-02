@@ -90,8 +90,8 @@ An optional MCP stdio server lets AI agents request human review and wait for fe
 - `src/components/DocStrip.tsx`: the document panel's tab row: tabs on the left; on the right the view switch, find, the View options menu (diff, copy), the comments button and Hand off
 - `src/components/DiffBar.tsx`: row under the tab strip with the change count, Show/Hide diff, diff reference label, prev/next change and Mark reviewed
 - `src/components/AccessRequest.tsx`: the folder-permission ask shown when a path is outside the allowed roots
-- `src/components/NoFileOpen.tsx`: what the page shows with no file open (the app logo, an Open file button with its shortcut, Command palette and Keyboard shortcuts buttons with theirs, the five most recent files); with no file open the strip also drops its document controls (`DocStrip`'s `hasDocument`)
-- `src/components/FileOpener.tsx`: the `Cmd+O` opener: a System file picker row, then recent files filtered by name or path (most recent first). A typed path (`/`, `~/`, `./`, `../`, a drive letter or a UNC prefix) opens directly on Enter. Otherwise every edit to the query re-selects: the first matching recent file when there is one, so Enter opens it, or the System file picker row when the query is empty or matches nothing. Arrow keys and the mouse move selection until the next edit
+- `src/components/NoFileOpen.tsx`: what the page shows with no file open (the app logo, an Open file button with its shortcut, Command palette and Keyboard shortcuts buttons with theirs, the five most recent files as borderless two-line rows: name, folder underneath, and when it was opened on the right (`timeAgo` for the last week, then a short date), which gives way to a remove × on hover or focus; a Clear link on the Recent label row); with no file open the strip also drops its document controls (`DocStrip`'s `hasDocument`)
+- `src/components/FileOpener.tsx`: the `Cmd+O` opener: a System file picker row, then recent files filtered by name or path (most recent first). A typed path (`/`, `~/`, `./`, `../`, a drive letter or a UNC prefix) opens directly on Enter. Otherwise every edit to the query re-selects: the first matching recent file when there is one, so Enter opens it, or the System file picker row when the query is empty or matches nothing. Arrow keys and the mouse move selection until the next edit. Each recent row has a remove ×, shown on the selected or hovered row, that keeps focus in the input; the Recent label row has Clear (hidden while a query filters the list) and the opener closes when it is used
 - `src/components/Tooltip.tsx`: portal-based tooltip with snappy delay + scrubbing grace period
 - `src/hooks/useComments.ts`: comment actions, handoff prompt generation, workflow logic
 - `src/hooks/useDraftSession.ts`: any number of unsent comment drafts per file: set aside on a new selection, Escape or a tab or view switch, resumed, posted, discarded and retargeted (see Unsent comment drafts); `src/hooks/useDraftStore.ts` keeps them on disk through `/api/comment-drafts`, `src/components/DraftCard.tsx` is the draft card, and `src/hooks/useCommentDrafts.ts` records which document the committed selection was made on
@@ -3985,7 +3985,7 @@ share a 140ms fade/scale enter motion via the `.overlay-backdrop-enter` and
 tabs (prev/next, new tab, close tab while one is open, reopen closed tab while one is left; their
 desktop keys show only inside the desktop app), view toggles (comments rail, file explorer, outline, raw/rendered, diff,
 inline edit mode),
-file ops (reload, open, mark reviewed, and Show in Finder for the active tab, labeled per platform as
+file ops (reload, open, mark reviewed, clear recent files while there are some, and Show in Finder for the active tab, labeled per platform as
 in the tab menu), settings, keyboard help, About md-redline (Settings on its About tab), undo (Undo delete /
 Undo diff reset, while the open file has one), all themes,
 comment bulk ops (resolve all, clear resolved, delete all, hand off to agent),
@@ -4001,6 +4001,21 @@ gated on the TOTAL comment count rather than the open count, so it still appears
 for a file whose comments are all resolved. Delete-all opens the same
 `ConfirmDialog` the rail kebab and list footer use (owned by `App`) instead of
 firing immediately.
+
+Recent files (`useRecentFiles`, saved in preferences, at most 10) can be removed
+one at a time (the × on a row in the empty page or the opener) or cleared (the
+empty page's Clear, the opener's Clear, or the palette). Every clear goes through
+App's `clearRecentWithUndo`: a toast with Undo, which puts the cleared files back
+behind any opened since (`restoreRecentFiles`). The Undo lives only on the toast,
+not the shared undo slot, because that slot is per file and taking it would drop
+a pending comment delete's undo. The opener's Clear closes the opener first,
+because toasts sit under modals. Removing a row by keyboard on the empty page
+moves focus to the row that takes its place; Clear moves it to Open file.
+
+Changes made before the saved list has loaded (a file opened at startup, as
+`mdr foo.md` does) show at once but are replayed over the loaded list and only
+then saved, so they never overwrite the history on disk. Saves go one at a time,
+newest waiting list last, so quick removes or a Clear then Undo land in order.
 
 ### Update notice
 

@@ -582,7 +582,14 @@ export default function App() {
   // re-render (that would scroll the panel a second time).
   const explorerRevealConsumedRef = useRef<number | null>(null);
   const [homeDir, setHomeDir] = useState<string>('');
-  const { recentFiles, addRecentFile, addRecentFiles, clearRecentFiles } = useRecentFiles();
+  const {
+    recentFiles,
+    addRecentFile,
+    addRecentFiles,
+    removeRecentFile,
+    clearRecentFiles,
+    restoreRecentFiles,
+  } = useRecentFiles();
   const { author, setAuthor } = useAuthor();
   const {
     settings,
@@ -781,6 +788,18 @@ export default function App() {
 
   // Toast notification state
   const { toast, showToast, dismissToast } = useToast();
+  // Clear from the empty page, the opener or the palette. Its Undo lives only
+  // on the toast: the shared undo slot is per file, and taking it here would
+  // drop a pending comment delete's undo. The opener closes first, since
+  // toasts sit under modals.
+  const clearRecentWithUndo = useCallback(() => {
+    const removed = clearRecentFiles();
+    if (removed.length === 0) return;
+    showToast('Recent files cleared.', 'info', {
+      label: 'Undo',
+      onClick: () => restoreRecentFiles(removed),
+    });
+  }, [clearRecentFiles, restoreRecentFiles, showToast]);
   const onCopyFailed = useCallback(() => showToast('Could not copy', 'error'), [showToast]);
   // One level of undo for whatever a toast last offered to undo (a delete, a
   // diff reset), so Cmd+Z and the palette can still undo it after the toast.
@@ -4679,6 +4698,14 @@ export default function App() {
         onExecute: () => revealInFinder(activeFilePath),
       });
     }
+    if (recentFiles.length > 0) {
+      cmds.push({
+        id: 'clear-recent-files',
+        label: 'Clear recent files',
+        section: 'File',
+        onExecute: clearRecentWithUndo,
+      });
+    }
     if (diffChunkCount > 0) {
       cmds.push({
         id: 'mark-reviewed',
@@ -4696,6 +4723,8 @@ export default function App() {
     activeFilePath,
     revealLabel,
     revealInFinder,
+    recentFiles.length,
+    clearRecentWithUndo,
   ]);
 
   const generalCommands = useMemo(
@@ -5500,6 +5529,8 @@ export default function App() {
                             explorerShown={explorerVisible}
                             onOpenPicker={openFilePicker}
                             onOpenRecent={handleOpenFile}
+                            onRemoveRecent={removeRecentFile}
+                            onClearRecent={clearRecentWithUndo}
                             onOpenPalette={openCommandPalette}
                             onOpenShortcuts={() => setActiveModal('shortcuts')}
                           />
@@ -5944,7 +5975,13 @@ export default function App() {
             }}
             recentFiles={recentFiles}
             activeFilePath={activeFilePath}
-            onClearRecent={clearRecentFiles}
+            onRemoveRecent={removeRecentFile}
+            // Closes first: the Undo toast sits under modals, so the
+            // opener's backdrop would cover it.
+            onClearRecent={() => {
+              setActiveModal(null);
+              clearRecentWithUndo();
+            }}
           />
 
           {/* Mermaid fullscreen modal */}
