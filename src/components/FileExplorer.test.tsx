@@ -646,15 +646,15 @@ describe('FileExplorer: other files', () => {
   }
 
   async function openGroup() {
-    const header = await screen.findByRole('button', { name: /Other files/ });
+    const header = await screen.findByRole('button', { name: /other files?$/ });
     fireEvent.click(header);
     return header;
   }
 
-  it('shows a collapsed "Other files (N)" header and no rows by default', async () => {
+  it('shows a collapsed "3 other files" line and no rows by default', async () => {
     renderOthers();
-    const header = await screen.findByRole('button', { name: /Other files/ });
-    expect(header.textContent).toContain('Other files (3)');
+    const header = await screen.findByRole('button', { name: /other files?$/ });
+    expect(header.textContent).toBe('3 other files');
     expect(header.getAttribute('aria-expanded')).toBe('false');
     for (const f of OTHERS) {
       expect(screen.queryByTitle(f.path)).toBeNull();
@@ -671,23 +671,87 @@ describe('FileExplorer: other files', () => {
     first.unmount();
 
     renderOthers();
-    const again = await screen.findByRole('button', { name: /Other files/ });
+    const again = await screen.findByRole('button', { name: /other files?$/ });
     expect(again.getAttribute('aria-expanded')).toBe('true');
+    // The label keeps the count when open; the chevron shows the state.
+    expect(again.textContent).toBe('3 other files');
     expect(await screen.findByTitle('/docs/photo.png')).toBeTruthy();
+  });
+
+  it('says "1 other file" for a single file', async () => {
+    vi.stubGlobal('fetch', mockFetchResolving(browseResult({ otherFiles: [OTHERS[0]] })));
+    renderOthers();
+    const header = await screen.findByRole('button', { name: /other files?$/ });
+    expect(header.textContent).toBe('1 other file');
+  });
+
+  it('lists the other files after every markdown file, in their own order', async () => {
+    // Names that would sort among the markdown files stay below them.
+    vi.stubGlobal(
+      'fetch',
+      mockFetchResolving(
+        browseResult({
+          otherFiles: [
+            { name: 'a-mock.png', path: '/docs/a-mock.png' },
+            { name: 'z.csv', path: '/docs/z.csv' },
+          ],
+        }),
+      ),
+    );
+    renderOthers();
+    await openGroup();
+    const order = Array.from(document.querySelectorAll('button[title^="/docs/"]')).map((b) =>
+      b.getAttribute('title'),
+    );
+    expect(order).toEqual([
+      '/docs/a.md',
+      '/docs/b.md',
+      '/docs/c.md',
+      '/docs/a-mock.png',
+      '/docs/z.csv',
+    ]);
+  });
+
+  it('scrolls the first other file into view when opened, not on a remembered open', async () => {
+    const scroll = Element.prototype.scrollIntoView as ReturnType<typeof vi.fn>;
+    const first = renderOthers();
+    const header = await screen.findByRole('button', { name: /other files?$/ });
+    scroll.mockClear();
+    fireEvent.click(header);
+    const photo = screen.getByTitle('/docs/photo.png');
+    expect(scroll.mock.contexts).toContain(photo);
+    first.unmount();
+
+    scroll.mockClear();
+    renderOthers();
+    const remembered = await screen.findByTitle('/docs/photo.png');
+    expect(scroll.mock.contexts).not.toContain(remembered);
+  });
+
+  it('reads each row with what a click does, or by name alone without a hint', async () => {
+    const first = renderOthers({ otherFileHint: 'Show in Finder' });
+    await openGroup();
+    const local = screen.getByRole('button', { name: 'data.csv, Show in Finder' });
+    expect(local.getAttribute('aria-haspopup')).toBeNull();
+    first.unmount();
+
+    renderOthers();
+    const remote = await screen.findByRole('button', { name: 'data.csv' });
+    expect(remote.getAttribute('aria-haspopup')).toBeNull();
   });
 
   it('renders no group when the folder has no other files', async () => {
     vi.stubGlobal('fetch', mockFetchResolving(browseResult({ otherFiles: [] })));
     renderOthers();
     await screen.findByTitle('/docs/a.md');
-    expect(screen.queryByText(/Other files/)).toBeNull();
+    expect(screen.queryByText(/other files?$/)).toBeNull();
   });
 
   it('renders no group when the response has no otherFiles field', async () => {
     vi.stubGlobal('fetch', mockFetchResolving(browseResult()));
     renderOthers();
     await screen.findByTitle('/docs/a.md');
-    expect(screen.queryByText(/Other files/)).toBeNull();
+    expect(screen.queryByText(/other files?$/)).toBeNull();
   });
 
   it('a click on an other file activates it and never opens a tab', async () => {
@@ -763,7 +827,7 @@ describe('FileExplorer: other files', () => {
     });
     try {
       renderOthers();
-      const header = await screen.findByRole('button', { name: /Other files/ });
+      const header = await screen.findByRole('button', { name: /other files?$/ });
       expect(header.getAttribute('aria-expanded')).toBe('false');
       fireEvent.click(header);
       expect(header.getAttribute('aria-expanded')).toBe('true');
@@ -777,7 +841,7 @@ describe('FileExplorer: other files', () => {
   it('keeps "No markdown files" when only other files exist, with the group after it', async () => {
     vi.stubGlobal('fetch', mockFetchResolving(browseResult({ files: [], otherFiles: OTHERS })));
     renderOthers();
-    const header = await screen.findByRole('button', { name: /Other files/ });
+    const header = await screen.findByRole('button', { name: /other files?$/ });
     const empty = screen.getByText('No markdown files');
     expect(empty.compareDocumentPosition(header) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });

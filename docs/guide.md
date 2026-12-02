@@ -189,7 +189,7 @@ This makes feedback:
 
 - Multi-tab editing with session persistence and tab context menus
 - File explorer, recent files, and native OS file picker
-- Other files in the explorer: images, CSVs and anything else that is not markdown sit in a collapsed **Other files** group below the folder's markdown files. Clicking one shows it in Finder (or File Explorer, or your file manager) instead of opening it. When you use md-redline from another device, clicking one opens a menu with Copy Path, Copy File Name and the reveal on the host machine. A link to a non-markdown file in a doc does the same.
+- Other files in the explorer: images, CSVs and anything else that is not markdown stay hidden behind a quiet **N other files** line below the folder's markdown files. Click the line to show them; md-redline remembers whether you left them shown. Clicking one shows it in Finder (or File Explorer, or your file manager) instead of opening it. When you use md-redline from another device, clicking one opens a menu with Copy Path, Copy File Name and the reveal on the host machine. A link to a non-markdown file in a doc does the same.
 - Find in document (`Cmd+F`) with match navigation
 - Table of contents with scroll spy
 - Command palette (`Cmd+K`), keyboard shortcuts, and settings panel (`Cmd+,`)

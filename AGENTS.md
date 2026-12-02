@@ -3492,9 +3492,16 @@ an effect, because a reveal mounts the panel in the same render that bumps the
 nonce, before any `App` effect runs.
 
 **Other files.** `/api/browse` returns `otherFiles`, and the listing ends with
-a collapsed `Other files (N)` group (open state in localStorage under
-`md-redline-explorer-other-files-open`, so it survives the panel unmounting).
-Rows are never opened as tabs. A row click calls `onActivateOtherFile(info,
+a quiet `N other files` disclosure line (a chevron, `aria-expanded`; the label
+keeps the count in both states) with the rows below it, after every markdown
+file so showing them never moves a review file. The open state lives in
+localStorage under `md-redline-explorer-other-files-open`, so it survives the
+panel unmounting; opening it by click scrolls the first row into view, a
+remembered open does not. Rows are muted, carry a type icon (image, table, code,
+text, page), and are never opened as tabs. `otherFileHint` (App passes
+`revealLabel` on a local page) is read out with the name (`data.csv, Show in
+Finder`); without it the row reads by name alone (no `aria-haspopup`, since
+`ContextMenu` has no menu roles). A row click calls `onActivateOtherFile(info,
 viaKeyboard)`, wired to `handleOtherFileActivate` in `useContextMenuItems`. On a
 local page (hostname `localhost`, `127.0.0.1`, `::1` or `[::1]`, a UI hint only;
 the server's rules are unchanged) it calls `revealInFinder` at once. On a remote

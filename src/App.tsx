@@ -5210,6 +5210,7 @@ export default function App() {
                           onClose={() => setExplorerVisible(false)}
                           onContextMenu={handleExplorerContextMenu}
                           onActivateOtherFile={handleOtherFileActivate}
+                          otherFileHint={PAGE_IS_LOCAL ? revealLabel : undefined}
                           onTrustFolder={handleTrustFolder}
                           trustPending={trustFolderPending}
                           grantNonce={grantNonce}

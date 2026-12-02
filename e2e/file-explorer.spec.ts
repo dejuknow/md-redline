@@ -432,7 +432,7 @@ test.describe('Other files', () => {
     await page.goto(`/?file=${OTHER_SPEC}`);
     await page.locator('.prose').waitFor({ timeout: 10_000 });
     await ensureExplorerVisible(page);
-    await expect(page.getByRole('button', { name: /Other files/ })).toBeVisible({
+    await expect(page.getByRole('button', { name: /other files?$/ })).toBeVisible({
       timeout: 5_000,
     });
   }
@@ -440,12 +440,12 @@ test.describe('Other files', () => {
   const rowFor = (page: Page, name: string) =>
     page.locator('[data-sidebar-panel] button.w-full', { hasText: name });
 
-  test('other files sit in a collapsed group under the markdown files', async ({ page }) => {
+  test('other files sit behind a collapsed line under the markdown files', async ({ page }) => {
     await resetTestAppState(page);
     await openOtherFolder(page);
 
-    const header = page.getByRole('button', { name: /Other files/ });
-    await expect(header).toContainText('Other files (2)');
+    const header = page.getByRole('button', { name: /other files?$/ });
+    await expect(header).toHaveText('2 other files');
     await expect(header).toHaveAttribute('aria-expanded', 'false');
     await expect(rowFor(page, 'mock.png')).toHaveCount(0);
     await expect(rowFor(page, 'data.csv')).toHaveCount(0);
@@ -464,7 +464,7 @@ test.describe('Other files', () => {
     const tabs = page.locator('[data-doc-strip] button');
     const before = await tabs.count();
 
-    await page.getByRole('button', { name: /Other files/ }).click();
+    await page.getByRole('button', { name: /other files?$/ }).click();
     await rowFor(page, 'mock.png').click();
 
     await expect.poll(() => bodies).toEqual([{ path: MOCK_PNG }]);
@@ -476,13 +476,13 @@ test.describe('Other files', () => {
     await resetTestAppState(page);
     await openOtherFolder(page);
 
-    await page.getByRole('button', { name: /Other files/ }).click();
+    await page.getByRole('button', { name: /other files?$/ }).click();
     await expect(rowFor(page, 'mock.png')).toBeVisible();
 
     await toggleExplorer(page);
     await toggleExplorer(page);
 
-    await expect(page.getByRole('button', { name: /Other files/ })).toHaveAttribute(
+    await expect(page.getByRole('button', { name: /other files?$/ })).toHaveAttribute(
       'aria-expanded',
       'true',
     );
@@ -494,7 +494,7 @@ test.describe('Other files', () => {
     const bodies = await stubReveal(page, 404);
     await openOtherFolder(page);
 
-    await page.getByRole('button', { name: /Other files/ }).click();
+    await page.getByRole('button', { name: /other files?$/ }).click();
     await rowFor(page, 'data.csv').click();
 
     await expect(
