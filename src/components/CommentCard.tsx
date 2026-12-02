@@ -15,6 +15,7 @@ import { useSettings } from '../contexts/SettingsContext';
 import { useCardDraftsApi } from '../contexts/CardDraftsContext';
 import type { CardEditorTarget } from '../hooks/useCardDrafts';
 import type { CommentCardEditorState } from '../lib/comment-editor-state';
+import { isTextClamped } from '../lib/text-clamp';
 import { timeAgo } from '../lib/time-ago';
 import { ActionButton } from './ActionButton';
 import { LinkifiedText } from './LinkifiedText';
@@ -218,7 +219,11 @@ export const CommentCard = memo(function CommentCard({
   const checkClamped = useCallback(() => {
     const el = textRef.current;
     if (!el) return;
-    const next = el.scrollHeight > el.clientHeight;
+    const next = isTextClamped(
+      el.scrollHeight,
+      el.clientHeight,
+      parseFloat(getComputedStyle(el).lineHeight),
+    );
     setIsClamped((prev) => (prev === next ? prev : next));
   }, []);
 
