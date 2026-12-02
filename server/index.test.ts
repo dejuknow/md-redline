@@ -6796,6 +6796,6 @@ describe('.markdown extension support', () => {
     const bad = join(dir, 'page.mdx');
     const rejected = await json('POST', '/api/baselines', { filePaths: [bad] });
     expect(rejected.response.status).toBe(400);
-    expect(JSON.stringify(rejected.body)).toContain(`Not a markdown file (.md, .markdown): ${bad}`);
+    expect(rejected.body).toEqual({ error: `Not a markdown file (.md, .markdown): ${bad}` });
   });
 });
