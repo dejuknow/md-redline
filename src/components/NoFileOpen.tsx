@@ -1,6 +1,8 @@
+import { useEffect, useRef } from 'react';
 import type { RecentFile } from '../hooks/useRecentFiles';
 import { getParentDir, middleTruncatePath, tildeShortenPath } from '../lib/path-utils';
 import { isApplePlatform } from '../lib/platform';
+import { timeAgo } from '../lib/time-ago';
 import { AppLogo } from './AppLogo';
 
 interface Props {
@@ -10,11 +12,28 @@ interface Props {
   explorerShown: boolean;
   onOpenPicker: () => void;
   onOpenRecent: (path: string) => void;
+  onRemoveRecent: (path: string) => void;
+  onClearRecent: () => void;
   onOpenPalette: () => void;
   onOpenShortcuts: () => void;
 }
 
 const MAX_SHOWN = 5;
+
+const WEEK_MS = 7 * 86_400_000;
+
+/** "12m ago" for the last week, then a short date ("Nov 28"). */
+function openedLabel(openedAt: string): string | null {
+  const then = new Date(openedAt);
+  if (Number.isNaN(then.getTime())) return null;
+  if (Date.now() - then.getTime() < WEEK_MS) return timeAgo(openedAt);
+  const sameYear = then.getFullYear() === new Date().getFullYear();
+  return then.toLocaleDateString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    ...(sameYear ? {} : { year: 'numeric' }),
+  });
+}
 
 const hintButtonClass =
   'h-7 px-2 inline-flex items-center gap-2 rounded-md text-[12px] text-content-muted hover:text-content hover:bg-tint transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40';
@@ -32,6 +51,8 @@ export function NoFileOpen({
   explorerShown,
   onOpenPicker,
   onOpenRecent,
+  onRemoveRecent,
+  onClearRecent,
   onOpenPalette,
   onOpenShortcuts,
 }: Props) {
@@ -39,6 +60,22 @@ export function NoFileOpen({
   const openKeys = isMac ? '⌘O' : 'Ctrl+O';
   const paletteKeys = isMac ? '⌘K' : 'Ctrl+K';
   const recent = recentFiles.slice(0, MAX_SHOWN);
+  const listRef = useRef<HTMLUListElement>(null);
+  const openButtonRef = useRef<HTMLButtonElement>(null);
+  // Removing a row unmounts the focused remove button. Focus goes to the row
+  // that takes its place (or the one above, or Open file) so the keyboard
+  // keeps its place.
+  const refocusRowRef = useRef<number | null>(null);
+  useEffect(() => {
+    const index = refocusRowRef.current;
+    if (index === null) return;
+    refocusRowRef.current = null;
+    const rows = listRef.current?.querySelectorAll<HTMLButtonElement>('[data-recent-row]');
+    const target = rows?.[Math.min(index, rows.length - 1)];
+    (
+      target ?? document.querySelector<HTMLButtonElement>('[data-testid="no-file-open-button"]')
+    )?.focus();
+  }, [recentFiles]);
 
   return (
     <div
@@ -52,6 +89,7 @@ export function NoFileOpen({
 
         <button
           type="button"
+          ref={openButtonRef}
           onClick={onOpenPicker}
           data-testid="no-file-open-button"
           title={explorerShown ? 'Or pick one from the Explorer' : undefined}
@@ -92,26 +130,83 @@ export function NoFileOpen({
 
         {recent.length > 0 && (
           <div className="mt-12 w-full">
-            <div className="px-1 mb-2 text-[11px] font-medium uppercase tracking-wide text-content-muted">
-              Recent
+            <div className="px-1 mb-1.5 flex items-baseline justify-between">
+              <span className="text-[11px] font-medium uppercase tracking-wide text-content-muted">
+                Recent
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  // The list and this button go away; Open file keeps the
+                  // keyboard's place.
+                  openButtonRef.current?.focus();
+                  onClearRecent();
+                }}
+                data-testid="no-file-open-clear-recent"
+                className="text-[11px] text-content-muted hover:text-content hover:underline underline-offset-2 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+              >
+                Clear
+              </button>
             </div>
-            <ul className="rounded-lg border border-border-subtle divide-y divide-border-subtle overflow-hidden">
-              {recent.map((file) => (
-                <li key={file.path}>
-                  <button
-                    type="button"
-                    onClick={() => onOpenRecent(file.path)}
-                    title={file.path}
-                    className="w-full min-w-0 flex items-center gap-2.5 px-3 py-2 text-left hover:bg-surface-inset transition-colors focus-visible:outline-none focus-visible:bg-surface-inset"
-                  >
-                    <FileGlyph />
-                    <span className="min-w-0 truncate text-[13px] text-content">{file.name}</span>
-                    <span className="ml-auto pl-3 shrink-0 text-[11px] text-content-muted">
-                      {middleTruncatePath(tildeShortenPath(getParentDir(file.path), homeDir), 28)}
-                    </span>
-                  </button>
-                </li>
-              ))}
+            {/* No box and no dividers: rows tint on hover, and the time
+                gives way to a remove button. */}
+            <ul ref={listRef} className="-mx-1">
+              {recent.map((file, index) => {
+                const opened = openedLabel(file.openedAt);
+                return (
+                  <li key={file.path} className="group relative">
+                    <button
+                      type="button"
+                      onClick={() => onOpenRecent(file.path)}
+                      title={file.path}
+                      data-recent-row
+                      className="w-full min-w-0 flex items-center gap-2.5 px-2 py-1.5 rounded-md text-left group-hover:bg-tint transition-colors focus-visible:outline-none focus-visible:bg-tint"
+                    >
+                      <FileGlyph />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-[13px] text-content">{file.name}</span>
+                        <span className="block truncate text-[11px] leading-4 text-content-muted">
+                          {middleTruncatePath(
+                            tildeShortenPath(getParentDir(file.path), homeDir),
+                            48,
+                          )}
+                        </span>
+                      </span>
+                      {/* Holds the row's right edge for the remove button, so
+                          the name never runs under it. */}
+                      <span className="shrink-0 min-w-6 pl-3 text-right text-[11px] text-content-muted group-hover:invisible group-focus-within:invisible">
+                        {opened}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        // Only from the keyboard (no click count): a mouse
+                        // click on a row's × leaves focus alone.
+                        if (e.detail === 0) {
+                          refocusRowRef.current = index;
+                        }
+                        onRemoveRecent(file.path);
+                      }}
+                      aria-label={`Remove ${file.name} from Recent`}
+                      title="Remove from Recent"
+                      className="absolute right-1.5 top-1/2 -translate-y-1/2 w-6 h-6 inline-flex items-center justify-center rounded text-content-muted hover:text-content hover:bg-tint opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                    >
+                      <svg
+                        className="w-3 h-3"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth={2.25}
+                        strokeLinecap="round"
+                        aria-hidden="true"
+                      >
+                        <path d="M6 6l12 12M18 6L6 18" />
+                      </svg>
+                    </button>
+                  </li>
+                );
+              })}
             </ul>
           </div>
         )}

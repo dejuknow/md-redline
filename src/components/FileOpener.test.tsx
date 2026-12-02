@@ -14,6 +14,7 @@ function setup(respond?: () => Promise<Response>) {
   const onOpenFile = vi.fn();
   const onClose = vi.fn();
   const onError = vi.fn();
+  const onRemoveRecent = vi.fn();
   const fetchMock = vi.fn<(input: RequestInfo | URL) => Promise<Response>>(
     respond ?? (async () => new Response(JSON.stringify({}), { status: 200 })),
   );
@@ -25,6 +26,7 @@ function setup(respond?: () => Promise<Response>) {
       onOpenFile={onOpenFile}
       recentFiles={RECENT}
       activeFilePath={null}
+      onRemoveRecent={onRemoveRecent}
       onClearRecent={() => {}}
       onError={onError}
     />,
@@ -36,7 +38,18 @@ function setup(respond?: () => Promise<Response>) {
     utils.container.querySelector('[data-selected="true"]')?.textContent ?? '';
   const pickerCalls = () =>
     fetchMock.mock.calls.filter(([url]) => String(url).includes('/api/pick-file')).length;
-  return { onOpenFile, onClose, onError, input, type, press, selectedText, pickerCalls };
+  return {
+    onOpenFile,
+    onClose,
+    onError,
+    onRemoveRecent,
+    utils,
+    input,
+    type,
+    press,
+    selectedText,
+    pickerCalls,
+  };
 }
 
 beforeEach(() => {
@@ -149,5 +162,42 @@ describe('FileOpener system picker errors', () => {
     expect(onError).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
     expect(onOpenFile).not.toHaveBeenCalled();
+  });
+});
+
+describe('FileOpener remove', () => {
+  it('removes a recent file without opening it', () => {
+    const { onOpenFile, onRemoveRecent, utils } = setup();
+    fireEvent.click(utils.getByRole('button', { name: 'Remove beta-notes.md from Recent' }));
+    expect(onRemoveRecent).toHaveBeenCalledWith('/docs/beta-notes.md');
+    expect(onOpenFile).not.toHaveBeenCalled();
+  });
+
+  it('keeps the selection on its file when a row above it goes', () => {
+    const { onRemoveRecent, utils, press, selectedText } = setup();
+    press('ArrowDown');
+    press('ArrowDown');
+    expect(selectedText()).toContain('beta-notes.md');
+    fireEvent.click(utils.getByRole('button', { name: 'Remove alpha-plan.md from Recent' }));
+    expect(onRemoveRecent).toHaveBeenCalledWith('/docs/alpha-plan.md');
+    utils.rerender(
+      <FileOpener
+        open
+        onClose={() => {}}
+        onOpenFile={() => {}}
+        recentFiles={RECENT.filter((f) => f.path !== '/docs/alpha-plan.md')}
+        activeFilePath={null}
+        onRemoveRecent={onRemoveRecent}
+        onClearRecent={() => {}}
+      />,
+    );
+    expect(selectedText()).toContain('beta-notes.md');
+  });
+
+  it('hides Clear while a query filters the list', () => {
+    const { utils, type } = setup();
+    expect(utils.queryByRole('button', { name: 'Clear' })).not.toBeNull();
+    type('alpha');
+    expect(utils.queryByRole('button', { name: 'Clear' })).toBeNull();
   });
 });
