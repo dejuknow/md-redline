@@ -2916,9 +2916,9 @@ the app, so the click reloads md-redline. A link to a `.md` file carries
 carries `data-mdr-local-other` and its click calls `onLocalOtherLink(path, at,
 viaKeyboard)`, which `App` routes to `handleOtherFileActivate`, the same handler
 the explorer's other-file rows use (reveal on a local page, a menu on a remote
-one). A middle or Cmd/Ctrl-click on such a link does nothing. A query-only link (`?tab=2`), one to the app root
-(`/?file=...`), and a relative link with no file to resolve it against are
-left as written. The href is classified as the browser trims it
+one). A middle or Cmd/Ctrl-click on such a link does nothing. A query-only link
+(`?tab=2`), one to the app root (`/?file=...`), and a relative link with no file
+to resolve it against are left as written. The href is classified as the browser trims it
 (`browserTrimUrl`), so ` //host/a.txt` stays an external link, and the
 `data-mdr-*` attributes raw HTML writes itself are dropped before the rewrite,
 since sanitize allows them for the rewriter's sake. The rendered view and the
