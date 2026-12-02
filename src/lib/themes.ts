@@ -7,7 +7,7 @@ export interface ThemeDef {
 export const LIGHT_THEMES: ThemeDef[] = [
   { key: 'light', label: 'Light', colors: ['#f7f7f8', '#9a2d27', '#f59e0b'] },
   { key: 'sepia', label: 'Sepia', colors: ['#faf6f1', '#8b5e3c', '#d4a04a'] },
-  { key: 'solarized', label: 'Solarized', colors: ['#fdf6e3', '#268bd2', '#b58900'] },
+  { key: 'solarized', label: 'Solarized', colors: ['#fdf6e3', '#2075b0', '#b58900'] },
   { key: 'github', label: 'GitHub', colors: ['#ffffff', '#0969da', '#bf8700'] },
 ];
 

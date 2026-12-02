@@ -3837,8 +3837,14 @@ into `Rewrite this`).
 Light: light, sepia, solarized, github. Dark: dark, nord, rose-pine, catppuccin. System follows OS.
 The default light and dark themes use cool neutral surfaces with a deep crimson accent
 (`#9a2d27` light, `#be4d45` dark) and amber comment highlights. The document viewer renders
-on a sheet via the `.doc-sheet` class (hairline border); its shadow is supplied per-theme
-through `--theme-sheet-shadow`, and the default light and dark themes set it to `none`. Rendered code blocks (`pre`) and
+on a sheet via the `.doc-sheet` class. Inside the document panel the sheet has no border,
+radius or shadow in any theme: the panel's page card is the only edge, so a theme never draws
+a second page outline inside it (there is no per-theme sheet shadow). Every theme layers its
+surfaces the same way: `--theme-frame` darkest, then
+`--theme-bg-secondary` (sidebar), then `--theme-bg` (page), with `--theme-bg-raised` for cards.
+`--theme-text-muted` holds 4.5:1 on the page, the sidebar and the frame (where inactive tabs
+sit), and `--theme-accent-text` on the page and the sidebar, in every theme
+(`server/theme-contrast.test.ts`). Rendered code blocks (`pre`) and
 raw-view fenced code use `--theme-code-text`, falling back to `--theme-text` so that a theme
 setting no value renders code at the same strength as the prose around it. No theme
 currently overrides it.
@@ -3870,9 +3876,8 @@ pair as the `var()` fallback, so a theme that sets none of them gets plugin defa
 `--theme-raw-bold-weight` is separate because the source view is 13px mono, where the
 rendered view's 780 is too heavy and its 350 body goes spindly; raw line content stays at
 400 in every theme. Counters, bullets, captions, and `.raw-blockquote` track
-`--theme-text-secondary` rather than `--theme-text-muted`: muted falls under 3.5:1 on the
-Nord, Rosé Pine, and Catppuccin backgrounds, which was tolerable when body was dimmed too
-and is not now.
+`--theme-text-secondary` rather than `--theme-text-muted`: muted is tuned for small UI
+labels at 4.5:1, and prose markers sit a step above it.
 
 Both weight rules are scoped, and the scoping is load-bearing rather than cosmetic.
 Blockquote paragraphs keep the plugin's 500 body weight: that block is italic as a whole,
@@ -3909,8 +3914,7 @@ never the crimson accent.
 
 The default dark theme's surfaces are cool neutral greys (`--theme-bg: #1f1f22`,
 `--theme-bg-secondary: #1a1a1d`), its comment highlight fill is a richer amber
-(`rgba(245, 158, 11, 0.32)`, hover `0.42`, opaque `#64481b`), and like the default light
-theme it sets no sheet shadow (`--theme-sheet-shadow: none`).
+(`rgba(245, 158, 11, 0.32)`, hover `0.42`, opaque `#64481b`).
 
 Every theme also defines `--theme-frame`, the window frame the inset panels sit on, which
 Tailwind exposes as `bg-frame` (`--color-frame`). `[data-app-root]` paints it and pads it by
