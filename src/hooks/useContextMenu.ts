@@ -3,16 +3,19 @@ import { useState, useCallback, useEffect } from 'react';
 export interface ContextMenuState {
   isOpen: boolean;
   position: { x: number; y: number };
+  /** True when opened from the keyboard, so the menu should take focus. */
+  focusFirst: boolean;
 }
 
 export function useContextMenu() {
   const [state, setState] = useState<ContextMenuState>({
     isOpen: false,
     position: { x: 0, y: 0 },
+    focusFirst: false,
   });
 
-  const open = useCallback((x: number, y: number) => {
-    setState({ isOpen: true, position: { x, y } });
+  const open = useCallback((x: number, y: number, opts?: { focusFirst?: boolean }) => {
+    setState({ isOpen: true, position: { x, y }, focusFirst: opts?.focusFirst === true });
   }, []);
 
   const close = useCallback(() => {

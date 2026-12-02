@@ -10,7 +10,7 @@ import { getParentDir, getPathBasename } from '../lib/path-utils';
 import { copyText } from '../lib/clipboard';
 
 type ContextMenuInstance = {
-  open: (x: number, y: number) => void;
+  open: (x: number, y: number, opts?: { focusFirst?: boolean }) => void;
   close: () => void;
 };
 

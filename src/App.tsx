@@ -5993,6 +5993,7 @@ export default function App() {
               items={explorerCtxMenuItems}
               position={explorerCtxMenu.position}
               onClose={explorerCtxMenu.close}
+              focusFirst={explorerCtxMenu.focusFirst}
             />
           )}
           {tabCtxMenu.isOpen && (
