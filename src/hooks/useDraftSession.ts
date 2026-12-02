@@ -630,18 +630,22 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
       if (cur.widenedFrom(sel) !== bound) return;
       const d = cur.store.get(id);
       if (!d) return;
+      // An emptied composer leaves the last typed text in the record, as
+      // onComposerChange does, so a quit meanwhile loses nothing.
       const held = composerRef.current;
+      const keep = held && isMeaningfulDraftText(held.text, held.prefillPristine) ? held : d;
       const moved = cur.store.upsert(
         {
           ...fields(d),
-          text: held?.text ?? d.text,
-          prefillPristine: held?.prefillPristine ?? d.prefillPristine,
+          text: keep.text,
+          prefillPristine: keep.prefillPristine,
           selection: toDraftSelection(sel),
           // Not waited for, unlike a retarget: the form handed the line would
-          // close on it first. The line is the same gesture on the same
-          // rendered markdown as the word, so the word's fingerprint stands
-          // until the line's is recorded, and if the file changed in between
-          // the mismatch only makes the draft ask for new text.
+          // close on it first. When the line's markdown is not recorded yet,
+          // the draft keeps the word's fingerprint and is never re-hashed.
+          // The line is the same gesture on the same rendered markdown, so
+          // they match; if the file changed between the presses, the
+          // mismatch only makes the draft ask for new text.
           docHash: cur.selectionDoc === null ? d.docHash : hashDocKey(cur.selectionDoc),
           underDiff: cur.selectionUnderDiff ?? d.underDiff,
           failed: false,
@@ -650,7 +654,11 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
       );
       composerRef.current = null;
       boundRef.current = sel;
-      setInitialDraft({ text: moved.text, prefillPristine: moved.prefillPristine, failed: false });
+      setInitialDraft({
+        text: held?.text ?? moved.text,
+        prefillPristine: held?.prefillPristine ?? moved.prefillPristine,
+        failed: false,
+      });
       bumpFormKey();
     };
 
