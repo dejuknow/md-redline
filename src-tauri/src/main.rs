@@ -588,6 +588,10 @@ fn build_app_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry
 
 #[cfg(target_os = "macos")]
 const GITHUB_URL: &str = "https://github.com/dejuknow/md-redline";
+#[cfg(target_os = "macos")]
+const ISSUE_URL: &str = "https://github.com/dejuknow/md-redline/issues/new/choose";
+#[cfg(target_os = "macos")]
+const RELEASES_URL: &str = "https://github.com/dejuknow/md-redline/releases";
 
 #[cfg(target_os = "macos")]
 const MENU_ABOUT: &str = "about";
@@ -687,8 +691,8 @@ fn menu_action(id: &str) -> Option<MenuAction> {
         MENU_NEXT_COMMENT => hook("__mdrJumpToComment(1)", false),
         MENU_PREV_COMMENT => hook("__mdrJumpToComment(-1)", false),
         MENU_HELP_GITHUB => Some(MenuAction::Open(GITHUB_URL)),
-        MENU_HELP_ISSUE => Some(MenuAction::Open("https://github.com/dejuknow/md-redline/issues/new/choose")),
-        MENU_HELP_RELEASES => Some(MenuAction::Open("https://github.com/dejuknow/md-redline/releases")),
+        MENU_HELP_ISSUE => Some(MenuAction::Open(ISSUE_URL)),
+        MENU_HELP_RELEASES => Some(MenuAction::Open(RELEASES_URL)),
         _ => {
             let n: u8 = id.strip_prefix(MENU_SELECT_TAB_PREFIX)?.parse().ok()?;
             (1..=9).contains(&n).then(|| MenuAction::Hook { js: format!("__mdrSelectTab({n})"), show: false })
@@ -797,23 +801,34 @@ fn show_about_panel(app: &AppHandle) {
     // A 256 px image, drawn as a 2x one.
     icon.setSize(NSSize::new(128.0, 128.0));
 
+    // The tagline, then the same three links as the web About section.
     let tagline = "Review markdown with comments\u{2028}your AI agent can read.";
-    let link = GITHUB_URL.trim_start_matches("https://");
-    let text = format!("{tagline}\n{link}");
+    let links = [("GitHub", GITHUB_URL), ("Report an issue", ISSUE_URL), ("Release notes", RELEASES_URL)];
+    let sep = " \u{b7} ";
+    let utf16_len = |s: &str| s.encode_utf16().count();
+    let mut text = format!("{tagline}\n");
+    let mut link_ranges = Vec::new();
+    for (i, (label, url)) in links.iter().enumerate() {
+        if i > 0 {
+            text.push_str(sep);
+        }
+        link_ranges.push((NSRange::new(utf16_len(&text), utf16_len(label)), *url));
+        text.push_str(label);
+    }
     let credits = NSMutableAttributedString::from_nsstring(&NSString::from_str(&text));
     let style = NSMutableParagraphStyle::new();
     style.setAlignment(NSTextAlignment::Center);
-    style.setParagraphSpacing(6.0);
+    style.setParagraphSpacing(8.0);
     let font = NSFont::systemFontOfSize(NSFont::smallSystemFontSize());
-    let utf16_len = |s: &str| s.encode_utf16().count();
     let all = NSRange::new(0, utf16_len(&text));
-    let link_range = NSRange::new(utf16_len(tagline) + 1, utf16_len(link));
-    let Some(url) = NSURL::URLWithString(&NSString::from_str(GITHUB_URL)) else { return };
     unsafe {
         credits.addAttribute_value_range(NSFontAttributeName, &font, all);
         credits.addAttribute_value_range(NSParagraphStyleAttributeName, &style, all);
         credits.addAttribute_value_range(NSForegroundColorAttributeName, &NSColor::secondaryLabelColor(), all);
-        credits.addAttribute_value_range(NSLinkAttributeName, &url, link_range);
+    }
+    for (range, url) in link_ranges {
+        let Some(url) = NSURL::URLWithString(&NSString::from_str(url)) else { return };
+        unsafe { credits.addAttribute_value_range(NSLinkAttributeName, &url, range) };
     }
     let credits: Retained<NSAttributedString> = credits.into_super();
 
