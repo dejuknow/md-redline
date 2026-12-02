@@ -14,7 +14,7 @@ import {
 } from 'fs/promises';
 import { dirname, join } from 'path';
 import { tmpdir } from 'os';
-import { rmSync, writeFileSync } from 'fs';
+import { readdirSync, rmSync, writeFileSync } from 'fs';
 import {
   createApp,
   createAppFull,
@@ -2235,6 +2235,12 @@ describe('/api/reveal', () => {
       expect(response.status).toBe(200);
     });
 
+    it('fails on any exit code other than 1', async () => {
+      const stub = createExecFileStub('', { failWith: { explorer: { code: 2 } } });
+      const { response } = await revealOnWindows(stub);
+      expect(response.status).toBe(500);
+    });
+
     it('fails when explorer could not be spawned', async () => {
       const stub = createExecFileStub('', { failWith: { explorer: { code: 'ENOENT' } } });
       const { response } = await revealOnWindows(stub);
@@ -2248,7 +2254,7 @@ describe('/api/reveal', () => {
     const dbusArgs = (uri: string) => [
       '--session',
       '--print-reply',
-      '--reply-timeout=2000',
+      '--reply-timeout=5000',
       '--dest=org.freedesktop.FileManager1',
       '--type=method_call',
       '/org/freedesktop/FileManager1',
@@ -2352,7 +2358,7 @@ describe('/api/reveal', () => {
         expect(stub.calls).toHaveLength(1);
         expect(stub.calls[0].file).toBe('dbus-send');
         expect(stub.calls[0].args).toEqual(dbusArgs(toFileUriExpected(docsFile)));
-        expect(stub.calls[0].options?.timeout).toBe(5000);
+        expect(stub.calls[0].options?.timeout).toBe(7000);
       },
     );
 
@@ -2391,7 +2397,7 @@ describe('/api/reveal', () => {
       expect(stub.calls[0].file).toBe('dbus-send');
       expect(stub.calls[1].file).toBe('xdg-open');
       expect(stub.calls[1].options?.timeout).toBe(5000);
-      expect(stub.calls[1].args).toEqual([docsDir]);
+      expect(stub.calls[1].args).toEqual([docsDir + '/.']);
     });
 
     it('falls back to opening the folder itself when D-Bus has no owner for a folder', async () => {
@@ -2404,7 +2410,7 @@ describe('/api/reveal', () => {
       expect(response.status).toBe(200);
       expect(stub.calls[0].file).toBe('dbus-send');
       expect(stub.calls[1].file).toBe('xdg-open');
-      expect(stub.calls[1].args).toEqual([docsDir]);
+      expect(stub.calls[1].args).toEqual([docsDir + '/.']);
     });
 
     it('falls back when dbus-send is not installed', async () => {
@@ -2429,7 +2435,7 @@ describe('/api/reveal', () => {
       expect(stub.calls[1].file).toBe('xdg-open');
     });
 
-    it('treats a late D-Bus reply as delivered and opens nothing else', async () => {
+    it('falls back to the folder when D-Bus does not reply in time', async () => {
       const stub = createExecFileStub('', {
         failWith: {
           'dbus-send': {
@@ -2440,8 +2446,49 @@ describe('/api/reveal', () => {
       });
       const { response } = await reveal('linux', stub, docsFile);
       expect(response.status).toBe(200);
-      expect(stub.calls.map((call) => call.file)).toEqual(['dbus-send']);
+      expect(stub.calls.map((call) => call.file)).toEqual(['dbus-send', 'xdg-open']);
     });
+
+    it.skipIf(process.platform === 'win32')(
+      'ignores error text in a filename when handling a D-Bus failure',
+      async () => {
+        const named = join(docsDir, 'org.freedesktop.DBus.Error.NoReply.png');
+        await writeFile(named, 'x');
+        try {
+          const stub = createExecFileStub('', {
+            failWith: { 'dbus-send': { code: 1, message: `dbus-send failed: ${named}` } },
+          });
+          const { response } = await reveal('linux', stub, named);
+          expect(response.status).toBe(200);
+          expect(stub.calls.map((call) => call.file)).toEqual(['dbus-send', 'xdg-open']);
+        } finally {
+          await rm(named, { force: true });
+        }
+      },
+    );
+
+    it.skipIf(process.platform === 'win32')(
+      'keeps the first character of a missing root-level name',
+      async () => {
+        const existing = readdirSync('/', { withFileTypes: true }).find((e) => e.isDirectory());
+        const stub = createExecFileStub('');
+        const rootApp = createApp({
+          cwd: '/',
+          homeDir: fakeHome,
+          platformName: 'darwin',
+          execFileImpl: stub.execFileImpl,
+        });
+        // 'x' + an existing top-level folder name is missing, but the old
+        // rebuild dropped the first character and landed on the real folder.
+        const { response } = await requestJson(rootApp, '/api/reveal', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: `/x${existing!.name}` }),
+        });
+        expect(response.status).toBe(404);
+        expect(stub.calls).toEqual([]);
+      },
+    );
 
     it('reports failure when both D-Bus and xdg-open fail', async () => {
       const stub = createExecFileStub('', {

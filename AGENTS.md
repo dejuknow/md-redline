@@ -481,7 +481,7 @@ checkedAt }`) is the server-owned npm registry cache, written only by the
   `updateDismissedVersion` is the viewer's per-version dismissal of the
   update notice and is written by the client like any other setting.
 - `POST /api/grant-access` — grant filesystem access to a new path
-- `POST /api/reveal` — show a file or folder in the OS file manager. Reveal only: nothing is ever opened or executed. A path that does not exist answers 404 `{ error: 'Not found' }` before any OS command runs. Linux asks `dbus-send` for `org.freedesktop.FileManager1.ShowItems` and, if that fails, falls back to `xdg-open` on a directory only (the folder itself, or a file's parent)
+- `POST /api/reveal` — show a file or folder in the OS file manager. Reveal only: nothing is ever opened or executed. A path that does not exist answers 404 `{ error: 'Not found' }` before any OS command runs. Linux asks `dbus-send` for `org.freedesktop.FileManager1.ShowItems` and, if that fails, falls back to `xdg-open` on a directory only (the folder itself, or a file's parent, passed as `<dir>/.` so a swapped-in file cannot be opened). Any D-Bus failure, including no reply within 5s (exec timeout 7s), takes that fallback. Windows accepts only explorer exit code 1 as success
 - `POST /api/shutdown` — graceful server shutdown
 - `GET /__mdr__` — dev client health check (Vite only); answers `mdr` with an `x-mdr-api-port` header naming the API port it proxies to
 

@@ -502,7 +502,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
       const parent = dirname(resolved);
       try {
         const realParent = await realpath(parent);
-        real = join(realParent, resolved.slice(parent.length + 1));
+        real = join(realParent, basename(resolved));
       } catch {
         // Parent doesn't exist either — cannot safely validate the path.
         // When the folders really are gone and the deepest one left is
@@ -1703,7 +1703,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
             [
               '--session',
               '--print-reply',
-              '--reply-timeout=2000',
+              '--reply-timeout=5000',
               '--dest=org.freedesktop.FileManager1',
               '--type=method_call',
               '/org/freedesktop/FileManager1',
@@ -1711,24 +1711,22 @@ export function createAppFull(options: CreateAppOptions = {}) {
               'array:string:' + toFileUri(resolved),
               'string:',
             ],
-            { timeout: 5000 },
-            (err, _stdout, stderr) => {
+            { timeout: 7000 },
+            (err) => {
               if (!err) return promiseResolve();
-              const detail = `${err.message}\n${stderr ?? ''}`;
-              // A cold file manager started by D-Bus activation can answer
-              // after the reply timeout. The request was delivered, so a
-              // second window from xdg-open would only be noise. Every other
-              // failure (no binary, no service, no session bus) falls back.
-              const slowFileManager =
-                detail.includes('org.freedesktop.DBus.Error.NoReply') ||
-                (err as { killed?: boolean }).killed === true;
-              if (slowFileManager) return promiseResolve();
+              // Every failure, including a slow file manager (NoReply or the
+              // exec timeout), falls back to the folder. The error is never
+              // classified: its message carries user-controlled filenames.
               const folder = targetIsDirectory ? resolved : dirname(resolved);
               stat(folder)
                 .then((st) => {
                   if (!st.isDirectory()) throw new Error('Reveal target is not a folder');
+                  // The trailing '/.' is literal string concatenation (path.join
+                  // would drop it). If the folder is swapped for a file after
+                  // the check above, '<file>/.' fails with ENOTDIR in any
+                  // opener, so a file is never opened.
                   return new Promise<void>((openResolve, openReject) => {
-                    execFileImpl('xdg-open', [folder], { timeout: 5000 }, (openErr) => {
+                    execFileImpl('xdg-open', [`${folder}/.`], { timeout: 5000 }, (openErr) => {
                       if (openErr) return openReject(openErr);
                       openResolve();
                     });
@@ -1740,8 +1738,8 @@ export function createAppFull(options: CreateAppOptions = {}) {
         } else if (platformName === 'win32') {
           execFileImpl('explorer', ['/select,', resolved], (err) => {
             // explorer.exe commonly exits with code 1 even when the window
-            // opened. Only a failure to spawn it at all is an error.
-            if (err && typeof (err as NodeJS.ErrnoException).code !== 'number') {
+            // opened. Any other exit code or a spawn failure is an error.
+            if (err && (err as { code?: unknown }).code !== 1) {
               return reject(err);
             }
             promiseResolve();
