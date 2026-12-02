@@ -45,7 +45,7 @@ describe('describeLink', () => {
     expect(describeLink(a, browser)).toEqual({
       kind: 'file',
       text: '~/scripts/seed.ts',
-      note: 'not a .md file',
+      note: 'not a markdown file',
     });
   });
 

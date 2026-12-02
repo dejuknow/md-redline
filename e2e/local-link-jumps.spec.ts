@@ -6,6 +6,8 @@ import { resetTestAppState } from './helpers/test-state';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const JUMPS = resolve(__dirname, 'fixtures/local-links/jumps.md');
 const LONG = resolve(__dirname, 'fixtures/local-links/long.md');
+const LONG_MARKDOWN = resolve(__dirname, 'fixtures/local-links/long.markdown');
+const EXT_LINKS = resolve(__dirname, 'fixtures/local-links/ext-links.md');
 const BACK_FORWARD = resolve(__dirname, 'fixtures/local-links/back-forward.md');
 
 /**
@@ -244,5 +246,50 @@ test.describe('links to a line or heading in another Markdown file', () => {
       await page.locator('.prose a', { hasText: 'A script' }).focus();
       await page.keyboard.press('Enter');
     });
+  });
+});
+
+test.describe('links to a .markdown file', () => {
+  async function openExtLinks(page: Page) {
+    await page.goto(`/?file=${EXT_LINKS}`);
+    await expect(page.locator('.prose h1', { hasText: 'Markdown extension links' })).toBeVisible({
+      timeout: 10_000,
+    });
+  }
+
+  // The landing helper only looks for an element by text, so make sure the
+  // link opened long.markdown and not some other document that has an Item 80.
+  async function expectLongMarkdownActive(page: Page) {
+    await expect(page.locator('.prose h1', { hasText: 'Long Document' })).toBeVisible();
+    await expect(
+      page.locator(`[data-doc-strip] button.group[title="${LONG_MARKDOWN}"]`),
+    ).toBeVisible();
+  }
+
+  test('a plain link opens the file in a tab with its content', async ({ page }) => {
+    await openExtLinks(page);
+    const link = page.locator('.prose a', { hasText: 'Open the long file' });
+    await expect(link).toHaveAttribute('data-mdr-local-md', LONG_MARKDOWN);
+    await link.click();
+    await expect(page.locator('.prose h1', { hasText: 'Long Document' })).toBeVisible();
+    await expect(
+      page.locator(`[data-doc-strip] button.group[title="${LONG_MARKDOWN}"]`),
+    ).toBeVisible();
+  });
+
+  test('a .markdown:N link lands on that line', async ({ page }) => {
+    await openExtLinks(page);
+    const link = page.locator('.prose a', { hasText: 'Item 80 by line suffix' });
+    await expect(link).toHaveAttribute('data-mdr-line', '80');
+    await link.click();
+    await expectLongMarkdownActive(page);
+    await expectLandedOn(page, 'li', 'Item 80');
+  });
+
+  test('a .markdown:N:C link lands on its line', async ({ page }) => {
+    await openExtLinks(page);
+    await page.locator('.prose a', { hasText: 'Item 90 with a column' }).click();
+    await expectLongMarkdownActive(page);
+    await expectLandedOn(page, 'li', 'Item 90');
   });
 });

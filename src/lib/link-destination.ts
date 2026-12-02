@@ -46,7 +46,7 @@ export function describeLink(
   }
   const localOther = anchor.getAttribute('data-mdr-local-other');
   if (localOther) {
-    return { kind: 'file', text: displayPath(localOther, homeDir), note: 'not a .md file' };
+    return { kind: 'file', text: displayPath(localOther, homeDir), note: 'not a markdown file' };
   }
   if (!desktop) return null;
   // A footnote marker or its back arrow says where it goes by itself.

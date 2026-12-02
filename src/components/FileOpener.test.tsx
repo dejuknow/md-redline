@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, cleanup, fireEvent } from '@testing-library/react';
+import { render, cleanup, fireEvent, waitFor } from '@testing-library/react';
 import { FileOpener } from './FileOpener';
 import type { RecentFile } from '../hooks/useRecentFiles';
 
@@ -10,12 +10,13 @@ const RECENT: RecentFile[] = [
   { path: '/docs/alpha-review.md', name: 'alpha-review.md', openedAt: '2026-11-25T08:00:00Z' },
 ];
 
-function setup() {
+function setup(respond?: () => Promise<Response>) {
   const onOpenFile = vi.fn();
   const onClose = vi.fn();
+  const onError = vi.fn();
   const onRemoveRecent = vi.fn();
   const fetchMock = vi.fn<(input: RequestInfo | URL) => Promise<Response>>(
-    async () => new Response(JSON.stringify({}), { status: 200 }),
+    respond ?? (async () => new Response(JSON.stringify({}), { status: 200 })),
   );
   vi.stubGlobal('fetch', fetchMock);
   const utils = render(
@@ -27,6 +28,7 @@ function setup() {
       activeFilePath={null}
       onRemoveRecent={onRemoveRecent}
       onClearRecent={() => {}}
+      onError={onError}
     />,
   );
   const input = utils.getByPlaceholderText('File path or name...');
@@ -36,7 +38,18 @@ function setup() {
     utils.container.querySelector('[data-selected="true"]')?.textContent ?? '';
   const pickerCalls = () =>
     fetchMock.mock.calls.filter(([url]) => String(url).includes('/api/pick-file')).length;
-  return { onOpenFile, onRemoveRecent, utils, input, type, press, selectedText, pickerCalls };
+  return {
+    onOpenFile,
+    onClose,
+    onError,
+    onRemoveRecent,
+    utils,
+    input,
+    type,
+    press,
+    selectedText,
+    pickerCalls,
+  };
 }
 
 beforeEach(() => {
@@ -104,6 +117,51 @@ describe('FileOpener Enter', () => {
     expect(selectedText()).toContain('alpha-plan.md');
     press('Enter');
     expect(onOpenFile).toHaveBeenCalledWith('/docs/alpha-plan.md');
+  });
+});
+
+describe('FileOpener system picker errors', () => {
+  const REFUSAL = 'Only markdown files (.md, .markdown) are supported';
+
+  it('closes and reports the server message when the pick is refused', async () => {
+    const { press, onClose, onError, onOpenFile } = setup(
+      async () => new Response(JSON.stringify({ error: REFUSAL }), { status: 400 }),
+    );
+    press('Enter');
+    await waitFor(() => expect(onError).toHaveBeenCalledWith(REFUSAL));
+    expect(onClose).toHaveBeenCalled();
+    expect(onOpenFile).not.toHaveBeenCalled();
+  });
+
+  it('reports the server message when the picker could not be launched (500)', async () => {
+    const MSG = 'Could not open the system file picker';
+    const { press, onClose, onError } = setup(
+      async () => new Response(JSON.stringify({ error: MSG }), { status: 500 }),
+    );
+    press('Enter');
+    await waitFor(() => expect(onError).toHaveBeenCalledWith(MSG));
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it('closes and reports a generic message when the request fails', async () => {
+    const { press, onClose, onError } = setup(async () => {
+      throw new Error('network down');
+    });
+    press('Enter');
+    await waitFor(() => expect(onError).toHaveBeenCalledWith('Failed to open system file picker'));
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it('stays silent when the user cancels the picker', async () => {
+    const { press, onClose, onError, onOpenFile, pickerCalls } = setup(
+      async () => new Response(JSON.stringify({ cancelled: true }), { status: 200 }),
+    );
+    press('Enter');
+    await waitFor(() => expect(pickerCalls()).toBe(1));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(onError).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onOpenFile).not.toHaveBeenCalled();
   });
 });
 

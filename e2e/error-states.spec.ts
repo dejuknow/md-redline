@@ -181,3 +181,26 @@ test.describe('Error states', () => {
     expect(fileFetchCount).toBeGreaterThanOrEqual(2);
   });
 });
+
+test.describe('System file picker refusal', () => {
+  test('a refused pick closes the opener and shows the server message', async ({ page }) => {
+    const message = 'Only markdown files (.md, .markdown) are supported';
+    await page.route('**/api/pick-file', (route) =>
+      route.fulfill({
+        status: 400,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: message }),
+      }),
+    );
+    await page.goto(`/?file=${FIXTURE}`);
+    await page.locator('.prose').waitFor({ timeout: 10_000 });
+
+    await page.locator('button[title="Open file"]').click();
+    const input = page.getByPlaceholder('File path or name...');
+    await expect(input).toBeVisible();
+    await input.press('Enter');
+
+    await expect(input).toBeHidden();
+    await expect(page.getByText(message)).toBeVisible();
+  });
+});

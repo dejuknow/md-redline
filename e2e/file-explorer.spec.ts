@@ -456,6 +456,20 @@ test.describe('Other files', () => {
     await expect(rowFor(page, '.hidden')).toHaveCount(0);
   });
 
+  test('a .markdown file is listed with the markdown files and opens a tab', async ({ page }) => {
+    await resetTestAppState(page);
+    const notes = resolve(OTHER_DIR, 'notes.markdown');
+    writeFileSync(notes, '# Markdown extension notes\n');
+    await openOtherFolder(page);
+
+    // Still two other files: the .markdown file is not one of them.
+    await expect(page.getByRole('button', { name: /other files?$/ })).toHaveText('2 other files');
+    await rowFor(page, 'notes.markdown').click();
+
+    await expect(page.locator('.prose h1', { hasText: 'Markdown extension notes' })).toBeVisible();
+    await expect(page.locator(`[data-doc-strip] button.group[title="${notes}"]`)).toBeVisible();
+  });
+
   test('clicking an other file asks to reveal it and opens no tab', async ({ page }) => {
     await resetTestAppState(page);
     const bodies = await stubReveal(page);
