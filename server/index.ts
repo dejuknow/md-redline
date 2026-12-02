@@ -1281,7 +1281,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
           const args = [
             '--file-selection',
             '--title=Choose a markdown file',
-            '--file-filter=Markdown files | *.md *.markdown *.MD *.MARKDOWN',
+            '--file-filter=Markdown files | *.[mM][dD] *.[mM][aA][rR][kK][dD][oO][wW][nN]',
           ];
           if (defaultPath) args.push(`--filename=${defaultPath}`);
           execFileImpl('zenity', args, (err, stdout) => {
@@ -1347,7 +1347,18 @@ export function createAppFull(options: CreateAppOptions = {}) {
         });
       }
       return c.json({ path });
-    } catch {
+    } catch (err) {
+      // A picker that never started (missing zenity or PowerShell, no
+      // permission, unsupported platform) is a failure the user must see. A
+      // picker that ran and exited non-zero is the user pressing Cancel.
+      const code = (err as { code?: unknown } | null)?.code;
+      if (
+        code === 'ENOENT' ||
+        code === 'EACCES' ||
+        (err instanceof Error && err.message === 'Unsupported platform')
+      ) {
+        return c.json({ error: 'Could not open the system file picker' }, 500);
+      }
       return c.json({ cancelled: true });
     }
   });

@@ -74,7 +74,7 @@ type LocalUrl = {
  * `notes.markdown:12:5` with a column (ignored). Agents write file links this
  * way. Only digits count, so a filename that merely contains a colon is
  * untouched. The path is lazy so a column is not swallowed into it; the
- * caller accepts it only when `isMarkdownPath` says it names a markdown file.
+ * caller accepts it only when `isMarkdownUrlPath` says it names a markdown file.
  */
 const LINE_SUFFIX = /^([^?#]*?):(\d+)(?::\d+)?(?=[?#]|$)/;
 
@@ -107,7 +107,7 @@ export function classifyUrl(rawUrl: string): ClassifiedUrl {
   // reads as a URL with the scheme `notes.md:`. A real URL keeps its scheme
   // after the strip (`https://x/a.md`) and still classifies as external.
   const candidate = url.match(LINE_SUFFIX);
-  const suffix = candidate && isMarkdownPath(candidate[1]) ? candidate : null;
+  const suffix = candidate && isMarkdownUrlPath(safeDecode(candidate[1])) ? candidate : null;
   const base = classifyBareUrl(suffix ? suffix[1] + url.slice(suffix[0].length) : url);
   if (base.kind !== 'absolute' && base.kind !== 'relative') return base;
   const fromFragment = base.fragment?.match(LINE_FRAGMENT);
@@ -186,7 +186,7 @@ function safeDecode(s: string): string {
 import type { Plugin } from 'unified';
 import type { Root, Element } from 'hast';
 import { visit } from 'unist-util-visit';
-import { isMarkdownPath } from '../lib/markdown-path';
+import { isMarkdownUrlPath } from '../lib/markdown-path';
 
 interface Options {
   filePath?: string;
@@ -290,7 +290,7 @@ function rewriteAnchor(node: Element, baseDir: string | null): void {
   // (the link status bubble says it on screen). As written, which is shorter
   // than the resolved path. Keyed with the dash: hast has no property for it.
   props['aria-description'] = href;
-  if (!isMarkdownPath(classified.path)) {
+  if (!isMarkdownUrlPath(classified.path)) {
     // Not something a tab can open (a script, an image, a folder): the click
     // reveals it on a local page, or opens a menu on a remote one.
     props['dataMdrLocalOther'] = abs;

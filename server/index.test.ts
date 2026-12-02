@@ -6614,7 +6614,6 @@ describe('.markdown extension support', () => {
 
   beforeAll(async () => {
     dir = join(cwdRoot, 'markdown-ext');
-    await mkdir(join(dir, 'notes.markdown.d'), { recursive: true });
     await mkdir(join(dir, 'folder.markdown'), { recursive: true });
     mdFile = join(dir, 'notes.markdown');
     upperFile = join(dir, 'UPPER.MARKDOWN');
@@ -6687,6 +6686,73 @@ describe('.markdown extension support', () => {
     expect(response.status).toBe(200);
     expect(response.headers.get('Content-Type')).toBe('text/event-stream');
     await response.body?.cancel();
+  });
+
+  it('/api/pick-file passes a mixed-case-safe zenity filter on Linux', async () => {
+    const { calls, execFileImpl } = createExecFileStub('');
+    const linuxApp = createApp({
+      cwd: cwdRoot,
+      homeDir: fakeHome,
+      platformName: 'linux',
+      execFileImpl,
+    });
+    await requestJson(linuxApp, '/api/pick-file', PICK);
+    expect(calls[0].file).toBe('zenity');
+    expect(calls[0].args).toContain(
+      '--file-filter=Markdown files | *.[mM][dD] *.[mM][aA][rR][kK][dD][oO][wW][nN]',
+    );
+  });
+
+  it('/api/pick-file treats a native cancel (non-zero exit) as cancelled', async () => {
+    const { execFileImpl } = createExecFileStub('', { failWith: { zenity: { code: 1 } } });
+    const linuxApp = createApp({
+      cwd: cwdRoot,
+      homeDir: fakeHome,
+      platformName: 'linux',
+      execFileImpl,
+    });
+    const { response, body } = await requestJson(linuxApp, '/api/pick-file', PICK);
+    expect(response.status).toBe(200);
+    expect(body).toEqual({ cancelled: true });
+  });
+
+  it.each(['ENOENT', 'EACCES'])('/api/pick-file reports a %s launch failure', async (code) => {
+    const { execFileImpl } = createExecFileStub('', { failWith: { zenity: { code } } });
+    const linuxApp = createApp({
+      cwd: cwdRoot,
+      homeDir: fakeHome,
+      platformName: 'linux',
+      execFileImpl,
+    });
+    const { response, body } = await requestJson(linuxApp, '/api/pick-file', PICK);
+    expect(response.status).toBe(500);
+    expect(body).toEqual({ error: 'Could not open the system file picker' });
+  });
+
+  it('/api/pick-file reports an unsupported platform instead of a silent cancel', async () => {
+    const { execFileImpl } = createExecFileStub('');
+    const oddApp = createApp({
+      cwd: cwdRoot,
+      homeDir: fakeHome,
+      platformName: 'freebsd' as NodeJS.Platform,
+      execFileImpl,
+    });
+    const { response, body } = await requestJson(oddApp, '/api/pick-file', PICK);
+    expect(response.status).toBe(500);
+    expect(body).toEqual({ error: 'Could not open the system file picker' });
+  });
+
+  it('/api/pick-file rejects a picked .txt', async () => {
+    const { execFileImpl } = createExecFileStub(join(externalDir, 'a.txt') + '\n');
+    const pickApp = createApp({
+      cwd: cwdRoot,
+      homeDir: fakeHome,
+      platformName: 'darwin',
+      execFileImpl,
+    });
+    const { response, body } = await requestJson(pickApp, '/api/pick-file', PICK);
+    expect(response.status).toBe(400);
+    expect(body).toEqual({ error: 'Only markdown files (.md, .markdown) are supported' });
   });
 
   it('/api/pick-file returns a picked .markdown path', async () => {

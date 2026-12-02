@@ -11,11 +11,23 @@ export function isMarkdownExtension(ext: string): boolean {
  * a markdown extension (case-insensitive). Mirrors `path.extname`: a segment
  * whose only dot is its first character (".md") has no extension. Accepts both
  * separators and is pure, so the SPA can use it. The server uses Node's own
- * `extname` with `isMarkdownExtension` instead. Keep bin/cli.js in step with
- * MARKDOWN_EXTENSIONS.
+ * `extname` with `isMarkdownExtension` instead. Keep both copies in step with
+ * MARKDOWN_EXTENSIONS: bin/cli.js and src-tauri/src/main.rs (`is_markdown_ext`).
  */
 export function isMarkdownPath(path: string): boolean {
   const name = path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1);
+  const dot = name.lastIndexOf('.');
+  if (dot <= 0) return false;
+  return isMarkdownExtension(name.slice(dot));
+}
+
+/**
+ * Like `isMarkdownPath`, for a DECODED URL path: only `/` separates segments,
+ * so a backslash is part of the file name (on POSIX `report\\.md` is one name).
+ * An empty last segment (trailing slash) is a folder, not markdown.
+ */
+export function isMarkdownUrlPath(path: string): boolean {
+  const name = path.slice(path.lastIndexOf('/') + 1);
   const dot = name.lastIndexOf('.');
   if (dot <= 0) return false;
   return isMarkdownExtension(name.slice(dot));

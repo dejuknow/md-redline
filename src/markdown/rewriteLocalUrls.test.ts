@@ -445,6 +445,18 @@ describe('rewriteLocalUrls plugin', () => {
     expect(out).toContain('data-mdr-fragment="goal"');
   });
 
+  it('classifies by URL path: an encoded backslash is part of the name', () => {
+    const out = runPlugin('<a href="./report%5C.md">x</a>', FILE);
+    expect(out).toContain('data-mdr-local-md="/Users/me/notes/report\\.md"');
+    expect(out).not.toContain('data-mdr-local-other');
+  });
+
+  it('reads a line suffix off an encoded .markdown name', () => {
+    const out = runPlugin('<a href="./spec%2Emarkdown:12">x</a>', FILE);
+    expect(out).toContain('data-mdr-local-md="/Users/me/notes/spec.markdown"');
+    expect(out).toContain('data-mdr-line="12"');
+  });
+
   it('treats .mdx and a trailing-slash .markdown folder link as other', () => {
     for (const href of ['./a.mdx', './notes.markdown/']) {
       const out = runPlugin(`<a href="${href}">x</a>`, FILE);

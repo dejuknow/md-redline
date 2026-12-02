@@ -120,6 +120,16 @@ describe('FileOpener system picker errors', () => {
     expect(onOpenFile).not.toHaveBeenCalled();
   });
 
+  it('reports the server message when the picker could not be launched (500)', async () => {
+    const MSG = 'Could not open the system file picker';
+    const { press, onClose, onError } = setup(
+      async () => new Response(JSON.stringify({ error: MSG }), { status: 500 }),
+    );
+    press('Enter');
+    await waitFor(() => expect(onError).toHaveBeenCalledWith(MSG));
+    expect(onClose).toHaveBeenCalled();
+  });
+
   it('closes and reports a generic message when the request fails', async () => {
     const { press, onClose, onError } = setup(async () => {
       throw new Error('network down');

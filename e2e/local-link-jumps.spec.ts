@@ -257,6 +257,15 @@ test.describe('links to a .markdown file', () => {
     });
   }
 
+  // The landing helper only looks for an element by text, so make sure the
+  // link opened long.markdown and not some other document that has an Item 80.
+  async function expectLongMarkdownActive(page: Page) {
+    await expect(page.locator('.prose h1', { hasText: 'Long Document' })).toBeVisible();
+    await expect(
+      page.locator(`[data-doc-strip] button.group[title="${LONG_MARKDOWN}"]`),
+    ).toBeVisible();
+  }
+
   test('a plain link opens the file in a tab with its content', async ({ page }) => {
     await openExtLinks(page);
     const link = page.locator('.prose a', { hasText: 'Open the long file' });
@@ -273,12 +282,14 @@ test.describe('links to a .markdown file', () => {
     const link = page.locator('.prose a', { hasText: 'Item 80 by line suffix' });
     await expect(link).toHaveAttribute('data-mdr-line', '80');
     await link.click();
+    await expectLongMarkdownActive(page);
     await expectLandedOn(page, 'li', 'Item 80');
   });
 
   test('a .markdown:N:C link lands on its line', async ({ page }) => {
     await openExtLinks(page);
     await page.locator('.prose a', { hasText: 'Item 90 with a column' }).click();
+    await expectLongMarkdownActive(page);
     await expectLandedOn(page, 'li', 'Item 90');
   });
 });
