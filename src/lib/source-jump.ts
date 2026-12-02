@@ -6,6 +6,7 @@
 import { getFrontmatterRange, rawToCleanOffset } from './comment-parser';
 import { slugify } from './heading-slugs';
 import { isBackgroundOpenClick } from './platform';
+import { smoothScrollIntoView, smoothScrollTo } from './smooth-scroll';
 
 /** Where in a linked Markdown file a link points: a 1-based source line
  *  (`notes.md:12`, `#L12`) or a heading id (`#setup`). */
@@ -116,9 +117,17 @@ export function handleLocalLinkClick(
         ) {
           d.open = true;
         }
-        target.scrollIntoView({ block: 'start' });
+        // Smooth (the scroller's own behavior), saying where it is headed:
+        // a jump Back can be pressed during (lib/smooth-scroll.ts).
+        // The view's scroller, found from the view: the document itself can
+        // hold a scrolling block.
+        const scroller =
+          root instanceof Element ? root.closest<HTMLElement>('.overflow-y-auto') : null;
+        if (scroller) smoothScrollIntoView(scroller, target, 'start');
+        else target.scrollIntoView({ block: 'start' });
       } else if (isTopFragment(fragment)) {
-        e.target.closest('.overflow-y-auto')?.scrollTo({ top: 0 });
+        const scroller = e.target.closest<HTMLElement>('.overflow-y-auto');
+        if (scroller) smoothScrollTo(scroller, 0);
       }
       return true;
     }

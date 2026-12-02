@@ -16,6 +16,7 @@ import { useDraftSession, type DraftView } from './hooks/useDraftSession';
 import { useDraftDiscardUndo } from './hooks/useDraftDiscardUndo';
 import { DraftSaveNotice } from './components/DraftSaveNotice';
 import { sameDraftRailViews } from './lib/draft-rail-views';
+import { smoothScrollTo } from './lib/smooth-scroll';
 import { usePaintedDrafts } from './hooks/usePaintedDrafts';
 import { countUnpostedDrafts, hashDocKey, isDraftId } from './lib/comment-drafts';
 import { useCardDrafts } from './hooks/useCardDrafts';
@@ -2801,7 +2802,8 @@ export default function App() {
       // The breadcrumb only floats over a rail-capable view; elsewhere only
       // the headings' own 16px margin applies.
       const offset = railCapable ? HEADING_JUMP_OFFSET : 16;
-      container.scrollTo({ top: Math.max(0, top - offset), behavior });
+      if (behavior === 'smooth') smoothScrollTo(container, top - offset);
+      else container.scrollTo({ top: Math.max(0, top - offset), behavior });
     },
     [railCapable],
   );
