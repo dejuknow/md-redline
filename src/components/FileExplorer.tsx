@@ -12,11 +12,31 @@ interface BrowseResult {
   ancestors?: string[];
   directories: { name: string; path: string }[];
   files: { name: string; path: string }[];
+  /** Files that are not markdown. Absent from an older server. */
+  otherFiles?: { name: string; path: string }[];
 }
 
 type BrowseResponse = BrowseResult & ApiErrorPayload;
 
 const LOADING_INDICATOR_DELAY_MS = 300;
+
+const OTHER_FILES_OPEN_KEY = 'md-redline-explorer-other-files-open';
+
+function readOtherFilesOpen(): boolean {
+  try {
+    return localStorage.getItem(OTHER_FILES_OPEN_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeOtherFilesOpen(open: boolean): void {
+  try {
+    localStorage.setItem(OTHER_FILES_OPEN_KEY, open ? '1' : '0');
+  } catch {
+    // Storage can be blocked; the group still toggles for this mount.
+  }
+}
 
 /**
  * Where the reader left the panel, and what had last moved it there (the
@@ -30,7 +50,7 @@ export interface ExplorerMemory {
 }
 
 export interface ExplorerContextMenuInfo {
-  type: 'file' | 'directory' | 'blank';
+  type: 'file' | 'directory' | 'blank' | 'other';
   path: string;
   name: string;
   x: number;
@@ -69,6 +89,9 @@ interface Props {
   onOpenFileInBackground?: (path: string) => void;
   onClose: () => void;
   onContextMenu?: (info: ExplorerContextMenuInfo) => void;
+  /** A click or Enter on a non-markdown file. Never opens a tab; the app
+   *  decides what the file offers (a menu at the row, for now). */
+  onActivateOtherFile?: (info: ExplorerContextMenuInfo, viaKeyboard: boolean) => void;
   hideHeader?: boolean;
   /** Resolves true only when a folder was actually granted. */
   onTrustFolder?: (deniedDir: string) => Promise<boolean>;
@@ -108,6 +131,7 @@ export function FileExplorer({
   onOpenFileInBackground,
   onClose,
   onContextMenu: onCtxMenu,
+  onActivateOtherFile,
   hideHeader,
   onTrustFolder,
   trustPending,
@@ -122,6 +146,7 @@ export function FileExplorer({
   const [errorKind, setErrorKind] = useState<'access-denied' | 'generic' | null>(null);
   const [accessDeniedDir, setAccessDeniedDir] = useState<string | null>(null);
   const [flashPath, setFlashPath] = useState<string | null>(null);
+  const [otherOpen, setOtherOpen] = useState(readOtherFilesOpen);
   // A local listing usually answers in a few milliseconds, and "Loading..."
   // shown for that long reads as a flicker. It appears only once the first
   // listing has taken longer than LOADING_INDICATOR_DELAY_MS.
@@ -547,6 +572,92 @@ export function FileExplorer({
           {data.directories.length === 0 && data.files.length === 0 && (
             <div className="px-3 py-6 text-center text-[10px] text-content-muted">
               No markdown files
+            </div>
+          )}
+
+          {/* Other files: shown quietly, never opened as a tab */}
+          {(data.otherFiles?.length ?? 0) > 0 && (
+            <div>
+              <button
+                type="button"
+                aria-expanded={otherOpen}
+                onClick={() => {
+                  const next = !otherOpen;
+                  setOtherOpen(next);
+                  writeOtherFilesOpen(next);
+                }}
+                className="w-full text-left px-3 py-1.5 text-xs flex items-center gap-2 text-content-muted hover:bg-tint transition-colors"
+              >
+                <svg
+                  className={`w-3.5 h-3.5 shrink-0 transition-transform ${otherOpen ? 'rotate-90' : ''}`}
+                  fill="none"
+                  viewBox="0 0 24 24"
+                  stroke="currentColor"
+                  strokeWidth={2}
+                >
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
+                </svg>
+                <span>Other files ({data.otherFiles?.length})</span>
+              </button>
+              {otherOpen &&
+                data.otherFiles?.map((file) => (
+                  <button
+                    key={file.path}
+                    type="button"
+                    onClick={(e) => {
+                      if (isBackgroundOpenClick(e)) return;
+                      // Enter on a button fires a click with detail 0: anchor
+                      // the menu to the row instead of the (absent) pointer.
+                      const viaKeyboard = e.detail === 0;
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      onActivateOtherFile?.(
+                        {
+                          type: 'other',
+                          path: file.path,
+                          name: file.name,
+                          x: viaKeyboard ? rect.left : e.clientX,
+                          y: viaKeyboard ? rect.bottom : e.clientY,
+                        },
+                        viaKeyboard,
+                      );
+                    }}
+                    // A middle press would start autoscroll on Windows and Linux.
+                    onMouseDown={(e) => {
+                      if (e.button === 1) e.preventDefault();
+                    }}
+                    onAuxClick={(e) => {
+                      if (e.button === 1) e.preventDefault();
+                    }}
+                    onContextMenu={(e) => {
+                      if (!onCtxMenu) return;
+                      e.preventDefault();
+                      onCtxMenu({
+                        type: 'other',
+                        path: file.path,
+                        name: file.name,
+                        x: e.clientX,
+                        y: e.clientY,
+                      });
+                    }}
+                    className="w-full text-left pl-7 pr-3 py-1.5 text-xs flex items-center gap-2 text-content-muted hover:bg-tint transition-colors"
+                    title={file.path}
+                  >
+                    <svg
+                      className="w-3.5 h-3.5 shrink-0"
+                      fill="none"
+                      viewBox="0 0 24 24"
+                      stroke="currentColor"
+                      strokeWidth={2}
+                    >
+                      <path
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        d="M15.75 6.75v10.5a4.5 4.5 0 11-9 0V5.25a3 3 0 116 0v10.5a1.5 1.5 0 11-3 0V6.75"
+                      />
+                    </svg>
+                    <span className="truncate">{file.name}</span>
+                  </button>
+                ))}
             </div>
           )}
         </div>

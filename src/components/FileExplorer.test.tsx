@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, cleanup, act, waitFor, fireEvent } from '@testing-library/react';
-import { FileExplorer } from './FileExplorer';
+import { FileExplorer, type ExplorerContextMenuInfo } from './FileExplorer';
 
 interface BrowseResult {
   dir: string;
   parent: string | null;
   directories: { name: string; path: string }[];
   files: { name: string; path: string }[];
+  otherFiles?: { name: string; path: string }[];
 }
 
 function browseResult(overrides: Partial<BrowseResult> = {}): BrowseResult {
@@ -603,5 +604,178 @@ describe('FileExplorer: opening a file in the background', () => {
     fireEvent(row, new MouseEvent('auxclick', { button: 3, bubbles: true }));
     expect(onOpenFile).not.toHaveBeenCalled();
     expect(onOpenFileInBackground).not.toHaveBeenCalled();
+  });
+});
+
+describe('FileExplorer: other files', () => {
+  const OTHERS = [
+    { name: 'photo.png', path: '/docs/photo.png' },
+    { name: 'data.csv', path: '/docs/data.csv' },
+    { name: 'notes.txt', path: '/docs/notes.txt' },
+  ];
+  const KEY = 'md-redline-explorer-other-files-open';
+
+  beforeEach(() => {
+    localStorage.clear();
+    vi.stubGlobal('fetch', mockFetchResolving(browseResult({ otherFiles: OTHERS })));
+  });
+  afterEach(() => {
+    localStorage.clear();
+  });
+
+  function renderOthers(props: Record<string, unknown> = {}) {
+    const handlers = {
+      onOpenFile: vi.fn(),
+      onOpenFileInBackground: vi.fn(),
+      onActivateOtherFile: vi.fn(),
+      onContextMenu: vi.fn(),
+    };
+    const utils = render(
+      <FileExplorer
+        initialDir="/docs"
+        activeFilePath="/docs/a.md"
+        onClose={vi.fn()}
+        {...handlers}
+        {...props}
+      />,
+    );
+    return { ...utils, ...handlers };
+  }
+
+  async function openGroup() {
+    const header = await screen.findByRole('button', { name: /Other files/ });
+    fireEvent.click(header);
+    return header;
+  }
+
+  it('shows a collapsed "Other files (N)" header and no rows by default', async () => {
+    renderOthers();
+    const header = await screen.findByRole('button', { name: /Other files/ });
+    expect(header.textContent).toContain('Other files (3)');
+    expect(header.getAttribute('aria-expanded')).toBe('false');
+    for (const f of OTHERS) {
+      expect(screen.queryByTitle(f.path)).toBeNull();
+      expect(screen.queryByText(f.name)).toBeNull();
+    }
+  });
+
+  it('expands to list the files and remembers that across a remount', async () => {
+    const first = renderOthers();
+    const header = await openGroup();
+    expect(header.getAttribute('aria-expanded')).toBe('true');
+    for (const f of OTHERS) expect(screen.getByTitle(f.path)).toBeTruthy();
+    expect(localStorage.getItem(KEY)).toBe('1');
+    first.unmount();
+
+    renderOthers();
+    const again = await screen.findByRole('button', { name: /Other files/ });
+    expect(again.getAttribute('aria-expanded')).toBe('true');
+    expect(await screen.findByTitle('/docs/photo.png')).toBeTruthy();
+  });
+
+  it('renders no group when the folder has no other files', async () => {
+    vi.stubGlobal('fetch', mockFetchResolving(browseResult({ otherFiles: [] })));
+    renderOthers();
+    await screen.findByTitle('/docs/a.md');
+    expect(screen.queryByText(/Other files/)).toBeNull();
+  });
+
+  it('renders no group when the response has no otherFiles field', async () => {
+    vi.stubGlobal('fetch', mockFetchResolving(browseResult()));
+    renderOthers();
+    await screen.findByTitle('/docs/a.md');
+    expect(screen.queryByText(/Other files/)).toBeNull();
+  });
+
+  it('a click on an other file activates it and never opens a tab', async () => {
+    const { onActivateOtherFile, onOpenFile, onOpenFileInBackground } = renderOthers();
+    await openGroup();
+    fireEvent.click(screen.getByTitle('/docs/data.csv'), { clientX: 40, clientY: 90, detail: 1 });
+    expect(onActivateOtherFile).toHaveBeenCalledTimes(1);
+    const [info, viaKeyboard] = onActivateOtherFile.mock.calls[0] as [
+      ExplorerContextMenuInfo,
+      boolean,
+    ];
+    expect(info).toEqual({
+      type: 'other',
+      path: '/docs/data.csv',
+      name: 'data.csv',
+      x: 40,
+      y: 90,
+    });
+    expect(viaKeyboard).toBe(false);
+    expect(onOpenFile).not.toHaveBeenCalled();
+    expect(onOpenFileInBackground).not.toHaveBeenCalled();
+  });
+
+  it('a middle click or Cmd-click on an other file does nothing', async () => {
+    Object.defineProperty(navigator, 'platform', { value: 'MacIntel', configurable: true });
+    const { onActivateOtherFile, onOpenFile, onOpenFileInBackground } = renderOthers();
+    await openGroup();
+    const row = screen.getByTitle('/docs/data.csv');
+    fireEvent.mouseDown(row, { button: 1 });
+    fireEvent(row, new MouseEvent('auxclick', { button: 1, bubbles: true, cancelable: true }));
+    fireEvent.click(row, { metaKey: true });
+    expect(onActivateOtherFile).not.toHaveBeenCalled();
+    expect(onOpenFile).not.toHaveBeenCalled();
+    expect(onOpenFileInBackground).not.toHaveBeenCalled();
+  });
+
+  it('Enter on an other file activates it from the keyboard', async () => {
+    const { onActivateOtherFile, onOpenFile } = renderOthers();
+    await openGroup();
+    const row = screen.getByTitle('/docs/notes.txt');
+    row.getBoundingClientRect = () => ({ left: 12, bottom: 77 }) as DOMRect;
+    // Enter on a button dispatches a click with detail 0.
+    fireEvent.click(row, { detail: 0 });
+    expect(onActivateOtherFile).toHaveBeenCalledTimes(1);
+    const [info, viaKeyboard] = onActivateOtherFile.mock.calls[0] as [
+      ExplorerContextMenuInfo,
+      boolean,
+    ];
+    expect(info).toMatchObject({ type: 'other', path: '/docs/notes.txt', x: 12, y: 77 });
+    expect(viaKeyboard).toBe(true);
+    expect(onOpenFile).not.toHaveBeenCalled();
+  });
+
+  it('a right click on an other file opens the context menu', async () => {
+    const { onContextMenu } = renderOthers();
+    await openGroup();
+    fireEvent.contextMenu(screen.getByTitle('/docs/photo.png'), { clientX: 5, clientY: 6 });
+    expect(onContextMenu).toHaveBeenCalledWith({
+      type: 'other',
+      path: '/docs/photo.png',
+      name: 'photo.png',
+      x: 5,
+      y: 6,
+    });
+  });
+
+  it('still toggles when storage throws', async () => {
+    const get = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new Error('denied');
+    });
+    const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('denied');
+    });
+    try {
+      renderOthers();
+      const header = await screen.findByRole('button', { name: /Other files/ });
+      expect(header.getAttribute('aria-expanded')).toBe('false');
+      fireEvent.click(header);
+      expect(header.getAttribute('aria-expanded')).toBe('true');
+      expect(screen.getByTitle('/docs/photo.png')).toBeTruthy();
+    } finally {
+      get.mockRestore();
+      set.mockRestore();
+    }
+  });
+
+  it('keeps "No markdown files" when only other files exist, with the group after it', async () => {
+    vi.stubGlobal('fetch', mockFetchResolving(browseResult({ files: [], otherFiles: OTHERS })));
+    renderOthers();
+    const header = await screen.findByRole('button', { name: /Other files/ });
+    const empty = screen.getByText('No markdown files');
+    expect(empty.compareDocumentPosition(header) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });
