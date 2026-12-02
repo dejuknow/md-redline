@@ -157,6 +157,24 @@ describe('mdr baseline --hook', () => {
     expect(posts).toEqual([{ filePaths: [docPath], onlyIfMissing: true, agentName: 'Claude' }]);
   });
 
+  it('keeps a .markdown hook path and drops .mdx', async () => {
+    const markdownPath = join(scratchDir(), 'x.markdown');
+    const mdxPath = join(scratchDir(), 'x.mdx');
+
+    const kept = await runCli(
+      ['--hook'],
+      JSON.stringify({ tool_name: 'Edit', tool_input: { file_path: markdownPath } }),
+    );
+    const dropped = await runCli(
+      ['--hook'],
+      JSON.stringify({ tool_name: 'Edit', tool_input: { file_path: mdxPath } }),
+    );
+
+    expect(kept.code).toBe(0);
+    expect(dropped.code).toBe(0);
+    expect(posts).toEqual([{ filePaths: [markdownPath], onlyIfMissing: true }]);
+  });
+
   it('posts nothing and exits 0 for a non-markdown hook path', async () => {
     const tsPath = join(scratchDir(), 'doc.ts');
 

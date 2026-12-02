@@ -2,6 +2,7 @@ import type { Hono } from 'hono';
 import { readFile, stat } from 'fs/promises';
 import type { Stats } from 'fs';
 import { extname } from 'path';
+import { isMarkdownExtension } from '../../src/lib/markdown-path';
 import { BaselineStore, MAX_BASELINE_BYTES, MAX_BASELINES } from '../baselines';
 import { PathMissingError } from '../path-missing';
 
@@ -47,8 +48,11 @@ export function registerBaselineRoutes(
         },
       };
     }
-    if (extname(resolved).toLowerCase() !== '.md') {
-      return { ok: false, failure: { status: 400, error: `Not a .md file: ${input}` } };
+    if (!isMarkdownExtension(extname(resolved))) {
+      return {
+        ok: false,
+        failure: { status: 400, error: `Not a markdown file (.md, .markdown): ${input}` },
+      };
     }
     return { ok: true, path: resolved };
   }

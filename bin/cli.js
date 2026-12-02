@@ -17,7 +17,7 @@ import { spawn } from 'child_process';
 import { readdirSync, statSync } from 'fs';
 import { mkdir, readFile, stat, unlink } from 'fs/promises';
 import { homedir, tmpdir } from 'os';
-import { dirname, join, resolve } from 'path';
+import { dirname, extname, join, resolve } from 'path';
 import process from 'process';
 import { fileURLToPath, pathToFileURL } from 'url';
 
@@ -71,7 +71,7 @@ const UPDATE_CHECK_POLL_MS = 100;
 const SESSIONS_REQUEST_TIMEOUT_MS = 5_000;
 
 function printHelp() {
-  console.log('Usage: mdr [file.md | directory]');
+  console.log('Usage: mdr [file | directory]');
   console.log('       mdr --stop');
   console.log('       mdr --restrict');
   console.log('');
@@ -151,6 +151,17 @@ async function trustDisclosureState() {
  */
 function errorMessage(err) {
   return err instanceof Error ? err.message : String(err);
+}
+
+// Keep in step with MARKDOWN_EXTENSIONS in src/lib/markdown-path.ts
+const MARKDOWN_EXTENSIONS = ['.md', '.markdown'];
+
+/**
+ * @param {string} p
+ * @returns {boolean}
+ */
+function isMarkdownPath(p) {
+  return MARKDOWN_EXTENSIONS.includes(extname(p).toLowerCase());
 }
 
 /**
@@ -1153,11 +1164,7 @@ async function runBaselineCommand(args) {
   }
 
   const paths = [
-    ...new Set(
-      requested
-        .map((p) => resolve(expandHomePath(p)))
-        .filter((p) => p.toLowerCase().endsWith('.md')),
-    ),
+    ...new Set(requested.map((p) => resolve(expandHomePath(p))).filter(isMarkdownPath)),
   ];
   if (paths.length === 0) return;
 

@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto';
 import type { Hono } from 'hono';
 import { extname } from 'path';
+import { isMarkdownExtension } from '../../src/lib/markdown-path';
 import type { PendingAsk, ReviewSessionStore, SessionOrigin } from '../review-sessions';
 import {
   appendReply,
@@ -258,8 +259,8 @@ export function registerReviewSessionRoutes(
     for (const p of filePaths as string[]) {
       try {
         const r = await resolveAndValidate(p);
-        if (extname(r).toLowerCase() !== '.md') {
-          return { ok: false, error: `Not a .md file: ${p}`, status: 400 };
+        if (!isMarkdownExtension(extname(r))) {
+          return { ok: false, error: `Not a markdown file (.md, .markdown): ${p}`, status: 400 };
         }
         resolved.push(r);
       } catch (err) {

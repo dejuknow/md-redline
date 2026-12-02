@@ -38,6 +38,7 @@ import {
 } from './baseline-persistence';
 import { DEFAULT_ENABLE_RESOLVE } from '../src/lib/settings';
 import { parseComments, removeComment, transformCommentMarkers } from '../src/lib/comment-parser';
+import { isMarkdownExtension } from '../src/lib/markdown-path';
 import { resolveApiPort, resolveHomeDir, resolveStrictApiPort, resolveVitePort } from './env';
 import { createUpdateChecker, isUpdateCheckDisabled } from './update-check';
 import {
@@ -157,7 +158,7 @@ export function isPathInsideRoot(
 const OS_JUNK_FILES = new Set(['desktop.ini', 'thumbs.db']);
 
 function isMdFile(resolved: string): boolean {
-  return extname(resolved).toLowerCase() === '.md';
+  return isMarkdownExtension(extname(resolved));
 }
 
 function expandHomePath(inputPath: string, homeDir: string): string {
@@ -948,7 +949,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
     try {
       const resolved = await resolveAndValidate(path);
       if (!isMdFile(resolved)) {
-        return c.json({ error: 'Only .md files are supported' }, 400);
+        return c.json({ error: 'Only markdown files (.md, .markdown) are supported' }, 400);
       }
       // Use a file descriptor so content and mtime are read from the
       // same inode, preventing a TOCTOU race where an external write
@@ -1009,7 +1010,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
     try {
       const resolved = await resolveAndValidate(body.path);
       if (!isMdFile(resolved)) {
-        return c.json({ error: 'Only .md files are supported' }, 400);
+        return c.json({ error: 'Only markdown files (.md, .markdown) are supported' }, 400);
       }
       // Serialize writes to the same path to prevent concurrent write races
       const commentCount = (body.content.match(/@comment\{/g) ?? []).length;
@@ -1161,7 +1162,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
       const resolved = await resolveAndValidate(dir);
       const entries = await readdir(resolved, { withFileTypes: true });
       const files = entries
-        .filter((entry) => entry.isFile() && extname(entry.name).toLowerCase() === '.md')
+        .filter((entry) => entry.isFile() && isMdFile(entry.name))
         .map((entry) => join(resolved, entry.name));
       files.sort((a, b) => a.localeCompare(b));
       return c.json({ files, dir: resolved });
@@ -1313,7 +1314,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
       if (!path) return c.json({ error: 'No file selected' }, 400);
       // Validate the picked path (OS picker returns an absolute path)
       if (!isMdFile(path)) {
-        return c.json({ error: 'Only .md files are supported' }, 400);
+        return c.json({ error: 'Only markdown files (.md, .markdown) are supported' }, 400);
       }
       // Grant access to the file's directory so subsequent API calls work,
       // and persist the grant so it survives server restarts.
@@ -1451,7 +1452,8 @@ export function createAppFull(options: CreateAppOptions = {}) {
       try {
         const resolved = await resolveAndValidate(p);
         if (!isMdFile(resolved)) {
-          if (paths.length === 1) return c.json({ error: 'Only .md files are supported' }, 400);
+          if (paths.length === 1)
+            return c.json({ error: 'Only markdown files (.md, .markdown) are supported' }, 400);
           continue;
         }
         resolvedPaths.push(resolved);
@@ -1466,7 +1468,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
     }
 
     if (resolvedPaths.length === 0) {
-      return c.json({ error: 'No valid .md files to watch' }, 400);
+      return c.json({ error: 'No valid markdown files to watch' }, 400);
     }
 
     const stream = new TransformStream();

@@ -833,7 +833,7 @@ describe('/api/file', () => {
     );
 
     expect(response.status).toBe(400);
-    expect(body).toEqual({ error: 'Only .md files are supported' });
+    expect(body).toEqual({ error: 'Only markdown files (.md, .markdown) are supported' });
   });
 
   it('rejects files outside the allowed roots', async () => {
@@ -1361,7 +1361,7 @@ describe('/api/watch', () => {
     );
 
     expect(response.status).toBe(400);
-    expect(body).toEqual({ error: 'Only .md files are supported' });
+    expect(body).toEqual({ error: 'Only markdown files (.md, .markdown) are supported' });
   });
 
   it('returns 403 for a single file outside allowed roots', async () => {
@@ -1491,7 +1491,7 @@ describe('/api/watch', () => {
     );
 
     expect(response.status).toBe(400);
-    expect(body).toEqual({ error: 'No valid .md files to watch' });
+    expect(body).toEqual({ error: 'No valid markdown files to watch' });
   });
 });
 
@@ -4402,6 +4402,20 @@ describe('POST /api/review-sessions/:id/files (#117)', () => {
     });
   });
 
+  it('adds a .markdown file to the open session and refuses .mdx', async () => {
+    const { tmp, add } = await openReview();
+    await writeFile(join(tmp, 'c.markdown'), '# c\n', 'utf8');
+    await writeFile(join(tmp, 'd.mdx'), 'x\n', 'utf8');
+    const ok = await add([join(tmp, 'c.markdown')]);
+    expect(ok.status).toBe(200);
+    expect(((await ok.json()) as { added: string[] }).added).toEqual([join(tmp, 'c.markdown')]);
+    const bad = await add([join(tmp, 'd.mdx')]);
+    expect(bad.status).toBe(400);
+    expect(await bad.json()).toEqual({
+      error: `Not a markdown file (.md, .markdown): ${join(tmp, 'd.mdx')}`,
+    });
+  });
+
   it('reuses the widened session when its original files are asked for again', async () => {
     // The issue's trap: with exact-set dedupe, asking for a.md again after the
     // session grew to a.md + b.md silently opened a second review.
@@ -6575,5 +6589,132 @@ describe('review sessions restored after the trusted folders shrank (#255)', () 
       expect(after.reviewSessions.getSettledAsk(sessionId, askId)).toBeUndefined();
       after.reviewSessions.dispose();
     });
+  });
+});
+
+describe('.markdown extension support', () => {
+  let dir: string;
+  let mdFile: string;
+  let upperFile: string;
+
+  beforeAll(async () => {
+    dir = join(cwdRoot, 'markdown-ext');
+    await mkdir(join(dir, 'notes.markdown.d'), { recursive: true });
+    await mkdir(join(dir, 'folder.markdown'), { recursive: true });
+    mdFile = join(dir, 'notes.markdown');
+    upperFile = join(dir, 'UPPER.MARKDOWN');
+    await writeFile(mdFile, '# Notes\n');
+    await writeFile(upperFile, '# Upper\n');
+    await writeFile(join(dir, 'page.mdx'), 'x');
+    await writeFile(join(dir, 'a.markdown.txt'), 'x');
+  });
+
+  afterAll(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const json = (method: string, url: string, payload: unknown) =>
+    requestJson(app, url, {
+      method,
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+
+  it('GET /api/file reads a .markdown file', async () => {
+    const { response, body } = await requestJson(
+      app,
+      `/api/file?path=${encodeURIComponent(mdFile)}`,
+    );
+    expect(response.status).toBe(200);
+    expect(body).toMatchObject({ content: '# Notes\n' });
+  });
+
+  it('PUT /api/file writes a .markdown file', async () => {
+    const { response } = await json('PUT', '/api/file', { path: mdFile, content: '# Saved\n' });
+    expect(response.status).toBe(200);
+    expect(await readFile(mdFile, 'utf-8')).toBe('# Saved\n');
+    await writeFile(mdFile, '# Notes\n');
+  });
+
+  it('rejects .mdx and .markdown.txt with the new wording', async () => {
+    for (const name of ['page.mdx', 'a.markdown.txt']) {
+      const { response, body } = await requestJson(
+        app,
+        `/api/file?path=${encodeURIComponent(join(dir, name))}`,
+      );
+      expect(response.status).toBe(400);
+      expect(body).toEqual({ error: 'Only markdown files (.md, .markdown) are supported' });
+    }
+  });
+
+  it('/api/files lists .markdown files', async () => {
+    const { body } = await requestJson(app, `/api/files?dir=${encodeURIComponent(dir)}`);
+    expect(body.files).toEqual([upperFile, mdFile].sort((a, b) => a.localeCompare(b)));
+  });
+
+  it('/api/browse lists .markdown as files and keeps a .markdown folder a directory', async () => {
+    const { body } = await requestJson(app, `/api/browse?dir=${encodeURIComponent(dir)}`);
+    const result = body as {
+      files: { name: string }[];
+      otherFiles: { name: string }[];
+      directories: { name: string }[];
+    };
+    expect(result.files.map((f) => f.name).sort()).toEqual(['UPPER.MARKDOWN', 'notes.markdown']);
+    expect(result.otherFiles.map((f) => f.name)).toEqual(['a.markdown.txt', 'page.mdx']);
+    expect(result.directories.map((d) => d.name)).toContain('folder.markdown');
+    expect(result.files.map((f) => f.name)).not.toContain('folder.markdown');
+  });
+
+  it('/api/watch accepts a .markdown file', async () => {
+    const response = await app.request(
+      `http://localhost/api/watch?path=${encodeURIComponent(mdFile)}`,
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Content-Type')).toBe('text/event-stream');
+    await response.body?.cancel();
+  });
+
+  it('/api/pick-file returns a picked .markdown path', async () => {
+    const localHome = await mkdtemp(join(tmpdir(), 'md-redline-pick-markdown-'));
+    const realHome = await realpath(localHome);
+    const picked = join(externalDir, 'a.markdown');
+    const { execFileImpl } = createExecFileStub(picked + '\n');
+    const pickApp = createApp({
+      cwd: cwdRoot,
+      homeDir: realHome,
+      platformName: 'darwin',
+      execFileImpl,
+    });
+    const { response, body } = await requestJson(pickApp, '/api/pick-file', PICK);
+    expect(response.status).toBe(200);
+    expect(body.path).toBe(picked);
+    await waitForTrustedRoot(realHome, externalDir);
+    await rm(realHome, { recursive: true, force: true });
+  });
+
+  it('review sessions accept .markdown and reject .mdx with the new wording', async () => {
+    const ok = await json('POST', '/api/review-sessions', {
+      filePaths: [mdFile],
+      enableResolve: false,
+    });
+    expect(ok.response.status).toBe(201);
+
+    const bad = join(dir, 'page.mdx');
+    const rejected = await json('POST', '/api/review-sessions', {
+      filePaths: [bad],
+      enableResolve: false,
+    });
+    expect(rejected.response.status).toBe(400);
+    expect(rejected.body).toEqual({ error: `Not a markdown file (.md, .markdown): ${bad}` });
+  });
+
+  it('baselines accept .markdown and reject .mdx with the new wording', async () => {
+    const ok = await json('POST', '/api/baselines', { filePaths: [mdFile] });
+    expect(ok.response.status).toBe(201);
+
+    const bad = join(dir, 'page.mdx');
+    const rejected = await json('POST', '/api/baselines', { filePaths: [bad] });
+    expect(rejected.response.status).toBe(400);
+    expect(JSON.stringify(rejected.body)).toContain(`Not a markdown file (.md, .markdown): ${bad}`);
   });
 });

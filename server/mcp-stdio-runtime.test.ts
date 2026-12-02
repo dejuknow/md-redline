@@ -1313,13 +1313,15 @@ describe('handleAddFilesToolCall (#117)', () => {
 
   it('passes any other failure through as the tool error', async () => {
     const c = client(async () => {
-      throw new Error('Not a .md file: /d/notes.txt');
+      throw new Error('Not a markdown file (.md, .markdown): /d/notes.txt');
     });
     const result = await handleAddFilesToolCall(
       { sessionId: 'rev_1', filePaths: ['/d/notes.txt'] },
       { client: c.value },
     );
     expect(result.isError).toBe(true);
-    expect(result.content[0].text).toBe('mdr_add_files: Not a .md file: /d/notes.txt');
+    expect(result.content[0].text).toBe(
+      'mdr_add_files: Not a markdown file (.md, .markdown): /d/notes.txt',
+    );
   });
 });
