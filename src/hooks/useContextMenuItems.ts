@@ -115,6 +115,7 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
     addRecentFile,
     revealInFinder,
     revealLabel,
+    pageIsLocal,
     onCopyFailed,
     revealDirInExplorer,
     tabs,
@@ -320,13 +321,29 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
     ],
   );
 
+  /** Never an Open item: other files only reveal or copy. */
+  const otherFileMenuItems = useCallback(
+    (info: ExplorerContextMenuInfo): ContextMenuEntry[] => {
+      const copyPath = { label: 'Copy Path', onClick: () => copy(info.path) };
+      const copyName = { label: 'Copy File Name', onClick: () => copy(info.name) };
+      const reveal = (label: string) => ({ label, onClick: () => revealInFinder(info.path) });
+      return pageIsLocal
+        ? [reveal(revealLabel), copyPath, copyName]
+        : [copyPath, copyName, { type: 'divider' as const }, reveal(`${revealLabel} on Host`)];
+    },
+    [pageIsLocal, revealLabel, revealInFinder, copy],
+  );
+
   const handleExplorerContextMenu = useCallback(
     (info: ExplorerContextMenuInfo) => {
       viewerCtxMenu.close();
       tabCtxMenu.close();
       sidebarCtxMenu.close();
 
-      if (info.type === 'file') {
+      if (info.type === 'other') {
+        setExplorerCtxMenuItems(otherFileMenuItems(info));
+        explorerCtxMenu.open(info.x, info.y);
+      } else if (info.type === 'file') {
         const items: ContextMenuEntry[] = [
           { label: 'Open', onClick: () => handleExplorerOpenFile(info.path) },
           {
@@ -372,10 +389,38 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
       revealLabel,
       copy,
       revealDirInExplorer,
+      otherFileMenuItems,
       viewerCtxMenu,
       explorerCtxMenu,
       tabCtxMenu,
       sidebarCtxMenu,
+    ],
+  );
+
+  /**
+   * Activating a non-markdown row. A local page reveals it at once; a remote
+   * page would reveal on the host's desktop, so it gets the menu to choose.
+   */
+  const handleOtherFileActivate = useCallback(
+    (info: ExplorerContextMenuInfo, viaKeyboard: boolean) => {
+      if (pageIsLocal) {
+        revealInFinder(info.path);
+        return;
+      }
+      viewerCtxMenu.close();
+      tabCtxMenu.close();
+      sidebarCtxMenu.close();
+      setExplorerCtxMenuItems(otherFileMenuItems(info));
+      explorerCtxMenu.open(info.x, info.y, { focusFirst: viaKeyboard });
+    },
+    [
+      pageIsLocal,
+      revealInFinder,
+      otherFileMenuItems,
+      viewerCtxMenu,
+      tabCtxMenu,
+      sidebarCtxMenu,
+      explorerCtxMenu,
     ],
   );
 
@@ -508,6 +553,7 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
     sidebarCtxMenuItems,
     handleViewerContextMenu,
     handleExplorerContextMenu,
+    handleOtherFileActivate,
     handleTabContextMenu,
     handleSidebarContextMenu,
   };

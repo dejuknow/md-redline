@@ -3920,7 +3920,11 @@ export default function App() {
         body: JSON.stringify({ path }),
       })
         .then((r) => {
-          if (!r.ok) showToast('Could not reveal file', 'error');
+          if (r.status === 404) {
+            showToast(`Could not find ${getPathBasename(path) || path}`, 'error');
+          } else if (!r.ok) {
+            showToast('Could not reveal file', 'error');
+          }
         })
         .catch(() => {
           showToast('Could not reveal file', 'error');
@@ -4047,6 +4051,7 @@ export default function App() {
     sidebarCtxMenuItems,
     handleViewerContextMenu,
     handleExplorerContextMenu,
+    handleOtherFileActivate,
     handleTabContextMenu,
     handleSidebarContextMenu,
   } = useContextMenuItems({
@@ -5204,6 +5209,7 @@ export default function App() {
                           onOpenFileInBackground={handleExplorerOpenFileInBackground}
                           onClose={() => setExplorerVisible(false)}
                           onContextMenu={handleExplorerContextMenu}
+                          onActivateOtherFile={handleOtherFileActivate}
                           onTrustFolder={handleTrustFolder}
                           trustPending={trustFolderPending}
                           grantNonce={grantNonce}

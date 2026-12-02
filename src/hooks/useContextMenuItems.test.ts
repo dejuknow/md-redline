@@ -296,3 +296,60 @@ describe('explorer Copy items when the copy fails', () => {
     await vi.waitFor(() => expect(onCopyFailed).toHaveBeenCalledTimes(1));
   });
 });
+
+describe('other files in the explorer', () => {
+  const info = { type: 'other', path: '/docs/a.png', name: 'a.png', x: 10, y: 20 } as const;
+  const labels = (items: unknown[]) =>
+    items.map((entry) =>
+      (entry as { type?: string }).type === 'divider' ? '-' : (entry as { label: string }).label,
+    );
+  const setupOther = (overrides: Partial<UseContextMenuItemsParams>) =>
+    setup({ text: '' } as SelectionInfo, undefined, [], undefined, overrides);
+
+  it('a local page reveals an other file on activation', () => {
+    const revealInFinder = vi.fn();
+    const explorerCtxMenu = menu();
+    const { result } = setupOther({ pageIsLocal: true, revealInFinder, explorerCtxMenu });
+    act(() => result.current.handleOtherFileActivate(info, false));
+    expect(revealInFinder).toHaveBeenCalledWith('/docs/a.png');
+    expect(explorerCtxMenu.open).not.toHaveBeenCalled();
+  });
+
+  it('a remote page opens the menu on activation, focused when from the keyboard', () => {
+    const revealInFinder = vi.fn();
+    const explorerCtxMenu = menu();
+    const { result } = setupOther({ pageIsLocal: false, revealInFinder, explorerCtxMenu });
+    act(() => result.current.handleOtherFileActivate(info, true));
+    expect(revealInFinder).not.toHaveBeenCalled();
+    expect(explorerCtxMenu.open).toHaveBeenCalledWith(10, 20, { focusFirst: true });
+  });
+
+  it('other-file menu order on a local page', () => {
+    const { result } = setupOther({ pageIsLocal: true, revealLabel: 'Show in Finder' });
+    act(() => result.current.handleExplorerContextMenu(info));
+    expect(labels(result.current.explorerCtxMenuItems)).toEqual([
+      'Show in Finder',
+      'Copy Path',
+      'Copy File Name',
+    ]);
+  });
+
+  it('other-file menu order on a remote page', () => {
+    const { result } = setupOther({ pageIsLocal: false, revealLabel: 'Show in Finder' });
+    act(() => result.current.handleExplorerContextMenu(info));
+    expect(labels(result.current.explorerCtxMenuItems)).toEqual([
+      'Copy Path',
+      'Copy File Name',
+      '-',
+      'Show in Finder on Host',
+    ]);
+  });
+
+  it('other-file menus never offer Open', () => {
+    for (const pageIsLocal of [true, false]) {
+      const { result } = setupOther({ pageIsLocal });
+      act(() => result.current.handleExplorerContextMenu(info));
+      expect(labels(result.current.explorerCtxMenuItems).some((l) => /^Open/.test(l))).toBe(false);
+    }
+  });
+});
