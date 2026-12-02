@@ -1643,6 +1643,17 @@ export function createAppFull(options: CreateAppOptions = {}) {
 
     try {
       const resolved = await resolveAndValidate(body.path);
+      let targetIsDirectory = false;
+      try {
+        const st = await stat(resolved);
+        if (!st.isFile() && !st.isDirectory()) return c.json({ error: 'Not found' }, 404);
+        targetIsDirectory = st.isDirectory();
+      } catch (statErr) {
+        if ((statErr as NodeJS.ErrnoException).code === 'ENOENT') {
+          return c.json({ error: 'Not found' }, 404);
+        }
+        throw statErr;
+      }
       await new Promise<void>((promiseResolve, reject) => {
         if (platformName === 'darwin') {
           // Use 'on run argv' to pass the path as an argument instead of
@@ -1667,10 +1678,37 @@ export function createAppFull(options: CreateAppOptions = {}) {
             },
           );
         } else if (platformName === 'linux') {
-          execFileImpl('xdg-open', [dirname(resolved)], (err) => {
-            if (err) return reject(err);
-            promiseResolve();
-          });
+          // Ask the file manager to select the item. A folder is selected in
+          // its parent. xdg-open only ever receives a directory.
+          execFileImpl(
+            'dbus-send',
+            [
+              '--session',
+              '--print-reply',
+              '--reply-timeout=2000',
+              '--dest=org.freedesktop.FileManager1',
+              '--type=method_call',
+              '/org/freedesktop/FileManager1',
+              'org.freedesktop.FileManager1.ShowItems',
+              'array:string:' + toFileUri(resolved),
+              'string:',
+            ],
+            { timeout: 5000 },
+            (err) => {
+              if (!err) return promiseResolve();
+              const folder = targetIsDirectory ? resolved : dirname(resolved);
+              stat(folder).then(
+                (st) => {
+                  if (!st.isDirectory()) return reject(new Error('Reveal target is not a folder'));
+                  execFileImpl('xdg-open', [folder], (openErr) => {
+                    if (openErr) return reject(openErr);
+                    promiseResolve();
+                  });
+                },
+                (statErr) => reject(statErr),
+              );
+            },
+          );
         } else if (platformName === 'win32') {
           execFileImpl('explorer', ['/select,', resolved], (err) => {
             if (err) return reject(err);
@@ -1686,7 +1724,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
         return c.json({ error: err.message }, 403);
       }
       if (err instanceof PathMissingError) {
-        return c.json({ error: 'Folder not found' }, 404);
+        return c.json({ error: 'Not found' }, 404);
       }
       console.error('POST /api/reveal failed:', err);
       return c.json({ error: 'Failed to reveal file' }, 500);
@@ -1831,6 +1869,10 @@ function nearestExistingDir(path: string): string {
     if (parent === current) return '';
     current = parent;
   }
+}
+
+function toFileUri(absPath: string): string {
+  return 'file://' + absPath.split('/').map(encodeURIComponent).join('/');
 }
 
 export function createApp(options: CreateAppOptions = {}) {

@@ -14,6 +14,7 @@ import {
 } from 'fs/promises';
 import { dirname, join } from 'path';
 import { tmpdir } from 'os';
+import { rmSync, writeFileSync } from 'fs';
 import {
   createApp,
   createAppFull,
@@ -150,14 +151,26 @@ let writtenFile: string;
 let initialSiblingFile: string;
 let imageFile: string;
 
-function createExecFileStub(stdout: string) {
-  const calls: Array<{ file: string; args: string[] }> = [];
-  const execFileImpl = ((
-    file: string,
-    args: readonly string[],
-    callback: (error: Error | null, stdout: string, stderr: string) => void,
-  ) => {
-    calls.push({ file, args: [...args] });
+function createExecFileStub(
+  stdout: string,
+  opts: { failFor?: string[]; beforeFail?: (file: string) => void } = {},
+) {
+  const calls: Array<{ file: string; args: string[]; options?: { timeout?: number } }> = [];
+  const execFileImpl = ((file: string, args: readonly string[], ...rest: unknown[]) => {
+    const callback = rest[rest.length - 1] as (
+      error: Error | null,
+      stdout: string,
+      stderr: string,
+    ) => void;
+    const options = rest.length > 1 ? (rest[0] as { timeout?: number }) : undefined;
+    calls.push(
+      options === undefined ? { file, args: [...args] } : { file, args: [...args], options },
+    );
+    if (opts.failFor?.includes(file)) {
+      opts.beforeFail?.(file);
+      callback(new Error(`${file} failed`), '', '');
+      return;
+    }
     callback(null, stdout, '');
   }) as unknown as CreateAppOptions['execFileImpl'];
 
@@ -2150,6 +2163,157 @@ describe('/api/reveal', () => {
     expect(calls[0]).toEqual({
       file: 'explorer',
       args: ['/select,', docsFile],
+    });
+  });
+
+  describe('contract and Linux reveal', () => {
+    const toFileUriExpected = (p: string) =>
+      'file://' + p.split('/').map(encodeURIComponent).join('/');
+    const dbusArgs = (uri: string) => [
+      '--session',
+      '--print-reply',
+      '--reply-timeout=2000',
+      '--dest=org.freedesktop.FileManager1',
+      '--type=method_call',
+      '/org/freedesktop/FileManager1',
+      'org.freedesktop.FileManager1.ShowItems',
+      'array:string:' + uri,
+      'string:',
+    ];
+    const reveal = (
+      platformName: 'darwin' | 'linux',
+      stub: ReturnType<typeof createExecFileStub>,
+      path: string,
+    ) =>
+      requestJson(
+        createApp({
+          cwd: cwdRoot,
+          homeDir: fakeHome,
+          platformName,
+          execFileImpl: stub.execFileImpl,
+        }),
+        '/api/reveal',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path }),
+        },
+      );
+
+    it('answers 404 and runs nothing for a path that does not exist', async () => {
+      const stub = createExecFileStub('');
+      const { response, body } = await reveal('darwin', stub, join(docsDir, 'gone.png'));
+      expect(response.status).toBe(404);
+      expect(body).toEqual({ error: 'Not found' });
+      expect(stub.calls).toEqual([]);
+    });
+
+    it('answers 404 for a path whose folder is gone', async () => {
+      const stub = createExecFileStub('');
+      const { response, body } = await reveal('darwin', stub, join(docsDir, 'gone-dir', 'x.png'));
+      expect(response.status).toBe(404);
+      expect(body).toEqual({ error: 'Not found' });
+      expect(stub.calls).toEqual([]);
+    });
+
+    it('refuses an outside-root symlink without running anything', async () => {
+      const stub = createExecFileStub('');
+      const { response } = await reveal('darwin', stub, outsideSymlinkFile);
+      expect(response.status).toBe(403);
+      expect(stub.calls).toEqual([]);
+    });
+
+    it('refuses a dangling symlink without running anything', async () => {
+      const link = join(docsDir, 'dangling-link.png');
+      await symlink(join(docsDir, 'deleted-target.png'), link);
+      try {
+        const stub = createExecFileStub('');
+        const { response } = await reveal('darwin', stub, link);
+        expect([403, 404]).toContain(response.status);
+        expect(stub.calls).toEqual([]);
+      } finally {
+        await rm(link, { force: true });
+      }
+    });
+
+    it('refuses the fallback when the folder became a file during the wait', async () => {
+      const folder = join(docsDir, 'swap-me');
+      await mkdir(folder);
+      try {
+        const swapping = createExecFileStub('', {
+          failFor: ['dbus-send'],
+          beforeFail: () => {
+            rmSync(folder, { recursive: true });
+            writeFileSync(folder, 'now a file');
+          },
+        });
+        const { response } = await reveal('linux', swapping, folder);
+        expect(response.status).toBe(500);
+        expect(swapping.calls.map((call) => call.file)).not.toContain('xdg-open');
+      } finally {
+        await rm(folder, { recursive: true, force: true });
+      }
+    });
+
+    it.skipIf(process.platform === 'win32')(
+      'asks the Linux file manager to select a file',
+      async () => {
+        const stub = createExecFileStub('');
+        const { response } = await reveal('linux', stub, docsFile);
+        expect(response.status).toBe(200);
+        expect(stub.calls).toHaveLength(1);
+        expect(stub.calls[0].file).toBe('dbus-send');
+        expect(stub.calls[0].args).toEqual(dbusArgs(toFileUriExpected(docsFile)));
+        expect(stub.calls[0].options?.timeout).toBe(5000);
+      },
+    );
+
+    it.skipIf(process.platform === 'win32')('selects a folder in its parent on Linux', async () => {
+      const stub = createExecFileStub('');
+      const { response } = await reveal('linux', stub, docsDir);
+      expect(response.status).toBe(200);
+      expect(stub.calls).toHaveLength(1);
+      expect(stub.calls[0].file).toBe('dbus-send');
+      expect(stub.calls[0].args).toEqual(dbusArgs(toFileUriExpected(docsDir)));
+    });
+
+    it.skipIf(process.platform === 'win32')(
+      'keeps one awkward filename as one ShowItems entry',
+      async () => {
+        const awkward = join(docsDir, 'a, b#1 %é.png');
+        await writeFile(awkward, 'x');
+        try {
+          const stub = createExecFileStub('');
+          const { response } = await reveal('linux', stub, awkward);
+          expect(response.status).toBe(200);
+          const arrayArg = stub.calls[0].args.find((a) => a.startsWith('array:string:'))!;
+          expect(arrayArg).toContain('a%2C%20b%231%20%25%C3%A9.png');
+          expect(arrayArg).not.toContain(',');
+        } finally {
+          await rm(awkward, { force: true });
+        }
+      },
+    );
+
+    it('falls back to opening the containing folder when D-Bus fails for a file', async () => {
+      const stub = createExecFileStub('', { failFor: ['dbus-send'] });
+      const { response } = await reveal('linux', stub, docsFile);
+      expect(response.status).toBe(200);
+      expect(stub.calls).toHaveLength(2);
+      expect(stub.calls[1]).toEqual({ file: 'xdg-open', args: [docsDir] });
+    });
+
+    it('falls back to opening the folder itself when D-Bus fails for a folder', async () => {
+      const stub = createExecFileStub('', { failFor: ['dbus-send'] });
+      const { response } = await reveal('linux', stub, docsDir);
+      expect(response.status).toBe(200);
+      expect(stub.calls[1]).toEqual({ file: 'xdg-open', args: [docsDir] });
+    });
+
+    it('reports failure when both D-Bus and xdg-open fail', async () => {
+      const stub = createExecFileStub('', { failFor: ['dbus-send', 'xdg-open'] });
+      const { response } = await reveal('linux', stub, docsFile);
+      expect(response.status).toBe(500);
     });
   });
 });
