@@ -2414,6 +2414,21 @@ describe('/api/reveal', () => {
       expect(stub.calls[1].file).toBe('xdg-open');
     });
 
+    it('falls back when there is no D-Bus session bus', async () => {
+      const stub = createExecFileStub('', {
+        failWith: {
+          'dbus-send': {
+            code: 1,
+            stderr: 'Failed to open connection to "session" message bus: no address',
+          },
+        },
+      });
+      const { response } = await reveal('linux', stub, docsFile);
+      expect(response.status).toBe(200);
+      expect(stub.calls[0].file).toBe('dbus-send');
+      expect(stub.calls[1].file).toBe('xdg-open');
+    });
+
     it('treats a late D-Bus reply as delivered and opens nothing else', async () => {
       const stub = createExecFileStub('', {
         failWith: {

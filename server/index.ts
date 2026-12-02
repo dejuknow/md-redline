@@ -1715,19 +1715,14 @@ export function createAppFull(options: CreateAppOptions = {}) {
             (err, _stdout, stderr) => {
               if (!err) return promiseResolve();
               const detail = `${err.message}\n${stderr ?? ''}`;
-              const fileManagerMissing =
-                (err as NodeJS.ErrnoException).code === 'ENOENT' ||
-                detail.includes('org.freedesktop.DBus.Error.ServiceUnknown') ||
-                detail.includes('org.freedesktop.DBus.Error.NameHasNoOwner');
-              if (!fileManagerMissing) {
-                // A cold file manager started by D-Bus activation can answer
-                // after the reply timeout. The request was delivered, so a
-                // second window from xdg-open would only be noise.
-                const slowFileManager =
-                  detail.includes('org.freedesktop.DBus.Error.NoReply') ||
-                  (err as { killed?: boolean }).killed === true;
-                return slowFileManager ? promiseResolve() : reject(err);
-              }
+              // A cold file manager started by D-Bus activation can answer
+              // after the reply timeout. The request was delivered, so a
+              // second window from xdg-open would only be noise. Every other
+              // failure (no binary, no service, no session bus) falls back.
+              const slowFileManager =
+                detail.includes('org.freedesktop.DBus.Error.NoReply') ||
+                (err as { killed?: boolean }).killed === true;
+              if (slowFileManager) return promiseResolve();
               const folder = targetIsDirectory ? resolved : dirname(resolved);
               stat(folder)
                 .then((st) => {
