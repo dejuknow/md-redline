@@ -67,3 +67,38 @@ export async function writeTextWhenReady(
     return 'failed';
   }
 }
+
+/**
+ * Copy `text` to the clipboard. Pages served over plain http from another host
+ * have no `navigator.clipboard`, so this falls back to a hidden textarea and
+ * `execCommand('copy')`. Resolves whether either route worked.
+ */
+export async function copyText(text: string): Promise<boolean> {
+  const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard;
+  if (typeof clipboard?.writeText === 'function') {
+    try {
+      await clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall through to the textarea route.
+    }
+  }
+  if (typeof document === 'undefined' || typeof document.execCommand !== 'function') return false;
+  const textarea = document.createElement('textarea');
+  textarea.value = text;
+  textarea.setAttribute('readonly', '');
+  textarea.style.position = 'fixed';
+  textarea.style.top = '-1000px';
+  textarea.style.opacity = '0';
+  document.body.appendChild(textarea);
+  const active = document.activeElement as HTMLElement | null;
+  try {
+    textarea.select();
+    return document.execCommand('copy');
+  } catch {
+    return false;
+  } finally {
+    textarea.remove();
+    active?.focus?.();
+  }
+}

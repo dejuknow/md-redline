@@ -216,7 +216,7 @@ insertion knows about and detection does not, is what silently loses comments.
 - `GET /api/file?path=` — read markdown file. Also repairs the file's watcher if it is still bound to a file an atomic save replaced (`ensureCurrent`), so later changes reach it. It does not broadcast: the read catches its caller up, and a broadcast would reach a tab holding unsaved edits that the read deliberately leaves alone
 - `PUT /api/file` — write markdown file (supports optimistic concurrency via `expectedMtime`)
 - `GET /api/files?dir=` — list markdown files in a directory
-- `GET /api/browse?dir=` — browse directory structure (files + folders), with `parent` and `ancestors` (the allowed folders above `dir`, outermost first, stopping at the first one outside the allowed roots)
+- `GET /api/browse?dir=` — browse directory structure (files + folders), with `parent` and `ancestors` (the allowed folders above `dir`, outermost first, stopping at the first one outside the allowed roots) and `otherFiles` (`{ name, path }`, the visible non-markdown files, sorted by name; dotfiles are left out)
 - `GET /api/asset?path=` — serve image assets (PNG, JPG, SVG, etc.)
 - `GET /api/watch?path=` — SSE stream of external file changes
 - `GET /api/diagnostics/watch` — the file watchers' state, for diagnosing a tab that missed an external change: per watched file the subscriber count and the watched vs on-disk inode, plus the last 500 watcher events (subscribe, fs event, reattach, stale repair, broadcast with client count, skip reason). Paths and counts only, never content; in memory, since the CLI and the desktop app discard the server's output
@@ -481,7 +481,7 @@ checkedAt }`) is the server-owned npm registry cache, written only by the
   `updateDismissedVersion` is the viewer's per-version dismissal of the
   update notice and is written by the client like any other setting.
 - `POST /api/grant-access` — grant filesystem access to a new path
-- `POST /api/reveal` — open file location in OS file explorer
+- `POST /api/reveal` — show a file or folder in the OS file manager. Reveal only: nothing is ever opened or executed. A path that does not exist answers 404 `{ error: 'Not found' }` before any OS command runs. Linux asks `dbus-send` for `org.freedesktop.FileManager1.ShowItems` and, if that fails, falls back to `xdg-open` on a directory only (the folder itself, or a file's parent, passed as `<dir>/.` so a swapped-in file cannot be opened). Any D-Bus failure, including no reply within 5s (exec timeout 7s), takes that fallback. Windows accepts only explorer exit code 1 as success
 - `POST /api/shutdown` — graceful server shutdown
 - `GET /__mdr__` — dev client health check (Vite only); answers `mdr` with an `x-mdr-api-port` header naming the API port it proxies to
 
@@ -2913,10 +2913,12 @@ resolves the path against the app's own origin and the server answers it with
 the app, so the click reloads md-redline. A link to a `.md` file carries
 `data-mdr-local-md` (the absolute path) and opens it in a tab
 (`handleLocalLinkClick`). Any other local path (a script, an image, a folder)
-carries `data-mdr-local-other` and its click shows a toast ("md-redline opens
-.md files only"). A query-only link (`?tab=2`), one to the app root
-(`/?file=...`), and a relative link with no file to resolve it against are
-left as written. The href is classified as the browser trims it
+carries `data-mdr-local-other` and its click calls `onLocalOtherLink(path, at,
+viaKeyboard)`, which `App` routes to `handleOtherFileActivate`, the same handler
+the explorer's other-file rows use (reveal on a local page, a menu on a remote
+one). A middle or Cmd/Ctrl-click on such a link does nothing. A query-only link
+(`?tab=2`), one to the app root (`/?file=...`), and a relative link with no file
+to resolve it against are left as written. The href is classified as the browser trims it
 (`browserTrimUrl`), so ` //host/a.txt` stays an external link, and the
 `data-mdr-*` attributes raw HTML writes itself are dropped before the rewrite,
 since sanitize allows them for the rewriter's sake. The rendered view and the
@@ -3511,6 +3513,28 @@ falls back to `initialDir` before any error shows.
 The match is checked in the panel rather than by `App` clearing the memory in
 an effect, because a reveal mounts the panel in the same render that bumps the
 nonce, before any `App` effect runs.
+
+**Other files.** `/api/browse` returns `otherFiles`, and the listing ends with
+a quiet `N other files` disclosure line (a chevron, `aria-expanded`; the label
+keeps the count in both states) with the rows below it, after every markdown
+file so showing them never moves a review file. The open state lives in
+localStorage under `md-redline-explorer-other-files-open`, so it survives the
+panel unmounting; opening it by click scrolls the first row into view, a
+remembered open does not. Rows are muted, carry a type icon (image, table, code,
+text, page), and are never opened as tabs. `otherFileHint` (App passes
+`revealLabel` on a local page) is read out with the name (`data.csv, Show in
+Finder`); without it the row reads by name alone (no `aria-haspopup`, since
+`ContextMenu` has no menu roles). A row click calls `onActivateOtherFile(info,
+viaKeyboard)`, wired to `handleOtherFileActivate` in `useContextMenuItems`. On a
+local page (hostname `localhost`, `127.0.0.1`, `::1` or `[::1]`, a UI hint only;
+the server's rules are unchanged) it calls `revealInFinder` at once. On a remote
+page a reveal would happen on the host's desktop, so it opens a menu: Copy Path,
+Copy File Name, a divider, then `{revealLabel} on Host`; opened from the keyboard
+(`open(x, y, { focusFirst: true })`) the first item takes focus. The right-click
+menu on a row (local) is `{revealLabel}`, Copy Path, Copy File Name. Copy items
+use `copyText` (`src/lib/clipboard.ts`, with a fallback for non-secure pages) and
+toast `Could not copy` on failure. `revealInFinder` toasts `Could not find
+{basename}` on a 404 and `Could not reveal file` for any other failure.
 
 **Reveal in explorer.** `revealDirInExplorer(dir, filePath?)` in `App.tsx` backs
 both the tab context menu's "Reveal in Explorer Sidebar" and the explorer's

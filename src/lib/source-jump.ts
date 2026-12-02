@@ -22,8 +22,10 @@ export interface LocalLinkHandlers {
    *  it, Cmd/Ctrl-click opens the link as a plain click does, and a middle
    *  click opens nothing (the views pass only this to their auxclick). */
   onLocalLinkOpenInBackground?: (path: string, target: LocalLinkTarget) => void;
-  /** A link to a local path no tab can open (a script, an image, a folder). */
-  onUnsupportedLocalLink?: (path: string) => void;
+  /** A plain click or Enter on a link to a local path no tab can open (a
+   *  script, an image, a folder), with where to anchor a menu (the pointer, or
+   *  the link's bottom left for the keyboard) and whether the keyboard did it. */
+  onLocalOtherLink?: (path: string, at: { x: number; y: number }, viaKeyboard: boolean) => void;
   /** A link to a place in the document itself (`#setup`), with its fragment.
    *  Returns whether it took the link; one it does not take (or every such
    *  link, without the handler) is scrolled to as the browser would, by id or
@@ -53,11 +55,14 @@ export function handleLocalLinkClick(
     ctrlKey?: boolean;
     shiftKey?: boolean;
     altKey?: boolean;
+    clientX?: number;
+    clientY?: number;
+    detail?: number;
   },
   {
     onLocalLinkClick,
     onLocalLinkOpenInBackground,
-    onUnsupportedLocalLink,
+    onLocalOtherLink,
     onFragmentLinkClick,
     onSameDocumentLinkInBackground,
   }: LocalLinkHandlers,
@@ -138,7 +143,21 @@ export function handleLocalLinkClick(
     if (background) onLocalLinkOpenInBackground(path, target);
     else onLocalLinkClick?.(path, target);
   } else if (link.dataset.mdrLocalOther) {
-    onUnsupportedLocalLink?.(link.dataset.mdrLocalOther);
+    // Only a plain activation acts; a middle click or Cmd/Ctrl-click has no
+    // tab to open behind this one and just must not navigate the app.
+    if (
+      plainClick &&
+      !isBackgroundOpenClick({ button: e.button ?? 0, metaKey: !!e.metaKey, ctrlKey: !!e.ctrlKey })
+    ) {
+      // A click with detail 0 is Enter on the focused link, not a pointer.
+      const viaKeyboard = e.detail === 0;
+      const rect = link.getBoundingClientRect();
+      onLocalOtherLink?.(
+        link.dataset.mdrLocalOther,
+        viaKeyboard ? { x: rect.left, y: rect.bottom } : { x: e.clientX ?? 0, y: e.clientY ?? 0 },
+        viaKeyboard,
+      );
+    }
   }
   return true;
 }

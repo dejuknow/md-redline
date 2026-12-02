@@ -46,3 +46,16 @@ export function isBackgroundOpenClick(e: {
   if (e.button !== 0) return false;
   return isApplePlatform() ? e.metaKey : e.ctrlKey;
 }
+
+/**
+ * Whether the page is served from this machine (localhost or a loopback
+ * address). A UI hint only: the server applies its own rules either way.
+ */
+export function isLocalPage(
+  hostname: string = typeof window === 'undefined' ? '' : window.location.hostname,
+): boolean {
+  const host = hostname.toLowerCase().replace(/\.$/, '');
+  return (
+    host === 'localhost' || host === '::1' || host === '[::1]' || /^127(\.\d{1,3}){3}$/.test(host)
+  );
+}

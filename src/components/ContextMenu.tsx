@@ -40,9 +40,21 @@ interface Props {
    * would leave a stale selection alive through clicks that should end it.
    */
   preserveSelection?: boolean;
+  /**
+   * Opened from the keyboard: focus the first enabled item, let the arrow keys
+   * move through the top-level items, and hand focus back to the opener when
+   * the menu goes away. Pointer opens leave focus alone.
+   */
+  focusFirst?: boolean;
 }
 
-export function ContextMenu({ items, position, onClose, preserveSelection = false }: Props) {
+export function ContextMenu({
+  items,
+  position,
+  onClose,
+  preserveSelection = false,
+  focusFirst = false,
+}: Props) {
   const menuRef = useRef<HTMLDivElement>(null);
   const [adjustedPos, setAdjustedPos] = useState(position);
   const [openSubmenuIdx, setOpenSubmenuIdx] = useState<number | null>(null);
@@ -71,6 +83,34 @@ export function ContextMenu({ items, position, onClose, preserveSelection = fals
 
     setAdjustedPos({ x, y });
   }, [position]);
+
+  // Keyboard open: take focus on mount and give it back on unmount.
+  useEffect(() => {
+    if (!focusFirst) return;
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    menuRef.current?.querySelector<HTMLButtonElement>(':scope > button:not(:disabled)')?.focus();
+    return () => {
+      if (opener?.isConnected) opener.focus();
+    };
+  }, [focusFirst]);
+
+  const handleMenuKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!focusFirst || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return;
+    const buttons = Array.from(
+      e.currentTarget.querySelectorAll<HTMLButtonElement>(':scope > button:not(:disabled)'),
+    );
+    if (buttons.length === 0) return;
+    e.preventDefault();
+    const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    const step = e.key === 'ArrowDown' ? 1 : -1;
+    const next =
+      at === -1
+        ? step === 1
+          ? 0
+          : buttons.length - 1
+        : (at + step + buttons.length) % buttons.length;
+    buttons[next].focus();
+  };
 
   // Close on click outside
   useEffect(() => {
@@ -138,6 +178,7 @@ export function ContextMenu({ items, position, onClose, preserveSelection = fals
         className="fixed z-[200] min-w-[160px] max-w-[240px] py-1 bg-surface-raised rounded-lg shadow-xl border border-border context-menu-enter"
         style={{ left: adjustedPos.x, top: adjustedPos.y }}
         onContextMenu={(e) => e.preventDefault()}
+        onKeyDown={handleMenuKeyDown}
         {...(preserveSelection ? { 'data-preserve-selection': '' } : {})}
       >
         {items.map((entry, idx) => {

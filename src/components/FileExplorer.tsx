@@ -12,11 +12,31 @@ interface BrowseResult {
   ancestors?: string[];
   directories: { name: string; path: string }[];
   files: { name: string; path: string }[];
+  /** Files that are not markdown. Absent from an older server. */
+  otherFiles?: { name: string; path: string }[];
 }
 
 type BrowseResponse = BrowseResult & ApiErrorPayload;
 
 const LOADING_INDICATOR_DELAY_MS = 300;
+
+const OTHER_FILES_OPEN_KEY = 'md-redline-explorer-other-files-open';
+
+function readOtherFilesOpen(): boolean {
+  try {
+    return localStorage.getItem(OTHER_FILES_OPEN_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeOtherFilesOpen(open: boolean): void {
+  try {
+    localStorage.setItem(OTHER_FILES_OPEN_KEY, open ? '1' : '0');
+  } catch {
+    // Storage can be blocked; the group still toggles for this mount.
+  }
+}
 
 /**
  * Where the reader left the panel, and what had last moved it there (the
@@ -30,7 +50,7 @@ export interface ExplorerMemory {
 }
 
 export interface ExplorerContextMenuInfo {
-  type: 'file' | 'directory' | 'blank';
+  type: 'file' | 'directory' | 'blank' | 'other';
   path: string;
   name: string;
   x: number;
@@ -69,6 +89,13 @@ interface Props {
   onOpenFileInBackground?: (path: string) => void;
   onClose: () => void;
   onContextMenu?: (info: ExplorerContextMenuInfo) => void;
+  /** A click or Enter on a non-markdown file. Never opens a tab; the app
+   *  decides what the file offers (a menu at the row, for now). */
+  onActivateOtherFile?: (info: ExplorerContextMenuInfo, viaKeyboard: boolean) => void;
+  /** What a click on a non-markdown file does ("Show in Finder"), read out
+   *  with the file's name. Left out where a click opens a menu instead. (No
+   *  aria-haspopup then: the app's menus carry no menu roles yet.) */
+  otherFileHint?: string;
   hideHeader?: boolean;
   /** Resolves true only when a folder was actually granted. */
   onTrustFolder?: (deniedDir: string) => Promise<boolean>;
@@ -108,6 +135,8 @@ export function FileExplorer({
   onOpenFileInBackground,
   onClose,
   onContextMenu: onCtxMenu,
+  onActivateOtherFile,
+  otherFileHint,
   hideHeader,
   onTrustFolder,
   trustPending,
@@ -122,6 +151,17 @@ export function FileExplorer({
   const [errorKind, setErrorKind] = useState<'access-denied' | 'generic' | null>(null);
   const [accessDeniedDir, setAccessDeniedDir] = useState<string | null>(null);
   const [flashPath, setFlashPath] = useState<string | null>(null);
+  const [otherOpen, setOtherOpen] = useState(readOtherFilesOpen);
+  // Set when the reader turns the other files on, so the first of them is
+  // scrolled into view once it renders; in a long folder they start below
+  // the fold and the toggle would otherwise look like it did nothing.
+  const scrollToOtherRef = useRef(false);
+  const firstOtherRef = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    if (!otherOpen || !scrollToOtherRef.current) return;
+    scrollToOtherRef.current = false;
+    firstOtherRef.current?.scrollIntoView({ block: 'nearest' });
+  }, [otherOpen]);
   // A local listing usually answers in a few milliseconds, and "Loading..."
   // shown for that long reads as a flicker. It appears only once the first
   // listing has taken longer than LOADING_INDICATOR_DELAY_MS.
@@ -298,6 +338,8 @@ export function FileExplorer({
   const showAccessRequest = Boolean(
     error && !data && errorKind === 'access-denied' && onTrustFolder && accessDeniedDir,
   );
+
+  const otherCount = data?.otherFiles?.length ?? 0;
 
   // The folders in a folder on the path, for the menu under its arrow.
   const listFolders = useCallback(async (dir: string) => {
@@ -549,8 +591,117 @@ export function FileExplorer({
               No markdown files
             </div>
           )}
+
+          {/* The other files, below the markdown so showing them never moves
+              a review file, and opened from the line they appear under. */}
+          {otherCount > 0 && (
+            <>
+              <button
+                type="button"
+                aria-expanded={otherOpen}
+                onClick={() => {
+                  const next = !otherOpen;
+                  scrollToOtherRef.current = next;
+                  setOtherOpen(next);
+                  writeOtherFilesOpen(next);
+                }}
+                className="w-full text-left mt-1 px-3 py-1.5 text-[11px] flex items-center gap-2 text-content-muted hover:text-content-secondary hover:bg-tint transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40"
+              >
+                <svg
+                  className={`w-3.5 h-3.5 shrink-0 transition-transform ${otherOpen ? 'rotate-90' : ''}`}
+                  fill="none"
+                  viewBox="0 0 24 24"
+                  stroke="currentColor"
+                  strokeWidth={2}
+                  aria-hidden
+                >
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
+                </svg>
+                {otherCount} other {otherCount === 1 ? 'file' : 'files'}
+              </button>
+              {otherOpen && data.otherFiles!.map((f, i) => renderOtherRow(f, i === 0))}
+            </>
+          )}
         </div>
       )}
     </div>
   );
+
+  function renderOtherRow(file: { name: string; path: string }, first: boolean) {
+    return (
+      <button
+        key={file.path}
+        ref={first ? firstOtherRef : undefined}
+        type="button"
+        onClick={(e) => {
+          if (isBackgroundOpenClick(e)) return;
+          // Enter on a button fires a click with detail 0: anchor
+          // the menu to the row instead of the (absent) pointer.
+          const viaKeyboard = e.detail === 0;
+          const rect = e.currentTarget.getBoundingClientRect();
+          onActivateOtherFile?.(
+            {
+              type: 'other',
+              path: file.path,
+              name: file.name,
+              x: viaKeyboard ? rect.left : e.clientX,
+              y: viaKeyboard ? rect.bottom : e.clientY,
+            },
+            viaKeyboard,
+          );
+        }}
+        // A middle press would start autoscroll on Windows and Linux.
+        onMouseDown={(e) => {
+          if (e.button === 1) e.preventDefault();
+        }}
+        onAuxClick={(e) => {
+          if (e.button === 1) e.preventDefault();
+        }}
+        onContextMenu={(e) => {
+          if (!onCtxMenu) return;
+          e.preventDefault();
+          onCtxMenu({
+            type: 'other',
+            path: file.path,
+            name: file.name,
+            x: e.clientX,
+            y: e.clientY,
+          });
+        }}
+        className="w-full text-left px-3 py-1.5 text-xs flex items-center gap-2 text-content-muted hover:bg-tint hover:text-content-secondary focus-visible:bg-tint focus-visible:text-content-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40 transition-colors"
+        title={file.path}
+        aria-label={otherFileHint ? `${file.name}, ${otherFileHint}` : file.name}
+      >
+        <svg
+          className="w-3.5 h-3.5 shrink-0"
+          fill="none"
+          viewBox="0 0 24 24"
+          stroke="currentColor"
+          strokeWidth={1.75}
+        >
+          <path strokeLinecap="round" strokeLinejoin="round" d={otherFileIcon(file.name)} />
+        </svg>
+        <span className="truncate">{file.name}</span>
+      </button>
+    );
+  }
+}
+
+const IMAGE_EXT = /\.(png|jpe?g|gif|webp|svg|bmp|tiff?|heic|avif|ico)$/i;
+const TABLE_EXT = /\.(csv|tsv|xlsx?|numbers|ods)$/i;
+const CODE_EXT =
+  /\.(json|ya?ml|toml|xml|html?|css|js|jsx|ts|tsx|mjs|cjs|py|rb|go|rs|java|kt|swift|sh|zsh|sql|ini|env)$/i;
+const TEXT_EXT = /\.(txt|log|rtf|docx?|pages|pdf)$/i;
+
+/** A line icon for a non-markdown file's kind: image, table, code, text, or a plain page. */
+function otherFileIcon(name: string): string {
+  if (IMAGE_EXT.test(name))
+    return 'M3.75 5.25h16.5v13.5H3.75zM3.75 15.75l4.5-4.5 3.75 3.75 2.25-2.25 6 6M15 9.375a1.125 1.125 0 11-2.25 0 1.125 1.125 0 012.25 0z';
+  if (TABLE_EXT.test(name))
+    return 'M3.75 5.25h16.5v13.5H3.75zM3.75 9.75h16.5M3.75 14.25h16.5M9.75 9.75v9';
+  if (CODE_EXT.test(name))
+    return 'M8.25 8.25L4.5 12l3.75 3.75M15.75 8.25L19.5 12l-3.75 3.75M13.5 6l-3 12';
+  if (TEXT_EXT.test(name))
+    return 'M6.75 3.75h6.75l4.5 4.5v12H6.75zM13.5 3.75v4.5h4.5M9.75 12h4.5M9.75 15h4.5M9.75 18h2.25';
+  return 'M6.75 3.75h6.75l4.5 4.5v12H6.75zM13.5 3.75v4.5h4.5';
 }

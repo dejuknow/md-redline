@@ -127,7 +127,7 @@ import { loadActiveTab, pickActiveTab, saveActiveTab } from './lib/active-tab';
 import { selectAgentAsks } from './lib/agent-asks';
 import { CommentsRail } from './components/CommentsRail';
 import { IconButton } from './components/IconButton';
-import { getPrimaryModifierLabel } from './lib/platform';
+import { getPrimaryModifierLabel, isLocalPage } from './lib/platform';
 import { CommentsDrawer } from './components/CommentsDrawer';
 import { useMarginLayout, type ComposerSlotRequest } from './hooks/useMarginLayout';
 import { LinkDestinationBubble } from './components/LinkDestinationBubble';
@@ -149,6 +149,9 @@ import {
   type ShellOverlayAction,
   type ShellOverlayState,
 } from './lib/shell-overlay';
+
+/** Whether this page is served from this machine; fixed for the page's life. */
+const PAGE_IS_LOCAL = isLocalPage();
 
 /** How long a notification click waits for its thread to load (#244). */
 const PENDING_THREAD_MS = 10_000;
@@ -777,6 +780,7 @@ export default function App() {
 
   // Toast notification state
   const { toast, showToast, dismissToast } = useToast();
+  const onCopyFailed = useCallback(() => showToast('Could not copy', 'error'), [showToast]);
   // One level of undo for whatever a toast last offered to undo (a delete, a
   // diff reset), so Cmd+Z and the palette can still undo it after the toast.
   const undoSlot = useUndoSlot(activeFilePath);
@@ -2960,15 +2964,6 @@ export default function App() {
     scrollRenderedToBlock,
   ]);
 
-  const handleUnsupportedLocalLink = useCallback(
-    (path: string) =>
-      showToast(
-        `md-redline opens .md files only, so it can't open ${getPathBasename(path) || path}.`,
-        'info',
-      ),
-    [showToast],
-  );
-
   const breadcrumbChain = useMemo(
     () => headingChain(tocHeadings, activeHeadingId),
     [tocHeadings, activeHeadingId],
@@ -3917,7 +3912,11 @@ export default function App() {
         body: JSON.stringify({ path }),
       })
         .then((r) => {
-          if (!r.ok) showToast('Could not reveal file', 'error');
+          if (r.status === 404) {
+            showToast(`Could not find ${getPathBasename(path) || path}`, 'error');
+          } else if (!r.ok) {
+            showToast('Could not reveal file', 'error');
+          }
         })
         .catch(() => {
           showToast('Could not reveal file', 'error');
@@ -4044,6 +4043,7 @@ export default function App() {
     sidebarCtxMenuItems,
     handleViewerContextMenu,
     handleExplorerContextMenu,
+    handleOtherFileActivate,
     handleTabContextMenu,
     handleSidebarContextMenu,
   } = useContextMenuItems({
@@ -4067,6 +4067,8 @@ export default function App() {
     addRecentFile,
     revealInFinder,
     revealLabel,
+    pageIsLocal: PAGE_IS_LOCAL,
+    onCopyFailed,
     revealDirInExplorer,
     tabs,
     closeTab,
@@ -4080,6 +4082,15 @@ export default function App() {
     tabCtxMenu,
     sidebarCtxMenu,
   });
+
+  const handleLocalOtherLink = useCallback(
+    (path: string, at: { x: number; y: number }, viaKeyboard: boolean) =>
+      handleOtherFileActivate(
+        { type: 'other', path, name: getPathBasename(path) || path, x: at.x, y: at.y },
+        viaKeyboard,
+      ),
+    [handleOtherFileActivate],
+  );
 
   // The effect that closes every context menu fires when an overlay OPENS, so
   // a menu opened while one is already up (search, which leaves the document
@@ -5199,6 +5210,8 @@ export default function App() {
                           onOpenFileInBackground={handleExplorerOpenFileInBackground}
                           onClose={() => setExplorerVisible(false)}
                           onContextMenu={handleExplorerContextMenu}
+                          onActivateOtherFile={handleOtherFileActivate}
+                          otherFileHint={PAGE_IS_LOCAL ? revealLabel : undefined}
                           onTrustFolder={handleTrustFolder}
                           trustPending={trustFolderPending}
                           grantNonce={grantNonce}
@@ -5584,7 +5597,7 @@ export default function App() {
                                       onSameDocumentLinkInBackground={
                                         handleSameDocumentLinkInBackground
                                       }
-                                      onUnsupportedLocalLink={handleUnsupportedLocalLink}
+                                      onLocalOtherLink={handleLocalOtherLink}
                                       hiddenCommentPrefixes={enabledHiddenCommentPrefixes}
                                     />
                                   ) : (
@@ -5615,7 +5628,7 @@ export default function App() {
                                         onSameDocumentLinkInBackground={
                                           handleSameDocumentLinkInBackground
                                         }
-                                        onUnsupportedLocalLink={handleUnsupportedLocalLink}
+                                        onLocalOtherLink={handleLocalOtherLink}
                                         onFragmentLinkClick={handleFragmentLinkClick}
                                         onContextMenu={handleViewerContextMenuUnlessOverlay}
                                         searchQuery={showSearch ? searchQuery : undefined}
@@ -5989,6 +6002,7 @@ export default function App() {
               items={explorerCtxMenuItems}
               position={explorerCtxMenu.position}
               onClose={explorerCtxMenu.close}
+              focusFirst={explorerCtxMenu.focusFirst}
             />
           )}
           {tabCtxMenu.isOpen && (

@@ -14,6 +14,7 @@ import {
 } from 'fs/promises';
 import { dirname, join } from 'path';
 import { tmpdir } from 'os';
+import { readdirSync, rmSync, writeFileSync } from 'fs';
 import {
   createApp,
   createAppFull,
@@ -150,14 +151,39 @@ let writtenFile: string;
 let initialSiblingFile: string;
 let imageFile: string;
 
-function createExecFileStub(stdout: string) {
-  const calls: Array<{ file: string; args: string[] }> = [];
-  const execFileImpl = ((
-    file: string,
-    args: readonly string[],
-    callback: (error: Error | null, stdout: string, stderr: string) => void,
-  ) => {
-    calls.push({ file, args: [...args] });
+function createExecFileStub(
+  stdout: string,
+  opts: {
+    failFor?: string[];
+    beforeFail?: (file: string) => void;
+    failWith?: Record<string, { code?: number | string; message?: string; stderr?: string }>;
+  } = {},
+) {
+  const calls: Array<{ file: string; args: string[]; options?: { timeout?: number } }> = [];
+  const execFileImpl = ((file: string, args: readonly string[], ...rest: unknown[]) => {
+    const callback = rest[rest.length - 1] as (
+      error: Error | null,
+      stdout: string,
+      stderr: string,
+    ) => void;
+    const options = rest.length > 1 ? (rest[0] as { timeout?: number }) : undefined;
+    calls.push(
+      options === undefined ? { file, args: [...args] } : { file, args: [...args], options },
+    );
+    const failure = opts.failWith?.[file];
+    if (failure) {
+      opts.beforeFail?.(file);
+      const error = Object.assign(new Error(failure.message ?? `${file} failed`), {
+        code: failure.code,
+      });
+      callback(error, '', failure.stderr ?? '');
+      return;
+    }
+    if (opts.failFor?.includes(file)) {
+      opts.beforeFail?.(file);
+      callback(new Error(`${file} failed`), '', '');
+      return;
+    }
     callback(null, stdout, '');
   }) as unknown as CreateAppOptions['execFileImpl'];
 
@@ -1190,7 +1216,38 @@ describe('/api/browse', () => {
         { name: 'written.md', path: writtenFile },
         { name: 'zeta.md', path: join(docsDir, 'zeta.md') },
       ],
+      otherFiles: [
+        { name: 'notes.txt', path: textFile },
+        { name: 'pixel.png', path: imageFile },
+      ],
     });
+  });
+
+  it('lists non-markdown files apart from markdown, without dotfiles', async () => {
+    const dir = join(docsDir, 'mixed');
+    await mkdir(join(dir, 'sub'), { recursive: true });
+    await writeFile(join(dir, 'b.png'), 'x');
+    await writeFile(join(dir, 'a.csv'), 'x');
+    await writeFile(join(dir, 'spec.md'), '# Spec\n');
+    await writeFile(join(dir, '.env'), 'x');
+    await writeFile(join(dir, 'Desktop.ini'), 'x');
+    await writeFile(join(dir, 'THUMBS.DB'), 'x');
+    try {
+      const { response, body } = await requestJson(
+        app,
+        `/api/browse?dir=${encodeURIComponent(dir)}`,
+      );
+      expect(response.status).toBe(200);
+      const result = body as {
+        files: { name: string }[];
+        otherFiles: { name: string; path: string }[];
+      };
+      expect(result.otherFiles.map((f) => f.name)).toEqual(['a.csv', 'b.png']);
+      expect(result.otherFiles[0].path).toBe(join(dir, 'a.csv'));
+      expect(result.files.map((f) => f.name)).toEqual(['spec.md']);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it('returns 400 when the path points to a file instead of a directory', async () => {
@@ -1216,6 +1273,7 @@ describe('/api/browse', () => {
       ancestors: [cwdRoot, docsDir],
       directories: [],
       files: [{ name: 'nested.md', path: join(nestedDir, 'nested.md') }],
+      otherFiles: [],
     });
   });
 
@@ -1245,6 +1303,7 @@ describe('/api/browse', () => {
         { name: 'follow-up.md', path: initialSiblingFile },
         { name: 'initial.md', path: join(initialDir, 'initial.md') },
       ],
+      otherFiles: [],
     });
   });
 });
@@ -2150,6 +2209,293 @@ describe('/api/reveal', () => {
     expect(calls[0]).toEqual({
       file: 'explorer',
       args: ['/select,', docsFile],
+    });
+  });
+
+  describe('Windows exit codes', () => {
+    const revealOnWindows = (stub: ReturnType<typeof createExecFileStub>) =>
+      requestJson(
+        createApp({
+          cwd: cwdRoot,
+          homeDir: fakeHome,
+          platformName: 'win32',
+          execFileImpl: stub.execFileImpl,
+        }),
+        '/api/reveal',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: docsFile }),
+        },
+      );
+
+    it('treats an explorer exit code of 1 as a successful reveal', async () => {
+      const stub = createExecFileStub('', { failWith: { explorer: { code: 1 } } });
+      const { response } = await revealOnWindows(stub);
+      expect(response.status).toBe(200);
+    });
+
+    it('fails on any exit code other than 1', async () => {
+      const stub = createExecFileStub('', { failWith: { explorer: { code: 2 } } });
+      const { response } = await revealOnWindows(stub);
+      expect(response.status).toBe(500);
+    });
+
+    it('fails when explorer could not be spawned', async () => {
+      const stub = createExecFileStub('', { failWith: { explorer: { code: 'ENOENT' } } });
+      const { response } = await revealOnWindows(stub);
+      expect(response.status).toBe(500);
+    });
+  });
+
+  describe('contract and Linux reveal', () => {
+    const toFileUriExpected = (p: string) =>
+      'file://' + p.split('/').map(encodeURIComponent).join('/');
+    const dbusArgs = (uri: string) => [
+      '--session',
+      '--print-reply',
+      '--reply-timeout=5000',
+      '--dest=org.freedesktop.FileManager1',
+      '--type=method_call',
+      '/org/freedesktop/FileManager1',
+      'org.freedesktop.FileManager1.ShowItems',
+      'array:string:' + uri,
+      'string:',
+    ];
+    const serviceUnknown = {
+      message: 'dbus-send failed',
+      stderr: 'Error org.freedesktop.DBus.Error.ServiceUnknown: not provided',
+    };
+
+    const reveal = (
+      platformName: 'darwin' | 'linux',
+      stub: ReturnType<typeof createExecFileStub>,
+      path: string,
+    ) =>
+      requestJson(
+        createApp({
+          cwd: cwdRoot,
+          homeDir: fakeHome,
+          platformName,
+          execFileImpl: stub.execFileImpl,
+        }),
+        '/api/reveal',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path }),
+        },
+      );
+
+    it('answers 404 and runs nothing for a path that does not exist', async () => {
+      const stub = createExecFileStub('');
+      const { response, body } = await reveal('darwin', stub, join(docsDir, 'gone.png'));
+      expect(response.status).toBe(404);
+      expect(body).toEqual({ error: 'Not found' });
+      expect(stub.calls).toEqual([]);
+    });
+
+    it('answers 404 for a path whose folder is gone', async () => {
+      const stub = createExecFileStub('');
+      const { response, body } = await reveal('darwin', stub, join(docsDir, 'gone-dir', 'x.png'));
+      expect(response.status).toBe(404);
+      expect(body).toEqual({ error: 'Not found' });
+      expect(stub.calls).toEqual([]);
+    });
+
+    it('answers 404 for a path beneath a regular file', async () => {
+      const stub = createExecFileStub('');
+      const { response } = await reveal('darwin', stub, join(docsFile, 'inside.png'));
+      expect(response.status).toBe(404);
+      expect(stub.calls).toEqual([]);
+    });
+
+    it('refuses an outside-root symlink without running anything', async () => {
+      const stub = createExecFileStub('');
+      const { response } = await reveal('darwin', stub, outsideSymlinkFile);
+      expect(response.status).toBe(403);
+      expect(stub.calls).toEqual([]);
+    });
+
+    it('refuses a dangling symlink without running anything', async () => {
+      const link = join(docsDir, 'dangling-link.png');
+      await symlink(join(docsDir, 'deleted-target.png'), link);
+      try {
+        const stub = createExecFileStub('');
+        const { response } = await reveal('darwin', stub, link);
+        expect([403, 404]).toContain(response.status);
+        expect(stub.calls).toEqual([]);
+      } finally {
+        await rm(link, { force: true });
+      }
+    });
+
+    it('refuses the fallback when the folder became a file during the wait', async () => {
+      const folder = join(docsDir, 'swap-me');
+      await mkdir(folder);
+      try {
+        const swapping = createExecFileStub('', {
+          failWith: { 'dbus-send': serviceUnknown },
+          beforeFail: () => {
+            rmSync(folder, { recursive: true });
+            writeFileSync(folder, 'now a file');
+          },
+        });
+        const { response } = await reveal('linux', swapping, folder);
+        expect(response.status).toBe(500);
+        expect(swapping.calls.map((call) => call.file)).not.toContain('xdg-open');
+      } finally {
+        await rm(folder, { recursive: true, force: true });
+      }
+    });
+
+    it.skipIf(process.platform === 'win32')(
+      'asks the Linux file manager to select a file',
+      async () => {
+        const stub = createExecFileStub('');
+        const { response } = await reveal('linux', stub, docsFile);
+        expect(response.status).toBe(200);
+        expect(stub.calls).toHaveLength(1);
+        expect(stub.calls[0].file).toBe('dbus-send');
+        expect(stub.calls[0].args).toEqual(dbusArgs(toFileUriExpected(docsFile)));
+        expect(stub.calls[0].options?.timeout).toBe(7000);
+      },
+    );
+
+    it.skipIf(process.platform === 'win32')('selects a folder in its parent on Linux', async () => {
+      const stub = createExecFileStub('');
+      const { response } = await reveal('linux', stub, docsDir);
+      expect(response.status).toBe(200);
+      expect(stub.calls).toHaveLength(1);
+      expect(stub.calls[0].file).toBe('dbus-send');
+      expect(stub.calls[0].args).toEqual(dbusArgs(toFileUriExpected(docsDir)));
+    });
+
+    it.skipIf(process.platform === 'win32')(
+      'keeps one awkward filename as one ShowItems entry',
+      async () => {
+        const awkward = join(docsDir, 'a, b#1 %é.png');
+        await writeFile(awkward, 'x');
+        try {
+          const stub = createExecFileStub('');
+          const { response } = await reveal('linux', stub, awkward);
+          expect(response.status).toBe(200);
+          const arrayArg = stub.calls[0].args.find((a) => a.startsWith('array:string:'))!;
+          expect(arrayArg).toContain('a%2C%20b%231%20%25%C3%A9.png');
+          expect(arrayArg).not.toContain(',');
+        } finally {
+          await rm(awkward, { force: true });
+        }
+      },
+    );
+
+    it('falls back to opening the containing folder when no file manager is on D-Bus', async () => {
+      const stub = createExecFileStub('', { failWith: { 'dbus-send': serviceUnknown } });
+      const { response } = await reveal('linux', stub, docsFile);
+      expect(response.status).toBe(200);
+      expect(stub.calls).toHaveLength(2);
+      expect(stub.calls[0].file).toBe('dbus-send');
+      expect(stub.calls[1].file).toBe('xdg-open');
+      expect(stub.calls[1].options?.timeout).toBe(5000);
+      expect(stub.calls[1].args).toEqual([docsDir + '/.']);
+    });
+
+    it('falls back to opening the folder itself when D-Bus has no owner for a folder', async () => {
+      const stub = createExecFileStub('', {
+        failWith: {
+          'dbus-send': { stderr: 'org.freedesktop.DBus.Error.NameHasNoOwner' },
+        },
+      });
+      const { response } = await reveal('linux', stub, docsDir);
+      expect(response.status).toBe(200);
+      expect(stub.calls[0].file).toBe('dbus-send');
+      expect(stub.calls[1].file).toBe('xdg-open');
+      expect(stub.calls[1].args).toEqual([docsDir + '/.']);
+    });
+
+    it('falls back when dbus-send is not installed', async () => {
+      const stub = createExecFileStub('', { failWith: { 'dbus-send': { code: 'ENOENT' } } });
+      const { response } = await reveal('linux', stub, docsFile);
+      expect(response.status).toBe(200);
+      expect(stub.calls[1].file).toBe('xdg-open');
+    });
+
+    it('falls back when there is no D-Bus session bus', async () => {
+      const stub = createExecFileStub('', {
+        failWith: {
+          'dbus-send': {
+            code: 1,
+            stderr: 'Failed to open connection to "session" message bus: no address',
+          },
+        },
+      });
+      const { response } = await reveal('linux', stub, docsFile);
+      expect(response.status).toBe(200);
+      expect(stub.calls[0].file).toBe('dbus-send');
+      expect(stub.calls[1].file).toBe('xdg-open');
+    });
+
+    it('falls back to the folder when D-Bus does not reply in time', async () => {
+      const stub = createExecFileStub('', {
+        failWith: {
+          'dbus-send': {
+            code: 1,
+            stderr: 'Error org.freedesktop.DBus.Error.NoReply: Did not receive a reply',
+          },
+        },
+      });
+      const { response } = await reveal('linux', stub, docsFile);
+      expect(response.status).toBe(200);
+      expect(stub.calls.map((call) => call.file)).toEqual(['dbus-send', 'xdg-open']);
+    });
+
+    it.skipIf(process.platform === 'win32')(
+      'ignores error text in a filename when handling a D-Bus failure',
+      async () => {
+        const named = join(docsDir, 'org.freedesktop.DBus.Error.NoReply.png');
+        await writeFile(named, 'x');
+        try {
+          const stub = createExecFileStub('', {
+            failWith: { 'dbus-send': { code: 1, message: `dbus-send failed: ${named}` } },
+          });
+          const { response } = await reveal('linux', stub, named);
+          expect(response.status).toBe(200);
+          expect(stub.calls.map((call) => call.file)).toEqual(['dbus-send', 'xdg-open']);
+        } finally {
+          await rm(named, { force: true });
+        }
+      },
+    );
+
+    it.skipIf(process.platform === 'win32')(
+      'keeps the first character of a missing root-level name',
+      async () => {
+        const existing = readdirSync('/', { withFileTypes: true }).find((e) => e.isDirectory());
+        const stub = createExecFileStub('');
+        const rootApp = createApp({
+          cwd: '/',
+          homeDir: fakeHome,
+          platformName: 'darwin',
+          execFileImpl: stub.execFileImpl,
+        });
+        // 'x' + an existing top-level folder name is missing, but the old
+        // rebuild dropped the first character and landed on the real folder.
+        const { response } = await requestJson(rootApp, '/api/reveal', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: `/x${existing!.name}` }),
+        });
+        expect(response.status).toBe(404);
+        expect(stub.calls).toEqual([]);
+      },
+    );
+
+    it('reports failure when both D-Bus and xdg-open fail', async () => {
+      const stub = createExecFileStub('', {
+        failWith: { 'dbus-send': serviceUnknown, 'xdg-open': {} },
+      });
+      const { response } = await reveal('linux', stub, docsFile);
+      expect(response.status).toBe(500);
     });
   });
 });

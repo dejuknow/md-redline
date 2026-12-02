@@ -153,6 +153,9 @@ export function isPathInsideRoot(
   return normalizedPath === normalizedRoot || normalizedPath.startsWith(`${normalizedRoot}/`);
 }
 
+// OS housekeeping files that are never worth listing in the explorer.
+const OS_JUNK_FILES = new Set(['desktop.ini', 'thumbs.db']);
+
 function isMdFile(resolved: string): boolean {
   return extname(resolved).toLowerCase() === '.md';
 }
@@ -499,7 +502,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
       const parent = dirname(resolved);
       try {
         const realParent = await realpath(parent);
-        real = join(realParent, resolved.slice(parent.length + 1));
+        real = join(realParent, basename(resolved));
       } catch {
         // Parent doesn't exist either — cannot safely validate the path.
         // When the folders really are gone and the deepest one left is
@@ -1192,7 +1195,20 @@ export function createAppFull(options: CreateAppOptions = {}) {
         .sort((a, b) => a.name.localeCompare(b.name));
 
       const files = entries
-        .filter((entry) => entry.isFile() && extname(entry.name).toLowerCase() === '.md')
+        .filter((entry) => entry.isFile() && isMdFile(entry.name))
+        .map((entry) => ({ name: entry.name, path: join(resolved, entry.name) }))
+        .sort((a, b) => a.name.localeCompare(b.name));
+
+      // Everything else the explorer can show but never open: visible
+      // non-markdown files, listed so the user can reveal or copy them.
+      const otherFiles = entries
+        .filter(
+          (entry) =>
+            entry.isFile() &&
+            !entry.name.startsWith('.') &&
+            !OS_JUNK_FILES.has(entry.name.toLowerCase()) &&
+            !isMdFile(entry.name),
+        )
         .map((entry) => ({ name: entry.name, path: join(resolved, entry.name) }))
         .sort((a, b) => a.name.localeCompare(b.name));
 
@@ -1217,6 +1233,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
         ancestors,
         directories,
         files,
+        otherFiles,
       });
     } catch (err) {
       if (err instanceof Error && err.message.startsWith('Access denied')) {
@@ -1643,6 +1660,18 @@ export function createAppFull(options: CreateAppOptions = {}) {
 
     try {
       const resolved = await resolveAndValidate(body.path);
+      let targetIsDirectory = false;
+      try {
+        const st = await stat(resolved);
+        if (!st.isFile() && !st.isDirectory()) return c.json({ error: 'Not found' }, 404);
+        targetIsDirectory = st.isDirectory();
+      } catch (statErr) {
+        const statCode = (statErr as NodeJS.ErrnoException).code;
+        if (statCode === 'ENOENT' || statCode === 'ENOTDIR') {
+          return c.json({ error: 'Not found' }, 404);
+        }
+        throw statErr;
+      }
       await new Promise<void>((promiseResolve, reject) => {
         if (platformName === 'darwin') {
           // Use 'on run argv' to pass the path as an argument instead of
@@ -1667,13 +1696,52 @@ export function createAppFull(options: CreateAppOptions = {}) {
             },
           );
         } else if (platformName === 'linux') {
-          execFileImpl('xdg-open', [dirname(resolved)], (err) => {
-            if (err) return reject(err);
-            promiseResolve();
-          });
+          // Ask the file manager to select the item. A folder is selected in
+          // its parent. xdg-open only ever receives a directory.
+          execFileImpl(
+            'dbus-send',
+            [
+              '--session',
+              '--print-reply',
+              '--reply-timeout=5000',
+              '--dest=org.freedesktop.FileManager1',
+              '--type=method_call',
+              '/org/freedesktop/FileManager1',
+              'org.freedesktop.FileManager1.ShowItems',
+              'array:string:' + toFileUri(resolved),
+              'string:',
+            ],
+            { timeout: 7000 },
+            (err) => {
+              if (!err) return promiseResolve();
+              // Every failure, including a slow file manager (NoReply or the
+              // exec timeout), falls back to the folder. The error is never
+              // classified: its message carries user-controlled filenames.
+              const folder = targetIsDirectory ? resolved : dirname(resolved);
+              stat(folder)
+                .then((st) => {
+                  if (!st.isDirectory()) throw new Error('Reveal target is not a folder');
+                  // The trailing '/.' is literal string concatenation (path.join
+                  // would drop it). If the folder is swapped for a file after
+                  // the check above, '<file>/.' fails with ENOTDIR in any
+                  // opener, so a file is never opened.
+                  return new Promise<void>((openResolve, openReject) => {
+                    execFileImpl('xdg-open', [`${folder}/.`], { timeout: 5000 }, (openErr) => {
+                      if (openErr) return openReject(openErr);
+                      openResolve();
+                    });
+                  });
+                })
+                .then(promiseResolve, reject);
+            },
+          );
         } else if (platformName === 'win32') {
           execFileImpl('explorer', ['/select,', resolved], (err) => {
-            if (err) return reject(err);
+            // explorer.exe commonly exits with code 1 even when the window
+            // opened. Any other exit code or a spawn failure is an error.
+            if (err && (err as { code?: unknown }).code !== 1) {
+              return reject(err);
+            }
             promiseResolve();
           });
         } else {
@@ -1686,7 +1754,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
         return c.json({ error: err.message }, 403);
       }
       if (err instanceof PathMissingError) {
-        return c.json({ error: 'Folder not found' }, 404);
+        return c.json({ error: 'Not found' }, 404);
       }
       console.error('POST /api/reveal failed:', err);
       return c.json({ error: 'Failed to reveal file' }, 500);
@@ -1831,6 +1899,10 @@ function nearestExistingDir(path: string): string {
     if (parent === current) return '';
     current = parent;
   }
+}
+
+function toFileUri(absPath: string): string {
+  return 'file://' + absPath.split('/').map(encodeURIComponent).join('/');
 }
 
 export function createApp(options: CreateAppOptions = {}) {

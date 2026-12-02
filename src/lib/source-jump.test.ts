@@ -101,18 +101,21 @@ describe('findBlockAtOffset', () => {
 });
 
 describe('handleLocalLinkClick', () => {
-  function clickOn(html: string) {
+  function clickOn(
+    html: string,
+    mods: { clientX?: number; clientY?: number; detail?: number } = {},
+  ) {
     const div = document.createElement('div');
     div.innerHTML = html;
     const target = div.querySelector('span') ?? div.firstElementChild!;
     let prevented = false;
     const onLocalLinkClick = vi.fn();
-    const onUnsupportedLocalLink = vi.fn();
+    const onLocalOtherLink = vi.fn();
     const handled = handleLocalLinkClick(
-      { target, preventDefault: () => (prevented = true) },
-      { onLocalLinkClick, onUnsupportedLocalLink },
+      { target, preventDefault: () => (prevented = true), ...mods },
+      { onLocalLinkClick, onLocalOtherLink },
     );
-    return { handled, prevented, onLocalLinkClick, onUnsupportedLocalLink };
+    return { handled, prevented, onLocalLinkClick, onLocalOtherLink };
   }
 
   it('opens a .md link with its line and fragment', () => {
@@ -125,9 +128,26 @@ describe('handleLocalLinkClick', () => {
   });
 
   it('reports a local path no tab can open', () => {
-    const r = clickOn('<a href="#" data-mdr-local-other="/a/run.sh">t</a>');
+    const r = clickOn('<a href="#" data-mdr-local-other="/a/run.sh">t</a>', {
+      clientX: 30,
+      clientY: 40,
+      detail: 1,
+    });
     expect(r.prevented).toBe(true);
-    expect(r.onUnsupportedLocalLink).toHaveBeenCalledWith('/a/run.sh');
+    expect(r.onLocalOtherLink).toHaveBeenCalledWith('/a/run.sh', { x: 30, y: 40 }, false);
+  });
+
+  it('passes the link position and viaKeyboard for a keyboard activation', () => {
+    const div = document.createElement('div');
+    div.innerHTML = '<a href="#" data-mdr-local-other="/a/run.sh">t</a>';
+    const link = div.firstElementChild!;
+    link.getBoundingClientRect = () => ({ left: 12, bottom: 56 }) as DOMRect;
+    const onLocalOtherLink = vi.fn();
+    handleLocalLinkClick(
+      { target: link, preventDefault: () => {}, detail: 0, clientX: 0, clientY: 0 },
+      { onLocalOtherLink },
+    );
+    expect(onLocalOtherLink).toHaveBeenCalledWith('/a/run.sh', { x: 12, y: 56 }, true);
   });
 
   describe('opening in the background', () => {
@@ -143,17 +163,17 @@ describe('handleLocalLinkClick', () => {
       let prevented = false;
       const onLocalLinkClick = vi.fn();
       const onLocalLinkOpenInBackground = vi.fn();
-      const onUnsupportedLocalLink = vi.fn();
+      const onLocalOtherLink = vi.fn();
       const handled = handleLocalLinkClick(
         { target: div.firstElementChild!, preventDefault: () => (prevented = true), ...mods },
-        { onLocalLinkClick, onLocalLinkOpenInBackground, onUnsupportedLocalLink },
+        { onLocalLinkClick, onLocalLinkOpenInBackground, onLocalOtherLink },
       );
       return {
         handled,
         prevented,
         onLocalLinkClick,
         onLocalLinkOpenInBackground,
-        onUnsupportedLocalLink,
+        onLocalOtherLink,
       };
     }
     const md = '<a href="#" data-mdr-local-md="/a/b.md" data-mdr-line="12">t</a>';
@@ -177,12 +197,13 @@ describe('handleLocalLinkClick', () => {
       expect(r.onLocalLinkOpenInBackground).not.toHaveBeenCalled();
     });
 
-    it('explains a path no tab can open, whatever the button', () => {
-      const r = backgroundClick('<a href="#" data-mdr-local-other="/a/run.sh">t</a>', {
-        button: 1,
-      });
-      expect(r.prevented).toBe(true);
-      expect(r.onUnsupportedLocalLink).toHaveBeenCalledWith('/a/run.sh');
+    it('does nothing but block navigation for a middle click or Cmd-click on a non-markdown link', () => {
+      for (const mods of [{ button: 1 }, { metaKey: true }]) {
+        const r = backgroundClick('<a href="#" data-mdr-local-other="/a/run.sh">t</a>', mods);
+        expect(r.handled).toBe(true);
+        expect(r.prevented).toBe(true);
+        expect(r.onLocalOtherLink).not.toHaveBeenCalled();
+      }
     });
   });
 

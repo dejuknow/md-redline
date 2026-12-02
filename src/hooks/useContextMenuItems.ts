@@ -7,9 +7,10 @@ import type { SidebarContextMenuInfo } from '../components/CommentListSurface';
 import type { MdComment, SelectionInfo } from '../types';
 import { displayAnchor, getEffectiveStatus } from '../types';
 import { getParentDir, getPathBasename } from '../lib/path-utils';
+import { copyText } from '../lib/clipboard';
 
 type ContextMenuInstance = {
-  open: (x: number, y: number) => void;
+  open: (x: number, y: number, opts?: { focusFirst?: boolean }) => void;
   close: () => void;
 };
 
@@ -48,6 +49,10 @@ export interface UseContextMenuItemsParams {
   addRecentFile: (path: string) => void;
   revealInFinder: (path: string) => void;
   revealLabel: string;
+  /** Whether the page is served from this machine (a UI hint). */
+  pageIsLocal: boolean;
+  /** Called when a Copy item could not reach the clipboard. */
+  onCopyFailed: () => void;
   /** Open the explorer panel on a directory (re-browses even if unchanged). */
   revealDirInExplorer: (dir: string, filePath?: string) => void;
   tabs: Array<{ filePath: string }>;
@@ -110,6 +115,8 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
     addRecentFile,
     revealInFinder,
     revealLabel,
+    pageIsLocal,
+    onCopyFailed,
     revealDirInExplorer,
     tabs,
     closeTab,
@@ -125,6 +132,15 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
   } = params;
 
   const [ctxMenuItems, setCtxMenuItems] = useState<ContextMenuEntry[]>([]);
+  const copy = useCallback(
+    (text: string) => {
+      void copyText(text).then((ok) => {
+        if (!ok) onCopyFailed();
+      });
+    },
+    [onCopyFailed],
+  );
+
   const [explorerCtxMenuItems, setExplorerCtxMenuItems] = useState<ContextMenuEntry[]>([]);
   const [tabCtxMenuItems, setTabCtxMenuItems] = useState<ContextMenuEntry[]>([]);
   const [sidebarCtxMenuItems, setSidebarCtxMenuItems] = useState<ContextMenuEntry[]>([]);
@@ -305,13 +321,29 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
     ],
   );
 
+  /** Never an Open item: other files only reveal or copy. */
+  const otherFileMenuItems = useCallback(
+    (info: ExplorerContextMenuInfo): ContextMenuEntry[] => {
+      const copyPath = { label: 'Copy Path', onClick: () => copy(info.path) };
+      const copyName = { label: 'Copy File Name', onClick: () => copy(info.name) };
+      const reveal = (label: string) => ({ label, onClick: () => revealInFinder(info.path) });
+      return pageIsLocal
+        ? [reveal(revealLabel), copyPath, copyName]
+        : [copyPath, copyName, { type: 'divider' as const }, reveal(`${revealLabel} on Host`)];
+    },
+    [pageIsLocal, revealLabel, revealInFinder, copy],
+  );
+
   const handleExplorerContextMenu = useCallback(
     (info: ExplorerContextMenuInfo) => {
       viewerCtxMenu.close();
       tabCtxMenu.close();
       sidebarCtxMenu.close();
 
-      if (info.type === 'file') {
+      if (info.type === 'other') {
+        setExplorerCtxMenuItems(otherFileMenuItems(info));
+        explorerCtxMenu.open(info.x, info.y);
+      } else if (info.type === 'file') {
         const items: ContextMenuEntry[] = [
           { label: 'Open', onClick: () => handleExplorerOpenFile(info.path) },
           {
@@ -323,8 +355,8 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
           },
           { type: 'divider' as const },
           { label: revealLabel, onClick: () => revealInFinder(info.path) },
-          { label: 'Copy Path', onClick: () => navigator.clipboard.writeText(info.path) },
-          { label: 'Copy File Name', onClick: () => navigator.clipboard.writeText(info.name) },
+          { label: 'Copy Path', onClick: () => copy(info.path) },
+          { label: 'Copy File Name', onClick: () => copy(info.name) },
         ];
         setExplorerCtxMenuItems(items);
         explorerCtxMenu.open(info.x, info.y);
@@ -336,14 +368,14 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
           },
           { type: 'divider' as const },
           { label: revealLabel, onClick: () => revealInFinder(info.path) },
-          { label: 'Copy Path', onClick: () => navigator.clipboard.writeText(info.path) },
+          { label: 'Copy Path', onClick: () => copy(info.path) },
         ];
         setExplorerCtxMenuItems(items);
         explorerCtxMenu.open(info.x, info.y);
       } else {
         const items: ContextMenuEntry[] = [
           { label: revealLabel, onClick: () => revealInFinder(info.path) },
-          { label: 'Copy Path', onClick: () => navigator.clipboard.writeText(info.path) },
+          { label: 'Copy Path', onClick: () => copy(info.path) },
         ];
         setExplorerCtxMenuItems(items);
         explorerCtxMenu.open(info.x, info.y);
@@ -355,11 +387,40 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
       addRecentFile,
       revealInFinder,
       revealLabel,
+      copy,
       revealDirInExplorer,
+      otherFileMenuItems,
       viewerCtxMenu,
       explorerCtxMenu,
       tabCtxMenu,
       sidebarCtxMenu,
+    ],
+  );
+
+  /**
+   * Activating a non-markdown row. A local page reveals it at once; a remote
+   * page would reveal on the host's desktop, so it gets the menu to choose.
+   */
+  const handleOtherFileActivate = useCallback(
+    (info: ExplorerContextMenuInfo, viaKeyboard: boolean) => {
+      if (pageIsLocal) {
+        revealInFinder(info.path);
+        return;
+      }
+      viewerCtxMenu.close();
+      tabCtxMenu.close();
+      sidebarCtxMenu.close();
+      setExplorerCtxMenuItems(otherFileMenuItems(info));
+      explorerCtxMenu.open(info.x, info.y, { focusFirst: viaKeyboard });
+    },
+    [
+      pageIsLocal,
+      revealInFinder,
+      otherFileMenuItems,
+      viewerCtxMenu,
+      tabCtxMenu,
+      sidebarCtxMenu,
+      explorerCtxMenu,
     ],
   );
 
@@ -405,8 +466,8 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
           },
         },
         { label: revealLabel, onClick: () => revealInFinder(info.filePath) },
-        { label: 'Copy Path', onClick: () => navigator.clipboard.writeText(info.filePath) },
-        { label: 'Copy File Name', onClick: () => navigator.clipboard.writeText(fileName) },
+        { label: 'Copy Path', onClick: () => copy(info.filePath) },
+        { label: 'Copy File Name', onClick: () => copy(fileName) },
       ];
       setTabCtxMenuItems(items);
       tabCtxMenu.open(info.x, info.y);
@@ -421,6 +482,7 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
       canReopenClosedTab,
       revealInFinder,
       revealLabel,
+      copy,
       revealDirInExplorer,
       viewerCtxMenu,
       explorerCtxMenu,
@@ -491,6 +553,7 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
     sidebarCtxMenuItems,
     handleViewerContextMenu,
     handleExplorerContextMenu,
+    handleOtherFileActivate,
     handleTabContextMenu,
     handleSidebarContextMenu,
   };

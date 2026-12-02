@@ -287,8 +287,8 @@ function rewriteAnchor(node: Element, baseDir: string | null): void {
   // than the resolved path. Keyed with the dash: hast has no property for it.
   props['aria-description'] = href;
   if (getExt(classified.path) !== '.md') {
-    // Not something a tab can open (a script, an image, a folder): the
-    // click explains instead.
+    // Not something a tab can open (a script, an image, a folder): the click
+    // reveals it on a local page, or opens a menu on a remote one.
     props['dataMdrLocalOther'] = abs;
     node.properties = props;
     return;
