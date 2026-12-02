@@ -153,7 +153,11 @@ let imageFile: string;
 
 function createExecFileStub(
   stdout: string,
-  opts: { failFor?: string[]; beforeFail?: (file: string) => void } = {},
+  opts: {
+    failFor?: string[];
+    beforeFail?: (file: string) => void;
+    failWith?: Record<string, { code?: number | string; message?: string; stderr?: string }>;
+  } = {},
 ) {
   const calls: Array<{ file: string; args: string[]; options?: { timeout?: number } }> = [];
   const execFileImpl = ((file: string, args: readonly string[], ...rest: unknown[]) => {
@@ -166,6 +170,15 @@ function createExecFileStub(
     calls.push(
       options === undefined ? { file, args: [...args] } : { file, args: [...args], options },
     );
+    const failure = opts.failWith?.[file];
+    if (failure) {
+      opts.beforeFail?.(file);
+      const error = Object.assign(new Error(failure.message ?? `${file} failed`), {
+        code: failure.code,
+      });
+      callback(error, '', failure.stderr ?? '');
+      return;
+    }
     if (opts.failFor?.includes(file)) {
       opts.beforeFail?.(file);
       callback(new Error(`${file} failed`), '', '');
@@ -1217,6 +1230,8 @@ describe('/api/browse', () => {
     await writeFile(join(dir, 'a.csv'), 'x');
     await writeFile(join(dir, 'spec.md'), '# Spec\n');
     await writeFile(join(dir, '.env'), 'x');
+    await writeFile(join(dir, 'Desktop.ini'), 'x');
+    await writeFile(join(dir, 'THUMBS.DB'), 'x');
     try {
       const { response, body } = await requestJson(
         app,
@@ -2197,6 +2212,36 @@ describe('/api/reveal', () => {
     });
   });
 
+  describe('Windows exit codes', () => {
+    const revealOnWindows = (stub: ReturnType<typeof createExecFileStub>) =>
+      requestJson(
+        createApp({
+          cwd: cwdRoot,
+          homeDir: fakeHome,
+          platformName: 'win32',
+          execFileImpl: stub.execFileImpl,
+        }),
+        '/api/reveal',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: docsFile }),
+        },
+      );
+
+    it('treats an explorer exit code of 1 as a successful reveal', async () => {
+      const stub = createExecFileStub('', { failWith: { explorer: { code: 1 } } });
+      const { response } = await revealOnWindows(stub);
+      expect(response.status).toBe(200);
+    });
+
+    it('fails when explorer could not be spawned', async () => {
+      const stub = createExecFileStub('', { failWith: { explorer: { code: 'ENOENT' } } });
+      const { response } = await revealOnWindows(stub);
+      expect(response.status).toBe(500);
+    });
+  });
+
   describe('contract and Linux reveal', () => {
     const toFileUriExpected = (p: string) =>
       'file://' + p.split('/').map(encodeURIComponent).join('/');
@@ -2211,6 +2256,11 @@ describe('/api/reveal', () => {
       'array:string:' + uri,
       'string:',
     ];
+    const serviceUnknown = {
+      message: 'dbus-send failed',
+      stderr: 'Error org.freedesktop.DBus.Error.ServiceUnknown: not provided',
+    };
+
     const reveal = (
       platformName: 'darwin' | 'linux',
       stub: ReturnType<typeof createExecFileStub>,
@@ -2247,6 +2297,13 @@ describe('/api/reveal', () => {
       expect(stub.calls).toEqual([]);
     });
 
+    it('answers 404 for a path beneath a regular file', async () => {
+      const stub = createExecFileStub('');
+      const { response } = await reveal('darwin', stub, join(docsFile, 'inside.png'));
+      expect(response.status).toBe(404);
+      expect(stub.calls).toEqual([]);
+    });
+
     it('refuses an outside-root symlink without running anything', async () => {
       const stub = createExecFileStub('');
       const { response } = await reveal('darwin', stub, outsideSymlinkFile);
@@ -2272,7 +2329,7 @@ describe('/api/reveal', () => {
       await mkdir(folder);
       try {
         const swapping = createExecFileStub('', {
-          failFor: ['dbus-send'],
+          failWith: { 'dbus-send': serviceUnknown },
           beforeFail: () => {
             rmSync(folder, { recursive: true });
             writeFileSync(folder, 'now a file');
@@ -2326,23 +2383,55 @@ describe('/api/reveal', () => {
       },
     );
 
-    it('falls back to opening the containing folder when D-Bus fails for a file', async () => {
-      const stub = createExecFileStub('', { failFor: ['dbus-send'] });
+    it('falls back to opening the containing folder when no file manager is on D-Bus', async () => {
+      const stub = createExecFileStub('', { failWith: { 'dbus-send': serviceUnknown } });
       const { response } = await reveal('linux', stub, docsFile);
       expect(response.status).toBe(200);
       expect(stub.calls).toHaveLength(2);
-      expect(stub.calls[1]).toEqual({ file: 'xdg-open', args: [docsDir] });
+      expect(stub.calls[0].file).toBe('dbus-send');
+      expect(stub.calls[1].file).toBe('xdg-open');
+      expect(stub.calls[1].options?.timeout).toBe(5000);
+      expect(stub.calls[1].args).toEqual([docsDir]);
     });
 
-    it('falls back to opening the folder itself when D-Bus fails for a folder', async () => {
-      const stub = createExecFileStub('', { failFor: ['dbus-send'] });
+    it('falls back to opening the folder itself when D-Bus has no owner for a folder', async () => {
+      const stub = createExecFileStub('', {
+        failWith: {
+          'dbus-send': { stderr: 'org.freedesktop.DBus.Error.NameHasNoOwner' },
+        },
+      });
       const { response } = await reveal('linux', stub, docsDir);
       expect(response.status).toBe(200);
-      expect(stub.calls[1]).toEqual({ file: 'xdg-open', args: [docsDir] });
+      expect(stub.calls[0].file).toBe('dbus-send');
+      expect(stub.calls[1].file).toBe('xdg-open');
+      expect(stub.calls[1].args).toEqual([docsDir]);
+    });
+
+    it('falls back when dbus-send is not installed', async () => {
+      const stub = createExecFileStub('', { failWith: { 'dbus-send': { code: 'ENOENT' } } });
+      const { response } = await reveal('linux', stub, docsFile);
+      expect(response.status).toBe(200);
+      expect(stub.calls[1].file).toBe('xdg-open');
+    });
+
+    it('treats a late D-Bus reply as delivered and opens nothing else', async () => {
+      const stub = createExecFileStub('', {
+        failWith: {
+          'dbus-send': {
+            code: 1,
+            stderr: 'Error org.freedesktop.DBus.Error.NoReply: Did not receive a reply',
+          },
+        },
+      });
+      const { response } = await reveal('linux', stub, docsFile);
+      expect(response.status).toBe(200);
+      expect(stub.calls.map((call) => call.file)).toEqual(['dbus-send']);
     });
 
     it('reports failure when both D-Bus and xdg-open fail', async () => {
-      const stub = createExecFileStub('', { failFor: ['dbus-send', 'xdg-open'] });
+      const stub = createExecFileStub('', {
+        failWith: { 'dbus-send': serviceUnknown, 'xdg-open': {} },
+      });
       const { response } = await reveal('linux', stub, docsFile);
       expect(response.status).toBe(500);
     });

@@ -153,6 +153,9 @@ export function isPathInsideRoot(
   return normalizedPath === normalizedRoot || normalizedPath.startsWith(`${normalizedRoot}/`);
 }
 
+// OS housekeeping files that are never worth listing in the explorer.
+const OS_JUNK_FILES = new Set(['desktop.ini', 'thumbs.db']);
+
 function isMdFile(resolved: string): boolean {
   return extname(resolved).toLowerCase() === '.md';
 }
@@ -1199,7 +1202,13 @@ export function createAppFull(options: CreateAppOptions = {}) {
       // Everything else the explorer can show but never open: visible
       // non-markdown files, listed so the user can reveal or copy them.
       const otherFiles = entries
-        .filter((entry) => entry.isFile() && !entry.name.startsWith('.') && !isMdFile(entry.name))
+        .filter(
+          (entry) =>
+            entry.isFile() &&
+            !entry.name.startsWith('.') &&
+            !OS_JUNK_FILES.has(entry.name.toLowerCase()) &&
+            !isMdFile(entry.name),
+        )
         .map((entry) => ({ name: entry.name, path: join(resolved, entry.name) }))
         .sort((a, b) => a.name.localeCompare(b.name));
 
@@ -1657,7 +1666,8 @@ export function createAppFull(options: CreateAppOptions = {}) {
         if (!st.isFile() && !st.isDirectory()) return c.json({ error: 'Not found' }, 404);
         targetIsDirectory = st.isDirectory();
       } catch (statErr) {
-        if ((statErr as NodeJS.ErrnoException).code === 'ENOENT') {
+        const statCode = (statErr as NodeJS.ErrnoException).code;
+        if (statCode === 'ENOENT' || statCode === 'ENOTDIR') {
           return c.json({ error: 'Not found' }, 404);
         }
         throw statErr;
@@ -1702,24 +1712,43 @@ export function createAppFull(options: CreateAppOptions = {}) {
               'string:',
             ],
             { timeout: 5000 },
-            (err) => {
+            (err, _stdout, stderr) => {
               if (!err) return promiseResolve();
+              const detail = `${err.message}\n${stderr ?? ''}`;
+              const fileManagerMissing =
+                (err as NodeJS.ErrnoException).code === 'ENOENT' ||
+                detail.includes('org.freedesktop.DBus.Error.ServiceUnknown') ||
+                detail.includes('org.freedesktop.DBus.Error.NameHasNoOwner');
+              if (!fileManagerMissing) {
+                // A cold file manager started by D-Bus activation can answer
+                // after the reply timeout. The request was delivered, so a
+                // second window from xdg-open would only be noise.
+                const slowFileManager =
+                  detail.includes('org.freedesktop.DBus.Error.NoReply') ||
+                  (err as { killed?: boolean }).killed === true;
+                return slowFileManager ? promiseResolve() : reject(err);
+              }
               const folder = targetIsDirectory ? resolved : dirname(resolved);
-              stat(folder).then(
-                (st) => {
-                  if (!st.isDirectory()) return reject(new Error('Reveal target is not a folder'));
-                  execFileImpl('xdg-open', [folder], (openErr) => {
-                    if (openErr) return reject(openErr);
-                    promiseResolve();
+              stat(folder)
+                .then((st) => {
+                  if (!st.isDirectory()) throw new Error('Reveal target is not a folder');
+                  return new Promise<void>((openResolve, openReject) => {
+                    execFileImpl('xdg-open', [folder], { timeout: 5000 }, (openErr) => {
+                      if (openErr) return openReject(openErr);
+                      openResolve();
+                    });
                   });
-                },
-                (statErr) => reject(statErr),
-              );
+                })
+                .then(promiseResolve, reject);
             },
           );
         } else if (platformName === 'win32') {
           execFileImpl('explorer', ['/select,', resolved], (err) => {
-            if (err) return reject(err);
+            // explorer.exe commonly exits with code 1 even when the window
+            // opened. Only a failure to spawn it at all is an error.
+            if (err && typeof (err as NodeJS.ErrnoException).code !== 'number') {
+              return reject(err);
+            }
             promiseResolve();
           });
         } else {
