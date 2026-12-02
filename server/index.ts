@@ -1192,7 +1192,14 @@ export function createAppFull(options: CreateAppOptions = {}) {
         .sort((a, b) => a.name.localeCompare(b.name));
 
       const files = entries
-        .filter((entry) => entry.isFile() && extname(entry.name).toLowerCase() === '.md')
+        .filter((entry) => entry.isFile() && isMdFile(entry.name))
+        .map((entry) => ({ name: entry.name, path: join(resolved, entry.name) }))
+        .sort((a, b) => a.name.localeCompare(b.name));
+
+      // Everything else the explorer can show but never open: visible
+      // non-markdown files, listed so the user can reveal or copy them.
+      const otherFiles = entries
+        .filter((entry) => entry.isFile() && !entry.name.startsWith('.') && !isMdFile(entry.name))
         .map((entry) => ({ name: entry.name, path: join(resolved, entry.name) }))
         .sort((a, b) => a.name.localeCompare(b.name));
 
@@ -1217,6 +1224,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
         ancestors,
         directories,
         files,
+        otherFiles,
       });
     } catch (err) {
       if (err instanceof Error && err.message.startsWith('Access denied')) {

@@ -1203,7 +1203,36 @@ describe('/api/browse', () => {
         { name: 'written.md', path: writtenFile },
         { name: 'zeta.md', path: join(docsDir, 'zeta.md') },
       ],
+      otherFiles: [
+        { name: 'notes.txt', path: textFile },
+        { name: 'pixel.png', path: imageFile },
+      ],
     });
+  });
+
+  it('lists non-markdown files apart from markdown, without dotfiles', async () => {
+    const dir = join(docsDir, 'mixed');
+    await mkdir(join(dir, 'sub'), { recursive: true });
+    await writeFile(join(dir, 'b.png'), 'x');
+    await writeFile(join(dir, 'a.csv'), 'x');
+    await writeFile(join(dir, 'spec.md'), '# Spec\n');
+    await writeFile(join(dir, '.env'), 'x');
+    try {
+      const { response, body } = await requestJson(
+        app,
+        `/api/browse?dir=${encodeURIComponent(dir)}`,
+      );
+      expect(response.status).toBe(200);
+      const result = body as {
+        files: { name: string }[];
+        otherFiles: { name: string; path: string }[];
+      };
+      expect(result.otherFiles.map((f) => f.name)).toEqual(['a.csv', 'b.png']);
+      expect(result.otherFiles[0].path).toBe(join(dir, 'a.csv'));
+      expect(result.files.map((f) => f.name)).toEqual(['spec.md']);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it('returns 400 when the path points to a file instead of a directory', async () => {
@@ -1229,6 +1258,7 @@ describe('/api/browse', () => {
       ancestors: [cwdRoot, docsDir],
       directories: [],
       files: [{ name: 'nested.md', path: join(nestedDir, 'nested.md') }],
+      otherFiles: [],
     });
   });
 
@@ -1258,6 +1288,7 @@ describe('/api/browse', () => {
         { name: 'follow-up.md', path: initialSiblingFile },
         { name: 'initial.md', path: join(initialDir, 'initial.md') },
       ],
+      otherFiles: [],
     });
   });
 });
