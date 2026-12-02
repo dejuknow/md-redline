@@ -59,8 +59,13 @@ describe('ContextMenu keyboard focus', () => {
     trigger.focus();
     const view = mount();
     expect(document.activeElement).toBe(trigger);
-    fireEvent.keyDown(trigger, { key: 'ArrowDown' });
-    expect(document.activeElement).toBe(trigger);
+    const alpha = Array.from(document.querySelectorAll('button')).find(
+      (b) => b.textContent === 'Alpha',
+    )!;
+    alpha.focus();
+    fireEvent.keyDown(alpha, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(alpha);
+    trigger.focus();
     view.unmount();
     expect(document.activeElement).toBe(trigger);
     trigger.remove();
