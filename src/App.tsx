@@ -5937,6 +5937,7 @@ export default function App() {
           {/* File opener */}
           <FileOpener
             open={activeModal === 'fileOpener'}
+            onError={(message) => showToast(message, 'error')}
             onClose={() => setActiveModal(null)}
             onOpenFile={(path) => {
               handleOpenFile(path);

@@ -70,11 +70,13 @@ type LocalUrl = {
 };
 
 /**
- * An editor-style line suffix on a Markdown path: `notes.md:12`, or
- * `notes.md:12:5` with a column (ignored). Agents write file links this way.
- * Only digits count, so a filename that merely contains a colon is untouched.
+ * An editor-style line suffix on a markdown path: `notes.md:12`, or
+ * `notes.markdown:12:5` with a column (ignored). Agents write file links this
+ * way. Only digits count, so a filename that merely contains a colon is
+ * untouched. The path is lazy so a column is not swallowed into it; the
+ * caller accepts it only when `isMarkdownPath` says it names a markdown file.
  */
-const MD_LINE_SUFFIX = /^([^?#]*\.md):(\d+)(?::\d+)?(?=[?#]|$)/i;
+const LINE_SUFFIX = /^([^?#]*?):(\d+)(?::\d+)?(?=[?#]|$)/;
 
 /** A GitHub-style line fragment: `#L12`, `#L12C5`, or a range `#L12-L20`. */
 const LINE_FRAGMENT = /^L(\d+)(?:C\d+)?(?:-L?\d+(?:C\d+)?)?$/;
@@ -97,14 +99,15 @@ function toLine(digits: string): number | undefined {
 /**
  * Classify a URL string from a markdown link or image. Returns the kind
  * plus the decoded filesystem path and fragment for local kinds, and the line
- * a `.md` link points at when it names one.
+ * a markdown link points at when it names one.
  */
 export function classifyUrl(rawUrl: string): ClassifiedUrl {
   const url = browserTrimUrl(rawUrl);
   // Strip a `:12` line suffix before anything else: left on, `notes.md:12`
   // reads as a URL with the scheme `notes.md:`. A real URL keeps its scheme
   // after the strip (`https://x/a.md`) and still classifies as external.
-  const suffix = url.match(MD_LINE_SUFFIX);
+  const candidate = url.match(LINE_SUFFIX);
+  const suffix = candidate && isMarkdownPath(candidate[1]) ? candidate : null;
   const base = classifyBareUrl(suffix ? suffix[1] + url.slice(suffix[0].length) : url);
   if (base.kind !== 'absolute' && base.kind !== 'relative') return base;
   const fromFragment = base.fragment?.match(LINE_FRAGMENT);
@@ -183,6 +186,7 @@ function safeDecode(s: string): string {
 import type { Plugin } from 'unified';
 import type { Root, Element } from 'hast';
 import { visit } from 'unist-util-visit';
+import { isMarkdownPath } from '../lib/markdown-path';
 
 interface Options {
   filePath?: string;
@@ -286,7 +290,7 @@ function rewriteAnchor(node: Element, baseDir: string | null): void {
   // (the link status bubble says it on screen). As written, which is shorter
   // than the resolved path. Keyed with the dash: hast has no property for it.
   props['aria-description'] = href;
-  if (getExt(classified.path) !== '.md') {
+  if (!isMarkdownPath(classified.path)) {
     // Not something a tab can open (a script, an image, a folder): the click
     // reveals it on a local page, or opens a menu on a remote one.
     props['dataMdrLocalOther'] = abs;

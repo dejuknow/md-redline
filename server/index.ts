@@ -1281,7 +1281,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
           const args = [
             '--file-selection',
             '--title=Choose a markdown file',
-            '--file-filter=Markdown files | *.md *.markdown',
+            '--file-filter=Markdown files | *.md *.markdown *.MD *.MARKDOWN',
           ];
           if (defaultPath) args.push(`--filename=${defaultPath}`);
           execFileImpl('zenity', args, (err, stdout) => {
@@ -1311,7 +1311,9 @@ export function createAppFull(options: CreateAppOptions = {}) {
           reject(new Error('Unsupported platform'));
         }
       });
-      if (!path) return c.json({ error: 'No file selected' }, 400);
+      // An empty pick is a cancel: Windows PowerShell prints nothing when the
+      // dialog is closed, where macOS and Linux exit non-zero.
+      if (!path) return c.json({ cancelled: true });
       // Validate the picked path (OS picker returns an absolute path)
       if (!isMdFile(path)) {
         return c.json({ error: 'Only markdown files (.md, .markdown) are supported' }, 400);

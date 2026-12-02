@@ -1524,6 +1524,21 @@ describe('/api/pick-file', () => {
     expect(calls[0].args.join(' ')).toContain('OpenFileDialog');
   });
 
+  it('treats an empty Windows pick (PowerShell prints nothing on Cancel) as a cancel', async () => {
+    const { execFileImpl } = createExecFileStub('');
+    const windowsApp = createApp({
+      cwd: cwdRoot,
+      homeDir: fakeHome,
+      platformName: 'win32',
+      execFileImpl,
+    });
+
+    const { response, body } = await requestJson(windowsApp, '/api/pick-file', PICK);
+
+    expect(response.status).toBe(200);
+    expect(body).toEqual({ cancelled: true });
+  });
+
   it('persists the picked file directory to trustedRoots in preferences', async () => {
     const localHome = await mkdtemp(join(tmpdir(), 'md-redline-pick-persist-'));
     const realHome = await realpath(localHome);

@@ -10,10 +10,13 @@ interface Props {
   recentFiles: RecentFile[];
   activeFilePath: string | null;
   onClearRecent: () => void;
+  /** Called after the opener closes when the system picker's pick is refused or fails. */
+  onError?: (message: string) => void;
 }
 
 type PickFileResponse = {
   path?: string;
+  cancelled?: boolean;
 } & ApiErrorPayload;
 
 function looksLikeDirectPath(value: string): boolean {
@@ -60,6 +63,7 @@ export function FileOpener({
   recentFiles,
   activeFilePath,
   onClearRecent,
+  onError,
 }: Props) {
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -99,6 +103,12 @@ export function FileOpener({
   );
 
   const handleSystemPicker = useCallback(async () => {
+    const fallback = 'Failed to open system file picker';
+    // Close first: this overlay sits above the toast layer and would cover the error.
+    const fail = (message: string) => {
+      onClose();
+      onError?.(message);
+    };
     try {
       // POST, not GET: see the note on the pick-folder call in App.tsx.
       const res = await fetch('/api/pick-file', {
@@ -107,15 +117,17 @@ export function FileOpener({
       });
       const data = await readJsonResponse<PickFileResponse>(res);
       if (!res.ok || !data) {
-        throw new Error(getApiErrorMessage(res, data, 'Failed to open system file picker'));
+        fail(getApiErrorMessage(res, data, fallback));
+        return;
       }
+      // A cancelled pick (the user closed the picker) is silent.
       if (data.path) {
         handleOpen(data.path);
       }
     } catch {
-      // Cancelled or failed
+      fail(fallback);
     }
-  }, [handleOpen]);
+  }, [handleOpen, onClose, onError]);
 
   const handleSelect = useCallback(
     (index: number) => {
