@@ -213,14 +213,14 @@ insertion knows about and detection does not, is what silently loses comments.
 
 **Files**
 
-- `GET /api/file?path=` — read markdown file. Also repairs the file's watcher if it is still bound to a file an atomic save replaced (`ensureCurrent`), so later changes reach it. It does not broadcast: the read catches its caller up, and a broadcast would reach a tab holding unsaved edits that the read deliberately leaves alone
+- `GET /api/file?path=` — read markdown file (`.md` or `.markdown`, any case; anything else is a 400 `Only markdown files (.md, .markdown) are supported`). The rule lives in `src/lib/markdown-path.ts` (`isMarkdownExtension` for the server with Node's `extname`, `isMarkdownPath` for the SPA); `bin/cli.js`, `vite.config.ts` and `src-tauri/src/main.rs` (`is_markdown_ext`) keep their own copy of the list with a pointer to it. Also repairs the file's watcher if it is still bound to a file an atomic save replaced (`ensureCurrent`), so later changes reach it. It does not broadcast: the read catches its caller up, and a broadcast would reach a tab holding unsaved edits that the read deliberately leaves alone
 - `PUT /api/file` — write markdown file (supports optimistic concurrency via `expectedMtime`)
 - `GET /api/files?dir=` — list markdown files in a directory
 - `GET /api/browse?dir=` — browse directory structure (files + folders), with `parent` and `ancestors` (the allowed folders above `dir`, outermost first, stopping at the first one outside the allowed roots) and `otherFiles` (`{ name, path }`, the visible non-markdown files, sorted by name; dotfiles are left out)
 - `GET /api/asset?path=` — serve image assets (PNG, JPG, SVG, etc.)
 - `GET /api/watch?path=` — SSE stream of external file changes
 - `GET /api/diagnostics/watch` — the file watchers' state, for diagnosing a tab that missed an external change: per watched file the subscriber count and the watched vs on-disk inode, plus the last 500 watcher events (subscribe, fs event, reattach, stale repair, broadcast with client count, skip reason). Paths and counts only, never content; in memory, since the CLI and the desktop app discard the server's output
-- `POST /api/pick-file` — native file picker (macOS/Linux/Windows)
+- `POST /api/pick-file` — native file picker (macOS/Linux/Windows). A cancel (including an empty pick on Windows) is `{ cancelled: true }`; a refused pick is a 400 with the reason, which the file opener shows as an error toast after closing
 - `POST /api/pick-folder` — native folder picker
 
 These two are POST despite reading like reads. They spawn a native OS dialog and
@@ -3021,7 +3021,7 @@ crossed during a mouse-button drag is dropped. Hover and focus are kept apart,
 so leaving a hovered link hands the label back to the focused one.
 `describeLink` (`src/lib/link-destination.ts`) decides what it says: a local
 link always gets its `~`-shortened, middle-truncated path with `:line` or
-`#heading` muted, plus "not a .md file" for `data-mdr-local-other`; any other
+`#heading` muted, plus "not a markdown file" for `data-mdr-local-other`; any other
 link only in the desktop app (`isDesktopApp()`), since a browser shows a real
 href itself; footnote markers never. The bubble is `aria-hidden`: for screen
 readers `rewriteAnchor` writes each local link's href as written into
@@ -4538,4 +4538,4 @@ the previous tag and HEAD, then write notes matching the established pattern.
 
 ## Known issue
 
-1. Saving `.md` files inside the project can still trigger Vite reloads even with `watch.ignored: ['**/*.md']`.
+1. Saving markdown files (`.md`, `.markdown`) inside the project can still trigger Vite reloads even though `watch.ignored` skips them.

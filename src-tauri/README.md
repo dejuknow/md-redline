@@ -86,7 +86,7 @@ The CLI keeps the browser when the app might not find the same server: with
 `MD_REDLINE_BROWSER` or `MDR_BROWSER` set, with `MD_REDLINE_HOME` pointing at
 another home, or with a port named by `MD_REDLINE_PORT` or `PORT`.
 
-Finder "Open With md-redline" (and double-clicking `.md` files once md-redline is the
+Finder "Open With md-redline" (and double-clicking `.md` or `.markdown` files once md-redline is the
 default) opens files the same way, without going through the CLI.
 
 ## CLI options
@@ -124,7 +124,7 @@ rather than taken for a filename.
 - **Zoom**: View > Zoom In (Cmd-=) and Zoom Out (Cmd--) step from 80% to 200%;
   Actual Size (Cmd-0) returns to 125%, the size the app is drawn for. The
   level is kept across restarts.
-- **Drag and drop**: drop .md files on the window to open them as tabs (the
+- **Drag and drop**: drop markdown files (`.md`, `.markdown`) on the window to open them as tabs (the
   first one dropped is shown), or a folder to show it in the explorer. Other
   files are ignored.
 - **Agent notifications**: turn on Settings > General > Agent notifications

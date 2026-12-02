@@ -141,7 +141,7 @@ Questions and reviews survive in the file as ordinary comment markers, so nothin
 
 ### Without MCP
 
-1. Open a markdown file with `mdr /path/to/spec.md`.
+1. Open a markdown file (`.md` or `.markdown`) with `mdr /path/to/spec.md`.
 2. Highlight text and leave inline comments.
 3. Click **Hand off** to copy instructions for the file (its arrow menu adds other open files).
 4. Paste them into your AI agent.
