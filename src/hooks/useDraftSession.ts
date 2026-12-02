@@ -120,6 +120,8 @@ export interface DraftSessionParams {
   highlightPaintTick: number;
   /** Commits a selection and locks it. */
   adoptSelection(info: SelectionInfo): void;
+  /** The selection `info` widened, when the next press of its multi-click committed it (useSelection). */
+  widenedFrom(info: SelectionInfo): SelectionInfo | null;
   clearSelection(): void;
   /** Where a draft's mark is painted, or null. */
   rectFor(draftId: string): DOMRect | null;
@@ -613,6 +615,45 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
       bumpFormKey();
     };
 
+    /**
+     * The next press of the multi-click that bound the composer's draft widened
+     * that selection: a triple-click after Select new text, whose second press
+     * moved the draft to a word. The draft follows it to the line, and the
+     * composer remounts there as it did on the word, since a form handed a new
+     * selection otherwise closes on it or sets its draft aside.
+     */
+    const followWidened = (sel: SelectionInfo) => {
+      const id = editingIdRef.current;
+      const bound = boundRef.current;
+      if (id === null || bound === null || sel === bound) return;
+      const cur = pRef.current;
+      if (cur.widenedFrom(sel) !== bound) return;
+      const d = cur.store.get(id);
+      if (!d) return;
+      const held = composerRef.current;
+      const moved = cur.store.upsert(
+        {
+          ...fields(d),
+          text: held?.text ?? d.text,
+          prefillPristine: held?.prefillPristine ?? d.prefillPristine,
+          selection: toDraftSelection(sel),
+          // Not waited for, unlike a retarget: the form handed the line would
+          // close on it first. The line is the same gesture on the same
+          // rendered markdown as the word, so the word's fingerprint stands
+          // until the line's is recorded, and if the file changed in between
+          // the mismatch only makes the draft ask for new text.
+          docHash: cur.selectionDoc === null ? d.docHash : hashDocKey(cur.selectionDoc),
+          underDiff: cur.selectionUnderDiff ?? d.underDiff,
+          failed: false,
+        },
+        { immediate: true },
+      );
+      composerRef.current = null;
+      boundRef.current = sel;
+      setInitialDraft({ text: moved.text, prefillPristine: moved.prefillPristine, failed: false });
+      bumpFormKey();
+    };
+
     /** The surface (the file in the rendered view) changed. */
     const surfaceChanged = (prev: string | null, next: string | null) => {
       // Retargeting started outside the rendered view goes on once it shows.
@@ -673,6 +714,7 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
       discardAll,
       resumePending,
       takeRetarget,
+      followWidened,
       surfaceChanged,
       selectionGone,
       reconcile,
@@ -704,6 +746,11 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
     if (p.selection === retargetFromRef.current) return;
     actions.takeRetarget(p.selection);
   }, [retargetId, p.selection, p.selectionDoc, actions]);
+
+  // Also before paint, and before the composer's own effects see the line.
+  useLayoutEffect(() => {
+    if (p.selection !== null) actions.followWidened(p.selection);
+  }, [p.selection, p.selectionDoc, actions]);
 
   useEffect(() => {
     if (retargetId === null) return;

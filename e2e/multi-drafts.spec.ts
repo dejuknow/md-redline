@@ -491,6 +491,39 @@ test.describe('Multiple comment drafts', () => {
     await expect(draftMarks(page)).toHaveCount(0);
   });
 
+  test('a triple-click after Select new text moves the draft to the whole paragraph', async ({
+    page,
+  }) => {
+    await openFixture(page);
+    await parkDraft(page, 'valid credentials', 'Moves by triple-click');
+    const edited = TEST_DOC_BASELINE.replace(
+      'All passwords are hashed with bcrypt.',
+      'All passwords are hashed with argon2id.',
+    );
+    await editFile(page, edited, 'hashed with argon2id');
+
+    const card = draftCard(page, 'Moves by triple-click');
+    await card.getByRole('button', { name: 'Select new text' }).click();
+    await expect(page.getByText('Select the text this draft is about')).toBeVisible();
+    // Real presses: the second one selects a word and retargets the draft to
+    // it, so the third has to widen that, not start a new selection.
+    const { middle } = await textEnds(page, 'hashed with argon2id');
+    await page.mouse.click(middle.x, middle.y, { clickCount: 3 });
+
+    await expect(draftField(page)).toHaveValue('Moves by triple-click');
+    await form(page).getByRole('button', { name: 'Comment' }).click();
+    await expect(draftField(page)).toHaveCount(0);
+    await expect
+      .poll(() => readFileSync(fixturePath, 'utf8'), { timeout: 5000 })
+      .toMatch(
+        /<!-- @comment\{[^\n]*Moves by triple-click[^\n]*\} -->All passwords are hashed with argon2id\./,
+      );
+    const posted = readFileSync(fixturePath, 'utf8').match(
+      /<!-- @comment\{([^\n]*Moves by triple-click[^\n]*)\} -->/,
+    );
+    expect(JSON.parse(`{${posted![1]}}`).anchor).toContain('Session tokens are stored');
+  });
+
   test('a draft on the second copy of repeated text highlights that copy', async ({ page }) => {
     writeFileSync(
       fixturePath,

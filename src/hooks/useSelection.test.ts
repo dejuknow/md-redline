@@ -460,6 +460,25 @@ describe('useSelection multi-click', () => {
     expect(hook().selection).toEqual(LINE);
   });
 
+  it('reports the word a triple-click widened to its line', () => {
+    // A draft bound to the word follows the line only when it can tell the
+    // line widened that very word.
+    doubleClickAndLock();
+    const word = hook().selection!;
+    mockResolve.mockReturnValue(LINE);
+    click(3);
+    expect(hook().widenedFrom(hook().selection!)).toBe(word);
+  });
+
+  it('a selection a new gesture commits widened nothing', () => {
+    doubleClickAndLock();
+    act(() => hook().clearSelection());
+    mockResolve.mockReturnValue(LINE);
+    click(1);
+    expect(hook().selection).toEqual(LINE);
+    expect(hook().widenedFrom(hook().selection!)).toBeNull();
+  });
+
   it('the line a triple-click selects stays locked', () => {
     doubleClickAndLock();
     mockResolve.mockReturnValue(LINE);

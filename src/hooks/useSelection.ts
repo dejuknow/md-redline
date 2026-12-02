@@ -102,6 +102,12 @@ export function useSelection(
   // How many selections have been handed in from outside (adoptSelection):
   // a draft handed back, a context-menu snapshot. Escape's release checks it.
   const adoptCountRef = useRef(0);
+  // The committed selection itself, for the mouseup handler.
+  const committedRef = useRef<SelectionInfo | null>(null);
+  // Each selection a multi-click continuation committed, mapped to the one it
+  // widened. A draft bound to the word a double-click committed follows its
+  // triple-click to the line instead of reading it as a new selection.
+  const widenedRef = useRef(new WeakMap<SelectionInfo, SelectionInfo>());
 
   // `selection` and `pendingSelection` are mutually exclusive by construction.
   // These two functions are the ONLY writers, and each clears the other, which
@@ -113,6 +119,7 @@ export function useSelection(
   const capturePending = useCallback((info: SelectionInfo | null) => {
     epochRef.current += 1;
     hasSelectionRef.current = false;
+    committedRef.current = null;
     setSelection(null);
     pendingRef.current = info;
     setPendingSelection(info);
@@ -124,6 +131,7 @@ export function useSelection(
     pendingRef.current = null;
     setPendingSelection(null);
     hasSelectionRef.current = info !== null;
+    committedRef.current = info;
     setSelection(info);
   }, []);
 
@@ -142,6 +150,12 @@ export function useSelection(
       adoptCountRef.current += 1;
     },
     [commitSelection],
+  );
+
+  /** The selection `info` widened, when the next press of its multi-click committed it. */
+  const widenedFrom = useCallback(
+    (info: SelectionInfo): SelectionInfo | null => widenedRef.current.get(info) ?? null,
+    [],
   );
 
   const clearSelection = useCallback(() => {
@@ -323,6 +337,9 @@ export function useSelection(
       if (replacing) {
         if (!info || !replaceLockedRef?.current?.(info)) return;
         lockedRef.current = false;
+      }
+      if (continuesCommit && info && committedRef.current) {
+        widenedRef.current.set(info, committedRef.current);
       }
       // Also clears any pending touch selection: the mouse gesture supersedes
       // it, whether it resolved to something or collapsed to nothing.
@@ -570,5 +587,6 @@ export function useSelection(
     unlockSelection,
     adoptSelection,
     commitPendingSelection,
+    widenedFrom,
   };
 }
