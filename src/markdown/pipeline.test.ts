@@ -254,6 +254,11 @@ describe('renderMarkdown', () => {
     expect(html).toContain('href="#"');
   });
 
+  it('describes a local link for screen readers, through the sanitizer', () => {
+    const html = renderMarkdown('[guide](./docs/guide.md#setup)', '/abs/dir/file.md');
+    expect(html).toContain('aria-description="./docs/guide.md#setup"');
+  });
+
   it('preserves data-mdr-fragment through the sanitizer', () => {
     const md = '[other](./other.md#intro)';
     const html = renderMarkdown(md, '/abs/dir/file.md');

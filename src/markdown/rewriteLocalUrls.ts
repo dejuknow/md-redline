@@ -246,6 +246,9 @@ function rewriteAnchor(node: Element, baseDir: string | null): void {
   // through (they are on its allowlist for this rewriter's sake). Drop them
   // first, so a click is handled as a local link only when it is one.
   for (const attr of REWRITER_ATTRS) delete props[attr];
+  // Also the rewriter's own: a screen reader would trust it over the real href.
+  delete props['aria-description'];
+  delete props['ariaDescription'];
   node.properties = props;
   const rawHref = props['href'];
   if (typeof rawHref !== 'string') return;
@@ -279,6 +282,10 @@ function rewriteAnchor(node: Element, baseDir: string | null): void {
   // resolves a filesystem path against the app's own origin, and the server
   // answers any unknown path with the app, so the click reloads md-redline.
   props['href'] = '#';
+  // The href no longer says where the link goes, so say it to screen readers
+  // (the link status bubble says it on screen). As written, which is shorter
+  // than the resolved path. Keyed with the dash: hast has no property for it.
+  props['aria-description'] = href;
   if (getExt(classified.path) !== '.md') {
     // Not something a tab can open (a script, an image, a folder): the
     // click explains instead.

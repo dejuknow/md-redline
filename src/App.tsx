@@ -130,6 +130,7 @@ import { IconButton } from './components/IconButton';
 import { getPrimaryModifierLabel } from './lib/platform';
 import { CommentsDrawer } from './components/CommentsDrawer';
 import { useMarginLayout, type ComposerSlotRequest } from './hooks/useMarginLayout';
+import { LinkDestinationBubble } from './components/LinkDestinationBubble';
 import { DensityStrip } from './components/DensityStrip';
 import { useCommentTicks } from './hooks/useCommentTicks';
 import { SectionBreadcrumb } from './components/SectionBreadcrumb';
@@ -5723,6 +5724,7 @@ export default function App() {
                               </div>
                             </div>
                             <DensityStrip ticks={commentTicks} onJump={handleDensityJump} />
+                            <LinkDestinationBubble containerRef={proseRef} homeDir={homeDir} />
                           </div>
                         )}
                         {/* Inside the body, so it floats below the diff bar when
