@@ -161,6 +161,8 @@ function setup(
     escapeOwned: false,
     /** Another open tab's content comment ids; the active tab's are the props'. */
     contentIds: new Map<string, ReadonlySet<string>>(),
+    /** What useSelection's widenedFrom answers: widened selection to the one it widened. */
+    widened: new Map<SelectionInfo, SelectionInfo>(),
     ...envOverrides,
   };
   const getSaveState = vi.fn(() => env.saveState);
@@ -188,6 +190,7 @@ function setup(
         author: 'Tester',
         maxLength: 1000,
         adoptSelection,
+        widenedFrom: (info) => env.widened.get(info) ?? null,
         clearSelection,
         rectFor,
         revealDraft,
@@ -755,6 +758,75 @@ describe('useDraftSession', () => {
       expect(h.result.current.initialDraft).toBeNull();
     });
 
+    it('follows the third press of the triple-click whose second press moved it', () => {
+      const d = storedDraft({ docHash: EDITED_HASH, failed: true });
+      const h = setup({}, [d]);
+      act(() => h.result.current.startRetarget(d.id));
+      // The second press selects a word, and the draft moves to it.
+      const word = makeSelection('words', 44);
+      h.rerender({ selection: word });
+      h.type(word, 'a kept thought, edited');
+      const key = h.result.current.formKey;
+
+      // The third press widens it to the line with the lock still held.
+      const line = makeSelection('the new words line', 40);
+      h.env.widened.set(line, word);
+      h.rerender({ selection: line });
+
+      const moved = h.fake.map.get(d.id)!;
+      expect(moved.selection.text).toBe('the new words line');
+      expect(moved.selection.offset).toBe(40);
+      expect(moved.text).toBe('a kept thought, edited');
+      expect(h.result.current.editingId).toBe(d.id);
+      // The composer remounts on the line with the draft, as it did on the word.
+      expect(h.result.current.formKey).not.toBe(key);
+      expect(h.result.current.initialDraft?.text).toBe('a kept thought, edited');
+
+      // And what it reports there stays on the draft.
+      h.type(line, 'a kept thought, edited again');
+      expect(h.result.current.editingId).toBe(d.id);
+      expect(h.fake.map.get(d.id)!.text).toBe('a kept thought, edited again');
+      expect(h.fake.map.get(d.id)!.selection.text).toBe('the new words line');
+    });
+
+    it("follows the line before its markdown is recorded, keeping the word's fingerprint", () => {
+      // The line reaches the session a render before useCommentDrafts records
+      // the markdown it was made on, and waiting that render let the form
+      // close on the line first.
+      const d = storedDraft({ docHash: EDITED_HASH });
+      const h = setup({}, [d]);
+      act(() => h.result.current.startRetarget(d.id));
+      const word = makeSelection('words', 44);
+      h.rerender({ selection: word });
+      expect(h.fake.map.get(d.id)!.docHash).toBe(DOC_HASH);
+
+      const line = makeSelection('the new words line', 40);
+      h.env.widened.set(line, word);
+      h.rerender({ selection: line, selectionDoc: null });
+
+      const moved = h.fake.map.get(d.id)!;
+      expect(moved.selection.text).toBe('the new words line');
+      expect(moved.docHash).toBe(DOC_HASH);
+      expect(h.result.current.editingId).toBe(d.id);
+    });
+
+    it('a widened selection of something else leaves the draft where it is', () => {
+      const d = storedDraft({ docHash: EDITED_HASH });
+      const h = setup({}, [d]);
+      act(() => h.result.current.startRetarget(d.id));
+      const word = makeSelection('words', 44);
+      h.rerender({ selection: word });
+      const key = h.result.current.formKey;
+
+      // A continuation, but of a selection this draft is not bound to.
+      const line = makeSelection('another line', 90);
+      h.env.widened.set(line, makeSelection('words', 44));
+      h.rerender({ selection: line });
+
+      expect(h.fake.map.get(d.id)!.selection.text).toBe('words');
+      expect(h.result.current.formKey).toBe(key);
+    });
+
     it('cancelRetarget leaves it stale', () => {
       const d = storedDraft({ docHash: EDITED_HASH });
       const h = setup({}, [d]);
@@ -1192,6 +1264,7 @@ describe('the composer on a replacement selection', () => {
       contentCommentIdsFor: () => new Set(),
       highlightPaintTick: 0,
       adoptSelection: setSelection,
+      widenedFrom: () => null,
       clearSelection: () => setSelection(null),
       rectFor: () => null,
       revealDraft: () => {},

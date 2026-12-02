@@ -1252,6 +1252,7 @@ export default function App() {
     lockSelection,
     unlockSelection,
     adoptSelection,
+    widenedFrom,
   } = useSelection(proseRef as RefObject<HTMLElement | null>, escapeOwnedElsewhereRef, {
     replaceLocked: replaceLockedRef,
     clickAwayLocked: clickAwayLockedRef,
@@ -2312,6 +2313,7 @@ export default function App() {
     },
     highlightPaintTick,
     adoptSelection,
+    widenedFrom,
     clearSelection,
     rectFor: (id) => draftRectForRef.current(id),
     revealDraft: (id) => viewerRef.current?.revealDraft(id),
