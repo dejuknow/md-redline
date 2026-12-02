@@ -127,7 +127,7 @@ import { loadActiveTab, pickActiveTab, saveActiveTab } from './lib/active-tab';
 import { selectAgentAsks } from './lib/agent-asks';
 import { CommentsRail } from './components/CommentsRail';
 import { IconButton } from './components/IconButton';
-import { getPrimaryModifierLabel } from './lib/platform';
+import { getPrimaryModifierLabel, isLocalPage } from './lib/platform';
 import { CommentsDrawer } from './components/CommentsDrawer';
 import { useMarginLayout, type ComposerSlotRequest } from './hooks/useMarginLayout';
 import { DensityStrip } from './components/DensityStrip';
@@ -150,6 +150,9 @@ import {
 } from './lib/shell-overlay';
 
 /** How long a notification click waits for its thread to load (#244). */
+/** Whether this page is served from this machine; fixed for the page's life. */
+const PAGE_IS_LOCAL = isLocalPage();
+
 const PENDING_THREAD_MS = 10_000;
 
 /** How long a link to a line or heading waits for its file to load. */
@@ -4066,6 +4069,8 @@ export default function App() {
     addRecentFile,
     revealInFinder,
     revealLabel,
+    pageIsLocal: PAGE_IS_LOCAL,
+    onCopyFailed: () => showToast('Could not copy', 'error'),
     revealDirInExplorer,
     tabs,
     closeTab,

@@ -1,5 +1,10 @@
 import { describe, it, expect, afterEach } from 'vitest';
-import { isApplePlatform, getPrimaryModifierLabel, isBackgroundOpenClick } from './platform';
+import {
+  isApplePlatform,
+  getPrimaryModifierLabel,
+  isBackgroundOpenClick,
+  isLocalPage,
+} from './platform';
 
 const originalPlatform = Object.getOwnPropertyDescriptor(navigator, 'platform');
 const originalUserAgent = Object.getOwnPropertyDescriptor(navigator, 'userAgent');
@@ -89,5 +94,15 @@ describe('isBackgroundOpenClick', () => {
     expect(isBackgroundOpenClick(click({}))).toBe(false);
     expect(isBackgroundOpenClick(click({ button: 2 }))).toBe(false);
     expect(isBackgroundOpenClick(click({ button: 3 }))).toBe(false);
+  });
+});
+
+describe('isLocalPage', () => {
+  it.each(['localhost', '127.0.0.1', '::1', '[::1]'])('is true for %s', (host) => {
+    expect(isLocalPage(host)).toBe(true);
+  });
+
+  it.each(['mac.tailnet.ts.net', '192.168.1.5', 'example.com'])('is false for %s', (host) => {
+    expect(isLocalPage(host)).toBe(false);
   });
 });

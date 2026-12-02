@@ -37,6 +37,8 @@ function setup(
     addRecentFile: vi.fn(),
     revealInFinder: vi.fn(),
     revealLabel: 'Reveal',
+    pageIsLocal: true,
+    onCopyFailed: vi.fn(),
     revealDirInExplorer: vi.fn(),
     tabs: [],
     closeTab: vi.fn(),
@@ -262,5 +264,32 @@ describe('Reopen Closed Tab in the tab menu', () => {
   it('is disabled when no tab has closed', () => {
     const { item } = tabMenu(false);
     expect(item?.disabled).toBe(true);
+  });
+});
+
+describe('explorer Copy items when the copy fails', () => {
+  it('reports it once through onCopyFailed', async () => {
+    vi.stubGlobal('navigator', { clipboard: { writeText: () => Promise.reject(new Error('no')) } });
+    Object.defineProperty(document, 'execCommand', { value: () => false, configurable: true });
+    const onCopyFailed = vi.fn();
+    const { result } = setup({ text: '' } as SelectionInfo, undefined, [], undefined, {
+      onCopyFailed,
+    });
+    act(() => {
+      result.current.handleExplorerContextMenu({
+        type: 'file',
+        path: '/docs/a.md',
+        name: 'a.md',
+        x: 0,
+        y: 0,
+      } as never);
+    });
+    const item = result.current.explorerCtxMenuItems.find(
+      (entry) => (entry as { label?: string }).label === 'Copy Path',
+    ) as { onClick: () => void };
+    item.onClick();
+    await vi.waitFor(() => expect(onCopyFailed).toHaveBeenCalledTimes(1));
+    vi.unstubAllGlobals();
+    delete (document as unknown as { execCommand?: unknown }).execCommand;
   });
 });
