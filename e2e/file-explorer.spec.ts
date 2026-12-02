@@ -395,3 +395,111 @@ test.describe('File explorer', () => {
     expect(await isExplorerOpen(page)).toBe(false);
   });
 });
+
+test.describe('Other files', () => {
+  const OTHER_DIR = resolve(__dirname, 'fixtures/other-files');
+  const OTHER_SPEC = resolve(OTHER_DIR, 'spec.md');
+  const MOCK_PNG = resolve(OTHER_DIR, 'mock.png');
+
+  test.beforeEach(async () => {
+    rmSync(OTHER_DIR, { recursive: true, force: true });
+    mkdirSync(OTHER_DIR, { recursive: true });
+    writeFileSync(OTHER_SPEC, '# Other files spec\n');
+    writeFileSync(MOCK_PNG, 'png');
+    writeFileSync(resolve(OTHER_DIR, 'data.csv'), 'a,b\n');
+    writeFileSync(resolve(OTHER_DIR, '.hidden'), 'secret');
+  });
+
+  test.afterAll(() => {
+    rmSync(OTHER_DIR, { recursive: true, force: true });
+  });
+
+  /** Intercepts every reveal so nothing ever opens on the machine running the tests. */
+  async function stubReveal(page: Page, status: 200 | 404 = 200) {
+    const bodies: unknown[] = [];
+    await page.route('**/api/reveal', async (route) => {
+      bodies.push(route.request().postDataJSON());
+      await route.fulfill({
+        status,
+        contentType: 'application/json',
+        body: JSON.stringify(status === 200 ? { success: true } : { error: 'Not found' }),
+      });
+    });
+    return bodies;
+  }
+
+  async function openOtherFolder(page: Page) {
+    await page.goto(`/?file=${OTHER_SPEC}`);
+    await page.locator('.prose').waitFor({ timeout: 10_000 });
+    await ensureExplorerVisible(page);
+    await expect(page.getByRole('button', { name: /Other files/ })).toBeVisible({
+      timeout: 5_000,
+    });
+  }
+
+  const rowFor = (page: Page, name: string) =>
+    page.locator('[data-sidebar-panel] button.w-full', { hasText: name });
+
+  test('other files sit in a collapsed group under the markdown files', async ({ page }) => {
+    await resetTestAppState(page);
+    await openOtherFolder(page);
+
+    const header = page.getByRole('button', { name: /Other files/ });
+    await expect(header).toContainText('Other files (2)');
+    await expect(header).toHaveAttribute('aria-expanded', 'false');
+    await expect(rowFor(page, 'mock.png')).toHaveCount(0);
+    await expect(rowFor(page, 'data.csv')).toHaveCount(0);
+
+    await header.click();
+    await expect(rowFor(page, 'mock.png')).toBeVisible();
+    await expect(rowFor(page, 'data.csv')).toBeVisible();
+    await expect(rowFor(page, '.hidden')).toHaveCount(0);
+  });
+
+  test('clicking an other file asks to reveal it and opens no tab', async ({ page }) => {
+    await resetTestAppState(page);
+    const bodies = await stubReveal(page);
+    await openOtherFolder(page);
+
+    const tabs = page.locator('[data-doc-strip] button');
+    const before = await tabs.count();
+
+    await page.getByRole('button', { name: /Other files/ }).click();
+    await rowFor(page, 'mock.png').click();
+
+    await expect.poll(() => bodies).toEqual([{ path: MOCK_PNG }]);
+    await expect(page.getByRole('status').filter({ hasText: /Could not/ })).toHaveCount(0);
+    expect(await tabs.count()).toBe(before);
+  });
+
+  test('the group stays open across a panel toggle', async ({ page }) => {
+    await resetTestAppState(page);
+    await openOtherFolder(page);
+
+    await page.getByRole('button', { name: /Other files/ }).click();
+    await expect(rowFor(page, 'mock.png')).toBeVisible();
+
+    await toggleExplorer(page);
+    await toggleExplorer(page);
+
+    await expect(page.getByRole('button', { name: /Other files/ })).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    );
+    await expect(rowFor(page, 'mock.png')).toBeVisible();
+  });
+
+  test('a file deleted after listing says it cannot be found', async ({ page }) => {
+    await resetTestAppState(page);
+    const bodies = await stubReveal(page, 404);
+    await openOtherFolder(page);
+
+    await page.getByRole('button', { name: /Other files/ }).click();
+    await rowFor(page, 'data.csv').click();
+
+    await expect(
+      page.getByRole('status').filter({ hasText: 'Could not find data.csv' }),
+    ).toBeVisible();
+    expect(bodies).toEqual([{ path: resolve(OTHER_DIR, 'data.csv') }]);
+  });
+});

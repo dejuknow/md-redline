@@ -5,6 +5,7 @@ import { resetTestAppState } from './helpers/test-state';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const NOTE = resolve(__dirname, 'fixtures/local-links/note.md');
+const PIXEL = resolve(__dirname, 'fixtures/local-links/pixel.png');
 const SIBLING = resolve(__dirname, 'fixtures/local-links/sibling.md');
 
 test.beforeEach(async ({ page }) => {
@@ -55,5 +56,41 @@ test.describe('local links and images', () => {
     await expect(page.locator('.prose h1', { hasText: 'Sibling Document' })).toBeVisible({
       timeout: 5_000,
     });
+  });
+
+  test('a link to a non-markdown file asks to reveal it', async ({ page }) => {
+    const bodies: unknown[] = [];
+    await page.route('**/api/reveal', async (route) => {
+      bodies.push(route.request().postDataJSON());
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true }),
+      });
+    });
+    await openNote(page);
+
+    await page.locator('.prose a', { hasText: 'See pixel' }).click();
+
+    await expect.poll(() => bodies).toEqual([{ path: PIXEL }]);
+    await expect(page.getByRole('status').filter({ hasText: /\.md files only/ })).toHaveCount(0);
+    await expect(page.getByRole('status').filter({ hasText: /Could not/ })).toHaveCount(0);
+  });
+
+  test('a link to a missing file says it cannot be found', async ({ page }) => {
+    await page.route('**/api/reveal', async (route) => {
+      await route.fulfill({
+        status: 404,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'Not found' }),
+      });
+    });
+    await openNote(page);
+
+    await page.locator('.prose a', { hasText: 'Gone' }).click();
+
+    await expect(
+      page.getByRole('status').filter({ hasText: 'Could not find gone.png' }),
+    ).toBeVisible();
   });
 });
