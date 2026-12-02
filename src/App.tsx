@@ -4082,6 +4082,15 @@ export default function App() {
     sidebarCtxMenu,
   });
 
+  const handleLocalOtherLink = useCallback(
+    (path: string, at: { x: number; y: number }, viaKeyboard: boolean) =>
+      handleOtherFileActivate(
+        { type: 'other', path, name: getPathBasename(path) || path, x: at.x, y: at.y },
+        viaKeyboard,
+      ),
+    [handleOtherFileActivate],
+  );
+
   // The effect that closes every context menu fires when an overlay OPENS, so
   // a menu opened while one is already up (search, which leaves the document
   // clickable) would sit over it (#87). Refusing here hands the right-click to
@@ -5586,18 +5595,7 @@ export default function App() {
                                       onSameDocumentLinkInBackground={
                                         handleSameDocumentLinkInBackground
                                       }
-                                      onLocalOtherLink={(path, at, viaKeyboard) =>
-                                        handleOtherFileActivate(
-                                          {
-                                            type: 'other',
-                                            path,
-                                            name: getPathBasename(path) || path,
-                                            x: at.x,
-                                            y: at.y,
-                                          },
-                                          viaKeyboard,
-                                        )
-                                      }
+                                      onLocalOtherLink={handleLocalOtherLink}
                                       hiddenCommentPrefixes={enabledHiddenCommentPrefixes}
                                     />
                                   ) : (
@@ -5628,18 +5626,7 @@ export default function App() {
                                         onSameDocumentLinkInBackground={
                                           handleSameDocumentLinkInBackground
                                         }
-                                        onLocalOtherLink={(path, at, viaKeyboard) =>
-                                          handleOtherFileActivate(
-                                            {
-                                              type: 'other',
-                                              path,
-                                              name: getPathBasename(path) || path,
-                                              x: at.x,
-                                              y: at.y,
-                                            },
-                                            viaKeyboard,
-                                          )
-                                        }
+                                        onLocalOtherLink={handleLocalOtherLink}
                                         onFragmentLinkClick={handleFragmentLinkClick}
                                         onContextMenu={handleViewerContextMenuUnlessOverlay}
                                         searchQuery={showSearch ? searchQuery : undefined}

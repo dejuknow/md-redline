@@ -98,11 +98,17 @@ describe('isBackgroundOpenClick', () => {
 });
 
 describe('isLocalPage', () => {
-  it.each(['localhost', '127.0.0.1', '::1', '[::1]'])('is true for %s', (host) => {
-    expect(isLocalPage(host)).toBe(true);
-  });
+  it.each(['localhost', 'localhost.', '127.0.0.1', '127.0.1.1', '127.255.0.3', '::1', '[::1]'])(
+    'is true for %s',
+    (host) => {
+      expect(isLocalPage(host)).toBe(true);
+    },
+  );
 
-  it.each(['mac.tailnet.ts.net', '192.168.1.5', 'example.com'])('is false for %s', (host) => {
-    expect(isLocalPage(host)).toBe(false);
-  });
+  it.each(['mac.tailnet.ts.net', '192.168.1.5', 'example.com', '127.0.0', '1127.0.0.1'])(
+    'is false for %s',
+    (host) => {
+      expect(isLocalPage(host)).toBe(false);
+    },
+  );
 });

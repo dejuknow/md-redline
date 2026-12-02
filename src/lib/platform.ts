@@ -54,10 +54,8 @@ export function isBackgroundOpenClick(e: {
 export function isLocalPage(
   hostname: string = typeof window === 'undefined' ? '' : window.location.hostname,
 ): boolean {
+  const host = hostname.toLowerCase().replace(/\.$/, '');
   return (
-    hostname === 'localhost' ||
-    hostname === '127.0.0.1' ||
-    hostname === '::1' ||
-    hostname === '[::1]'
+    host === 'localhost' || host === '::1' || host === '[::1]' || /^127(\.\d{1,3}){3}$/.test(host)
   );
 }

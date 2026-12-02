@@ -470,8 +470,9 @@ export const RenderedDiffView = forwardRef<RenderedDiffViewHandle, Props>(functi
   return (
     <div
       ref={containerRef}
-      // Local links behave as in the rendered view: a click opens the file or
-      // explains, never navigating the app to the path.
+      // Local links behave as in the rendered view: a markdown link opens the
+      // file, any other file is revealed (a menu on a remote page), and the
+      // app never navigates to the path.
       onClick={(e) =>
         handleLocalLinkClick(e, {
           onLocalLinkClick,
