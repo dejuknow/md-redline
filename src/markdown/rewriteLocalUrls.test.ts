@@ -347,6 +347,29 @@ describe('rewriteLocalUrls plugin', () => {
     expect(out).toContain('data-mdr-local-other="/abs/docs/"');
   });
 
+  it('gives a local link its destination as written, for screen readers', () => {
+    expect(runPlugin('<a href="./other.md:12">x</a>', FILE)).toContain(
+      'aria-description="./other.md:12"',
+    );
+    expect(runPlugin('<a href="./script.sh">x</a>', FILE)).toContain(
+      'aria-description="./script.sh"',
+    );
+    expect(runPlugin('<a href="https://example.com">x</a>', FILE)).not.toContain(
+      'aria-description',
+    );
+  });
+
+  it('drops an aria-description the document wrote, which could name another destination', () => {
+    const local = runPlugin('<a href="./run.sh" aria-description="./readme.md">x</a>', FILE);
+    expect(local).toContain('aria-description="./run.sh"');
+    expect(local).not.toContain('readme.md');
+    const web = runPlugin(
+      '<a href="https://example.com" aria-description="https://bank.example">x</a>',
+      FILE,
+    );
+    expect(web).not.toContain('aria-description');
+  });
+
   it('drops rewriter attributes that raw HTML wrote itself', () => {
     const out = runPlugin(
       '<a href="https://example.com" data-mdr-local-other="/etc/x" data-mdr-local-md="/a.md" data-mdr-line="3">x</a>',

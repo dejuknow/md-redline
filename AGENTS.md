@@ -3004,6 +3004,29 @@ to this document. Click it to go there." (`onSameDocumentLinkInBackground`,
 which both viewers pass; before it, the browser opened the app's own address
 in a new browser tab, a second copy of md-redline).
 
+### Link destination bubble
+
+Since a local link's href is `#`, a browser's own status bubble names the app,
+not the file, and the desktop app's web view shows no status bubble at all.
+`LinkDestinationBubble` (`src/components/LinkDestinationBubble.tsx`) fills the
+gap: a small label pinned to the document pane's bottom-left corner, never
+beside the link, so it does not cover the text the reader selects and comments
+on. It listens on the prose column (`proseRef`), which holds both the rendered
+view and the rendered diff. Hover shows it after `HOVER_DELAY_MS` (120ms),
+keyboard focus (`:focus-visible`) at once; pointer leave, blur, mouse down,
+Escape, and the viewer replacing the link's HTML hide it. A hover queued or
+crossed during a mouse-button drag is dropped. Hover and focus are kept apart,
+so leaving a hovered link hands the label back to the focused one.
+`describeLink` (`src/lib/link-destination.ts`) decides what it says: a local
+link always gets its `~`-shortened, middle-truncated path with `:line` or
+`#heading` muted, plus "not a .md file" for `data-mdr-local-other`; any other
+link only in the desktop app (`isDesktopApp()`), since a browser shows a real
+href itself; footnote markers never. The bubble is `aria-hidden`: for screen
+readers `rewriteAnchor` writes each local link's href as written into
+`aria-description` (allowlisted in the pipeline's sanitize schema; DOMPurify
+keeps `aria-*`), and drops any `aria-description` the document wrote on any
+link, which could name a destination other than the real one.
+
 ### Back and Forward
 
 `useNavHistory` (`src/hooks/useNavHistory.ts`, over the pure model in
