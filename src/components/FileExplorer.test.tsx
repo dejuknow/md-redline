@@ -614,6 +614,7 @@ describe('FileExplorer: other files', () => {
     { name: 'notes.txt', path: '/docs/notes.txt' },
   ];
   const KEY = 'md-redline-explorer-other-files-open';
+  const originalPlatform = Object.getOwnPropertyDescriptor(navigator, 'platform');
 
   beforeEach(() => {
     localStorage.clear();
@@ -621,6 +622,8 @@ describe('FileExplorer: other files', () => {
   });
   afterEach(() => {
     localStorage.clear();
+    if (originalPlatform) Object.defineProperty(navigator, 'platform', originalPlatform);
+    else delete (navigator as unknown as Record<string, unknown>).platform;
   });
 
   function renderOthers(props: Record<string, unknown> = {}) {

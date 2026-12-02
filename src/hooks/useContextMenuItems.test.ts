@@ -352,4 +352,67 @@ describe('other files in the explorer', () => {
       expect(labels(result.current.explorerCtxMenuItems).some((l) => /^Open/.test(l))).toBe(false);
     }
   });
+
+  describe('item actions', () => {
+    type Item = { label: string; onClick: () => void };
+    const itemsOf = (result: { current: { explorerCtxMenuItems: unknown[] } }) =>
+      result.current.explorerCtxMenuItems.filter(
+        (entry) => (entry as { type?: string }).type !== 'divider',
+      ) as Item[];
+    const click = (items: Item[], label: string) => items.find((i) => i.label === label)!.onClick();
+    const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    afterEach(() => {
+      if (originalClipboard) Object.defineProperty(navigator, 'clipboard', originalClipboard);
+      else delete (navigator as unknown as Record<string, unknown>).clipboard;
+    });
+
+    it('local Reveal reveals the path', () => {
+      const revealInFinder = vi.fn();
+      const { result } = setupOther({
+        pageIsLocal: true,
+        revealInFinder,
+        revealLabel: 'Show in Finder',
+      });
+      act(() => result.current.handleExplorerContextMenu(info));
+      click(itemsOf(result), 'Show in Finder');
+      expect(revealInFinder).toHaveBeenCalledWith('/docs/a.png');
+    });
+
+    it('remote Reveal on Host reveals the path', () => {
+      const revealInFinder = vi.fn();
+      const { result } = setupOther({
+        pageIsLocal: false,
+        revealInFinder,
+        revealLabel: 'Show in Finder',
+      });
+      act(() => result.current.handleExplorerContextMenu(info));
+      click(itemsOf(result), 'Show in Finder on Host');
+      expect(revealInFinder).toHaveBeenCalledWith('/docs/a.png');
+    });
+
+    it('Copy Path and Copy File Name write the path and the name', () => {
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+      const { result } = setupOther({ pageIsLocal: true });
+      act(() => result.current.handleExplorerContextMenu(info));
+      click(itemsOf(result), 'Copy Path');
+      click(itemsOf(result), 'Copy File Name');
+      expect(writeText).toHaveBeenNthCalledWith(1, '/docs/a.png');
+      expect(writeText).toHaveBeenNthCalledWith(2, 'a.png');
+    });
+
+    it('remote activation closes the viewer, tab and sidebar menus', () => {
+      const tabCtxMenu = menu();
+      const sidebarCtxMenu = menu();
+      const { result, viewerCtxMenu } = setupOther({
+        pageIsLocal: false,
+        tabCtxMenu,
+        sidebarCtxMenu,
+      });
+      act(() => result.current.handleOtherFileActivate(info, false));
+      expect(viewerCtxMenu.close).toHaveBeenCalled();
+      expect(tabCtxMenu.close).toHaveBeenCalled();
+      expect(sidebarCtxMenu.close).toHaveBeenCalled();
+    });
+  });
 });
