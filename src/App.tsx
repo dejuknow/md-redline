@@ -149,10 +149,10 @@ import {
   type ShellOverlayState,
 } from './lib/shell-overlay';
 
-/** How long a notification click waits for its thread to load (#244). */
 /** Whether this page is served from this machine; fixed for the page's life. */
 const PAGE_IS_LOCAL = isLocalPage();
 
+/** How long a notification click waits for its thread to load (#244). */
 const PENDING_THREAD_MS = 10_000;
 
 /** How long a link to a line or heading waits for its file to load. */
@@ -779,6 +779,7 @@ export default function App() {
 
   // Toast notification state
   const { toast, showToast, dismissToast } = useToast();
+  const onCopyFailed = useCallback(() => showToast('Could not copy', 'error'), [showToast]);
   // One level of undo for whatever a toast last offered to undo (a delete, a
   // diff reset), so Cmd+Z and the palette can still undo it after the toast.
   const undoSlot = useUndoSlot(activeFilePath);
@@ -4070,7 +4071,7 @@ export default function App() {
     revealInFinder,
     revealLabel,
     pageIsLocal: PAGE_IS_LOCAL,
-    onCopyFailed: () => showToast('Could not copy', 'error'),
+    onCopyFailed,
     revealDirInExplorer,
     tabs,
     closeTab,

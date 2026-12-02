@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
 import { useContextMenuItems, type UseContextMenuItemsParams } from './useContextMenuItems';
 import type { MdComment, SelectionInfo } from '../types';
@@ -268,6 +268,11 @@ describe('Reopen Closed Tab in the tab menu', () => {
 });
 
 describe('explorer Copy items when the copy fails', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    delete (document as unknown as { execCommand?: unknown }).execCommand;
+  });
+
   it('reports it once through onCopyFailed', async () => {
     vi.stubGlobal('navigator', { clipboard: { writeText: () => Promise.reject(new Error('no')) } });
     Object.defineProperty(document, 'execCommand', { value: () => false, configurable: true });
@@ -289,7 +294,5 @@ describe('explorer Copy items when the copy fails', () => {
     ) as { onClick: () => void };
     item.onClick();
     await vi.waitFor(() => expect(onCopyFailed).toHaveBeenCalledTimes(1));
-    vi.unstubAllGlobals();
-    delete (document as unknown as { execCommand?: unknown }).execCommand;
   });
 });
