@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderHook, act, cleanup } from '@testing-library/react';
 import { useNavHistory } from './useNavHistory';
+import { smoothScrollTo } from '../lib/smooth-scroll';
 
 type Props = { path: string | null; view: 'rendered' | 'raw' | null; rendered: boolean };
 
@@ -118,6 +119,175 @@ describe('useNavHistory', () => {
     expect(key(FORWARD).defaultPrevented).toBe(true);
     await settle();
     expect(scroller.scrollTop).toBe(2000);
+  });
+
+  /** Has smooth scrolls stop halfway, as one still under way would read. */
+  function glideHalfway(scroller: HTMLElement) {
+    vi.mocked(scroller.scrollTo).mockImplementation(function (
+      this: HTMLElement,
+      opts: ScrollToOptions,
+    ) {
+      const top = opts.top ?? 0;
+      this.scrollTop = opts.behavior === 'smooth' ? (this.scrollTop + top) / 2 : top;
+    } as unknown as HTMLElement['scrollTo']);
+  }
+
+  it('scrolls smoothly to a place in the document on screen', async () => {
+    const { scroller, hook } = setup();
+    scroller.scrollTop = 100;
+    act(() => hook.result.current.record());
+    scroller.scrollTop = 2000;
+    key(BACK);
+    await settle();
+    expect(scroller.scrollTo).toHaveBeenLastCalledWith({ top: 100, behavior: 'smooth' });
+  });
+
+  it('measures a press made mid-scroll from where the scroll is headed', async () => {
+    const { scroller, hook } = setup();
+    scroller.scrollTop = 100;
+    act(() => hook.result.current.record());
+    scroller.scrollTop = 2000;
+    act(() => hook.result.current.record());
+    scroller.scrollTop = 4000;
+    await new Promise((r) => setTimeout(r, 1_100)); // past a fresh jump
+    glideHalfway(scroller);
+
+    key(BACK);
+    await settle();
+    expect(scroller.scrollTop).toBe(3000); // on its way to 2000
+    key(BACK);
+    await settle();
+    // The entry left is saved at 2000, not at 3000 where the scroll had got to.
+    key(FORWARD);
+    await settle();
+    expect(scroller.scrollTo).toHaveBeenLastCalledWith({ top: 2000, behavior: 'smooth' });
+  });
+
+  it("keeps a jump's place when Back comes before its smooth scroll has arrived", async () => {
+    const { scroller, hook } = setup();
+    glideHalfway(scroller);
+    scroller.scrollTop = 100;
+    // An outline click: recorded, then scrolled smoothly to 5000.
+    act(() => hook.result.current.record());
+    smoothScrollTo(scroller, 5000);
+    expect(scroller.scrollTop).toBe(2550); // on its way
+    // The mouse's Back button presses inside the document: not a grab.
+    scroller.dispatchEvent(new MouseEvent('pointerdown', { button: 3, bubbles: true }));
+    key(BACK);
+    await settle();
+    key(FORWARD);
+    await settle();
+    expect(scroller.scrollTo).toHaveBeenLastCalledWith({ top: 5000, behavior: 'smooth' });
+  });
+
+  it('reads the scroller again once a key scrolls it mid-jump', async () => {
+    const { scroller, hook } = setup();
+    glideHalfway(scroller);
+    scroller.scrollTop = 100;
+    act(() => hook.result.current.record());
+    smoothScrollTo(scroller, 5000);
+    // Page Down takes the scroller: the reader is wherever it stops.
+    key({ key: 'PageDown', code: 'PageDown' });
+    scroller.scrollTop = 9000;
+    await new Promise((r) => setTimeout(r, 1_100)); // past a fresh jump
+    key(BACK);
+    await settle();
+    key(FORWARD);
+    await settle();
+    expect(scroller.scrollTo).toHaveBeenLastCalledWith({ top: 9000, behavior: 'smooth' });
+  });
+
+  it('measures a press mid-landing from where the landing really stops', async () => {
+    const { scroller, hook, setScrollHeight } = setup();
+    scroller.scrollTop = 300;
+    act(() => hook.result.current.record());
+    scroller.scrollTop = 5000;
+    act(() => hook.result.current.record());
+    // The document shrank: 5000 can only reach 750 - 400 = 350.
+    setScrollHeight(750);
+    scroller.scrollTop = 0;
+    await new Promise((r) => setTimeout(r, 1_100)); // past a fresh jump
+    glideHalfway(scroller);
+    key(BACK);
+    await settle();
+    expect(scroller.scrollTo).toHaveBeenLastCalledWith({ top: 350, behavior: 'smooth' });
+    // On its way to 350, 300 is where the reader is going anyway: nowhere to go.
+    const calls = vi.mocked(scroller.scrollTo).mock.calls.length;
+    key(BACK);
+    await settle();
+    expect(vi.mocked(scroller.scrollTo).mock.calls.length).toBe(calls);
+    expect(window.history.state.mdrNav.index).toBe(1);
+  });
+
+  it('reads the scroller again once something cuts a jump short', async () => {
+    const { scroller, hook } = setup();
+    glideHalfway(scroller);
+    scroller.scrollTop = 100;
+    act(() => hook.result.current.record());
+    smoothScrollTo(scroller, 5000);
+    // An instant correction stops it at 1500: the scroll ends there.
+    scroller.scrollTop = 1500;
+    scroller.dispatchEvent(new Event('scrollend'));
+    await new Promise((r) => setTimeout(r, 1_100)); // past a fresh jump
+    key(BACK);
+    await settle();
+    key(FORWARD);
+    await settle();
+    expect(scroller.scrollTo).toHaveBeenLastCalledWith({ top: 1500, behavior: 'smooth' });
+  });
+
+  it("keeps a scroll's place when Space presses a button rather than scrolling", async () => {
+    const { scroller, hook } = setup();
+    glideHalfway(scroller);
+    scroller.scrollTop = 100;
+    act(() => hook.result.current.record());
+    smoothScrollTo(scroller, 5000);
+    const button = document.createElement('button');
+    document.body.appendChild(button);
+    key({ key: ' ', code: 'Space' }, button);
+    key(BACK);
+    await settle();
+    key(FORWARD);
+    await settle();
+    expect(scroller.scrollTo).toHaveBeenLastCalledWith({ top: 5000, behavior: 'smooth' });
+  });
+
+  it("does not report a jump's place in the other view", () => {
+    const { scroller, hook } = setup();
+    glideHalfway(scroller);
+    scroller.scrollTop = 100;
+    act(() => hook.result.current.record());
+    smoothScrollTo(scroller, 5000);
+    // Raw, before the scroll arrives: a jump there is recorded from raw.
+    hook.rerender({ path: 'a.md', view: 'raw', rendered: true });
+    scroller.scrollTop = 700;
+    act(() => hook.result.current.record());
+    act(() => hook.result.current.endRun());
+    const saved = JSON.parse(
+      sessionStorage.getItem(`md-redline-nav-history:${window.history.state.mdrNav.session}`)!,
+    );
+    expect(JSON.stringify(saved)).toContain('"view":"raw","top":700');
+  });
+
+  it('reads the scroller again once the reader takes it from a landing', async () => {
+    const { scroller, hook } = setup();
+    scroller.scrollTop = 100;
+    act(() => hook.result.current.record());
+    scroller.scrollTop = 2000;
+    act(() => hook.result.current.record());
+    scroller.scrollTop = 4000;
+    await new Promise((r) => setTimeout(r, 1_100)); // past a fresh jump
+    glideHalfway(scroller);
+
+    key(BACK);
+    await settle();
+    // A wheel stops the scroll at 3000, where the reader then is.
+    scroller.dispatchEvent(new WheelEvent('wheel', { bubbles: true }));
+    key(BACK);
+    await settle();
+    key(FORWARD);
+    await settle();
+    expect(scroller.scrollTo).toHaveBeenLastCalledWith({ top: 3000, behavior: 'smooth' });
   });
 
   it("follows a Back the browser makes on its own (toolbar, swipe, a mouse's gesture)", async () => {
@@ -252,6 +422,8 @@ describe('useNavHistory', () => {
     expect(scroller.scrollTop).toBe(0);
     hook.rerender({ path: 'a.md', view: 'rendered', rendered: true });
     expect(scroller.scrollTop).toBe(700);
+    // Into a file that has just appeared: no scroll from wherever it opened.
+    expect(scroller.scrollTo).toHaveBeenLastCalledWith({ top: 700, behavior: 'instant' });
     expect(hook.result.current.restoreYields()).toBe(false);
   });
 

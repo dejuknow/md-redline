@@ -3103,12 +3103,26 @@ the app reads it.
   lands on such an entry, the page steps on in the same direction to the next
   one that would show something, or to the first or last entry, so a Back
   pressed again from there leaves md-redline as the browser's Back does.
-- In the same document a move lands at once. Into another file it opens or
-  switches to its tab (reopening a closed one) and waits, as a link jump does,
-  until the body is on screen, taking the place of the scroll memory's
-  restore (`restoreYields`), and past the diff the arriving tab can still show
-  for a commit. It always lands instantly: the next press reads where the
-  reader is, which a smooth scroll still under way would misreport. A place in
+- In the same document a move scrolls there smoothly, as an outline click
+  does. A jump that scrolls smoothly (outline, comment, search step, a
+  fragment link's fallback, in either view) goes through
+  `lib/smooth-scroll.ts`, which announces its destination on the scroller
+  first; the scroller is found from the view's own container, since the
+  document can hold a scrolling block of its own. Until a smooth scroll ends
+  (any `scrollend` on the scroller, including one an instant scroll cuts
+  short; at most 2 s where the browser never says), the reader takes the
+  scroller (a wheel, touch or press inside it, or a key that scrolls outside a
+  text field; Space on a control presses it instead, and the mouse's Back and
+  Forward buttons are not a grab), or the document or view changes, the place
+  it is headed for counts as where the reader is: a press made mid-scroll
+  measures from there and keeps the jump's place, rather than wherever the
+  animation has got to. A Back or Forward landing keeps the offset it really
+  scrolls to (the entry's anchor resolved), not the one the entry was saved
+  at.
+  Into another file it opens or switches to its tab (reopening a closed one)
+  and waits, as a link jump does, until the body is on screen, taking the
+  place of the scroll memory's restore (`restoreYields`), and past the diff
+  the arriving tab can still show for a commit; there it lands instantly. A place in
   the other view, or in the diff, brings back only the file. With every tab
   closed, Back still goes (from the palette or the menu) and leaves nothing to
   come Forward to. A Back or Forward drops a link jump still waiting, and a

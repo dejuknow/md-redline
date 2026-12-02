@@ -8,6 +8,7 @@ import {
   useEffect,
 } from 'react';
 import { resolveSelection } from '../lib/selection-resolver';
+import { smoothScrollTo, smoothScrollIntoView } from '../lib/smooth-scroll';
 import type { MdComment } from '../types';
 import type { DraftSelection } from '../lib/comment-drafts';
 import { getEffectiveStatus } from '../types';
@@ -326,7 +327,7 @@ export const MarkdownViewer = memo(
         // Reveal the anchor a third from the container's top rather than
         // centered: reading continues downward from the anchor, so the
         // runway belongs below it. Raw view positions markers the same way.
-        const scroller = containerRef.current.closest('.overflow-y-auto');
+        const scroller = containerRef.current.closest<HTMLElement>('.overflow-y-auto');
         if (scroller) {
           const markRect = (mark as HTMLElement).getBoundingClientRect();
           const scRect = scroller.getBoundingClientRect();
@@ -338,7 +339,7 @@ export const MarkdownViewer = memo(
           if (Math.abs(landing - scroller.scrollTop) >= scroller.clientHeight / 4) {
             commentJumpCb.current?.();
           }
-          scroller.scrollTo({ top, behavior: 'smooth' });
+          smoothScrollTo(scroller, top);
         } else {
           mark.scrollIntoView({ behavior: 'smooth', block: 'center' });
         }
@@ -914,9 +915,8 @@ export const MarkdownViewer = memo(
         );
         if (reportJump && count > 0) {
           searchJumpCb.current?.();
-          container
-            .querySelector('mark[data-search-active]')
-            ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          const active = container.querySelector('mark[data-search-active]');
+          if (active) scrollMarkToCenter(container, active);
         }
         searchCountCb.current?.(count);
       } else {
@@ -2018,6 +2018,15 @@ function pruneEmptyInlineFormatting(container: HTMLElement) {
   }
 }
 
+/** Scrolls a search match to the middle of the document's scroller, saying
+ *  where it is headed (lib/smooth-scroll.ts). The scroller is found from the
+ *  view's own container: the document itself can hold a scrolling block. */
+function scrollMarkToCenter(container: HTMLElement, mark: Element): void {
+  const scroller = container.closest<HTMLElement>('.overflow-y-auto');
+  if (scroller) smoothScrollIntoView(scroller, mark, 'center');
+  else mark.scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+
 /** Find all case-insensitive occurrences of `query` in the container's text and wrap them
  *  in <mark class="search-highlight"> elements. The match at `activeIndex` gets an additional
  *  `search-highlight-active` class and, unless `scrollToActive` is false (a repaint that is
@@ -2093,9 +2102,7 @@ export function highlightSearchMatches(
 
   // Scroll active match into view
   const activeMark = scrollToActive ? container.querySelector('mark[data-search-active]') : null;
-  if (activeMark) {
-    activeMark.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  }
+  if (activeMark) scrollMarkToCenter(container, activeMark);
 
   return matches.length;
 }

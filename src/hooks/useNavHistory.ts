@@ -18,6 +18,7 @@ import { isDesktopApp } from '../lib/desktop';
 import { isApplePlatform } from '../lib/platform';
 import { restoreAppUrl } from '../lib/app-url';
 import { captureViewportAnchor, viewportAnchorScrollTop } from '../lib/viewport-anchor';
+import { SMOOTH_SCROLL_EVENT, type SmoothScrollDetail } from '../lib/smooth-scroll';
 import { isTextEntry } from './useDesktopShellHooks';
 import type { ReadingView } from './useScrollMemory';
 
@@ -42,8 +43,23 @@ const STORAGE_PREFIX = 'md-redline-nav-history:';
 const SAVED_SESSIONS_KEPT = 5;
 const SESSION_ORDER_KEY = 'md-redline-nav-history-order';
 
-/** A jump this recent is one Back always undoes, even with the page still on
- *  its way there (a smooth scroll measured near where it started). */
+/** How long a smooth scroll may take before the page stops reporting its
+ *  destination as where the reader is (the scroll's own end clears it
+ *  sooner where the browser says when that is). Chromium takes about 1.5 s
+ *  across a very long document. */
+const GLIDE_MS = 2_000;
+
+/** Keys that scroll the document: one pressed during a smooth scroll takes
+ *  the scroller from it. */
+const SCROLL_KEYS = new Set([' ', 'PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown']);
+
+/** What Space presses rather than scrolls. */
+const CONTROLS =
+  'button, a[href], summary, select, [role="button"], [role="checkbox"], [role="menuitem"], [role="tab"]';
+
+/** A jump this recent is one Back always undoes, even if the page cannot
+ *  tell where its scroll is headed (one that did not announce it) and reads
+ *  it still near where it started. */
 const FRESH_JUMP_MS = 1_000;
 
 /** The mark on each browser history entry the page added: which page's
@@ -143,9 +159,12 @@ export interface NavHistoryApi {
  *
  * A move into another file opens or switches to its tab (reopening a closed
  * one) and lands once the body is on screen, taking the place of the scroll
- * memory's restore, as a link jump does. Within the document on screen it
- * lands at once. Either way it lands instantly: the next press reads where the
- * reader is, which an animation still under way would misreport. A place
+ * memory's restore, as a link jump does, landing instantly. Within the
+ * document on screen it scrolls there smoothly, as an outline click does.
+ * Until a smooth scroll ends (this one, or a jump's own, which announces its
+ * destination through lib/smooth-scroll.ts), the place it is headed for
+ * counts as where the reader is, so a press made meanwhile measures from
+ * there and not from wherever the animation has got to. A place
  * recorded in the other view (the reader toggled Raw since), or in the diff,
  * brings back only the file; in the document already on screen it is passed
  * over, as one a quarter of a screen away or less is.
@@ -174,6 +193,14 @@ export function useNavHistory(options: NavHistoryOptions): NavHistoryApi {
 
   // When the last jump was recorded (FRESH_JUMP_MS).
   const lastJumpAt = useRef(0);
+
+  // A smooth scroll in the document on screen, still under way (GLIDE_MS):
+  // a Back or Forward landing, or a jump's own (lib/smooth-scroll.ts).
+  // Kept with the scroller it runs in and the place it will stop, resolved
+  // (a move's entry may have been saved elsewhere before the page reflowed).
+  const gliding = useRef<{ target: NavLocation; scroller: HTMLElement; until: number } | null>(
+    null,
+  );
 
   const persist = useCallback(() => {
     writeSaved(session.current, saveNavHistory(session.current, history.current));
@@ -218,6 +245,17 @@ export function useNavHistory(options: NavHistoryOptions): NavHistoryApi {
     // So is a press made before the tab switch it asked for has rendered.
     const waiting = pending.current;
     if (waiting && Date.now() <= waiting.until) return waiting.target;
+    // So is one still scrolling to its place in the document on screen.
+    const glide = gliding.current;
+    if (
+      glide &&
+      Date.now() <= glide.until &&
+      glide.target.path === activeFilePath &&
+      glide.target.view === view &&
+      glide.scroller === containerRef.current
+    ) {
+      return glide.target;
+    }
     const el = containerRef.current;
     if (!el || view === null) return { path: activeFilePath, view: null, top: 0 };
     const blocks = view === 'rendered' ? getBlocks() : null;
@@ -245,12 +283,75 @@ export function useNavHistory(options: NavHistoryOptions): NavHistoryApi {
   }, []);
 
   const land = useCallback(
-    (target: NavLocation) => {
+    (target: NavLocation, behavior: 'instant' | 'smooth') => {
+      const el = opts.current.containerRef.current;
+      if (!el) return;
+      const top = landingTop(target);
       // `instant` overrides the viewer's `scroll-behavior: smooth`.
-      opts.current.containerRef.current?.scrollTo({ top: landingTop(target), behavior: 'instant' });
+      el.scrollTo({ top, behavior });
+      gliding.current =
+        behavior === 'smooth'
+          ? { target: { ...target, top }, scroller: el, until: Date.now() + GLIDE_MS }
+          : null;
     },
     [landingTop],
   );
+
+  // A jump scrolling smoothly says where it is headed: until it gets there,
+  // that is where the reader is, so Back pressed mid-scroll keeps the jump's
+  // place rather than wherever the animation has got to.
+  // A smooth scroll is over once it arrives, or once the reader takes the
+  // scroller from it (a wheel, a touch, a press on its scrollbar, a key that
+  // scrolls). Input elsewhere (the toolbar's Back) leaves it running.
+  useEffect(() => {
+    const onSmoothScroll = (e: Event) => {
+      const { containerRef, activeFilePath, view } = opts.current;
+      if (e.target !== containerRef.current || activeFilePath === null || view === null) return;
+      if (!(e.target instanceof HTMLElement)) return;
+      const { top } = (e as CustomEvent<SmoothScrollDetail>).detail;
+      gliding.current = {
+        target: { path: activeFilePath, view, top },
+        scroller: e.target,
+        until: Date.now() + GLIDE_MS,
+      };
+    };
+    // Any end: the scroll arrived, or something cut it short (an instant
+    // scroll, as the viewer's own corrections are). A smooth scroll that
+    // takes over another does not end the first one in Chromium.
+    const onScrollEnd = (e: Event) => {
+      if (e.target === gliding.current?.scroller) gliding.current = null;
+    };
+    const onTakeOver = (e: Event) => {
+      // The mouse's own Back and Forward buttons are moves, not a grab.
+      if (e instanceof MouseEvent && (e.button === MOUSE_BACK || e.button === MOUSE_FORWARD)) {
+        return;
+      }
+      const el = opts.current.containerRef.current;
+      if (el && e.target instanceof Node && el.contains(e.target)) gliding.current = null;
+    };
+    // A key that scrolls the page (wherever the focus is, outside a field).
+    // Not Space on a control, which it presses instead (the find bar's Next
+    // match, a jump of its own that wants the place kept).
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target instanceof Element ? e.target : null;
+      if (!SCROLL_KEYS.has(e.key) || isTextEntry(target)) return;
+      if (e.key === ' ' && target?.closest(CONTROLS)) return;
+      gliding.current = null;
+    };
+    // Capture: neither the announcement nor scrollend bubbles.
+    const takeOvers = ['wheel', 'touchstart', 'pointerdown'] as const;
+    const capture = { capture: true, passive: true };
+    document.addEventListener(SMOOTH_SCROLL_EVENT, onSmoothScroll, capture);
+    document.addEventListener('scrollend', onScrollEnd, capture);
+    document.addEventListener('keydown', onKey, capture);
+    for (const type of takeOvers) document.addEventListener(type, onTakeOver, capture);
+    return () => {
+      document.removeEventListener(SMOOTH_SCROLL_EVENT, onSmoothScroll, capture);
+      document.removeEventListener('scrollend', onScrollEnd, capture);
+      document.removeEventListener('keydown', onKey, capture);
+      for (const type of takeOvers) document.removeEventListener(type, onTakeOver, capture);
+    };
+  }, []);
 
   // A place a quarter of a screen away or less is where the reader already
   // is, as far as a move can show.
@@ -263,6 +364,8 @@ export function useNavHistory(options: NavHistoryOptions): NavHistoryApi {
     (step?: NavStepKind) => {
       const from = here();
       if (!from) return;
+      // The jump scrolls from here: any landing under way is over.
+      gliding.current = null;
       const { history: next, push } = recordNavJump(history.current, from, step);
       if (push) {
         try {
@@ -292,9 +395,10 @@ export function useNavHistory(options: NavHistoryOptions): NavHistoryApi {
     (target: NavLocation, current: NavLocation | null) => {
       opts.current.onNavigate();
       pending.current = null;
+      gliding.current = null;
       // In the same document, goesNowhere left only places this view shows.
       if (target.path === current?.path) {
-        land(target);
+        land(target, 'smooth');
         return;
       }
       pending.current = { target, until: Date.now() + PENDING_NAV_MS };
@@ -317,8 +421,8 @@ export function useNavHistory(options: NavHistoryOptions): NavHistoryApi {
       // Null with every tab closed: the history is still there to go to.
       const current = here();
       const h = history.current;
-      // Back straight after a jump undoes it, measured from wherever its
-      // smooth scroll has got to so far (which may still be near the start).
+      // Back straight after a jump undoes it, however near its start the
+      // page reads (a smooth scroll that did not say where it was headed).
       if (offset === -1 && Date.now() - lastJumpAt.current < FRESH_JUMP_MS && h.index > 0) {
         lastJumpAt.current = 0;
         step(-1, true);
@@ -412,6 +516,15 @@ export function useNavHistory(options: NavHistoryOptions): NavHistoryApi {
   }, []);
 
   const { activeFilePath, rendered, view, content } = options;
+  // A smooth scroll's place belongs to the document and view it ran in:
+  // leaving them ends it, so coming back (where the scroll memory restores
+  // wherever it had got to) reads the scroller again.
+  useEffect(() => {
+    const glide = gliding.current;
+    if (glide && (glide.target.path !== activeFilePath || glide.target.view !== view)) {
+      gliding.current = null;
+    }
+  }, [activeFilePath, view]);
   useEffect(() => {
     const p = pending.current;
     if (!p) return;
@@ -429,7 +542,7 @@ export function useNavHistory(options: NavHistoryOptions): NavHistoryApi {
     // the commit the tab arrives in, until the tab switch turns it off.
     if (!rendered || view === null) return;
     pending.current = null;
-    if (p.target.view === view) land(p.target);
+    if (p.target.view === view) land(p.target, 'instant');
   }, [activeFilePath, rendered, view, content, land]);
 
   useEffect(() => {
