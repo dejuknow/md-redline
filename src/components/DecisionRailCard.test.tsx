@@ -31,10 +31,10 @@ describe('DecisionRailCard', () => {
       />,
     );
     expect(screen.getByText('Cap at 3?')).toBeInTheDocument();
-    expect(screen.getByText('Shapes scope')).toBeInTheDocument();
-    expect(screen.getByText('Not answered')).toBeInTheDocument();
+    expect(screen.getByText('Claude · Shapes scope')).toBeInTheDocument();
+    // Unanswered shows no answer block: the status line says where it stands.
+    expect(screen.queryByText('Your answer')).toBeNull();
     expect(screen.getByText('Waiting for you to send')).toBeInTheDocument();
-    expect(screen.getByText('Claude')).toBeInTheDocument();
     expect(document.querySelector('[data-decision-rail-card]')).toHaveAttribute('tabindex', '0');
     const card = screen.getByRole('article', { name: 'Cap at 3?' });
     expect(card).toBe(document.querySelector('[data-decision-rail-card]'));

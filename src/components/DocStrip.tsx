@@ -38,6 +38,13 @@ export interface DocStripProps {
    * quiet beside Hand off, which stays the primary action.
    */
   onCritique?: () => void;
+  /**
+   * What the Critique button does now, for its tooltip, and how many
+   * decisions it opens: a critique waiting for the reader, or cards left for
+   * later. With no count it copies the prompt.
+   */
+  critiqueTitle?: string;
+  critiqueCount?: number;
   /** While focus mode is on, the strip's last control is the way out. */
   focusMode?: boolean;
   onExitFocus?: () => void;
@@ -184,6 +191,8 @@ export function DocStrip({
   handOff,
   hasDocument = true,
   onCritique,
+  critiqueTitle = 'Copies a prompt that has your agent critique this doc',
+  critiqueCount,
   focusMode = false,
   onExitFocus,
   focusLabel,
@@ -504,11 +513,11 @@ export function DocStrip({
               (4px to 8px) so the two groups still read apart. */}
               <span aria-hidden="true" />
               {onCritique && (
-                <Tooltip text="Copies a prompt that has your agent critique this doc">
+                <Tooltip text={critiqueTitle}>
                   <button
                     type="button"
                     data-triage-button
-                    title="Copies a prompt that has your agent critique this doc"
+                    title={critiqueTitle}
                     onClick={onCritique}
                     className="h-6 flex items-center gap-1 pl-1.5 pr-2 rounded-md text-[13px] text-content-secondary transition-colors hover:text-content hover:bg-tint focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                   >
@@ -516,6 +525,11 @@ export function DocStrip({
                       {critiqueIcon}
                     </span>
                     Critique
+                    {critiqueCount !== undefined && critiqueCount > 0 && (
+                      <span data-triage-count className="tabular-nums text-content-muted">
+                        {critiqueCount}
+                      </span>
+                    )}
                   </button>
                 </Tooltip>
               )}

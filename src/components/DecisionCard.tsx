@@ -34,7 +34,9 @@ const STAKES_CLASS: Record<DecisionSpec['stakes'], string> = {
   minor: 'text-content-secondary bg-surface-inset',
 };
 
-const SECTION_LABEL = 'text-xs font-medium uppercase tracking-wider text-content-muted';
+// Sentence case and no rules: the card sits on the page itself, so spacing
+// and type separate its parts, not boxes and lines.
+const SECTION_LABEL = 'text-sm font-medium text-content-muted';
 
 const CLEAR_HINT = 'Click again to clear your answer';
 
@@ -69,15 +71,13 @@ function ChoiceRow({
       onClick={onClick}
       disabled={disabled}
       {...dataAttrs}
-      className={`flex items-start gap-4 rounded-xl border px-4 py-3.5 text-left transition-colors ${
-        checked
-          ? 'border-primary bg-primary-bg'
-          : 'border-border hover:border-content-faint hover:bg-surface-raised'
+      className={`flex items-start gap-4 rounded-xl px-4 py-3.5 text-left transition-colors ${
+        checked ? 'bg-primary-bg' : 'bg-surface-secondary hover:bg-tint'
       }`}
     >
       <span
         className={`mt-px flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-sm font-medium ${
-          checked ? 'bg-primary text-on-primary' : 'border border-border-subtle text-content-muted'
+          checked ? 'bg-primary text-on-primary' : 'bg-surface text-content-muted'
         }`}
       >
         {keyLabel}
@@ -85,12 +85,20 @@ function ChoiceRow({
       <span className="flex-1">
         <span className="text-base font-medium text-content">{label}</span>
         {suggested && (
-          <span className="ml-2 align-middle text-[11px] font-semibold uppercase tracking-wide text-primary-text">
-            {unless ? `Suggested · unless ${unless}` : 'Suggested'}
+          <span
+            data-decision-suggested
+            className="ml-2 inline-block rounded-full bg-primary-bg px-2 py-px align-[2px] text-xs font-medium text-primary-text"
+          >
+            Suggested
           </span>
         )}
         {detail && (
           <span className="mt-0.5 block text-sm leading-snug text-content-secondary">{detail}</span>
+        )}
+        {suggested && unless && (
+          <span data-decision-unless className="mt-1 block text-sm leading-snug text-content-muted">
+            Unless {unless}
+          </span>
         )}
       </span>
     </button>
@@ -128,15 +136,15 @@ function SecondaryChoice({
       onClick={onClick}
       disabled={disabled}
       {...dataAttrs}
-      className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-sm transition-colors ${
+      className={`flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm transition-colors ${
         checked
-          ? 'border-primary bg-primary-bg text-content'
-          : 'border-transparent text-content-secondary hover:border-border hover:bg-surface-raised hover:text-content'
+          ? 'bg-primary-bg text-content'
+          : 'text-content-secondary hover:bg-tint hover:text-content'
       }`}
     >
       <span
         className={`flex h-5 w-5 shrink-0 items-center justify-center rounded text-xs font-medium ${
-          checked ? 'bg-primary text-on-primary' : 'border border-border-subtle text-content-muted'
+          checked ? 'bg-primary text-on-primary' : 'bg-surface-secondary text-content-muted'
         }`}
       >
         {keyLabel}
@@ -257,7 +265,7 @@ export function DecisionCard({
     <div
       data-decision-card
       data-decision-id={decision.id}
-      className="mx-auto flex w-full max-w-3xl flex-col gap-7 rounded-2xl border border-border bg-surface px-8 py-7 shadow-sm"
+      className="mx-auto flex w-full max-w-3xl flex-col gap-7"
     >
       <div className="flex items-center justify-between gap-4">
         <span className={SECTION_LABEL}>
@@ -269,7 +277,7 @@ export function DecisionCard({
             <span className="text-sm text-content-secondary">Skipped earlier</span>
           )}
           <span
-            className={`rounded-md px-2.5 py-1 text-xs font-semibold uppercase tracking-wide ${STAKES_CLASS[spec.stakes]}`}
+            className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${STAKES_CLASS[spec.stakes]}`}
           >
             {STAKES_LABEL[spec.stakes]}
           </span>
@@ -378,7 +386,7 @@ export function DecisionCard({
             }
           }}
           className={`rounded-lg border bg-surface px-3.5 py-2.5 text-base leading-relaxed placeholder:text-content-faint focus:outline-none focus:ring-2 focus:ring-primary-ring ${
-            needsNote ? 'border-primary' : 'border-border'
+            needsNote ? 'border-primary' : 'border-border-subtle'
           }`}
         />
         {needsNote && (

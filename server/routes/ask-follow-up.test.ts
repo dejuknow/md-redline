@@ -278,7 +278,7 @@ describe('mdr_ask on an existing thread (commentId)', () => {
     // The thread stays: verdict, question and answer.
     const after = (await s.marker(s.discussId))!;
     expect(after.replies!.map((r) => r.text)).toEqual([
-      'Discuss: why optional?',
+      'Before deciding: why optional?',
       'Because invites drive growth. OK?',
       'Fine, ship it',
     ]);
@@ -433,7 +433,7 @@ describe('mdr_ask on an existing thread (commentId)', () => {
       totalQuestions: 1,
     });
     expect((await s.marker(s.discussId))!.replies!.map((r) => r.text)).toEqual([
-      'Discuss: why optional?',
+      'Before deciding: why optional?',
       'Because invites drive growth. OK?',
       'late answer',
     ]);

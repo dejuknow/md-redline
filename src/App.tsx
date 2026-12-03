@@ -45,7 +45,13 @@ import {
 import { findHiddenHtmlComments } from './markdown/pipeline';
 import { getEffectiveStatus, decisionVerdict, isDecision, verdictNeedsNote } from './types';
 import type { CommentDraft, DecisionSpec, MdComment, SelectionInfo } from './types';
-import { deckMembership, isCopyable, isResumable, resumableIds } from './lib/decisions';
+import {
+  deckMembership,
+  hasCompleteAnswer,
+  isCopyable,
+  isResumable,
+  resumableIds,
+} from './lib/decisions';
 import {
   MarkdownViewer,
   type MarkdownViewerHandle,
@@ -53,7 +59,11 @@ import {
 } from './components/MarkdownViewer';
 import { TableOfContents } from './components/TableOfContents';
 import { CommentPopover } from './components/CommentPopover';
-import { computeAnsweredCommentIds, effectiveSentCommentIds } from './lib/answered-comments';
+import {
+  computeAnsweredCommentIds,
+  effectiveSentCommentIds,
+  isCommentSent,
+} from './lib/answered-comments';
 import { CommentForm, type MarginSlotPosition } from './components/CommentForm';
 import { ReviewBand } from './components/ReviewBand';
 import { PageNotice } from './components/PageNotice';
@@ -2307,7 +2317,7 @@ export default function App() {
     const map = new Map<string, { total: number; answered: number; filePath: string }>();
     for (const [sessionId, deck] of pendingDecks) {
       const { decisions } = deckMembership(deck.ids, commentsByFile.get(deck.filePath) ?? []);
-      const answered = decisions.filter((c) => decisionVerdict(c) !== null).length;
+      const answered = decisions.filter(hasCompleteAnswer).length;
       map.set(sessionId, { total: deck.ids.length, answered, filePath: deck.filePath });
     }
     return map;
@@ -2368,6 +2378,22 @@ export default function App() {
       : null);
   // The shown deck when it is a live one: only that has a session to name.
   const shownLiveDeck = shownDeck?.kind === 'resumed' ? null : shownDeck;
+  // The reader's comments that go to the agent with this deck's Send: the
+  // client's count of carriedComments in server/routes/focus.ts, for the summary.
+  const carriedCount = useMemo(() => {
+    if (!shownLiveDeck || shownLiveDeck.filePath !== activeFilePath) return 0;
+    const since = handoffHold.deckSinceByFile.get(shownLiveDeck.filePath);
+    if (since === undefined) return 0;
+    return comments.filter((c) => {
+      if (c.agentInitiated === true || c.decision !== undefined || c.decided !== undefined) {
+        return false;
+      }
+      if (getEffectiveStatus(c) !== 'open') return false;
+      const at = Date.parse(c.timestamp);
+      if (!Number.isFinite(at) || at < since) return false;
+      return !isCommentSent(c.id, handoffHold.sentIds, handoffHold.sentReplyKeys, userRepliedLast);
+    }).length;
+  }, [shownLiveDeck, activeFilePath, handoffHold, comments, userRepliedLast]);
   const shownAskIdRef = useRef<string | null>(null);
   shownAskIdRef.current = shownDeck?.askId ?? null;
 
@@ -2474,6 +2500,44 @@ export default function App() {
     },
     [comments, activeFilePath, liveDeckIds, openResumedDeck, requestEnterFocusDeck],
   );
+
+  // The toolbar's Critique button picks up what the file already has before
+  // asking for more: a critique waiting for the reader opens, then cards left
+  // for later resume. Only a file with neither copies the prompt (the
+  // palette's "Critique this document" always copies).
+  const resumableCount = useMemo(
+    () => resumableIds(comments, liveDeckIds).length,
+    [comments, liveDeckIds],
+  );
+  const critiqueButton = useMemo(() => {
+    if (activeDeckAvailable && activeSession) {
+      const deck = pendingDecks.get(activeSession.id);
+      const n = deck?.ids.length ?? 0;
+      return {
+        title: `Open the critique waiting for you (${n} decision${n === 1 ? '' : 's'})`,
+        count: n,
+        run: () => requestEnterFocusDeck(activeSession.id),
+      };
+    }
+    if (activeFilePath && resumeStartId !== undefined) {
+      return {
+        title: `Resume ${resumableCount} decision${resumableCount === 1 ? '' : 's'} left for later`,
+        count: resumableCount,
+        run: () => openResumedDeck(activeFilePath, resumeStartId),
+      };
+    }
+    return { title: undefined, count: undefined, run: handleTriage };
+  }, [
+    activeDeckAvailable,
+    activeSession,
+    pendingDecks,
+    requestEnterFocusDeck,
+    activeFilePath,
+    resumeStartId,
+    resumableCount,
+    openResumedDeck,
+    handleTriage,
+  ]);
 
   // Cmd+. means "the best focus this file has": a deck when an agent has
   // asked for decisions, document-only focus otherwise.
@@ -6281,14 +6345,17 @@ export default function App() {
               >
                 <DocStrip
                   hasDocument={!!activeFilePath}
-                  onCritique={activeFilePath && settings.enableFocus ? handleTriage : undefined}
-                  focusMode={focusMode}
-                  onExitFocus={focusDeckOpen ? exitFocusDeck : exitFocusMode}
-                  focusLabel={
-                    shownDeck
-                      ? `Critique · ${shownDeck.answeredCount} of ${shownDeck.ids.length} answered`
+                  onCritique={
+                    activeFilePath && settings.enableFocus && !focusDeckOpen
+                      ? critiqueButton.run
                       : undefined
                   }
+                  critiqueTitle={critiqueButton.title}
+                  critiqueCount={critiqueButton.count}
+                  focusMode={focusMode}
+                  onExitFocus={focusDeckOpen ? exitFocusDeck : exitFocusMode}
+                  // Progress lives in the deck's own bar; the chip is the way out.
+                  focusLabel={shownDeck ? 'Leave critique' : undefined}
                   focusTitle={focusDeckOpen ? 'Leave critique' : undefined}
                   tabs={
                     <TabBar
@@ -6451,6 +6518,7 @@ export default function App() {
                             <FocusDeck
                               key={shownDeck.askId}
                               deck={shownDeck}
+                              carriedCount={carriedCount}
                               initialSummary={focusInitialSummary}
                               summaryRequest={focusSummaryRequest}
                               missingAnchors={missingAnchors}

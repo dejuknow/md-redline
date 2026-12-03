@@ -89,6 +89,12 @@ export interface DecidedRecord {
   sentAt: string;
   stakes: DecisionStakes;
   verdict: 'option' | 'discuss' | 'own';
+  /**
+   * Discuss only: the card's option labels (and the suggested one), kept so
+   * the reader can still pick one once the agent has answered the question.
+   */
+  options?: string[];
+  suggested?: number;
 }
 
 /**

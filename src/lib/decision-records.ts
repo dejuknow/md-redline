@@ -14,7 +14,7 @@ function verdictText(
   note: string,
 ): string {
   const trimmed = note.trim();
-  if ('discuss' in v) return trimmed ? `Discuss: ${trimmed}` : 'Discuss';
+  if ('discuss' in v) return trimmed ? `Before deciding: ${trimmed}` : 'Before deciding';
   // An own answer is its note: the reader's words are the decision.
   if ('own' in v) return trimmed ? `Decided: ${trimmed}` : 'Decided';
   const label = verdictLabel(v, comment.decision) ?? `Option ${v.option + 1}`;
@@ -29,7 +29,8 @@ function verdictText(
  *   `Decided: <label>` (plus the note);
  * - an own answer (the reader's words) becomes a resolved thread whose verdict
  *   reply reads `Decided: <note>`;
- * - Discuss becomes an open thread, so the agent's answer lands on it;
+ * - Discuss becomes an open thread, so the agent's answer lands on it; its
+ *   record keeps the option labels, so the reader can still pick one there;
  * - a skipped decision stays a decision, left for later: only `expectsReply`
  *   goes, so no live deck owns it and it can be resumed (isResumable).
  * Markers outside `commentIds`, ordinary comments, markers whose `decision`
@@ -62,6 +63,10 @@ export function compactSentDecisions(
       stakes: cm.decision.stakes,
       verdict: discuss ? 'discuss' : 'own' in found.verdict ? 'own' : 'option',
     };
+    if (discuss) {
+      decided.options = cm.decision.options.map((o) => o.label);
+      if (cm.decision.suggested !== undefined) decided.suggested = cm.decision.suggested;
+    }
     next.decided = decided;
     next.replies = (cm.replies ?? []).map((r) =>
       r.id === found.replyId ? { ...r, text: verdictText(cm, found.verdict, found.note) } : r,

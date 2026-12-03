@@ -1136,26 +1136,96 @@ describe('CommentCard decided tag', () => {
     decided: {
       sentAt: new Date(Date.now() - 5 * 60000).toISOString(),
       stakes: 'shapes',
-      verdict: 'discuss',
+      verdict: 'option',
     },
     replies: [
       {
         id: 'r1',
-        text: 'Discuss: why optional?',
+        text: 'Decided: Keep 3',
         author: 'Dennis',
         timestamp: 't',
-        verdict: { discuss: true },
+        agent: false,
+        verdict: { option: 0, label: 'Keep 3' },
       },
     ],
   };
 
-  it('tags a sent decision with when it was sent', () => {
+  it('tags a sent decision, with when it was sent in the title', () => {
     renderCard({ comment: decidedComment });
-    expect(screen.queryByText('Decision · sent 5m ago')).not.toBeNull();
+    const tag = screen.getByText('Decision');
+    expect(tag.getAttribute('title')).toMatch(/sent to the agent 5m ago$/);
   });
 
   it('shows no decision tag on an ordinary comment', () => {
     renderCard({ comment: baseComment });
     expect(screen.queryByText(/^Decision/)).toBeNull();
+  });
+});
+
+describe('CommentCard sent Ask before deciding', () => {
+  const asked: MdComment = {
+    ...baseComment,
+    author: 'Claude',
+    status: 'open',
+    decided: {
+      sentAt: new Date().toISOString(),
+      stakes: 'blocks',
+      verdict: 'discuss',
+      options: ['Weekly only', 'Daily'],
+      suggested: 0,
+    },
+    replies: [
+      {
+        id: 'r1',
+        text: 'Before deciding: any research?',
+        author: 'Dennis',
+        timestamp: 't',
+        agent: false,
+        verdict: { discuss: true },
+      },
+    ],
+  };
+  const answered: MdComment = {
+    ...asked,
+    replies: [
+      ...asked.replies!,
+      { id: 'r2', text: 'None asks for daily.', author: 'Claude', timestamp: 't2' },
+    ],
+  };
+
+  it('says Asked while the agent owes an answer, not Answered', () => {
+    renderCard({ comment: asked, answered: true, isActive: true });
+    expect(screen.getByText('Asked')).toBeTruthy();
+    expect(screen.queryByText('Answered')).toBeNull();
+    expect(document.querySelector('[data-decide-now]')).toBeNull();
+  });
+
+  it("offers the card's options once the agent answered, and a pick replies with it", () => {
+    const onReply = vi.fn();
+    renderCard({ comment: answered, answered: true, isActive: true, onReply });
+    expect(screen.getByText('Your call')).toBeTruthy();
+    expect(screen.queryByText('Answered')).toBeNull();
+    const group = screen.getByRole('group', { name: 'Decide now' });
+    expect(group.textContent).toContain('Weekly only · suggested');
+    fireEvent.click(screen.getByRole('button', { name: 'Daily' }));
+    expect(onReply).toHaveBeenCalledWith(answered.id, 'Decided: Daily');
+  });
+
+  it('hides the options on an unselected card and once resolved', () => {
+    renderCard({ comment: answered, isActive: false });
+    expect(document.querySelector('[data-decide-now]')).toBeNull();
+  });
+
+  it('goes back to Asked after the reader replies', () => {
+    const replied: MdComment = {
+      ...answered,
+      replies: [
+        ...answered.replies!,
+        { id: 'r3', text: 'Decided: Daily', author: 'Dennis', timestamp: 't3', agent: false },
+      ],
+    };
+    renderCard({ comment: replied, isActive: true });
+    expect(screen.getByText('Asked')).toBeTruthy();
+    expect(document.querySelector('[data-decide-now]')).toBeNull();
   });
 });

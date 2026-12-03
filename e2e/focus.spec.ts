@@ -206,7 +206,7 @@ test.describe('Focus', () => {
     // a record. The unanswered card stays a decision, left for later.
     expect(after).toContain('"verdict":{"option":1,"label":"Raise"}');
     expect(after).toContain('"text":"Decided: Raise"');
-    expect(after).toContain('"text":"Discuss: why optional at all?"');
+    expect(after).toContain('"text":"Before deciding: why optional at all?"');
     expect(after.match(/"decision":\{/g)).toHaveLength(1);
     expect(after).toContain('Rename the doc?');
     expect(
@@ -214,7 +214,7 @@ test.describe('Focus', () => {
     ).toEqual({ asks: [] });
   });
 
-  test('a sent Discuss is a thread the agent can ask on and the reader answers in the card', async ({
+  test('a sent Discuss is a thread the agent can ask on and the reader decides in the card', async ({
     page,
     request,
     baseURL,
@@ -253,10 +253,10 @@ test.describe('Focus', () => {
     expect((await deckWait).status()).toBe(200);
     await expect(page.locator('[data-focus-deck]')).toBeHidden();
 
-    // The sent decision is now an ordinary thread, tagged as a decision.
+    // The sent decision is now an ordinary thread, waiting on the agent.
     const card = page.locator(`[data-comment-card-id="${commentIds[0]}"]`);
     await expect(card).toBeVisible({ timeout: 10_000 });
-    await expect(card).toContainText(/Decision · sent/);
+    await expect(card.locator('[data-discuss-turn="agent"]')).toHaveText('Asked');
     await expect(card).not.toHaveAttribute('data-decision-rail-card', /.*/);
 
     // The agent asks on that thread.
@@ -279,17 +279,20 @@ test.describe('Focus', () => {
       `${baseURL}/api/review-sessions/${sessionId}/asks/${followUpId}/wait`,
     );
 
-    // The reader answers in the card's reply field.
+    // The answer makes it the reader's call, and the card's options come back.
     await expect(card).toContainText('1 new reply from Claude', { timeout: 10_000 });
+    await expect(card.locator('[data-discuss-turn="reader"]')).toHaveText('Your call');
     await card.click();
     await expect(card).toContainText('Because invites seed teams.');
-    await card.getByRole('button', { name: 'Write a reply...' }).click();
-    await card.getByPlaceholder('Write a reply...').fill('Yes, optional is fine.');
-    await card.getByRole('button', { name: 'Reply', exact: true }).click();
+    await expect(card.getByRole('group', { name: 'Decide now' })).toBeVisible();
+    await card.getByRole('button', { name: 'Required', exact: true }).click();
 
     const followUp = await followUpWait;
     expect(followUp.status()).toBe(200);
-    expect(JSON.stringify(await followUp.json())).toContain('Yes, optional is fine.');
+    expect(JSON.stringify(await followUp.json())).toContain('Decided: Required');
+    // The pick is a reply: the agent's move again.
+    await expect(card.locator('[data-discuss-turn="agent"]')).toHaveText('Asked');
+    await expect(card.getByRole('group', { name: 'Decide now' })).toHaveCount(0);
   });
 
   test('Hand off leaves out the comments a live deck carries, before and after its Send', async ({
@@ -1043,7 +1046,9 @@ test.describe('Focus', () => {
       await expect(page.getByRole('heading', { name: 'Cap at 3?' })).toBeVisible({
         timeout: 15_000,
       });
-      await page.keyboard.press('2');
+      // A click, not the 2 key: a key pressed the moment the card shows can
+      // land before the deck's key handler is listening.
+      await page.locator('[data-decision-option="1"]').click();
       await expect
         .poll(() => readFileSync(file, 'utf8'))
         .toContain('"verdict":{"option":1,"label":"Raise"}');
@@ -1263,6 +1268,21 @@ test.describe('Focus', () => {
       await expect(page.locator('[data-focus-summary]')).toBeHidden();
     });
 
+    test('the toolbar Critique button resumes instead of copying a prompt', async ({
+      page,
+      request,
+      baseURL,
+    }) => {
+      await endedDeck(page, request, baseURL!);
+      const critique = page.locator('[data-triage-button]');
+      await expect(critique).toHaveAttribute('title', 'Resume 3 decisions left for later');
+      await expect(critique.locator('[data-triage-count]')).toHaveText('3');
+      await critique.click();
+      await expect(page.getByRole('heading', { name: 'Require invites?' })).toBeVisible();
+      // The deck has the keys now; the button steps aside for Leave critique.
+      await expect(critique).toHaveCount(0);
+    });
+
     test('the palette resumes on the first unanswered card', async ({ page, request, baseURL }) => {
       await endedDeck(page, request, baseURL!);
       await page.keyboard.press(withMod('k'));
@@ -1270,7 +1290,8 @@ test.describe('Focus', () => {
       await page.keyboard.press('Enter');
       // Cap at 3? was answered before the review ended.
       await expect(page.getByRole('heading', { name: 'Require invites?' })).toBeVisible();
-      await expect(page.locator('[data-focus-chip]')).toContainText('Critique · 1 of 3 answered');
+      await expect(page.locator('[data-focus-chip]')).toContainText('Leave critique');
+      await expect(page.locator('[data-focus-progress]')).toContainText('1 / 3 answered');
       // A resumed deck is never sent, so the palette offers no send for it.
       await page.keyboard.press(withMod('k'));
       await page.getByPlaceholder('Type a command...').fill('Critique');

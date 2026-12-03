@@ -52,7 +52,12 @@ export interface FocusDeckProps {
   onCopy?: () => Promise<number | null>;
   /** Start on this card when it is in the deck. */
   initialCardId?: string;
+  /** The reader's comments that go to the agent with this deck's Send. */
+  carriedCount?: number;
 }
+
+const SEND_BUTTON =
+  'shrink-0 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-on-primary hover:bg-primary-hover disabled:opacity-40';
 
 const FOOTER_QUIET =
   'rounded-lg px-3 py-2 text-sm font-medium text-content-secondary hover:bg-surface-raised hover:text-content disabled:opacity-40 disabled:hover:bg-transparent';
@@ -118,6 +123,7 @@ export function FocusDeck({
   noteCommitRef,
   onCopy,
   initialCardId,
+  carriedCount = 0,
 }: FocusDeckProps) {
   const resumed = deck.kind === 'resumed';
   // Skipped ids go to the end, in the order they were skipped.
@@ -318,6 +324,9 @@ export function FocusDeck({
   ]);
 
   const answered = ordered.filter((d) => decisionVerdict(d) !== null).length;
+  // Progress counts an answer once it is complete: an own answer or a question
+  // with no words yet is still to do, though Send counts it (and holds up).
+  const complete = ordered.filter((d) => decisionVerdict(d) !== null && !needsNote(d)).length;
   // Every question of the server's ask counts, a removed card included: it
   // is sent as skipped.
   const deckSize = deck.ids.length;
@@ -401,6 +410,7 @@ export function FocusDeck({
             removedIds={deck.removedIds}
             skipped={new Set(skipped)}
             suggestionMatch={suggestionMatch}
+            carriedCount={resumed ? 0 : carriedCount}
             frozen={frozen}
             onOpen={(id) => goTo(ordered.findIndex((d) => d.id === id))}
           />
@@ -425,11 +435,14 @@ export function FocusDeck({
           />
         )}
       </div>
-      {showFooter && (
-        <div
-          data-focus-deck-footer
-          className="flex items-center justify-between border-t border-border px-8 py-3"
-        >
+      {/* One bar under the column: Prev on the left, progress in the middle
+          (it opens the summary), the way forward on the right. On the
+          summary the right side is Send or Copy. */}
+      <div
+        data-focus-deck-bar
+        className="flex items-center gap-4 border-t border-border-subtle px-6 py-3 text-xs text-content-secondary"
+      >
+        {showFooter && (
           <button
             type="button"
             data-decision-prev
@@ -439,7 +452,28 @@ export function FocusDeck({
           >
             Prev
           </button>
-          <span className="flex items-center gap-2">
+        )}
+        <button
+          type="button"
+          data-testid="focus-progress"
+          data-focus-progress
+          onClick={openSummary}
+          disabled={frozen}
+          className="flex min-w-0 flex-1 items-center gap-3 text-left hover:text-content"
+          title="Open the summary"
+        >
+          <span className="whitespace-nowrap">
+            {complete} / {deckSize} answered
+          </span>
+          {!summary && (
+            <TierProgress
+              ordered={ordered}
+              currentTier={current && isDecision(current) ? current.decision.stakes : null}
+            />
+          )}
+        </button>
+        {showFooter && (
+          <span data-focus-deck-footer className="flex shrink-0 items-center gap-2">
             <button
               type="button"
               data-decision-skip
@@ -460,28 +494,7 @@ export function FocusDeck({
               Next
             </button>
           </span>
-        </div>
-      )}
-      <div className="flex items-center gap-3 border-t border-border px-4 py-2 text-xs text-content-secondary">
-        <button
-          type="button"
-          data-testid="focus-progress"
-          data-focus-progress
-          onClick={openSummary}
-          disabled={frozen}
-          className="flex flex-1 items-center gap-3 text-left hover:text-content"
-          title="Open the summary"
-        >
-          <span className="whitespace-nowrap">
-            {answered} / {deckSize} answered
-          </span>
-          {!summary && (
-            <TierProgress
-              ordered={ordered}
-              currentTier={current && isDecision(current) ? current.decision.stakes : null}
-            />
-          )}
-        </button>
+        )}
         {summary && !confirming && missingNotes > 0 && (
           <span data-focus-missing-notes className="text-primary-text">
             {missingNotes === 1 ? '1 answer needs' : `${missingNotes} answers need`} your words
@@ -499,7 +512,7 @@ export function FocusDeck({
               data-focus-copy
               disabled={frozen || copyCount === 0 || missingNotes > 0}
               onClick={() => void doCopy()}
-              className="rounded bg-primary px-3 py-1 font-medium text-on-primary disabled:opacity-40"
+              className={SEND_BUTTON}
             >
               {copyLabel}
             </button>
@@ -511,13 +524,13 @@ export function FocusDeck({
             data-focus-send
             disabled={frozen || answered === 0 || missingNotes > 0}
             onClick={() => (answered < deckSize ? setConfirming(true) : void doSend())}
-            className="rounded bg-primary px-3 py-1 font-medium text-on-primary disabled:opacity-40"
+            className={SEND_BUTTON}
           >
             {sendLabel}
           </button>
         )}
         {confirming && !resumed && (
-          <span className="flex items-center gap-2">
+          <span className="flex items-center gap-3">
             <span>
               {deckSize - answered} unanswered will stay in the file for later
               {unansweredBlocks.length > 0 ? blocksNote(unansweredBlocks) : '.'}
@@ -534,7 +547,7 @@ export function FocusDeck({
               type="button"
               disabled={frozen}
               onClick={() => void doSend()}
-              className="rounded bg-primary px-3 py-1 font-medium text-on-primary disabled:opacity-40"
+              className={SEND_BUTTON}
             >
               Send anyway
             </button>
@@ -574,7 +587,7 @@ function TierProgress({
   const segments = tiers
     .map((tier) => {
       const rows = ordered.filter((d) => isDecision(d) && d.decision.stakes === tier);
-      const done = rows.filter((d) => decisionVerdict(d) !== null).length;
+      const done = rows.filter((d) => decisionVerdict(d) !== null && !needsNote(d)).length;
       return { tier, total: rows.length, done };
     })
     .filter((s) => s.total > 0);
@@ -637,14 +650,12 @@ function CompactCard({
   const answer = answerLabel(decision);
   return (
     <div data-decision-compact className="flex flex-col gap-4">
-      <div className="text-xs font-medium uppercase tracking-wider text-content-muted">
+      <div className="text-xs font-medium text-content-muted">
         Decision {index + 1} of {total}
       </div>
       <h2 className="text-base font-semibold leading-snug text-content">{decision.text}</h2>
       <div className="flex flex-col gap-1.5">
-        <span className="text-xs font-medium uppercase tracking-wider text-content-muted">
-          Your answer
-        </span>
+        <span className="text-xs font-medium text-content-muted">Your answer</span>
         <span
           className={`self-start rounded-md px-2 py-1 text-sm ${
             answer ? 'bg-primary-bg text-primary-text' : 'bg-surface-inset text-content-muted'
@@ -687,6 +698,7 @@ function Summary({
   removedIds,
   skipped,
   suggestionMatch,
+  carriedCount,
   frozen,
   onOpen,
 }: {
@@ -694,27 +706,36 @@ function Summary({
   removedIds: readonly string[];
   skipped: ReadonlySet<string>;
   suggestionMatch: { took: number; of: number } | null;
+  carriedCount: number;
   frozen: boolean;
   onOpen: (id: string) => void;
 }) {
   const tiers: DecisionStakes[] = ['blocks', 'shapes', 'minor'];
   return (
-    <div data-testid="focus-summary" data-focus-summary className="flex flex-col gap-5">
-      <h2 className="text-lg font-semibold">Your decisions</h2>
+    <div
+      data-testid="focus-summary"
+      data-focus-summary
+      className="mx-auto flex w-full max-w-3xl flex-col gap-5"
+    >
+      <h2 className="text-[1.75rem] font-semibold leading-tight tracking-tight">Your decisions</h2>
       {suggestionMatch && (
         <p className="text-sm text-content-secondary">
           {suggestionMatch.took} of {suggestionMatch.of} match the suggestion
+        </p>
+      )}
+      {carriedCount > 0 && (
+        <p data-focus-carried className="text-sm text-content-secondary">
+          {carriedCount === 1
+            ? 'The comment you left while deciding goes with them.'
+            : `The ${carriedCount} comments you left while deciding go with them.`}
         </p>
       )}
       {tiers.map((tier) => {
         const rows = ordered.filter((d) => isDecision(d) && d.decision.stakes === tier);
         if (rows.length === 0) return null;
         return (
-          <section key={tier} className="flex flex-col gap-1">
-            <h3
-              data-focus-summary-tier={tier}
-              className="text-[10px] uppercase tracking-wider text-content-muted"
-            >
+          <section key={tier} className="flex flex-col gap-1.5">
+            <h3 data-focus-summary-tier={tier} className="text-xs font-medium text-content-muted">
               {STAKES_LABEL[tier]}
               {(() => {
                 const open = rows.filter((d) => decisionVerdict(d) === null).length;
@@ -736,7 +757,7 @@ function Summary({
                   data-focus-summary-row={d.id}
                   disabled={frozen}
                   onClick={() => onOpen(d.id)}
-                  className="flex items-start justify-between gap-3 rounded border border-border px-3 py-2 text-left text-sm hover:bg-surface-raised"
+                  className="flex items-start justify-between gap-3 rounded-lg bg-surface-secondary px-3 py-2.5 text-left text-sm hover:bg-tint"
                 >
                   <span className="flex-1">
                     <span className="block">{d.text}</span>
@@ -761,12 +782,12 @@ function Summary({
       })}
       {removedIds.length > 0 && (
         <section className="flex flex-col gap-1">
-          <h3 className="text-[10px] uppercase tracking-wider text-content-muted">Removed</h3>
+          <h3 className="text-xs font-medium text-content-muted">Removed</h3>
           {removedIds.map((id) => (
             <div
               key={id}
               data-testid={`focus-summary-removed-${id}`}
-              className="flex items-start justify-between gap-3 rounded border border-border px-3 py-2 text-sm text-content-secondary"
+              className="flex items-start justify-between gap-3 rounded-lg bg-surface-secondary px-3 py-2.5 text-sm text-content-secondary"
             >
               <span className="flex-1">Removed from the file</span>
               <span className="shrink-0 rounded bg-surface-inset px-2 py-0.5 text-xs text-content-muted">
@@ -833,8 +854,12 @@ export function FocusDivider({
       role="separator"
       aria-orientation="vertical"
       onPointerDown={onPointerDown}
-      className="w-1 shrink-0 cursor-col-resize bg-border hover:bg-primary transition-colors"
-    />
+      className="group relative w-px shrink-0 cursor-col-resize bg-border-subtle"
+    >
+      {/* A 9px grab area over a 1px rule; the rule turns crimson on hover. */}
+      <span className="absolute inset-y-0 -left-1 -right-1 z-10" />
+      <span className="absolute inset-y-0 -left-px -right-px bg-primary opacity-0 transition-opacity group-hover:opacity-100" />
+    </div>
   );
 }
 
@@ -859,7 +884,7 @@ export function FocusDocHeader({
   onToggleSpotlight: () => void;
 }) {
   return (
-    <div className="flex flex-col gap-1 border-b border-border bg-surface-secondary px-3 py-1.5 text-[11px] text-content-secondary">
+    <div className="flex flex-col gap-1 border-b border-border-subtle px-4 py-2 text-[11px] text-content-secondary">
       <div className="flex items-center justify-between gap-2">
         <span className="truncate">
           {fileName}

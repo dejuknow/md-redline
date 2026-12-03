@@ -3,6 +3,8 @@ import type { MdComment } from '../types';
 import {
   deckMembership,
   discussAnswered,
+  discussTurn,
+  hasCompleteAnswer,
   isCopyable,
   isResumable,
   resumableIds,
@@ -202,5 +204,59 @@ describe('resume rules', () => {
     it('is false while the marker expects a reply', () => {
       expect(isCopyable(decision('a', { replies: optionAnswer }))).toBe(false);
     });
+  });
+});
+
+describe('hasCompleteAnswer', () => {
+  const withVerdict = (verdict: object, text: string): MdComment =>
+    decision('a', {
+      replies: [{ id: 'r', text, author: 'U', timestamp: 't', verdict } as never],
+    });
+  it('needs words for an own answer or a question, not for an option', () => {
+    expect(hasCompleteAnswer(decision('a'))).toBe(false);
+    expect(hasCompleteAnswer(withVerdict({ option: 0, label: 'Keep' }, ''))).toBe(true);
+    expect(hasCompleteAnswer(withVerdict({ own: true }, ' '))).toBe(false);
+    expect(hasCompleteAnswer(withVerdict({ own: true }, 'Keep it'))).toBe(true);
+    expect(hasCompleteAnswer(withVerdict({ discuss: true }, ''))).toBe(false);
+  });
+});
+
+describe('discussTurn', () => {
+  const sent = (replies: MdComment['replies'], extra: Partial<MdComment> = {}): MdComment => ({
+    id: 't',
+    anchor: 'a',
+    text: 'q',
+    author: 'Claude',
+    timestamp: 't',
+    status: 'open',
+    decided: { sentAt: 't', stakes: 'blocks', verdict: 'discuss', options: ['A', 'B'] },
+    replies,
+    ...extra,
+  });
+  const question = {
+    id: 'r1',
+    text: 'Before deciding: why?',
+    author: 'U',
+    timestamp: 't',
+    agent: false,
+    verdict: { discuss: true as const },
+  };
+  const answer = { id: 'r2', text: 'Because.', author: 'Claude', timestamp: 't' };
+  const reader = { id: 'r3', text: 'Decided: A', author: 'U', timestamp: 't', agent: false };
+
+  it("is the agent's until it answers, then the reader's, then the agent's again", () => {
+    expect(discussTurn(sent([question]))).toBe('agent');
+    expect(discussTurn(sent([question, answer]))).toBe('reader');
+    expect(discussTurn(sent([question, answer, reader]))).toBe('agent');
+  });
+
+  it('is null once resolved, for other verdicts, and without a verdict reply', () => {
+    expect(discussTurn(sent([question, answer], { status: 'resolved' }))).toBeNull();
+    expect(
+      discussTurn(
+        sent([question], { decided: { sentAt: 't', stakes: 'blocks', verdict: 'option' } }),
+      ),
+    ).toBeNull();
+    expect(discussTurn(sent([answer]))).toBeNull();
   });
 });

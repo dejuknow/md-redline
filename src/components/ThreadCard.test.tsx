@@ -185,14 +185,24 @@ describe('ThreadOrDecisionCard', () => {
       agentInitiated: true,
       status: 'open',
       decided: { sentAt: new Date().toISOString(), stakes: 'shapes', verdict: 'discuss' },
-      replies: [{ id: 'r1', text: 'Discuss: why?', author: 'Dennis', timestamp: 't' }],
+      replies: [
+        {
+          id: 'r1',
+          text: 'Before deciding: why?',
+          author: 'Dennis',
+          timestamp: 't',
+          agent: false,
+          verdict: { discuss: true },
+        },
+      ],
     } as MdComment;
     render(
       createElement(ThreadOrDecisionCard, { ...baseThreadProps, thread: sent, active: true }),
       { wrapper: AllProviders },
     );
     expect(document.querySelector('[data-decision-rail-card]')).toBeNull();
-    expect(screen.queryByText('Decision · sent just now')).not.toBeNull();
+    // An open Ask before deciding says whose move it is instead.
+    expect(screen.queryByText('Asked')).not.toBeNull();
     expect(screen.queryByRole('button', { name: /write a reply/i })).not.toBeNull();
   });
 });

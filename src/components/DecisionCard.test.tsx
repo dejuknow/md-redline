@@ -408,7 +408,9 @@ describe('DecisionCard', () => {
         },
       }),
     });
-    expect(screen.getByText('Suggested · unless legal needs a higher cap')).toBeInTheDocument();
+    // A quiet tag on the label, and the condition as its own sentence below.
+    expect(screen.getByText('Suggested')).toBeInTheDocument();
+    expect(screen.getByText('Unless legal needs a higher cap')).toBeInTheDocument();
   });
 
   it('a legacy suggestion without unless keeps the plain tag', () => {

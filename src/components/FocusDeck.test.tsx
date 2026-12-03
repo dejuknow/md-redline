@@ -142,6 +142,29 @@ describe('FocusDeck', () => {
     expect(bar('minor')).toBeNull();
   });
 
+  it('counts an own answer or a question with no words yet as still to do', () => {
+    const p = props({
+      deck: deckOf([
+        decision('d1', 'blocks', { own: true }, {}, ''),
+        decision('d2', 'blocks', { discuss: true }, {}, '  '),
+        decision('d3', 'blocks', { own: true }, {}, 'Keep it'),
+      ]),
+    });
+    render(<FocusDeck {...p} />);
+    expect(screen.getByTestId('focus-progress')).toHaveTextContent('1 / 3 answered');
+    expect(document.querySelector('[data-focus-progress-tier="blocks"]')!.textContent).toContain(
+      '2 left',
+    );
+  });
+
+  it('says in the summary that comments left while deciding go with the Send', () => {
+    const { unmount } = render(<FocusDeck {...props({ initialSummary: true, carriedCount: 2 })} />);
+    expect(screen.getByText('The 2 comments you left while deciding go with them.')).toBeTruthy();
+    unmount();
+    render(<FocusDeck {...props({ initialSummary: true })} />);
+    expect(document.querySelector('[data-focus-carried]')).toBeNull();
+  });
+
   it('leaves the tier bar out of the summary, whose headings carry the counts', () => {
     const { container } = render(<FocusDeck {...props()} />);
     expect(container.querySelector('[data-focus-progress-tier]')).not.toBeNull();
@@ -520,15 +543,20 @@ describe('FocusDeck send integrity', () => {
     expect(p.onPick).toHaveBeenCalledWith('d1', 0, 'Keep', 'but make it 14 days');
   });
 
-  it('the Prev, Skip and Next footer sits above the progress bar, outside the scroll area', () => {
+  it('Prev, progress, Decide later and Next share one bar, outside the scroll area', () => {
     render(<FocusDeck {...props()} />);
     const scroll = document.querySelector('[data-focus-deck-scroll]')!;
+    const bar = document.querySelector('[data-focus-deck-bar]')!;
+    const prev = screen.getByRole('button', { name: 'Prev' });
     const next = screen.getByRole('button', { name: 'Next' });
     const progress = screen.getByTestId('focus-progress');
     expect(scroll.contains(next)).toBe(false);
-    expect(scroll.contains(screen.getByRole('button', { name: 'Decide later' }))).toBe(false);
-    expect(scroll.contains(screen.getByRole('button', { name: 'Prev' }))).toBe(false);
-    expect(next.compareDocumentPosition(progress) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    for (const el of [prev, progress, next, screen.getByRole('button', { name: 'Decide later' })]) {
+      expect(bar.contains(el)).toBe(true);
+    }
+    // Prev, then progress, then the way forward.
+    expect(prev.compareDocumentPosition(progress) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(progress.compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Prev' })).toBeDisabled();
   });
 

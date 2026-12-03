@@ -91,15 +91,22 @@ describe('compactSentDecisions', () => {
     doc = compactSentDecisions(doc, ['d1'], SENT);
     const c = byId(doc, 'd1')!;
     expect(c.status).toBe('open');
-    expect(c.decided).toEqual({ sentAt: SENT, stakes: 'shapes', verdict: 'discuss' });
-    expect(c.replies![0].text).toBe('Discuss: what about teams?');
+    // The options stay on the record, so the reader can still pick one there.
+    expect(c.decided).toEqual({
+      sentAt: SENT,
+      stakes: 'shapes',
+      verdict: 'discuss',
+      options: SPEC.options.map((o) => o.label),
+      ...(SPEC.suggested !== undefined ? { suggested: SPEC.suggested } : {}),
+    });
+    expect(c.replies![0].text).toBe('Before deciding: what about teams?');
     expect(c.replies![0].verdict).toEqual({ discuss: true });
     const bare = compactSentDecisions(
       setVerdict(deck(), 'd1', { discuss: true }, ''),
       ['d1'],
       SENT,
     );
-    expect(byId(bare, 'd1')!.replies![0].text).toBe('Discuss');
+    expect(byId(bare, 'd1')!.replies![0].text).toBe('Before deciding');
   });
 
   it('turns an own answer into a resolved thread that reads as the decision', () => {

@@ -74,38 +74,47 @@ export function DecisionRailCard({
         active ? 'border-primary bg-primary-bg' : 'border-border bg-surface'
       } ${resolved ? 'opacity-70' : ''}`}
     >
-      <div className="flex items-center justify-between text-[11px] uppercase tracking-wide text-content-muted">
-        <span>{comment.author}</span>
-        <span>{STAKES_LABEL[comment.decision.stakes]}</span>
+      {/* Where it stands sits up here, so the footer below holds only actions
+          and fits a 280px rail card on one line. */}
+      <div className="flex items-center justify-between gap-2 text-xs text-content-muted">
+        <span className="truncate">
+          {comment.author} · {STAKES_LABEL[comment.decision.stakes]}
+        </span>
+        <span data-decision-delivery className="shrink-0">
+          {state === 'pending'
+            ? 'Waiting for you to send'
+            : state === 'sent'
+              ? `Sent to ${comment.author}${sentAgo ? ` · ${sentAgo}` : ''}`
+              : 'Not sent'}
+        </span>
       </div>
 
       <p className="font-medium leading-snug text-content">{comment.text}</p>
 
-      <div className="flex flex-col gap-1">
-        <span className="text-[11px] uppercase tracking-wide text-content-muted">Your answer</span>
-        <span
-          className={`self-start rounded px-2 py-0.5 text-xs ${
-            answer ? 'bg-primary-bg text-primary-text' : 'bg-surface-inset text-content-muted'
-          }`}
-        >
-          {answer ?? 'Not answered'}
-        </span>
-        {v?.note ? (
-          <p className="text-xs leading-snug text-content-secondary">{v.note}</p>
-        ) : (
-          v &&
-          !('option' in v.verdict) && (
-            <p className="text-xs text-content-muted">
-              {'own' in v.verdict
-                ? 'No words yet: open it in focus to write your answer.'
-                : 'No question yet: open it in focus to write what the agent should answer.'}
-            </p>
-          )
-        )}
-      </div>
+      {/* Unanswered says nothing here: the status line and Resume say it. */}
+      {answer && (
+        <div className="flex flex-col gap-1">
+          <span className="text-xs text-content-muted">Your answer</span>
+          <span className="self-start rounded bg-primary-bg px-2 py-0.5 text-xs text-primary-text">
+            {answer}
+          </span>
+          {v?.note ? (
+            <p className="text-xs leading-snug text-content-secondary">{v.note}</p>
+          ) : (
+            v &&
+            !('option' in v.verdict) && (
+              <p className="text-xs text-content-muted">
+                {'own' in v.verdict
+                  ? 'No words yet: open the critique to write your answer.'
+                  : 'No question yet: open the critique to write what the agent should answer.'}
+              </p>
+            )
+          )}
+        </div>
+      )}
 
       {thread.length > 0 && (
-        <ul className="flex flex-col gap-1 border-t border-border-subtle pt-2 text-xs">
+        <ul className="flex flex-col gap-1 text-xs">
           {thread.map((r) => (
             <li key={r.id} className="leading-snug">
               <span className="font-medium">{r.author}</span> {r.text}
@@ -114,18 +123,8 @@ export function DecisionRailCard({
         </ul>
       )}
 
-      <div className="flex items-center justify-between gap-2 border-t border-border-subtle pt-2">
-        {state === 'pending' ? (
-          <span className="text-xs text-content-secondary">Waiting for you to send</span>
-        ) : state === 'sent' ? (
-          <span className="text-xs text-content-secondary">
-            Sent to {comment.author}
-            {sentAgo ? ` · ${sentAgo}` : ''}
-          </span>
-        ) : (
-          <span className="text-xs text-content-muted">Not sent</span>
-        )}
-        <span className="flex items-center gap-1">
+      <div className="-mx-1.5 flex items-center justify-between gap-1">
+        <span className="flex items-center">
           {state === 'pending' && onOpenFocus && (
             <button
               type="button"
@@ -145,6 +144,8 @@ export function DecisionRailCard({
               Resume critique
             </button>
           )}
+        </span>
+        <span className="flex items-center gap-1">
           {state !== 'pending' && !resolved && onResolve && (
             <button type="button" onClick={stop(() => onResolve(comment.id))} className={ACTION}>
               Resolve

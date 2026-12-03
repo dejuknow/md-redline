@@ -2,6 +2,7 @@ import {
   decisionVerdict,
   getEffectiveStatus,
   isDecision,
+  verdictNeedsNote,
   type DecisionSpec,
   type DecisionStakes,
   type MdComment,
@@ -79,6 +80,32 @@ export function discussAnswered(c: MdComment): boolean {
   const replies = c.replies ?? [];
   const at = replies.findIndex((r) => r.id === answer.replyId);
   return replies.slice(at + 1).some((r) => !r.verdict && r.agent !== false);
+}
+
+/**
+ * Answered for progress: a verdict, and words where the verdict needs them.
+ * An own answer or a question with no note yet is still to do.
+ */
+export function hasCompleteAnswer(c: MdComment): boolean {
+  const v = decisionVerdict(c);
+  return !!v && !(verdictNeedsNote(v.verdict) && v.note.trim().length === 0);
+}
+
+/**
+ * Whose move it is on a sent "Ask before deciding" thread that is still open:
+ * 'agent' while the reader's question (or last reply) waits for an answer,
+ * 'reader' once the agent has answered and the decision is the reader's to
+ * make. null for any other comment.
+ */
+export function discussTurn(c: MdComment): 'agent' | 'reader' | null {
+  if (c.decided?.verdict !== 'discuss' || getEffectiveStatus(c) === 'resolved') return null;
+  const replies = c.replies ?? [];
+  const at = replies.findIndex((r) => r.verdict);
+  // No verdict reply: a hand-edited thread, with no question to track.
+  if (at < 0) return null;
+  const after = replies.slice(at + 1);
+  const last = after[after.length - 1];
+  return last && last.agent !== false ? 'reader' : 'agent';
 }
 
 /** An ended marker with something worth copying: an answer, or a Discuss still waiting. */

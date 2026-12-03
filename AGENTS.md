@@ -146,13 +146,15 @@ Some text <!-- @comment{"id":"uuid","anchor":"highlighted text","text":"comment 
   rewritten. Every way a deck ends without a send (End review, cancel, tab closed) clears
   `expectsReply` and leaves the `decision` object and any verdict in place, so an unsent deck is
   still recognizable as one.
-- `decided`: `{ sentAt, stakes, verdict: 'option' | 'discuss' | 'own' }`. What a sent decision becomes
+- `decided`: `{ sentAt, stakes, verdict: 'option' | 'discuss' | 'own', options?, suggested? }`. What a sent decision becomes
   (`compactSentDecisions` in `src/lib/decision-records.ts`, run by `POST /decisions/send`): the
   `decision` object and `expectsReply` are dropped, so the marker is an ordinary compact thread.
   An answered option is `status: resolved` and its verdict reply reads `Decided: <label>`, with
   `. <note>` appended when the reader left one. An own answer is resolved too and reads
   `Decided: <note>`, since the reader's words are the decision. A Discuss stays open and reads
-  `Discuss: <note>`.
+  `Before deciding: <note>`; its record keeps the card's option labels (`options`) and the
+  suggested index, so the thread can offer them once the agent has answered (see "Decide
+  now" below).
   A skipped decision stays a decision, left for later: only `expectsReply` is dropped, so no live
   deck owns it and it shows as resumable (Resume critique), replies and all. The verdict reply keeps its `verdict` field. Other replies and markers
   outside the sent deck are untouched.
@@ -3423,10 +3425,15 @@ What a click does (`src/hooks/useHandoff.ts`):
   was open drops out of it.
 
 Before the comments button, the tab strip (`DocStrip`'s `onCritique`) renders a labeled **Critique** button
-(`data-triage-button`, in the strip's quiet style so Hand off stays the primary action)
-whose tooltip reads **Copies a prompt that has your agent critique this doc**, shown whenever a file is active, and the command
-palette carries the same command under its View section as **Critique this document**; the copy
-toasts `Prompt copied. Paste it to your agent.` Both call
+(`data-triage-button`, in the strip's quiet style so Hand off stays the primary action),
+shown whenever a file is active and no deck is open. It picks up what the file already has
+before asking for more (`critiqueButton` in `App.tsx`): a critique waiting for the reader on
+this file opens (tooltip `Open the critique waiting for you (N decisions)`), else the file's
+resumable cards open as a resumed deck (tooltip `Resume N decisions left for later`); either
+way a muted count (`data-triage-count`) follows the label. Only a file with neither copies the
+prompt, tooltip **Copies a prompt that has your agent critique this doc**. The command
+palette's **Critique this document** (View section) always copies; the copy
+toasts `Prompt copied. Paste it to your agent.` Both copies call
 `handleTriage`, which copies `buildTriagePrompt` (`src/lib/agent-prompts.ts`)
 to the clipboard: the prompt asks the agent to read the active file, pick out
 the decisions that would change what gets built (gaps, contradictions,
@@ -3805,8 +3812,8 @@ same shortcut always does the one useful thing.
 The file explorer and the comments rail both hide (their prior visibility is
 snapshotted first), leaving just the document. An **Exit focus** button
 (`data-focus-chip`, title "Exit focus mode") appears at the right end of the
-tab strip (while a deck is open it reads "Critique · N of M answered", titled
-"Leave critique"); click it, or press `Cmd+.` again, to exit and restore the
+tab strip (while a deck is open it reads "Leave critique": the deck's own bar shows
+progress); click it, or press `Cmd+.` again, to exit and restore the
 panes to their snapshotted state. The density
 strip and section breadcrumb both stay available in focus mode. Toggling the
 explorer or the rail individually while focus mode is active (`Cmd+B`,
@@ -3849,8 +3856,14 @@ document rather than as ordinary comment cards, one at a time
   call the same `enterFocusDeck`, switching tabs first if the deck belongs to
   a session on a different file. After Send a decision is a compact ordinary
   thread (`decided`, no `decision`) and renders as a standard `ThreadCard` tagged
-  `Decision · sent <time>`; the always-on reply field answers a follow-up
-  `mdr_ask` on its `commentId`. `DecisionRailCard` only shows pending and
+  `Decision` (the sent time is in its title); the always-on reply field answers a follow-up
+  `mdr_ask` on its `commentId`. A sent Ask before deciding that is still open says whose
+  move it is instead of `Answered` (`discussTurn` in `src/lib/decisions.ts`): **Asked**
+  (`data-discuss-turn="agent"`) until the agent replies after the reader's question, then
+  **Your call** (`data-discuss-turn="reader"`). While it is the reader's call, the selected card
+  shows **Decide now** (`data-decide-now`, a group of the record's `options`, the suggested one
+  marked `· suggested`; each `data-decide-option="<i>"`): a click replies `Decided: <label>`,
+  which answers a waiting `mdr_ask` like any reply and makes it the agent's move again. `DecisionRailCard` only shows pending and
   ended-unsent markers, plus legacy `decision.sentAt` markers as a read-only record.
 - The command palette's **Critique: open** / **Critique: leave** (only listed
   once a deck exists) and **Critique: review and send** (not listed while a
@@ -3878,8 +3891,9 @@ card cursor, the skip list, and note drafts survive switching between them.
 §<heading text>` (the section the anchor falls under) plus a stakes badge
 ("Blocks launch" / "Shapes scope" / "Nice to settle"), the question as the
 card's title, a "Why this matters" paragraph, a "Your call" radio group of
-2 to 4 options (`data-decision-option="<i>"`, keys `1`-`4`) with a
-`Suggested · unless <unless>` tag on the agent's pick (plain `Suggested` for a
+2 to 4 options (`data-decision-option="<i>"`, keys `1`-`4`) with a quiet
+`Suggested` tag on the agent's pick (`data-decision-suggested`) and, under its detail, the
+condition as its own muted line `Unless <unless>` (`data-decision-unless`; absent on a
 marker written before `unless` existed), a note textarea
 (`data-decision-note`, "Add a note for the agent"), and below the options a quieter
 "None of these?" line holding **Write my own answer** (`data-decision-own`, key `W`): a final
@@ -3889,9 +3903,13 @@ decision is made. All of them sit in the one radio group. Both need a non-empty 
 flags a blank one, the summary marks the row and holds Send, and the server refuses it. Picking
 the chosen answer again (click or its key) takes it back with `clearVerdict` and keeps its note as
 the card's draft; there is no separate clear button. **Prev** / **Decide later** /
-**Next** (`data-decision-prev`, `data-decision-skip`, `data-decision-next`) live
-in the deck's footer (`data-focus-deck-footer`), above the progress bar and outside
-the scrolling card, so they stay in view on a long card. Decide later moves an unanswered card to
+**Next** (`data-decision-prev`, `data-decision-skip`, `data-decision-next`) share one bar
+under the column with the progress (`data-focus-deck-bar`: Prev, then progress, then Decide later
+and Next in `data-focus-deck-footer`), outside the scrolling card, so they stay in view on a
+long card. The card sits on the page with no border of its own: sections are sentence-case
+labels and spacing, options are filled rows (`bg-surface-secondary`, crimson tint when chosen)
+rather than outlined boxes, and the divider between the panes is a 1px rule with a 9px grab
+area. Decide later moves an unanswered card to
 the end and is off on an answered one. Picking an option, an own answer or Ask before deciding writes the
 verdict to the marker immediately (`setVerdict`); nothing is buffered
 client-side, so a verdict written from the rail while the deck sits on
@@ -3928,7 +3946,8 @@ ignores every key as well.
 
 **Summary and send.** The summary is the only place a deck is sent from.
 Pressing Next on the last card, clicking the progress bar (`data-focus-progress`,
-"k / n answered", then per stakes tier a label, `data-focus-progress-tier`, reading
+"k / n answered" (an own answer or a question with no words yet does not count until it
+has them, here, in the tier labels and in the banner's `k answered`; `hasCompleteAnswer`), then per stakes tier a label, `data-focus-progress-tier`, reading
 `<tier> · K left` or `<tier> ✓` when done, the current card's tier in full color
 (`data-current`), over a bar with one segment per tier, `data-focus-progress-bar`, sized
 by the tier's share of the deck; a tier with no cards has neither; the tier strip is
@@ -3939,7 +3958,8 @@ skips; a note still in the focused field is committed first): every card
 grouped by stakes tier (each heading, `data-focus-summary-tier`, adds `· K unanswered`
 while any are), each row clickable to reopen that card, plus a line
 `N of M match the suggestion` (M is the answered cards that had a suggestion;
-hidden when 0). **Send N decisions** (`data-focus-send`, labeled with the
+hidden when 0) and, on a live deck, `The N comments you left while deciding go with them.`
+(`data-focus-carried`; App's count of what `carriedComments` will send). **Send N decisions** (`data-focus-send`, labeled with the
 answered count) sends the deck. It is held while an own answer or a question has no words
 (`data-focus-missing-notes` says how many). If any card is still unanswered, clicking it
 first shows an inline confirm (`"<K> unanswered will stay in the file for later."`,
@@ -3956,11 +3976,11 @@ Prev/Decide later/Next, note field), and a failure toasts `Couldn't send: <error
 open and unfreezes it. A successful send toasts `"Sent N decisions, K left for later"`, closes
 the deck if the sent deck is the one currently shown, and compacts the sent markers into
 ordinary threads (see `decided` in the comment format), which takes the pending deck off
-the banner. A sent decision then renders as a standard `ThreadCard` tagged `Decision · sent
-<time>`. Outside the deck a still-pending decision renders as a decision record wherever it
+the banner. A sent decision then renders as a standard `ThreadCard` tagged `Decision`. Outside the deck a still-pending decision renders as a decision record wherever it
 appears (rail, popover, mermaid thread panel, via `ThreadOrDecisionCard`):
-the question, **Your answer** (the option label, `Own answer`, `Ask before deciding`, or `Not
-answered`), the note, the agent's replies, and a status line. The status reads
+a header line `<agent> · <stakes>` with the status at its right, the question, **Your answer**
+(the option label, `Own answer` or `Ask before deciding`; left out while unanswered), the note,
+the agent's replies, and a footer of actions only. The status reads
 `Waiting for you to send` with **Open decision** while the deck is pending,
 `Sent to <agent> · <time>` for a legacy `decision.sentAt` marker, and `Not sent` for a
 deck that ended any other way or a card skipped in a sent deck, with **Resume critique**
@@ -4028,8 +4048,8 @@ offered stays offered, and opens from its own entry points above, not from
 this shortcut. Else a deck is available -> open it (entering document-only
 focus underneath, in the same press, since the deck is drawn inside it).
 Else -> enter document-only focus. The hint-bar chip reflects the same
-states: hidden outside focus mode, `Focus` in document-only focus, `Critique ·
-k of n answered` while a deck is open (tooltip `Leave critique`).
+states: hidden outside focus mode, `Focus` in document-only focus, `Leave critique`
+while a deck is open.
 
 ### Desktop shell hooks
 
