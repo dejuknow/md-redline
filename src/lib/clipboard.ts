@@ -92,6 +92,11 @@ export async function copyText(text: string): Promise<boolean> {
   textarea.style.opacity = '0';
   document.body.appendChild(textarea);
   const active = document.activeElement as HTMLElement | null;
+  // Selecting the textarea replaces the reader's selection, which a comment
+  // pill or composer may still be anchored to; put it back afterwards.
+  const selection = document.getSelection();
+  const ranges: Range[] = [];
+  for (let i = 0; i < (selection?.rangeCount ?? 0); i++) ranges.push(selection!.getRangeAt(i));
   try {
     textarea.select();
     return document.execCommand('copy');
@@ -100,5 +105,9 @@ export async function copyText(text: string): Promise<boolean> {
   } finally {
     textarea.remove();
     active?.focus?.();
+    if (selection && ranges.length > 0) {
+      selection.removeAllRanges();
+      for (const range of ranges) selection.addRange(range);
+    }
   }
 }

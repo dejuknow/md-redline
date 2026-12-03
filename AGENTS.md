@@ -3060,6 +3060,33 @@ readers `rewriteAnchor` writes each local link's href as written into
 keeps `aria-*`), and drops any `aria-description` the document wrote on any
 link, which could name a destination other than the real one.
 
+### Code block copy button
+
+`CodeCopyButton` (`src/components/CodeCopyButton.tsx`) puts a copy button in
+the top-right corner of the code block under the pointer. It is one button for
+the whole document, portaled to `document.body` with fixed positioning, not a
+button inside each block: the viewer rebuilds its HTML on every highlight pass
+and comment anchors are text offsets into it, so a button in the block would
+add text to what selections and anchors count. Like the link bubble it listens
+on the prose column (`proseRef`). A block qualifies when it is a `pre` with a
+direct `code` child outside `[data-diff-view]` (the rendered diff's root, whose
+text mixes both sides); mermaid blocks are already diagrams by then, and
+inline code is no `pre`. `codeBlockText` copies the `code` element's text,
+which comment highlights wrap without adding to, minus the renderer's trailing
+newline, through `copyText` (whose textarea fallback puts the reader's
+selection back afterwards). The button follows the block on scroll, resize and
+DOM changes, and stays pinned `PINNED_TOP` below the scroller's top, clear of
+the section breadcrumb, while a tall block's top is scrolled away. When the
+viewer rebuilds its HTML under a still pointer, it moves to the block now under
+that point (`elementsFromPoint`) instead of vanishing. It hides when the
+pointer leaves both the block and the button (after `HIDE_DELAY_MS`), and for
+the length of a drag: a mouse down in the prose hides it and a hover with a
+button held is ignored, since a selection released over it would end outside
+the document and open no composer. It carries `data-preserve-selection` and
+prevents default on mouse down, so a click keeps the reader's selection and its
+comment pill. It says "Copied" (or "Copy failed") for `FEEDBACK_MS`. Hover
+only: keyboard users have no way to reach it yet.
+
 ### Back and Forward
 
 `useNavHistory` (`src/hooks/useNavHistory.ts`, over the pure model in

@@ -198,6 +198,7 @@ This makes feedback:
 ### Rendering and integrations
 
 - Real-time reload via SSE when files change externally
+- A copy button on code blocks: point at a block and click the icon in its top-right corner to copy the code
 - Mermaid diagram rendering with commentable text
 - YAML and TOML frontmatter rendered as commentable content, not hidden
 - HTML comments rendered muted and monospaced in the rendered view (with visible `<!--`/`-->`), not dropped
