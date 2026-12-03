@@ -57,10 +57,14 @@ export interface FocusDeckProps {
 }
 
 const SEND_BUTTON =
-  'shrink-0 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-on-primary hover:bg-primary-hover disabled:opacity-40';
+  'shrink-0 rounded-lg border border-transparent bg-primary px-4 py-2 text-sm font-semibold text-on-primary hover:bg-primary-hover disabled:opacity-40';
 
-const FOOTER_QUIET =
-  'rounded-lg px-3 py-2 text-sm font-medium text-content-secondary hover:bg-surface-raised hover:text-content disabled:opacity-40 disabled:hover:bg-transparent';
+// Prev and the way forward share one box (border included, so Next in
+// crimson is the same height). The way forward has a fixed width: its label
+// changes with the card, and Prev beside it must not move.
+const NAV_BUTTON =
+  'shrink-0 rounded-lg border border-border bg-surface px-4 py-2 text-sm font-medium text-content transition-all duration-200 hover:border-content-faint hover:shadow-sm disabled:opacity-40 disabled:hover:border-border disabled:hover:shadow-none';
+const FORWARD_WIDTH = 'w-32 text-center';
 
 /** "1 that blocks launch: "Q"", at most 3 questions, then "and N more". */
 function blocksNote(unansweredBlocks: string[]): string {
@@ -435,24 +439,15 @@ export function FocusDeck({
           />
         )}
       </div>
-      {/* One bar under the column: Prev on the left, progress in the middle
-          (it opens the summary), the way forward on the right. On the
-          summary the right side is Send or Copy. */}
+      {/* One bar under the column: progress on the left (it opens the
+          summary), the way through on the right. Prev sits beside the way
+          forward, which is Decide later until the card has an answer and
+          Next after. On the summary Prev stays and the way forward is Send
+          or Copy. */}
       <div
         data-focus-deck-bar
         className="flex items-center gap-4 border-t border-border-subtle px-6 py-3 text-xs text-content-secondary"
       >
-        {showFooter && (
-          <button
-            type="button"
-            data-decision-prev
-            onClick={prev}
-            disabled={frozen || safeCursor <= 0}
-            className={FOOTER_QUIET}
-          >
-            Prev
-          </button>
-        )}
         <button
           type="button"
           data-testid="focus-progress"
@@ -476,29 +471,52 @@ export function FocusDeck({
           <span data-focus-deck-footer className="flex shrink-0 items-center gap-2">
             <button
               type="button"
-              data-decision-skip
-              onClick={skip}
-              disabled={frozen || currentAnswered}
-              title={currentAnswered ? 'Answered. Click your answer again to clear it.' : undefined}
-              className={FOOTER_QUIET}
+              data-decision-prev
+              onClick={prev}
+              disabled={frozen || safeCursor <= 0}
+              className={NAV_BUTTON}
             >
-              Decide later
+              Prev
             </button>
-            <button
-              type="button"
-              data-decision-next
-              onClick={next}
-              disabled={frozen}
-              className="rounded-lg bg-primary px-5 py-2 text-sm font-semibold text-on-primary hover:bg-primary-hover disabled:opacity-40"
-            >
-              Next
-            </button>
+            {currentAnswered ? (
+              <button
+                type="button"
+                data-decision-next
+                onClick={next}
+                disabled={frozen}
+                className={`${FORWARD_WIDTH} shrink-0 rounded-lg border border-transparent bg-primary px-4 py-2 text-sm font-semibold text-on-primary hover:bg-primary-hover disabled:opacity-40`}
+              >
+                Next
+              </button>
+            ) : (
+              <button
+                type="button"
+                data-decision-skip
+                onClick={skip}
+                disabled={frozen}
+                title="Move this one to the end of the deck"
+                className={`${NAV_BUTTON} ${FORWARD_WIDTH}`}
+              >
+                Decide later
+              </button>
+            )}
           </span>
         )}
         {summary && !confirming && missingNotes > 0 && (
           <span data-focus-missing-notes className="text-primary-text">
             {missingNotes === 1 ? '1 answer needs' : `${missingNotes} answers need`} your words
           </span>
+        )}
+        {summary && !fullDocument && !confirming && total > 0 && (
+          <button
+            type="button"
+            data-decision-prev
+            onClick={prev}
+            disabled={frozen}
+            className={NAV_BUTTON}
+          >
+            Prev
+          </button>
         )}
         {summary && resumed && (
           <>
@@ -757,7 +775,7 @@ function Summary({
                   data-focus-summary-row={d.id}
                   disabled={frozen}
                   onClick={() => onOpen(d.id)}
-                  className="flex items-start justify-between gap-3 rounded-lg bg-surface-secondary px-3 py-2.5 text-left text-sm hover:bg-tint"
+                  className="flex items-start justify-between gap-3 rounded-lg border border-border bg-surface px-3 py-2.5 text-left text-sm transition-all duration-200 hover:border-content-faint hover:shadow-sm"
                 >
                   <span className="flex-1">
                     <span className="block">{d.text}</span>
@@ -787,7 +805,7 @@ function Summary({
             <div
               key={id}
               data-testid={`focus-summary-removed-${id}`}
-              className="flex items-start justify-between gap-3 rounded-lg bg-surface-secondary px-3 py-2.5 text-sm text-content-secondary"
+              className="flex items-start justify-between gap-3 rounded-lg border border-border bg-surface px-3 py-2.5 text-sm text-content-secondary"
             >
               <span className="flex-1">Removed from the file</span>
               <span className="shrink-0 rounded bg-surface-inset px-2 py-0.5 text-xs text-content-muted">

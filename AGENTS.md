@@ -3902,14 +3902,19 @@ answer in the reader's words, carried by the note, and **Ask before deciding**
 decision is made. All of them sit in the one radio group. Both need a non-empty note: the card
 flags a blank one, the summary marks the row and holds Send, and the server refuses it. Picking
 the chosen answer again (click or its key) takes it back with `clearVerdict` and keeps its note as
-the card's draft; there is no separate clear button. **Prev** / **Decide later** /
-**Next** (`data-decision-prev`, `data-decision-skip`, `data-decision-next`) share one bar
-under the column with the progress (`data-focus-deck-bar`: Prev, then progress, then Decide later
-and Next in `data-focus-deck-footer`), outside the scrolling card, so they stay in view on a
-long card. The card sits on the page with no border of its own: sections are sentence-case
-labels and spacing, options are filled rows (`bg-surface-secondary`, crimson tint when chosen)
-rather than outlined boxes, and the divider between the panes is a 1px rule with a 9px grab
-area. Decide later moves an unanswered card to
+the card's draft; there is no separate clear button. The progress, **Prev** and one way
+forward (`data-decision-prev`, then `data-decision-skip` or `data-decision-next`) share one bar
+under the column (`data-focus-deck-bar`: progress on the left, Prev and the way forward together
+in `data-focus-deck-footer` on the right), outside the scrolling card, so they stay in view on a
+long card. The way forward is **Decide later** while the card has no answer and **Next** (crimson)
+once it has one; it has a fixed width so Prev never moves under the pointer. The `N`/`J` keys
+still step forward without moving the card. The summary keeps **Prev** beside Send or Copy, back
+to the card it was opened from. The card sits on the page with no border of its own: sections are
+sentence-case labels and spacing, and options and summary rows use the comment card's look
+(`border-border bg-surface`, a darker border and light shadow on hover; when chosen,
+`border-primary-border bg-primary-bg ring-1 ring-primary-ring`, as an active comment). The note
+field has the comment box's border and crimson focus ring, and the divider between the panes is a
+1px rule with a 9px grab area. Decide later moves an unanswered card to
 the end and is off on an answered one. Picking an option, an own answer or Ask before deciding writes the
 verdict to the marker immediately (`setVerdict`); nothing is buffered
 client-side, so a verdict written from the rail while the deck sits on

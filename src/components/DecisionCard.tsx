@@ -71,13 +71,15 @@ function ChoiceRow({
       onClick={onClick}
       disabled={disabled}
       {...dataAttrs}
-      className={`flex items-start gap-4 rounded-xl px-4 py-3.5 text-left transition-colors ${
-        checked ? 'bg-primary-bg' : 'bg-surface-secondary hover:bg-tint'
+      className={`flex items-start gap-4 rounded-xl border px-4 py-3.5 text-left transition-all duration-200 ${
+        checked
+          ? 'border-primary-border bg-primary-bg shadow-sm ring-1 ring-primary-ring'
+          : 'border-border bg-surface hover:border-content-faint hover:shadow-sm'
       }`}
     >
       <span
         className={`mt-px flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-sm font-medium ${
-          checked ? 'bg-primary text-on-primary' : 'bg-surface text-content-muted'
+          checked ? 'bg-primary text-on-primary' : 'bg-surface-inset text-content-secondary'
         }`}
       >
         {keyLabel}
@@ -138,13 +140,13 @@ function SecondaryChoice({
       {...dataAttrs}
       className={`flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm transition-colors ${
         checked
-          ? 'bg-primary-bg text-content'
+          ? 'bg-primary-bg text-content ring-1 ring-inset ring-primary-border'
           : 'text-content-secondary hover:bg-tint hover:text-content'
       }`}
     >
       <span
         className={`flex h-5 w-5 shrink-0 items-center justify-center rounded text-xs font-medium ${
-          checked ? 'bg-primary text-on-primary' : 'bg-surface-secondary text-content-muted'
+          checked ? 'bg-primary text-on-primary' : 'bg-surface-inset text-content-muted'
         }`}
       >
         {keyLabel}
@@ -385,8 +387,8 @@ export function DecisionCard({
               onNext();
             }
           }}
-          className={`rounded-lg border bg-surface px-3.5 py-2.5 text-base leading-relaxed placeholder:text-content-faint focus:outline-none focus:ring-2 focus:ring-primary-ring ${
-            needsNote ? 'border-primary' : 'border-border-subtle'
+          className={`rounded-lg border bg-surface px-3.5 py-2.5 text-base leading-relaxed placeholder:text-content-faint focus:border-transparent focus:outline-none focus:ring-2 focus:ring-primary ${
+            needsNote ? 'border-primary' : 'border-border'
           }`}
         />
         {needsNote && (

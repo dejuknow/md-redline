@@ -502,8 +502,9 @@ test.describe('Focus', () => {
       timeout: 15_000,
     });
 
-    // Neither option: the reader writes the decision.
-    await page.keyboard.press('w');
+    // Neither option: the reader writes the decision. A click, not W: the
+    // key can land before the deck's key handler is attached.
+    await page.getByRole('radio', { name: 'Write my own answer' }).click();
     await expect(page.getByRole('radio', { name: 'Write my own answer' })).toBeChecked();
     await page.locator('[data-decision-note]').fill('Keep the current behavior.');
     await page.getByRole('button', { name: 'Next' }).click();
@@ -512,7 +513,8 @@ test.describe('Focus', () => {
     await expect(page.getByRole('heading', { name: 'Require invites?' })).toBeVisible();
     await page.keyboard.press('2');
     await expect(page.getByRole('radio', { name: /Required/ })).toBeChecked();
-    await expect(page.getByRole('button', { name: 'Decide later' })).toBeDisabled();
+    // An answered card's way forward is Next; Decide later comes back with the answer off.
+    await expect(page.getByRole('button', { name: 'Decide later' })).toHaveCount(0);
     await page.keyboard.press('2');
     await expect(page.getByRole('radio', { name: /Required/ })).not.toBeChecked();
     await expect(page.locator('[data-focus-progress]')).toContainText('1 / 2 answered');

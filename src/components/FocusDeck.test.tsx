@@ -189,7 +189,11 @@ describe('FocusDeck', () => {
   it('Next and Prev move through the deck, keys included', () => {
     const p = props();
     render(<FocusDeck {...p} />);
+    fireEvent.keyDown(document, { key: 'n' });
+    expect(screen.getByRole('heading', { name: 'Q d2' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    expect(screen.getByRole('heading', { name: 'Q d3' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Prev' }));
     expect(screen.getByRole('heading', { name: 'Q d2' })).toBeInTheDocument();
     fireEvent.keyDown(document, { key: 'p' });
     expect(screen.getByRole('heading', { name: 'Q d1' })).toBeInTheDocument();
@@ -219,12 +223,16 @@ describe('FocusDeck', () => {
     expect(p.onOwn).toHaveBeenCalledWith('d1', '');
   });
 
-  it('Decide later is off on an answered card, key included', () => {
+  it('the way forward is Decide later until the card has an answer, then Next', () => {
     const p = props();
     render(<FocusDeck {...p} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    expect(screen.getByRole('button', { name: 'Decide later' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: 'Next' })).toBeNull();
+    fireEvent.keyDown(document, { key: 'n' });
     expect(screen.getByRole('heading', { name: 'Q d2' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Decide later' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: 'Decide later' })).toBeNull();
+    // The skip key does nothing on an answered card either.
     fireEvent.keyDown(document, { key: 's' });
     expect(screen.getByRole('heading', { name: 'Q d2' })).toBeInTheDocument();
   });
@@ -271,14 +279,14 @@ describe('FocusDeck', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Decide later' }));
     expect(screen.getByRole('heading', { name: 'Q d2' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Next' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    fireEvent.keyDown(document, { key: 'n' });
     expect(screen.getByRole('heading', { name: 'Q d1' })).toBeInTheDocument();
     expect(screen.getByText('Skipped earlier')).toBeInTheDocument();
   });
 
   it('Next on the last card opens the summary grouped by stakes with the verdicts', () => {
     render(<FocusDeck {...props()} />);
-    for (let i = 0; i < 3; i++) fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    for (let i = 0; i < 3; i++) fireEvent.keyDown(document, { key: 'n' });
     const summary = screen.getByTestId('focus-summary');
     expect(summary).toBeInTheDocument();
     expect(
@@ -465,7 +473,7 @@ describe('FocusDeck send integrity', () => {
     fireEvent.click(screen.getByRole('radio', { name: /Keep/ }));
     expect(p.onPick).not.toHaveBeenCalled();
     expect(screen.getByLabelText('Add a note for the agent')).toHaveAttribute('readonly');
-    expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Decide later' })).toBeDisabled();
   });
 
   it('the full-document compact card is frozen too', () => {
@@ -543,21 +551,28 @@ describe('FocusDeck send integrity', () => {
     expect(p.onPick).toHaveBeenCalledWith('d1', 0, 'Keep', 'but make it 14 days');
   });
 
-  it('Prev, progress, Decide later and Next share one bar, outside the scroll area', () => {
+  it('progress, Prev and the way forward share one bar, outside the scroll area', () => {
     render(<FocusDeck {...props()} />);
     const scroll = document.querySelector('[data-focus-deck-scroll]')!;
     const bar = document.querySelector('[data-focus-deck-bar]')!;
     const prev = screen.getByRole('button', { name: 'Prev' });
-    const next = screen.getByRole('button', { name: 'Next' });
+    const forward = screen.getByRole('button', { name: 'Decide later' });
     const progress = screen.getByTestId('focus-progress');
-    expect(scroll.contains(next)).toBe(false);
-    for (const el of [prev, progress, next, screen.getByRole('button', { name: 'Decide later' })]) {
-      expect(bar.contains(el)).toBe(true);
-    }
-    // Prev, then progress, then the way forward.
-    expect(prev.compareDocumentPosition(progress) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(progress.compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Prev' })).toBeDisabled();
+    expect(scroll.contains(forward)).toBe(false);
+    for (const el of [prev, progress, forward]) expect(bar.contains(el)).toBe(true);
+    // Progress, then Prev right beside the way forward.
+    expect(progress.compareDocumentPosition(prev) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(prev.compareDocumentPosition(forward) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(prev).toBeDisabled();
+  });
+
+  it('keeps Prev on the summary, back to the card it came from', () => {
+    render(<FocusDeck {...props()} />);
+    fireEvent.keyDown(document, { key: 'n' });
+    fireEvent.click(screen.getByTestId('focus-progress'));
+    expect(screen.getByTestId('focus-summary')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Prev' }));
+    expect(screen.getByRole('heading', { name: 'Q d2' })).toBeInTheDocument();
   });
 
   it('shows how many answers match the suggestion, hidden when none had one', () => {
@@ -700,7 +715,7 @@ describe('FocusDeck send integrity', () => {
       );
       expect(screen.getByRole('heading', { name: 'Q c2' })).toBeInTheDocument();
       // Navigation still works from the new index.
-      fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+      fireEvent.keyDown(document, { key: 'n' });
       expect(screen.getByRole('heading', { name: 'Q c3' })).toBeInTheDocument();
     });
 
