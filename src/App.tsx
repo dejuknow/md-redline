@@ -376,6 +376,7 @@ export default function App() {
     readSettled,
     retryAllAccessDenied,
     retryLoad,
+    activeTab,
   } = useTabs({ onSaveError, onExternalContent: onReloadedContent, onPathResolved });
   useEffect(() => {
     const open = new Set(tabs.map((t) => t.filePath));
@@ -722,8 +723,10 @@ export default function App() {
    * an error and remembers it for next time, so reveal the closest folder that
    * still exists.
    */
+  const showFolderSeqRef = useRef(0);
   const revealNearestFolder = useCallback(
     async (dir: string, filePath: string) => {
+      const seq = ++showFolderSeqRef.current;
       const target = await nearestExistingFolder(dir, async (d) => {
         try {
           const res = await fetch(`/api/browse?dir=${encodeURIComponent(d)}`);
@@ -732,6 +735,12 @@ export default function App() {
           return 0;
         }
       });
+      // A later click, or a move to another tab, makes this answer stale.
+      if (seq !== showFolderSeqRef.current || activeFilePathRef.current !== filePath) return;
+      if (!target) {
+        showToastRef.current?.('That folder is gone too.', 'error');
+        return;
+      }
       revealDirInExplorer(target, target === dir ? filePath : undefined);
     },
     [revealDirInExplorer],
@@ -5009,11 +5018,12 @@ export default function App() {
   // no dismiss. Those tabs keep their content and report through the toolbar.
   const showAccessRequest = errorKind === 'access-denied' && !rawMarkdown;
 
-  // The same rule for every other load failure: with nothing loaded, the error
-  // takes the page (a red line over a blank sheet was easy to miss and said
-  // nothing about which file or what to do). A failed reload keeps its content
-  // and its notice.
-  const showLoadError = errorKind === 'generic' && !!error && !rawMarkdown && !!activeFilePath;
+  // Every other load failure on a tab that never loaded takes the page too (a
+  // red line over a blank sheet named no file and offered no way out). Gated on
+  // the tab never having loaded, not on empty content: an empty file that
+  // loaded, or a failed save, keeps its document and reports on the notice line.
+  const showLoadError =
+    errorKind === 'generic' && !!error && !!activeFilePath && !activeTab?.lastSaved;
 
   // If the card is still up after a completed grant, the folder the user picked
   // does not contain the file. See `sawGrant` above.

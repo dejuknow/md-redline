@@ -1191,18 +1191,31 @@ like the section links).
 
 ### Load-error card
 
-A file that fails its first load with nothing to show (`errorKind === 'generic'
-&& error && !rawMarkdown`, `showLoadError` in App) gets `LoadError.tsx`
+A file that fails its first load (`errorKind === 'generic' && error` on a tab
+that never loaded, `showLoadError` in App) gets `LoadError.tsx`
 (`data-testid="load-error"`) over the sheet, built like the permission card
 below: the same `absolute inset-0` overlay, so the viewer stays mounted behind
 it. A red line over a blank sheet was what this replaced; it named no file and
 offered no way out. The card names the file and its path, and swaps the
 server's `File not found or not readable` for "It may have been moved, renamed
 or deleted."; any other error shows as worded. Actions: **Try again**
-(`reloadFile`), **Show folder** (reveals the parent in the explorer; left out
-when the path has no parent) and **Close tab**. The same `!rawMarkdown` rule as
-the permission card applies: a failed reload keeps its document and reports
-through the page notice.
+(`retryLoad`), **Show folder** and **Close tab**.
+
+- The gate is "never loaded" (`!activeTab.lastSaved`), not empty content: an
+  empty file that loaded, or a failed save, keeps its document and reports on
+  the page notice.
+- `retryLoad` (and `reloadFile` on a tab that never loaded, so the Reload file
+  command and the focus catch-up too) refetches through the first-load path
+  (`refetchTab` in useTabs), which re-keys the tab if the server answers under
+  another canonical path. It keeps the error set while it runs, so the card
+  stays up with "Trying again…" instead of blinking out. The access-denied
+  retry shares `refetchTab` but clears the error first.
+- **Show folder** walks up from the file's folder (`nearestExistingFolder`,
+  probing `/api/browse`) past 404s and 400s, since a deleted worktree takes the
+  file's folder with it, and reveals the first that opens. A 403 (the walk left
+  a deleted trusted root), a server error or no answer opens nothing and toasts
+  instead, so the explorer never opens on, and remembers, a folder that only
+  shows an error. A later click or a tab switch drops a walk still running.
 
 ### Folder permission requests
 

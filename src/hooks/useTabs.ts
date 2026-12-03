@@ -899,47 +899,6 @@ export function useTabs(options?: {
     [],
   );
 
-  const reloadFile = useCallback(async () => {
-    if (!activeFilePath) return;
-    const path = activeFilePath;
-    try {
-      const read = await readSettled(path, {
-        onRead: () => updateTab(path, { isLoading: true, error: null }),
-      });
-      if (!read) {
-        updateTab(path, { isLoading: false });
-        return;
-      }
-      const { res, data, priorContent } = read;
-      if (!res.ok || !data) {
-        throw new Error(getApiErrorMessage(res, data, 'Failed to reload file'));
-      }
-      // A reply can reach the client for the first time here: the tab was
-      // hidden, and both the SSE stream and the visibility-restore fetch
-      // missed it. Without this hook that reply would never be marked unread.
-      const content =
-        onExternalContentRef.current?.(path, priorContent, data.content, data.mtime) ??
-        data.content;
-      updateTab(path, {
-        rawMarkdown: content,
-        isLoading: false,
-        lastSaved: new Date(),
-        error: null,
-        errorKind: null,
-        mtime: data.mtime,
-        // The tab now shows what is on disk, so nothing local is unsaved. A
-        // stale flag would make a later load error read as a failed save.
-        dirty: false,
-      });
-    } catch (err) {
-      updateTab(path, {
-        isLoading: false,
-        error: err instanceof Error ? err.message : 'Failed to reload file',
-        errorKind: isAccessDeniedError(err) ? 'access-denied' : 'generic',
-      });
-    }
-  }, [activeFilePath, updateTab, readSettled]);
-
   /**
    * Fetches a tab again through the first-load path, so a server answer under a
    * different canonical path re-keys the tab the way opening it does. Unlike
@@ -991,6 +950,54 @@ export function useTabs(options?: {
     },
     [applyLoadedResponse, finishLoadRequest, isCurrentLoadRequest, startLoadRequest, updateTab],
   );
+
+  const reloadFile = useCallback(async () => {
+    if (!activeFilePath) return;
+    const path = activeFilePath;
+    // A tab that never loaded has no document to keep on screen. Retry it as a
+    // first load instead: that re-keys it if the server answers under another
+    // path, and keeps its error card up rather than blanking the page.
+    if (!tabDataRef.current.get(path)?.lastSaved) {
+      await refetchTab(path, { keepError: true });
+      return;
+    }
+    try {
+      const read = await readSettled(path, {
+        onRead: () => updateTab(path, { isLoading: true, error: null }),
+      });
+      if (!read) {
+        updateTab(path, { isLoading: false });
+        return;
+      }
+      const { res, data, priorContent } = read;
+      if (!res.ok || !data) {
+        throw new Error(getApiErrorMessage(res, data, 'Failed to reload file'));
+      }
+      // A reply can reach the client for the first time here: the tab was
+      // hidden, and both the SSE stream and the visibility-restore fetch
+      // missed it. Without this hook that reply would never be marked unread.
+      const content =
+        onExternalContentRef.current?.(path, priorContent, data.content, data.mtime) ??
+        data.content;
+      updateTab(path, {
+        rawMarkdown: content,
+        isLoading: false,
+        lastSaved: new Date(),
+        error: null,
+        errorKind: null,
+        mtime: data.mtime,
+        // The tab now shows what is on disk, so nothing local is unsaved. A
+        // stale flag would make a later load error read as a failed save.
+        dirty: false,
+      });
+    } catch (err) {
+      updateTab(path, {
+        isLoading: false,
+        error: err instanceof Error ? err.message : 'Failed to reload file',
+        errorKind: isAccessDeniedError(err) ? 'access-denied' : 'generic',
+      });
+    }
+  }, [activeFilePath, updateTab, readSettled, refetchTab]);
 
   const retryAllAccessDenied = useCallback(async () => {
     // Clear the error so each tab re-enters the loading state. Not through
