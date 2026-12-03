@@ -6,6 +6,7 @@ import { addComment, selectText } from './helpers/comments';
 import { withMod } from './helpers/shortcuts';
 import { TEST_DOC_BASELINE } from './helpers/fixture-baselines';
 import { resetTestAppState } from './helpers/test-state';
+import { switchView } from './helpers/strip';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const TEMP_FIXTURE_ROOT = resolve(__dirname, '..', 'node_modules', '.md-redline-e2e');
@@ -61,7 +62,7 @@ test.describe('Document panel strip', () => {
       timeout: 15_000,
     });
 
-    await strip(page).locator('button[title="View raw markdown"]').click();
+    await switchView(page, 'raw');
     await expect(page.locator('.raw-view')).toBeVisible();
 
     // Entering raw with changes turns the overlay on by itself: no toggle click.
@@ -69,9 +70,7 @@ test.describe('Document panel strip', () => {
     await expect(page.locator('[data-diff-bar]')).toBeVisible();
     await expect(page.getByTestId('diff-reference-label')).toBeVisible();
 
-    const back = strip(page).locator('button[title="Switch to rendered view"]');
-    await expect(back).toBeEnabled();
-    await back.click();
+    await switchView(page, 'rendered');
     await expect(page.locator('.raw-view')).not.toBeVisible();
     await expect(page.locator('.prose')).toBeVisible();
   });

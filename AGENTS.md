@@ -87,7 +87,7 @@ An optional MCP stdio server lets AI agents request human review and wait for fe
 - `src/components/ReviewRow.tsx`: the shared review row shape (`SessionRow`), the agent row and the pending-question chip
 - `src/components/ReviewHeaderMenus.tsx`: the review band's Other reviews popover, the More review actions menu, and `useDismiss`
 - `src/lib/header-session.ts`: `pickHeaderSessions`, which review takes the review band and which wait behind "+N"
-- `src/components/DocStrip.tsx`: the document panel's tab row: tabs on the left; on the right the view switch, find, the View options menu (diff, copy), the comments button and Hand off
+- `src/components/DocStrip.tsx`: the document panel's tab row: tabs on the left; on the right find, the View options menu (rendered/raw, diff, copy), the comments button, Critique and Hand off
 - `src/components/DiffBar.tsx`: row under the tab strip with the change count, Show/Hide diff, diff reference label, prev/next change and Mark reviewed
 - `src/components/AccessRequest.tsx`: the folder-permission ask shown when a path is outside the allowed roots
 - `src/components/LoadError.tsx`: the card that takes the page when a file failed its first load for any reason but permission (missing, too large, a server error), with Try again, Show folder and Close tab
@@ -1259,27 +1259,31 @@ node's ancestors. On a 134 KB document with 180 comments, a production build
 went from about 430 ms to about 120 ms for a reopen or a switch.
 
 The controls group on the right (`data-testid="panel-toolbar"`) is kept short
-so the tabs keep the width. In order:
+so the tabs keep the width, and on one row so it costs the page no height.
+In order:
 
-- the rendered/raw segmented control ("View raw markdown" / "Switch to rendered
-  view" on the segment that changes the view);
 - search ("Find in document (Cmd+F)");
-- the **View options** menu (`aria-label="View options"`, a `⋯` icon, titled
-  "Diff and copy"): the diff item (`menuitemcheckbox`, labeled "Show diff" /
+- the **View options** menu (`aria-label="View options"`; its button shows the
+  current view's icon and a chevron, titled "Rendered. View, diff and copy" or
+  "Raw markdown. View, diff and copy"): first the rendered/raw choice
+  (`menuitemradio` items titled "View raw markdown" / "Switch to rendered view"
+  on the item that changes the view, the current one checked), then the diff item (`menuitemcheckbox`, labeled "Show diff" /
   "Hide diff", titled the same, disabled with an explanatory title until a
   reference exists, with the change count) and Copy document (`copy-button`).
   The diff pending pulse sits on the menu button. Copy from the menu shows a
   toast ("Copied the document without comment markers." or "Couldn't copy the
   document."), since the menu closes and takes the copy item's checkmark with it;
-- a hairline, then the comments split button (`CommentsButton.tsx`, see
+- a wider gap, then the comments split button (`CommentsButton.tsx`, see
   Comments rail);
+- **Critique** (`data-triage-button`, see Critique), when the setting is on: an
+  icon with its count, beside Hand off, since both give the document to the agent;
 - Hand off (`HandOffButton`), unless the active file is in a shown user review, whose own Send delivers its comments (`reviewOwnsSending`; the ⌘K Hand off command uses the same gate). An agent's review has no send of its own, so Hand off stays beside it. It also leaves out the reader's comments an open review already carries (`HandoffHold`): ones an open review has sent, and ones written since a live critique deck on the file was posted while that deck's review is the file's only open one, since the deck's Send delivers them. Its other-files picker leaves out files a shown user review owns;
 - in focus mode, **Exit focus** (`data-focus-chip`, see Focus mode), last. It
   sits outside `panel-toolbar`, so it shows with no file open too.
 
-Under 600px of strip width (`useElementNarrowerThan`), the rendered/raw choice
-folds into the same menu too, and its button reads **View** with a chevron; the
-items keep the same titles and test id. The menu closes on an outside press, on
+Under 600px of strip width (`useElementNarrowerThan`), the menu button reads
+**View** with a chevron and moves before search; the items keep the same titles
+and test id. The menu closes on an outside press, on
 focus moving outside it (the command palette or find bar taking focus) and on
 Escape, which it leaves to the palette while that is open (`useDismiss`).
 
@@ -3482,13 +3486,14 @@ What a click does (`src/hooks/useHandoff.ts`):
   its selection, and a selected file whose comments went away while the picker
   was open drops out of it.
 
-Before the comments button, the tab strip (`DocStrip`'s `onCritique`) renders a labeled **Critique** button
-(`data-triage-button`, in the strip's quiet style so Hand off stays the primary action),
+Between the comments button and Hand off, the tab strip (`DocStrip`'s `onCritique`) renders a **Critique** button
+(`data-triage-button`): a balance-scales icon with no label, in the strip's quiet style so Hand off stays the
+primary action, named by its tooltip and `aria-label` (the same text as its title),
 shown whenever a file is active and no deck is open. It picks up what the file already has
 before asking for more (`critiqueButton` in `App.tsx`): a critique waiting for the reader on
 this file opens (tooltip `Open the critique waiting for you (N decisions)`), else the file's
 resumable cards open as a resumed deck (tooltip `Resume N decisions left for later`); either
-way a muted count (`data-triage-count`) follows the label. Only a file with neither copies the
+way a muted count (`data-triage-count`) follows the icon. Only a file with neither copies the
 prompt, tooltip **Copies a prompt that has your agent critique this doc**. The command
 palette's **Critique this document** (View section) always copies; the copy
 toasts `Prompt copied. Paste it to your agent.` Both copies call

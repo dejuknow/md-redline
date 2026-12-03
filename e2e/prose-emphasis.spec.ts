@@ -6,6 +6,7 @@ import { addComment } from './helpers/comments';
 import { EMPHASIS_DOC_BASELINE } from './helpers/fixture-baselines';
 import { withMod } from './helpers/shortcuts';
 import { clearPersistedPreferences, resetTestAppState } from './helpers/test-state';
+import { switchView } from './helpers/strip';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const FIXTURE = resolve(__dirname, 'fixtures/emphasis-doc.md');
@@ -252,7 +253,7 @@ test.describe('Prose emphasis contract', () => {
 
   test('raw view follows the same tokens', async ({ page }) => {
     await openFixture(page);
-    await page.locator('button[title="View raw markdown"]').click();
+    await switchView(page, 'raw');
     await expect(page.locator('.raw-view-table')).toBeVisible();
     await selectTheme(page, 'Light', 'light');
 

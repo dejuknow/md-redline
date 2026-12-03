@@ -160,14 +160,14 @@ function CopyIcon({ done }: { done: boolean }) {
  * The document panel's top row, on the frame: the open tabs on the left, the
  * active one attached to the page below like a folder tab (it is drawn over
  * the page's top edge, hence z-10), and the document's controls on the right:
- * the view switch, find, a menu with diff and copy, the comments split
- * button, then Hand off. The controls stay few so the tabs keep the width;
- * the tabs scroll in their own region, so the controls never cover a tab.
+ * find, a View menu (rendered or raw, diff, copy), the comments split button,
+ * Critique, then Hand off. The controls stay few so the tabs keep the width,
+ * and stay in this one row so reading keeps the height; the tabs scroll in
+ * their own region, so the controls never cover a tab.
  *
  * Every control keeps the title, aria-label and test id it had in the old
  * panel toolbar; e2e specs and screen readers find them by those. When the
- * strip gets narrow, the view switch folds into the menu too, which then
- * reads "View".
+ * strip gets narrow, the menu button reads "View".
  */
 export function DocStrip({
   tabs,

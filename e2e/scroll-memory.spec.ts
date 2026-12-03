@@ -3,6 +3,7 @@ import { appendFileSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'fs
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { withMod } from './helpers/shortcuts';
+import { switchView } from './helpers/strip';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 // Inside the worktree, so the server's allowed-roots check passes (see
@@ -104,12 +105,12 @@ function rawScrollTop(page: Page, top?: number): Promise<number> {
 }
 
 async function toggleRaw(page: Page) {
-  await page.locator('button[title="View raw markdown"]').click();
+  await switchView(page, 'raw');
   await expect(page.locator('.raw-view-table')).toBeVisible();
 }
 
 async function toggleRendered(page: Page) {
-  await page.locator('button[title="Switch to rendered view"]').click();
+  await switchView(page, 'rendered');
   await expect(page.locator('[data-doc-page] .prose')).toBeVisible();
 }
 

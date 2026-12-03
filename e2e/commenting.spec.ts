@@ -6,7 +6,7 @@ import { clickCardAction, clickReplyAction, getCard } from './helpers/comments';
 import { TEST_DOC_BASELINE } from './helpers/fixture-baselines';
 import { resetTestAppState } from './helpers/test-state';
 import { withMod } from './helpers/shortcuts';
-import { openCommentOptions, setRailDensity } from './helpers/strip';
+import { openCommentOptions, setRailDensity, switchView } from './helpers/strip';
 
 /** A click on the bare window frame under the page: outside the prose and any form. */
 async function clickFrame(page: Page) {
@@ -594,10 +594,10 @@ test.describe('View modes', () => {
   test('toggle raw markdown view', async ({ page }) => {
     await openFixture(page);
 
-    await page.locator('button[title="View raw markdown"]').click();
+    await switchView(page, 'raw');
     await expect(page.locator('.raw-view-table', { hasText: '# Test Document' })).toBeVisible();
 
-    await page.locator('button[title="Switch to rendered view"]').click();
+    await switchView(page, 'rendered');
     await expect(page.locator('h1', { hasText: 'Test Document' })).toBeVisible();
   });
 });

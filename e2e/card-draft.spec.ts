@@ -11,6 +11,7 @@ import {
 } from './helpers/comments';
 import { withMod } from './helpers/shortcuts';
 import { resetTestAppState } from './helpers/test-state';
+import { switchView } from './helpers/strip';
 
 // #213: an unsent reply or edit on a comment card survives leaving its file.
 // Each test writes its own two files, so a comment can be deleted, resolved
@@ -134,9 +135,9 @@ test.describe('An unsent reply on a comment card', () => {
     const draft = 'Checking the source before I finish';
     await startReply(page, 'Second note', draft);
 
-    await page.locator('button[title="View raw markdown"]').click();
+    await switchView(page, 'raw');
     await expect(page.locator('.raw-view-table')).toBeVisible();
-    await page.locator('button[title="Switch to rendered view"]').click();
+    await switchView(page, 'rendered');
     await expect(page.locator('.prose')).toBeVisible();
 
     await expect(replyField(page, 'Second note')).toHaveValue(draft, { timeout: 5000 });
@@ -350,7 +351,7 @@ test.describe('An unsent edit on a comment card', () => {
     await openBothFiles(page);
     await startEdit(page, 'Second note', 'Reworded before checking the source');
 
-    await page.locator('button[title="View raw markdown"]').click();
+    await switchView(page, 'raw');
     await expect(page.locator('.raw-view-table')).toBeVisible();
     await openCommentsDrawer(page);
     await expect(
@@ -362,7 +363,7 @@ test.describe('An unsent edit on a comment card', () => {
     page,
   }) => {
     await openBothFiles(page);
-    await page.locator('button[title="View raw markdown"]').click();
+    await switchView(page, 'raw');
     await expect(page.locator('.raw-view-table')).toBeVisible();
     await openCommentsDrawer(page);
     const drawer = page.locator('[data-comments-drawer]');

@@ -50,16 +50,19 @@ describe('DocStrip', () => {
     expect(screen.queryByTestId('panel-toolbar')).toBeNull();
   });
 
-  it('renders the view toggle titled "View raw markdown" in rendered mode and "Switch to rendered view" in raw mode', () => {
+  it('the View menu switches views, titled "View raw markdown" in rendered mode and "Switch to rendered view" in raw mode', () => {
     const onViewModeChange = vi.fn();
     const { rerender, props } = renderStrip({ onViewModeChange });
-    fireEvent.click(screen.getByTitle('View raw markdown'));
+    expect(screen.queryByTitle('View raw markdown')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'View options' }));
+    fireEvent.click(within(screen.getByRole('menu')).getByTitle('View raw markdown'));
     expect(onViewModeChange).toHaveBeenCalledWith('raw');
-    expect(screen.queryByTitle('Switch to rendered view')).toBeNull();
 
     rerender(<DocStrip {...props} viewMode="raw" />);
-    expect(screen.queryByTitle('View raw markdown')).toBeNull();
-    fireEvent.click(screen.getByTitle('Switch to rendered view'));
+    fireEvent.click(screen.getByRole('button', { name: 'View options' }));
+    const menu = screen.getByRole('menu');
+    expect(within(menu).queryByTitle('View raw markdown')).toBeNull();
+    fireEvent.click(within(menu).getByTitle('Switch to rendered view'));
     expect(onViewModeChange).toHaveBeenLastCalledWith('rendered');
   });
 
@@ -131,7 +134,6 @@ describe('DocStrip', () => {
   it('the controls group carries data-testid "panel-toolbar"', () => {
     renderStrip();
     const group = screen.getByTestId('panel-toolbar');
-    expect(within(group).getByTitle('View raw markdown')).toBeTruthy();
     expect(within(group).getByRole('button', { name: 'View options' })).toBeTruthy();
   });
 
@@ -218,15 +220,36 @@ describe('DocStrip', () => {
     expect(dot!.className).not.toContain('bg-primary');
   });
 
-  it('at 600px or more the view switch stays inline and the menu holds only diff and copy', () => {
+  it('at 600px or more the view switch is in the menu too, behind an icon of the current view', () => {
     measuredWidth = 600;
     renderStrip();
-    expect(screen.getByTitle('View raw markdown')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'View options' }));
+    expect(screen.queryByTitle('View raw markdown')).toBeNull();
+    const viewBtn = screen.getByRole('button', { name: 'View options' });
+    expect(viewBtn.textContent).not.toContain('View');
+    fireEvent.click(viewBtn);
     const menu = screen.getByRole('menu');
-    expect(within(menu).queryByTitle('View raw markdown')).toBeNull();
+    expect(within(menu).getByTitle('View raw markdown')).toBeTruthy();
     expect(within(menu).getByTitle('Show diff')).toBeTruthy();
     expect(within(menu).getByTestId('copy-button')).toBeTruthy();
+  });
+
+  it('puts Critique between the comments button and Hand off, as an icon that names itself and shows its count', () => {
+    renderStrip({
+      onCritique: vi.fn(),
+      critiqueTitle: 'Resume 3 decisions left for later',
+      critiqueCount: 3,
+      handOff: <button type="button" data-testid="handoff-slot" />,
+    });
+    const critique = screen.getByRole('button', { name: 'Resume 3 decisions left for later' });
+    const comments = screen.getByTestId('comments-slot');
+    const handOff = screen.getByTestId('handoff-slot');
+    expect(
+      comments.compareDocumentPosition(critique) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      critique.compareDocumentPosition(handOff) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(critique.textContent).toBe('3');
   });
 
   it('focus mode: "Exit focus" sits at the end of the strip, with no file open too', () => {

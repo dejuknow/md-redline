@@ -141,7 +141,7 @@ Questions and reviews survive in the file as ordinary comment markers, so nothin
 
 ### Optional: critique (beta)
 
-For "what do I need to decide here?" rather than a line-by-line review, turn on **Critique (beta)** in Settings, then restart your agent so it picks up the `mdr_critique` tool. Ask it to critique a document, or use the **Critique** button, and it finds the gaps, contradictions and open questions and hands you the decisions to make, one card at a time:
+For "what do I need to decide here?" rather than a line-by-line review, turn on **Critique (beta)** in Settings, then restart your agent so it picks up the `mdr_critique` tool. Ask it to critique a document, or use the **Critique** button (the balance-scales icon beside **Hand off**), and it finds the gaps, contradictions and open questions and hands you the decisions to make, one card at a time:
 
 - Each card has a question, why it matters, two to four options, and often a suggestion along with what would make that suggestion the wrong call.
 - Pick an option, **Write my own answer** when none of them fit, or **Ask before deciding** to get the agent's answer first. **Decide later** (the button beside Prev until you answer, when it turns into **Next**) moves a card to the end, and picking your answer again takes it back.

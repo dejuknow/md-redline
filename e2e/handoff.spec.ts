@@ -6,7 +6,7 @@ import { addComment } from './helpers/comments';
 import { TEST_DOC_2_BASELINE, TEST_DOC_BASELINE } from './helpers/fixture-baselines';
 import { withMod } from './helpers/shortcuts';
 import { resetTestAppState } from './helpers/test-state';
-import { openViewMenu } from './helpers/strip';
+import { openViewMenu, switchView } from './helpers/strip';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const FIXTURE_1 = resolve(__dirname, 'fixtures/test-doc.md');
@@ -429,7 +429,7 @@ test.describe('Handoff + snapshot', () => {
     await expect(page.getByText(/tracking changes/i)).toBeVisible({ timeout: 5_000 });
 
     // Switch to raw view and verify diff toggle is visible (snapshot was created)
-    await page.locator('button[title="View raw markdown"]').click();
+    await switchView(page, 'raw');
     await expect(page.locator('.raw-view')).toBeVisible({ timeout: 5_000 });
     // The diff item in the strip's menu is enabled once a snapshot exists.
     await expect((await openViewMenu(page)).getByRole('menuitemcheckbox')).toBeEnabled();
@@ -462,7 +462,7 @@ test.describe('Handoff + snapshot', () => {
     await expect(page.getByText(/tracking changes/i)).toBeVisible({ timeout: 5_000 });
 
     // File 2 (active tab) should have a snapshot → switch to raw view and verify diff toggle visible
-    await page.locator('button[title="View raw markdown"]').click();
+    await switchView(page, 'raw');
     await expect(page.locator('.raw-view')).toBeVisible({ timeout: 5_000 });
     // The diff item in the strip's menu is enabled once a snapshot exists.
     await expect((await openViewMenu(page)).getByRole('menuitemcheckbox')).toBeEnabled();

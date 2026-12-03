@@ -5,6 +5,7 @@ import { fileURLToPath } from 'url';
 import { TOC_DOC_BASELINE } from './helpers/fixture-baselines';
 import { MOD_LABEL, withMod } from './helpers/shortcuts';
 import { resetTestAppState } from './helpers/test-state';
+import { switchView } from './helpers/strip';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const FIXTURE = resolve(__dirname, 'fixtures/toc-doc.md');
@@ -30,7 +31,7 @@ async function switchToOutline(page: Page) {
 }
 
 async function switchToRaw(page: Page) {
-  await page.locator('button[title="View raw markdown"]').click();
+  await switchView(page, 'raw');
   await expect(page.locator('.raw-view-table')).toBeVisible();
 }
 
