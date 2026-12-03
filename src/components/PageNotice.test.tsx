@@ -55,6 +55,11 @@ describe('PageNotice', () => {
     expect(screen.getByText('File not found').getAttribute('title')).toBe('File not found');
   });
 
+  it('leaves a generic error to the load-error card while it shows', () => {
+    renderNotice({ error: 'File not found', errorKind: 'generic', loadErrorShown: true });
+    expect(document.querySelector('[data-page-notices]')).toBeNull();
+  });
+
   it('shows Loading only once a load has run long enough to notice', () => {
     vi.useFakeTimers();
     const { props, rerender } = renderNotice({ isLoading: true });

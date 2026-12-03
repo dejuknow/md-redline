@@ -59,6 +59,8 @@ import { TabBar } from './components/TabBar';
 import { FileExplorer, type ExplorerMemory } from './components/FileExplorer';
 import { FileOpener } from './components/FileOpener';
 import { AccessRequest } from './components/AccessRequest';
+import { LoadError } from './components/LoadError';
+import { nearestExistingFolder } from './lib/nearest-folder';
 import { NoFileOpen } from './components/NoFileOpen';
 import { DragHandles } from './components/DragHandles';
 import { RawView, type RawViewHandle } from './components/RawView';
@@ -373,6 +375,8 @@ export default function App() {
     reloadFile,
     readSettled,
     retryAllAccessDenied,
+    retryLoad,
+    activeTab,
   } = useTabs({ onSaveError, onExternalContent: onReloadedContent, onPathResolved });
   useEffect(() => {
     const open = new Set(tabs.map((t) => t.filePath));
@@ -711,6 +715,35 @@ export default function App() {
       setExplorerVisibleGuarded(true);
     },
     [setLeftPanelView, setExplorerVisibleGuarded, setExplorerDir],
+  );
+
+  /**
+   * Show folder on the load-error card. The file's folder may be gone with it
+   * (a deleted worktree), and opening the explorer on a dead folder shows only
+   * an error and remembers it for next time, so reveal the closest folder that
+   * still exists.
+   */
+  const showFolderSeqRef = useRef(0);
+  const revealNearestFolder = useCallback(
+    async (dir: string, filePath: string) => {
+      const seq = ++showFolderSeqRef.current;
+      const target = await nearestExistingFolder(dir, async (d) => {
+        try {
+          const res = await fetch(`/api/browse?dir=${encodeURIComponent(d)}`);
+          return res.status;
+        } catch {
+          return 0;
+        }
+      });
+      // A later click, or a move to another tab, makes this answer stale.
+      if (seq !== showFolderSeqRef.current || activeFilePathRef.current !== filePath) return;
+      if (!target) {
+        showToastRef.current?.('That folder is gone too.', 'error');
+        return;
+      }
+      revealDirInExplorer(target, target === dir ? filePath : undefined);
+    },
+    [revealDirInExplorer],
   );
 
   const setSidebarVisibleGuarded = useCallback(
@@ -4985,6 +5018,13 @@ export default function App() {
   // no dismiss. Those tabs keep their content and report through the toolbar.
   const showAccessRequest = errorKind === 'access-denied' && !rawMarkdown;
 
+  // Every other load failure on a tab that never loaded takes the page too (a
+  // red line over a blank sheet named no file and offered no way out). Gated on
+  // the tab never having loaded, not on empty content: an empty file that
+  // loaded, or a failed save, keeps its document and reports on the notice line.
+  const showLoadError =
+    errorKind === 'generic' && !!error && !!activeFilePath && !activeTab?.lastSaved;
+
   // If the card is still up after a completed grant, the folder the user picked
   // does not contain the file. See `sawGrant` above.
   useEffect(() => {
@@ -5519,10 +5559,12 @@ export default function App() {
                       error={error}
                       errorKind={errorKind}
                       accessRequestShown={showAccessRequest}
+                      loadErrorShown={showLoadError}
                       onTrustFolder={() => handleTrustFolder(accessDeniedDir)}
                       // A first load only: a reload keeps the document on
                       // screen, and a row appearing above it would shove it down.
-                      isLoading={firstLoadInProgress}
+                      // The load-error card says a retry is running itself.
+                      isLoading={firstLoadInProgress && !showLoadError}
                     />
                     <CardDraftNotice
                       setAside={setAsideCardDrafts}
@@ -5584,6 +5626,17 @@ export default function App() {
                             pending={trustFolderPending}
                             grantMissed={sawGrant}
                             onAllow={() => handleTrustFolder(accessDeniedDir)}
+                          />
+                        )}
+                        {showLoadError && activeFilePath && error && (
+                          <LoadError
+                            filePath={activeFilePath}
+                            error={error}
+                            homeDir={homeDir}
+                            pending={isLoading}
+                            onRetry={() => void retryLoad(activeFilePath)}
+                            onShowFolder={(dir) => void revealNearestFolder(dir, activeFilePath)}
+                            onClose={() => closeTab(activeFilePath)}
                           />
                         )}
                         {viewMode === 'raw' ? (
