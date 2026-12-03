@@ -80,11 +80,6 @@ const iconButtonClass = (pressed: boolean) =>
     pressed ? 'bg-tint text-content' : 'text-content-muted hover:text-content hover:bg-tint'
   }`;
 
-const segmentClass = (on: boolean) =>
-  `h-5 w-7 flex items-center justify-center rounded transition-colors ${
-    on ? 'bg-surface text-content shadow-sm' : 'text-content-muted hover:text-content'
-  }`;
-
 const menuItemClass =
   'w-full flex items-center gap-2 px-3 py-1.5 text-left text-[13px] text-content transition-colors hover:bg-tint disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent';
 
@@ -322,7 +317,7 @@ export function DocStrip({
       <button
         type="button"
         className={`relative h-6 flex items-center rounded-md transition-colors ${
-          narrow ? 'pl-2 pr-1.5 gap-1 text-[13px] font-medium' : 'w-7 justify-center'
+          narrow ? 'pl-2 pr-1.5 gap-1 text-[13px] font-medium' : 'pl-1.5 pr-1 gap-0.5'
         } ${
           viewMenuOpen
             ? 'bg-tint text-content'
@@ -332,7 +327,13 @@ export function DocStrip({
         }`}
         onClick={() => setViewMenuOpen((open) => !open)}
         aria-label="View options"
-        title={narrow ? 'View options' : 'Diff and copy'}
+        title={
+          narrow
+            ? 'View options'
+            : isRaw
+              ? 'Raw markdown. View, diff and copy'
+              : 'Rendered. View, diff and copy'
+        }
         aria-haspopup="menu"
         aria-expanded={viewMenuOpen}
       >
@@ -350,11 +351,18 @@ export function DocStrip({
             </svg>
           </>
         ) : (
-          <svg className="w-4 h-4" viewBox="0 0 16 16" fill="currentColor">
-            <circle cx="3.5" cy="8" r="1.3" />
-            <circle cx="8" cy="8" r="1.3" />
-            <circle cx="12.5" cy="8" r="1.3" />
-          </svg>
+          <>
+            {isRaw ? <RawIcon /> : <RenderedIcon />}
+            <svg
+              className="w-3 h-3"
+              viewBox="0 0 14 14"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth={1.4}
+            >
+              <path d="M3.5 5.5L7 9l3.5-3.5" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </>
         )}
         {diffPendingDot}
       </button>
@@ -364,7 +372,7 @@ export function DocStrip({
           aria-label="View options"
           className="absolute right-0 top-full z-50 mt-1 w-56 rounded-lg border border-border bg-surface shadow-lg py-1"
         >
-          {narrow && (
+          {
             <>
               <button
                 type="button"
@@ -400,7 +408,7 @@ export function DocStrip({
               </button>
               <div className="my-1 h-px bg-border-subtle" aria-hidden="true" />
             </>
-          )}
+          }
           <button
             type="button"
             role="menuitemcheckbox"
@@ -480,38 +488,6 @@ export function DocStrip({
               className="min-w-0 max-w-full flex flex-wrap items-center justify-end gap-1 pl-2"
               data-testid="panel-toolbar"
             >
-              {!narrow && (
-                <div
-                  role="group"
-                  aria-label="View"
-                  className="flex bg-surface-inset rounded-md p-0.5"
-                >
-                  <Tooltip text={renderedLabel}>
-                    <button
-                      type="button"
-                      className={segmentClass(!isRaw)}
-                      onClick={() => setView('rendered')}
-                      aria-label={renderedLabel}
-                      aria-pressed={!isRaw}
-                      title={renderedLabel}
-                    >
-                      <RenderedIcon />
-                    </button>
-                  </Tooltip>
-                  <Tooltip text={rawLabel}>
-                    <button
-                      type="button"
-                      className={segmentClass(isRaw)}
-                      onClick={() => setView('raw')}
-                      aria-label={rawLabel}
-                      aria-pressed={isRaw}
-                      title={rawLabel}
-                    >
-                      <RawIcon />
-                    </button>
-                  </Tooltip>
-                </div>
-              )}
               {narrow ? (
                 <>
                   {viewMenu}
@@ -528,28 +504,28 @@ export function DocStrip({
               where the view tools end. An empty cell doubles the row's gap
               (4px to 8px) so the two groups still read apart. */}
               <span aria-hidden="true" />
+              {comments}
+              {/* Beside Hand off: the two ways to give the document to your
+              agent. An icon with its count, so it costs the tabs little. */}
               {onCritique && (
                 <Tooltip text={critiqueTitle}>
                   <button
                     type="button"
                     data-triage-button
                     title={critiqueTitle}
+                    aria-label={critiqueTitle}
                     onClick={onCritique}
-                    className="h-6 flex items-center gap-1 pl-1.5 pr-2 rounded-md text-[13px] text-content-secondary transition-colors hover:text-content hover:bg-tint focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                    className="h-6 min-w-7 flex items-center justify-center gap-1 px-1.5 rounded-md text-[12px] text-content-muted transition-colors hover:text-content hover:bg-tint focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                   >
-                    <span className="block h-3.5 w-3.5 shrink-0 text-content-muted">
-                      {critiqueIcon}
-                    </span>
-                    Critique
+                    <span className="block h-4 w-4 shrink-0">{critiqueIcon}</span>
                     {critiqueCount !== undefined && critiqueCount > 0 && (
-                      <span data-triage-count className="tabular-nums text-content-muted">
+                      <span data-triage-count className="tabular-nums">
                         {critiqueCount}
                       </span>
                     )}
                   </button>
                 </Tooltip>
               )}
-              {comments}
               {handOff && <div className="ml-1 flex items-center">{handOff}</div>}
             </div>
           )}

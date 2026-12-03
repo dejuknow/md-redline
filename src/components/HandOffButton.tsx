@@ -36,6 +36,8 @@ interface Props {
   commentCounts: Map<string, number>;
   /** Resolves true when the handoff went out; the picker stays open otherwise. */
   onCopyAgentPrompt: (filePaths: string[]) => Promise<boolean> | void;
+  /** Where the other-files picker opens: below (the toolbar) or above (a row docked at the page's bottom). */
+  menuPlacement?: 'below' | 'above';
 }
 
 /**
@@ -57,7 +59,12 @@ interface Props {
  *   opt each one in — cross-project tabs are never assumed to belong to this
  *   review.
  */
-export function HandOffButton({ activeFilePath, commentCounts, onCopyAgentPrompt }: Props) {
+export function HandOffButton({
+  activeFilePath,
+  commentCounts,
+  onCopyAgentPrompt,
+  menuPlacement = 'below',
+}: Props) {
   const [open, setOpen] = useState(false);
   const [chevronHover, setChevronHover] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -189,7 +196,9 @@ export function HandOffButton({ activeFilePath, commentCounts, onCopyAgentPrompt
       )}
 
       {open && (
-        <div className="absolute right-0 top-full mt-1 z-50 bg-surface border border-border rounded-lg shadow-lg py-1.5 min-w-[240px]">
+        <div
+          className={`absolute right-0 ${menuPlacement === 'above' ? 'bottom-full mb-1' : 'top-full mt-1'} z-50 bg-surface border border-border rounded-lg shadow-lg py-1.5 min-w-[240px]`}
+        >
           {filesWithComments.map(({ path, count }) => {
             const isSelected = selected.has(path);
             const isActive = path === activeFilePath;

@@ -156,6 +156,7 @@ import {
 import { applySpotlight, clearSpotlight, sectionLabel } from './lib/focus-spotlight';
 import { paintCites } from './lib/cite-highlights';
 import { ReviewBanner, type ShownReview } from './components/ReviewBanner';
+import { NextStepRow } from './components/NextStepRow';
 import { stripReviewParamFromUrl } from './lib/review-url';
 import { loadActiveTab, pickActiveTab, saveActiveTab } from './lib/active-tab';
 import { selectAgentAsks } from './lib/agent-asks';
@@ -2566,12 +2567,32 @@ export default function App() {
     () => resumableIds(comments, liveDeckIds).length,
     [comments, liveDeckIds],
   );
+  // Prototype: Critique and Hand off in a row docked at the page's bottom
+  // instead of the tab strip. Switched from the command palette.
+  const [nextStepRow, setNextStepRow] = useState(() => {
+    try {
+      return localStorage.getItem('mdr-proto-next-step-row') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const toggleNextStepRow = useCallback(() => {
+    setNextStepRow((on) => {
+      try {
+        localStorage.setItem('mdr-proto-next-step-row', on ? '0' : '1');
+      } catch {
+        // A session-only switch is fine for a prototype.
+      }
+      return !on;
+    });
+  }, []);
   const critiqueButton = useMemo(() => {
     if (activeDeckAvailable && activeSession) {
       const deck = pendingDecks.get(activeSession.id);
       const n = deck?.ids.length ?? 0;
       return {
         title: `Open the critique waiting for you (${n} decision${n === 1 ? '' : 's'})`,
+        label: `Open critique · ${n}`,
         count: n,
         run: () => requestEnterFocusDeck(activeSession.id),
       };
@@ -2579,11 +2600,12 @@ export default function App() {
     if (activeFilePath && resumeStartId !== undefined) {
       return {
         title: `Resume ${resumableCount} decision${resumableCount === 1 ? '' : 's'} left for later`,
+        label: `Resume critique · ${resumableCount}`,
         count: resumableCount,
         run: () => openResumedDeck(activeFilePath, resumeStartId),
       };
     }
-    return { title: undefined, count: undefined, run: handleTriage };
+    return { title: undefined, label: 'Critique', count: undefined, run: handleTriage };
   }, [
     activeDeckAvailable,
     activeSession,
@@ -5503,6 +5525,14 @@ export default function App() {
         section: 'View',
         onExecute: () => toggleFocusMode(),
       },
+      {
+        id: 'proto-next-step-row',
+        label: nextStepRow
+          ? 'Prototype: Critique and Hand off back in the toolbar'
+          : 'Prototype: Critique and Hand off at the page bottom',
+        section: 'View',
+        onExecute: toggleNextStepRow,
+      },
       ...(activeFilePath && settings.enableFocus
         ? [
             {
@@ -5690,6 +5720,8 @@ export default function App() {
     requestReviewAndSend,
     resumeStartId,
     openResumedDeck,
+    nextStepRow,
+    toggleNextStepRow,
   ]);
 
   const fileCommands = useMemo((): Command[] => {
@@ -6427,7 +6459,7 @@ export default function App() {
                 <DocStrip
                   hasDocument={!!activeFilePath}
                   onCritique={
-                    activeFilePath && settings.enableFocus && !focusDeckOpen
+                    activeFilePath && settings.enableFocus && !focusDeckOpen && !nextStepRow
                       ? critiqueButton.run
                       : undefined
                   }
@@ -6500,7 +6532,7 @@ export default function App() {
                   }
                   handOff={
                     // Steps aside while a user review owns sending (reviewOwnsSending).
-                    activeFilePath && !reviewOwnsSending ? (
+                    activeFilePath && !reviewOwnsSending && !nextStepRow ? (
                       <HandOffButton
                         activeFilePath={activeFilePath}
                         commentCounts={handoffCountsOutsideReviews}
@@ -6963,6 +6995,26 @@ export default function App() {
                       </div>
                     </div>
                   </div>
+                  {nextStepRow &&
+                    activeFilePath &&
+                    !reviewOwnsSending &&
+                    !focusDeckOpen &&
+                    shownReviewSessions.length === 0 && (
+                      <NextStepRow
+                        commentCount={handoffCountsOutsideReviews.get(activeFilePath) ?? 0}
+                        onCritique={settings.enableFocus ? critiqueButton.run : undefined}
+                        critiqueLabel={critiqueButton.label}
+                        critiqueTitle={critiqueButton.title}
+                        handOff={
+                          <HandOffButton
+                            activeFilePath={activeFilePath}
+                            commentCounts={handoffCountsOutsideReviews}
+                            onCopyAgentPrompt={handleHandoff}
+                            menuPlacement="above"
+                          />
+                        }
+                      />
+                    )}
                   {/* The review row, docked along the page's bottom edge (see ReviewBand). */}
                   {shownReviewSessions.length > 0 && (
                     <ReviewBand
