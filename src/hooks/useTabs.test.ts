@@ -1403,3 +1403,72 @@ describe('useTabs: moveTab', () => {
     expect(result.current.tabs.map((t) => t.filePath)).toEqual(['/b.md', '/c.md', '/a.md']);
   });
 });
+
+describe('useTabs: retrying a tab that never loaded', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const notFound = () =>
+    ({
+      ok: false,
+      status: 404,
+      text: async () => JSON.stringify({ error: 'File not found or not readable' }),
+    }) as unknown as Response;
+  const found = (path: string) =>
+    ({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ path, content: '# back\n', mtime: 1 }),
+    }) as unknown as Response;
+
+  it('keeps the error up while the retry runs, and clears it once the file loads', async () => {
+    let release!: (res: Response) => void;
+    const held = new Promise<Response>((resolve) => (release = resolve));
+    const fetchMock = vi.fn().mockResolvedValueOnce(notFound()).mockReturnValueOnce(held);
+    vi.stubGlobal('fetch', fetchMock);
+    const { result } = renderHook(() => useTabs());
+
+    await act(async () => {
+      await result.current.openTab('/notes/gone.md');
+    });
+    expect(result.current.errorKind).toBe('generic');
+
+    let retry!: Promise<void>;
+    act(() => {
+      retry = result.current.retryLoad('/notes/gone.md');
+    });
+    expect(result.current.isLoading).toBe(true);
+    expect(result.current.error).toBe('File not found or not readable');
+    expect(result.current.errorKind).toBe('generic');
+
+    await act(async () => {
+      release(found('/notes/gone.md'));
+      await retry;
+    });
+    expect(result.current.error).toBeNull();
+    expect(result.current.errorKind).toBeNull();
+    expect(result.current.rawMarkdown).toBe('# back\n');
+  });
+
+  it('re-keys the tab when the retry answers under another path', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValueOnce(notFound()).mockResolvedValueOnce(found('/real/gone.md')),
+    );
+    const onPathResolved = vi.fn();
+    const { result } = renderHook(() => useTabs({ onPathResolved }));
+
+    await act(async () => {
+      await result.current.openTab('/link/gone.md');
+    });
+    // Reload file on a tab that never loaded takes the same first-load path.
+    await act(async () => {
+      await result.current.reloadFile();
+    });
+
+    expect(onPathResolved).toHaveBeenCalledWith('/link/gone.md', '/real/gone.md');
+    expect(result.current.activeFilePath).toBe('/real/gone.md');
+    expect(result.current.tabs.map((t) => t.filePath)).toEqual(['/real/gone.md']);
+  });
+});

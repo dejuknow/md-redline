@@ -470,6 +470,8 @@ export const RenderedDiffView = forwardRef<RenderedDiffViewHandle, Props>(functi
   return (
     <div
       ref={containerRef}
+      // The code copy button skips blocks in here: their text mixes both sides.
+      data-diff-view
       // Local links behave as in the rendered view: a markdown link opens the
       // file, any other file is revealed (a menu on a remote page), and the
       // app never navigates to the path.

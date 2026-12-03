@@ -133,6 +133,28 @@ describe('copyText', () => {
     expect(document.querySelector('textarea')).toBeNull();
   });
 
+  it('puts the reader’s selection back after the fallback', async () => {
+    vi.stubGlobal('navigator', {});
+    const p = document.createElement('p');
+    p.textContent = 'the selected words';
+    document.body.appendChild(p);
+    const range = document.createRange();
+    range.setStart(p.firstChild!, 4);
+    range.setEnd(p.firstChild!, 12);
+    document.getSelection()!.removeAllRanges();
+    document.getSelection()!.addRange(range);
+    // A browser's textarea.select() takes the document selection; jsdom's
+    // does not, so the copy stands in for it.
+    execCommand.mockImplementation(() => {
+      document.getSelection()!.selectAllChildren(document.querySelector('textarea')!);
+      return true;
+    });
+
+    expect(await copyText('a path')).toBe(true);
+    expect(document.getSelection()!.toString()).toBe('selected');
+    p.remove();
+  });
+
   it('resolves false when both routes fail, leaving no textarea', async () => {
     vi.stubGlobal('navigator', { clipboard: { writeText: () => Promise.reject(new Error('no')) } });
     execCommand.mockReturnValue(false);

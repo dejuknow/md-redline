@@ -481,25 +481,34 @@ test.describe('Review band and window chrome', () => {
         timeout: 10_000,
       });
 
-      // A second file that fails to load with a long message, which the
-      // page shows as a notice while that tab is active.
+      // A second file whose reload fails with a long message. It keeps its
+      // document, so the page reports the error on the notice line.
       const broken = OVERFLOW_FIXTURES[1];
+      await page.locator('button[title="Open file"]').click();
+      await page.getByPlaceholder('File path or name...').fill(broken);
+      await page.getByPlaceholder('File path or name...').press('Enter');
+      await expect(page.getByRole('heading', { name: 'Overflow Tab 2' })).toBeVisible({
+        timeout: 5_000,
+      });
       const longError = `Failed to load file: ${'the disk refused the read again '.repeat(8)}`;
       await page.route(
         (url) => url.pathname === '/api/file' && url.searchParams.get('path') === broken,
         (route) =>
-          route.fulfill({
-            status: 500,
-            contentType: 'application/json',
-            body: JSON.stringify({ error: longError }),
-          }),
+          route.request().method() === 'GET'
+            ? route.fulfill({
+                status: 500,
+                contentType: 'application/json',
+                body: JSON.stringify({ error: longError }),
+              })
+            : route.fallback(),
       );
-      await page.locator('button[title="Open file"]').click();
-      await page.getByPlaceholder('File path or name...').fill(broken);
-      await page.getByPlaceholder('File path or name...').press('Enter');
+      await page.keyboard.press(withMod('k'));
+      await page.getByPlaceholder('Type a command...').fill('Reload file');
+      await page.keyboard.press('Enter');
       await expect(page.locator('[data-page-notices]')).toBeVisible({
         timeout: 5_000,
       });
+      await expect(page.getByTestId('load-error')).toHaveCount(0);
       await expect(banner.getByRole('button', { name: /awaiting your reply/ })).toBeVisible();
 
       await page.keyboard.press(withMod('.'));

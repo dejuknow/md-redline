@@ -44,6 +44,8 @@ export default defineConfig({
         'copy-as-markdown.spec.ts',
         'highlight-seam.spec.ts',
         'handoff-clipboard.spec.ts',
+        // The code block copy button: a clipboard write beside a live selection.
+        'code-copy.spec.ts',
         // Tab dragging: the desktop app draws its strip in WebKit.
         'tab-reorder.spec.ts',
         // Comment drafts: set aside on a new selection, kept across reloads.

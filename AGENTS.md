@@ -90,6 +90,7 @@ An optional MCP stdio server lets AI agents request human review and wait for fe
 - `src/components/DocStrip.tsx`: the document panel's tab row: tabs on the left; on the right the view switch, find, the View options menu (diff, copy), the comments button and Hand off
 - `src/components/DiffBar.tsx`: row under the tab strip with the change count, Show/Hide diff, diff reference label, prev/next change and Mark reviewed
 - `src/components/AccessRequest.tsx`: the folder-permission ask shown when a path is outside the allowed roots
+- `src/components/LoadError.tsx`: the card that takes the page when a file failed its first load for any reason but permission (missing, too large, a server error), with Try again, Show folder and Close tab
 - `src/components/NoFileOpen.tsx`: what the page shows with no file open (the app logo, an Open file button with its shortcut, Command palette and Keyboard shortcuts buttons with theirs, the five most recent files as borderless two-line rows: name, folder underneath, and when it was opened on the right (`timeAgo` for the last week, then a short date), which gives way to a remove × on hover or focus; a Clear link on the Recent label row); with no file open the strip also drops its document controls (`DocStrip`'s `hasDocument`)
 - `src/components/FileOpener.tsx`: the `Cmd+O` opener: a System file picker row, then recent files filtered by name or path (most recent first). A typed path (`/`, `~/`, `./`, `../`, a drive letter or a UNC prefix) opens directly on Enter. Otherwise every edit to the query re-selects: the first matching recent file when there is one, so Enter opens it, or the System file picker row when the query is empty or matches nothing. Arrow keys and the mouse move selection until the next edit. Each recent row has a remove ×, shown on the selected or hovered row, that keeps focus in the input; the Recent label row has Clear (hidden while a query filters the list) and the opener closes when it is used
 - `src/components/Tooltip.tsx`: portal-based tooltip with snappy delay + scrubbing grace period
@@ -1342,7 +1343,9 @@ There is no status bar. What the page cannot say for itself goes in
 `PageNotice.tsx` (`[data-page-notices]`), a 32px line at the top of the page
 card, above the diff bar, rendered only when it has something to say:
 
-- load errors, in `text-danger`, truncating with the full text in `title`;
+- load errors on a tab that kept its content through a failed reload, in
+  `text-danger`, truncating with the full text in `title`. A tab with nothing
+  loaded gets the load-error card instead (`loadErrorShown`), see below;
 - the lost-access notice with its compact Allow button
   (`toolbar-allow-access`), shown exactly when
   `errorKind === 'access-denied' && !accessRequestShown`;
@@ -1363,6 +1366,34 @@ persistent hint for either: a bare key cap in the sidebar footer read as the
 gear's shortcut. Shortcuts is also in the command palette, on `?`, and at the
 foot of the Settings dialog's section list (`settings-open-shortcuts`, styled
 like the section links).
+
+### Load-error card
+
+A file that fails its first load (`errorKind === 'generic' && error` on a tab
+that never loaded, `showLoadError` in App) gets `LoadError.tsx`
+(`data-testid="load-error"`) over the sheet, built like the permission card
+below: the same `absolute inset-0` overlay, so the viewer stays mounted behind
+it. A red line over a blank sheet was what this replaced; it named no file and
+offered no way out. The card names the file and its path, and swaps the
+server's `File not found or not readable` for "It may have been moved, renamed
+or deleted."; any other error shows as worded. Actions: **Try again**
+(`retryLoad`), **Show folder** and **Close tab**.
+
+- The gate is "never loaded" (`!activeTab.lastSaved`), not empty content: an
+  empty file that loaded, or a failed save, keeps its document and reports on
+  the page notice.
+- `retryLoad` (and `reloadFile` on a tab that never loaded, so the Reload file
+  command and the focus catch-up too) refetches through the first-load path
+  (`refetchTab` in useTabs), which re-keys the tab if the server answers under
+  another canonical path. It keeps the error set while it runs, so the card
+  stays up with "Trying again…" instead of blinking out. The access-denied
+  retry shares `refetchTab` but clears the error first.
+- **Show folder** walks up from the file's folder (`nearestExistingFolder`,
+  probing `/api/browse`) past 404s and 400s, since a deleted worktree takes the
+  file's folder with it, and reveals the first that opens. A 403 (the walk left
+  a deleted trusted root), a server error or no answer opens nothing and toasts
+  instead, so the explorer never opens on, and remembers, a folder that only
+  shows an error. A later click or a tab switch drops a walk still running.
 
 ### Folder permission requests
 
@@ -3215,6 +3246,33 @@ readers `rewriteAnchor` writes each local link's href as written into
 keeps `aria-*`), and drops any `aria-description` the document wrote on any
 link, which could name a destination other than the real one.
 
+### Code block copy button
+
+`CodeCopyButton` (`src/components/CodeCopyButton.tsx`) puts a copy button in
+the top-right corner of the code block under the pointer. It is one button for
+the whole document, portaled to `document.body` with fixed positioning, not a
+button inside each block: the viewer rebuilds its HTML on every highlight pass
+and comment anchors are text offsets into it, so a button in the block would
+add text to what selections and anchors count. Like the link bubble it listens
+on the prose column (`proseRef`). A block qualifies when it is a `pre` with a
+direct `code` child outside `[data-diff-view]` (the rendered diff's root, whose
+text mixes both sides); mermaid blocks are already diagrams by then, and
+inline code is no `pre`. `codeBlockText` copies the `code` element's text,
+which comment highlights wrap without adding to, minus the renderer's trailing
+newline, through `copyText` (whose textarea fallback puts the reader's
+selection back afterwards). The button follows the block on scroll, resize and
+DOM changes, and stays pinned `PINNED_TOP` below the scroller's top, clear of
+the section breadcrumb, while a tall block's top is scrolled away. When the
+viewer rebuilds its HTML under a still pointer, it moves to the block now under
+that point (`elementsFromPoint`) instead of vanishing. It hides when the
+pointer leaves both the block and the button (after `HIDE_DELAY_MS`), and for
+the length of a drag: a mouse down in the prose hides it and a hover with a
+button held is ignored, since a selection released over it would end outside
+the document and open no composer. It carries `data-preserve-selection` and
+prevents default on mouse down, so a click keeps the reader's selection and its
+comment pill. It says "Copied" (or "Copy failed") for `FEEDBACK_MS`. Hover
+only: keyboard users have no way to reach it yet.
+
 ### Back and Forward
 
 `useNavHistory` (`src/hooks/useNavHistory.ts`, over the pure model in
@@ -4074,7 +4132,22 @@ Keep them when restyling or refactoring:
 - `--window-inset-top`: a CSS variable a desktop shell sets when its window
   controls sit over the collapsed rail's top; the rail's top padding adds it,
   pushing its icons below the controls. (There is no `data-sidebar-logo` any
-  more: the rail has no logo.)
+  more: the rail has no logo.) The macOS shell no longer sets it; it uses
+  `--window-rail-top` instead.
+- `--window-rail-top`: a CSS variable a desktop shell sets on `data-app-root`
+  to start the whole collapsed rail that far down, so its window controls sit
+  on the bare frame instead of the rail's corner. Collapsing drops the rail at
+  once; opening the sidebar starts raising the panel 150ms into its 200ms
+  widening (a 120ms slide), when even the narrowest panel holds the controls
+  at the smallest zoom. The open panel ignores it.
+- `data-sidebar-opening`: on the sidebar container for 400ms after the
+  collapsed rail opens into the panel (not when leaving focus mode, which
+  restores the panel at full width with no animation). The macOS shell keys
+  the tab strip's delayed inset on it.
+- `--doc-strip-height`: published by `DocStrip` on `data-app-root`, the tab
+  strip's rendered height (one row, or more once it wraps). The macOS shell
+  sets `--window-rail-top` to it, which lines the collapsed rail up with the
+  page's top edge.
 - `window.__mdrOpenTarget({ file } | { files } | { dir } | { review })`: set
   by `App.tsx` while mounted, for opens that arrive while the page is loaded.
   A file opens as a tab on top of the open ones (the explorer moves to its
@@ -4898,8 +4971,12 @@ nothing builds or tests it there yet.
   below a gutter, so the lights sit in their upper half (about 4pt above
   center at 150%, 13pt at 200%). The insets are computed from the gutter.
   It also sets the
-  app's `--window-inset-left` / `--window-inset-top` hooks for the open
-  sidebar, the collapsed rail plus tab strip, and focus mode, drops them in
+  app's `--window-inset-left` hook for the open sidebar, the tab strip beside
+  the collapsed rail, and focus mode, and `--window-rail-top` (from
+  `--doc-strip-height`) so the collapsed rail starts level with the page,
+  below the lights. While the sidebar opens from the rail
+  (`data-sidebar-opening`), the strip keeps its inset for 150ms, until the
+  widening panel has pushed it past the lights. It drops them in
   native full screen, and makes the top 44px drag the window (double-click
   zooms) outside interactive elements. The `window-drag` capability grants the
   loopback UI only start-dragging and toggle-maximize.

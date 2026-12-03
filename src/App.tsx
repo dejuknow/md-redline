@@ -72,6 +72,8 @@ import { TabBar } from './components/TabBar';
 import { FileExplorer, type ExplorerMemory } from './components/FileExplorer';
 import { FileOpener } from './components/FileOpener';
 import { AccessRequest } from './components/AccessRequest';
+import { LoadError } from './components/LoadError';
+import { nearestExistingFolder } from './lib/nearest-folder';
 import { NoFileOpen } from './components/NoFileOpen';
 import { DragHandles } from './components/DragHandles';
 import { RawView, type RawViewHandle } from './components/RawView';
@@ -163,6 +165,7 @@ import { getPrimaryModifierLabel, isLocalPage } from './lib/platform';
 import { CommentsDrawer } from './components/CommentsDrawer';
 import { useMarginLayout, type ComposerSlotRequest } from './hooks/useMarginLayout';
 import { LinkDestinationBubble } from './components/LinkDestinationBubble';
+import { CodeCopyButton } from './components/CodeCopyButton';
 import { DensityStrip } from './components/DensityStrip';
 import { useCommentTicks } from './hooks/useCommentTicks';
 import { SectionBreadcrumb } from './components/SectionBreadcrumb';
@@ -444,6 +447,8 @@ export default function App() {
     reloadFile,
     readSettled,
     retryAllAccessDenied,
+    retryLoad,
+    activeTab,
   } = useTabs({ onSaveError, onExternalContent: onReloadedContent, onPathResolved });
   useEffect(() => {
     const open = new Set(tabs.map((t) => t.filePath));
@@ -706,6 +711,29 @@ export default function App() {
   } = usePaneLayout();
 
   const [focusMode, setFocusMode] = useState(false);
+  // True from the render where the collapsed rail opens into the panel until
+  // its width animation is over. Leaving focus mode restores an open panel at
+  // full width with no animation, so that does not count. A desktop shell
+  // keys timings on it (data-sidebar-opening).
+  const [sidebarOpening, setSidebarOpening] = useState(false);
+  const [prevSidebarLayout, setPrevSidebarLayout] = useState({ explorerVisible, focusMode });
+  if (
+    prevSidebarLayout.explorerVisible !== explorerVisible ||
+    prevSidebarLayout.focusMode !== focusMode
+  ) {
+    setPrevSidebarLayout({ explorerVisible, focusMode });
+    setSidebarOpening(
+      explorerVisible &&
+        !prevSidebarLayout.explorerVisible &&
+        !focusMode &&
+        !prevSidebarLayout.focusMode,
+    );
+  }
+  useEffect(() => {
+    if (!sidebarOpening) return;
+    const timer = window.setTimeout(() => setSidebarOpening(false), 400);
+    return () => window.clearTimeout(timer);
+  }, [sidebarOpening]);
   const focusSnapshotRef = useRef<{ explorerVisible: boolean; sidebarVisible: boolean } | null>(
     null,
   );
@@ -832,6 +860,35 @@ export default function App() {
       setExplorerVisibleGuarded(true);
     },
     [setLeftPanelView, setExplorerVisibleGuarded, setExplorerDir],
+  );
+
+  /**
+   * Show folder on the load-error card. The file's folder may be gone with it
+   * (a deleted worktree), and opening the explorer on a dead folder shows only
+   * an error and remembers it for next time, so reveal the closest folder that
+   * still exists.
+   */
+  const showFolderSeqRef = useRef(0);
+  const revealNearestFolder = useCallback(
+    async (dir: string, filePath: string) => {
+      const seq = ++showFolderSeqRef.current;
+      const target = await nearestExistingFolder(dir, async (d) => {
+        try {
+          const res = await fetch(`/api/browse?dir=${encodeURIComponent(d)}`);
+          return res.status;
+        } catch {
+          return 0;
+        }
+      });
+      // A later click, or a move to another tab, makes this answer stale.
+      if (seq !== showFolderSeqRef.current || activeFilePathRef.current !== filePath) return;
+      if (!target) {
+        showToastRef.current?.('That folder is gone too.', 'error');
+        return;
+      }
+      revealDirInExplorer(target, target === dir ? filePath : undefined);
+    },
+    [revealDirInExplorer],
   );
 
   const setSidebarVisibleGuarded = useCallback(
@@ -5917,6 +5974,13 @@ export default function App() {
   // no dismiss. Those tabs keep their content and report through the toolbar.
   const showAccessRequest = errorKind === 'access-denied' && !rawMarkdown;
 
+  // Every other load failure on a tab that never loaded takes the page too (a
+  // red line over a blank sheet named no file and offered no way out). Gated on
+  // the tab never having loaded, not on empty content: an empty file that
+  // loaded, or a failed save, keeps its document and reports on the notice line.
+  const showLoadError =
+    errorKind === 'generic' && !!error && !!activeFilePath && !activeTab?.lastSaved;
+
   // If the card is still up after a completed grant, the folder the user picked
   // does not contain the file. See `sawGrant` above.
   useEffect(() => {
@@ -6081,8 +6145,23 @@ export default function App() {
             <div
               className={`relative rounded-[10px] outline outline-1 outline-border -outline-offset-1 bg-surface-secondary shrink-0 overflow-hidden ${
                 explorerVisible ? '' : 'mr-2'
-              } ${isDragging ? '' : 'transition-[width] duration-200 ease-in-out'}`}
-              style={{ width: explorerVisible ? explorerWidth : 40 }}
+              }`}
+              data-sidebar-opening={sidebarOpening || undefined}
+              style={{
+                width: explorerVisible ? explorerWidth : 40,
+                // A desktop shell whose window controls sit over this corner
+                // sets --window-rail-top to start the collapsed rail lower,
+                // level with the page. Collapsing drops it at once, before
+                // the width shrinks under the controls; opening raises it
+                // 150ms into the 200ms widening, when even the narrowest
+                // panel holds them at the smallest zoom.
+                marginTop: explorerVisible ? 0 : 'var(--window-rail-top, 0px)',
+                transition: isDragging
+                  ? undefined
+                  : explorerVisible
+                    ? 'width 200ms ease-in-out, margin-top 120ms ease-out 150ms'
+                    : 'width 200ms ease-in-out',
+              }}
             >
               {/* Expanded panel. Fixed width so its content clips during the
                   width animation instead of reflowing. Mounted only while
@@ -6255,7 +6334,9 @@ export default function App() {
                   // first icon sits on the 34px row the panel's Explorer and
                   // Outline switch (and the strip's top row) share, and no logo. A desktop
                   // shell whose window controls sit over this corner sets
-                  // --window-inset-top to push the icons below them.
+                  // --window-inset-top to push the icons below them, or
+                  // --window-rail-top (on the container above) to start the
+                  // whole rail below them.
                   style={{ paddingTop: 'calc(var(--window-inset-top, 0px) + 5px)' }}
                 >
                   <IconButton
@@ -6445,10 +6526,12 @@ export default function App() {
                       error={error}
                       errorKind={errorKind}
                       accessRequestShown={showAccessRequest}
+                      loadErrorShown={showLoadError}
                       onTrustFolder={() => handleTrustFolder(accessDeniedDir)}
                       // A first load only: a reload keeps the document on
                       // screen, and a row appearing above it would shove it down.
-                      isLoading={firstLoadInProgress}
+                      // The load-error card says a retry is running itself.
+                      isLoading={firstLoadInProgress && !showLoadError}
                     />
                     <CardDraftNotice
                       setAside={setAsideCardDrafts}
@@ -6609,6 +6692,17 @@ export default function App() {
                               pending={trustFolderPending}
                               grantMissed={sawGrant}
                               onAllow={() => handleTrustFolder(accessDeniedDir)}
+                            />
+                          )}
+                          {showLoadError && activeFilePath && error && (
+                            <LoadError
+                              filePath={activeFilePath}
+                              error={error}
+                              homeDir={homeDir}
+                              pending={isLoading}
+                              onRetry={() => void retryLoad(activeFilePath)}
+                              onShowFolder={(dir) => void revealNearestFolder(dir, activeFilePath)}
+                              onClose={() => closeTab(activeFilePath)}
                             />
                           )}
                           {viewMode === 'raw' ? (
@@ -6847,6 +6941,7 @@ export default function App() {
                               </div>
                               <DensityStrip ticks={commentTicks} onJump={handleDensityJump} />
                               <LinkDestinationBubble containerRef={proseRef} homeDir={homeDir} />
+                              <CodeCopyButton containerRef={proseRef} />
                             </div>
                           )}
                           {/* Inside the body, so it floats below the diff bar when

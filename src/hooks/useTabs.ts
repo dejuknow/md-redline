@@ -919,9 +919,68 @@ export function useTabs(options?: {
     [],
   );
 
+  /**
+   * Fetches a tab again through the first-load path, so a server answer under a
+   * different canonical path re-keys the tab the way opening it does. Unlike
+   * `reloadFile`, which is for a document already on screen.
+   *
+   * `keepError` leaves the current error up while the request runs, so a
+   * surface reporting it (the load-error card) stays put instead of blinking
+   * out and back on a retry that fails again.
+   */
+  const refetchTab = useCallback(
+    async (path: string, { keepError }: { keepError: boolean }) => {
+      const requestId = startLoadRequest(path);
+      abortControllersRef.current.get(path)?.abort();
+      const controller = new AbortController();
+      abortControllersRef.current.set(path, controller);
+      updateTab(
+        path,
+        keepError ? { isLoading: true } : { isLoading: true, error: null, errorKind: null },
+      );
+      try {
+        const res = await fetch(`/api/file?path=${encodeURIComponent(path)}`, {
+          signal: controller.signal,
+        });
+        const data = await readJsonResponse<FileResponse>(res);
+        if (!res.ok || !data) {
+          throw new Error(getApiErrorMessage(res, data, 'Failed to load file'));
+        }
+        if (!isCurrentLoadRequest(path, requestId)) return;
+        const kept = applyLoadedResponse(path, data.path, data.content);
+        if (!kept && data.mtime != null) updateTab(data.path, { mtime: data.mtime });
+        finishLoadRequest(path, requestId);
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        if (!isCurrentLoadRequest(path, requestId)) return;
+        const errorKind: TabState['errorKind'] = isAccessDeniedError(err)
+          ? 'access-denied'
+          : 'generic';
+        updateTab(path, {
+          isLoading: false,
+          error: err instanceof Error ? err.message : 'Failed to load file',
+          errorKind,
+        });
+        finishLoadRequest(path, requestId);
+      } finally {
+        if (abortControllersRef.current.get(path) === controller) {
+          abortControllersRef.current.delete(path);
+        }
+      }
+    },
+    [applyLoadedResponse, finishLoadRequest, isCurrentLoadRequest, startLoadRequest, updateTab],
+  );
+
   const reloadFile = useCallback(async () => {
     if (!activeFilePath) return;
     const path = activeFilePath;
+    // A tab that never loaded has no document to keep on screen. Retry it as a
+    // first load instead: that re-keys it if the server answers under another
+    // path, and keeps its error card up rather than blanking the page.
+    if (!tabDataRef.current.get(path)?.lastSaved) {
+      await refetchTab(path, { keepError: true });
+      return;
+    }
     try {
       const read = await readSettled(path, {
         onRead: () => updateTab(path, { isLoading: true, error: null }),
@@ -958,51 +1017,21 @@ export function useTabs(options?: {
         errorKind: isAccessDeniedError(err) ? 'access-denied' : 'generic',
       });
     }
-  }, [activeFilePath, updateTab, readSettled]);
+  }, [activeFilePath, updateTab, readSettled, refetchTab]);
 
   const retryAllAccessDenied = useCallback(async () => {
-    const paths = findAccessDeniedTabs(tabDataRef.current);
-    for (const path of paths) {
-      // Clear the error so the tab re-enters the loading state, then re-fetch
-      // via the same code path used by openTab. We avoid calling openTab
-      // directly because it short-circuits when the tab already exists; we
-      // want to force a refetch.
-      const requestId = startLoadRequest(path);
-      abortControllersRef.current.get(path)?.abort();
-      const controller = new AbortController();
-      abortControllersRef.current.set(path, controller);
-      updateTab(path, { isLoading: true, error: null, errorKind: null });
-      try {
-        const res = await fetch(`/api/file?path=${encodeURIComponent(path)}`, {
-          signal: controller.signal,
-        });
-        const data = await readJsonResponse<FileResponse>(res);
-        if (!res.ok || !data) {
-          throw new Error(getApiErrorMessage(res, data, 'Failed to load file'));
-        }
-        if (!isCurrentLoadRequest(path, requestId)) continue;
-        const kept = applyLoadedResponse(path, data.path, data.content);
-        if (!kept && data.mtime != null) updateTab(data.path, { mtime: data.mtime });
-        finishLoadRequest(path, requestId);
-      } catch (err) {
-        if (err instanceof DOMException && err.name === 'AbortError') continue;
-        if (!isCurrentLoadRequest(path, requestId)) continue;
-        const errorKind: TabState['errorKind'] = isAccessDeniedError(err)
-          ? 'access-denied'
-          : 'generic';
-        updateTab(path, {
-          isLoading: false,
-          error: err instanceof Error ? err.message : 'Failed to load file',
-          errorKind,
-        });
-        finishLoadRequest(path, requestId);
-      } finally {
-        if (abortControllersRef.current.get(path) === controller) {
-          abortControllersRef.current.delete(path);
-        }
-      }
+    // Clear the error so each tab re-enters the loading state. Not through
+    // openTab, which short-circuits when the tab already exists.
+    for (const path of findAccessDeniedTabs(tabDataRef.current)) {
+      await refetchTab(path, { keepError: false });
     }
-  }, [applyLoadedResponse, finishLoadRequest, isCurrentLoadRequest, startLoadRequest, updateTab]);
+  }, [refetchTab]);
+
+  /** Try a tab whose first load failed again, keeping its error up meanwhile. */
+  const retryLoad = useCallback(
+    (path: string) => refetchTab(path, { keepError: true }),
+    [refetchTab],
+  );
 
   return {
     tabs,
@@ -1037,5 +1066,6 @@ export function useTabs(options?: {
     reloadFile,
     readSettled,
     retryAllAccessDenied,
+    retryLoad,
   };
 }
