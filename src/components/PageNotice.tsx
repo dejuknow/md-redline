@@ -14,6 +14,12 @@ export interface PageNoticeProps {
    * its content through a failed reload.
    */
   accessRequestShown: boolean;
+  /**
+   * True when the document area is showing the load-error card, which owns a
+   * failed first load. The notice then keeps quiet about the error; it still
+   * reports one on a tab that kept its content through a failed reload.
+   */
+  loadErrorShown?: boolean;
   onTrustFolder(): void;
   isLoading: boolean;
 }
@@ -27,6 +33,7 @@ export function PageNotice({
   error,
   errorKind,
   accessRequestShown,
+  loadErrorShown = false,
   onTrustFolder,
   isLoading,
 }: PageNoticeProps) {
@@ -41,7 +48,7 @@ export function PageNotice({
   }, [isLoading]);
 
   const showLostAccess = errorKind === 'access-denied' && !accessRequestShown;
-  const genericError = errorKind !== 'access-denied' ? error : null;
+  const genericError = errorKind !== 'access-denied' && !loadErrorShown ? error : null;
   const showLoading = isLoading && loadingIsSlow;
   const hasNotice = showLostAccess || !!genericError || showLoading;
 

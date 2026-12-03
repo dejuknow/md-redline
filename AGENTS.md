@@ -90,6 +90,7 @@ An optional MCP stdio server lets AI agents request human review and wait for fe
 - `src/components/DocStrip.tsx`: the document panel's tab row: tabs on the left; on the right the view switch, find, the View options menu (diff, copy), the comments button and Hand off
 - `src/components/DiffBar.tsx`: row under the tab strip with the change count, Show/Hide diff, diff reference label, prev/next change and Mark reviewed
 - `src/components/AccessRequest.tsx`: the folder-permission ask shown when a path is outside the allowed roots
+- `src/components/LoadError.tsx`: the card that takes the page when a file failed its first load for any reason but permission (missing, too large, a server error), with Try again, Show folder and Close tab
 - `src/components/NoFileOpen.tsx`: what the page shows with no file open (the app logo, an Open file button with its shortcut, Command palette and Keyboard shortcuts buttons with theirs, the five most recent files as borderless two-line rows: name, folder underneath, and when it was opened on the right (`timeAgo` for the last week, then a short date), which gives way to a remove × on hover or focus; a Clear link on the Recent label row); with no file open the strip also drops its document controls (`DocStrip`'s `hasDocument`)
 - `src/components/FileOpener.tsx`: the `Cmd+O` opener: a System file picker row, then recent files filtered by name or path (most recent first). A typed path (`/`, `~/`, `./`, `../`, a drive letter or a UNC prefix) opens directly on Enter. Otherwise every edit to the query re-selects: the first matching recent file when there is one, so Enter opens it, or the System file picker row when the query is empty or matches nothing. Arrow keys and the mouse move selection until the next edit. Each recent row has a remove ×, shown on the selected or hovered row, that keeps focus in the input; the Recent label row has Clear (hidden while a query filters the list) and the opener closes when it is used
 - `src/components/Tooltip.tsx`: portal-based tooltip with snappy delay + scrubbing grace period
@@ -1164,7 +1165,9 @@ There is no status bar. What the page cannot say for itself goes in
 `PageNotice.tsx` (`[data-page-notices]`), a 32px line at the top of the page
 card, above the diff bar, rendered only when it has something to say:
 
-- load errors, in `text-danger`, truncating with the full text in `title`;
+- load errors on a tab that kept its content through a failed reload, in
+  `text-danger`, truncating with the full text in `title`. A tab with nothing
+  loaded gets the load-error card instead (`loadErrorShown`), see below;
 - the lost-access notice with its compact Allow button
   (`toolbar-allow-access`), shown exactly when
   `errorKind === 'access-denied' && !accessRequestShown`;
@@ -1185,6 +1188,21 @@ persistent hint for either: a bare key cap in the sidebar footer read as the
 gear's shortcut. Shortcuts is also in the command palette, on `?`, and at the
 foot of the Settings dialog's section list (`settings-open-shortcuts`, styled
 like the section links).
+
+### Load-error card
+
+A file that fails its first load with nothing to show (`errorKind === 'generic'
+&& error && !rawMarkdown`, `showLoadError` in App) gets `LoadError.tsx`
+(`data-testid="load-error"`) over the sheet, built like the permission card
+below: the same `absolute inset-0` overlay, so the viewer stays mounted behind
+it. A red line over a blank sheet was what this replaced; it named no file and
+offered no way out. The card names the file and its path, and swaps the
+server's `File not found or not readable` for "It may have been moved, renamed
+or deleted."; any other error shows as worded. Actions: **Try again**
+(`reloadFile`), **Show folder** (reveals the parent in the explorer; left out
+when the path has no parent) and **Close tab**. The same `!rawMarkdown` rule as
+the permission card applies: a failed reload keeps its document and reports
+through the page notice.
 
 ### Folder permission requests
 

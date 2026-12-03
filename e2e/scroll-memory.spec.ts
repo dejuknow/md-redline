@@ -690,7 +690,7 @@ test.describe('Reading position when the view is rebuilt', () => {
     // document fails while the file is away.
     renameSync(longPath, `${longPath}.away`);
     await page.reload();
-    await expect(page.getByText('File not found or not readable')).toBeVisible({
+    await expect(page.getByTestId('load-error')).toBeVisible({
       timeout: 12_000,
     });
     await page.waitForTimeout(300);
