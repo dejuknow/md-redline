@@ -21,7 +21,7 @@
  * MD_REDLINE_HOME, and is killed by its own child PID in afterEach. Nothing
  * here can reach the port 6373 a developer's own `mdr` uses.
  */
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { spawn, type ChildProcess } from 'child_process';
 import { createServer as createNetServer, connect } from 'net';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'fs';
@@ -352,9 +352,23 @@ describe('a review session survives a real server restart (#116)', () => {
     });
     expect(addRes.status).toBe(200);
 
-    // Past the 250ms debounce, with slack for the async write itself to
-    // land, since SIGKILL gives the process no chance to flush on exit.
-    await sleep(450);
+    // SIGKILL gives the process no chance to flush on exit, so kill only once
+    // the debounced writer has put the added file on disk. Polled rather than
+    // slept: a slow Windows runner can take longer than any fixed delay past
+    // the 250ms debounce, and killing first restores nothing (a 404 below).
+    // The writer renames a finished temp file into place, so a read sees the
+    // old file or the new one; a read that races the rename just retries.
+    const savedPath = sessionsFilePath(homeDir, port);
+    const addedPath = realpathSync(secondDoc);
+    await vi.waitFor(
+      () => {
+        const saved = JSON.parse(readFileSync(savedPath, 'utf8')) as {
+          sessions: Array<{ id: string; filePaths: string[] }>;
+        };
+        expect(saved.sessions.find((s) => s.id === sessionId)?.filePaths).toContain(addedPath);
+      },
+      { timeout: 10_000, interval: 25 },
+    );
 
     await stopServer(serverA, 'SIGKILL');
 
@@ -368,7 +382,7 @@ describe('a review session survives a real server restart (#116)', () => {
     // resolveAndValidate), which on macOS rewrites /var/folders/... (what
     // os.tmpdir() returns) to /private/var/folders/...; realpath it here too
     // rather than asserting against the raw path this test sent.
-    expect(body.filePaths).toContain(realpathSync(secondDoc));
+    expect(body.filePaths).toContain(addedPath);
   }, 20_000);
 
   it('a saved file older than the restore window is discarded, and the server still starts cleanly', async () => {
