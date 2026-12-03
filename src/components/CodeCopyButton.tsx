@@ -6,8 +6,14 @@ import { copyText } from '../lib/clipboard';
 const HIDE_DELAY_MS = 150;
 /** How long "Copied" stays before the button goes back to its icon. */
 const FEEDBACK_MS = 1500;
-/** Inset from the block's top-right corner, and from the scroller's top once pinned. */
+/** Inset from the block's top-right corner. */
 const INSET = 6;
+/**
+ * Where the button pins, below the scroller's top, while a tall block's top is
+ * scrolled away: clear of the section breadcrumb, which floats over that edge
+ * (top-2, h-7, so 36px) and can reach the column's right side.
+ */
+const PINNED_TOP = 42;
 
 type Feedback = 'copied' | 'failed' | null;
 
@@ -59,6 +65,7 @@ export function CodeCopyButton({ containerRef }: { containerRef: RefObject<HTMLE
   const [position, setPosition] = useState<Position | null>(null);
   const [feedback, setFeedback] = useState<Feedback>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
+  const pointer = useRef<{ x: number; y: number } | null>(null);
   const hideTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const feedbackTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
@@ -78,13 +85,21 @@ export function CodeCopyButton({ containerRef }: { containerRef: RefObject<HTMLE
     const container = containerRef.current;
     if (!container) return;
     const onMouseOver = (e: MouseEvent) => {
+      pointer.current = { x: e.clientX, y: e.clientY };
+      // Not during a drag: a selection released over the button would end on
+      // something outside the document, and no composer would open for it.
+      if (e.buttons !== 0) return;
       const pre = codeBlockOf(e.target, container);
       if (!pre) return;
       cancelHide();
-      setBlock((current) => {
-        if (current !== pre) setFeedback(null);
-        return pre;
-      });
+      setBlock(pre);
+    };
+    const onMouseMove = (e: MouseEvent) => {
+      pointer.current = { x: e.clientX, y: e.clientY };
+    };
+    const onMouseDown = () => {
+      cancelHide();
+      setBlock(null);
     };
     const onMouseOut = (e: MouseEvent) => {
       const pre = codeBlockOf(e.target, container);
@@ -97,11 +112,18 @@ export function CodeCopyButton({ containerRef }: { containerRef: RefObject<HTMLE
     };
     container.addEventListener('mouseover', onMouseOver);
     container.addEventListener('mouseout', onMouseOut);
+    container.addEventListener('mousemove', onMouseMove);
+    container.addEventListener('mousedown', onMouseDown);
     return () => {
       container.removeEventListener('mouseover', onMouseOver);
       container.removeEventListener('mouseout', onMouseOut);
+      container.removeEventListener('mousemove', onMouseMove);
+      container.removeEventListener('mousedown', onMouseDown);
     };
   }, [containerRef, cancelHide, scheduleHide]);
+
+  // A new block starts without the last one's "Copied".
+  useEffect(() => setFeedback(null), [block]);
 
   useEffect(
     () => () => {
@@ -122,17 +144,31 @@ export function CodeCopyButton({ containerRef }: { containerRef: RefObject<HTMLE
     const place = () => {
       frame = 0;
       if (!block.isConnected) {
-        setBlock(null);
+        // The viewer rebuilt its HTML under a still pointer: carry on with
+        // the block now under it, if any, rather than wait for a mouse move.
+        const container = containerRef.current;
+        const at = pointer.current;
+        const under =
+          container && at && typeof document.elementsFromPoint === 'function'
+            ? document
+                .elementsFromPoint(at.x, at.y)
+                .map((el) => codeBlockOf(el, container))
+                .find((pre) => pre != null)
+            : null;
+        setBlock(under ?? null);
         return;
       }
       const rect = block.getBoundingClientRect();
       const scroller = block.closest<HTMLElement>('.overflow-y-auto');
       const floor = scroller ? scroller.getBoundingClientRect().top : 0;
       const height = buttonRef.current?.offsetHeight ?? 24;
-      // Pinned under the scroller's top while the block's own top is above
-      // it, and never past the block's bottom.
-      const top = Math.min(Math.max(rect.top, floor) + INSET, rect.bottom - height - INSET);
-      if (rect.bottom - height - INSET < floor) {
+      // Pinned below the scroller's top while the block's own top is above
+      // that line, and never past the block's bottom.
+      const top = Math.min(
+        Math.max(rect.top + INSET, floor + PINNED_TOP),
+        rect.bottom - height - INSET,
+      );
+      if (rect.bottom - height - INSET < floor + PINNED_TOP) {
         setPosition(null);
         return;
       }
@@ -195,7 +231,7 @@ export function CodeCopyButton({ containerRef }: { containerRef: RefObject<HTMLE
       }`}
     >
       {feedback === 'copied' ? <CheckIcon /> : <CopyIcon />}
-      {label && <span aria-live="polite">{label}</span>}
+      {label && <span>{label}</span>}
     </button>,
     document.body,
   );

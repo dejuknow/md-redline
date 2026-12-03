@@ -96,3 +96,21 @@ test('copying keeps the reader’s selection and its comment pill', async ({ pag
   await expect(page.locator('[data-comment-form]')).toBeVisible();
   await expect(page.locator('mark.selection-highlight')).toContainText('dependencies');
 });
+
+test('a drag through code that ends where the button was still opens the composer', async ({
+  page,
+}) => {
+  const pre = page.locator('.prose pre').first();
+  await pre.hover();
+  const spot = (await copyButton(page).boundingBox())!;
+  const start = (await pre.boundingBox())!;
+
+  await page.mouse.move(start.x + 18, start.y + 22);
+  await page.mouse.down();
+  await expect(copyButton(page)).toHaveCount(0);
+  await page.mouse.move(spot.x + spot.width / 2, spot.y + spot.height / 2, { steps: 8 });
+  await expect(copyButton(page)).toHaveCount(0);
+  await page.mouse.up();
+
+  await expect(page.locator('[data-comment-form]')).toBeVisible({ timeout: 5000 });
+});

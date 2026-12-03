@@ -3042,14 +3042,19 @@ direct `code` child outside `[data-diff-view]` (the rendered diff's root, whose
 text mixes both sides); mermaid blocks are already diagrams by then, and
 inline code is no `pre`. `codeBlockText` copies the `code` element's text,
 which comment highlights wrap without adding to, minus the renderer's trailing
-newline, through `copyText`. The button follows the block on scroll, resize
-and DOM changes, stays pinned below the scroller's top while a tall block's top
-is scrolled away, and hides when the pointer leaves both the block and the
-button (after `HIDE_DELAY_MS`) or the block leaves the DOM. It carries
-`data-preserve-selection` and prevents default on mouse down, so a click keeps
-the reader's selection and its comment pill. It says "Copied" (or "Copy
-failed") for `FEEDBACK_MS`. Hover only: keyboard users have no way to reach it
-yet.
+newline, through `copyText` (whose textarea fallback puts the reader's
+selection back afterwards). The button follows the block on scroll, resize and
+DOM changes, and stays pinned `PINNED_TOP` below the scroller's top, clear of
+the section breadcrumb, while a tall block's top is scrolled away. When the
+viewer rebuilds its HTML under a still pointer, it moves to the block now under
+that point (`elementsFromPoint`) instead of vanishing. It hides when the
+pointer leaves both the block and the button (after `HIDE_DELAY_MS`), and for
+the length of a drag: a mouse down in the prose hides it and a hover with a
+button held is ignored, since a selection released over it would end outside
+the document and open no composer. It carries `data-preserve-selection` and
+prevents default on mouse down, so a click keeps the reader's selection and its
+comment pill. It says "Copied" (or "Copy failed") for `FEEDBACK_MS`. Hover
+only: keyboard users have no way to reach it yet.
 
 ### Back and Forward
 
