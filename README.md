@@ -86,7 +86,7 @@ Agents see it with a plain file read, it travels with the file, and GitHub and V
 - Touch and pen commenting on iPad
 - 8 themes
 
-Runs on macOS, Linux, and Windows. An optional [macOS desktop app](https://github.com/dejuknow/md-redline/blob/main/src-tauri/README.md) opens your docs in one window and can notify you when an agent replies.
+Runs on macOS, Linux, and Windows. An optional macOS desktop app opens your docs in one window and can notify you when an agent replies: [download it from Releases](https://github.com/dejuknow/md-redline/releases/tag/app-v1.0.0) (it uses the `mdr` you installed above). More in [the app's README](https://github.com/dejuknow/md-redline/blob/main/src-tauri/README.md).
 
 ## Permissions
 
