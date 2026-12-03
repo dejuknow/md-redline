@@ -1099,6 +1099,18 @@ describe('CommentForm in a margin slot', () => {
     };
   }
 
+  // The textarea once the form's mount effect has run. That effect (focus,
+  // caret at the end of the draft) is passive, so it can still be pending when
+  // the textarea first shows up: findBy resolves on the DOM, and on a loaded
+  // runner React's scheduled task can run after the test has moved on.
+  async function findMountedTextarea() {
+    const textarea = (await screen.findByPlaceholderText(
+      'Add your comment...',
+    )) as HTMLTextAreaElement;
+    await waitFor(() => expect(document.activeElement).toBe(textarea));
+    return textarea;
+  }
+
   it('sits at the margin slot on its first frame', async () => {
     fetchPreferences.mockResolvedValue({ settings: { templates: TEMPLATES_3 } });
     const { frames } = holdFrames();
@@ -1271,7 +1283,7 @@ describe('CommentForm in a margin slot', () => {
       clipRect: () =>
         ({ left: 0, top: 100, right: 1200, bottom: 700, width: 1200, height: 600 }) as DOMRect,
     });
-    const textarea = await screen.findByPlaceholderText('Add your comment...');
+    const textarea = await findMountedTextarea();
     // Wholly inside: the clip is the scrollport, room left for the shadow.
     expect(formRoot().style.clipPath).toBe('inset(-80px -220px -370px -700px)');
 
@@ -1427,9 +1439,7 @@ describe('CommentForm in a margin slot', () => {
       clipRect: () =>
         ({ left: 0, top: 100, right: 1200, bottom: 700, width: 1200, height: 600 }) as DOMRect,
     });
-    const textarea = (await screen.findByPlaceholderText(
-      'Add your comment...',
-    )) as HTMLTextAreaElement;
+    const textarea = await findMountedTextarea();
     textarea.setSelectionRange(4, 4);
 
     update({ marginSlot: undefined, clipRect: undefined });
@@ -1465,9 +1475,7 @@ describe('CommentForm in a margin slot', () => {
       initialDraft: draft,
       marginSlot: () => ({ left: 700, top: 180, width: 280 }),
     });
-    const textarea = await screen.findByPlaceholderText('Add your comment...');
-
-    expect(document.activeElement).toBe(textarea);
+    await findMountedTextarea();
     // Placed first, then focused without scrolling anything to reach it.
     expect(focusCalls[0]).toEqual({ options: { preventScroll: true }, left: '700px' });
   });
