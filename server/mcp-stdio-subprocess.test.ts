@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { afterAll, describe, it, expect } from 'vitest';
 import { spawn } from 'child_process';
 import {
   chmodSync,
@@ -16,8 +16,29 @@ import { serve } from '@hono/node-server';
 import { createAppFull } from './index';
 import { setVerdict } from '../src/lib/comment-parser';
 
+import { createBrowserStub } from '../bin/cli-browser-stub.js';
+
 const BIN = join(__dirname, '..', 'bin', 'md-redline');
 const DIST_MCP = join(__dirname, '..', 'dist', 'mcp-stdio.js');
+
+// A tool call that gets as far as opening a review hands it to the browser
+// launcher. A no-op stub there keeps these runs from opening a real browser or
+// the mdr desktop app (which the CLI skips whenever a browser override is set).
+// Made on first use, so a run that skips this file (stale bundle) leaves no
+// directory behind.
+let browserStubDir = '';
+function mcpEnv(): NodeJS.ProcessEnv {
+  if (!browserStubDir) browserStubDir = mkdtempSync(join(tmpdir(), 'mdr-mcp-browser-'));
+  return {
+    ...process.env,
+    NODE_ENV: 'test',
+    MDR_BROWSER: '',
+    MD_REDLINE_BROWSER: createBrowserStub(browserStubDir),
+  };
+}
+afterAll(() => {
+  if (browserStubDir) rmSync(browserStubDir, { recursive: true, force: true });
+});
 
 /**
  * Whether the built MCP bundle is current enough to spawn.
@@ -160,7 +181,7 @@ async function until<T>(probe: () => Promise<T | null>, ceilingMs: number): Prom
     );
     const child = spawn('node', [BIN, 'mcp'], {
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: { ...process.env, NODE_ENV: 'test', MD_REDLINE_HOME: focusHome },
+      env: { ...mcpEnv(), MD_REDLINE_HOME: focusHome },
     });
 
     const stdoutRef = { current: '' };
@@ -245,7 +266,7 @@ async function until<T>(probe: () => Promise<T | null>, ceilingMs: number): Prom
   it('lists mdr_comment in tools list', async () => {
     const child = spawn('node', [BIN, 'mcp'], {
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: { ...process.env, NODE_ENV: 'test' },
+      env: mcpEnv(),
     });
 
     const stdoutRef = { current: '' };
@@ -284,7 +305,7 @@ async function until<T>(probe: () => Promise<T | null>, ceilingMs: number): Prom
     // exposed no way to name a session, so every reply batch minted one.
     const child = spawn('node', [BIN, 'mcp'], {
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: { ...process.env, NODE_ENV: 'test' },
+      env: mcpEnv(),
     });
 
     const stdoutRef = { current: '' };
@@ -325,7 +346,7 @@ async function until<T>(probe: () => Promise<T | null>, ceilingMs: number): Prom
   it('dispatches mdr_comment to handleReviewToolCall', async () => {
     const child = spawn('node', [BIN, 'mcp'], {
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: { ...process.env, NODE_ENV: 'test' },
+      env: mcpEnv(),
     });
 
     const stdoutRef = { current: '' };
@@ -380,7 +401,7 @@ async function until<T>(probe: () => Promise<T | null>, ceilingMs: number): Prom
   it('still dispatches the old mdr_review name, which is unadvertised but accepted', async () => {
     const child = spawn('node', [BIN, 'mcp'], {
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: { ...process.env, NODE_ENV: 'test' },
+      env: mcpEnv(),
     });
 
     const stdoutRef = { current: '' };

@@ -28,6 +28,43 @@ export function saveStateOf(tab: TabState | undefined, pendingSaves: number): Sa
   return 'saved';
 }
 
+/** How many closed tabs Reopen Closed Tab remembers. */
+export const MAX_CLOSED_TABS = 20;
+
+/** A closed tab Reopen Closed Tab can bring back, at the index it had. */
+export interface ClosedTab {
+  path: string;
+  index: number;
+}
+
+/**
+ * Puts tabs just closed at the front of the closed list, newest first. A path
+ * already in the list keeps only its newest entry, and the list keeps the
+ * MAX_CLOSED_TABS most recent.
+ */
+export function recordClosedTabs(prev: ClosedTab[], closedNewestFirst: ClosedTab[]): ClosedTab[] {
+  if (closedNewestFirst.length === 0) return prev;
+  const closedPaths = new Set(closedNewestFirst.map((t) => t.path));
+  return [...closedNewestFirst, ...prev.filter((t) => !closedPaths.has(t.path))].slice(
+    0,
+    MAX_CLOSED_TABS,
+  );
+}
+
+/**
+ * The closed-list entries for a batch close, given the removed tabs' paths and
+ * original indices in strip order. The leftmost counts as newest, so repeated
+ * reopens bring them back in ascending index order and each one lands back in
+ * its old slot.
+ */
+function batchClosedTabs(order: string[], removed: (path: string) => boolean): ClosedTab[] {
+  const out: ClosedTab[] = [];
+  order.forEach((path, index) => {
+    if (removed(path)) out.push({ path, index });
+  });
+  return out;
+}
+
 interface PendingTabUpdate {
   tabData: Map<string, TabState>;
   tabOrder: string[];
@@ -40,6 +77,21 @@ function findTabKey(tabData: Map<string, TabState>, path: string): string | null
     if (tab.filePath === path) return key;
   }
   return null;
+}
+
+/**
+ * The order with `path` moved to `toIndex`, clamped to the ends. The same
+ * array when nothing would change (the path is not open, or is already
+ * there), so a caller can skip the state update.
+ */
+export function moveTabInOrder(order: string[], path: string, toIndex: number): string[] {
+  const from = order.indexOf(path);
+  if (from === -1) return order;
+  const to = Math.max(0, Math.min(Math.trunc(toIndex), order.length - 1));
+  if (to === from) return order;
+  const next = order.filter((p) => p !== path);
+  next.splice(to, 0, path);
+  return next;
 }
 
 export function isAccessDeniedError(err: unknown): boolean {
@@ -58,6 +110,9 @@ interface LoadedTabUpdate {
   tabData: Map<string, TabState>;
   tabOrder: string[];
   activeFilePath: string | null;
+  /** The path resolved to a tab already open and loaded, which kept its own
+   *  content: the response's mtime is not that content's either. */
+  keptExisting: boolean;
 }
 
 type FileResponse = {
@@ -85,6 +140,8 @@ export function applyPendingTabState(
   prevActiveFilePath: string | null,
   path: string,
   activate: boolean,
+  /** Where to insert the tab, clamped to the strip; appends when omitted. */
+  index?: number,
 ): PendingTabUpdate {
   const nextData = new Map(prevData);
   nextData.set(path, {
@@ -95,9 +152,13 @@ export function applyPendingTabState(
     errorKind: null,
     lastSaved: null,
   });
+  const nextOrder = [...prevOrder];
+  const at =
+    index === undefined ? nextOrder.length : Math.max(0, Math.min(index, nextOrder.length));
+  nextOrder.splice(at, 0, path);
   return {
     tabData: nextData,
-    tabOrder: [...prevOrder, path],
+    tabOrder: nextOrder,
     activeFilePath: activate ? path : prevActiveFilePath,
   };
 }
@@ -127,17 +188,24 @@ export function applyLoadedTabState(
       tabData: nextData,
       tabOrder: prevOrder,
       activeFilePath: prevActiveFilePath,
+      keptExisting: false,
     };
   }
 
   const nextOrder = prevOrder.filter((path) => path !== requestedPath);
-  const hasLoadedPath = nextData.has(loadedPath);
+  const existing = nextData.get(loadedPath);
+  const hasLoadedPath = existing !== undefined;
+  // A path that resolves to a tab already open and loaded (a symlink to it)
+  // only drops its own provisional tab. The open tab's content may be newer
+  // than this response, read while a save was on its way (the tab stays on
+  // screen and editable while a background open loads); the watcher brings
+  // any later change from disk.
+  const keptExisting = hasLoadedPath && !existing.isLoading && existing.error === null;
 
   nextData.delete(requestedPath);
-  nextData.set(
-    loadedPath,
-    hasLoadedPath ? { ...nextData.get(loadedPath)!, ...loadedTabState } : loadedTabState,
-  );
+  if (!keptExisting) {
+    nextData.set(loadedPath, hasLoadedPath ? { ...existing, ...loadedTabState } : loadedTabState);
+  }
 
   if (!hasLoadedPath) {
     const requestedIndex = prevOrder.indexOf(requestedPath);
@@ -148,6 +216,7 @@ export function applyLoadedTabState(
     tabData: nextData,
     tabOrder: nextOrder,
     activeFilePath: prevActiveFilePath === requestedPath ? loadedPath : prevActiveFilePath,
+    keptExisting,
   };
 }
 
@@ -181,6 +250,8 @@ export function useTabs(options?: {
   const [tabOrder, setTabOrder] = useState<string[]>([]);
   const [tabData, setTabData] = useState<Map<string, TabState>>(new Map());
   const [activeFilePath, setActiveFilePath] = useState<string | null>(null);
+  // Recently closed tabs, newest first. In memory only: a reload forgets them.
+  const [closedTabs, setClosedTabs] = useState<ClosedTab[]>([]);
 
   // Use refs to avoid closures depending on state (which changes every render)
   const tabDataRef = useRef(tabData);
@@ -189,6 +260,8 @@ export function useTabs(options?: {
   tabOrderRef.current = tabOrder;
   const activeFilePathRef = useRef(activeFilePath);
   activeFilePathRef.current = activeFilePath;
+  const closedTabsRef = useRef(closedTabs);
+  closedTabsRef.current = closedTabs;
   const loadRequestIdsRef = useRef(new Map<string, number>());
   const nextLoadRequestIdRef = useRef(1);
   const abortControllersRef = useRef(new Map<string, AbortController>());
@@ -196,6 +269,19 @@ export function useTabs(options?: {
   // Writes queued or in flight per path, for getSaveState. Counted rather
   // than flagged because the queue can hold several writes for one file.
   const pendingSavesRef = useRef(new Map<string, number>());
+  // Mtime moves made by this tab's own writes, per path, kept only while a
+  // write for that path is queued: from the mtime a write checked against to
+  // the one it produced. A queued write follows these from the mtime its
+  // content was read at, and nothing else, so a change on disk from anywhere
+  // else leaves it on its old mtime and the server refuses it.
+  const ownWritesRef = useRef(new Map<string, Map<number | undefined, number>>());
+  // Per path: how many writes were ever queued, and how many failed. A read
+  // compares them across its own wait and round trip (see readSettled).
+  const saveSeqRef = useRef(new Map<string, number>());
+  const saveFailuresRef = useRef(new Map<string, number>());
+  // Per path: the newest write queued for it, so a read waits for the file's
+  // own writes and not for every file's.
+  const lastSaveRef = useRef(new Map<string, Promise<void>>());
 
   const setTabDataState = useCallback(
     (updater: Map<string, TabState> | ((prev: Map<string, TabState>) => Map<string, TabState>)) => {
@@ -219,6 +305,31 @@ export function useTabs(options?: {
       setActiveFilePath(next);
     },
     [],
+  );
+
+  const setClosedTabsState = useCallback((next: ClosedTab[]) => {
+    closedTabsRef.current = next;
+    setClosedTabs(next);
+  }, []);
+
+  const rememberClosedTabs = useCallback(
+    (closedNewestFirst: ClosedTab[]) => {
+      setClosedTabsState(recordClosedTabs(closedTabsRef.current, closedNewestFirst));
+    },
+    [setClosedTabsState],
+  );
+
+  // A path opened again by any route is no longer closed. Without this, its
+  // entry would make Reopen Closed Tab spend a press switching to a tab that
+  // is already there, and keep offering a reopen with nothing behind it.
+  const forgetClosedTab = useCallback(
+    (path: string) => {
+      const prev = closedTabsRef.current;
+      if (prev.some((t) => t.path === path)) {
+        setClosedTabsState(prev.filter((t) => t.path !== path));
+      }
+    },
+    [setClosedTabsState],
   );
 
   const startLoadRequest = useCallback((path: string) => {
@@ -262,6 +373,7 @@ export function useTabs(options?: {
     (requestedPath: string, loadedPath: string, content: string) => {
       if (requestedPath !== loadedPath) {
         onPathResolvedRef.current?.(requestedPath, loadedPath);
+        forgetClosedTab(loadedPath);
       }
       const next = applyLoadedTabState(
         tabDataRef.current,
@@ -275,12 +387,14 @@ export function useTabs(options?: {
       setTabDataState(next.tabData);
       setTabOrderState(next.tabOrder);
       setActiveFilePathState(next.activeFilePath);
+      return next.keptExisting;
     },
-    [setActiveFilePathState, setTabDataState, setTabOrderState],
+    [forgetClosedTab, setActiveFilePathState, setTabDataState, setTabOrderState],
   );
 
-  const openTab = useCallback(
-    async (path: string) => {
+  const openTabAt = useCallback(
+    async (path: string, index?: number) => {
+      forgetClosedTab(path);
       const existingPath = findTabKey(tabDataRef.current, path);
       // If already open, just switch to it
       if (existingPath) {
@@ -294,6 +408,7 @@ export function useTabs(options?: {
         activeFilePathRef.current,
         path,
         true,
+        index,
       );
       setTabDataState(next.tabData);
       setTabOrderState(next.tabOrder);
@@ -313,8 +428,8 @@ export function useTabs(options?: {
           throw new Error(getApiErrorMessage(res, data, 'Failed to load file'));
         }
         if (!isCurrentLoadRequest(path, requestId)) return;
-        applyLoadedResponse(path, data.path, data.content);
-        if (data.mtime != null) updateTab(data.path, { mtime: data.mtime });
+        const kept = applyLoadedResponse(path, data.path, data.content);
+        if (!kept && data.mtime != null) updateTab(data.path, { mtime: data.mtime });
         finishLoadRequest(path, requestId);
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') return;
@@ -348,6 +463,7 @@ export function useTabs(options?: {
     [
       applyLoadedResponse,
       finishLoadRequest,
+      forgetClosedTab,
       isCurrentLoadRequest,
       setActiveFilePathState,
       setTabDataState,
@@ -357,8 +473,11 @@ export function useTabs(options?: {
     ],
   );
 
+  const openTab = useCallback((path: string) => openTabAt(path), [openTabAt]);
+
   const openTabInBackground = useCallback(
     async (path: string) => {
+      forgetClosedTab(path);
       // If already open, do nothing (don't switch)
       if (findTabKey(tabDataRef.current, path)) return;
 
@@ -385,8 +504,8 @@ export function useTabs(options?: {
           throw new Error(getApiErrorMessage(res, data, 'Failed to load file'));
         }
         if (!isCurrentLoadRequest(path, requestId)) return;
-        applyLoadedResponse(path, data.path, data.content);
-        if (data.mtime != null) updateTab(data.path, { mtime: data.mtime });
+        const kept = applyLoadedResponse(path, data.path, data.content);
+        if (!kept && data.mtime != null) updateTab(data.path, { mtime: data.mtime });
         finishLoadRequest(path, requestId);
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') return;
@@ -417,6 +536,7 @@ export function useTabs(options?: {
     [
       applyLoadedResponse,
       finishLoadRequest,
+      forgetClosedTab,
       isCurrentLoadRequest,
       setTabDataState,
       setTabOrderState,
@@ -432,6 +552,7 @@ export function useTabs(options?: {
       const currentOrder = tabOrderRef.current;
       const idx = currentOrder.indexOf(tabKey);
       const remaining = currentOrder.filter((p) => p !== tabKey);
+      if (idx !== -1) rememberClosedTabs([{ path: tabKey, index: idx }]);
 
       setTabOrderState(remaining);
       // If closing the active tab, switch to an adjacent one
@@ -446,12 +567,19 @@ export function useTabs(options?: {
         return next;
       });
     },
-    [cancelLoadRequest, setActiveFilePathState, setTabDataState, setTabOrderState],
+    [
+      cancelLoadRequest,
+      rememberClosedTabs,
+      setActiveFilePathState,
+      setTabDataState,
+      setTabOrderState,
+    ],
   );
 
   const closeOtherTabs = useCallback(
     (keepPath: string) => {
       const keepKey = findTabKey(tabDataRef.current, keepPath) ?? keepPath;
+      rememberClosedTabs(batchClosedTabs(tabOrderRef.current, (p) => p !== keepKey));
       for (const path of tabDataRef.current.keys()) {
         if (path !== keepKey) cancelLoadRequest(path);
       }
@@ -464,10 +592,17 @@ export function useTabs(options?: {
         return next;
       });
     },
-    [cancelLoadRequest, setActiveFilePathState, setTabDataState, setTabOrderState],
+    [
+      cancelLoadRequest,
+      rememberClosedTabs,
+      setActiveFilePathState,
+      setTabDataState,
+      setTabOrderState,
+    ],
   );
 
   const closeAllTabs = useCallback(() => {
+    rememberClosedTabs(batchClosedTabs(tabOrderRef.current, () => true));
     for (const controller of abortControllersRef.current.values()) {
       controller.abort();
     }
@@ -476,7 +611,7 @@ export function useTabs(options?: {
     setTabOrderState([]);
     setTabDataState(new Map());
     setActiveFilePathState(null);
-  }, [setActiveFilePathState, setTabDataState, setTabOrderState]);
+  }, [rememberClosedTabs, setActiveFilePathState, setTabDataState, setTabOrderState]);
 
   const closeTabsToRight = useCallback(
     (path: string) => {
@@ -487,6 +622,7 @@ export function useTabs(options?: {
 
       const kept = currentOrder.slice(0, idx + 1);
       const removed = currentOrder.slice(idx + 1);
+      rememberClosedTabs(removed.map((p, i) => ({ path: p, index: idx + 1 + i })));
 
       setTabOrderState(kept);
       setActiveFilePathState((currentActive) => {
@@ -502,8 +638,34 @@ export function useTabs(options?: {
         });
       }
     },
-    [cancelLoadRequest, setActiveFilePathState, setTabDataState, setTabOrderState],
+    [
+      cancelLoadRequest,
+      rememberClosedTabs,
+      setActiveFilePathState,
+      setTabDataState,
+      setTabOrderState,
+    ],
   );
+
+  /**
+   * Brings back the most recently closed tab at the index it had (clamped to
+   * the strip) and activates it. Opening a path by any other route drops its
+   * entry, so the switch openTabAt does for an open path is only a fallback
+   * (two spellings of one file). A batch close comes back one tab per call. Returns false when
+   * there is nothing to reopen. A file deleted since it closed loads into the
+   * same error state as any missing file.
+   */
+  const reopenClosedTab = useCallback((): boolean => {
+    const [entry, ...rest] = closedTabsRef.current;
+    if (!entry) return false;
+    setClosedTabsState(rest);
+    void openTabAt(entry.path, entry.index);
+    return true;
+  }, [openTabAt, setClosedTabsState]);
+
+  const canReopenClosedTab = closedTabs.length > 0;
+  /** canReopenClosedTab read live, for callers outside a render. */
+  const hasClosedTab = useCallback(() => closedTabsRef.current.length > 0, []);
 
   const switchTab = useCallback(
     (path: string) => {
@@ -511,6 +673,18 @@ export function useTabs(options?: {
       if (existingPath) setActiveFilePathState(existingPath);
     },
     [setActiveFilePathState],
+  );
+
+  // Drag a tab, or move it a step with the keyboard. Only the order changes:
+  // the active tab stays the active tab wherever it lands.
+  const moveTab = useCallback(
+    (path: string, toIndex: number) => {
+      const tabKey = findTabKey(tabDataRef.current, path) ?? path;
+      const current = tabOrderRef.current;
+      const next = moveTabInOrder(current, tabKey, toIndex);
+      if (next !== current) setTabOrderState(next);
+    },
+    [setTabOrderState],
   );
 
   const activeTab = activeFilePath ? (tabData.get(activeFilePath) ?? null) : null;
@@ -544,17 +718,66 @@ export function useTabs(options?: {
     [updateTab],
   );
 
+  /**
+   * Takes the mtime a write of the tab's own content produced: `fromMtime` is
+   * the one the write was checked against, `toMtime` the one it left. Only
+   * writes that keep the tab's content belong here, since a queued save
+   * carries that content plus its own edits and may follow the move.
+   *
+   * The tab takes the new mtime only while it still holds `fromMtime`. A
+   * change that reached the tab while the write was out (an agent's edit,
+   * through the watcher) is newer than the write, and its mtime goes with the
+   * text the tab now shows.
+   */
+  const noteOwnWrite = useCallback(
+    (path: string, fromMtime: number | undefined, toMtime: number) => {
+      setTabDataState((prev) => {
+        const tabKey = findTabKey(prev, path);
+        const existing = tabKey ? prev.get(tabKey) : undefined;
+        // A write sent without an mtime was never checked, so there is no
+        // older state of the tab for it to be stale against.
+        const tabMovedOn = fromMtime !== undefined && existing?.mtime !== fromMtime;
+        if (!existing || tabMovedOn || existing.mtime === toMtime) return prev;
+        const next = new Map(prev);
+        next.set(tabKey!, { ...existing, mtime: toMtime });
+        return next;
+      });
+      if (fromMtime === toMtime) return;
+      // Nothing queued for the file means nothing holds an older mtime: the
+      // next save reads the tab's.
+      if (!pendingSavesRef.current.get(path)) return;
+      let moves = ownWritesRef.current.get(path);
+      if (!moves) {
+        moves = new Map();
+        ownWritesRef.current.set(path, moves);
+      }
+      moves.set(fromMtime, toMtime);
+    },
+    [setTabDataState],
+  );
+
   const saveFileAt = useCallback(
     (path: string, content: string) => {
       // Queue saves so rapid edits don't race: each save waits for the
-      // previous one to finish. Reading mtime from tabDataRef at execution time
-      // is correct because the queue serializes saves, so save1's returned mtime
-      // is already written to the ref before save2 runs. Saves to different
-      // files share the same queue, which is fine — they don't race anyway.
+      // previous one to finish. Saves to different files share the queue, so
+      // a save can wait behind another file's, and the file can change on
+      // disk in that time (#263). The mtime is read now, with the content it
+      // goes with, and followed at run time only through this tab's own
+      // writes. Read at run time instead, it could be the mtime of an agent's
+      // edit, and this save would overwrite that edit without a conflict.
+      const baseMtime = tabDataRef.current.get(path)?.mtime;
       const pending = pendingSavesRef.current;
       pending.set(path, (pending.get(path) ?? 0) + 1);
+      saveSeqRef.current.set(path, (saveSeqRef.current.get(path) ?? 0) + 1);
+      const countFailure = () =>
+        saveFailuresRef.current.set(path, (saveFailuresRef.current.get(path) ?? 0) + 1);
       saveQueueRef.current = saveQueueRef.current.then(async () => {
-        const currentMtime = tabDataRef.current.get(path)?.mtime;
+        let currentMtime = baseMtime;
+        const moves = ownWritesRef.current.get(path);
+        // Bounded by the number of moves, in case two ever loop.
+        for (let i = moves?.size ?? 0; i > 0 && moves!.has(currentMtime); i--) {
+          currentMtime = moves!.get(currentMtime);
+        }
         try {
           const res = await fetch('/api/file', {
             method: 'PUT',
@@ -568,6 +791,7 @@ export function useTabs(options?: {
           if (res.status === 409) {
             const conflict = await readJsonResponse<ConflictResponse>(res);
             const msg = conflict?.error || 'File was modified externally. Reload to see changes.';
+            countFailure();
             updateTab(path, { error: msg });
             onSaveError?.(msg);
             return;
@@ -581,24 +805,30 @@ export function useTabs(options?: {
           // lands. Clearing it here let a failure of the newer write read as
           // saved, since a failure only sets `error`.
           const newerWriteQueued = (pending.get(path) ?? 0) > 1;
+          if (data.mtime != null) noteOwnWrite(path, currentMtime, data.mtime);
           updateTab(path, {
             lastSaved: new Date(),
             error: null,
-            mtime: data.mtime,
             ...(newerWriteQueued ? {} : { dirty: false }),
           });
         } catch (err) {
           const msg = err instanceof Error ? err.message : 'Failed to save file';
+          countFailure();
           updateTab(path, { error: msg });
           onSaveError?.(msg);
         } finally {
           const left = (pending.get(path) ?? 1) - 1;
           if (left > 0) pending.set(path, left);
-          else pending.delete(path);
+          else {
+            pending.delete(path);
+            ownWritesRef.current.delete(path);
+            lastSaveRef.current.delete(path);
+          }
         }
       });
+      lastSaveRef.current.set(path, saveQueueRef.current);
     },
-    [updateTab, onSaveError],
+    [updateTab, onSaveError, noteOwnWrite],
   );
 
   /**
@@ -643,13 +873,64 @@ export function useTabs(options?: {
     return tabDataRef.current.get(findTabKey(tabDataRef.current, path) ?? path);
   }, []);
 
+  /**
+   * Reads `path` from disk once none of this tab's own writes to it are queued
+   * or in flight, so the text and mtime that come back include them (#270). A
+   * read sent while one was still out could land before it wrote: the tab got
+   * the old text with the old mtime, the write's answer then moved that mtime
+   * forward, and the next comment saved over the write without a conflict.
+   *
+   * A write queued during the round trip may have landed after the read, so
+   * the read is made again once it settles. Resolves null when one of the
+   * file's writes failed while this waited: the tab still holds that edit and
+   * its error, and a read asked for before the failure was known is no reason
+   * to replace them. Waiting on the queue does not join it, so other files'
+   * saves never wait on this read.
+   */
+  const readSettled = useCallback(
+    async (
+      path: string,
+      { signal, onRead }: { signal?: AbortSignal; onRead?: () => void } = {},
+    ): Promise<{ res: Response; data: FileResponse | null; priorContent: string } | null> => {
+      const failuresAtStart = saveFailuresRef.current.get(path) ?? 0;
+      // Taken when the first read goes out and kept across passes. A watcher
+      // change that lands while the tab is loading skips reply marking, so a
+      // reply it installs during an earlier pass must still be new against
+      // this text. The cost: a reply the reader adds between passes reads as
+      // arriving too, which is the smaller miss.
+      let priorContent: string | undefined;
+      // Bounded so a reader who keeps commenting cannot hold the read forever;
+      // each pass waits for the writes that interrupted the one before.
+      for (let pass = 0; pass < 5; pass++) {
+        while (pendingSavesRef.current.get(path)) {
+          await (lastSaveRef.current.get(path) ?? saveQueueRef.current);
+        }
+        if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+        if ((saveFailuresRef.current.get(path) ?? 0) !== failuresAtStart) return null;
+        const seq = saveSeqRef.current.get(path) ?? 0;
+        onRead?.();
+        priorContent ??= tabDataRef.current.get(path)?.rawMarkdown ?? '';
+        const res = await fetch(`/api/file?path=${encodeURIComponent(path)}`, { signal });
+        const data = await readJsonResponse<FileResponse>(res);
+        if ((saveSeqRef.current.get(path) ?? 0) === seq) return { res, data, priorContent };
+      }
+      return null;
+    },
+    [],
+  );
+
   const reloadFile = useCallback(async () => {
     if (!activeFilePath) return;
-    updateTab(activeFilePath, { isLoading: true, error: null });
+    const path = activeFilePath;
     try {
-      const priorContent = tabDataRef.current.get(activeFilePath)?.rawMarkdown ?? '';
-      const res = await fetch(`/api/file?path=${encodeURIComponent(activeFilePath)}`);
-      const data = await readJsonResponse<FileResponse>(res);
+      const read = await readSettled(path, {
+        onRead: () => updateTab(path, { isLoading: true, error: null }),
+      });
+      if (!read) {
+        updateTab(path, { isLoading: false });
+        return;
+      }
+      const { res, data, priorContent } = read;
       if (!res.ok || !data) {
         throw new Error(getApiErrorMessage(res, data, 'Failed to reload file'));
       }
@@ -657,9 +938,9 @@ export function useTabs(options?: {
       // hidden, and both the SSE stream and the visibility-restore fetch
       // missed it. Without this hook that reply would never be marked unread.
       const content =
-        onExternalContentRef.current?.(activeFilePath, priorContent, data.content, data.mtime) ??
+        onExternalContentRef.current?.(path, priorContent, data.content, data.mtime) ??
         data.content;
-      updateTab(activeFilePath, {
+      updateTab(path, {
         rawMarkdown: content,
         isLoading: false,
         lastSaved: new Date(),
@@ -671,13 +952,13 @@ export function useTabs(options?: {
         dirty: false,
       });
     } catch (err) {
-      updateTab(activeFilePath, {
+      updateTab(path, {
         isLoading: false,
         error: err instanceof Error ? err.message : 'Failed to reload file',
         errorKind: isAccessDeniedError(err) ? 'access-denied' : 'generic',
       });
     }
-  }, [activeFilePath, updateTab]);
+  }, [activeFilePath, updateTab, readSettled]);
 
   const retryAllAccessDenied = useCallback(async () => {
     const paths = findAccessDeniedTabs(tabDataRef.current);
@@ -700,8 +981,8 @@ export function useTabs(options?: {
           throw new Error(getApiErrorMessage(res, data, 'Failed to load file'));
         }
         if (!isCurrentLoadRequest(path, requestId)) continue;
-        applyLoadedResponse(path, data.path, data.content);
-        if (data.mtime != null) updateTab(data.path, { mtime: data.mtime });
+        const kept = applyLoadedResponse(path, data.path, data.content);
+        if (!kept && data.mtime != null) updateTab(data.path, { mtime: data.mtime });
         finishLoadRequest(path, requestId);
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') continue;
@@ -741,14 +1022,20 @@ export function useTabs(options?: {
     closeOtherTabs,
     closeAllTabs,
     closeTabsToRight,
+    reopenClosedTab,
+    canReopenClosedTab,
+    hasClosedTab,
     switchTab,
+    moveTab,
     saveFile,
     saveFileAt,
+    noteOwnWrite,
     getSaveState,
     whenSaved,
     flushSaves,
     getTabSnapshot,
     reloadFile,
+    readSettled,
     retryAllAccessDenied,
   };
 }

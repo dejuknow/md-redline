@@ -5,14 +5,27 @@ import type { CommentTemplate } from '../lib/settings';
 import { DEFAULT_TEMPLATES, DEFAULT_HIDDEN_COMMENT_TOOLS } from '../lib/settings';
 import { LIGHT_THEMES, DARK_THEMES } from '../lib/themes';
 import { ThemePreview } from './ThemePreview';
+import { desktopAppVersion } from '../lib/desktop';
+import { readJsonResponse } from '../lib/http';
+import appIcon from '../../src-tauri/icons/128x128@2x.png';
 
-type Section = 'templates' | 'general' | 'theme';
+export type SettingsSection = 'templates' | 'general' | 'theme' | 'about';
+type Section = SettingsSection;
 
 interface Props {
   open: boolean;
   onClose: () => void;
   author: string;
   onAuthorChange: (name: string) => void;
+  /** Swaps this dialog for the keyboard shortcuts panel. */
+  onOpenShortcuts?: () => void;
+  /** Section to show when the dialog opens; without it the dialog keeps the last section shown. */
+  initialSection?: SettingsSection;
+  /** The desktop shell can deliver agent notifications (#244); the setting shows only then. */
+  canNotify?: boolean;
+  /** What the shell last learned from the system (null before it has said): 'denied' or an
+   *  unanswered prompt ('unknown') shows how to turn them on. */
+  notificationPermission?: 'unknown' | 'granted' | 'denied' | null;
 }
 
 /**
@@ -41,7 +54,16 @@ function PrefixWords({ words }: { words: string[] }) {
   );
 }
 
-export function SettingsPanel({ open, onClose, author, onAuthorChange }: Props) {
+export function SettingsPanel({
+  open,
+  onClose,
+  author,
+  onAuthorChange,
+  onOpenShortcuts,
+  initialSection,
+  canNotify = false,
+  notificationPermission = null,
+}: Props) {
   const {
     settings,
     updateTemplates,
@@ -56,6 +78,7 @@ export function SettingsPanel({ open, onClose, author, onAuthorChange }: Props) 
     updateKeepLineBreaks,
     updateRenderHtmlComments,
     updateHiddenComments,
+    updateAgentNotifications,
     resetTemplates,
   } = useSettings();
   const { theme, setTheme } = useThemePersistence();
@@ -92,9 +115,32 @@ export function SettingsPanel({ open, onClose, author, onAuthorChange }: Props) 
       setDraftMaxLength(String(settings.commentMaxLength));
       setEditingIndex(null);
       setAddingNew(false);
+      if (initialSection) setActiveSection(initialSection);
     }
     prevOpenRef.current = open;
-  }, [open, settings.templates, author, settings.commentMaxLength]);
+  }, [open, settings.templates, author, settings.commentMaxLength, initialSection]);
+
+  // The server's version, fetched only while the About section is showing.
+  const [serverVersion, setServerVersion] = useState<string | null | 'failed'>(null);
+  const aboutVisible = open && activeSection === 'about';
+  useEffect(() => {
+    if (!aboutVisible) return;
+    const controller = new AbortController();
+    setServerVersion(null);
+    (async () => {
+      try {
+        const res = await fetch('/api/version', { signal: controller.signal });
+        const data = res.ok ? await readJsonResponse<{ version?: string }>(res) : null;
+        if (controller.signal.aborted) return;
+        setServerVersion(
+          typeof data?.version === 'string' && data.version ? data.version : 'failed',
+        );
+      } catch {
+        if (!controller.signal.aborted) setServerVersion('failed');
+      }
+    })();
+    return () => controller.abort();
+  }, [aboutVisible]);
 
   // Focus new template label input when adding
   useEffect(() => {
@@ -313,6 +359,62 @@ export function SettingsPanel({ open, onClose, author, onAuthorChange }: Props) 
         </svg>
       ),
     },
+    {
+      key: 'about',
+      label: 'About',
+      icon: (
+        <svg
+          className="w-4 h-4"
+          fill="none"
+          viewBox="0 0 24 24"
+          stroke="currentColor"
+          strokeWidth={2}
+        >
+          <path
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            d="M11.25 11.25l.041-.02a.75.75 0 011.063.852l-.708 2.836a.75.75 0 001.063.853l.041-.021M21 12a9 9 0 11-18 0 9 9 0 0118 0zm-9-3.75h.008v.008H12V8.25z"
+          />
+        </svg>
+      ),
+    },
+  ];
+
+  const desktopVersion = desktopAppVersion();
+  const outlineIcon = (d: string) => (
+    <svg
+      aria-hidden="true"
+      className="w-4 h-4"
+      fill="none"
+      viewBox="0 0 24 24"
+      stroke="currentColor"
+      strokeWidth={1.75}
+    >
+      <path strokeLinecap="round" strokeLinejoin="round" d={d} />
+    </svg>
+  );
+  const aboutLinks = [
+    {
+      label: 'GitHub',
+      href: 'https://github.com/dejuknow/md-redline',
+      icon: (
+        <svg aria-hidden="true" className="w-4 h-4" viewBox="0 0 16 16" fill="currentColor">
+          <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z" />
+        </svg>
+      ),
+    },
+    {
+      label: 'Report an issue',
+      href: 'https://github.com/dejuknow/md-redline/issues/new/choose',
+      icon: outlineIcon('M12 9v3.75m9-.75a9 9 0 11-18 0 9 9 0 0118 0zm-9 3.75h.008v.008H12v-.008z'),
+    },
+    {
+      label: 'Release notes',
+      href: 'https://github.com/dejuknow/md-redline/releases',
+      icon: outlineIcon(
+        'M19.5 14.25v-2.625a3.375 3.375 0 00-3.375-3.375h-1.5A1.125 1.125 0 0113.5 7.125v-1.5a3.375 3.375 0 00-3.375-3.375H8.25m0 12.75h7.5m-7.5 3H12M10.5 2.25H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 00-9-9z',
+      ),
+    },
   ];
 
   return (
@@ -350,7 +452,7 @@ export function SettingsPanel({ open, onClose, author, onAuthorChange }: Props) 
 
         <div className="flex h-[580px]">
           {/* Sidebar navigation */}
-          <div className="w-40 border-r border-border bg-surface-secondary shrink-0 py-2">
+          <div className="w-40 border-r border-border bg-surface-secondary shrink-0 py-2 flex flex-col">
             {sections.map((s) => (
               <button
                 key={s.key}
@@ -365,6 +467,31 @@ export function SettingsPanel({ open, onClose, author, onAuthorChange }: Props) 
                 {s.label}
               </button>
             ))}
+            {onOpenShortcuts && (
+              <button
+                type="button"
+                onClick={onOpenShortcuts}
+                data-testid="settings-open-shortcuts"
+                title="Keyboard shortcuts (?)"
+                className="mt-auto w-full text-left px-4 py-2 flex items-center gap-2.5 text-sm text-content-secondary hover:bg-tint hover:text-content transition-colors"
+              >
+                <svg
+                  className="w-4 h-4"
+                  fill="none"
+                  viewBox="0 0 24 24"
+                  stroke="currentColor"
+                  strokeWidth={2}
+                  aria-hidden="true"
+                >
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    d="M9.879 7.519c1.171-1.025 3.071-1.025 4.242 0 1.172 1.025 1.172 2.687 0 3.712-.203.179-.43.326-.67.442-.745.361-1.45.999-1.45 1.827v.75M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-9 5.25h.008v.008H12v-.008Z"
+                  />
+                </svg>
+                Shortcuts
+              </button>
+            )}
           </div>
 
           {/* Content area */}
@@ -728,6 +855,50 @@ export function SettingsPanel({ open, onClose, author, onAuthorChange }: Props) 
                     </button>
                   </label>
                 </div>
+
+                {/* Agent notifications: desktop app only (#244) */}
+                {canNotify && (
+                  <div data-setting="agent-notifications">
+                    <label className="flex items-center justify-between gap-4">
+                      <div>
+                        <h3 className="text-sm font-semibold text-content">Agent notifications</h3>
+                        <p className="text-xs text-content-muted mt-0.5">
+                          When md-redline is in the background, notify me when an agent replies to a
+                          thread, asks a question or finishes a review.
+                        </p>
+                      </div>
+                      <button
+                        role="switch"
+                        aria-checked={settings.agentNotifications}
+                        onClick={() => updateAgentNotifications(!settings.agentNotifications)}
+                        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                          settings.agentNotifications ? 'bg-primary' : 'bg-border'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-sm transition-transform ${
+                            settings.agentNotifications ? 'translate-x-[18px]' : 'translate-x-[3px]'
+                          }`}
+                        />
+                      </button>
+                    </label>
+                    {settings.agentNotifications && notificationPermission === 'denied' && (
+                      <p className="text-xs text-content-secondary mt-1.5" data-notification-denied>
+                        macOS has notifications for md-redline turned off. Turn them on in System
+                        Settings, under Notifications.
+                      </p>
+                    )}
+                    {settings.agentNotifications && notificationPermission === 'unknown' && (
+                      <p
+                        className="text-xs text-content-secondary mt-1.5"
+                        data-notification-unanswered
+                      >
+                        macOS is waiting for you to allow notifications from md-redline. Allow them
+                        in its prompt, or in System Settings, under Notifications.
+                      </p>
+                    )}
+                  </div>
+                )}
 
                 {/* Prose Typeface */}
                 <div>
@@ -1197,6 +1368,61 @@ export function SettingsPanel({ open, onClose, author, onAuthorChange }: Props) 
                     </button>
                   ))}
                 </div>
+              </div>
+            )}
+
+            {activeSection === 'about' && (
+              <div className="flex flex-col items-center text-center pt-8" data-settings-about>
+                {/* The desktop app's own icon, so both About screens open the same way. */}
+                <img src={appIcon} alt="" draggable={false} className="w-24 h-24 select-none" />
+                <h3 className="mt-1 text-lg font-semibold text-content">md-redline</h3>
+                <p className="mt-1 text-sm text-content-muted">
+                  Review markdown with comments
+                  <br />
+                  your AI agent can read.
+                </p>
+
+                <dl className="mt-4 flex flex-wrap items-baseline justify-center gap-x-2 text-sm">
+                  <div className="flex items-baseline gap-1.5">
+                    <dt className="text-content-muted">Version</dt>
+                    <dd className="text-content-secondary tabular-nums">
+                      {serverVersion === null
+                        ? '...'
+                        : serverVersion === 'failed'
+                          ? 'Unknown'
+                          : serverVersion}
+                    </dd>
+                  </div>
+                  {desktopVersion && (
+                    <>
+                      <span aria-hidden="true" className="text-content-muted">
+                        ·
+                      </span>
+                      <div className="flex items-baseline gap-1.5">
+                        <dt className="text-content-muted">Desktop app</dt>
+                        <dd className="text-content-secondary tabular-nums">{desktopVersion}</dd>
+                      </div>
+                    </>
+                  )}
+                </dl>
+
+                <ul className="mt-6 flex flex-wrap justify-center gap-2">
+                  {aboutLinks.map((l) => (
+                    <li key={l.href}>
+                      <a
+                        href={l.href}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-sm text-content-secondary transition-colors hover:bg-tint hover:text-content focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-ring"
+                      >
+                        {l.icon}
+                        {l.label}
+                      </a>
+                    </li>
+                  ))}
+                </ul>
+
+                <p className="mt-8 text-xs text-content-muted">© 2026 Dennis Ju · MIT License</p>
               </div>
             )}
           </div>

@@ -56,6 +56,11 @@ const WAITING_FOR_AGENT_TIMEOUT_MS = 60_000;
  */
 const AGENT_SILENT_TIMEOUT_MS = 5 * 60 * 1000;
 
+/** A saved counter, or 0 for one that is missing or not a non-negative integer. */
+function countOrZero(value: unknown): number {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : 0;
+}
+
 export type ReviewResult =
   | { status: 'batch'; prompt: string; commentIds: string[] }
   | { status: 'done'; prompt?: string }
@@ -99,6 +104,9 @@ export interface AskQuestion {
  * - send_state_lost: after a restart, a deck's markers were already compacted
  *   (written as sent) but the saved state had no stored result for it, so
  *   whether the agent got it is unknown and nothing can be replayed
+ * - file_untrusted: the server restarted trusting fewer folders, and a question
+ *   sits in a file outside them, so the server may no longer read or clear it
+ *   (#255). Set only by restoreState.
  */
 export type AskNoReplyReason =
   | 'released'
@@ -107,7 +115,8 @@ export type AskNoReplyReason =
   | 'done_without_reply'
   | 'timeout'
   | 'agent_silent'
-  | 'send_state_lost';
+  | 'send_state_lost'
+  | 'file_untrusted';
 
 export type AskKind = 'ask' | 'focus';
 
@@ -252,6 +261,12 @@ interface InternalPendingAsk extends PendingAsk {
 
 export type SessionOrigin = 'user' | 'agent';
 
+/** A question marker whose ask a restore closed as file_untrusted (#273). */
+export interface ClosedQuestion {
+  commentId: string;
+  filePath: string;
+}
+
 export interface ReviewSession {
   id: string;
   filePaths: string[];
@@ -294,6 +309,15 @@ export interface ReviewSession {
   sentReplyIds: string[];
   waitingForAgent: boolean;
   /**
+   * How many rounds of work the agent has finished and handed back to the
+   * reader: on a user-origin session, each time the agent comes back for the
+   * next batch after working on one; on an agent-origin session, each time it
+   * starts waiting (mdr_wait) after posting. The desktop app's notifications
+   * watch it go up (#244). `waitingForAgent` cannot stand in: the sweep clears
+   * it after 60s whether or not the agent is back.
+   */
+  agentRounds: number;
+  /**
    * A batch the reviewer sent while the agent was busy is waiting to go out.
    * A finish folds it into the final prompt, so the browser checks that the
    * files have saved before finishing whenever one is queued.
@@ -319,6 +343,27 @@ export type SessionTerminalReason =
 
 // hasQueuedBatch is derived from queuedBatch in toPublic, never stored.
 interface InternalSession extends Omit<ReviewSession, 'lastAgentActivityAt' | 'hasQueuedBatch'> {
+  /**
+   * Question markers whose ask restoreState closed as file_untrusted (#273).
+   * Their files could not be written then, so the expectsReply flag can still
+   * be on disk, and the session is open, so the stranded-marker sweep would
+   * keep it. The sweep clears them once it may read the file, and a later
+   * restore clears them in the files it trusts.
+   */
+  closedQuestions: ClosedQuestion[];
+  /**
+   * User-origin: a batch went to the agent and it has not come back to /wait
+   * since. Its return is what finishes a round (agentRounds).
+   */
+  awaitingAgentReturn: boolean;
+  /**
+   * Agent posts so far (every recordAgentComments call), and how many there
+   * had been when the last agent-origin round was counted. A round needs a
+   * post after the last one, so mdr_wait's 90s re-polls do not count again.
+   * Counts, not times: two posts in one millisecond are still two.
+   */
+  agentPostSeq: number;
+  agentPostSeqAtRound: number;
   /** The files the session was created with, before any addFiles (#117). */
   originalFilePaths: string[];
   resolver: (result: ReviewResult) => void;
@@ -458,6 +503,13 @@ export interface PersistedSession {
   livenessShiftMs?: number;
   /** Optional: absent until the session sends a deck. */
   lastDeck?: LastDeck;
+  /** Optional: files written before agent rounds were counted restore with 0 (#244). */
+  agentRounds?: number;
+  awaitingAgentReturn?: boolean;
+  agentPostSeq?: number;
+  agentPostSeqAtRound?: number;
+  /** Optional: only written when a restore closed a question (#273). */
+  closedQuestions?: ClosedQuestion[];
 }
 
 /**
@@ -589,6 +641,11 @@ export class ReviewSessionStore {
       doneWaiter: null,
       terminalResult: null,
       livenessShiftMs: 0,
+      agentRounds: 0,
+      awaitingAgentReturn: false,
+      agentPostSeq: 0,
+      agentPostSeqAtRound: 0,
+      closedQuestions: [],
     };
 
     this.sessions.set(id, session);
@@ -711,6 +768,11 @@ export class ReviewSessionStore {
     }
     s.waitingForAgent = false;
     s.waitingForAgentSince = null;
+    // The agent is back from a batch. That ends a round, unless a batch the
+    // reviewer queued meanwhile goes straight out below: then it is busy
+    // again and nothing waits on the reader.
+    const returned = s.awaitingAgentReturn;
+    s.awaitingAgentReturn = false;
 
     // If a batch was queued while the agent was busy, deliver it now by
     // resolving the current waiter and returning it before replacing it.
@@ -728,10 +790,12 @@ export class ReviewSessionStore {
       s.resolver = resolver;
       s.waitingForAgent = true;
       s.waitingForAgentSince = new Date();
+      s.awaitingAgentReturn = true;
       this.onChange?.();
       return resolvedWaiter;
     }
 
+    if (returned) s.agentRounds++;
     this.onChange?.();
     return s.waiter;
   }
@@ -886,6 +950,13 @@ export class ReviewSessionStore {
     if (!s) throw new Error(`Session not found: ${id}`);
     // Already done — resolve immediately
     if (s.sessionDoneAt) return Promise.resolve();
+    // The agent posted and now waits on the reader: a round is over. Its
+    // 90s re-polls with nothing posted in between do not count again.
+    if (s.agentPostSeq > s.agentPostSeqAtRound) {
+      s.agentRounds++;
+      s.agentPostSeqAtRound = s.agentPostSeq;
+      this.onChange?.();
+    }
     // Lazily create the waiter
     if (!s.doneWaiter) {
       s.doneWaiter = new Promise<void>((resolve) => {
@@ -921,6 +992,7 @@ export class ReviewSessionStore {
     s.resolver = resolver;
     s.waitingForAgent = true;
     s.waitingForAgentSince = new Date();
+    s.awaitingAgentReturn = true;
 
     this.onChange?.();
     return true;
@@ -1680,6 +1752,7 @@ export class ReviewSessionStore {
     const s = this.sessions.get(sessionId);
     if (!s) return;
     s.agentCommentCount += count;
+    s.agentPostSeq++;
     const now = new Date();
     s.lastAgentActivityAt = now;
     // Real activity starts the silence clock over, so any downtime credit
@@ -1727,6 +1800,8 @@ export class ReviewSessionStore {
     const s = this.sessions.get(sessionId);
     if (!s) return;
     s.agentCommentCount = Math.max(0, s.agentCommentCount - count);
+    // A rolled-back post is not one a finished round can stand on (#244).
+    s.agentPostSeq = Math.max(s.agentPostSeqAtRound, s.agentPostSeq - 1);
     this.onChange?.();
   }
 
@@ -1764,6 +1839,13 @@ export class ReviewSessionStore {
       if (now - effectiveActivity < AGENT_SILENT_TIMEOUT_MS) continue;
       this.abort(s.id, 'agent_silent');
     }
+  }
+
+  /** Whether restore closed this question marker's ask in this session (#273). */
+  isQuestionClosed(sessionId: string, commentId: string): boolean {
+    return (
+      this.sessions.get(sessionId)?.closedQuestions.some((q) => q.commentId === commentId) ?? false
+    );
   }
 
   getPendingAsks(sessionId: string): PendingAsk[] {
@@ -1933,6 +2015,13 @@ export class ReviewSessionStore {
         agentCommentCount: s.agentCommentCount,
         livenessShiftMs: s.livenessShiftMs,
         ...(s.lastDeck ? { lastDeck: { ...s.lastDeck } } : {}),
+        agentRounds: s.agentRounds,
+        awaitingAgentReturn: s.awaitingAgentReturn,
+        agentPostSeq: s.agentPostSeq,
+        agentPostSeqAtRound: s.agentPostSeqAtRound,
+        ...(s.closedQuestions.length > 0
+          ? { closedQuestions: s.closedQuestions.map((q) => ({ ...q })) }
+          : {}),
         sessionDoneAt: s.sessionDoneAt ? s.sessionDoneAt.toISOString() : null,
         terminalReason: s.terminalReason,
         terminalAt: s.terminalAt ? s.terminalAt.toISOString() : null,
@@ -1994,12 +2083,30 @@ export class ReviewSessionStore {
    * ended. Never touches a markdown file and never fires onSessionAborted /
    * onAsksClosedOnDone: those callbacks exist to keep a file's markers in
    * sync with a session ending just now, and nothing ended just now here.
+   *
+   * `isPathAllowed` is the server's trusted-folder check as of this boot
+   * (#255). The folders can shrink across a restart, so a file the server no
+   * longer trusts is taken out of every session that names it. An open
+   * session left with no file is not restored, the same as one past the
+   * restore window; an ended one is kept, emptied, so a late poll still gets
+   * its result (an ended session never touches its files again). A pending
+   * ask with a question in such a file is settled as no_reply/file_untrusted
+   * rather than dropped, so the agent waiting on it gets an answer instead of
+   * a 404; those asks are returned so the caller can clear their flags in the
+   * files it still trusts. originalFilePaths is left whole: it is never read
+   * or written, only matched by findOpenSession, and trimming it would let a
+   * smaller request join a session that started larger. Omitted, every path
+   * is kept.
    */
-  restoreState(state: PersistedStoreState, opts: { now: Date; savedAt: number }): void {
+  restoreState(
+    state: PersistedStoreState,
+    opts: { now: Date; savedAt: number; isPathAllowed?: (path: string) => boolean },
+  ): { untrustedAsks: PendingAsk[] } {
     if (this.sessions.size > 0 || this.pendingAsks.size > 0) {
       throw new Error('restoreState must be called on a store that has not created a session yet');
     }
     const { now, savedAt } = opts;
+    const isPathAllowed = opts.isPathAllowed ?? (() => true);
     // Floored at 0: loadPersistedState already rejects a savedAt in the
     // future before this ever runs, so a negative value here would only mean
     // a caller passed inconsistent now/savedAt values directly (as a test
@@ -2015,6 +2122,29 @@ export class ReviewSessionStore {
       ) {
         continue; // too old to still matter; nobody can still be polling for it
       }
+
+      const filePaths = persisted.filePaths.filter(isPathAllowed);
+      if (persisted.status === 'open' && filePaths.length === 0) continue;
+      // A queued batch keeps only the counts of files still allowed. One whose
+      // counted files were all dropped carries only work in files the server
+      // may no longer show, so it is not delivered. The ids themselves carry
+      // no file, so a batch with some files left keeps all of them.
+      let queuedBatch: InternalSession['queuedBatch'] = null;
+      if (persisted.queuedBatch) {
+        const savedCounts = persisted.queuedBatch.commentCountsByPath;
+        const counts = savedCounts.filter(([path]) => isPathAllowed(path));
+        if (savedCounts.length === 0 || counts.length > 0) {
+          queuedBatch = {
+            commentIds: [...persisted.queuedBatch.commentIds],
+            commentCountsByPath: new Map(counts),
+          };
+        }
+      }
+      const fileAddedAt = persisted.fileAddedAt
+        ? Object.fromEntries(
+            Object.entries(persisted.fileAddedAt).filter(([path]) => isPathAllowed(path)),
+          )
+        : undefined;
 
       let resolver!: (result: ReviewResult) => void;
       const waiter = new Promise<ReviewResult>((resolve) => {
@@ -2036,9 +2166,9 @@ export class ReviewSessionStore {
 
       const session: InternalSession = {
         id: persisted.id,
-        filePaths: [...persisted.filePaths],
+        filePaths,
         originalFilePaths: [...persisted.originalFilePaths],
-        fileAddedAt: persisted.fileAddedAt ? { ...persisted.fileAddedAt } : undefined,
+        fileAddedAt,
         enableResolve: persisted.enableResolve,
         origin: persisted.origin,
         clientId: persisted.clientId,
@@ -2070,12 +2200,7 @@ export class ReviewSessionStore {
         // Nobody can be parked on a promise that was just recreated.
         parkedWaitCount: 0,
         terminalAt: persisted.terminalAt ? new Date(persisted.terminalAt) : null,
-        queuedBatch: persisted.queuedBatch
-          ? {
-              commentIds: [...persisted.queuedBatch.commentIds],
-              commentCountsByPath: new Map(persisted.queuedBatch.commentCountsByPath),
-            }
-          : null,
+        queuedBatch,
         agentCommentCount: persisted.agentCommentCount,
         sessionDoneAt: persisted.sessionDoneAt ? new Date(persisted.sessionDoneAt) : null,
         terminalReason: persisted.terminalReason,
@@ -2086,12 +2211,34 @@ export class ReviewSessionStore {
           (Number.isFinite(persisted.livenessShiftMs) ? (persisted.livenessShiftMs as number) : 0) +
           downtimeMs,
         ...(persisted.lastDeck ? { lastDeck: { ...persisted.lastDeck } } : {}),
+        agentRounds: countOrZero(persisted.agentRounds),
+        awaitingAgentReturn: persisted.awaitingAgentReturn === true,
+        agentPostSeq: countOrZero(persisted.agentPostSeq),
+        agentPostSeqAtRound: countOrZero(persisted.agentPostSeqAtRound),
+        closedQuestions: (persisted.closedQuestions ?? []).map((q) => ({ ...q })),
       };
 
       this.sessions.set(session.id, session);
     }
 
+    const untrustedAsks: PendingAsk[] = [];
     for (const ask of state.pendingAsks) {
+      // Checked before the session: an ask whose session was dropped for the
+      // same reason still owes its agent an answer (getSettledAsk is read
+      // before the session lookup on /asks/:askId/wait).
+      if (ask.questions.some((q) => !isPathAllowed(q.filePath))) {
+        untrustedAsks.push({
+          askId: ask.askId,
+          sessionId: ask.sessionId,
+          kind: ask.kind === 'focus' ? 'focus' : 'ask',
+          questions: [...ask.questions],
+          createdAt:
+            typeof ask.createdAt === 'string' && ask.createdAt.length > 0
+              ? ask.createdAt
+              : now.toISOString(),
+        });
+        continue;
+      }
       const session = this.sessions.get(ask.sessionId);
       // A session that didn't survive restore (dropped above, or never
       // existed) or that already ended can't still be waiting on a reply.
@@ -2139,6 +2286,21 @@ export class ReviewSessionStore {
         at: settled.at,
       });
     }
+    // After the saved results: they are the newest, and the map evicts in
+    // insertion order once it reaches its cap.
+    for (const ask of untrustedAsks) {
+      const session = this.sessions.get(ask.sessionId);
+      for (const q of ask.questions) {
+        if (session && !session.closedQuestions.some((c) => c.commentId === q.commentId)) {
+          session.closedQuestions.push({ commentId: q.commentId, filePath: q.filePath });
+        }
+      }
+      this.rememberSettledAsk(ask.askId, ask.sessionId, {
+        status: 'no_reply',
+        reason: 'file_untrusted',
+      });
+    }
+    return { untrustedAsks };
   }
 
   private toPublic(s: InternalSession): ReviewSession {
@@ -2157,6 +2319,7 @@ export class ReviewSessionStore {
       sentCommentIds: [...s.sentCommentIds],
       sentReplyIds: [...s.sentReplyIds],
       waitingForAgent: s.waitingForAgent,
+      agentRounds: s.agentRounds,
       hasQueuedBatch: s.queuedBatch !== null,
       ...(s.lastDeck ? { lastDeck: { ...s.lastDeck } } : {}),
     };

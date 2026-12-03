@@ -2,7 +2,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
-import { useComments, type UseCommentsParams } from './useComments';
+import { useComments, focusRequestActivates, type UseCommentsParams } from './useComments';
 import { useUndoSlot, type UndoEntry } from './useUndoSlot';
 
 // ---------------------------------------------------------------------------
@@ -221,6 +221,36 @@ describe('useComments', () => {
       expect(prompt).toContain('`o1`');
       expect(prompt).not.toContain('`agent1`');
       expect(prompt).not.toContain('`done1`');
+    });
+
+    it('puts the drafts note in the one success toast', async () => {
+      const writeText = vi.fn(() => Promise.resolve());
+      stubClipboard(writeText);
+      const raw = `One ${makeComment({ id: 'u1', anchor: 'One' })}`;
+      const showToast = vi.fn();
+      const params = defaultParams({
+        rawMarkdown: raw,
+        tabs: [{ filePath: '/a.md', rawMarkdown: raw }],
+        activeFilePath: '/a.md',
+        showToast,
+      });
+      const { result } = renderHook(() => useComments(params));
+
+      await act(async () => {
+        await result.current.handleCopyAgentPrompt(['/a.md'], undefined, 1);
+      });
+      await act(async () => {
+        await result.current.handleCopyAgentPrompt(['/a.md'], undefined, 3);
+      });
+      await act(async () => {
+        await result.current.handleCopyAgentPrompt(['/a.md']);
+      });
+
+      expect(showToast.mock.calls.map((c) => c[0])).toEqual([
+        'Copied agent instructions for 1 file. Now tracking changes. 1 draft not included.',
+        'Copied agent instructions for 1 file. Now tracking changes. 3 drafts not included.',
+        'Copied agent instructions for 1 file. Now tracking changes.',
+      ]);
     });
 
     // The palette command is gated on the open count, which includes agent
@@ -770,6 +800,68 @@ describe('useComments', () => {
       expect(setAutoExpandForm).not.toHaveBeenCalled();
     });
 
+    it('a post from a card leaves the open composer and its selection alone', () => {
+      const clearSelection = vi.fn();
+      const setAutoExpandForm = vi.fn();
+      const raw = 'Hello world';
+      const rawMarkdownRef = { current: raw };
+      const params = defaultParams({
+        rawMarkdown: raw,
+        rawMarkdownRef: rawMarkdownRef as unknown as UseCommentsParams['rawMarkdownRef'],
+        clearSelection,
+        setAutoExpandForm,
+      });
+      const { result } = renderHook(() => useComments(params));
+
+      let placed: boolean | undefined;
+      act(() => {
+        placed = result.current.handleAddComment(
+          'Hello',
+          'Nice greeting',
+          undefined,
+          undefined,
+          undefined,
+          true,
+          'c-card',
+          true,
+        );
+      });
+
+      expect(placed).toBe(true);
+      expect(clearSelection).not.toHaveBeenCalled();
+      expect(setAutoExpandForm).not.toHaveBeenCalled();
+    });
+
+    it('says a card post that cannot anchor left the draft in the margin', () => {
+      const showToast = vi.fn();
+      const raw = 'Hello world';
+      const rawMarkdownRef = { current: raw };
+      const params = defaultParams({
+        rawMarkdown: raw,
+        rawMarkdownRef: rawMarkdownRef as unknown as UseCommentsParams['rawMarkdownRef'],
+        showToast,
+      });
+      const { result } = renderHook(() => useComments(params));
+
+      act(() => {
+        result.current.handleAddComment(
+          'text that is not in the document',
+          'note',
+          undefined,
+          undefined,
+          undefined,
+          true,
+          'c-card',
+          true,
+        );
+      });
+
+      expect(showToast).toHaveBeenCalledWith(
+        "Couldn't anchor that draft. It is still in the margin.",
+        'error',
+      );
+    });
+
     it('reports success when the comment is placed', () => {
       const raw = 'Hello world';
       const rawMarkdownRef = { current: raw };
@@ -833,6 +925,67 @@ describe('useComments', () => {
 
       // Should collapse form
       expect(setAutoExpandForm).toHaveBeenCalledWith(false);
+    });
+
+    it('a post from a card is a creation that never takes focus', () => {
+      // A list row or margin card posts while a composer may be open; the
+      // 'creation' origin would move DOM focus out of it into the new card.
+      const requestCommentFocus = vi.fn();
+      const raw = 'Hello world';
+      const params = defaultParams({
+        rawMarkdown: raw,
+        rawMarkdownRef: { current: raw } as unknown as UseCommentsParams['rawMarkdownRef'],
+        requestCommentFocus,
+      });
+      const { result } = renderHook(() => useComments(params));
+
+      act(() => {
+        result.current.handleAddComment(
+          'Hello',
+          'Nice greeting',
+          undefined,
+          undefined,
+          undefined,
+          true,
+          'c-card',
+          true,
+        );
+      });
+
+      expect(requestCommentFocus).toHaveBeenCalledWith('c-card', 'card-post');
+    });
+
+    it('handleAddComment uses the given commentId', () => {
+      // A draft carries the comment id it posts as, so a post that landed can
+      // be recognized in the file later.
+      const setRawMarkdown = vi.fn();
+      const requestCommentFocus = vi.fn();
+      const raw = 'Hello world';
+      const rawMarkdownRef = { current: raw };
+      const params = defaultParams({
+        rawMarkdown: raw,
+        rawMarkdownRef: rawMarkdownRef as unknown as UseCommentsParams['rawMarkdownRef'],
+        setRawMarkdown,
+        requestCommentFocus,
+      });
+      const { result } = renderHook(() => useComments(params));
+
+      act(() => {
+        result.current.handleAddComment(
+          'Hello',
+          'Nice greeting',
+          undefined,
+          undefined,
+          undefined,
+          true,
+          'draft-comment-id',
+        );
+      });
+
+      const savedContent = setRawMarkdown.mock.calls[0][0] as string;
+      expect(savedContent).toContain('"id":"draft-comment-id"');
+      expect(savedContent).not.toContain('new-uuid-1');
+      expect(requestCommentFocus).toHaveBeenCalledWith('draft-comment-id', 'creation');
     });
   });
 
@@ -1721,5 +1874,18 @@ describe('useComments', () => {
       const saved = setRawMarkdown.mock.calls[0][0] as string;
       expect(saved).toContain('"anchor":"missing"');
     });
+  });
+});
+
+describe('focusRequestActivates', () => {
+  it('does not activate or scroll for a creation or a card post', () => {
+    expect(focusRequestActivates('creation')).toBe(false);
+    expect(focusRequestActivates('card-post')).toBe(false);
+  });
+
+  it('still activates for jumps, reveals and highlights', () => {
+    for (const o of ['jump', 'reveal', 'highlight'] as const) {
+      expect(focusRequestActivates(o)).toBe(true);
+    }
   });
 });

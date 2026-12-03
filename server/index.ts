@@ -2,10 +2,10 @@ import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { bodyLimit } from 'hono/body-limit';
 import { serve } from '@hono/node-server';
-import { readFile, readdir, stat, realpath, open, unlink } from 'fs/promises';
+import { readFile, readdir, stat, lstat, realpath, open, unlink } from 'fs/promises';
 import { promises as fsPromises } from 'fs';
-import { watch, statSync, realpathSync, readFileSync, unlinkSync, type FSWatcher } from 'fs';
-import { join, extname, resolve, dirname, isAbsolute } from 'path';
+import { statSync, realpathSync, readFileSync, unlinkSync } from 'fs';
+import { join, extname, resolve, dirname, basename, isAbsolute } from 'path';
 import { platform, tmpdir } from 'os';
 import { execFile } from 'child_process';
 import { fileURLToPath, pathToFileURL } from 'url';
@@ -22,8 +22,9 @@ import {
 // frame. For agent writes the browser IS the consumer of the SSE, so the user
 // needs to see the marker arrive; the user-edit handler sets the entry inline.
 import { atomicWriteFile } from './fs-retry';
+import { followFile, type FollowedFile, type WatchLogEntry } from './file-watch';
 import { injectSvgDimensions } from './svg-dimensions';
-import { ReviewSessionStore, type PendingAsk } from './review-sessions';
+import { ReviewSessionStore, type PendingAsk, type PersistedStoreState } from './review-sessions';
 import {
   deliverInlineAskReplies,
   isFollowUp,
@@ -34,6 +35,8 @@ import {
 import { reconcileRestoredSends, registerFocusRoutes } from './routes/focus';
 import { BaselineStore } from './baselines';
 import { registerBaselineRoutes } from './routes/baselines';
+import { PathMissingError } from './path-missing';
+import { registerCommentDraftRoutes } from './routes/comment-drafts';
 import {
   baselinesDirPath,
   createBaselinePersister,
@@ -42,6 +45,7 @@ import {
 } from './baseline-persistence';
 import { DEFAULT_ENABLE_RESOLVE } from '../src/lib/settings';
 import { parseComments, removeComment, transformCommentMarkers } from '../src/lib/comment-parser';
+import { isMarkdownExtension } from '../src/lib/markdown-path';
 import { resolveApiPort, resolveHomeDir, resolveStrictApiPort, resolveVitePort } from './env';
 import { createUpdateChecker, isUpdateCheckDisabled } from './update-check';
 import {
@@ -92,6 +96,13 @@ export interface CreateAppOptions {
   platformName?: NodeJS.Platform;
   staticDir?: string;
   defaultTrustHome?: boolean;
+  /** Whether the folder the server starts in is trusted. Default true: `mdr`
+   * run from a project folder trusts that folder. The desktop app turns it
+   * off (MD_REDLINE_INTERNAL_NO_CWD_TRUST=1), because it starts the server
+   * from the home folder, which the user never chose; trusting it would undo
+   * restricted mode (#239). The home folder is still trusted when the
+   * persisted roots say so, as they do by default. */
+  trustCwd?: boolean;
   /** Injected by the boot path; returns the latest published version when it
    * is strictly newer than APP_VERSION, else null. Absent in tests and when
    * the update check is disabled. */
@@ -112,8 +123,8 @@ export interface CreateAppOptions {
    * the trust boundary from "this machine" to "anything that can reach the
    * proxy", which then has unauthenticated read/write over every markdown file
    * under the trusted roots and can trigger native dialogs on the host. Put
-   * authentication in front of it yourself. See the README section "Reaching
-   * md-redline from another device". */
+   * authentication in front of it yourself. See "Reaching md-redline from another
+   * device" in docs/guide.md. */
   allowedHosts?: string[];
 }
 
@@ -125,21 +136,36 @@ function canonicalize(p: string): string {
   }
 }
 
-function normalizePathForComparison(path: string, caseInsensitive: boolean): string {
-  const normalized = path.replace(/[\\/]+/g, '/').replace(/\/+$/, '');
+// A backslash separates folders only on Windows. On macOS and Linux it is an
+// ordinary character in a name, so `/work/docs\archive` is a sibling of
+// `/work/docs`, not inside it.
+function normalizePathForComparison(
+  path: string,
+  caseInsensitive: boolean,
+  windowsSeparators: boolean,
+): string {
+  const normalized = path.replace(windowsSeparators ? /[\\/]+/g : /\/+/g, '/').replace(/\/+$/, '');
   const comparable = normalized || '/';
   return caseInsensitive ? comparable.toLowerCase() : comparable;
 }
 
-export function isPathInsideRoot(path: string, root: string, caseInsensitive = false): boolean {
-  const normalizedPath = normalizePathForComparison(path, caseInsensitive);
-  const normalizedRoot = normalizePathForComparison(root, caseInsensitive);
+export function isPathInsideRoot(
+  path: string,
+  root: string,
+  caseInsensitive = false,
+  windowsSeparators = process.platform === 'win32',
+): boolean {
+  const normalizedPath = normalizePathForComparison(path, caseInsensitive, windowsSeparators);
+  const normalizedRoot = normalizePathForComparison(root, caseInsensitive, windowsSeparators);
   if (normalizedRoot === '/') return true;
   return normalizedPath === normalizedRoot || normalizedPath.startsWith(`${normalizedRoot}/`);
 }
 
+// OS housekeeping files that are never worth listing in the explorer.
+const OS_JUNK_FILES = new Set(['desktop.ini', 'thumbs.db']);
+
 function isMdFile(resolved: string): boolean {
-  return extname(resolved).toLowerCase() === '.md';
+  return isMarkdownExtension(extname(resolved));
 }
 
 function expandHomePath(inputPath: string, homeDir: string): string {
@@ -342,7 +368,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
     if (initialArg) initialFile = initialArg;
   }
 
-  const allowedRoots = [canonicalize(cwd)];
+  const allowedRoots = options.trustCwd === false ? [] : [canonicalize(cwd)];
   // When opening a single file, grant access to its parent directory so
   // the user can navigate to sibling files via the explorer.
   if (initialFile) {
@@ -443,6 +469,36 @@ export function createAppFull(options: CreateAppOptions = {}) {
     });
   }
 
+  /**
+   * Where a path that does not exist would be, in canonical form: the deepest
+   * folder above it that does exist, resolved through any symlink or alias
+   * (`/tmp` for `/private/tmp`, another letter case), with the missing names
+   * after it. Null unless every missing name is plainly absent: a permission
+   * error, or a name that exists but does not resolve (a dangling symlink,
+   * which points who knows where), says nothing about where the path is.
+   */
+  async function canonicalMissingPath(path: string): Promise<string | null> {
+    const missing: string[] = [];
+    let at = path;
+    for (;;) {
+      try {
+        return join(await realpath(at), ...missing);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return null;
+      }
+      try {
+        await lstat(at);
+        return null; // there, but it does not resolve: a dangling link
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return null;
+      }
+      const up = dirname(at);
+      if (up === at) return null;
+      missing.unshift(basename(at));
+      at = up;
+    }
+  }
+
   async function resolveAndValidate(inputPath: string): Promise<string> {
     const expanded = expandHomePath(inputPath, homeDir);
     const resolved = resolve(cwd, expanded);
@@ -454,9 +510,22 @@ export function createAppFull(options: CreateAppOptions = {}) {
       const parent = dirname(resolved);
       try {
         const realParent = await realpath(parent);
-        real = join(realParent, resolved.slice(parent.length + 1));
+        real = join(realParent, basename(resolved));
       } catch {
-        // Parent doesn't exist either — cannot safely validate the path
+        // Parent doesn't exist either — cannot safely validate the path.
+        // When the folders really are gone and the deepest one left is
+        // inside an allowed root (a deleted folder, a removed worktree), the
+        // path is simply missing: say so, since refusing it sent the reader
+        // to an Allow card no grant could satisfy. Anything else (a folder
+        // that resolves outside the roots, a permission error, a dangling
+        // symlink) stays refused as before.
+        const missingAt = await canonicalMissingPath(resolved);
+        if (
+          missingAt !== null &&
+          allowedRoots.some((root) => isPathInsideRoot(missingAt, root, caseInsensitivePaths))
+        ) {
+          throw new PathMissingError(resolved);
+        }
         throw new Error('Access denied: cannot resolve path');
       }
     }
@@ -471,12 +540,29 @@ export function createAppFull(options: CreateAppOptions = {}) {
     return real;
   }
 
+  /**
+   * The roots check for a file a review session holds, rather than one a
+   * request names. A session's files were checked when they joined it, but
+   * the trusted folders can be narrower now: a session restored after a
+   * restart can still name a file this server no longer trusts (#255). Every
+   * read or write a session drives goes through this first, the same check
+   * /api/file applies, and does its I/O on the real path that check
+   * returns, as /api/file does. Throws the same 'Access denied' error.
+   */
+  async function checkSessionFile(path: string): Promise<string> {
+    return resolveAndValidate(path);
+  }
+
+  async function readSessionFile(path: string): Promise<string> {
+    return fsPromises.readFile(await checkSessionFile(path), 'utf8');
+  }
+
   const lastWrittenContent = new Map<string, string>();
   const writeLocks = new Map<string, Promise<void>>();
   const fileWatchers = new Map<
     string,
     {
-      watcher: FSWatcher;
+      followed: FollowedFile;
       clients: Set<WritableStreamDefaultWriter>;
       cleanup: () => void;
       /**
@@ -489,6 +575,19 @@ export function createAppFull(options: CreateAppOptions = {}) {
       broadcast: (opts?: { internal?: boolean }) => Promise<void>;
     }
   >();
+
+  // The last few hundred watcher events, for diagnosing a tab that missed an
+  // external change (GET /api/diagnostics/watch). Paths and counts only,
+  // never file content. In memory: the server's output is discarded when the
+  // CLI or the desktop app starts it, so a log line would be lost.
+  const WATCH_LOG_LIMIT = 500;
+  const watchLog: WatchLogEntry[] = [];
+  const logWatch = (entry: WatchLogEntry) => {
+    watchLog.push(entry);
+    if (watchLog.length > WATCH_LOG_LIMIT) watchLog.splice(0, watchLog.length - WATCH_LOG_LIMIT);
+  };
+  const noteWatch = (path: string, kind: string, detail?: string) =>
+    logWatch({ t: Date.now(), path, kind, ...(detail ? { detail } : {}) });
 
   const reviewSessions = new ReviewSessionStore();
   const baselines = new BaselineStore();
@@ -523,6 +622,42 @@ export function createAppFull(options: CreateAppOptions = {}) {
     releaseMarkers(asks);
   });
 
+  /** Clear expectsReply on these question markers, keeping the markers.
+   * Best-effort per file: a failure, a refused path included, is logged. */
+  async function clearAskFlagsOnDisk(
+    questions: ReadonlyArray<{ filePath: string; commentId: string }>,
+  ): Promise<void> {
+    const byFile = new Map<string, string[]>();
+    for (const q of questions) {
+      const ids = byFile.get(q.filePath) ?? [];
+      ids.push(q.commentId);
+      byFile.set(q.filePath, ids);
+    }
+    await Promise.all(
+      Array.from(byFile, async ([filePath, commentIds]) => {
+        try {
+          const real = await checkSessionFile(filePath);
+          const targetIds = new Set(commentIds);
+          const result = await withFileLock(real, async () => {
+            const original = await fsPromises.readFile(real, 'utf8');
+            const updated = transformCommentMarkers(original, (c) => {
+              if (!c?.id || !targetIds.has(c.id)) return { type: 'keep' };
+              if (!c.expectsReply) return { type: 'keep' };
+              const next = { ...c };
+              delete next.expectsReply;
+              return { type: 'replace', comment: next };
+            });
+            if (updated !== original) await atomicWriteFile(real, updated);
+            return { original, updated };
+          });
+          if (result.updated !== result.original) notifyFileChanged(filePath);
+        } catch (err) {
+          console.warn(`[review-session] clear expectsReply failed for ${filePath}:`, err);
+        }
+      }),
+    );
+  }
+
   /**
    * Take the pending flags off the markers of the given asks, leaving the
    * markers (and any replies or verdicts on them) in place. Used by both
@@ -547,12 +682,13 @@ export function createAppFull(options: CreateAppOptions = {}) {
     }
     for (const [filePath, commentIds] of byFile) {
       try {
+        const real = await checkSessionFile(filePath);
         // Route through the per-file writeLock + atomic temp+rename so the
         // cleanup serializes with concurrent user edits and the agent-comments
         // route. Without this, a Done-while-ask cleanup can clobber a user
         // edit landed via PUT /api/file under writeLocks.
-        const result = await withFileLock(filePath, async () => {
-          const original = await fsPromises.readFile(filePath, 'utf8');
+        const result = await withFileLock(real, async () => {
+          const original = await fsPromises.readFile(real, 'utf8');
           // This runs after the ask ended, so another session may have asked
           // on the marker since. Leave one another live question holds, or
           // one whose session is no longer the ended ask's.
@@ -566,7 +702,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
             updated = removeComment(updated, id);
           }
           if (updated !== original) {
-            await atomicWriteFile(filePath, updated);
+            await atomicWriteFile(real, updated);
           }
           return { original, updated };
         });
@@ -640,45 +776,78 @@ export function createAppFull(options: CreateAppOptions = {}) {
    * terminal retention) a marker can carry expectsReply:true with a dead
    * sessionId forever: it never surfaces in the UI (selectAgentAsks
    * filters by live session) and the agent that asked is gone, so the
-   * honest on-disk state is "asked, no answer." Fired on file read,
-   * async and best-effort: the read response is never delayed or failed
-   * by the sweep.
+   * honest on-disk state is "asked, no answer." Fired on file read and
+   * best-effort: a failure is logged and never fails the read. A read with
+   * nothing to clear is not delayed. One that has something waits for the
+   * rewrite and answers with the cleared content, since the page opens its
+   * watch connection only after the read, so a broadcast of the rewrite
+   * would reach no one and the page would keep the stale flag.
+   *
+   * Also clears a question whose session is still open but whose ask a
+   * restore closed because its file was outside the trusted folders then
+   * (#273): the server could not write the file at the time, and the agent
+   * already has its answer.
    */
-  function sweepStrandedAskMarkers(resolved: string, content: string): void {
+  function isStrandedAskMarker(sessionId: unknown, commentId: unknown): boolean {
+    const session =
+      typeof sessionId === 'string' ? reviewSessions.getSession(sessionId) : undefined;
+    if (!session || session.status !== 'open') return true;
+    return typeof commentId === 'string' && reviewSessions.isQuestionClosed(session.id, commentId);
+  }
+
+  function sweepStrandedAskMarkers(
+    resolved: string,
+    content: string,
+  ): Promise<{ content: string; mtime: number } | null> {
     let foundStranded = false;
     try {
       const { comments } = parseComments(content);
       for (const cm of comments) {
         if (cm.expectsReply !== true) continue;
-        const session = cm.sessionId ? reviewSessions.getSession(cm.sessionId) : undefined;
-        if (!session || session.status !== 'open') {
+        if (isStrandedAskMarker(cm.sessionId, cm.id)) {
           foundStranded = true;
           break;
         }
       }
     } catch {
-      return; // unparseable content — leave it alone
+      return Promise.resolve(null); // unparseable content — leave it alone
     }
-    if (!foundStranded) return;
-    void withFileLock(resolved, async () => {
-      // Re-read under the lock: the content we sniffed may be stale by now.
-      const current = await fsPromises.readFile(resolved, 'utf8');
-      const updated = transformCommentMarkers(current, (cm) => {
+    if (!foundStranded) return Promise.resolve(null);
+    return withFileLock(resolved, async () => {
+      // The content and mtime a read answers with must come from one version
+      // of the file (one descriptor, as the plain GET does): the page saves
+      // against that mtime, so a pair from two versions could let its next
+      // save overwrite a change it never saw.
+      const readVersion = async () => {
+        const fd = await open(resolved, 'r');
+        try {
+          const { mtimeMs } = await fd.stat();
+          return { content: await fd.readFile('utf-8'), mtime: mtimeMs };
+        } finally {
+          await fd.close();
+        }
+      };
+      // Re-read under the lock: the content we sniffed may be stale by now,
+      // for instance already cleared by another sweep or the boot cleanup.
+      // Either way the read answers with this version, not the sniffed one.
+      const current = await readVersion();
+      const updated = transformCommentMarkers(current.content, (cm) => {
         if (!cm?.expectsReply) return { type: 'keep' };
-        const sid = typeof cm.sessionId === 'string' ? cm.sessionId : undefined;
-        const session = sid ? reviewSessions.getSession(sid) : undefined;
-        if (session && session.status === 'open') return { type: 'keep' };
+        if (!isStrandedAskMarker(cm.sessionId, cm.id)) return { type: 'keep' };
         const cleared = { ...cm };
         delete cleared.expectsReply;
         return { type: 'replace', comment: cleared };
       });
-      if (updated !== current) {
-        await atomicWriteFile(resolved, updated);
-        notifyFileChanged(resolved);
-        console.log(`[review-session] cleared stranded expectsReply marker(s) in ${resolved}`);
-      }
+      if (updated === current.content) return current;
+      await atomicWriteFile(resolved, updated);
+      notifyFileChanged(resolved);
+      console.log(`[review-session] cleared stranded expectsReply marker(s) in ${resolved}`);
+      // Read back rather than pairing `updated` with a stat: a write from
+      // outside the server can land between the rename and the stat.
+      return readVersion();
     }).catch((err) => {
       console.warn(`[review-session] stranded-marker sweep failed for ${resolved}:`, err);
+      return null;
     });
   }
 
@@ -688,12 +857,15 @@ export function createAppFull(options: CreateAppOptions = {}) {
   // corruption on a malformed marker), wrap with the path so the route sees
   // a typed error rather than a generic 500 with no context. Shared by every
   // route registration below so there is one write path to reason about.
-  const transformFile = (
+  // A session's file may sit outside the folders this server trusts now
+  // (#255), so every write checks it first and works on the real path.
+  const transformFile = async (
     resolved: string,
     transform: (current: string) => string | null | Promise<string | null>,
-  ) =>
-    withFileLock(resolved, async () => {
-      const original = await fsPromises.readFile(resolved, 'utf8');
+  ) => {
+    const real = await checkSessionFile(resolved);
+    return withFileLock(real, async () => {
+      const original = await fsPromises.readFile(real, 'utf8');
       let updated: string | null;
       try {
         updated = await transform(original);
@@ -702,10 +874,11 @@ export function createAppFull(options: CreateAppOptions = {}) {
         throw new Error(`transformFile callback failed for ${resolved}: ${msg}`);
       }
       if (updated !== null && updated !== original) {
-        await atomicWriteFile(resolved, updated);
+        await atomicWriteFile(real, updated);
       }
       return { original, updated };
     });
+  };
 
   registerReviewSessionRoutes(app, reviewSessions, {
     resolveAndValidate,
@@ -724,16 +897,20 @@ export function createAppFull(options: CreateAppOptions = {}) {
     },
     transformFile,
     // Used by the reply-cleanup path which is best-effort and racing-tolerant.
-    readFileText: (p) => fsPromises.readFile(p, 'utf8'),
-    writeFileText: (p, content) => withFileLock(p, () => atomicWriteFile(p, content)),
+    readFileText: readSessionFile,
+    writeFileText: async (p, content) => {
+      const real = await checkSessionFile(p);
+      await withFileLock(real, () => atomicWriteFile(real, content));
+    },
     notifyFileChanged,
   });
 
   registerBaselineRoutes(app, baselines, { resolveAndValidate });
+  registerCommentDraftRoutes(app, { homeDir, resolveAndValidate });
 
   registerFocusRoutes(app, reviewSessions, {
     resolveAndValidate,
-    readFileText: (p) => fsPromises.readFile(p, 'utf8'),
+    readFileText: readSessionFile,
     transformFile,
     notifyFileChanged,
     isFocusEnabled: async () => (await readPreferences(homeDir)).settings?.enableFocus === true,
@@ -835,12 +1012,14 @@ export function createAppFull(options: CreateAppOptions = {}) {
     try {
       const resolved = await resolveAndValidate(path);
       if (!isMdFile(resolved)) {
-        return c.json({ error: 'Only .md files are supported' }, 400);
+        return c.json({ error: 'Only markdown files (.md, .markdown) are supported' }, 400);
       }
       // Use a file descriptor so content and mtime are read from the
       // same inode, preventing a TOCTOU race where an external write
       // between readFile and stat yields mismatched content/mtime.
       const fd = await open(resolved, 'r');
+      let content: string;
+      let mtime: number;
       try {
         const fileStat = await fd.stat();
         if (fileStat.size > MAX_FILE_BYTES) {
@@ -851,20 +1030,31 @@ export function createAppFull(options: CreateAppOptions = {}) {
             413,
           );
         }
-        const content = await fd.readFile('utf-8');
-        // Restart recovery: clear pending-question flags whose session no
-        // longer exists. Async; this response returns the as-read content
-        // and the SSE broadcast delivers the corrected version.
-        sweepStrandedAskMarkers(resolved, content);
-        return c.json({ content, path: resolved, mtime: fileStat.mtimeMs });
+        content = await fd.readFile('utf-8');
+        mtime = fileStat.mtimeMs;
       } finally {
         await fd.close();
       }
+      // A tab reads the file when it suspects it missed a change (window
+      // focus, a dropped connection). If the watcher it relies on is still
+      // bound to a file an atomic save replaced, reattach it now so later
+      // changes reach it. The read itself catches the tab up; no broadcast,
+      // which would reach a tab holding unsaved edits the read leaves alone.
+      fileWatchers.get(resolved)?.followed.ensureCurrent();
+      // Restart recovery: clear pending-question flags whose session no
+      // longer exists, or whose ask a restore closed (#273), and answer with
+      // the cleared content when there was something to clear. After the
+      // descriptor is closed: Windows refuses to replace a file that is open.
+      const swept = await sweepStrandedAskMarkers(resolved, content);
+      if (swept) return c.json({ content: swept.content, path: resolved, mtime: swept.mtime });
+      return c.json({ content, path: resolved, mtime });
     } catch (err) {
       if (err instanceof Error && err.message.startsWith('Access denied')) {
         return c.json({ error: err.message }, 403);
       }
-      console.error('GET /api/file failed:', err);
+      // A missing folder is an ordinary 404 (a tab left on a deleted
+      // folder reloads on every focus), not a failure worth a stack trace.
+      if (!(err instanceof PathMissingError)) console.error('GET /api/file failed:', err);
       return c.json({ error: 'File not found or not readable' }, 404);
     }
   });
@@ -883,7 +1073,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
     try {
       const resolved = await resolveAndValidate(body.path);
       if (!isMdFile(resolved)) {
-        return c.json({ error: 'Only .md files are supported' }, 400);
+        return c.json({ error: 'Only markdown files (.md, .markdown) are supported' }, 400);
       }
       // Serialize writes to the same path to prevent concurrent write races
       const commentCount = (body.content.match(/@comment\{/g) ?? []).length;
@@ -922,9 +1112,10 @@ export function createAppFull(options: CreateAppOptions = {}) {
           }
 
           await atomicWriteFile(resolved, body.content);
-          // Read under the lock: once it is released a later write (a deck
-          // send's compaction, an agent comment) can land, and its mtime must
-          // not be reported as this save's.
+          // Read inside the lock, before anything else can write the file.
+          // The editor checks its next queued save against this mtime, so
+          // one taken after the lock could be another writer's, and that
+          // save would then overwrite the other write without a conflict.
           writtenMtime = (await stat(resolved)).mtimeMs;
           lastWrittenContent.set(resolved, body.content);
           // LRU eviction: cap cache size to prevent unbounded memory growth
@@ -956,7 +1147,9 @@ export function createAppFull(options: CreateAppOptions = {}) {
         // names the asking session, so it is handed back to its prior owner.
         const delivered = await deliverInlineAskReplies({
           reviewSessions,
-          readFileText: (p) => readFile(p, 'utf-8'),
+          // The ask can have questions in other files too, which this save's
+          // path check did not cover.
+          readFileText: readSessionFile,
           filePath: resolved,
           knownContent: new Map([[resolved, body.content]]),
           requireComplete: true,
@@ -972,6 +1165,9 @@ export function createAppFull(options: CreateAppOptions = {}) {
     } catch (err) {
       if (err instanceof Error && err.message.startsWith('Access denied')) {
         return c.json({ error: err.message }, 403);
+      }
+      if (err instanceof PathMissingError) {
+        return c.json({ error: 'Folder not found' }, 404);
       }
       console.error('PUT /api/file failed:', err);
       return c.json({ error: 'Failed to write file' }, 500);
@@ -1022,7 +1218,9 @@ export function createAppFull(options: CreateAppOptions = {}) {
       if (err instanceof Error && err.message.startsWith('Access denied')) {
         return c.json({ error: err.message }, 403);
       }
-      console.error('GET /api/asset failed:', err);
+      // A missing folder is an ordinary 404 (a tab left on a deleted
+      // folder reloads on every focus), not a failure worth a stack trace.
+      if (!(err instanceof PathMissingError)) console.error('GET /api/asset failed:', err);
       return c.json({ error: 'File not found or not readable' }, 404);
     }
   });
@@ -1034,7 +1232,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
       const resolved = await resolveAndValidate(dir);
       const entries = await readdir(resolved, { withFileTypes: true });
       const files = entries
-        .filter((entry) => entry.isFile() && extname(entry.name).toLowerCase() === '.md')
+        .filter((entry) => entry.isFile() && isMdFile(entry.name))
         .map((entry) => join(resolved, entry.name));
       files.sort((a, b) => a.localeCompare(b));
       return c.json({ files, dir: resolved });
@@ -1042,13 +1240,16 @@ export function createAppFull(options: CreateAppOptions = {}) {
       if (err instanceof Error && err.message.startsWith('Access denied')) {
         return c.json({ error: err.message }, 403);
       }
-      console.error('GET /api/files failed:', err);
+      // A missing folder is an ordinary 404 (a tab left on a deleted
+      // folder reloads on every focus), not a failure worth a stack trace.
+      if (!(err instanceof PathMissingError)) console.error('GET /api/files failed:', err);
       return c.json({ error: 'Directory not found' }, 404);
     }
   });
 
   app.get('/api/browse', async (c) => {
-    const dir = c.req.query('dir') || cwd;
+    const requested = c.req.query('dir');
+    const dir = requested || cwd;
 
     try {
       const resolved = await resolveAndValidate(dir);
@@ -1065,30 +1266,59 @@ export function createAppFull(options: CreateAppOptions = {}) {
         .sort((a, b) => a.name.localeCompare(b.name));
 
       const files = entries
-        .filter((entry) => entry.isFile() && extname(entry.name).toLowerCase() === '.md')
+        .filter((entry) => entry.isFile() && isMdFile(entry.name))
         .map((entry) => ({ name: entry.name, path: join(resolved, entry.name) }))
         .sort((a, b) => a.name.localeCompare(b.name));
 
-      const parent = dirname(resolved);
-      let parentAllowed = false;
-      try {
-        await resolveAndValidate(parent);
-        parentAllowed = true;
-      } catch {
-        /* parent outside allowed roots */
+      // Everything else the explorer can show but never open: visible
+      // non-markdown files, listed so the user can reveal or copy them.
+      const otherFiles = entries
+        .filter(
+          (entry) =>
+            entry.isFile() &&
+            !entry.name.startsWith('.') &&
+            !OS_JUNK_FILES.has(entry.name.toLowerCase()) &&
+            !isMdFile(entry.name),
+        )
+        .map((entry) => ({ name: entry.name, path: join(resolved, entry.name) }))
+        .sort((a, b) => a.name.localeCompare(b.name));
+
+      // The folders above this one the explorer may go to, outermost first,
+      // for its clickable path. Stops at the first one outside the allowed
+      // roots (or the filesystem root).
+      const ancestors: string[] = [];
+      for (let child = resolved, up = dirname(resolved); up !== child; ) {
+        try {
+          await resolveAndValidate(up);
+        } catch {
+          break; /* outside allowed roots */
+        }
+        ancestors.unshift(up);
+        child = up;
+        up = dirname(up);
       }
 
       return c.json({
         dir: resolved,
-        parent: parentAllowed && parent !== resolved ? parent : null,
+        parent: ancestors.at(-1) ?? null,
+        ancestors,
         directories,
         files,
+        otherFiles,
       });
     } catch (err) {
       if (err instanceof Error && err.message.startsWith('Access denied')) {
-        return c.json({ error: err.message }, 403);
+        // With no folder asked for, the refused one is the server's start
+        // folder, which the client cannot know. Name it so the explorer can
+        // offer to trust it instead of showing a bare error.
+        return c.json(
+          requested ? { error: err.message } : { error: err.message, dir: canonicalize(cwd) },
+          403,
+        );
       }
-      console.error('GET /api/browse failed:', err);
+      // A missing folder is an ordinary 404 (a tab left on a deleted
+      // folder reloads on every focus), not a failure worth a stack trace.
+      if (!(err instanceof PathMissingError)) console.error('GET /api/browse failed:', err);
       return c.json({ error: 'Directory not found or not accessible' }, 404);
     }
   });
@@ -1121,7 +1351,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
           const args = [
             '--file-selection',
             '--title=Choose a markdown file',
-            '--file-filter=Markdown files | *.md *.markdown',
+            '--file-filter=Markdown files | *.[mM][dD] *.[mM][aA][rR][kK][dD][oO][wW][nN]',
           ];
           if (defaultPath) args.push(`--filename=${defaultPath}`);
           execFileImpl('zenity', args, (err, stdout) => {
@@ -1151,10 +1381,12 @@ export function createAppFull(options: CreateAppOptions = {}) {
           reject(new Error('Unsupported platform'));
         }
       });
-      if (!path) return c.json({ error: 'No file selected' }, 400);
+      // An empty pick is a cancel: Windows PowerShell prints nothing when the
+      // dialog is closed, where macOS and Linux exit non-zero.
+      if (!path) return c.json({ cancelled: true });
       // Validate the picked path (OS picker returns an absolute path)
       if (!isMdFile(path)) {
-        return c.json({ error: 'Only .md files are supported' }, 400);
+        return c.json({ error: 'Only markdown files (.md, .markdown) are supported' }, 400);
       }
       // Grant access to the file's directory so subsequent API calls work,
       // and persist the grant so it survives server restarts.
@@ -1185,7 +1417,18 @@ export function createAppFull(options: CreateAppOptions = {}) {
         });
       }
       return c.json({ path });
-    } catch {
+    } catch (err) {
+      // A picker that never started (missing zenity or PowerShell, no
+      // permission, unsupported platform) is a failure the user must see. A
+      // picker that ran and exited non-zero is the user pressing Cancel.
+      const code = (err as { code?: unknown } | null)?.code;
+      if (
+        code === 'ENOENT' ||
+        code === 'EACCES' ||
+        (err instanceof Error && err.message === 'Unsupported platform')
+      ) {
+        return c.json({ error: 'Could not open the system file picker' }, 500);
+      }
       return c.json({ cancelled: true });
     }
   });
@@ -1292,7 +1535,8 @@ export function createAppFull(options: CreateAppOptions = {}) {
       try {
         const resolved = await resolveAndValidate(p);
         if (!isMdFile(resolved)) {
-          if (paths.length === 1) return c.json({ error: 'Only .md files are supported' }, 400);
+          if (paths.length === 1)
+            return c.json({ error: 'Only markdown files (.md, .markdown) are supported' }, 400);
           continue;
         }
         resolvedPaths.push(resolved);
@@ -1307,25 +1551,35 @@ export function createAppFull(options: CreateAppOptions = {}) {
     }
 
     if (resolvedPaths.length === 0) {
-      return c.json({ error: 'No valid .md files to watch' }, 400);
+      return c.json({ error: 'No valid markdown files to watch' }, 400);
     }
 
     const stream = new TransformStream();
     const writer = stream.writable.getWriter();
 
     for (const resolved of resolvedPaths) {
+      // A reconnecting tab joins the watcher it left behind. If that watcher
+      // lost track of the file, this is a moment to notice. A repair that
+      // fails removes the watcher, and a fresh one is made below.
+      fileWatchers.get(resolved)?.followed.ensureCurrent();
       if (!fileWatchers.has(resolved)) {
         const clients = new Set<WritableStreamDefaultWriter>();
-        let debounce: ReturnType<typeof setTimeout> | null = null;
         let lastBroadcast: string | null = null;
+        // Set once this watcher is cleaned up. A read it started before then
+        // can answer after a new watcher for the same path took its place,
+        // and must not act on that one's state.
+        let disposed = false;
 
         const broadcastChange = async (opts?: { internal?: boolean }) => {
+          if (disposed) return;
           try {
             const watchStat = await stat(resolved);
+            if (disposed) return;
             if (watchStat.size > MAX_FILE_BYTES) {
               // Don't load gigabyte-scale files into memory on every fs
               // event. Surface the same "file_gone" channel so the client
               // shows an error rather than silently stalling.
+              noteWatch(resolved, 'too-large');
               const frame = sseFrame(
                 'error',
                 JSON.stringify({ path: resolved, reason: 'too_large' }),
@@ -1338,8 +1592,15 @@ export function createAppFull(options: CreateAppOptions = {}) {
               return;
             }
             const content = await readFile(resolved, 'utf-8');
-            if (lastWrittenContent.get(resolved) === content) return;
-            if (content === lastBroadcast) return;
+            if (disposed) return;
+            if (lastWrittenContent.get(resolved) === content) {
+              noteWatch(resolved, 'skip', 'own write');
+              return;
+            }
+            if (content === lastBroadcast) {
+              noteWatch(resolved, 'skip', 'unchanged');
+              return;
+            }
             // Suppress the EXTERNAL CHANGE warn log when the broadcast came
             // from an internal write (notifyFileChanged after agent-comments
             // writes). The browser still receives the SSE frame — the log
@@ -1354,6 +1615,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
             lastWrittenContent.delete(resolved);
             lastBroadcast = content;
             const fileStat = await stat(resolved);
+            noteWatch(resolved, 'broadcast', `${clients.size} client(s)`);
             const frame = sseFrame(
               'change',
               JSON.stringify({ content, path: resolved, mtime: fileStat.mtimeMs }),
@@ -1364,65 +1626,47 @@ export function createAppFull(options: CreateAppOptions = {}) {
               });
             }
           } catch {
-            const frame = sseFrame(
-              'error',
-              JSON.stringify({ path: resolved, reason: 'file_gone' }),
-            );
-            for (const client of clients) {
-              client.write(frame).catch(() => {
-                clients.delete(client);
-              });
-            }
-            cleanUpWatcher();
+            if (!disposed) fileGone();
           }
         };
 
-        const onFsEvent = (eventType: string) => {
-          if (debounce) clearTimeout(debounce);
-          debounce = setTimeout(async () => {
-            await broadcastChange();
-            // On macOS, fs.watch uses kqueue which tracks by file descriptor.
-            // Atomic writes (rename-over) create a new inode, leaving the old
-            // watcher stale.  Re-attach after every rename so we keep watching
-            // the current file.
-            if (eventType === 'rename') {
-              reattachWatcher();
-            }
-          }, 150);
-        };
-
-        let activeWatcher = watch(resolved, onFsEvent);
-
-        const reattachWatcher = () => {
-          activeWatcher.close();
-          try {
-            activeWatcher = watch(resolved, onFsEvent);
-            activeWatcher.on('error', cleanUpWatcher);
-            const entry = fileWatchers.get(resolved);
-            if (entry) entry.watcher = activeWatcher;
-          } catch {
-            // File deleted — clean up entirely
-            cleanUpWatcher();
+        // Tell every tab the file is gone, then stop watching it. Also what
+        // the watcher reports when it cannot reattach, so its subscribers get
+        // the same error rather than a bare disconnect.
+        const fileGone = () => {
+          noteWatch(resolved, 'file-gone');
+          const frame = sseFrame('error', JSON.stringify({ path: resolved, reason: 'file_gone' }));
+          for (const client of clients) {
+            client.write(frame).catch(() => {
+              clients.delete(client);
+            });
           }
+          cleanUpWatcher();
         };
 
         const cleanUpWatcher = () => {
-          if (debounce) {
-            clearTimeout(debounce);
-            debounce = null;
-          }
+          if (disposed) return;
+          disposed = true;
           for (const client of clients) {
             client.close().catch(() => {});
           }
           clients.clear();
-          activeWatcher.close();
-          fileWatchers.delete(resolved);
-          lastWrittenContent.delete(resolved);
+          followed.close();
+          // Only this watcher's own entry: a newer one may hold the path now.
+          if (fileWatchers.get(resolved)?.followed === followed) {
+            fileWatchers.delete(resolved);
+            lastWrittenContent.delete(resolved);
+          }
         };
 
-        activeWatcher.on('error', cleanUpWatcher);
+        const followed: FollowedFile = followFile(
+          resolved,
+          { onSettled: () => broadcastChange(), onGone: fileGone },
+          { log: logWatch },
+        );
+
         fileWatchers.set(resolved, {
-          watcher: activeWatcher,
+          followed,
           clients,
           cleanup: cleanUpWatcher,
           broadcast: broadcastChange,
@@ -1431,6 +1675,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
 
       const entry = fileWatchers.get(resolved)!;
       entry.clients.add(writer);
+      noteWatch(resolved, 'subscribe', `${entry.clients.size} client(s)`);
     }
 
     for (const resolved of resolvedPaths) {
@@ -1442,6 +1687,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
         const entry = fileWatchers.get(resolved);
         if (!entry) continue;
         entry.clients.delete(writer);
+        noteWatch(resolved, 'unsubscribe', `${entry.clients.size} client(s)`);
         if (entry.clients.size === 0) {
           entry.cleanup();
         }
@@ -1462,6 +1708,28 @@ export function createAppFull(options: CreateAppOptions = {}) {
     });
   });
 
+  // What the file watchers are doing, for diagnosing a tab that missed an
+  // agent's edit: each watched file's subscriber count and whether its
+  // watcher is still bound to the file the path names, plus the recent
+  // event log. Paths only, no content.
+  app.get('/api/diagnostics/watch', (c) => {
+    const watchers = [...fileWatchers.entries()].map(([path, entry]) => {
+      let diskInode: number | null = null;
+      try {
+        diskInode = statSync(path).ino;
+      } catch {
+        // gone
+      }
+      return {
+        path,
+        clients: entry.clients.size,
+        watchedInode: entry.followed.watchedInode(),
+        diskInode,
+      };
+    });
+    return c.json({ watchers, log: watchLog }, 200, { 'Cache-Control': 'no-store' });
+  });
+
   app.get('/api/platform', (c) => {
     return c.json({ platform: platformName });
   });
@@ -1477,6 +1745,18 @@ export function createAppFull(options: CreateAppOptions = {}) {
 
     try {
       const resolved = await resolveAndValidate(body.path);
+      let targetIsDirectory = false;
+      try {
+        const st = await stat(resolved);
+        if (!st.isFile() && !st.isDirectory()) return c.json({ error: 'Not found' }, 404);
+        targetIsDirectory = st.isDirectory();
+      } catch (statErr) {
+        const statCode = (statErr as NodeJS.ErrnoException).code;
+        if (statCode === 'ENOENT' || statCode === 'ENOTDIR') {
+          return c.json({ error: 'Not found' }, 404);
+        }
+        throw statErr;
+      }
       await new Promise<void>((promiseResolve, reject) => {
         if (platformName === 'darwin') {
           // Use 'on run argv' to pass the path as an argument instead of
@@ -1501,13 +1781,52 @@ export function createAppFull(options: CreateAppOptions = {}) {
             },
           );
         } else if (platformName === 'linux') {
-          execFileImpl('xdg-open', [dirname(resolved)], (err) => {
-            if (err) return reject(err);
-            promiseResolve();
-          });
+          // Ask the file manager to select the item. A folder is selected in
+          // its parent. xdg-open only ever receives a directory.
+          execFileImpl(
+            'dbus-send',
+            [
+              '--session',
+              '--print-reply',
+              '--reply-timeout=5000',
+              '--dest=org.freedesktop.FileManager1',
+              '--type=method_call',
+              '/org/freedesktop/FileManager1',
+              'org.freedesktop.FileManager1.ShowItems',
+              'array:string:' + toFileUri(resolved),
+              'string:',
+            ],
+            { timeout: 7000 },
+            (err) => {
+              if (!err) return promiseResolve();
+              // Every failure, including a slow file manager (NoReply or the
+              // exec timeout), falls back to the folder. The error is never
+              // classified: its message carries user-controlled filenames.
+              const folder = targetIsDirectory ? resolved : dirname(resolved);
+              stat(folder)
+                .then((st) => {
+                  if (!st.isDirectory()) throw new Error('Reveal target is not a folder');
+                  // The trailing '/.' is literal string concatenation (path.join
+                  // would drop it). If the folder is swapped for a file after
+                  // the check above, '<file>/.' fails with ENOTDIR in any
+                  // opener, so a file is never opened.
+                  return new Promise<void>((openResolve, openReject) => {
+                    execFileImpl('xdg-open', [`${folder}/.`], { timeout: 5000 }, (openErr) => {
+                      if (openErr) return openReject(openErr);
+                      openResolve();
+                    });
+                  });
+                })
+                .then(promiseResolve, reject);
+            },
+          );
         } else if (platformName === 'win32') {
           execFileImpl('explorer', ['/select,', resolved], (err) => {
-            if (err) return reject(err);
+            // explorer.exe commonly exits with code 1 even when the window
+            // opened. Any other exit code or a spawn failure is an error.
+            if (err && (err as { code?: unknown }).code !== 1) {
+              return reject(err);
+            }
             promiseResolve();
           });
         } else {
@@ -1518,6 +1837,9 @@ export function createAppFull(options: CreateAppOptions = {}) {
     } catch (err) {
       if (err instanceof Error && err.message.startsWith('Access denied')) {
         return c.json({ error: err.message }, 403);
+      }
+      if (err instanceof PathMissingError) {
+        return c.json({ error: 'Not found' }, 404);
       }
       console.error('POST /api/reveal failed:', err);
       return c.json({ error: 'Failed to reveal file' }, 500);
@@ -1574,7 +1896,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
   async function sweepRestoredFollowUps(): Promise<void> {
     const delivered = await deliverInlineAskReplies({
       reviewSessions,
-      readFileText: (p) => readFile(p, 'utf-8'),
+      readFileText: readSessionFile,
       followUpsOnly: true,
       requireComplete: true,
     });
@@ -1584,7 +1906,93 @@ export function createAppFull(options: CreateAppOptions = {}) {
     );
   }
 
-  return { app, reviewSessions, baselines, sweepRestoredFollowUps };
+  /**
+   * Restore saved review sessions (#116) against the folders this server
+   * trusts now, not the ones it trusted when it saved them (#255): the
+   * trusted folders can shrink across a restart (a server started from
+   * another folder, or a desktop-app server in restricted mode). Each saved
+   * path gets the same check as /api/file, and restoreState leaves out what
+   * fails it.
+   *
+   * Returns once the sessions are in place. Clearing the flags of the asks
+   * that closed (a read and possibly a write of each of their files) runs
+   * after that, so a slow file never holds the requests waiting for the
+   * restore; `markersCleared` settles when it is done.
+   */
+  async function restoreReviewSessions(
+    state: PersistedStoreState,
+    opts: { now: Date; savedAt: number },
+  ): Promise<{ markersCleared: Promise<void> }> {
+    const paths = new Set<string>();
+    for (const s of state.sessions) {
+      for (const p of s.filePaths) paths.add(p);
+      for (const p of s.originalFilePaths) paths.add(p);
+      for (const p of Object.keys(s.fileAddedAt ?? {})) paths.add(p);
+      for (const [p] of s.queuedBatch?.commentCountsByPath ?? []) paths.add(p);
+      for (const q of s.closedQuestions ?? []) paths.add(q.filePath);
+    }
+    for (const ask of state.pendingAsks) {
+      for (const q of ask.questions) paths.add(q.filePath);
+    }
+    // A path outside the roots is refused. One that cannot be resolved right
+    // now (its folder missing, a volume not mounted yet) is judged by where it
+    // was: kept if it still sits under a trusted folder, since it may come
+    // back and checkSessionFile still guards every read and write, refused if
+    // not. Saved paths are the canonical ones the check returned when they
+    // joined the session, so comparing them as written is sound.
+    const refused = new Set<string>();
+    await Promise.all(
+      [...paths].map(async (p) => {
+        try {
+          await checkSessionFile(p);
+        } catch (err) {
+          const unresolvable =
+            err instanceof PathMissingError ||
+            (err instanceof Error && err.message.includes('cannot resolve path'));
+          const underRoot = allowedRoots.some((root) =>
+            isPathInsideRoot(p, root, caseInsensitivePaths),
+          );
+          if (!unresolvable || !underRoot) refused.add(p);
+        }
+      }),
+    );
+    if (refused.size > 0) {
+      console.warn(
+        `[sessions] not restoring ${refused.size} file(s) from saved review sessions: ` +
+          'they are outside the folders this server trusts',
+      );
+    }
+    const { untrustedAsks } = reviewSessions.restoreState(state, {
+      ...opts,
+      isPathAllowed: (p) => !refused.has(p),
+    });
+    // Those asks are closed now, so their questions in files the server still
+    // trusts must stop reading as pending, as when any other ask closes. The
+    // refused files are left alone.
+    // Questions an earlier restore closed whose files are trusted again (#273)
+    // get the same cleanup, so their flags go even if nobody opens the file.
+    // The closed asks themselves go through releaseAskMarkers, so a question
+    // asked on an existing thread also gives the thread back to its owner.
+    const markersCleared = Promise.all([
+      releaseAskMarkers(
+        { reviewSessions, transformFile, notifyFileChanged },
+        untrustedAsks
+          .map((ask) => ({
+            ...ask,
+            questions: ask.questions.filter((q) => !refused.has(q.filePath)),
+          }))
+          .filter((ask) => ask.questions.length > 0),
+      ),
+      clearAskFlagsOnDisk(
+        state.sessions
+          .flatMap((s) => s.closedQuestions ?? [])
+          .filter((q) => !refused.has(q.filePath)),
+      ),
+    ]).then(() => undefined);
+    return { markersCleared };
+  }
+
+  return { app, reviewSessions, baselines, sweepRestoredFollowUps, restoreReviewSessions };
 }
 
 /**
@@ -1606,6 +2014,10 @@ function nearestExistingDir(path: string): string {
     if (parent === current) return '';
     current = parent;
   }
+}
+
+function toFileUri(absPath: string): string {
+  return 'file://' + absPath.split('/').map(encodeURIComponent).join('/');
 }
 
 export function createApp(options: CreateAppOptions = {}) {
@@ -1640,12 +2052,14 @@ const updateChecker = createUpdateChecker({
 // createApp/createAppFull directly (never through this module-scope call, and
 // never through the isMainModule block that follows), so persistence stays
 // opt-in to a real server process.
-const { app, reviewSessions, baselines, sweepRestoredFollowUps } = createAppFull({
-  staticDir: detectStaticDir(),
-  defaultTrustHome: true,
-  getLatestVersion: updatesEnabled ? updateChecker.getLatest : undefined,
-  isUpdateCheckPending: updatesEnabled ? updateChecker.isPending : undefined,
-});
+const { app, reviewSessions, baselines, sweepRestoredFollowUps, restoreReviewSessions } =
+  createAppFull({
+    staticDir: detectStaticDir(),
+    defaultTrustHome: true,
+    trustCwd: process.env.MD_REDLINE_INTERNAL_NO_CWD_TRUST !== '1',
+    getLatestVersion: updatesEnabled ? updateChecker.getLatest : undefined,
+    isUpdateCheckPending: updatesEnabled ? updateChecker.isPending : undefined,
+  });
 export { app };
 
 const DEFAULT_PORT = resolveApiPort();
@@ -1762,7 +2176,7 @@ if (isMainModule) {
         let restored = false;
         if (loaded) {
           try {
-            reviewSessions.restoreState(loaded.state, { now: new Date(), savedAt: loaded.savedAt });
+            await restoreReviewSessions(loaded.state, { now: new Date(), savedAt: loaded.savedAt });
             restored = true;
             // A deck send cut short by the restart: settled if its markers were
             // written, pending again if not.

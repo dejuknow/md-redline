@@ -2,7 +2,9 @@ import type { Hono } from 'hono';
 import { readFile, stat } from 'fs/promises';
 import type { Stats } from 'fs';
 import { extname } from 'path';
+import { isMarkdownExtension } from '../../src/lib/markdown-path';
 import { BaselineStore, MAX_BASELINE_BYTES, MAX_BASELINES } from '../baselines';
+import { PathMissingError } from '../path-missing';
 
 export interface BaselineRoutesDeps {
   /** Same closure the review-session routes use; enforces allowed roots. */
@@ -11,7 +13,7 @@ export interface BaselineRoutesDeps {
 
 const MAX_AGENT_NAME_LEN = 64;
 
-type PathFailure = { status: 400 | 403 | 413; error: string };
+type PathFailure = { status: 400 | 403 | 404 | 413; error: string };
 
 /**
  * `/api/baselines`: the server-held "before" copies behind `mdr_baseline`.
@@ -39,11 +41,18 @@ export function registerBaselineRoutes(
       const msg = err instanceof Error ? err.message : 'invalid path';
       return {
         ok: false,
-        failure: { status: msg.startsWith('Access denied') ? 403 : 400, error: `${msg}: ${input}` },
+        failure: {
+          status:
+            err instanceof PathMissingError ? 404 : msg.startsWith('Access denied') ? 403 : 400,
+          error: `${msg}: ${input}`,
+        },
       };
     }
-    if (extname(resolved).toLowerCase() !== '.md') {
-      return { ok: false, failure: { status: 400, error: `Not a .md file: ${input}` } };
+    if (!isMarkdownExtension(extname(resolved))) {
+      return {
+        ok: false,
+        failure: { status: 400, error: `Not a markdown file (.md, .markdown): ${input}` },
+      };
     }
     return { ok: true, path: resolved };
   }
@@ -106,8 +115,8 @@ export function registerBaselineRoutes(
         kept.push(r.path);
         continue;
       }
-      // A path that does not exist yet (its parent does, or resolveAndValidate
-      // would have refused it) is a file the agent is about to create: its
+      // A path that does not exist yet (its parent does: a missing parent is
+      // a 404 from resolveAndValidate) is a file the agent is about to create: its
       // before state is empty, so the whole new file will diff as added.
       let content = '';
       let info: Stats | null = null;

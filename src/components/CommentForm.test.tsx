@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, cleanup, fireEvent, waitFor, act } from '@testing-library/react';
+import { Profiler, useLayoutEffect } from 'react';
 
 // Mock preferences-client so SettingsContext doesn't hit the network
 const fetchPreferences = vi.fn();
@@ -193,6 +194,101 @@ describe('CommentForm selection pill', () => {
     expect(onCancel).toHaveBeenCalledTimes(1);
   });
 
+  it('Escape with typed text sets the draft aside', async () => {
+    fetchPreferences.mockResolvedValue({ settings: {} });
+    const onCancel = vi.fn();
+    const onSetAside = vi.fn();
+    renderForm({ onCancel, onSetAside, initialDraft: { text: '', prefillPristine: false } });
+    const textarea = await screen.findByPlaceholderText('Add your comment...');
+    fireEvent.change(textarea, { target: { value: 'my note' } });
+    fireEvent.keyDown(textarea, { key: 'Escape' });
+    expect(onSetAside).toHaveBeenCalledTimes(1);
+    expect(onCancel).not.toHaveBeenCalled();
+  });
+
+  it('Escape with an untouched prefill still clears it', async () => {
+    fetchPreferences.mockResolvedValue({ settings: { templates: TEMPLATES_3 } });
+    const onCancel = vi.fn();
+    const onSetAside = vi.fn();
+    renderForm({ onCancel, onSetAside });
+    fireEvent.click(await screen.findByText('Rewrite this'));
+    const textarea = (await screen.findByPlaceholderText(
+      'Add your comment...',
+    )) as HTMLTextAreaElement;
+    fireEvent.keyDown(textarea, { key: 'Escape' });
+    expect(textarea.value).toBe('');
+    expect(onSetAside).not.toHaveBeenCalled();
+    expect(onCancel).not.toHaveBeenCalled();
+  });
+
+  it('Escape with an edited prefill sets aside', async () => {
+    fetchPreferences.mockResolvedValue({ settings: { templates: TEMPLATES_3 } });
+    const onCancel = vi.fn();
+    const onSetAside = vi.fn();
+    renderForm({ onCancel, onSetAside });
+    fireEvent.click(await screen.findByText('Rewrite this'));
+    const textarea = (await screen.findByPlaceholderText(
+      'Add your comment...',
+    )) as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: textarea.value + ' now' } });
+    fireEvent.keyDown(textarea, { key: 'Escape' });
+    expect(onSetAside).toHaveBeenCalledTimes(1);
+    expect(onCancel).not.toHaveBeenCalled();
+  });
+
+  it('Escape on an empty form cancels', async () => {
+    fetchPreferences.mockResolvedValue({ settings: {} });
+    const onCancel = vi.fn();
+    const onSetAside = vi.fn();
+    renderForm({ onCancel, onSetAside, initialDraft: { text: '', prefillPristine: false } });
+    const textarea = await screen.findByPlaceholderText('Add your comment...');
+    fireEvent.keyDown(textarea, { key: 'Escape' });
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    expect(onSetAside).not.toHaveBeenCalled();
+  });
+
+  it('reports expanded state', async () => {
+    fetchPreferences.mockResolvedValue({ settings: {} });
+    const onExpandedChange = vi.fn();
+    renderForm({ onExpandedChange });
+    await waitFor(() => expect(onExpandedChange).toHaveBeenCalledWith(false));
+    fireEvent.click(await screen.findByText('Comment'));
+    await waitFor(() => expect(onExpandedChange).toHaveBeenLastCalledWith(true));
+  });
+
+  it('Discard shows only when onDiscard is given and calls it', async () => {
+    fetchPreferences.mockResolvedValue({ settings: {} });
+    const { unmount } = renderForm({ initialDraft: { text: 'x', prefillPristine: false } });
+    await screen.findByPlaceholderText('Add your comment...');
+    expect(screen.queryByRole('button', { name: 'Discard draft' })).toBeNull();
+    unmount();
+    const onDiscard = vi.fn();
+    renderForm({ onDiscard, initialDraft: { text: 'x', prefillPristine: false } });
+    const btn = await screen.findByRole('button', { name: 'Discard draft' });
+    expect(btn.textContent).toBe('Discard');
+    fireEvent.click(btn);
+    expect(onDiscard).toHaveBeenCalledTimes(1);
+  });
+
+  // The form is a fixed width. Discard, Cancel and Comment beside the shortcut
+  // hint overflowed it, and a long draft clipped Comment at the form's edge.
+  it('offers Cancel before a draft exists and Discard instead once it does, never both', async () => {
+    fetchPreferences.mockResolvedValue({ settings: {} });
+    const { unmount } = renderForm({ initialDraft: { text: 'x', prefillPristine: false } });
+    await screen.findByPlaceholderText('Add your comment...');
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Discard draft' })).toBeNull();
+    expect(screen.getByText(/\+Enter$/)).toBeTruthy();
+    unmount();
+    renderForm({ onDiscard: vi.fn(), initialDraft: { text: 'x', prefillPristine: false } });
+    await screen.findByRole('button', { name: 'Discard draft' });
+    expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull();
+    // One button on the left of Comment leaves room for the shortcut hint.
+    expect(screen.getByText(/\+Enter$/)).toBeTruthy();
+    const actions = document.querySelector('[data-comment-form-actions]')!;
+    expect(actions.classList.contains('shrink-0')).toBe(true);
+  });
+
   it('typing after a prefill makes Escape close the form as before', async () => {
     fetchPreferences.mockResolvedValue({ settings: { templates: TEMPLATES_3 } });
     const onCancel = vi.fn();
@@ -229,6 +325,8 @@ describe('CommentForm selection pill', () => {
     );
     const alert = screen.getByRole('alert');
     expect(alert.textContent).toMatch(/Can.t find this text in the file/);
+    // No onSetAside (the Mermaid fullscreen form): Cancel discards, so copying
+    // first is still the way back.
     expect(alert.textContent).toContain(
       'Your draft is still here. Copy it, cancel, and select nearby text to try again.',
     );
@@ -567,6 +665,48 @@ describe('CommentForm on a selection the file cannot place', () => {
     expect(screen.getByRole('button', { name: 'Comment' })).toHaveProperty('disabled', false);
   });
 
+  // Where Escape sets the draft aside, Cancel keeps it as a card too, so
+  // "copy it and cancel" would leave a duplicate: the alert points at the card.
+  it.each([
+    [
+      'changed' as const,
+      'Your draft is still here. Press Escape to set it aside, then use Select new text on its card.',
+    ],
+    [
+      'diff' as const,
+      'Your draft is still here. Press Escape to set it aside, then use Select new text on its card, or show the diff to post it there.',
+    ],
+  ])('tells a reader who can set the draft aside to use its card (%s)', async (reason, copy) => {
+    fetchPreferences.mockResolvedValue({
+      settings: { templates: TEMPLATES_3, quickComment: true },
+    });
+    const { update } = renderControlledForm({ placeable: true, onSetAside: vi.fn() });
+
+    const field = await screen.findByPlaceholderText('Add your comment...');
+    fireEvent.change(field, { target: { value: 'half a thought' } });
+    update({ placeable: false, failedReason: reason, onSetAside: vi.fn() });
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain(copy);
+    expect(alert.textContent).not.toMatch(/Copy it, cancel/);
+  });
+
+  it('tells a reader who can set aside an unplaceable draft to use its card', async () => {
+    fetchPreferences.mockResolvedValue({ settings: { templates: TEMPLATES_3 } });
+    renderForm({ onSubmit: vi.fn(() => false), onSetAside: vi.fn() });
+
+    fireEvent.click(await screen.findByRole('button', { name: /Comment/ }));
+    const textarea = await screen.findByPlaceholderText('Add your comment...');
+    fireEvent.change(textarea, { target: { value: 'A long comment worth keeping' } });
+    fireEvent.keyDown(textarea, { key: 'Enter', ctrlKey: true });
+
+    const alert = screen.getByRole('alert');
+    expect(alert.textContent).toContain(
+      'Your draft is still here. Press Escape to set it aside, then use Select new text on its card to pick nearby text.',
+    );
+    expect(alert.textContent).not.toMatch(/Copy it, cancel/);
+  });
+
   it('keeps a typed draft open when its selection widens to unplaceable text', async () => {
     fetchPreferences.mockResolvedValue({
       settings: { templates: TEMPLATES_3, quickComment: true },
@@ -865,5 +1005,478 @@ describe('CommentForm whose selection is outside the window', () => {
 
     await screen.findByPlaceholderText('Add your comment...');
     expect(formRoot().style.visibility).not.toBe('hidden');
+  });
+});
+
+describe('CommentForm in a margin slot', () => {
+  const draft = { text: 'Half a thought', prefillPristine: false };
+  const formRoot = () => document.querySelector('[data-comment-form]') as HTMLElement;
+  const restorers: Array<() => void> = [];
+
+  afterEach(() => {
+    cleanup();
+    restorers.splice(0).forEach((restore) => restore());
+  });
+
+  // Frames are held until flushed, so a test can tell what happened before
+  // the first frame from what a frame did.
+  function holdFrames() {
+    const frames: FrameRequestCallback[] = [];
+    const raf = vi
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation((cb: FrameRequestCallback) => frames.push(cb));
+    const caf = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+    restorers.push(() => {
+      raf.mockRestore();
+      caf.mockRestore();
+    });
+    return {
+      frames,
+      flush: () => act(() => frames.splice(0).forEach((cb) => cb(0))),
+    };
+  }
+
+  // jsdom has no layout. The form's box is where its own style puts it, with
+  // the height the test says.
+  function stubFormRect(height: () => number) {
+    const spy = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        const isForm = this.hasAttribute('data-comment-form');
+        const left = isForm ? parseFloat(this.style.left) || 0 : 0;
+        const top = isForm ? parseFloat(this.style.top) || 0 : 0;
+        const width = isForm ? parseFloat(this.style.width) || 320 : 0;
+        const h = isForm ? height() : 0;
+        return {
+          left,
+          top,
+          width,
+          height: h,
+          right: left + width,
+          bottom: top + h,
+          x: left,
+          y: top,
+          toJSON: () => ({}),
+        } as DOMRect;
+      });
+    restorers.push(() => spy.mockRestore());
+  }
+
+  // Runs a layout effect after the form's on every commit, the last moment
+  // before the browser would paint.
+  function LayoutProbe({ onLayout }: { onLayout: () => void }) {
+    useSettings();
+    useLayoutEffect(() => {
+      onLayout();
+    });
+    return null;
+  }
+
+  function renderInMargin(
+    props: Partial<Parameters<typeof CommentForm>[0]> = {},
+    { onCommit, onLayout }: { onCommit?: () => void; onLayout?: () => void } = {},
+  ) {
+    const base: Parameters<typeof CommentForm>[0] = {
+      selection,
+      onSubmit: vi.fn(),
+      onCancel: vi.fn(),
+      onLock: vi.fn(),
+      ...props,
+    };
+    const tree = (p: Parameters<typeof CommentForm>[0]) => (
+      <SettingsProvider>
+        <Profiler id="form" onRender={() => onCommit?.()}>
+          <HydratedForm {...p} />
+        </Profiler>
+        <LayoutProbe onLayout={() => onLayout?.()} />
+      </SettingsProvider>
+    );
+    const view = render(tree(base));
+    return {
+      ...view,
+      update: (next: Partial<Parameters<typeof CommentForm>[0]>) =>
+        view.rerender(tree({ ...base, ...next })),
+    };
+  }
+
+  // The textarea once the form's mount effect has run. That effect (focus,
+  // caret at the end of the draft) is passive, so it can still be pending when
+  // the textarea first shows up: findBy resolves on the DOM, and on a loaded
+  // runner React's scheduled task can run after the test has moved on.
+  async function findMountedTextarea() {
+    const textarea = (await screen.findByPlaceholderText(
+      'Add your comment...',
+    )) as HTMLTextAreaElement;
+    await waitFor(() => expect(document.activeElement).toBe(textarea));
+    return textarea;
+  }
+
+  it('sits at the margin slot on its first frame', async () => {
+    fetchPreferences.mockResolvedValue({ settings: { templates: TEMPLATES_3 } });
+    const { frames } = holdFrames();
+    const firstLayout: Array<{ left: string; top: string; width: string }> = [];
+    renderInMargin(
+      { initialDraft: draft, marginSlot: () => ({ left: 700, top: 180, width: 280 }) },
+      {
+        onLayout: () => {
+          const node = formRoot();
+          if (node && firstLayout.length === 0) {
+            firstLayout.push({
+              left: node.style.left,
+              top: node.style.top,
+              width: node.style.width,
+            });
+          }
+        },
+      },
+    );
+
+    await screen.findByPlaceholderText('Add your comment...');
+    // Placed in the commit that put it in the page, with no frame run yet.
+    expect(firstLayout[0]).toEqual({ left: '700px', top: '180px', width: '280px' });
+    expect(frames).toHaveLength(0);
+    expect(formRoot().style.position).toBe('fixed');
+  });
+
+  it('repositions on scroll and resize without re-rendering', async () => {
+    fetchPreferences.mockResolvedValue({ settings: { templates: TEMPLATES_3 } });
+    const { frames, flush } = holdFrames();
+    let slot = { left: 700, top: 180, width: 280 };
+    let commits = 0;
+    renderInMargin({ initialDraft: draft, marginSlot: () => slot }, { onCommit: () => commits++ });
+    await screen.findByPlaceholderText('Add your comment...');
+    const settled = commits;
+
+    slot = { left: 700, top: 120, width: 280 };
+    fireEvent.scroll(document.body);
+    fireEvent.scroll(document.body);
+    // One frame per burst, and nothing moves before it.
+    expect(frames).toHaveLength(1);
+    expect(formRoot().style.top).toBe('180px');
+    flush();
+    expect(formRoot().style.top).toBe('120px');
+
+    slot = { left: 640, top: 90, width: 260 };
+    fireEvent(window, new Event('resize'));
+    flush();
+    expect(formRoot().style.left).toBe('640px');
+    expect(formRoot().style.top).toBe('90px');
+    expect(formRoot().style.width).toBe('260px');
+
+    expect(commits).toBe(settled);
+  });
+
+  it('keeps its last position while the slot is unknown', async () => {
+    fetchPreferences.mockResolvedValue({ settings: { templates: TEMPLATES_3 } });
+    const { flush } = holdFrames();
+    let slot: { left: number; top: number; width: number } | null = {
+      left: 700,
+      top: 180,
+      width: 280,
+    };
+    renderInMargin({ initialDraft: draft, marginSlot: () => slot });
+    await screen.findByPlaceholderText('Add your comment...');
+
+    slot = null;
+    fireEvent.scroll(document.body);
+    flush();
+    expect(formRoot().style.left).toBe('700px');
+    expect(formRoot().style.top).toBe('180px');
+  });
+
+  it('opens at the floating place and width while the slot is not known yet', async () => {
+    fetchPreferences.mockResolvedValue({ settings: { templates: TEMPLATES_3 } });
+    renderInMargin({ initialDraft: draft, marginSlot: () => null });
+    await screen.findByPlaceholderText('Add your comment...');
+
+    expect(formRoot().style.left).toBe('150px');
+    expect(formRoot().style.top).toBe('228px');
+    // Never shrunk to fit its content.
+    expect(formRoot().style.width).toBe('320px');
+  });
+
+  it('ignores the textarea scrolling its own text', async () => {
+    fetchPreferences.mockResolvedValue({ settings: { templates: TEMPLATES_3 } });
+    const { frames } = holdFrames();
+    renderInMargin({
+      initialDraft: draft,
+      marginSlot: () => ({ left: 700, top: 180, width: 280 }),
+    });
+    const textarea = await screen.findByPlaceholderText('Add your comment...');
+
+    fireEvent.scroll(textarea);
+    expect(frames).toHaveLength(0);
+    fireEvent.scroll(document.body);
+    expect(frames).toHaveLength(1);
+  });
+
+  it('measures the floating box after a fallback from the margin', async () => {
+    fetchPreferences.mockResolvedValue({ settings: { templates: TEMPLATES_3 } });
+    // A long draft: four fixed lines in the margin, grown to fit when floating.
+    stubFormRect(() => (formRoot()?.className.includes('w-80') ? 600 : 200));
+    const { update } = renderInMargin({
+      initialDraft: draft,
+      marginSlot: () => ({ left: 700, top: 180, width: 280 }),
+    });
+    await screen.findByPlaceholderText('Add your comment...');
+
+    update({ marginSlot: undefined });
+
+    // Below the selection would run off a 768 tall window and above it has
+    // no room, so the whole form is clamped inside the window's padding.
+    const top = parseFloat(formRoot().style.top);
+    expect(top + 600).toBeLessThanOrEqual(window.innerHeight - 12);
+    expect(top).toBe(156);
+  });
+
+  it('repositions when the document scrollport or page resizes', async () => {
+    fetchPreferences.mockResolvedValue({ settings: { templates: TEMPLATES_3 } });
+    const { flush } = holdFrames();
+    const observed: Element[] = [];
+    let notify: () => void = () => {};
+    class FakeResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        notify = () => cb([], this as unknown as ResizeObserver);
+      }
+      observe(target: Element) {
+        observed.push(target);
+      }
+      unobserve() {}
+      disconnect() {}
+    }
+    vi.stubGlobal('ResizeObserver', FakeResizeObserver);
+    restorers.push(() => vi.unstubAllGlobals());
+    const scroller = document.createElement('div');
+    const page = document.createElement('div');
+    page.setAttribute('data-doc-page', '');
+    scroller.appendChild(page);
+    document.body.appendChild(scroller);
+    restorers.push(() => scroller.remove());
+
+    let slot = { left: 700, top: 180, width: 280 };
+    renderInMargin({ initialDraft: draft, marginSlot: () => slot });
+    await screen.findByPlaceholderText('Add your comment...');
+    // The scrollport resizes when chrome comes and goes (the explorer); the
+    // page, whose width transition can run on after the scrollport stops,
+    // is watched too.
+    expect(observed).toContain(scroller);
+    expect(observed).toContain(page);
+
+    // A resize of either moves the slot without a scroll. The observer
+    // reports after layout, in the frame about to paint, so the form moves
+    // there and then: a frame later, it trails its column by a frame.
+    slot = { left: 660, top: 180, width: 280 };
+    notify();
+    expect(formRoot().style.left).toBe('660px');
+    flush();
+    expect(formRoot().style.left).toBe('660px');
+  });
+
+  it('clips to the scrollport without hiding', async () => {
+    fetchPreferences.mockResolvedValue({ settings: { templates: TEMPLATES_3 } });
+    const { flush } = holdFrames();
+    stubFormRect(() => 150);
+    let slot = { left: 700, top: 180, width: 280 };
+    renderInMargin({
+      initialDraft: draft,
+      marginSlot: () => slot,
+      clipRect: () =>
+        ({ left: 0, top: 100, right: 1200, bottom: 700, width: 1200, height: 600 }) as DOMRect,
+    });
+    const textarea = await findMountedTextarea();
+    // Wholly inside: the clip is the scrollport, room left for the shadow.
+    expect(formRoot().style.clipPath).toBe('inset(-80px -220px -370px -700px)');
+
+    // Scrolled under the toolbar: the part above the scrollport is cut off.
+    slot = { left: 700, top: 60, width: 280 };
+    fireEvent.scroll(document.body);
+    flush();
+    expect(formRoot().style.clipPath).toBe('inset(40px -220px -490px -700px)');
+    expect(formRoot().style.display).not.toBe('none');
+    expect(formRoot().style.visibility).not.toBe('hidden');
+    expect(document.activeElement).toBe(textarea);
+  });
+
+  it('hides the quote in the margin unless showQuote', async () => {
+    fetchPreferences.mockResolvedValue({ settings: { templates: TEMPLATES_3 } });
+    const marginSlot = () => ({ left: 700, top: 180, width: 280 });
+    const { update } = renderInMargin({ initialDraft: draft, marginSlot, authorName: 'Dennis' });
+    await screen.findByPlaceholderText('Add your comment...');
+
+    expect(screen.getByText('Dennis')).toBeTruthy();
+    expect(screen.queryByText('Commenting on:')).toBeNull();
+    expect(formRoot().querySelector('[data-composer-quote]')).toBeNull();
+    // Still read out: the highlight beside the box says nothing to a screen reader.
+    const spoken = formRoot().querySelector('.sr-only');
+    expect(spoken?.textContent).toBe(`Commenting on: \u201c${selection.text}\u201d`);
+
+    update({ showQuote: true });
+    expect(screen.getByText('Commenting on:')).toBeTruthy();
+    expect(formRoot().querySelector('[data-composer-quote]')).not.toBeNull();
+    expect(formRoot().querySelector('.sr-only')).toBeNull();
+    expect(screen.getByText('Dennis')).toBeTruthy();
+  });
+
+  it('keeps the floating box as it was', async () => {
+    fetchPreferences.mockResolvedValue({ settings: { templates: TEMPLATES_3 } });
+    const onHeightChange = vi.fn();
+    renderInMargin({ initialDraft: draft, authorName: 'Dennis', onHeightChange });
+    const textarea = (await screen.findByPlaceholderText(
+      'Add your comment...',
+    )) as HTMLTextAreaElement;
+
+    // No slot to lay out for it.
+    expect(onHeightChange).not.toHaveBeenCalled();
+    expect(screen.getByText('Commenting on:')).toBeTruthy();
+    expect(screen.queryByText('Dennis')).toBeNull();
+    expect(textarea.rows).toBe(1);
+    expect(formRoot().style.clipPath).toBe('');
+    expect(formRoot().style.width).toBe('');
+  });
+
+  it('keeps a fixed height while typing', async () => {
+    fetchPreferences.mockResolvedValue({ settings: { templates: TEMPLATES_3 } });
+    // A textarea that grows to fit would make the form taller line by line.
+    const scrollHeight = vi
+      .spyOn(HTMLTextAreaElement.prototype, 'scrollHeight', 'get')
+      .mockImplementation(function (this: HTMLTextAreaElement) {
+        return 20 * this.value.split('\n').length + 18;
+      });
+    restorers.push(() => scrollHeight.mockRestore());
+    stubFormRect(() => {
+      const textarea = document.querySelector('textarea') as HTMLTextAreaElement | null;
+      return 120 + (parseFloat(textarea?.style.height ?? '') || 98);
+    });
+    const onHeightChange = vi.fn();
+    renderInMargin({
+      initialDraft: draft,
+      marginSlot: () => ({ left: 700, top: 180, width: 280 }),
+      onHeightChange,
+    });
+    const textarea = (await screen.findByPlaceholderText(
+      'Add your comment...',
+    )) as HTMLTextAreaElement;
+    expect(onHeightChange).toHaveBeenCalledTimes(1);
+    expect(textarea.rows).toBe(4);
+
+    for (let lines = 2; lines <= 10; lines++) {
+      fireEvent.change(textarea, {
+        target: { value: Array.from({ length: lines }, (_, i) => `line ${i}`).join('\n') },
+      });
+    }
+    expect(onHeightChange).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the character count inside the fixed height', async () => {
+    fetchPreferences.mockResolvedValue({
+      settings: { templates: TEMPLATES_3, commentMaxLength: 20 },
+    });
+    renderInMargin({
+      initialDraft: { text: 'Seventeen letters', prefillPristine: false },
+      marginSlot: () => ({ left: 700, top: 180, width: 280 }),
+    });
+    await screen.findByPlaceholderText('Add your comment...');
+
+    const counter = screen.getByText('17/20');
+    // In the footer row with the buttons, not a line added under the field.
+    const actions = document.querySelector('[data-comment-form-actions]') as HTMLElement;
+    expect(actions.parentElement?.contains(counter)).toBe(true);
+  });
+
+  it('reports height only when it changes', async () => {
+    fetchPreferences.mockResolvedValue({ settings: { templates: TEMPLATES_3 } });
+    let height = 150;
+    stubFormRect(() => height);
+    const onHeightChange = vi.fn();
+    const { update } = renderInMargin({
+      initialDraft: draft,
+      marginSlot: () => ({ left: 700, top: 180, width: 280 }),
+      onHeightChange,
+    });
+    await screen.findByPlaceholderText('Add your comment...');
+    expect(onHeightChange).toHaveBeenCalledTimes(1);
+    expect(onHeightChange).toHaveBeenLastCalledWith(150);
+
+    update({ authorName: 'Dennis' });
+    expect(onHeightChange).toHaveBeenCalledTimes(1);
+
+    height = 210;
+    fireEvent.click(screen.getByTitle('Quick templates'));
+    expect(onHeightChange).toHaveBeenCalledTimes(2);
+    expect(onHeightChange).toHaveBeenLastCalledWith(210);
+  });
+
+  it('reports expanded before paint and false on unmount', async () => {
+    fetchPreferences.mockResolvedValue({ settings: { templates: TEMPLATES_3 } });
+    const onExpandedChange = vi.fn();
+    const atFirstLayout: unknown[][] = [];
+    const { unmount } = renderInMargin(
+      {
+        initialDraft: draft,
+        marginSlot: () => ({ left: 700, top: 180, width: 280 }),
+        onExpandedChange,
+      },
+      {
+        onLayout: () => {
+          if (formRoot() && atFirstLayout.length === 0) {
+            atFirstLayout.push(...onExpandedChange.mock.calls);
+          }
+        },
+      },
+    );
+    await screen.findByPlaceholderText('Add your comment...');
+    expect(atFirstLayout).toEqual([[true]]);
+
+    unmount();
+    expect(onExpandedChange).toHaveBeenLastCalledWith(false);
+  });
+
+  it('keeps the same textarea when marginSlot goes away', async () => {
+    fetchPreferences.mockResolvedValue({ settings: { templates: TEMPLATES_3 } });
+    const { update } = renderInMargin({
+      initialDraft: draft,
+      marginSlot: () => ({ left: 700, top: 180, width: 280 }),
+      clipRect: () =>
+        ({ left: 0, top: 100, right: 1200, bottom: 700, width: 1200, height: 600 }) as DOMRect,
+    });
+    const textarea = await findMountedTextarea();
+    textarea.setSelectionRange(4, 4);
+
+    update({ marginSlot: undefined, clipRect: undefined });
+
+    const after = screen.getByPlaceholderText('Add your comment...') as HTMLTextAreaElement;
+    expect(after).toBe(textarea);
+    expect(after.value).toBe('Half a thought');
+    expect(after.selectionStart).toBe(4);
+    expect(document.activeElement).toBe(after);
+    // Floating again: placed by the selection, no margin width or clip left over.
+    expect(formRoot().style.width).toBe('');
+    expect(formRoot().style.clipPath).toBe('');
+    expect(formRoot().style.left).toBe('150px');
+    expect(formRoot().style.top).toBe('228px');
+  });
+
+  it('focuses without scrolling', async () => {
+    fetchPreferences.mockResolvedValue({ settings: { templates: TEMPLATES_3 } });
+    const focusCalls: Array<{ options: FocusOptions | undefined; left: string }> = [];
+    const original = HTMLElement.prototype.focus;
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(function (
+      this: HTMLElement,
+      options?: FocusOptions,
+    ) {
+      if (this instanceof HTMLTextAreaElement) {
+        focusCalls.push({ options, left: formRoot()?.style.left ?? '' });
+      }
+      original.call(this, options);
+    });
+    restorers.push(() => focus.mockRestore());
+
+    renderInMargin({
+      initialDraft: draft,
+      marginSlot: () => ({ left: 700, top: 180, width: 280 }),
+    });
+    await findMountedTextarea();
+    // Placed first, then focused without scrolling anything to reach it.
+    expect(focusCalls[0]).toEqual({ options: { preventScroll: true }, left: '700px' });
   });
 });

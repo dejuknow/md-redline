@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react';
-import { IconButton } from './IconButton';
 import { Tooltip } from './Tooltip';
 import { getPathBasename } from '../lib/path-utils';
 
@@ -26,6 +25,11 @@ const chevronIcon = (
     <path strokeLinecap="round" strokeLinejoin="round" d="M19.5 8.25l-7.5 7.5-7.5-7.5" />
   </svg>
 );
+
+// Shared by the buttons and the invisible copy that reserves their width.
+const LABELED_CLASS =
+  'h-6 flex items-center gap-1.5 pl-2 pr-2.5 text-[13px] font-medium whitespace-nowrap';
+const CHEVRON_CLASS = 'ml-px px-1.5 self-stretch flex items-center';
 
 interface Props {
   activeFilePath: string;
@@ -92,20 +96,42 @@ export function HandOffButton({ activeFilePath, commentCounts, onCopyAgentPrompt
     });
   };
 
-  // Disabled rendering: quiet icon-only variant, no dropdown, no click.
-  // Tooltip explains how to enable.
+  // Disabled rendering: the labeled button, outlined like the comments button
+  // beside it and faded to the 40% every disabled control uses (IconButton),
+  // with no dropdown and no click. It fills in crimson once there is something
+  // to hand off. Tooltip explains how.
   if (disabled) {
     return (
       <div className="relative flex items-center" data-testid="handoff-group">
         <Tooltip text="Add comments first to hand off to an agent">
-          <IconButton
-            variant="neutral"
+          <button
+            type="button"
             disabled
             title="Add comments first to hand off to an agent"
             data-testid="handoff-button"
+            className="h-6 grid items-center rounded-md ring-1 ring-inset ring-border text-content-muted opacity-40 cursor-not-allowed"
           >
-            {handOffIcon}
-          </IconButton>
+            {/* An invisible copy of the enabled button (a count of 1, plus the
+                chevron when another tab already has comments) sets the width,
+                so the slot keeps it when the first comment lands and the tabs
+                beside it do not shrink. The visible label sits centered over
+                it in the same grid cell. */}
+            <span
+              aria-hidden="true"
+              className="invisible col-start-1 row-start-1 flex items-center"
+            >
+              <span className={LABELED_CLASS}>
+                <span className="block w-3.5 h-3.5 shrink-0" />
+                <span>Hand off</span>
+                <span className="tabular-nums">1</span>
+              </span>
+              {hasOtherFiles && <span className={CHEVRON_CLASS}>{chevronIcon}</span>}
+            </span>
+            <span className="col-start-1 row-start-1 justify-self-center flex items-center gap-1.5 text-[13px] font-medium whitespace-nowrap">
+              <span className="block w-3.5 h-3.5 shrink-0">{handOffIcon}</span>
+              <span>Hand off</span>
+            </span>
+          </button>
         </Tooltip>
       </div>
     );
@@ -129,7 +155,7 @@ export function HandOffButton({ activeFilePath, commentCounts, onCopyAgentPrompt
           onClick={() => onCopyAgentPrompt([activeFilePath])}
           title="Hand off to agent. Copies instructions for this file."
           data-testid="handoff-button"
-          className={`h-6 flex items-center gap-1.5 pl-2 pr-2.5 text-[13px] font-medium whitespace-nowrap ${
+          className={`${LABELED_CLASS} ${
             hasOtherFiles ? 'rounded-l-md' : 'rounded-md'
           } ${segmentClass}`}
         >
@@ -156,7 +182,7 @@ export function HandOffButton({ activeFilePath, commentCounts, onCopyAgentPrompt
           aria-haspopup="true"
           aria-expanded={open}
           data-testid="handoff-chevron"
-          className={`ml-px px-1.5 self-stretch flex items-center rounded-r-md ${segmentClass}`}
+          className={`${CHEVRON_CLASS} rounded-r-md ${segmentClass}`}
         >
           {chevronIcon}
         </button>

@@ -323,6 +323,14 @@ async function setupDemoPage(page: Page) {
           font-size: 18.5px;
         }
 
+        /* The app sizes itself to the viewport (h-screen), which is taller
+           than this window. Fit it to #root, or its bottom (the docked review
+           row) is clipped, and a scrollIntoView can scroll
+           #root and jump the whole frame. */
+        [data-app-root] {
+          height: 100% !important;
+        }
+
         /* The comment form uses position:fixed with viewport-relative
            coordinates from getBoundingClientRect(). Because #root's transform
            makes it the containing block for fixed descendants, the form
@@ -1010,7 +1018,8 @@ test.describe.serial('Demo recording', () => {
     await syncCard.click();
     await page.waitForTimeout(T.POST_CARD_CLICK);
 
-    const replyOpenBtn = syncCard.getByRole('button', { name: /^reply$/i }).first();
+    // The selected card's reply field: a button that opens the composer in place.
+    const replyOpenBtn = syncCard.getByRole('button', { name: 'Write a reply...' });
     const replyOpenBox = await replyOpenBtn.boundingBox();
     if (replyOpenBox) {
       await slowMove(
@@ -1041,7 +1050,7 @@ test.describe.serial('Demo recording', () => {
     await page.waitForTimeout(T.POST_TYPE);
 
     // Submit with the split-click ripple pattern (see settled decisions).
-    const replySubmitBtn = syncCard.getByRole('button', { name: /^reply$/i }).last();
+    const replySubmitBtn = syncCard.getByRole('button', { name: 'Reply', exact: true });
     const submitBox = await replySubmitBtn.boundingBox();
     if (submitBox) {
       const cx = submitBox.x + submitBox.width / 2;
@@ -1134,11 +1143,9 @@ test.describe('Product shots — hero', () => {
     await expect(page.getByRole('heading', { name: 'Password Management' })).toBeVisible({
       timeout: 10_000,
     });
-    // Comment layout -> Anchored.
-    await page
-      .getByRole('group', { name: 'Comment layout density' })
-      .getByRole('button', { name: 'Anchored' })
-      .click();
+    // Comment layout -> Anchored (the Layout choice in the comments button's menu).
+    await page.getByRole('button', { name: 'Comment options' }).click();
+    await page.getByRole('menuitemradio', { name: 'Anchored' }).click();
 
     // Gate on a card actually rendering (the bcrypt comment's reply text).
     await expect(page.getByText('argon2id', { exact: false })).toBeVisible({ timeout: 10_000 });
@@ -1153,7 +1160,7 @@ test.describe('Product shots — hero', () => {
     const bcryptCard = page.locator(CARD, { hasText: 'cost factor 12' }).first();
     await bcryptCard.click();
     await page.waitForTimeout(200);
-    await bcryptCard.getByRole('button', { name: 'Reply' }).first().click();
+    await bcryptCard.getByRole('button', { name: 'Write a reply...' }).click();
     await page
       .getByPlaceholder('Write a reply...')
       .fill('Agreed. New installs default to argon2id; bcrypt hashes upgrade on next login.');
@@ -1179,7 +1186,9 @@ test.describe('Product shots — hero', () => {
       }
       if (!s) return null;
       s.style.scrollBehavior = 'auto';
-      s.scrollTop += h.getBoundingClientRect().top - s.getBoundingClientRect().top - 24;
+      // 32, not less: the sticky section breadcrumb sits at the top of the
+      // scroller and would cover the heading.
+      s.scrollTop += h.getBoundingClientRect().top - s.getBoundingClientRect().top - 32;
       return Math.round(h.getBoundingClientRect().top - s.getBoundingClientRect().top);
     };
     await page.waitForTimeout(500);

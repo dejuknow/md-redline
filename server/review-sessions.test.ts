@@ -2332,3 +2332,400 @@ describe('a deferred silence close whose precondition no longer holds', () => {
     expect(store.getSettledAsk(s.id, askId)).toEqual({ status: 'no_reply', reason: 'cancelled' });
   });
 });
+
+describe('agent rounds (#244)', () => {
+  let store: ReviewSessionStore;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-25T12:00:00Z'));
+    store = new ReviewSessionStore();
+  });
+
+  afterEach(() => {
+    store.dispose();
+    vi.useRealTimers();
+  });
+
+  const rounds = (id: string) => store.getSession(id)?.agentRounds;
+
+  it('a user review counts a round when the agent comes back after a batch', () => {
+    const session = store.createSession({ filePaths: ['/tmp/a.md'], enableResolve: false });
+    expect(rounds(session.id)).toBe(0);
+    // The agent's first poll starts the review: nothing has been handed to it.
+    store.beginWaitPark(session.id);
+    store.waitForSession(session.id);
+    expect(rounds(session.id)).toBe(0);
+    expect(store.sendBatch(session.id, 'batch1', ['c1'])).toBe(true);
+    store.endWaitPark(session.id);
+    expect(rounds(session.id)).toBe(0);
+    // Back for the next batch: one round done.
+    store.waitForSession(session.id);
+    expect(rounds(session.id)).toBe(1);
+    // A re-poll with nothing handed out in between is not another round.
+    store.waitForSession(session.id);
+    expect(rounds(session.id)).toBe(1);
+  });
+
+  it('does not count a round when the sweep clears waitingForAgent', () => {
+    const session = store.createSession({ filePaths: ['/tmp/a.md'], enableResolve: false });
+    store.startSweep(1_000);
+    store.beginWaitPark(session.id);
+    store.waitForSession(session.id);
+    store.sendBatch(session.id, 'batch1', ['c1']);
+    store.endWaitPark(session.id);
+    store.heartbeat(session.id);
+    vi.advanceTimersByTime(65_000);
+    store.heartbeat(session.id);
+    expect(store.getSession(session.id)?.waitingForAgent).toBe(false);
+    expect(rounds(session.id)).toBe(0);
+    // The agent's real return still counts once.
+    store.waitForSession(session.id);
+    expect(rounds(session.id)).toBe(1);
+  });
+
+  it('a batch queued while the agent worked goes straight out without a round', async () => {
+    const session = store.createSession({ filePaths: ['/tmp/a.md'], enableResolve: false });
+    store.beginWaitPark(session.id);
+    store.waitForSession(session.id);
+    store.sendBatch(session.id, 'batch1', ['c1']);
+    store.endWaitPark(session.id);
+    store.queueBatch(session.id, ['c2'], new Map([['/tmp/a.md', 2]]));
+    const result = await store.waitForSession(session.id);
+    expect(result.status).toBe('batch');
+    expect(rounds(session.id)).toBe(0);
+    // Back from the queued batch: now a round is done.
+    store.waitForSession(session.id);
+    expect(rounds(session.id)).toBe(1);
+  });
+
+  it('an agent review counts a round when the agent waits after posting', () => {
+    const session = store.createSession({
+      filePaths: ['/tmp/a.md'],
+      enableResolve: false,
+      origin: 'agent',
+    });
+    // Waiting before posting anything is not a finished review.
+    void store.waitForSessionDone(session.id);
+    expect(rounds(session.id)).toBe(0);
+    store.recordAgentComments(session.id, 3);
+    vi.advanceTimersByTime(1_000);
+    void store.waitForSessionDone(session.id);
+    expect(rounds(session.id)).toBe(1);
+    // mdr_wait re-polls every 90s: no new posts, no new round.
+    vi.advanceTimersByTime(90_000);
+    void store.waitForSessionDone(session.id);
+    expect(rounds(session.id)).toBe(1);
+    // More comments, even in the same millisecond, then waiting again: a
+    // second round.
+    store.recordAgentComments(session.id, 1);
+    void store.waitForSessionDone(session.id);
+    expect(rounds(session.id)).toBe(2);
+  });
+
+  it('a rolled-back post does not finish a round', () => {
+    const session = store.createSession({
+      filePaths: ['/tmp/a.md'],
+      enableResolve: false,
+      origin: 'agent',
+    });
+    store.recordAgentComments(session.id, 2);
+    store.unrecordAgentComments(session.id, 2);
+    void store.waitForSessionDone(session.id);
+    expect(rounds(session.id)).toBe(0);
+  });
+
+  it('rounds and a pending return survive a restore', () => {
+    const user = store.createSession({ filePaths: ['/tmp/a.md'], enableResolve: false });
+    store.beginWaitPark(user.id);
+    store.waitForSession(user.id);
+    store.sendBatch(user.id, 'batch1', ['c1']);
+    store.endWaitPark(user.id);
+    store.waitForSession(user.id);
+    store.beginWaitPark(user.id);
+    store.sendBatch(user.id, 'batch2', ['c2']);
+    store.endWaitPark(user.id);
+    const agent = store.createSession({
+      filePaths: ['/tmp/b.md'],
+      enableResolve: false,
+      origin: 'agent',
+    });
+    store.recordAgentComments(agent.id, 1);
+    void store.waitForSessionDone(agent.id);
+
+    const savedAt = Date.now();
+    const state = JSON.parse(JSON.stringify(store.exportState())) as PersistedStoreState;
+    const after = new ReviewSessionStore();
+    after.restoreState(state, { now: new Date(), savedAt });
+    expect(after.getSession(user.id)?.agentRounds).toBe(1);
+    expect(after.getSession(agent.id)?.agentRounds).toBe(1);
+    // The agent was working on batch2 across the restart; its return counts.
+    after.waitForSession(user.id);
+    expect(after.getSession(user.id)?.agentRounds).toBe(2);
+    // The agent review's round was already counted before the restart.
+    void after.waitForSessionDone(agent.id);
+    expect(after.getSession(agent.id)?.agentRounds).toBe(1);
+    after.dispose();
+  });
+
+  it('a save written before rounds existed restores with none', () => {
+    const session = store.createSession({ filePaths: ['/tmp/a.md'], enableResolve: false });
+    const savedAt = Date.now();
+    const state = JSON.parse(JSON.stringify(store.exportState())) as PersistedStoreState;
+    for (const persisted of state.sessions) {
+      delete persisted.agentRounds;
+      delete persisted.awaitingAgentReturn;
+      delete persisted.agentPostSeq;
+      delete persisted.agentPostSeqAtRound;
+    }
+    const after = new ReviewSessionStore();
+    after.restoreState(state, { now: new Date(), savedAt });
+    expect(after.getSession(session.id)?.agentRounds).toBe(0);
+    after.waitForSession(session.id);
+    expect(after.getSession(session.id)?.agentRounds).toBe(0);
+    after.dispose();
+  });
+});
+
+describe('restoring against the current trusted folders (#255)', () => {
+  // Trusted folders can shrink across a restart (a server started from
+  // another folder, or a restricted desktop-app server). A restored session
+  // must not keep a file the server no longer trusts.
+  const TRUSTED = '/trusted/a.md';
+  const UNTRUSTED = '/elsewhere/b.md';
+  const isPathAllowed = (p: string) => p.startsWith('/trusted/');
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-26T12:00:00Z'));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function saved(build: (store: ReviewSessionStore) => void): PersistedStoreState {
+    const before = new ReviewSessionStore();
+    build(before);
+    const state = JSON.parse(JSON.stringify(before.exportState())) as PersistedStoreState;
+    before.dispose();
+    return state;
+  }
+
+  it('drops untrusted files from a session that still has a trusted one', () => {
+    let id = '';
+    const state = saved((store) => {
+      id = store.createSession({ filePaths: [TRUSTED, UNTRUSTED], enableResolve: false }).id;
+      store.addFiles(id, ['/elsewhere/c.md']);
+      store.queueBatch(
+        id,
+        ['c1'],
+        new Map([
+          [TRUSTED, 1],
+          [UNTRUSTED, 2],
+        ]),
+      );
+    });
+
+    const after = new ReviewSessionStore();
+    after.restoreState(state, { now: new Date(), savedAt: Date.now(), isPathAllowed });
+    const session = after.getSession(id);
+    expect(session?.status).toBe('open');
+    expect(session?.filePaths).toEqual([TRUSTED]);
+    expect(session?.fileAddedAt ?? {}).toEqual({});
+    expect(after.getQueuedBatch(id)?.commentCountsByPath).toEqual(new Map([[TRUSTED, 1]]));
+    after.dispose();
+  });
+
+  it('a session that grew is not joined for a smaller request after a file is dropped', () => {
+    let id = '';
+    const state = saved((store) => {
+      id = store.createSession({ filePaths: [UNTRUSTED, TRUSTED], enableResolve: false }).id;
+      store.addFiles(id, ['/trusted/c.md']);
+    });
+
+    const after = new ReviewSessionStore();
+    after.restoreState(state, { now: new Date(), savedAt: Date.now(), isPathAllowed });
+    expect(after.getSession(id)?.filePaths).toEqual([TRUSTED, '/trusted/c.md']);
+    // It started on two files and grew to three; asking for one of them
+    // alone must open a new session, as it would have before the restart.
+    expect(after.findOpenSession([TRUSTED], 'user')).toBeUndefined();
+    expect(after.findOpenSession([TRUSTED, '/trusted/c.md'], 'user')?.id).toBe(id);
+    after.dispose();
+  });
+
+  it('does not deliver a queued batch whose counted files were all dropped', () => {
+    let only = '';
+    let mixed = '';
+    const state = saved((store) => {
+      only = store.createSession({ filePaths: [TRUSTED, UNTRUSTED], enableResolve: false }).id;
+      store.queueBatch(only, ['c1'], new Map([[UNTRUSTED, 1]]));
+      mixed = store.createSession({
+        filePaths: [TRUSTED, UNTRUSTED],
+        enableResolve: false,
+        clientId: 'other',
+      }).id;
+      store.queueBatch(
+        mixed,
+        ['c2', 'c3'],
+        new Map([
+          [TRUSTED, 1],
+          [UNTRUSTED, 1],
+        ]),
+      );
+    });
+
+    const after = new ReviewSessionStore();
+    after.restoreState(state, { now: new Date(), savedAt: Date.now(), isPathAllowed });
+    expect(after.getQueuedBatch(only)).toBeNull();
+    expect(after.getSession(only)?.hasQueuedBatch).toBe(false);
+    // The ids name no file, so a batch with a trusted file left keeps them all.
+    expect(after.getQueuedBatch(mixed)).toEqual({
+      commentIds: ['c2', 'c3'],
+      commentCountsByPath: new Map([[TRUSTED, 1]]),
+    });
+    after.dispose();
+  });
+
+  it('does not restore an open session left with no trusted file', () => {
+    let id = '';
+    const state = saved((store) => {
+      id = store.createSession({ filePaths: [UNTRUSTED], enableResolve: false }).id;
+    });
+
+    const after = new ReviewSessionStore();
+    after.restoreState(state, { now: new Date(), savedAt: Date.now(), isPathAllowed });
+    expect(after.getSession(id)).toBeUndefined();
+    expect(after.listOpenSessions()).toEqual([]);
+    after.dispose();
+  });
+
+  it('keeps an ended session for its late poll, without the untrusted paths', async () => {
+    let id = '';
+    const state = saved((store) => {
+      id = store.createSession({ filePaths: [UNTRUSTED], enableResolve: false }).id;
+      store.finish(id, 'final words');
+    });
+
+    const after = new ReviewSessionStore();
+    after.restoreState(state, { now: new Date(), savedAt: Date.now(), isPathAllowed });
+    expect(after.getSession(id)?.filePaths).toEqual([]);
+    expect(await after.waitForSession(id)).toEqual({ status: 'done', prompt: 'final words' });
+    after.dispose();
+  });
+
+  it('settles an ask with a question in an untrusted file, so the agent gets an answer', () => {
+    let id = '';
+    let askId = '';
+    const state = saved((store) => {
+      id = store.createSession({
+        filePaths: [TRUSTED, UNTRUSTED],
+        enableResolve: false,
+        origin: 'agent',
+      }).id;
+      store.recordAgentComments(id, 2);
+      askId = store.addAsk(id, [
+        { commentId: 'q1', filePath: TRUSTED, anchor: 'a', text: 'one?' },
+        { commentId: 'q2', filePath: UNTRUSTED, anchor: 'b', text: 'two?' },
+      ]).askId;
+    });
+
+    const after = new ReviewSessionStore();
+    const { untrustedAsks } = after.restoreState(state, {
+      now: new Date(),
+      savedAt: Date.now(),
+      isPathAllowed,
+    });
+    // Returned so the server can clear the flag on q1, in the trusted file.
+    expect(untrustedAsks.map((a) => a.askId)).toEqual([askId]);
+    expect(untrustedAsks[0].questions.map((q) => q.commentId)).toEqual(['q1', 'q2']);
+    expect(after.getPendingAsks(id)).toEqual([]);
+    expect(after.getSettledAsk(id, askId)).toEqual({
+      status: 'no_reply',
+      reason: 'file_untrusted',
+    });
+    // The session itself lives on with its trusted file, and can ask again.
+    expect(after.getSession(id)?.filePaths).toEqual([TRUSTED]);
+    expect(() =>
+      after.addAsk(id, [{ commentId: 'q3', filePath: TRUSTED, anchor: 'a', text: 'three?' }]),
+    ).not.toThrow();
+    after.dispose();
+  });
+
+  it('remembers the questions it closed, across another restart (#273)', () => {
+    let id = '';
+    const state = saved((store) => {
+      id = store.createSession({
+        filePaths: [TRUSTED, UNTRUSTED],
+        enableResolve: false,
+        origin: 'agent',
+      }).id;
+      store.recordAgentComments(id, 2);
+      store.addAsk(id, [
+        { commentId: 'q1', filePath: TRUSTED, anchor: 'a', text: 'one?' },
+        { commentId: 'q2', filePath: UNTRUSTED, anchor: 'b', text: 'two?' },
+      ]);
+    });
+
+    const after = new ReviewSessionStore();
+    after.restoreState(state, { now: new Date(), savedAt: Date.now(), isPathAllowed });
+    expect(after.isQuestionClosed(id, 'q1')).toBe(true);
+    expect(after.isQuestionClosed(id, 'q2')).toBe(true);
+    expect(after.isQuestionClosed(id, 'q3')).toBe(false);
+    expect(after.isQuestionClosed('rev_other', 'q1')).toBe(false);
+
+    // A later restart that trusts everything again still knows.
+    const again = JSON.parse(JSON.stringify(after.exportState())) as PersistedStoreState;
+    after.dispose();
+    const third = new ReviewSessionStore();
+    third.restoreState(again, { now: new Date(), savedAt: Date.now() });
+    expect(third.isQuestionClosed(id, 'q2')).toBe(true);
+    third.dispose();
+  });
+
+  it('settles the ask even when its session is dropped with it', () => {
+    let id = '';
+    let askId = '';
+    const state = saved((store) => {
+      id = store.createSession({
+        filePaths: [UNTRUSTED],
+        enableResolve: false,
+        origin: 'agent',
+      }).id;
+      store.recordAgentComments(id, 1);
+      askId = store.addAsk(id, [
+        { commentId: 'q1', filePath: UNTRUSTED, anchor: 'b', text: 'two?' },
+      ]).askId;
+    });
+
+    const after = new ReviewSessionStore();
+    after.restoreState(state, { now: new Date(), savedAt: Date.now(), isPathAllowed });
+    expect(after.getSession(id)).toBeUndefined();
+    expect(after.getSettledAsk(id, askId)).toEqual({
+      status: 'no_reply',
+      reason: 'file_untrusted',
+    });
+    after.dispose();
+  });
+
+  it('keeps an ask whose questions are all in trusted files', () => {
+    let id = '';
+    let askId = '';
+    const state = saved((store) => {
+      id = store.createSession({
+        filePaths: [TRUSTED, UNTRUSTED],
+        enableResolve: false,
+        origin: 'agent',
+      }).id;
+      store.recordAgentComments(id, 1);
+      askId = store.addAsk(id, [
+        { commentId: 'q1', filePath: TRUSTED, anchor: 'a', text: 'one?' },
+      ]).askId;
+    });
+
+    const after = new ReviewSessionStore();
+    after.restoreState(state, { now: new Date(), savedAt: Date.now(), isPathAllowed });
+    expect(after.getPendingAsks(id).map((a) => a.askId)).toEqual([askId]);
+    after.dispose();
+  });
+});

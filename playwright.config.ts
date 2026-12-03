@@ -44,6 +44,17 @@ export default defineConfig({
         'copy-as-markdown.spec.ts',
         'highlight-seam.spec.ts',
         'handoff-clipboard.spec.ts',
+        // Tab dragging: the desktop app draws its strip in WebKit.
+        'tab-reorder.spec.ts',
+        // Comment drafts: set aside on a new selection, kept across reloads.
+        // The desktop app is where drafts are mostly written.
+        'multi-drafts.spec.ts',
+        'comment-draft.spec.ts',
+        // The comment box in the margin: placement, focus and the fallback.
+        'margin-composer.spec.ts',
+        // The catch-up on focus: the desktop app keeps its watchers open
+        // while hidden, so coming back to the window is when it checks.
+        'file-watcher-catch-up.spec.ts',
       ],
     },
   ],

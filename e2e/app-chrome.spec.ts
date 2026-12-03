@@ -2,7 +2,7 @@ import { test, expect, type APIRequestContext, type Page } from '@playwright/tes
 import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
-import { addComment } from './helpers/comments';
+import { addComment, selectText } from './helpers/comments';
 import { withMod } from './helpers/shortcuts';
 import { TEST_DOC_BASELINE } from './helpers/fixture-baselines';
 import { resetTestAppState } from './helpers/test-state';
@@ -156,10 +156,125 @@ test.describe('Document panel strip', () => {
     await expect(page.getByRole('heading', { name: 'Overflow Tab 1' })).toBeVisible();
     await expect(menu).not.toBeVisible();
   });
+
+  test('a narrow strip moves its controls above the tabs instead of over them', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.evaluate(
+      (tabs) => {
+        localStorage.setItem(
+          'md-redline-session',
+          JSON.stringify({ openTabs: tabs, activeFilePath: tabs[1] }),
+        );
+      },
+      OVERFLOW_FIXTURES.slice(0, 3),
+    );
+    await page.goto('/');
+    await expect(page.getByRole('heading', { name: 'Overflow Tab 2' })).toBeVisible({
+      timeout: 10_000,
+    });
+
+    const tabsRow = page.locator('[data-strip-tabs]');
+    const controls = page.locator('[data-strip-controls]');
+
+    // Wide: one row, as before.
+    const wideTabs = (await tabsRow.boundingBox())!;
+    const wideControls = (await controls.boundingBox())!;
+    expect(Math.abs(wideControls.y - wideTabs.y)).toBeLessThan(1);
+
+    // 617px is a narrow window with the Explorer open; 400px leaves the
+    // document panel about as narrow as the desktop app allows.
+    for (const width of [617, 400]) {
+      await page.setViewportSize({ width, height: 800 });
+      await expect
+        .poll(async () => {
+          const t = (await tabsRow.boundingBox())!;
+          const c = (await controls.boundingBox())!;
+          return c.y + c.height <= t.y + 0.5;
+        })
+        .toBe(true);
+
+      // Every control takes its own click: nothing paints over it.
+      const covered = await page.evaluate(() =>
+        [...document.querySelectorAll('[data-strip-controls] button')]
+          .filter((b) => {
+            const r = b.getBoundingClientRect();
+            const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+            return !(top && b.contains(top));
+          })
+          .map((b) => b.getAttribute('aria-label') ?? b.getAttribute('title')),
+      );
+      expect(covered, `covered controls at ${width}px`).toEqual([]);
+
+      // The active tab shows inside the tabs' scrollport, not scrolled away or
+      // squeezed to nothing. Polled: the strip scrolls it back into view once
+      // the resize settles.
+      await expect
+        .poll(
+          () =>
+            page.evaluate(() => {
+              const strip = document.querySelector('[data-doc-strip]')!;
+              const port = strip.querySelector('.overflow-x-auto')!.getBoundingClientRect();
+              const active = [...strip.querySelectorAll('.overflow-x-auto button')].find((b) =>
+                b.textContent?.includes('overflow-tab-2.md'),
+              )!;
+              const a = active.getBoundingClientRect();
+              return Math.min(a.right, port.right) - Math.max(a.left, port.left);
+            }),
+          { message: `visible active tab at ${width}px` },
+        )
+        .toBeGreaterThan(60);
+    }
+  });
+
+  test('a long-named active tab shortens in a narrow strip and grows back when it widens', async ({
+    page,
+  }) => {
+    const longName = resolve(fixtureDir, 'quarterly-planning-notes-with-a-long-name.md');
+    writeFileSync(longName, TEST_DOC_BASELINE);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto(`/?file=${encodeURIComponent(longName)}`);
+    await page.locator('.prose').waitFor({ timeout: 10_000 });
+
+    const tab = strip(page).getByTitle(longName);
+    const width = async () => (await tab.boundingBox())!.width;
+    // Wide, it takes the tabs' full 200px.
+    await expect.poll(width).toBeGreaterThan(195);
+
+    // Narrow, it fits the scrollport and its name ends in an ellipsis.
+    await page.setViewportSize({ width: 400, height: 800 });
+    await expect.poll(width).toBeLessThan(150);
+    const port = (await strip(page).locator('.overflow-x-auto').boundingBox())!;
+    expect(await width()).toBeLessThanOrEqual(port.width + 0.5);
+    const ellipsized = await tab
+      .locator('.truncate')
+      .evaluate((el) => el.scrollWidth > el.clientWidth);
+    expect(ellipsized).toBe(true);
+
+    // Wide again, it is back to full width rather than stuck at the narrow one.
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await expect.poll(width).toBeGreaterThan(195);
+  });
+
+  test('a wrapped strip lets its tabs reach back over a desktop window inset', async ({ page }) => {
+    await page.setViewportSize({ width: 617, height: 800 });
+    await page.goto(`/?file=${encodeURIComponent(FIXTURE)}`);
+    await page.locator('.prose').waitFor({ timeout: 10_000 });
+    // What a desktop shell sets to clear its window controls on the top row.
+    await page.evaluate(() =>
+      document.documentElement.style.setProperty('--window-inset-left', '70px'),
+    );
+
+    await expect(strip(page)).toHaveAttribute('data-wrapped', 'true');
+    const pageEdge = (await page.locator('[data-doc-page-surface]').boundingBox())!.x;
+    const firstTab = strip(page).getByTitle(FIXTURE);
+    await expect.poll(async () => (await firstTab.boundingBox())!.x).toBeCloseTo(pageEdge, 0);
+    await expect(firstTab).toHaveAttribute('data-tab-flush', '');
+  });
 });
 
 const band = (page: Page) => page.locator('[data-review-band]');
-const statusBar = (page: Page) => page.locator('[data-status-bar]');
 
 async function openFixture(page: Page, path = FIXTURE) {
   await page.goto(`/?file=${encodeURIComponent(path)}`);
@@ -190,48 +305,36 @@ const COMMENTED_DOC = TEST_DOC_BASELINE.replace(
   '<!-- @comment{"id":"hdr-c1","anchor":"valid credentials","text":"A note","author":"Seth","timestamp":"2026-09-28T00:00:00.000Z"} -->valid credentials',
 );
 
-test.describe('Review band and status bar', () => {
-  test('the Commands hint opens the command palette', async ({ page }) => {
-    await openFixture(page);
-    await statusBar(page).getByRole('button', { name: 'Command palette' }).click();
+test.describe('Review band and window chrome', () => {
+  test('the empty page teaches the command palette and the shortcuts, and both open', async ({
+    page,
+  }) => {
+    await page.goto('/');
+    const empty = page.getByTestId('no-file-open');
+    await expect(empty).toBeVisible({ timeout: 10_000 });
+    await empty.getByRole('button', { name: /Command palette/ }).click();
     const input = page.getByPlaceholder('Type a command...');
     await expect(input).toBeVisible();
     await expect(input).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(input).toHaveCount(0);
+
+    await empty.getByRole('button', { name: /Keyboard shortcuts/ }).click();
+    await expect(page.getByRole('heading', { name: 'Keyboard Shortcuts' })).toBeVisible();
   });
 
-  test('select text, click the Commands hint: "Copy selection as markdown" is offered and copies that selection', async ({
-    page,
-    context,
-  }) => {
-    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  test('the sidebar footer holds only Settings and the author', async ({ page }) => {
     await openFixture(page);
-    await page.evaluate(() => navigator.clipboard.writeText(''));
-    // A mouse selection, committed and painted, the way a drag leaves one.
-    await page.evaluate(() => {
-      const el = [...document.querySelectorAll('.prose p')].find((p) =>
-        p.textContent?.includes('authentication system'),
-      );
-      if (!el) throw new Error('paragraph not found');
-      const range = document.createRange();
-      range.selectNodeContents(el);
-      const selection = window.getSelection()!;
-      selection.removeAllRanges();
-      selection.addRange(range);
-      document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
-    });
-    await expect(page.locator('mark.selection-highlight').first()).toBeVisible({ timeout: 5000 });
+    await expect(page.locator('[data-palette-hint]')).toHaveCount(0);
+    await page.keyboard.press(withMod('b'));
+    await expect(page.locator('[data-sidebar-rail]')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Command palette' })).toHaveCount(0);
+  });
 
-    await statusBar(page).getByRole('button', { name: 'Command palette' }).click();
-    await page.getByPlaceholder('Type a command...').fill('copy selection');
-    await page
-      .locator('button[data-selected]', { hasText: 'Copy selection as markdown' })
-      .click({ timeout: 5000 });
-
-    await expect
-      .poll(() => page.evaluate(() => navigator.clipboard.readText()))
-      .toBe(
-        'The authentication system supports email and password login. Users must provide valid credentials to access the application. The system validates all inputs before processing.',
-      );
+  test('the window has no status bar', async ({ page }) => {
+    await openFixture(page);
+    await expect(page.locator('footer')).toHaveCount(0);
+    await expect(page.locator('[data-status-bar]')).toHaveCount(0);
   });
 
   test('hand off is hidden during a review and back after it ends', async ({
@@ -259,7 +362,7 @@ test.describe('Review band and status bar', () => {
     }
   });
 
-  test('a long file path truncates in the status bar and its hints stay in the window', async ({
+  test("a long file name truncates in its tab, which carries the full path, and the strip's controls stay in the window", async ({
     page,
   }) => {
     const longName = `${'long-file-name-'.repeat(12)}.md`;
@@ -267,20 +370,17 @@ test.describe('Review band and status bar', () => {
     copyFileSync(FIXTURE, longPath);
     await openFixture(page, longPath);
 
-    const path = statusBar(page).locator('[data-status-path]');
-    await expect(path).toBeVisible();
-    await expect(path).toHaveAttribute('title', /long-file-name-/);
-    const chip = statusBar(page).getByRole('button', { name: 'Command palette' });
-    await expect(chip).toBeVisible();
-    await expect(strip(page).getByTestId('handoff-button')).toBeVisible();
+    const tab = strip(page).locator(`button[title="${longPath}"]`);
+    await expect(tab).toBeVisible();
+    const name = tab.getByText(longName, { exact: true });
+    // The name gave way rather than the controls: it is clipped, not wrapped.
+    expect(await name.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
 
+    const handoff = strip(page).getByTestId('handoff-button');
+    await expect(handoff).toBeVisible();
     const viewport = page.viewportSize()!;
-    const chipBox = (await chip.boundingBox())!;
-    expect(chipBox.x + chipBox.width).toBeLessThanOrEqual(viewport.width);
-    const pathBox = (await path.boundingBox())!;
-    expect(pathBox.x + pathBox.width).toBeLessThanOrEqual(chipBox.x);
-    // The path gave way rather than the hints: it is clipped, not wrapped.
-    expect(await path.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
+    const box = (await handoff.boundingBox())!;
+    expect(box.x + box.width).toBeLessThanOrEqual(viewport.width);
   });
 
   test('with no review the document panel lines up with the sidebar; a review docks its band along the bottom of the page', async ({
@@ -382,7 +482,7 @@ test.describe('Review band and status bar', () => {
       });
 
       // A second file that fails to load with a long message, which the
-      // status bar shows as a notice while that tab is active.
+      // page shows as a notice while that tab is active.
       const broken = OVERFLOW_FIXTURES[1];
       const longError = `Failed to load file: ${'the disk refused the read again '.repeat(8)}`;
       await page.route(
@@ -397,21 +497,17 @@ test.describe('Review band and status bar', () => {
       await page.locator('button[title="Open file"]').click();
       await page.getByPlaceholder('File path or name...').fill(broken);
       await page.getByPlaceholder('File path or name...').press('Enter');
-      await expect(statusBar(page).locator('[data-status-notices]')).toBeVisible({
+      await expect(page.locator('[data-page-notices]')).toBeVisible({
         timeout: 5_000,
       });
       await expect(banner.getByRole('button', { name: /awaiting your reply/ })).toBeVisible();
 
       await page.keyboard.press(withMod('.'));
-      const exit = statusBar(page).locator('[data-focus-chip]');
+      const exit = strip(page).locator('[data-focus-chip]');
       await expect(exit).toBeVisible();
 
       const viewport = page.viewportSize()!;
-      for (const el of [
-        statusBar(page).getByRole('button', { name: 'Command palette' }),
-        exit,
-        banner.locator('[data-row-actions]').first(),
-      ]) {
+      for (const el of [exit, banner.locator('[data-row-actions]').first()]) {
         const box = (await el.boundingBox())!;
         expect(box.x).toBeGreaterThanOrEqual(0);
         expect(box.x + box.width).toBeLessThanOrEqual(viewport.width);
@@ -422,7 +518,9 @@ test.describe('Review band and status bar', () => {
     }
   });
 
-  test('exit focus lives in the status bar and restores a mixed pane state', async ({ page }) => {
+  test('exit focus lives at the end of the tab strip and restores a mixed pane state', async ({
+    page,
+  }) => {
     // Explorer open, comments rail hidden: not the default pair, so a restore
     // that falls back to defaults would show the rail.
     await page.evaluate(() =>
@@ -442,7 +540,7 @@ test.describe('Review band and status bar', () => {
     await page.keyboard.press(withMod('.'));
     await expect(explorer).toHaveCount(0);
     await expect(page.locator('[data-sidebar-rail]')).toHaveCount(0);
-    const exit = statusBar(page).locator('[data-focus-chip]');
+    const exit = strip(page).locator('[data-focus-chip]');
     await expect(exit).toBeVisible();
     await expect(page.locator('[data-focus-chip]')).toHaveCount(1);
 
@@ -462,21 +560,56 @@ test.describe('Review band and status bar', () => {
     await top.evaluate((el) =>
       (el as HTMLElement).style.setProperty('--window-inset-left', '72px'),
     );
-    const fits = await top.evaluate((el) => {
-      const row = el.getBoundingClientRect();
-      const close = el.querySelector('[aria-label="Close panel"]')!.getBoundingClientRect();
-      const switches = [...el.querySelectorAll('button[title]')].filter(
-        (b) => b.getAttribute('aria-label') !== 'Close panel',
-      );
-      return switches.every((b) => {
-        const r = b.getBoundingClientRect();
-        return r.left >= row.left && r.right <= close.left;
+    // Polled: the switches drop to icons once the row's resize observer
+    // reports the narrower content box, a frame after the inset lands.
+    const fits = () =>
+      top.evaluate((el) => {
+        const row = el.getBoundingClientRect();
+        const close = el.querySelector('[aria-label="Close panel"]')!.getBoundingClientRect();
+        const switches = [...el.querySelectorAll('button[title]')].filter(
+          (b) => b.getAttribute('aria-label') !== 'Close panel',
+        );
+        return switches.every((b) => {
+          const r = b.getBoundingClientRect();
+          return r.left >= row.left && r.right <= close.left;
+        });
       });
-    });
-    expect(fits).toBe(true);
+    await expect.poll(fits).toBe(true);
     // The labels stay as the buttons' accessible names.
     await expect(top.getByRole('button', { name: 'Explorer' })).toBeVisible();
     await expect(top.getByRole('button', { name: 'Outline' })).toBeVisible();
+  });
+
+  test('the Explorer and Outline labels never wrap under their icons, and come back when there is room', async ({
+    page,
+  }) => {
+    await openFixture(page);
+    const top = page.locator('[data-sidebar-top]');
+    // sr-only keeps a 1px box, which Playwright counts as visible.
+    const labelWidth = () =>
+      top.getByText('Explorer', { exact: true }).evaluate((el) => el.getBoundingClientRect().width);
+    const switchHeights = () =>
+      top.evaluate((el) =>
+        [
+          ...el.querySelectorAll('button[title="File explorer"], button[title="Document outline"]'),
+        ].map((b) => Math.round(b.getBoundingClientRect().height)),
+      );
+
+    // Room for the labels: shown, each on one line beside its icon.
+    await expect.poll(labelWidth).toBeGreaterThan(20);
+    for (const h of await switchHeights()) expect(h).toBeLessThanOrEqual(30);
+
+    // An inset that leaves too little room: icons only.
+    await top.evaluate((el) =>
+      (el as HTMLElement).style.setProperty('--window-inset-left', '72px'),
+    );
+    await expect.poll(labelWidth).toBeLessThan(2);
+    for (const h of await switchHeights()) expect(h).toBeLessThanOrEqual(30);
+
+    // The inset goes away: the labels come back.
+    await top.evaluate((el) => (el as HTMLElement).style.removeProperty('--window-inset-left'));
+    await expect.poll(labelWidth).toBeGreaterThan(20);
+    for (const h of await switchHeights()) expect(h).toBeLessThanOrEqual(30);
   });
 
   test('shell inset shifts the strip in every sidebar state', async ({ page }) => {
@@ -501,7 +634,7 @@ test.describe('Review band and status bar', () => {
 
     // Focus mode: no sidebar at all.
     await page.keyboard.press(withMod('.'));
-    await expect(statusBar(page).locator('[data-focus-chip]')).toBeVisible();
+    await expect(strip(page).locator('[data-focus-chip]')).toBeVisible();
     expect(await firstChildOffset()).toBeGreaterThanOrEqual(72);
   });
 });
@@ -662,12 +795,60 @@ test.describe('Hand off beside a review', () => {
   });
 });
 
-test.describe('Status bar, empty rail and desktop shell hooks', () => {
-  test('the status bar shows the file path, Commands and Shortcuts', async ({ page }) => {
+test.describe('Settings, empty rail and desktop shell hooks', () => {
+  test('Settings links to the keyboard shortcuts', async ({ page }) => {
     await openFixture(page);
-    await expect(statusBar(page).locator('[data-status-path]')).toContainText('test-doc.md');
-    await statusBar(page).getByRole('button', { name: 'Keyboard shortcuts' }).click();
+    await page
+      .locator('[data-sidebar-panel]')
+      .getByTitle(/^Settings/)
+      .click();
+    await page.getByTestId('settings-open-shortcuts').click();
     await expect(page.getByRole('heading', { name: 'Keyboard Shortcuts' })).toBeVisible();
+    await expect(page.getByRole('dialog', { name: 'Settings' })).toHaveCount(0);
+  });
+
+  test('same-named tabs show the folder that tells them apart', async ({ page }) => {
+    const dir = resolve(fixtureDir, 'twin-dir');
+    mkdirSync(dir, { recursive: true });
+    const twin = resolve(dir, 'test-doc.md');
+    copyFileSync(FIXTURE, twin);
+    await openFixture(page);
+    await page.locator('button[title="Open file"]').click();
+    await page.getByPlaceholder('File path or name...').fill(twin);
+    await page.getByPlaceholder('File path or name...').press('Enter');
+    await expect(strip(page).locator('[data-tab-folder]')).toHaveCount(2);
+    await expect(strip(page).locator(`button[title="${twin}"] [data-tab-folder]`)).toHaveText(
+      'twin-dir',
+    );
+  });
+
+  test('deep same-named tabs keep their whole file names, labelled by the folder that differs', async ({
+    page,
+  }) => {
+    const shared = ['specs', 'docs'];
+    const twins = ['north-project-workspace', 'south-project-workspace'].map((top) => {
+      const dir = resolve(fixtureDir, top, ...shared);
+      mkdirSync(dir, { recursive: true });
+      const file = resolve(dir, 'test-doc.md');
+      copyFileSync(FIXTURE, file);
+      return file;
+    });
+    await page.goto(`/?file=${encodeURIComponent(twins[0])}`);
+    await page.locator('.prose').waitFor({ timeout: 10_000 });
+    await page.locator('button[title="Open file"]').click();
+    await page.getByPlaceholder('File path or name...').fill(twins[1]);
+    await page.getByPlaceholder('File path or name...').press('Enter');
+
+    const labels = strip(page).locator('[data-tab-folder]');
+    await expect(labels).toHaveCount(2);
+    const texts = await labels.allTextContents();
+    // Long names that share a suffix: shortened, but never to the same text.
+    expect(new Set(texts).size).toBe(2);
+    expect(texts.every((t) => t.startsWith('north') || t.startsWith('south'))).toBe(true);
+    for (const file of twins) {
+      const name = strip(page).locator(`button[title="${file}"] .truncate`).first();
+      expect(await name.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    }
   });
 
   test('with no comments in Anchored, the comments toggle brings up a "No comments yet" note', async ({
@@ -691,6 +872,49 @@ test.describe('Status bar, empty rail and desktop shell hooks', () => {
     await addComment(page, 'valid credentials', 'First note');
     await expect(page.locator('[data-rail-empty]')).toHaveCount(0);
     await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  test('the gutter opens when the composer expands on a comment-free file and stays open after it closes', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1700, height: 950 });
+    await openFixture(page);
+    const sheet = page.locator('[data-doc-page]');
+    await expect(page.locator('[data-rail-empty]')).toHaveCount(0);
+    // Let the empty page settle at its comment-free width.
+    await page.waitForTimeout(400);
+    const before = await sheet.evaluate((el) => el.style.width);
+
+    // The pill alone does not move the page.
+    await selectText(page, 'valid credentials');
+    const form = page.locator('[data-comment-form]');
+    const commentBtn = form.getByRole('button', { name: 'Comment' });
+    await expect(commentBtn).toBeVisible({ timeout: 5000 });
+    await page.waitForTimeout(400);
+    expect(await sheet.evaluate((el) => el.style.width)).toBe(before);
+
+    // Expanding the box reserves the gutter, once.
+    await commentBtn.click();
+    await expect(page.getByPlaceholder('Add your comment...')).toBeVisible();
+    await expect.poll(() => sheet.evaluate((el) => el.style.width)).not.toBe(before);
+    await page.waitForTimeout(400);
+    const open = await sheet.evaluate((el) => el.style.width);
+
+    // Closing the box with nothing kept leaves the gutter as it is, with no note.
+    await page.keyboard.press('Escape');
+    await expect(page.getByPlaceholder('Add your comment...')).toHaveCount(0);
+    await page.waitForTimeout(400);
+    expect(await sheet.evaluate((el) => el.style.width)).toBe(open);
+    await expect(page.locator('[data-rail-empty]')).toHaveCount(0);
+
+    // The comments toggle reads pressed, and one click closes the gutter
+    // without passing through the "No comments yet" note.
+    const toggle = strip(page).getByRole('button', { name: /Toggle comments rail/ });
+    await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    await toggle.click();
+    await expect(page.locator('[data-rail-empty]')).toHaveCount(0);
+    await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    await expect.poll(() => sheet.evaluate((el) => el.style.width)).toBe(before);
   });
 
   test('many tabs shrink before the strip scrolls', async ({ page }) => {

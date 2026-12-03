@@ -237,3 +237,37 @@ describe('inset frame', () => {
     },
   );
 });
+
+describe('theme surfaces and secondary text', () => {
+  const themes = themeBlocks();
+
+  // Timestamps, bylines, counts and folder labels are drawn in muted, on the
+  // page, in the sidebar, and on the frame where inactive tabs sit. The ported
+  // palettes once used each scheme's own "muted" swatch, which sat between
+  // 2.5:1 and 3.7:1 on the page while the default themes held about 5:1.
+  it.each(themes.map((t) => [t.name, t] as const))(
+    'muted and accent text read at 4.5:1 on %s',
+    (_n, t) => {
+      for (const surface of [t.vars.bg, t.vars['bg-secondary'], t.vars.frame]) {
+        expect(contrast(t.vars['text-muted'], surface)).toBeGreaterThanOrEqual(4.5);
+      }
+      for (const surface of [t.vars.bg, t.vars['bg-secondary']]) {
+        expect(contrast(t.vars['accent-text'], surface)).toBeGreaterThanOrEqual(4.5);
+      }
+    },
+  );
+
+  // The page is the focus, so it is the lightest of the three surfaces and the
+  // frame the darkest, in light and dark themes alike. A sidebar brighter than
+  // the page (Nord and Catppuccin once had one) pulls the eye off the document.
+  it.each(themes.map((t) => [t.name, t] as const))(
+    '%s layers frame, sidebar and page from dark to light',
+    (_n, t) => {
+      const frame = luminance(t.vars.frame);
+      const sidebar = luminance(t.vars['bg-secondary']);
+      const page = luminance(t.vars.bg);
+      expect(frame).toBeLessThan(sidebar);
+      expect(sidebar).toBeLessThan(page);
+    },
+  );
+});

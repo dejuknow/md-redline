@@ -573,6 +573,22 @@ export function getCommentMarkerRanges(rawMarkdown: string): { start: number; en
   }));
 }
 
+/**
+ * Where a position in the raw document lands in the marker-free text that
+ * parseComments returns as `cleanMarkdown` (and that the rendered blocks'
+ * `data-src-*` spans index). A position inside a stripped marker lands where
+ * the marker was.
+ */
+export function rawToCleanOffset(rawMarkdown: string, rawOffset: number): number {
+  let shift = 0;
+  for (const region of collectCommentRegions(rawMarkdown, { warn: false })) {
+    if (rawOffset < region.rawStart) break;
+    if (rawOffset < region.stripEnd) return region.rawStart - shift;
+    shift += region.stripEnd - region.rawStart;
+  }
+  return rawOffset - shift;
+}
+
 export function transformCommentMarkers(
   rawMarkdown: string,
   transform: (comment: MdComment | null) => CommentTransform,

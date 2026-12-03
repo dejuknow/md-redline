@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>md-redline</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #faf9f7; --fg: #57534e; --strong: #292524;
+    --box: #efedea; --line: #d6d3d1; --accent: #9a2d27; --on-accent: #fff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #1c1917; --fg: #a8a29e; --strong: #e7e5e4;
+      --box: #292524; --line: #44403c; --accent: #be4d45; --on-accent: #fff;
+    }
+  }
+  html, body { height: 100%; margin: 0; }
+  body {
+    display: flex; align-items: center; justify-content: center;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    background: var(--bg); color: var(--fg);
+  }
+  [hidden] { display: none !important; }
+  .wrap { text-align: center; max-width: 420px; padding: 0 24px; }
+  .spinner {
+    width: 28px; height: 28px; margin: 0 auto 14px;
+    border: 3px solid currentColor; border-top-color: var(--accent);
+    border-radius: 50%; opacity: 0.7;
+    animation: spin 0.9s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .msg { font-size: 14px; }
+  h1 { font-size: 16px; font-weight: 600; color: var(--strong); margin: 0 0 8px; }
+  p { font-size: 13px; line-height: 1.5; margin: 0 0 14px; }
+  .small { font-size: 12px; opacity: 0.8; margin: 12px 0 0; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+  .cmd {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    background: var(--box); border: 1px solid var(--line); border-radius: 8px;
+    padding: 8px 8px 8px 12px; margin: 0 0 14px; text-align: left;
+  }
+  .cmd code { color: var(--strong); user-select: all; }
+  button {
+    font: inherit; font-size: 12px; cursor: pointer; border-radius: 6px;
+    border: 1px solid var(--line); background: transparent; color: var(--strong);
+    padding: 5px 12px;
+  }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  button.retry {
+    background: var(--accent); border-color: var(--accent); color: var(--on-accent);
+    font-size: 13px; padding: 6px 18px;
+  }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <div data-panel="starting">
+      <div class="spinner"></div>
+      <div class="msg">Starting md-redline…</div>
+    </div>
+
+    <div data-panel="missing" hidden>
+      <h1>md-redline needs its command-line tool.</h1>
+      <p>Install it with npm, then click Retry.</p>
+      <div class="cmd"><code data-command>npm install -g md-redline</code><button type="button" data-action="copy">Copy</button></div>
+      <button type="button" class="retry" data-action="retry">Retry</button>
+      <p class="small">Needs Node.js 20 or later.</p>
+    </div>
+
+    <div data-panel="outdated" hidden>
+      <h1>Update md-redline to use the app.</h1>
+      <p>This app needs md-redline <span data-min></span> or later. You have <span data-found></span>.</p>
+      <div class="cmd"><code data-command>npm install -g md-redline@latest</code><button type="button" data-action="copy">Copy</button></div>
+      <button type="button" class="retry" data-action="retry">Retry</button>
+    </div>
+
+    <div data-panel="no_node" hidden>
+      <h1>md-redline needs Node.js.</h1>
+      <p>Install Node.js 20 or later from nodejs.org, then click Retry.</p>
+      <button type="button" class="retry" data-action="retry">Retry</button>
+    </div>
+
+    <div data-panel="failed" hidden>
+      <h1>md-redline could not start.</h1>
+      <p>Run <code>mdr</code> in a terminal to see what went wrong, or check the log at <code>~/Library/Logs/mdr/server-start.log</code>.</p>
+      <button type="button" class="retry" data-action="retry">Retry</button>
+    </div>
+  </div>
+  <script src="start.js"></script>
+</body>
+</html>

@@ -461,8 +461,11 @@ test.describe('Context menu on a text selection', () => {
     await page.keyboard.press(withMod('Shift+m')); // lock it
     await page.waitForTimeout(200);
 
-    // Drag out a real selection elsewhere. handleMouseUp bails while locked, so
-    // the native range is now different text from the committed selection.
+    // Put a live range on other text without the release that would commit
+    // it. A drag cannot make this any more: a new selection over a locked one
+    // replaces it (the locked one's typed text, if any, is kept as a draft).
+    // Something that moves the range without a release (assistive tech, an
+    // extension, a script) still can, so the menu has to tell them apart.
     const box = await page.evaluate(() => {
       const walker = document.createTreeWalker(
         document.querySelector('.prose') as Node,
@@ -475,6 +478,9 @@ test.describe('Context menu on a text selection', () => {
           const range = document.createRange();
           range.setStart(node, idx);
           range.setEnd(node, idx + 'Rate limiting'.length);
+          const sel = window.getSelection()!;
+          sel.removeAllRanges();
+          sel.addRange(range);
           const r = range.getBoundingClientRect();
           return { x: r.left, y: r.top + r.height / 2, w: r.width };
         }
@@ -482,15 +488,11 @@ test.describe('Context menu on a text selection', () => {
       return null;
     });
     if (!box) throw new Error('target text not found');
-    await page.mouse.move(box.x + 1, box.y);
-    await page.mouse.down();
-    await page.mouse.move(box.x + box.w - 1, box.y, { steps: 10 });
-    await page.mouse.up();
     await page.waitForTimeout(200);
     expect(await page.evaluate(() => window.getSelection()?.toString())).toContain('Rate limiting');
-    // The precondition this test exists for: the drag was ignored, so the
-    // committed selection is still the first passage. Without asserting it, a
-    // lock that had not landed yet would make this test pass for no reason.
+    // The precondition this test exists for: the committed selection is still
+    // the first passage. Without asserting it, a range that had been committed
+    // would make this test pass for no reason.
     expect(await page.locator('mark.selection-highlight').first().textContent()).toContain(
       'valid credentials',
     );

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
 import { useContextMenuItems, type UseContextMenuItemsParams } from './useContextMenuItems';
 import type { MdComment, SelectionInfo } from '../types';
@@ -13,6 +13,7 @@ function setup(
   selectionAsMarkdown = vi.fn(() => null as string | null),
   comments: MdComment[] = [],
   canPlaceSelection: (sel: SelectionInfo) => boolean = () => true,
+  overrides: Partial<UseContextMenuItemsParams> = {},
 ) {
   const viewerCtxMenu = menu();
   const params = {
@@ -36,16 +37,21 @@ function setup(
     addRecentFile: vi.fn(),
     revealInFinder: vi.fn(),
     revealLabel: 'Reveal',
+    pageIsLocal: true,
+    onCopyFailed: vi.fn(),
     revealDirInExplorer: vi.fn(),
     tabs: [],
     closeTab: vi.fn(),
     closeOtherTabs: vi.fn(),
     closeAllTabs: vi.fn(),
     closeTabsToRight: vi.fn(),
+    reopenClosedTab: vi.fn(),
+    canReopenClosedTab: false,
     viewerCtxMenu,
     explorerCtxMenu: menu(),
     tabCtxMenu: menu(),
     sidebarCtxMenu: menu(),
+    ...overrides,
   } as unknown as UseContextMenuItemsParams;
   const { result } = renderHook(() => useContextMenuItems(params));
   return { result, viewerCtxMenu, params };
@@ -228,5 +234,185 @@ describe('Reopen with the resolve workflow off (#159)', () => {
   it('offers Reopen on a resolved card and no Resolve on an open one', () => {
     expect(cardLabels(comment('resolved'))).toContain('Reopen');
     expect(cardLabels(comment('open'))).not.toContain('Resolve');
+  });
+});
+
+describe('Reopen Closed Tab in the tab menu', () => {
+  function tabMenu(canReopenClosedTab: boolean) {
+    const reopenClosedTab = vi.fn();
+    const { result } = setup({} as SelectionInfo, undefined, [], undefined, {
+      tabs: [{ filePath: '/docs/a.md' }],
+      reopenClosedTab,
+      canReopenClosedTab,
+    });
+    act(() => {
+      result.current.handleTabContextMenu({ filePath: '/docs/a.md', x: 0, y: 0 });
+    });
+    const item = result.current.tabCtxMenuItems.find(
+      (entry) => (entry as { label?: string }).label === 'Reopen Closed Tab',
+    ) as { onClick: () => void; disabled?: boolean } | undefined;
+    return { item, reopenClosedTab };
+  }
+
+  it('reopens the most recent closed tab', () => {
+    const { item, reopenClosedTab } = tabMenu(true);
+    expect(item?.disabled).toBe(false);
+    item!.onClick();
+    expect(reopenClosedTab).toHaveBeenCalledTimes(1);
+  });
+
+  it('is disabled when no tab has closed', () => {
+    const { item } = tabMenu(false);
+    expect(item?.disabled).toBe(true);
+  });
+});
+
+describe('explorer Copy items when the copy fails', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    delete (document as unknown as { execCommand?: unknown }).execCommand;
+  });
+
+  it('reports it once through onCopyFailed', async () => {
+    vi.stubGlobal('navigator', { clipboard: { writeText: () => Promise.reject(new Error('no')) } });
+    Object.defineProperty(document, 'execCommand', { value: () => false, configurable: true });
+    const onCopyFailed = vi.fn();
+    const { result } = setup({ text: '' } as SelectionInfo, undefined, [], undefined, {
+      onCopyFailed,
+    });
+    act(() => {
+      result.current.handleExplorerContextMenu({
+        type: 'file',
+        path: '/docs/a.md',
+        name: 'a.md',
+        x: 0,
+        y: 0,
+      } as never);
+    });
+    const item = result.current.explorerCtxMenuItems.find(
+      (entry) => (entry as { label?: string }).label === 'Copy Path',
+    ) as { onClick: () => void };
+    item.onClick();
+    await vi.waitFor(() => expect(onCopyFailed).toHaveBeenCalledTimes(1));
+  });
+});
+
+describe('other files in the explorer', () => {
+  const info = { type: 'other', path: '/docs/a.png', name: 'a.png', x: 10, y: 20 } as const;
+  const labels = (items: unknown[]) =>
+    items.map((entry) =>
+      (entry as { type?: string }).type === 'divider' ? '-' : (entry as { label: string }).label,
+    );
+  const setupOther = (overrides: Partial<UseContextMenuItemsParams>) =>
+    setup({ text: '' } as SelectionInfo, undefined, [], undefined, overrides);
+
+  it('a local page reveals an other file on activation', () => {
+    const revealInFinder = vi.fn();
+    const explorerCtxMenu = menu();
+    const { result } = setupOther({ pageIsLocal: true, revealInFinder, explorerCtxMenu });
+    act(() => result.current.handleOtherFileActivate(info, false));
+    expect(revealInFinder).toHaveBeenCalledWith('/docs/a.png');
+    expect(explorerCtxMenu.open).not.toHaveBeenCalled();
+  });
+
+  it('a remote page opens the menu on activation, focused when from the keyboard', () => {
+    const revealInFinder = vi.fn();
+    const explorerCtxMenu = menu();
+    const { result } = setupOther({ pageIsLocal: false, revealInFinder, explorerCtxMenu });
+    act(() => result.current.handleOtherFileActivate(info, true));
+    expect(revealInFinder).not.toHaveBeenCalled();
+    expect(explorerCtxMenu.open).toHaveBeenCalledWith(10, 20, { focusFirst: true });
+  });
+
+  it('other-file menu order on a local page', () => {
+    const { result } = setupOther({ pageIsLocal: true, revealLabel: 'Show in Finder' });
+    act(() => result.current.handleExplorerContextMenu(info));
+    expect(labels(result.current.explorerCtxMenuItems)).toEqual([
+      'Show in Finder',
+      'Copy Path',
+      'Copy File Name',
+    ]);
+  });
+
+  it('other-file menu order on a remote page', () => {
+    const { result } = setupOther({ pageIsLocal: false, revealLabel: 'Show in Finder' });
+    act(() => result.current.handleExplorerContextMenu(info));
+    expect(labels(result.current.explorerCtxMenuItems)).toEqual([
+      'Copy Path',
+      'Copy File Name',
+      '-',
+      'Show in Finder on Host',
+    ]);
+  });
+
+  it('other-file menus never offer Open', () => {
+    for (const pageIsLocal of [true, false]) {
+      const { result } = setupOther({ pageIsLocal });
+      act(() => result.current.handleExplorerContextMenu(info));
+      expect(labels(result.current.explorerCtxMenuItems).some((l) => /^Open/.test(l))).toBe(false);
+    }
+  });
+
+  describe('item actions', () => {
+    type Item = { label: string; onClick: () => void };
+    const itemsOf = (result: { current: { explorerCtxMenuItems: unknown[] } }) =>
+      result.current.explorerCtxMenuItems.filter(
+        (entry) => (entry as { type?: string }).type !== 'divider',
+      ) as Item[];
+    const click = (items: Item[], label: string) => items.find((i) => i.label === label)!.onClick();
+    const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    afterEach(() => {
+      if (originalClipboard) Object.defineProperty(navigator, 'clipboard', originalClipboard);
+      else delete (navigator as unknown as Record<string, unknown>).clipboard;
+    });
+
+    it('local Reveal reveals the path', () => {
+      const revealInFinder = vi.fn();
+      const { result } = setupOther({
+        pageIsLocal: true,
+        revealInFinder,
+        revealLabel: 'Show in Finder',
+      });
+      act(() => result.current.handleExplorerContextMenu(info));
+      click(itemsOf(result), 'Show in Finder');
+      expect(revealInFinder).toHaveBeenCalledWith('/docs/a.png');
+    });
+
+    it('remote Reveal on Host reveals the path', () => {
+      const revealInFinder = vi.fn();
+      const { result } = setupOther({
+        pageIsLocal: false,
+        revealInFinder,
+        revealLabel: 'Show in Finder',
+      });
+      act(() => result.current.handleExplorerContextMenu(info));
+      click(itemsOf(result), 'Show in Finder on Host');
+      expect(revealInFinder).toHaveBeenCalledWith('/docs/a.png');
+    });
+
+    it('Copy Path and Copy File Name write the path and the name', () => {
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+      const { result } = setupOther({ pageIsLocal: true });
+      act(() => result.current.handleExplorerContextMenu(info));
+      click(itemsOf(result), 'Copy Path');
+      click(itemsOf(result), 'Copy File Name');
+      expect(writeText).toHaveBeenNthCalledWith(1, '/docs/a.png');
+      expect(writeText).toHaveBeenNthCalledWith(2, 'a.png');
+    });
+
+    it('remote activation closes the viewer, tab and sidebar menus', () => {
+      const tabCtxMenu = menu();
+      const sidebarCtxMenu = menu();
+      const { result, viewerCtxMenu } = setupOther({
+        pageIsLocal: false,
+        tabCtxMenu,
+        sidebarCtxMenu,
+      });
+      act(() => result.current.handleOtherFileActivate(info, false));
+      expect(viewerCtxMenu.close).toHaveBeenCalled();
+      expect(tabCtxMenu.close).toHaveBeenCalled();
+      expect(sidebarCtxMenu.close).toHaveBeenCalled();
+    });
   });
 });

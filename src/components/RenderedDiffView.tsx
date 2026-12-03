@@ -12,6 +12,7 @@ import { type DiffLine } from '../lib/diff';
 import { renderMarkdown } from '../markdown/pipeline';
 import { getFrontmatterRange } from '../lib/comment-parser';
 import { DEFAULT_HIDDEN_COMMENT_PREFIXES } from '../lib/settings';
+import { handleLocalLinkClick, type LocalLinkHandlers } from '../lib/source-jump';
 
 export type DiffSegmentType = 'same' | 'added' | 'removed';
 
@@ -289,6 +290,12 @@ interface Props {
   /** The same comment settings as the main rendered view. */
   renderHtmlComments?: boolean;
   hiddenCommentPrefixes?: string[];
+  /** The document's path, which its relative links and images resolve against. */
+  filePath?: string;
+  onLocalLinkClick?: LocalLinkHandlers['onLocalLinkClick'];
+  onLocalLinkOpenInBackground?: LocalLinkHandlers['onLocalLinkOpenInBackground'];
+  onSameDocumentLinkInBackground?: LocalLinkHandlers['onSameDocumentLinkInBackground'];
+  onLocalOtherLink?: LocalLinkHandlers['onLocalOtherLink'];
 }
 
 function escapeHtmlAttr(s: string): string {
@@ -303,6 +310,11 @@ export const RenderedDiffView = forwardRef<RenderedDiffViewHandle, Props>(functi
     keepLineBreaks,
     renderHtmlComments = true,
     hiddenCommentPrefixes = DEFAULT_HIDDEN_COMMENT_PREFIXES,
+    filePath,
+    onLocalLinkClick,
+    onLocalLinkOpenInBackground,
+    onSameDocumentLinkInBackground,
+    onLocalOtherLink,
   },
   ref,
 ) {
@@ -328,7 +340,7 @@ export const RenderedDiffView = forwardRef<RenderedDiffViewHandle, Props>(functi
   const html = useMemo(() => {
     const parts: string[] = [];
     for (const [segIndex, seg] of segments.entries()) {
-      const inner = renderMarkdown(seg.text, undefined, {
+      const inner = renderMarkdown(seg.text, filePath, {
         allowFrontmatter: segmentIsDocumentStart(segments, segIndex),
         keepLineBreaks,
         renderHtmlComments,
@@ -345,7 +357,7 @@ export const RenderedDiffView = forwardRef<RenderedDiffViewHandle, Props>(functi
       }
     }
     return parts.join('');
-  }, [segments, keepLineBreaks, renderHtmlComments, hiddenCommentPrefixes]);
+  }, [segments, filePath, keepLineBreaks, renderHtmlComments, hiddenCommentPrefixes]);
 
   // Reset active chunk when the diff itself changes.
   useEffect(() => {
@@ -458,6 +470,25 @@ export const RenderedDiffView = forwardRef<RenderedDiffViewHandle, Props>(functi
   return (
     <div
       ref={containerRef}
+      // Local links behave as in the rendered view: a markdown link opens the
+      // file, any other file is revealed (a menu on a remote page), and the
+      // app never navigates to the path.
+      onClick={(e) =>
+        handleLocalLinkClick(e, {
+          onLocalLinkClick,
+          onLocalLinkOpenInBackground,
+          onSameDocumentLinkInBackground,
+          onLocalOtherLink,
+        })
+      }
+      onAuxClick={(e) => {
+        if (e.button !== 1) return;
+        handleLocalLinkClick(e, {
+          onLocalLinkOpenInBackground,
+          onSameDocumentLinkInBackground,
+          onLocalOtherLink,
+        });
+      }}
       className="prose max-w-none prose-headings:scroll-mt-4 prose-headings:tracking-tight
           prose-h1:text-2xl prose-h1:font-bold
           prose-h2:text-xl prose-h2:font-semibold prose-h2:mt-8

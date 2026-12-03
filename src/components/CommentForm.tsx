@@ -4,6 +4,15 @@ import { useAutoResize } from '../hooks/useAutoResize';
 import { useSettings } from '../contexts/SettingsContext';
 import { getPrimaryModifierLabel } from '../lib/platform';
 import { SELECTION_MARK_SELECTOR } from '../lib/selection-mark';
+import { isMeaningfulDraftText } from '../lib/comment-drafts';
+import { getAuthorColor } from '../hooks/useAuthor';
+
+/** Where the margin slot puts the box, in viewport pixels. */
+export interface MarginSlotPosition {
+  left: number;
+  top: number;
+  width: number;
+}
 
 interface Props {
   selection: SelectionInfo;
@@ -75,9 +84,43 @@ interface Props {
    * failed submit and the status pill say so instead of blaming the text.
    */
   failedReason?: 'changed' | 'diff';
+  /**
+   * Escape with text worth keeping calls this instead of onCancel, so the
+   * draft is set aside rather than thrown away. Without it Escape cancels.
+   */
+  onSetAside?: () => void;
+  /** Told whether the form is expanded, on mount and on every change. */
+  onExpandedChange?: (expanded: boolean) => void;
+  /** When given, the expanded form offers a Discard button that calls it. */
+  onDiscard?: () => void;
+  /**
+   * While set and expanded, the form sits in the margin slot this returns each
+   * frame (null keeps the last position). Without it the form floats by its
+   * selection. Dropping it while open moves the same form to its floating
+   * place, text, caret and focus intact.
+   */
+  marginSlot?: () => MarginSlotPosition | null;
+  /** In the margin: show the quote block (the passage cannot be highlighted). */
+  showQuote?: boolean;
+  /** The expanded form's outer height, measured before paint, reported only when it changes. */
+  onHeightChange?: (height: number) => void;
+  /** Clip rect (the document scrollport) so the margin form never draws over chrome. */
+  clipRect?: () => DOMRect | null;
+  /** Shown in the margin form's byline. */
+  authorName?: string;
 }
 
 const noop = () => {};
+
+const getDocScroller = () =>
+  (document.querySelector('[data-doc-page]')?.parentElement as HTMLElement | null) ?? null;
+const getDocPage = () => document.querySelector<HTMLElement>('[data-doc-page]');
+
+/**
+ * The way back from a failed post where Escape keeps the draft. Cancel keeps
+ * it as a card too, so "copy it and cancel" would end in a duplicate.
+ */
+const SET_ASIDE_HINT = 'Press Escape to set it aside, then use Select new text on its card';
 
 export function CommentForm({
   selection,
@@ -93,6 +136,14 @@ export function CommentForm({
   initialDraft,
   onDraftChange,
   failedReason,
+  onSetAside,
+  onExpandedChange,
+  onDiscard,
+  marginSlot,
+  showQuote = false,
+  onHeightChange,
+  clipRect,
+  authorName,
 }: Props) {
   const { settings } = useSettings();
   const TEMPLATES = settings.templates;
@@ -132,8 +183,6 @@ export function CommentForm({
     null,
   );
   const scrollBaselineRef = useRef<number | null>(null);
-  const getDocScroller = () =>
-    (document.querySelector('[data-doc-page]')?.parentElement as HTMLElement | null) ?? null;
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const formRef = useRef<HTMLDivElement>(null);
   // The pill's status region (role="status") stays in the page for as long as
@@ -152,7 +201,33 @@ export function CommentForm({
     }
   }, []);
   const [formSize, setFormSize] = useState<{ height: number; width: number } | null>(null);
-  useAutoResize(inputRef, text);
+  // In the margin the open form sits in a slot laid out like a card, so it
+  // keeps one height while the reader types: the textarea stays at four lines
+  // and scrolls inside instead of growing, or every wrap would move the cards
+  // around it. Only the pill and the floating form follow their text.
+  const inMargin = !!marginSlot && isExpanded;
+  useAutoResize(inputRef, text, !inMargin);
+  // Read by the placement updater, which runs from scroll and resize events
+  // between renders, and by the focus effects, which run on their own deps.
+  const inMarginRef = useRef(inMargin);
+  inMarginRef.current = inMargin;
+  const marginSlotRef = useRef(marginSlot);
+  marginSlotRef.current = marginSlot;
+  const clipRectRef = useRef(clipRect);
+  clipRectRef.current = clipRect;
+  const onExpandedChangeRef = useRef(onExpandedChange);
+  onExpandedChangeRef.current = onExpandedChange;
+  // Where the floating form would go, for a margin form whose slot is not
+  // known yet; set during render below.
+  const floatingPositionRef = useRef({ left: 0, top: 0 });
+  // True once the margin form has a position of its own to keep.
+  const marginPlacedRef = useRef(false);
+  // Focus that never scrolls anything in the margin: the form is placed by
+  // its slot, and the browser revealing the textarea would move the page or
+  // the form's own content out from under the reader.
+  const focusInput = useCallback(() => {
+    inputRef.current?.focus(inMarginRef.current ? { preventScroll: true } : undefined);
+  }, []);
 
   // Focus the form could not take when it was due, to be taken when the
   // overlay holding the keyboard closes (see the effect below handleKeyDown).
@@ -160,14 +235,26 @@ export function CommentForm({
   // drawer) starts out owed for the same reason (#100).
   const focusOwedRef = useRef(!!initialDraft && overlayOpen);
 
+  // A passive effect, so it runs after every layout effect of the commit,
+  // the margin placement among them: focus lands on a form already in place.
   useEffect(() => {
     if (isExpanded && inputRef.current && !focusOwedRef.current) {
       const el = inputRef.current;
-      el.focus();
+      focusInput();
       const len = el.value.length;
       el.setSelectionRange(len, len);
     }
-  }, [isExpanded]);
+  }, [isExpanded, focusInput]);
+
+  // Before paint, so a parent laying out a slot for the open form can reserve
+  // it in the same frame the form appears.
+  useLayoutEffect(() => {
+    onExpandedChange?.(isExpanded);
+  }, [onExpandedChange, isExpanded]);
+
+  // Closing by unmount (replaced by another selection's form, or the file
+  // leaving the screen) is a close too.
+  useLayoutEffect(() => () => onExpandedChangeRef.current?.(false), []);
 
   useEffect(() => {
     onDraftChange?.({ selection, text, prefillPristine, failed: anchorFailed });
@@ -377,7 +464,20 @@ export function CommentForm({
   // height, pushing the buttons off the bottom of the viewport. The alert for
   // a comment the file could not place grows the form the same way, and the
   // pill's unavailable status is taller and narrower than its buttons.
+  // Not in the margin, where the size is the slot's and nothing reads it: a
+  // margin measurement (four fixed lines, the slot's width) would place the
+  // floating form after a fallback for a smaller box than it is. Leaving the
+  // margin changes inMargin, so the fallback's commit measures the floating
+  // form before paint, after useAutoResize has refitted its textarea and the
+  // placement cleanup below has taken the slot's width away (layout effect
+  // cleanups run before any layout effect of the commit). In the margin the
+  // pill's size is dropped too, so a slot not known yet places the form by the
+  // open form's default size rather than the pill's.
   useLayoutEffect(() => {
+    if (inMargin) {
+      setFormSize(null);
+      return;
+    }
     const node = formRef.current;
     if (!node) return;
 
@@ -389,7 +489,133 @@ export function CommentForm({
     setFormSize((current) =>
       current?.height === nextSize.height && current?.width === nextSize.width ? current : nextSize,
     );
-  }, [isExpanded, showTemplates, text, selectionKey, anchorFailed, placeable, statusRegionReady]);
+  }, [
+    isExpanded,
+    showTemplates,
+    text,
+    selectionKey,
+    anchorFailed,
+    placeable,
+    statusRegionReady,
+    inMargin,
+  ]);
+
+  // The margin form's place, written straight to its style: it follows its
+  // slot through every scroll frame, and a React state update per frame would
+  // re-render the form (and everything typing depends on) sixty times a
+  // second. React's style leaves left, top and width alone in the margin, so
+  // nothing a render does undoes this. The clip is the scrollport itself, so
+  // a slot scrolled under the toolbar is cut off at its edge rather than
+  // drawn over it, and the shadow shows wherever the scrollport has room for
+  // it. Clipped, never display or visibility: those blur the textarea.
+  const placeInMargin = useCallback(() => {
+    const node = formRef.current;
+    if (!node) return;
+    const slot = marginSlotRef.current?.() ?? null;
+    if (slot) {
+      node.style.left = `${slot.left}px`;
+      node.style.top = `${slot.top}px`;
+      node.style.width = `${slot.width}px`;
+      marginPlacedRef.current = true;
+    } else if (!marginPlacedRef.current) {
+      // No slot yet and no place to keep: where the floating form would be,
+      // at its width, rather than wherever the page's flow happens to put a
+      // fixed box, shrunk to fit.
+      node.style.left = `${floatingPositionRef.current.left}px`;
+      node.style.top = `${floatingPositionRef.current.top}px`;
+      node.style.width = '320px';
+    }
+    const clip = clipRectRef.current?.() ?? null;
+    if (!clip) {
+      node.style.clipPath = '';
+      return;
+    }
+    const box = node.getBoundingClientRect();
+    node.style.clipPath = `inset(${clip.top - box.top}px ${box.right - clip.right}px ${
+      box.bottom - clip.bottom
+    }px ${clip.left - box.left}px)`;
+  }, []);
+
+  // Every render in the margin places the form before paint: the first one,
+  // so the first painted frame is already at the slot, and the later ones,
+  // since a render can change the form's height (the clip) or the slot.
+  useLayoutEffect(() => {
+    if (inMargin) placeInMargin();
+  });
+
+  // Between renders: scroll (capture, for the document panel's own
+  // scroller), window resize, and the scrollport or the page resizing. The
+  // scrollport resizes when chrome comes and goes (the explorer opening or
+  // closing); the page follows with a width transition of its own that, when
+  // its width is not capped, runs on after the scrollport has stopped. Scroll
+  // and resize place once per frame however many events arrive in it.
+  useLayoutEffect(() => {
+    if (!inMargin) return;
+    const node = formRef.current;
+    let frame = 0;
+    const schedule = () => {
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        placeInMargin();
+      });
+    };
+    // The textarea scrolling its own text moves nothing.
+    const onScroll = (e: Event) => {
+      if (e.target instanceof Node && node?.contains(e.target)) return;
+      schedule();
+    };
+    // The observer reports after layout, in the frame about to paint, so the
+    // form moves in that frame. Through a scheduled frame it would trail a
+    // width transition by one frame, up to 20px off its column.
+    const placeNow = () => {
+      if (frame) {
+        cancelAnimationFrame(frame);
+        frame = 0;
+      }
+      placeInMargin();
+    };
+    document.addEventListener('scroll', onScroll, { capture: true, passive: true });
+    window.addEventListener('resize', schedule);
+    const scroller = getDocScroller();
+    const docPage = getDocPage();
+    const observer =
+      (scroller || docPage) && typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(placeNow)
+        : null;
+    if (scroller) observer?.observe(scroller);
+    if (docPage) observer?.observe(docPage);
+    return () => {
+      if (frame) cancelAnimationFrame(frame);
+      document.removeEventListener('scroll', onScroll, { capture: true } as EventListenerOptions);
+      window.removeEventListener('resize', schedule);
+      observer?.disconnect();
+      marginPlacedRef.current = false;
+      // Leaving the margin (closed, or floating for the rest of this open):
+      // React has already put back left and top for the floating place; the
+      // slot's width and the clip are this effect's to take away.
+      if (node) {
+        node.style.width = '';
+        node.style.clipPath = '';
+      }
+    };
+  }, [inMargin, placeInMargin]);
+
+  // After the placement above, so the height is measured at the slot's width.
+  // Only in the margin, where a slot is laid out for it; the floating form
+  // places itself and is not measured on every render.
+  const reportedHeightRef = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const node = formRef.current;
+    if (!inMargin || !onHeightChange || !node) {
+      reportedHeightRef.current = null;
+      return;
+    }
+    const height = Math.ceil(node.getBoundingClientRect().height);
+    if (height === reportedHeightRef.current) return;
+    reportedHeightRef.current = height;
+    onHeightChange(height);
+  });
 
   // Position the form near the selection (the live rect when the pill has
   // been following a scroll, the snapshot otherwise).
@@ -422,14 +648,23 @@ export function CommentForm({
   // snapshot from the taller one (#196). The clamp above keeps it in view.
   const anchorOffscreen = !isExpanded && (anchorRect.bottom < 0 || anchorRect.top > viewportHeight);
 
-  const style: React.CSSProperties = {
-    position: 'fixed',
-    left: `${left}px`,
-    top: `${top}px`,
-    maxHeight: `${Math.max(0, viewportHeight - viewportPadding * 2)}px`,
-    zIndex: 50,
-    visibility: anchorOffscreen ? 'hidden' : undefined,
-  };
+  floatingPositionRef.current = { left, top };
+
+  const style: React.CSSProperties = inMargin
+    ? // Placed by placeInMargin, which owns left, top and width here.
+      {
+        position: 'fixed',
+        maxHeight: `${Math.max(0, viewportHeight - viewportPadding * 2)}px`,
+        zIndex: 50,
+      }
+    : {
+        position: 'fixed',
+        left: `${left}px`,
+        top: `${top}px`,
+        maxHeight: `${Math.max(0, viewportHeight - viewportPadding * 2)}px`,
+        zIndex: 50,
+        visibility: anchorOffscreen ? 'hidden' : undefined,
+      };
 
   const handleSubmit = () => {
     if (!text.trim() || text.length > COMMENT_MAX_LENGTH || anchorFailed) return;
@@ -473,6 +708,10 @@ export function CommentForm({
         setPrefillPristine(false);
         return;
       }
+      if (onSetAside && isMeaningfulDraftText(text, prefillPristine)) {
+        onSetAside();
+        return;
+      }
       onCancel();
     }
   };
@@ -494,15 +733,15 @@ export function CommentForm({
     }
     if (cameBack) {
       if (overlayOpen) focusOwedRef.current = true;
-      else inputRef.current?.focus();
+      else focusInput();
       return;
     }
     if (focusOwedRef.current && !overlayOpen && !hidden) {
       focusOwedRef.current = false;
       const active = document.activeElement;
-      if (!active || active === document.body) inputRef.current?.focus();
+      if (!active || active === document.body) focusInput();
     }
-  }, [hidden, isExpanded, overlayOpen]);
+  }, [hidden, isExpanded, overlayOpen, focusInput]);
 
   const handleExpand = () => {
     onLock(); // Lock the selection so mouseup events don't clear it
@@ -688,25 +927,63 @@ export function CommentForm({
     );
   }
 
+  const nearLimit = text.length > COMMENT_MAX_LENGTH * 0.8;
+  const counterTone =
+    text.length >= COMMENT_MAX_LENGTH ? 'text-danger font-medium' : 'text-content-muted';
+
   return (
     <div
       ref={formRef}
       style={surfaceStyle}
       aria-hidden={hidden || undefined}
       data-comment-form
-      className="w-80 bg-surface-raised rounded-xl shadow-xl border border-border overflow-x-hidden overflow-y-auto"
+      className={
+        inMargin
+          ? // The look of the active card: it is being edited.
+            'bg-surface-raised rounded-lg shadow-md border border-primary-border ring-1 ring-primary-ring overflow-x-hidden overflow-y-auto'
+          : 'w-80 bg-surface-raised rounded-xl shadow-xl border border-border overflow-x-hidden overflow-y-auto'
+      }
     >
-      {/* Anchor preview */}
-      <div className="px-3 pt-3 pb-2 border-b border-border-subtle bg-surface-secondary">
-        <p className="text-xs text-content-secondary mb-1">Commenting on:</p>
-        <p
-          className={`text-xs font-mono text-comment-anchor-text bg-comment-anchor-bg rounded px-2 py-1 truncate border ${
-            anchorFailed ? 'border-danger' : 'border-comment-anchor-border'
-          }`}
+      {/* Every block below keeps its place in both looks, so moving between
+          the margin and the floating place never remounts the textarea. */}
+      {inMargin && (
+        // Bylines are never hidden, the reader's own included. The row stays
+        // without a name, so the card's height does not depend on it.
+        <div className="flex items-center gap-1.5 h-8 px-3 pt-1 text-xs text-content-muted">
+          {authorName && (
+            <>
+              <span
+                aria-hidden="true"
+                className="inline-block w-2.5 h-2.5 rounded-full shrink-0"
+                style={{ backgroundColor: getAuthorColor(authorName).text }}
+              />
+              <span className="truncate">{authorName}</span>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Anchor preview. In the margin the passage is highlighted beside the
+          card, so the quote shows only when it cannot be. Hidden, it is still
+          read out, since a highlight says nothing to a screen reader. */}
+      {inMargin && !showQuote && (
+        <p className="sr-only">Commenting on: &ldquo;{selection.text}&rdquo;</p>
+      )}
+      {(!inMargin || showQuote) && (
+        <div
+          data-composer-quote
+          className="px-3 pt-3 pb-2 border-b border-border-subtle bg-surface-secondary"
         >
-          &ldquo;{selection.text}&rdquo;
-        </p>
-      </div>
+          <p className="text-xs text-content-secondary mb-1">Commenting on:</p>
+          <p
+            className={`text-xs font-mono text-comment-anchor-text bg-comment-anchor-bg rounded px-2 py-1 truncate border ${
+              anchorFailed ? 'border-danger' : 'border-comment-anchor-border'
+            }`}
+          >
+            &ldquo;{selection.text}&rdquo;
+          </p>
+        </div>
+      )}
 
       {/* Templates */}
       {showTemplates && (
@@ -727,7 +1004,7 @@ export function CommentForm({
       )}
 
       {/* Input */}
-      <div className="p-3">
+      <div className={inMargin && !showQuote ? 'px-3 pt-1 pb-3' : 'p-3'}>
         <textarea
           ref={inputRef}
           value={text}
@@ -738,16 +1015,17 @@ export function CommentForm({
           onKeyDown={handleKeyDown}
           aria-describedby={anchorFailed ? anchorAlertId : undefined}
           placeholder="Add your comment..."
-          rows={1}
+          // Four lines in the margin, sized by rows (height auto); the
+          // floating form's useAutoResize sets the height itself.
+          rows={inMargin ? 4 : 1}
+          style={inMargin ? { height: 'auto' } : undefined}
           maxLength={COMMENT_MAX_LENGTH}
-          className="w-full text-sm border border-border-subtle rounded-lg px-3 py-2 resize-none focus:outline-none focus:ring-2 focus:ring-primary focus:border-transparent placeholder:text-content-muted bg-surface text-content overflow-hidden"
+          className={`w-full text-sm border border-border-subtle rounded-lg px-3 py-2 resize-none focus:outline-none focus:ring-2 focus:ring-primary focus:border-transparent placeholder:text-content-muted bg-surface text-content ${
+            inMargin ? 'overflow-y-auto' : 'overflow-hidden'
+          }`}
         />
-        {text.length > COMMENT_MAX_LENGTH * 0.8 && (
-          <p
-            className={`text-right text-xs mt-1 ${
-              text.length >= COMMENT_MAX_LENGTH ? 'text-danger font-medium' : 'text-content-muted'
-            }`}
-          >
+        {!inMargin && nearLimit && (
+          <p className={`text-right text-xs mt-1 ${counterTone}`}>
             {text.length}/{COMMENT_MAX_LENGTH}
           </p>
         )}
@@ -761,32 +1039,47 @@ export function CommentForm({
               <>
                 <p className="font-semibold">The file changed since you selected this text.</p>
                 <p className="mt-0.5">
-                  Your draft is still here. Copy it, cancel, and select the text again.
+                  {onSetAside
+                    ? `Your draft is still here. ${SET_ASIDE_HINT}.`
+                    : 'Your draft is still here. Copy it, cancel, and select the text again.'}
                 </p>
               </>
             ) : failedReason === 'diff' ? (
               <>
                 <p className="font-semibold">This text was selected in the diff view.</p>
                 <p className="mt-0.5">
-                  Your draft is still here. Copy it, cancel, and select the text again here, or show
-                  the diff to post it there.
+                  {onSetAside
+                    ? `Your draft is still here. ${SET_ASIDE_HINT}, or show the diff to post it there.`
+                    : 'Your draft is still here. Copy it, cancel, and select the text again here, or show the diff to post it there.'}
                 </p>
               </>
             ) : (
               <>
                 <p className="font-semibold">Can&rsquo;t find this text in the file.</p>
                 <p className="mt-0.5">
-                  Your draft is still here. Copy it, cancel, and select nearby text to try again.
+                  {onSetAside
+                    ? `Your draft is still here. ${SET_ASIDE_HINT} to pick nearby text.`
+                    : 'Your draft is still here. Copy it, cancel, and select nearby text to try again.'}{' '}
                   Symbols like &amp; and footnote numbers often cause this.
                 </p>
               </>
             )}
           </div>
         )}
-        <div className="flex items-center justify-between mt-2">
-          <div className="flex items-center gap-2">
+        {/* The buttons never shrink, so nothing pushes Comment out of the form. */}
+        <div className="flex items-center justify-between gap-2 mt-2">
+          <div className="flex items-center gap-2 min-w-0">
+            {/* In the margin the count takes the shortcut's place in this row,
+                not a line of its own, so the card keeps its height. */}
+            {inMargin && nearLimit && (
+              <span className={`text-xs whitespace-nowrap ${counterTone}`}>
+                {text.length}/{COMMENT_MAX_LENGTH}
+              </span>
+            )}
             {/* Comment is off until the selection changes, so its shortcut is too. */}
-            {!anchorFailed && <span className="text-xs text-content-muted">{modLabel}+Enter</span>}
+            {!anchorFailed && !(inMargin && nearLimit) && (
+              <span className="text-xs text-content-muted">{modLabel}+Enter</span>
+            )}
             {/* A template click replaces the text, so it would overwrite the draft. */}
             {!anchorFailed && (
               <button
@@ -815,13 +1108,27 @@ export function CommentForm({
               </button>
             )}
           </div>
-          <div className="flex gap-2">
-            <button
-              onClick={onCancel}
-              className="text-xs px-3 py-1.5 text-content-secondary hover:bg-tint rounded-md transition-colors"
-            >
-              Cancel
-            </button>
+          <div data-comment-form-actions className="flex shrink-0 gap-2">
+            {/* One way out, named for what it does: Cancel closes a form with
+                nothing worth keeping (never typed in, or emptied again); once
+                there is text, Discard deletes the draft (with Undo). Clicking
+                away, Escape or a new selection keeps it. */}
+            {onDiscard ? (
+              <button
+                onClick={onDiscard}
+                aria-label="Discard draft"
+                className="text-xs px-3 py-1.5 text-content-secondary hover:bg-tint rounded-md transition-colors"
+              >
+                Discard
+              </button>
+            ) : (
+              <button
+                onClick={onCancel}
+                className="text-xs px-3 py-1.5 text-content-secondary hover:bg-tint rounded-md transition-colors"
+              >
+                Cancel
+              </button>
+            )}
             <button
               onClick={handleSubmit}
               disabled={!text.trim() || text.length > COMMENT_MAX_LENGTH || anchorFailed}

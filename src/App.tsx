@@ -11,6 +11,17 @@ import { useTabs } from './hooks/useTabs';
 import { useHandoff } from './hooks/useHandoff';
 import { useSelection } from './hooks/useSelection';
 import { useCommentDrafts } from './hooks/useCommentDrafts';
+import { useDraftStore } from './hooks/useDraftStore';
+import { useDraftSession, type DraftView } from './hooks/useDraftSession';
+import { useDraftDiscardUndo } from './hooks/useDraftDiscardUndo';
+import { DraftSaveNotice } from './components/DraftSaveNotice';
+import { sameDraftRailViews } from './lib/draft-rail-views';
+import { smoothScrollTo } from './lib/smooth-scroll';
+import { usePaintedDrafts } from './hooks/usePaintedDrafts';
+import { countUnpostedDrafts, hashDocKey, isDraftId } from './lib/comment-drafts';
+import { useCardDrafts } from './hooks/useCardDrafts';
+import { CardDraftsContext } from './contexts/CardDraftsContext';
+import { CardDraftNotice } from './components/CardDraftNotice';
 import { useRecentFiles } from './hooks/useRecentFiles';
 import { useFileWatcher } from './hooks/useFileWatcher';
 import { useUnreadReplies } from './hooks/useUnreadReplies';
@@ -25,9 +36,15 @@ import {
   setVerdict,
   clearVerdict,
 } from './lib/comment-parser';
+import {
+  findFragmentTarget,
+  findLinkJumpBlock,
+  isTopFragment,
+  type LocalLinkTarget,
+} from './lib/source-jump';
 import { findHiddenHtmlComments } from './markdown/pipeline';
 import { getEffectiveStatus, decisionVerdict, isDecision, verdictNeedsNote } from './types';
-import type { DecisionSpec, MdComment, SelectionInfo } from './types';
+import type { CommentDraft, DecisionSpec, MdComment, SelectionInfo } from './types';
 import { deckMembership, isCopyable, isResumable, resumableIds } from './lib/decisions';
 import {
   MarkdownViewer,
@@ -37,18 +54,19 @@ import {
 import { TableOfContents } from './components/TableOfContents';
 import { CommentPopover } from './components/CommentPopover';
 import { computeAnsweredCommentIds, effectiveSentCommentIds } from './lib/answered-comments';
-import { CommentForm } from './components/CommentForm';
+import { CommentForm, type MarginSlotPosition } from './components/CommentForm';
 import { ReviewBand } from './components/ReviewBand';
-import { StatusBar } from './components/StatusBar';
+import { PageNotice } from './components/PageNotice';
 import { CommentsButton } from './components/CommentsButton';
 import { TabBar } from './components/TabBar';
-import { FileExplorer } from './components/FileExplorer';
+import { FileExplorer, type ExplorerMemory } from './components/FileExplorer';
 import { FileOpener } from './components/FileOpener';
 import { AccessRequest } from './components/AccessRequest';
 import { NoFileOpen } from './components/NoFileOpen';
 import { DragHandles } from './components/DragHandles';
 import { RawView, type RawViewHandle } from './components/RawView';
 import { RenderedDiffView, type RenderedDiffViewHandle } from './components/RenderedDiffView';
+import { useLabelsFit } from './hooks/useLabelsFit';
 import { useDiffLines } from './hooks/useDiffLines';
 import { DocStrip } from './components/DocStrip';
 import { DiffBar } from './components/DiffBar';
@@ -58,7 +76,7 @@ import { UpdateNotice } from './components/UpdateNotice';
 
 import { CommandPalette, type Command } from './components/CommandPalette';
 import { ContextMenu } from './components/ContextMenu';
-import { SettingsPanel } from './components/SettingsPanel';
+import { SettingsPanel, type SettingsSection } from './components/SettingsPanel';
 import { SearchBar } from './components/SearchBar';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { KeyboardShortcutsPanel } from './components/KeyboardShortcutsPanel';
@@ -90,9 +108,12 @@ import { useCommentCardTriggers } from './hooks/useCommentCardTriggers';
 import { useDiffSnapshot, type DiffReference } from './hooks/useDiffSnapshot';
 import { useAgentBaselines } from './hooks/useAgentBaselines';
 import { shouldAdvanceFrontier, formatReferenceLabel } from './lib/review-frontier';
-import { useComments, type CommentFocusOrigin } from './hooks/useComments';
+import { useComments, focusRequestActivates, type CommentFocusOrigin } from './hooks/useComments';
 import { useHeadingTracking } from './hooks/useHeadingTracking';
 import { ReadingPositionCapture, useScrollMemory, type ReadingView } from './hooks/useScrollMemory';
+import { useNavHistory } from './hooks/useNavHistory';
+import { replaceAppUrl } from './lib/app-url';
+import type { NavStepKind } from './lib/nav-history';
 import { useContextMenuItems } from './hooks/useContextMenuItems';
 import { getCopySelectionFallbackText } from './lib/copy-selection';
 import { buildNativeCopyFlavors } from './lib/copy-selection-html';
@@ -101,7 +122,7 @@ import {
   rangeFromPaintedSelection,
   resolveSelectionMarkdown,
 } from './lib/copy-as-markdown';
-import { getParentDir, getPathBasename, tildeShortenPath } from './lib/path-utils';
+import { getParentDir, getPathBasename } from './lib/path-utils';
 import { buildResumedDecisionsPrompt, buildTriagePrompt } from './lib/agent-prompts';
 import { useReviewSession, findActiveSessionForFile } from './hooks/useReviewSession';
 import { useOpenAddedReviewFiles } from './hooks/useOpenAddedReviewFiles';
@@ -128,16 +149,37 @@ import { loadActiveTab, pickActiveTab, saveActiveTab } from './lib/active-tab';
 import { selectAgentAsks } from './lib/agent-asks';
 import { CommentsRail } from './components/CommentsRail';
 import { IconButton } from './components/IconButton';
-import { getPrimaryModifierLabel } from './lib/platform';
+import { getPrimaryModifierLabel, isLocalPage } from './lib/platform';
 import { CommentsDrawer } from './components/CommentsDrawer';
-import { useMarginLayout } from './hooks/useMarginLayout';
+import { useMarginLayout, type ComposerSlotRequest } from './hooks/useMarginLayout';
+import { LinkDestinationBubble } from './components/LinkDestinationBubble';
 import { DensityStrip } from './components/DensityStrip';
 import { useCommentTicks } from './hooks/useCommentTicks';
 import { SectionBreadcrumb } from './components/SectionBreadcrumb';
 import { headingChain } from './lib/heading-chain';
 import { usePageGeometry } from './hooks/usePageGeometry';
-import { PAD_L, DOC_WIDTH_COLS } from './lib/page-geometry';
+import { PAD_L, PAD_R, RAIL, DOC_WIDTH_COLS } from './lib/page-geometry';
+import { composerSlotRect, toPageTop } from './lib/composer-slot';
 import { getEnabledHiddenCommentPrefixes } from './lib/settings';
+import { desktopNotificationsSupported, isDesktopApp } from './lib/desktop';
+import { deleteAllMessage } from './lib/delete-all-copy';
+import { useAgentNotifications } from './hooks/useAgentNotifications';
+import { useDesktopShellHooks } from './hooks/useDesktopShellHooks';
+import { DISMISS_POPUPS_EVENT } from './hooks/useDismiss';
+import {
+  shellOverlayAction,
+  type ShellOverlayAction,
+  type ShellOverlayState,
+} from './lib/shell-overlay';
+
+/** Whether this page is served from this machine; fixed for the page's life. */
+const PAGE_IS_LOCAL = isLocalPage();
+
+/** How long a notification click waits for its thread to load (#244). */
+const PENDING_THREAD_MS = 10_000;
+
+/** How long a link to a line or heading waits for its file to load. */
+const PENDING_LINK_JUMP_MS = 10_000;
 
 /** Shared empty result for the "no replies arrived" case. */
 const NO_REPLY_IDS: ReadonlySet<string> = new Set<string>();
@@ -184,6 +226,7 @@ function findCommentMark(root: HTMLElement, commentId: string): HTMLElement | nu
   }
   return null;
 }
+const NO_DRAFT_VIEWS: DraftView[] = [];
 
 /**
  * How long a timestamp backfill waits before writing.
@@ -203,10 +246,59 @@ const STARTUP_REVEAL_MS = 1000;
 // breadcrumb (28px tall) and an 8px gap below it.
 const HEADING_JUMP_OFFSET = 16 + 28 + 8;
 
+declare global {
+  interface Window {
+    /** Set while the app is mounted; called by the desktop shell to open a
+     *  file, folder or review session in place instead of navigating the page.
+     *  Exactly one field, matching what the shell's build_open_script emits. */
+    __mdrOpenTarget?: ((
+      target:
+        | { file: string; commentId?: string }
+        | { files: string[] }
+        | { dir: string }
+        | { review: string },
+    ) => void) & { acceptsFiles?: true };
+    /** Set while the app is mounted; called by the desktop shell for its New
+     *  Tab shortcut (Cmd+T, Ctrl+T). Does what the tab strip's "+" does: opens
+     *  the file picker. */
+    __mdrNewTab?: () => void;
+    /** Set while the app is mounted; called by the desktop shell for its
+     *  Close Tab shortcut (Cmd+W, Ctrl+W). With an overlay open it acts on
+     *  the overlay instead (see shellOverlayAction) and returns true.
+     *  Otherwise closes the active tab, through the unsaved-changes guard,
+     *  and returns true; returns false when no tab is open, so the shell can
+     *  close the window instead. */
+    __mdrCloseActiveTab?: () => boolean;
+    /** Set while the app is mounted; called by the desktop shell for its
+     *  Reopen Closed Tab shortcut (Cmd+Shift+T). Reopens the most recently
+     *  closed tab and returns true; returns false when none is left. */
+    __mdrReopenClosedTab?: () => boolean;
+  }
+}
+
+/** Where a click away from an open composer sets its draft aside. */
+const READING_AREA_SELECTOR =
+  '[data-doc-page-surface], [data-comments-rail], [data-comments-drawer] aside';
+/** Presses that act on their own click, which a set-aside would swallow. */
+const CLICK_TARGET_SELECTOR =
+  'a, button, input, textarea, select, label, summary, mark, [role="button"], [role="link"], [contenteditable="true"], [data-comment-ids], [data-draft-ids], .mermaid-comment-highlight, .mermaid-comment-draft';
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/.test(navigator.userAgent);
 const modKey = isMac ? '\u2318' : 'Ctrl';
 const prevTabShortcut = isMac ? '\u2318\u21e7[' : 'Ctrl+Shift+[';
 const nextTabShortcut = isMac ? '\u2318\u21e7]' : 'Ctrl+Shift+]';
+const moveTabLeftShortcut = isMac ? '\u2325\u2318\u21e7[' : 'Ctrl+Alt+Shift+[';
+const moveTabRightShortcut = isMac ? '\u2325\u2318\u21e7]' : 'Ctrl+Alt+Shift+]';
+const goBackShortcut = isMac ? '\u2318[' : 'Alt+\u2190';
+const goForwardShortcut = isMac ? '\u2318]' : 'Alt+\u2192';
+// New Tab, Close Tab and Reopen Closed Tab are bound only by the desktop app
+// (browsers keep these keys for their own tabs), so the palette shows their
+// keys only there.
+const desktopApp = isDesktopApp();
+// Whether this shell can deliver agent notifications (#244): the macOS app.
+const canNotify = desktopNotificationsSupported();
+const newTabShortcut = desktopApp ? `${modKey}+T` : undefined;
+const closeTabShortcut = desktopApp ? `${modKey}+W` : undefined;
+const reopenTabShortcut = desktopApp ? `${modKey}+Shift+T` : undefined;
 
 /**
  * What an unsent draft's selection reads against: the file's markdown without
@@ -216,6 +308,32 @@ const nextTabShortcut = isMac ? '\u2318\u21e7]' : 'Ctrl+Shift+]';
  */
 function draftDocKey(cleanMarkdown: string, html: string) {
   return `${cleanMarkdown}\u0000${html}`;
+}
+
+const EMPTY_ID_SET: ReadonlySet<string> = new Set();
+
+/**
+ * Finishes any width transition running on these elements (the sheet and its
+ * prose column animate together when the gutter opens or closes), so they are
+ * at their end width now. Says whether there was one. Dropping the transition
+ * class is not enough for one already running: the property falls back to the
+ * initial `all 0s`, which still lists width, so the transition runs on.
+ */
+function finishWidthTransitions(...els: Array<HTMLElement | null>): boolean {
+  let finished = false;
+  for (const el of els) {
+    for (const a of el?.getAnimations?.() ?? []) {
+      if (
+        a.playState === 'running' &&
+        'transitionProperty' in a &&
+        (a as CSSTransition).transitionProperty === 'width'
+      ) {
+        a.finish();
+        finished = true;
+      }
+    }
+  }
+  return finished;
 }
 
 export default function App() {
@@ -233,16 +351,59 @@ export default function App() {
     ((path: string, priorContent: string, content: string, mtime?: number) => string) | null
   >(null);
   const migrateUnreadPathRef = useRef<((fromPath: string, toPath: string) => void) | null>(null);
+  // Where a link into a Markdown file asked to land (`notes.md:120`, `#setup`),
+  // held until that file is the active tab with its body on screen. Dropped
+  // after PENDING_LINK_JUMP_MS, so a file that never loads cannot pull the
+  // reader somewhere later. Declared up here so a path the load resolves
+  // differently (a symlink) carries the jump with it.
+  const pendingLinkJumpRef = useRef<{
+    file: string;
+    target: LocalLinkTarget;
+    behavior: ScrollBehavior;
+    until: number;
+    /** Set once the file has been the active tab: leaving it after that
+     *  abandons the jump, so a later visit restores as usual. */
+    arrived?: boolean;
+  } | null>(null);
+  // Where a link that opened a new tab in the background (a middle click,
+  // Cmd/Ctrl-click) asked to land, by file: that tab's starting place, in
+  // place of the top. Spent by the tab's first reading-position restore
+  // (useScrollMemory's landArrival), landing only where that restore would
+  // have run, so whatever the restore yields to (a link, Find, Back or
+  // Forward) wins over it too. Dropped with the tab.
+  const backgroundLinkJumpsRef = useRef(new Map<string, LocalLinkTarget>());
+  // The paths of the open tabs, for onPathResolved, which runs above useTabs.
+  const openTabPathsRef = useRef(new Set<string>());
+  // Records a jump for Back and Forward (useNavHistory). The hook needs state
+  // set up further down; handlers defined before it call through this.
+  const recordNavJumpRef = useRef<(step?: NavStepKind) => void>(() => {});
+  const navEndRunRef = useRef<() => void>(() => {});
   const onReloadedContent = useCallback(
     (path: string, priorContent: string, content: string, mtime?: number) =>
       applyExternalContentRef.current?.(path, priorContent, content, mtime) ?? content,
     [],
   );
-  const onPathResolved = useCallback(
-    (requestedPath: string, loadedPath: string) =>
-      migrateUnreadPathRef.current?.(requestedPath, loadedPath),
-    [],
-  );
+  const onPathResolved = useCallback((requestedPath: string, loadedPath: string) => {
+    const jump = pendingLinkJumpRef.current;
+    if (jump?.file === requestedPath) pendingLinkJumpRef.current = { ...jump, file: loadedPath };
+    if (requestedPath !== loadedPath) {
+      const jumps = backgroundLinkJumpsRef.current;
+      const background = jumps.get(requestedPath);
+      jumps.delete(requestedPath);
+      // A link that resolves to a tab already open (a symlink to it) opened
+      // no tab: its place stays the reader's own. Called before the tabs
+      // change, so the set still holds only the tabs open before this one.
+      if (background && !openTabPathsRef.current.has(loadedPath)) {
+        jumps.set(loadedPath, background);
+      } else if (!background) {
+        // Another way into the file (a link without a place to land, through
+        // a symlink): the place a background open was keeping is not where
+        // this arrival asked to go.
+        jumps.delete(loadedPath);
+      }
+    }
+    migrateUnreadPathRef.current?.(requestedPath, loadedPath);
+  }, []);
   const {
     tabs,
     activeFilePath,
@@ -259,15 +420,27 @@ export default function App() {
     closeOtherTabs: closeOtherTabsDirect,
     closeAllTabs: closeAllTabsDirect,
     closeTabsToRight: closeTabsToRightDirect,
+    reopenClosedTab,
+    canReopenClosedTab,
+    hasClosedTab,
     switchTab,
+    moveTab,
     saveFile,
+    noteOwnWrite,
     getSaveState,
     whenSaved,
     flushSaves,
     getTabSnapshot,
     reloadFile,
+    readSettled,
     retryAllAccessDenied,
   } = useTabs({ onSaveError, onExternalContent: onReloadedContent, onPathResolved });
+  useEffect(() => {
+    const open = new Set(tabs.map((t) => t.filePath));
+    openTabPathsRef.current = open;
+    const jumps = backgroundLinkJumpsRef.current;
+    for (const path of jumps.keys()) if (!open.has(path)) jumps.delete(path);
+  }, [tabs]);
   // The active tab has no content to show yet. A reload keeps the old content
   // on screen while it loads, so it is not a first load.
   const firstLoadInProgress = isLoading && !rawMarkdown;
@@ -313,9 +486,19 @@ export default function App() {
     closeTabsToRightDirect,
   ]);
 
+  // While the unsaved-changes dialog is up, it answers for one close, and a
+  // second request must not take its place: the dialog's message names no
+  // file, so the reader would confirm discarding a tab they had not asked
+  // about. The palette can open over the dialog, and its Close tab reaches
+  // these wrappers. Read through a ref so a request in the same commit sees it.
+  const pendingCloseRef = useRef(pendingClose);
+  pendingCloseRef.current = pendingClose;
+
   const closeTab = useCallback(
     (path: string) => {
+      if (pendingCloseRef.current) return;
       if (isTabDirty(path)) {
+        pendingCloseRef.current = { type: 'single', path };
         setPendingClose({ type: 'single', path });
         return;
       }
@@ -326,8 +509,10 @@ export default function App() {
 
   const closeOtherTabs = useCallback(
     (keepPath: string) => {
+      if (pendingCloseRef.current) return;
       const hasDirty = tabs.some((t) => t.filePath !== keepPath && isTabDirty(t.filePath));
       if (hasDirty) {
+        pendingCloseRef.current = { type: 'others', path: keepPath };
         setPendingClose({ type: 'others', path: keepPath });
         return;
       }
@@ -337,8 +522,10 @@ export default function App() {
   );
 
   const closeAllTabs = useCallback(() => {
+    if (pendingCloseRef.current) return;
     const hasDirty = tabs.some((t) => isTabDirty(t.filePath));
     if (hasDirty) {
+      pendingCloseRef.current = { type: 'all' };
       setPendingClose({ type: 'all' });
       return;
     }
@@ -347,9 +534,11 @@ export default function App() {
 
   const closeTabsToRight = useCallback(
     (path: string) => {
+      if (pendingCloseRef.current) return;
       const idx = tabs.findIndex((t) => t.filePath === path);
       const hasDirty = tabs.slice(idx + 1).some((t) => isTabDirty(t.filePath));
       if (hasDirty) {
+        pendingCloseRef.current = { type: 'right', path };
         setPendingClose({ type: 'right', path });
         return;
       }
@@ -367,6 +556,7 @@ export default function App() {
   // from the document area re-browses the panel too: both surfaces are usually
   // refused by the same folder, and only one of them can own the picker call.
   const [grantNonce, setGrantNonce] = useState(0);
+  const [grantedDir, setGrantedDir] = useState<string | null>(null);
   // True once a grant has completed while the permission card is still up,
   // which means the picked folder did not cover the file.
   const [sawGrant, setSawGrant] = useState(false);
@@ -405,6 +595,7 @@ export default function App() {
           return false;
         }
         await retryAllAccessDenied();
+        setGrantedDir(data.path);
         setGrantNonce((n) => n + 1);
         setSawGrant(true);
         return true;
@@ -419,7 +610,17 @@ export default function App() {
     [activeFilePath, retryAllAccessDenied],
   );
 
-  const [explorerDir, setExplorerDir] = useState<string | undefined>(undefined);
+  // The folder the app points the explorer at, and a count of every time it
+  // does, so a move back to a folder it was in before still counts as a move
+  // (the explorer's memory of where it was left is keyed on it).
+  const [explorerPlace, setExplorerPlace] = useState<{ dir?: string; n: number }>({ n: 0 });
+  const explorerDir = explorerPlace.dir;
+  const setExplorerDir = useCallback(
+    (dir: string | undefined) => setExplorerPlace((p) => ({ dir, n: p.n + 1 })),
+    [],
+  );
+  const sidebarSwitchRef = useRef<HTMLDivElement>(null);
+  const [switchLabelsFit, sidebarTopRef] = useLabelsFit(sidebarSwitchRef);
   // Which document opens first, and which folder the explorer starts in, are
   // decided by start-up sources that answer at different times: ?file or
   // ?dir, a restored session, the CLI's initial file or folder, and on a
@@ -442,7 +643,14 @@ export default function App() {
   // re-render (that would scroll the panel a second time).
   const explorerRevealConsumedRef = useRef<number | null>(null);
   const [homeDir, setHomeDir] = useState<string>('');
-  const { recentFiles, addRecentFile, clearRecentFiles } = useRecentFiles();
+  const {
+    recentFiles,
+    addRecentFile,
+    addRecentFiles,
+    removeRecentFile,
+    clearRecentFiles,
+    restoreRecentFiles,
+  } = useRecentFiles();
   const { author, setAuthor } = useAuthor();
   const {
     settings,
@@ -592,6 +800,14 @@ export default function App() {
     [focusMode, exitFocusMode, setExplorerVisible],
   );
 
+  // Where the reader left the explorer, which unmounts whenever it is hidden
+  // (the Outline tab, a closed panel, focus mode).
+  const explorerMemoryRef = useRef<ExplorerMemory | null>(null);
+  const getExplorerMemory = useCallback(() => explorerMemoryRef.current, []);
+  const rememberExplorer = useCallback((memory: ExplorerMemory) => {
+    explorerMemoryRef.current = memory;
+  }, []);
+
   const handleExplorerRevealConsumed = useCallback((nonce: number) => {
     explorerRevealConsumedRef.current = nonce;
   }, []);
@@ -605,7 +821,7 @@ export default function App() {
       setLeftPanelView('explorer');
       setExplorerVisibleGuarded(true);
     },
-    [setLeftPanelView, setExplorerVisibleGuarded],
+    [setLeftPanelView, setExplorerVisibleGuarded, setExplorerDir],
   );
 
   const setSidebarVisibleGuarded = useCallback(
@@ -635,6 +851,16 @@ export default function App() {
     setExplorerVisible,
     setLeftPanelView,
   ]);
+
+  // Cmd+Shift+O, the palette and the desktop app's View menu.
+  const toggleOutlinePane = useCallback(() => {
+    if (explorerVisible && leftPanelView === 'outline') {
+      setExplorerVisibleGuarded(false);
+    } else {
+      setExplorerVisibleGuarded(true);
+      setLeftPanelView('outline');
+    }
+  }, [explorerVisible, leftPanelView, setExplorerVisibleGuarded, setLeftPanelView]);
 
   const toggleSidebarPane = useCallback(() => {
     if (focusMode) {
@@ -691,6 +917,19 @@ export default function App() {
 
   // Toast notification state
   const { toast, showToast, dismissToast } = useToast();
+  // Clear from the empty page, the opener or the palette. Its Undo lives only
+  // on the toast: the shared undo slot is per file, and taking it here would
+  // drop a pending comment delete's undo. The opener closes first, since
+  // toasts sit under modals.
+  const clearRecentWithUndo = useCallback(() => {
+    const removed = clearRecentFiles();
+    if (removed.length === 0) return;
+    showToast('Recent files cleared.', 'info', {
+      label: 'Undo',
+      onClick: () => restoreRecentFiles(removed),
+    });
+  }, [clearRecentFiles, restoreRecentFiles, showToast]);
+  const onCopyFailed = useCallback(() => showToast('Could not copy', 'error'), [showToast]);
   // One level of undo for whatever a toast last offered to undo (a delete, a
   // diff reset), so Cmd+Z and the palette can still undo it after the toast.
   const undoSlot = useUndoSlot(activeFilePath);
@@ -730,9 +969,20 @@ export default function App() {
   const [unpaintedAnchors, setUnpaintedAnchors] = useState<ReadonlySet<string>>(
     () => new Set<string>(),
   );
+  // The same report for drafts: ids of drafts the viewer tried to paint and
+  // could not place. Kept apart from unpaintedAnchors, which answers only for
+  // comments.
+  const [unpaintedDraftIds, setUnpaintedDraftIds] = useState<ReadonlySet<string>>(
+    () => new Set<string>(),
+  );
   const handleHighlightsPainted = useCallback((unpaintedIds: ReadonlySet<string> | null) => {
     setHighlightPaintTick((t) => t + 1);
-    if (unpaintedIds !== null) setUnpaintedAnchors(unpaintedIds);
+    if (unpaintedIds === null) return;
+    const commentIds = new Set<string>();
+    const draftIds = new Set<string>();
+    for (const id of unpaintedIds) (isDraftId(id) ? draftIds : commentIds).add(id);
+    setUnpaintedAnchors(commentIds);
+    setUnpaintedDraftIds(draftIds);
   }, []);
   const [requestedCommentFocus, setRequestedCommentFocus] = useState<{
     commentId: string;
@@ -742,6 +992,20 @@ export default function App() {
 
   // Modal state — only one modal can be open at a time
   const { activeModal, setActiveModal, toggleModal, openFilePicker } = useModalState();
+  // The section Settings opens on: About from the palette or the desktop
+  // app's menu, else whatever was shown last. Cleared once the dialog closes,
+  // so Cmd+, keeps reopening the last section.
+  const [settingsSection, setSettingsSection] = useState<SettingsSection | undefined>();
+  const openSettings = useCallback(
+    (section?: SettingsSection) => {
+      setSettingsSection(section);
+      setActiveModal('settings');
+    },
+    [setActiveModal],
+  );
+  useEffect(() => {
+    if (activeModal !== 'settings') setSettingsSection(undefined);
+  }, [activeModal]);
 
   const switchTabByOffset = useCallback(
     (offset: number) => {
@@ -760,6 +1024,18 @@ export default function App() {
     [tabs, activeFilePath, switchTab],
   );
 
+  // Move the active tab one place left or right. Stops at the ends rather than
+  // wrapping: a tab that jumps to the far end looks lost.
+  const moveActiveTabBy = useCallback(
+    (offset: number) => {
+      if (!activeFilePath) return;
+      const index = tabs.findIndex((tab) => tab.filePath === activeFilePath);
+      if (index === -1) return;
+      moveTab(activeFilePath, index + offset);
+    },
+    [tabs, activeFilePath, moveTab],
+  );
+
   // Text search state
   const showSearch = activeModal === 'search';
   const {
@@ -774,6 +1050,19 @@ export default function App() {
     handleSearchClose,
     handleSearchQueryChange,
   } = useSearch(() => setActiveModal(null));
+  // Each move through the matches is a step of a run for Back (the viewer
+  // reports it, onSearchJump, only when it scrolls to a match): one Back
+  // returns to where the search began.
+  const handleSearchJump = useCallback(() => recordNavJumpRef.current('search'), []);
+  // However the find bar closes (Escape, its button, another overlay taking
+  // its place), the run ends with it. So does a tab switch, for any run: N
+  // pressed back in a document after reading another starts a new one.
+  useEffect(() => {
+    if (!showSearch) navEndRunRef.current();
+  }, [showSearch]);
+  useEffect(() => {
+    navEndRunRef.current();
+  }, [activeFilePath]);
 
   // Platform info for context menu labels
   const [revealLabel, setRevealLabel] = useState('Reveal in File Manager');
@@ -983,6 +1272,12 @@ export default function App() {
   // first, dropping its corrected timestamps until some later event happened to
   // re-trigger it.
   const backfillTimersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  // Paths whose backfill PUT is out. With the timers above, what a catch-up
+  // read waits out: read in between, it would get the file without the
+  // stamps the tab already holds and put that back in the tab.
+  const backfillInFlightRef = useRef(new Set<string>());
+  const backfillBusy = (path: string) =>
+    backfillTimersRef.current.has(path) || backfillInFlightRef.current.has(path);
   useEffect(
     () => () => {
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
@@ -1022,6 +1317,7 @@ export default function App() {
           // it prevents is a PUT of pre-close content, with a pre-close
           // expectedMtime, for a file the reader has already put away.
           if (!getTabSnapshot(path)) return;
+          backfillInFlightRef.current.add(path);
           try {
             const res = await fetch('/api/file', {
               method: 'PUT',
@@ -1033,18 +1329,23 @@ export default function App() {
             // pre-backfill mtime. The backfill's own write is suppressed by
             // the server's lastWrittenContent cache, so no SSE event will
             // deliver this mtime — we have to read it from the response.
+            // It writes the content the tab already holds, so a save queued
+            // before it builds on this write and may follow it (#263). The
+            // tab keeps a newer change that reached it while this was out.
             if (res.ok) {
               const data = await readJsonResponse<{ mtime?: number }>(res);
-              if (data?.mtime != null) updateTab(path, { mtime: data.mtime });
+              if (data?.mtime != null) noteOwnWrite(path, expectedMtime, data.mtime);
             }
             // 409s are expected and benign here (see above) — ignore.
           } catch {
             // Network errors: the next SSE event will re-trigger the backfill.
+          } finally {
+            backfillInFlightRef.current.delete(path);
           }
         }, BACKFILL_WRITE_DELAY_MS),
       );
     },
-    [getTabSnapshot, updateTab],
+    [getTabSnapshot, noteOwnWrite],
   );
   // `announce` asks for a toast on success too: the View menu closes on the
   // click, taking the copy item's checkmark with it.
@@ -1071,6 +1372,11 @@ export default function App() {
   const escapeOwnedElsewhereRef = useRef<() => boolean>(() => false);
   // The same list, for a new deck deciding whether the reader is busy.
   const overlayOpenRef = useRef(false);
+  // Filled in from the draft session once it exists, further down: a new
+  // selection over an open composer keeps its text as a draft and takes over.
+  const replaceLockedRef = useRef<((next: SelectionInfo) => boolean) | null>(null);
+  // Likewise: a plain click away from an open composer sets its draft aside.
+  const clickAwayLockedRef = useRef<((event: MouseEvent) => void) | null>(null);
   const {
     selection,
     pendingSelection,
@@ -1080,7 +1386,11 @@ export default function App() {
     lockSelection,
     unlockSelection,
     adoptSelection,
-  } = useSelection(proseRef as RefObject<HTMLElement | null>, escapeOwnedElsewhereRef);
+    widenedFrom,
+  } = useSelection(proseRef as RefObject<HTMLElement | null>, escapeOwnedElsewhereRef, {
+    replaceLocked: replaceLockedRef,
+    clickAwayLocked: clickAwayLockedRef,
+  });
 
   // Mirrors cleanMarkdown for callbacks that must stay stable: the marker-free
   // document is what a copy hands back, and it is what the block spans index.
@@ -1126,11 +1436,22 @@ export default function App() {
     shownSessions: shownReviewSessions,
     refresh: refreshReviewSessions,
     fetched: reviewSessionsFetched,
+    loaded: reviewSessionsLoaded,
   } = useReviewSession(
     activeFilePath ? [...tabs.map((t) => t.filePath), activeFilePath] : tabs.map((t) => t.filePath),
   );
   // An agent can add files to a review this tab is showing (#117): open them.
   useOpenAddedReviewFiles(shownReviewSessions, openTabInBackground, showToast);
+  // System notifications for agent activity while the window is in the
+  // background (#244). Desktop app only, and only with the setting on.
+  const agentNotificationsOn = canNotify && settings.agentNotifications;
+  const { reportFileChange: reportAgentFileChange, permission: agentNotificationPermission } =
+    useAgentNotifications({
+      enabled: agentNotificationsOn,
+      readerName: author,
+      sessions: reviewSessions,
+      sessionsLoaded: reviewSessionsLoaded,
+    });
   // The review the docked row shows. Its files are what the tab strip marks,
   // so the marks match what the row's Send covers even with other reviews
   // open, and whether it needs the reader sets the row's emphasis.
@@ -1187,8 +1508,8 @@ export default function App() {
     handleSidebarActivate,
     handleAnchorChange,
     handleReanchorToSelection,
-    handleJumpToNext,
-    handleJumpToPrev,
+    handleJumpToNext: jumpToNextComment,
+    handleJumpToPrev: jumpToPrevComment,
     updateAndSave,
   } = useComments({
     rawMarkdown,
@@ -1321,14 +1642,73 @@ export default function App() {
   // yet" note, rather than answering the click with nothing. Dropped on a file
   // switch and once a card exists, so it never outlives the empty state.
   const [emptyRailRequested, setEmptyRailRequested] = useState(false);
-  const anchoredRailEmpty = railDensity === 'anchored' && marginComments.length === 0;
+  // The active file's drafts, all of them: one open in its box still counts
+  // as rail content, so resuming the only draft does not collapse the gutter.
+  // Set from draftSession further down, in a layout effect, since the session
+  // is built from values this block comes before.
+  const [allDraftViews, setAllDraftViews] = useState<DraftView[]>(NO_DRAFT_VIEWS);
+  // The ones that get a card; the draft open in its box has none.
+  const railDraftViews = useMemo(() => allDraftViews.filter((v) => !v.editing), [allDraftViews]);
+  // The draft open in the comment box has no card, so it leaves the rail
+  // empty: Cmd+\ then floats the box rather than turning the pane setting off.
+  const anchoredRailEmpty =
+    railDensity === 'anchored' && marginComments.length === 0 && railDraftViews.length === 0;
+  // The gutter opens when the comment box expands on a file whose rail is
+  // empty, and stays open until the file changes, so the page reflows once, as
+  // the reader starts writing, and never again when the box closes with
+  // nothing kept. Unlike emptyRailRequested it shows no note.
+  const [gutterHeld, setGutterHeld] = useState(false);
+  useEffect(() => {
+    setGutterHeld(false);
+  }, [activeFilePath]);
+  const anchoredRailEmptyRef = useRef(anchoredRailEmpty);
+  anchoredRailEmptyRef.current = anchoredRailEmpty;
+  // Where the open comment box sits: in the margin beside its passage, or
+  // floating by its selection. Decided when the box opens (from the margin
+  // eligibility below), for the form rendered under `sessionKey`; `slot`
+  // names this opening for the margin layout. It only ever goes from the
+  // margin to floating while open, never back.
+  const [composerPlacement, setComposerPlacement] = useState<{
+    sessionKey: number;
+    kind: 'margin' | 'float';
+    slot: number;
+  } | null>(null);
+  const composerInMargin = composerPlacement?.kind === 'margin';
+  // The box's outer height in the margin, as it reports it, and the anchor its
+  // slot is laid out against until the selection's mark is measured. Both
+  // belong to one opening (`slot`).
+  const [composerSlotHeight, setComposerSlotHeight] = useState<number | null>(null);
+  const [composerFallback, setComposerFallback] = useState<{
+    slot: number;
+    top: number | null;
+  } | null>(null);
+  // The page skips its width transition for the commit that opens the gutter
+  // for a box in the margin, or that opens the box while the gutter is still
+  // animating open: the box is placed in the gutter's column at once, and a
+  // column still animating open would put it over the prose. One already
+  // running is finished where the box opens (finishWidthTransitions).
+  const [instantGutter, setInstantGutter] = useState(false);
+  useEffect(() => {
+    if (!instantGutter) return;
+    let second = 0;
+    const first = requestAnimationFrame(() => {
+      second = requestAnimationFrame(() => setInstantGutter(false));
+    });
+    return () => {
+      cancelAnimationFrame(first);
+      cancelAnimationFrame(second);
+    };
+  }, [instantGutter]);
   useEffect(() => {
     setEmptyRailRequested(false);
   }, [activeFilePath]);
   useEffect(() => {
     if (!anchoredRailEmpty) setEmptyRailRequested(false);
   }, [anchoredRailEmpty]);
-  const railHasContent = !anchoredRailEmpty || emptyRailRequested;
+  // A box in the margin holds its gutter open whatever else lets it go.
+  const railHasContent = !anchoredRailEmpty || emptyRailRequested || gutterHeld || composerInMargin;
+  const railHasContentRef = useRef(railHasContent);
+  railHasContentRef.current = railHasContent;
   const geometry = usePageGeometry(
     containerRef as RefObject<HTMLElement | null>,
     railAllowed,
@@ -1340,12 +1720,21 @@ export default function App() {
     settingsHydrated && !isLoading ? activeFilePath : null,
   );
   const railShown = geometry.railShown;
+  // The comment box opens in the margin when the margin shows in Anchored
+  // density: the rendered view without the diff overlay, comments on, not
+  // focus mode, and a window wide enough for the rail (all of it railShown).
+  // Read when the box opens; while it is open, only a loss counts (see the
+  // fallback effect below).
+  const marginComposerEligible = railShown && railDensity === 'anchored';
+  const marginComposerEligibleRef = useRef(marginComposerEligible);
+  marginComposerEligibleRef.current = marginComposerEligible;
   // Off until the loaded document's width has painted, so opening or
   // switching to a document does not animate the sheet from the placeholder
   // width, or from the collapsed gutter to one its comments reserve.
-  const pageWidthTransition = geometry.settled
-    ? 'motion-safe:transition-[width] motion-safe:duration-150'
-    : '';
+  const pageWidthTransition =
+    geometry.settled && !instantGutter
+      ? 'motion-safe:transition-[width] motion-safe:duration-150'
+      : '';
 
   // Whether the rail would draw this comment's thread at all, setting aside
   // whether it happens to be on screen. Anchored density draws only
@@ -1386,12 +1775,15 @@ export default function App() {
   // the overlay state rather than patched into each shortcut, so a new overlay
   // inherits it. The drawer is separate from activeModal but covers the
   // viewport the same way, and Cmd+\\ opens it with no mousedown for the
-  // menu's own outside-close to catch.
+  // menu's own outside-close to catch. A layout effect, so the menu goes in
+  // the same commit the overlay opens in: as a passive effect it could run a
+  // frame later, and an Escape landing in between closed the overlay and the
+  // menu at once, so the composer never learned it was owed focus (#100).
   const closeViewerMenu = viewerCtxMenu.close;
   const closeExplorerMenu = explorerCtxMenu.close;
   const closeTabMenu = tabCtxMenu.close;
   const closeSidebarMenu = sidebarCtxMenu.close;
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!activeModal && !drawerOpen) return;
     closeViewerMenu();
     closeExplorerMenu();
@@ -1477,8 +1869,16 @@ export default function App() {
     if (!railCapable || !geometry.railFits) {
       setDrawerOpen((p) => !p);
     } else if (anchoredRailEmpty) {
-      if (sidebarVisible && emptyRailRequested) {
+      if (sidebarVisible && (emptyRailRequested || gutterHeld || composerInMargin)) {
         setEmptyRailRequested(false);
+        setGutterHeld(false);
+        // The gutter is holding the open comment box: the box floats, so the
+        // gutter can collapse the way it does for a floating box or the empty
+        // note. The pane setting is left alone, so comments still show on the
+        // next file that has them.
+        if (composerInMargin) {
+          setComposerPlacement((p) => (p?.kind === 'margin' ? { ...p, kind: 'float' } : p));
+        }
       } else {
         if (!sidebarVisible) toggleSidebarPane();
         setEmptyRailRequested(true);
@@ -1493,6 +1893,8 @@ export default function App() {
     anchoredRailEmpty,
     sidebarVisible,
     emptyRailRequested,
+    gutterHeld,
+    composerInMargin,
   ]);
   // Whether the comments toggle reads as on: a rail that draws something, or
   // the drawer.
@@ -1562,7 +1964,7 @@ export default function App() {
     if (!requestedCommentFocus) return;
     if (railShown && railDensity === 'anchored') {
       if (
-        requestedCommentFocus.origin !== 'creation' &&
+        focusRequestActivates(requestedCommentFocus.origin) &&
         requestedCommentFocus.commentId !== activeCommentId
       ) {
         handleSidebarActivate(requestedCommentFocus.commentId);
@@ -1618,24 +2020,103 @@ export default function App() {
     [handleHighlightClick, revealCommentThread],
   );
 
+  // A scroll to a comment's highlight is a jump for Back when it moves the
+  // page (the viewer reports it, onCommentJump): a card clicked in the rail,
+  // the list or the drawer, a density-strip tick, a jump to an agent's
+  // question. N / P and their menu and palette entries make it a step of a
+  // run, so one Back returns to where the reader started stepping.
+  const commentJumpStepRef = useRef(false);
+  const handleCommentJump = useCallback(
+    () => recordNavJumpRef.current(commentJumpStepRef.current ? 'comment-step' : undefined),
+    [],
+  );
+  const handleJumpToNext = useCallback(() => {
+    commentJumpStepRef.current = true;
+    try {
+      jumpToNextComment();
+    } finally {
+      commentJumpStepRef.current = false;
+    }
+  }, [jumpToNextComment]);
+  const handleJumpToPrev = useCallback(() => {
+    commentJumpStepRef.current = true;
+    try {
+      jumpToPrevComment();
+    } finally {
+      commentJumpStepRef.current = false;
+    }
+  }, [jumpToPrevComment]);
+  const handleCardActivate = handleSidebarActivate;
+
   // A density-strip tick is a highlight click at a distance, and resolved
   // comments now reach the strip. Activating without deciding where the thread
   // goes reintroduces the dead click on exactly the surface this change added.
   const handleDensityJump = useCallback(
     (commentId: string) => {
-      handleSidebarActivate(commentId);
+      handleCardActivate(commentId);
       revealCommentThread(commentId);
     },
-    [handleSidebarActivate, revealCommentThread],
+    [handleCardActivate, revealCommentThread],
   );
+  // Comments and drafts share one stack, so a card never lands on another.
+  const railDraftIdSig = railDraftViews.map((v) => v.draft.id).join('|');
+  const railDraftIds = useMemo(
+    () => (railDraftIdSig === '' ? [] : railDraftIdSig.split('|')),
+    [railDraftIdSig],
+  );
+  const marginCards = useMemo(
+    () => [...marginComments, ...railDraftIds.map((id) => ({ id }))],
+    [marginComments, railDraftIds],
+  );
+  // The open box's slot, laid out like a card while it sits in the margin.
+  const composerSlotRequest: ComposerSlotRequest | null =
+    composerPlacement?.kind === 'margin' && composerSlotHeight !== null
+      ? {
+          sessionKey: composerPlacement.slot,
+          height: composerSlotHeight,
+          fallbackAnchorTop:
+            composerFallback?.slot === composerPlacement.slot ? composerFallback.top : null,
+        }
+      : null;
   const marginLayout = useMarginLayout(
     containerRef as RefObject<HTMLElement | null>,
     pageRef as RefObject<HTMLElement | null>,
-    marginComments,
+    marginCards,
     activeCommentId,
     railShown,
     highlightPaintTick,
+    composerSlotRequest,
   );
+  // The slot's place for the box, read on every frame the box places itself.
+  const composerTopRef = useRef(marginLayout.composerTop);
+  composerTopRef.current = marginLayout.composerTop;
+  // Cards jump rather than slide for the frame the slot is inserted, removed,
+  // resized or moved: the box moves at once, and a card sliding past it would
+  // run underneath. Set in the render that changes the slot, so the cards
+  // take their new tops and lose their transition in the same commit.
+  const composerSlotSig =
+    marginLayout.composerTop === null
+      ? null
+      : `${marginLayout.composerTop}:${composerSlotHeight ?? ''}`;
+  const [seenComposerSlotSig, setSeenComposerSlotSig] = useState(composerSlotSig);
+  const [suppressCardTransitions, setSuppressCardTransitions] = useState(false);
+  if (composerSlotSig !== seenComposerSlotSig) {
+    setSeenComposerSlotSig(composerSlotSig);
+    setSuppressCardTransitions(true);
+  }
+  useEffect(() => {
+    if (!suppressCardTransitions) return;
+    // Two frames: the first can run before the style recalculation that
+    // takes the new tops, and a transition put back then would still animate.
+    let second = 0;
+    const first = requestAnimationFrame(() => {
+      second = requestAnimationFrame(() => setSuppressCardTransitions(false));
+    });
+    return () => {
+      cancelAnimationFrame(first);
+      cancelAnimationFrame(second);
+    };
+  }, [suppressCardTransitions, composerSlotSig]);
 
   const densityEnabled = railCapable;
   const commentTicks = useCommentTicks(containerRef, comments, densityEnabled, highlightPaintTick);
@@ -1671,6 +2152,9 @@ export default function App() {
     [],
   );
 
+  // The draft store is built further down; a hand off reads its counts here.
+  const draftCountForRef = useRef<(paths: string[]) => number>(() => 0);
+  const draftCountFor = useCallback((paths: string[]) => draftCountForRef.current(paths), []);
   const {
     handOff: handleHandoff,
     prepareSend: prepareBannerSend,
@@ -1684,6 +2168,7 @@ export default function App() {
     copyAgentPrompt: handleCopyAgentPrompt,
     captureReferences,
     showToast,
+    draftCountFor,
   });
 
   // The user-driven way into Focus: copies a prompt asking an agent to read
@@ -2339,6 +2824,9 @@ export default function App() {
       if (!asks || asks.length === 0) return;
       const target = asks.find((a) => a.filePath === activeFilePath) ?? asks[0];
       if (target.filePath !== activeFilePath) {
+        // Leaving the file is a jump of its own; within it, the scroll to the
+        // question is (onCommentJump).
+        recordNavJumpRef.current();
         switchTab(target.filePath);
         // Let the tab's comments render before requesting card focus.
         setTimeout(() => requestCommentFocus(target.commentId), 150);
@@ -2506,40 +2994,389 @@ export default function App() {
   // running any more.
   const renderedViewerActive = viewMode === 'rendered' && !renderedDiffVisible;
 
-  // An unsent comment draft is set aside when its file leaves the rendered
-  // view (a tab switch, the raw view) and handed back when the file returns
-  // (#196). This also owns clearing the selection on the way out, which the
-  // tab-switch effect and the toolbar's raw button each used to do: it has to
-  // read the selection before it goes. A file still on its first load is not
-  // on screen yet, so a draft for a file opened again waits for the load to
-  // finish. A load that fails still hands it back, in the failed state, so
-  // the text can be copied.
+  // Which markdown the committed selection was made on, and clearing the
+  // selection when its file leaves the rendered view (a tab switch, the raw
+  // view), which the tab-switch effect and the toolbar's raw button each used
+  // to do. A file still on its first load is not on screen yet.
   //
-  // A draft is postable only on the markdown its selection was made on
-  // (comments aside, which leave the text alone). If the file changed
-  // meanwhile, nothing on the page can prove which words the selection now
-  // points at, so the draft comes back in the failed state and the reader
-  // selects again.
+  // A selection is placeable only on the markdown it was made on (comments
+  // aside, which leave the text alone). If the file changed meanwhile,
+  // nothing on the page can prove which words the selection now points at,
+  // so the form says so and the reader selects again.
   // Built once per document, not on every render: both halves are the size
   // of the document.
   const draftDocText = useMemo(() => draftDocKey(cleanMarkdown, html), [cleanMarkdown, html]);
+  const composerSurfaceReady = viewMode === 'rendered' && !firstLoadInProgress;
   const {
-    reportDraft,
-    restoredDraft,
     selectionDoc,
+    selectionUnderDiff,
     selectionUnplaceable,
     unplaceableReason,
     selectionStale,
-    formKey: draftFormKey,
   } = useCommentDrafts({
-    surfaceFile: viewMode === 'rendered' && !firstLoadInProgress ? activeFilePath : null,
+    surfaceFile: composerSurfaceReady ? activeFilePath : null,
     selection,
     pendingSelection,
     docText: draftDocText,
     underDiff: renderedDiffVisible,
     clearSelection,
-    adoptSelection,
   });
+
+  // Unsent comment drafts, any number per file, kept on disk. The session
+  // binds the one composer to at most one of them: a new selection, Escape,
+  // a tab switch or the raw view set the typed text aside as a draft, and
+  // resuming one opens the composer on it again.
+  const draftStore = useDraftStore(useMemo(() => tabs.map((t) => t.filePath), [tabs]));
+  // Not a draft already posted into its file's content (its post waiting on
+  // a save): that comment is handed off, so the draft is not left out.
+  draftCountForRef.current = (paths) =>
+    paths.reduce(
+      (n, p) => n + countUnpostedDrafts(draftStore.draftsFor(p), commentIdsByFile.get(p)),
+      0,
+    );
+  const offerDraftUndo = useDraftDiscardUndo({
+    undoSlot,
+    restore: draftStore.restore,
+    showToast,
+  });
+  const draftDocHash = useMemo(() => hashDocKey(draftDocText), [draftDocText]);
+  // Comment ids in the tab's content now, saved or not.
+  const contentCommentIds = useMemo(() => new Set(comments.map((c) => c.id)), [comments]);
+  // Comment ids in the file as saved: the content's while the tab has nothing
+  // unsaved, else the last such set. A post whose save failed is still in the
+  // content but not in the file, so its draft must not be dropped yet.
+  const activeTabDirty = tabs.find((t) => t.filePath === activeFilePath)?.dirty === true;
+  const [savedCommentIds, setSavedCommentIds] = useState<{
+    file: string | null;
+    ids: ReadonlySet<string>;
+  }>(() => ({ file: null, ids: new Set<string>() }));
+  if (
+    !activeTabDirty &&
+    !firstLoadInProgress &&
+    (savedCommentIds.file !== activeFilePath || savedCommentIds.ids !== contentCommentIds)
+  ) {
+    setSavedCommentIds({ file: activeFilePath, ids: contentCommentIds });
+  }
+  const fileCommentIds =
+    savedCommentIds.file === activeFilePath ? savedCommentIds.ids : EMPTY_ID_SET;
+  // Where a draft's mark is painted. The viewer fills this in once it paints
+  // drafts; until then a resumed draft opens where its composer last was.
+  const draftRectForRef = useRef<(draftId: string) => DOMRect | null>(() => null);
+  // Null while the viewer is not mounted (raw view, the diff overlay).
+  // Falls back to the draft's own card when no mark is painted for it (a
+  // failed or unplaceable draft), so its box opens beside the card.
+  draftRectForRef.current = (id) =>
+    viewerRef.current?.getDraftRect(id) ??
+    (() => {
+      for (const el of document.querySelectorAll<HTMLElement>('[data-draft-card]')) {
+        if (el.dataset.draftCard === id) return el.getBoundingClientRect();
+      }
+      return null;
+    })();
+  const tabsRef = useRef(tabs);
+  tabsRef.current = tabs;
+  const draftSession = useDraftSession({
+    file: activeFilePath,
+    rendered: composerSurfaceReady,
+    store: draftStore,
+    author,
+    maxLength: settings.commentMaxLength,
+    docHash: draftDocHash,
+    underDiff: viewMode === 'rendered' && renderedDiffVisible,
+    selectionDoc,
+    selectionUnderDiff,
+    selection,
+    commentIds: fileCommentIds,
+    inMemoryCommentIds: contentCommentIds,
+    // Read once per settled post, so another tab's markdown is parsed only
+    // then. Every comment counts here, resolved and agent ones included.
+    contentCommentIdsFor: (path) => {
+      if (path === activeFilePath) return contentCommentIds;
+      const tab = tabsRef.current.find((t) => t.filePath === path);
+      if (!tab) return EMPTY_ID_SET;
+      try {
+        return new Set(parseComments(tab.rawMarkdown).comments.map((c) => c.id));
+      } catch {
+        return EMPTY_ID_SET;
+      }
+    },
+    highlightPaintTick,
+    adoptSelection,
+    widenedFrom,
+    clearSelection,
+    rectFor: (id) => draftRectForRef.current(id),
+    revealDraft: (id) => viewerRef.current?.revealDraft(id),
+    addComment: (sel, text, commentId, { fromCard }) =>
+      handleAddComment(
+        sel.text,
+        text,
+        sel.contextBefore,
+        sel.contextAfter,
+        sel.offset,
+        true,
+        commentId,
+        fromCard,
+      ),
+    getSaveState,
+    whenSaved,
+    isTabOpen: (path) => tabsRef.current.some((t) => t.filePath === path),
+    // The same check the composer's submit runs, against the source a post
+    // is written into, which a file-watcher update can reach before the
+    // screen does.
+    sourceDocHash: () =>
+      hashDocKey(draftDocKey(parseComments(rawMarkdownRef.current ?? '').cleanMarkdown, html)),
+    showRenderedView: () => {
+      setViewMode('rendered');
+      setDiffEnabled(false);
+    },
+    escapeOwnedElsewhere: escapeOwnedElsewhereRef,
+    onDiscard: offerDraftUndo,
+  });
+  replaceLockedRef.current = draftSession.replaceLocked;
+  // Delete all, from any of its entry points: the file's drafts go with its
+  // comments, and so does the open comment box.
+  const sessionDiscardAll = draftSession.discardAll;
+  // A file with drafts and no comments is not saved: there is nothing in it
+  // to remove.
+  const hasComments = comments.length > 0;
+  const handleDeleteAll = useCallback(() => {
+    sessionDiscardAll();
+    // Delete all has no Undo, so an Undo left by an earlier Discard on this
+    // file must not bring that draft back (#294).
+    const pending = peekUndo();
+    if (pending?.kind === 'draft-discard' && pending.filePath === activeFilePath) {
+      takeUndo(pending);
+    }
+    if (hasComments) handleBulkDelete();
+  }, [sessionDiscardAll, peekUndo, takeUndo, activeFilePath, handleBulkDelete, hasComments]);
+  // The palette's confirm, like the rail's and the List footer's, closes when
+  // the file changes under it or nothing is left to delete.
+  const hasDrafts = draftSession.draftCount > 0;
+  useEffect(() => {
+    setConfirmDeleteAll(false);
+  }, [activeFilePath]);
+  useEffect(() => {
+    if (!hasComments && !hasDrafts) setConfirmDeleteAll(false);
+  }, [hasComments, hasDrafts]);
+  // What the viewer paints: drafts that can be placed. A stale one never
+  // paints, and the one open in the composer is already shown by the selection
+  // highlight.
+  const paintedDrafts = usePaintedDrafts(draftSession.views);
+  const sessionViews = draftSession.views;
+  useLayoutEffect(() => {
+    setAllDraftViews((prev) =>
+      sameDraftRailViews(prev, sessionViews)
+        ? prev
+        : sessionViews.length === 0
+          ? NO_DRAFT_VIEWS
+          : sessionViews,
+    );
+  }, [sessionViews]);
+  // Tagged with the key the composer was rendered under, so a report from a
+  // form on its way out is ignored. Stable per key, since the form's report
+  // effect lists it as a dependency.
+  const draftFormKey = draftSession.formKey;
+  const sessionComposerChange = draftSession.onComposerChange;
+  const handleComposerChange = useCallback(
+    (d: CommentDraft) => sessionComposerChange(draftFormKey, d),
+    [sessionComposerChange, draftFormKey],
+  );
+  // The box reports opening from a layout effect, so its placement, its
+  // gutter and its slot all land before the first paint. Tagged with the key
+  // the form was rendered under: a form on its way out reports closing after
+  // its replacement may have opened, and must not clear the new placement.
+  const composerSlotCounterRef = useRef(0);
+  // Every opening in the margin brings its whole box into view once it has a
+  // slot, the draft handed back on returning to a file included: focus never
+  // sits in a box the reader cannot see.
+  const composerRevealSlotRef = useRef<number | null>(null);
+  const composerPlacementRef = useRef(composerPlacement);
+  composerPlacementRef.current = composerPlacement;
+  const handleComposerExpandedChange = useCallback(
+    (expanded: boolean) => {
+      if (!expanded) {
+        setComposerPlacement((p) => (p?.sessionKey === draftFormKey ? null : p));
+        return;
+      }
+      // The gutter opens when the box expands on a file whose rail is empty.
+      if (anchoredRailEmptyRef.current) setGutterHeld(true);
+      // This form's placement stands, and so does its pending reveal.
+      if (composerPlacementRef.current?.sessionKey === draftFormKey) return;
+      const margin = marginComposerEligibleRef.current;
+      // The gutter is about to open, or is still animating open (Cmd+\ showed
+      // the empty margin a moment ago): its width ends in this commit, so the
+      // box is placed in the column it will stay in, never over the prose.
+      if (margin) {
+        const wasAnimating = finishWidthTransitions(pageRef.current, proseRef.current);
+        if (wasAnimating || !railHasContentRef.current) setInstantGutter(true);
+      }
+      composerSlotCounterRef.current += 1;
+      const slot = composerSlotCounterRef.current;
+      composerRevealSlotRef.current = margin ? slot : null;
+      setComposerPlacement({ sessionKey: draftFormKey, kind: margin ? 'margin' : 'float', slot });
+    },
+    [draftFormKey],
+  );
+  // A placement from another form (closed, or replaced under a new key) is no
+  // placement for this one.
+  const currentComposerPlacement =
+    composerPlacement?.sessionKey === draftFormKey ? composerPlacement : null;
+
+  // Where the selection was on screen, with the scroll it was taken at, for a
+  // slot that opens with no mark painted to measure.
+  const selectionScrollRef = useRef<{ selection: SelectionInfo | null; scrollTop: number }>({
+    selection: null,
+    scrollTop: 0,
+  });
+  useLayoutEffect(() => {
+    selectionScrollRef.current = {
+      selection: commentSelection,
+      scrollTop: containerRef.current?.scrollTop ?? 0,
+    };
+  }, [commentSelection]);
+  // The page-relative top the box's passage is at now: the selection's first
+  // mark, else the resumed draft's mark, else the stored selection rect moved
+  // by how far the page has scrolled since it was taken.
+  const composerAnchorNowRef = useRef<(pageRect: DOMRect) => number | null>(() => null);
+  composerAnchorNowRef.current = (pageRect) => {
+    let top: number | null = null;
+    for (const el of pageRef.current?.querySelectorAll('[data-composer-anchor]') ?? []) {
+      const t = el.getBoundingClientRect().top;
+      if (top === null || t < top) top = t;
+    }
+    if (top !== null) return toPageTop(top, pageRect);
+    const editing = draftSession.editingId;
+    const draftRect = editing !== null ? viewerRef.current?.getDraftRect(editing) : null;
+    if (draftRect) return toPageTop(draftRect.top, pageRect);
+    if (!commentSelection) return null;
+    const snap = selectionScrollRef.current;
+    const scrolled =
+      snap.selection === commentSelection
+        ? (containerRef.current?.scrollTop ?? 0) - snap.scrollTop
+        : 0;
+    return toPageTop(commentSelection.rect.top - scrolled, pageRect);
+  };
+  // Measured once per opening, after the commit that opened the gutter, so
+  // the prose has already rewrapped to the column it will be read in.
+  useLayoutEffect(() => {
+    if (composerPlacement?.kind !== 'margin') return;
+    if (composerFallback?.slot === composerPlacement.slot) return;
+    const page = pageRef.current;
+    const top = page ? composerAnchorNowRef.current(page.getBoundingClientRect()) : null;
+    setComposerFallback({ slot: composerPlacement.slot, top });
+  }, [composerPlacement, composerFallback]);
+  useLayoutEffect(() => {
+    if (composerPlacement === null) setComposerSlotHeight(null);
+  }, [composerPlacement]);
+  // The reveal: once, in the commit that first lays out the slot (the box has
+  // already placed itself there in its own layout effect, which runs first),
+  // the document scrolls by the least that puts the whole box inside the
+  // scrollport, at once rather than smoothly. The box follows the scroll on
+  // its own. Nothing moves when the box is already in full view.
+  const composerSlotTop = marginLayout.composerTop;
+  useLayoutEffect(() => {
+    const slot = composerRevealSlotRef.current;
+    if (slot === null || composerSlotTop === null) return;
+    if (composerPlacement?.kind !== 'margin' || composerPlacement.slot !== slot) return;
+    composerRevealSlotRef.current = null;
+    const scroller = containerRef.current;
+    const box = document.querySelector('[data-comment-form]');
+    if (!scroller || !box) return;
+    const port = scroller.getBoundingClientRect();
+    const rect = box.getBoundingClientRect();
+    // The top wins for a box taller than the scrollport.
+    const delta =
+      rect.top < port.top
+        ? rect.top - port.top
+        : rect.bottom > port.bottom
+          ? Math.min(rect.bottom - port.bottom, rect.top - port.top)
+          : 0;
+    if (delta !== 0) scroller.scrollTo({ top: scroller.scrollTop + delta, behavior: 'instant' });
+  }, [composerPlacement, composerSlotTop]);
+
+  // One-way fallback: once the margin has been gone for two frames in a row,
+  // the open box floats until it closes. One frame is not enough: a scrollbar
+  // or a layout flicker can drop the rail for a single frame.
+  useEffect(() => {
+    if (composerPlacement?.kind !== 'margin' || marginComposerEligible) return;
+    let second = 0;
+    const first = requestAnimationFrame(() => {
+      if (marginComposerEligibleRef.current) return;
+      second = requestAnimationFrame(() => {
+        if (marginComposerEligibleRef.current) return;
+        setComposerPlacement((p) => (p?.kind === 'margin' ? { ...p, kind: 'float' } : p));
+      });
+    });
+    return () => {
+      cancelAnimationFrame(first);
+      cancelAnimationFrame(second);
+    };
+  }, [composerPlacement, marginComposerEligible]);
+
+  // The slot's box on screen, from the page's geometry, so it exists before
+  // the rail's layer does. The rail sits PAD_R in from the page's right edge
+  // (CommentsRail), measured inside the page's border like the cards. Until
+  // the layout has a top for the slot, the passage's own top stands in. Null
+  // while the margin is gone, which keeps the box where it is for the frames
+  // before it falls back.
+  const marginComposerSlot = useCallback((): MarginSlotPosition | null => {
+    if (!marginComposerEligibleRef.current) return null;
+    const page = pageRef.current;
+    if (!page) return null;
+    const pageRect = page.getBoundingClientRect();
+    const top = composerTopRef.current ?? composerAnchorNowRef.current(pageRect);
+    if (top === null) return null;
+    return composerSlotRect({
+      pageRect,
+      railLeftInPage: page.clientLeft + page.clientWidth - PAD_R - RAIL,
+      railWidth: RAIL,
+      slotTopInPage: page.clientTop + top,
+    });
+  }, []);
+  const composerClipRect = useCallback(
+    () => containerRef.current?.getBoundingClientRect() ?? null,
+    [],
+  );
+  // Before the box opens, the margin is offered whenever it is eligible, so
+  // the box's first expanded render is already the margin's.
+  const composerMarginSlot = currentComposerPlacement
+    ? currentComposerPlacement.kind === 'margin'
+      ? marginComposerSlot
+      : undefined
+    : marginComposerEligible
+      ? marginComposerSlot
+      : undefined;
+
+  const sessionSetAside = draftSession.setAside;
+  const handleComposerSetAside = useCallback(() => {
+    sessionSetAside();
+    setAutoExpandForm(false);
+  }, [sessionSetAside]);
+  // Clicking away from the composer in the reading area (the page, the
+  // margin, the drawer) keeps what was typed as a draft card, the way a new
+  // selection or Escape does. Only once there is a draft: a locked selection
+  // with nothing typed yet stays put. App chrome (tabs, toolbar, sidebars) is
+  // left alone, so leaving the file there still hands the open draft back on
+  // return (#196).
+  const composerHasDraft = draftSession.editingId !== null;
+  clickAwayLockedRef.current = composerHasDraft
+    ? (event) => {
+        const target = event.target as HTMLElement | null;
+        if (!target?.closest?.(READING_AREA_SELECTOR)) return;
+        // A press on a scrollbar lands on the scrolling element itself, past
+        // its content box.
+        if (
+          (target.clientWidth > 0 && event.offsetX >= target.clientWidth) ||
+          (target.clientHeight > 0 && event.offsetY >= target.clientHeight)
+        )
+          return;
+        // Not a press on something that acts on its own click (a link, a
+        // button, a comment or draft highlight): setting aside repaints the
+        // page before the click arrives, which would swallow it.
+        if (target.closest(CLICK_TARGET_SELECTOR)) return;
+        handleComposerSetAside();
+      }
+    : null;
   // The selection the viewer paints and the comment cards act on. Not a
   // draft's whose file changed: the viewer would find the same words
   // somewhere else, and "re-anchor to selection" would move a comment there.
@@ -2642,8 +3479,14 @@ export default function App() {
   ]);
 
   // Heading tracking / table of contents
-  const { tocHeadings, activeHeadingId, setActiveHeadingId, spyDisabledRef, scrollSpyRafRef } =
-    useHeadingTracking(containerRef, viewerRef, html);
+  const {
+    tocHeadings,
+    activeHeadingId,
+    setActiveHeadingId,
+    spyDisabledRef,
+    scrollSpyRafRef,
+    resumeSpy,
+  } = useHeadingTracking(containerRef, viewerRef, html);
 
   // Each document keeps its own place in the scroll container, which is shared
   // between them, as a block in the viewer's container so it comes back to the
@@ -2679,17 +3522,126 @@ export default function App() {
       containerRef.current?.querySelector('mark[data-search-active]') != null,
     [showSearch, searchQuery],
   );
+  // The block a pending link jump lands on in the document now on screen, or
+  // null when there is no live jump for it or nothing to land on. Read both
+  // by the restore, which hands its scroll over only to a jump that will make
+  // one, and by the jump itself. The viewer writes its HTML and heading ids in
+  // its own layout effect, so both reads see the arriving document.
+  const resolveLinkJump = useCallback((): Element | null => {
+    const pending = pendingLinkJumpRef.current;
+    if (!pending || Date.now() > pending.until || pending.file !== activeFilePath) return null;
+    // Links are clicked in the rendered view, and the view mode is shared by
+    // every tab, so the jump arrives there too. The diff (readingView null)
+    // lays out neither view's text and gets no jump.
+    if (readingView !== 'rendered') return null;
+    const blocks = getViewerBlocks();
+    if (!blocks) return null;
+    const el = findLinkJumpBlock(
+      blocks,
+      pending.target,
+      rawMarkdownRef.current ?? '',
+      cleanMarkdownRef.current,
+    );
+    // A block with no box (inside a closed <details>) is nowhere to land.
+    return el && el.getClientRects().length > 0 ? el : null;
+  }, [activeFilePath, readingView, getViewerBlocks]);
+  // Back and Forward through the reader's jumps (useNavHistory). Blocked by
+  // the same overlays that keep the keyboard from the document; reassigned
+  // every render once they are known, further down.
+  const navBlockedRef = useRef<() => boolean>(() => false);
+  const navHistory = useNavHistory({
+    containerRef,
+    getBlocks: getViewerBlocks,
+    activeFilePath,
+    view: readingView,
+    rendered: activeBodyShown,
+    content: html,
+    openTab,
+    blocked: () => navBlockedRef.current(),
+    onNavigate: () => {
+      pendingLinkJumpRef.current = null;
+      // The outline follows the move rather than holding a heading clicked
+      // before it.
+      resumeSpy();
+    },
+  });
+  const {
+    record: recordNavJump,
+    restoreYields: navRestoreYields,
+    cancelPending: cancelPendingNav,
+  } = navHistory;
+  const navigateHistory = navHistory.navigate;
+  recordNavJumpRef.current = recordNavJump;
+  navEndRunRef.current = navHistory.endRun;
+  // A link that lands somewhere in the arriving document takes the scroll the
+  // restore would have made. One with nowhere to land leaves the restore be.
+  // Back and Forward take it too.
+  const restoreYields = useCallback(
+    () => searchHoldsScroll() || resolveLinkJump() !== null || navRestoreYields(),
+    [searchHoldsScroll, resolveLinkJump, navRestoreYields],
+  );
+  // Defined below, once scrollRenderedToBlock is.
+  const landBackgroundJumpRef = useRef<
+    (path: string, view: ReadingView, yielded: boolean) => boolean
+  >(() => false);
+  const landArrival = useCallback(
+    (path: string, view: ReadingView, yielded: boolean) =>
+      landBackgroundJumpRef.current(path, view, yielded),
+    [],
+  );
   const captureReadingPosition = useScrollMemory({
     containerRef,
     getBlocks: getViewerBlocks,
     activeFilePath,
     view: readingView,
     rendered: activeBodyShown,
-    restoreYields: searchHoldsScroll,
+    restoreYields,
+    landArrival,
   });
+
+  // Land a rendered block below the floating section breadcrumb rather than
+  // under it: the pill covers the top of the document once scrolled.
+  const scrollRenderedToBlock = useCallback(
+    (el: Element, behavior: ScrollBehavior) => {
+      const container = containerRef.current;
+      if (!container) return;
+      const top =
+        el.getBoundingClientRect().top -
+        container.getBoundingClientRect().top +
+        container.scrollTop;
+      // The breadcrumb only floats over a rail-capable view; elsewhere only
+      // the headings' own 16px margin applies.
+      const offset = railCapable ? HEADING_JUMP_OFFSET : 16;
+      if (behavior === 'smooth') smoothScrollTo(container, top - offset);
+      else container.scrollTo({ top: Math.max(0, top - offset), behavior });
+    },
+    [railCapable],
+  );
+  // A background-opened tab's first arrival, in the rendered view, lands on
+  // the place its link named. Spent either way; in the raw view, or when the
+  // restore yields, the tab opens as any other would.
+  landBackgroundJumpRef.current = (path, view, yielded) => {
+    const target = backgroundLinkJumpsRef.current.get(path);
+    if (!target) return false;
+    backgroundLinkJumpsRef.current.delete(path);
+    if (yielded || view !== 'rendered') return false;
+    const blocks = getViewerBlocks();
+    if (!blocks) return false;
+    const el = findLinkJumpBlock(
+      blocks,
+      target,
+      rawMarkdownRef.current ?? '',
+      cleanMarkdownRef.current,
+    );
+    // A block with no box (inside a closed <details>) is nowhere to land.
+    if (!el || el.getClientRects().length === 0) return false;
+    scrollRenderedToBlock(el, 'instant');
+    return true;
+  };
 
   const handleHeadingNavigate = useCallback(
     (id: string) => {
+      recordNavJump();
       cancelAnimationFrame(scrollSpyRafRef.current);
       spyDisabledRef.current = true;
       setActiveHeadingId(id);
@@ -2699,22 +3651,130 @@ export default function App() {
         return;
       }
 
-      const container = containerRef.current;
-      const el = container?.querySelector(`#${CSS.escape(id)}`);
-      if (!container || !el) return;
-      // Land the heading below the floating section breadcrumb rather than
-      // under it: the pill covers the top of the document once scrolled.
-      const top =
-        el.getBoundingClientRect().top -
-        container.getBoundingClientRect().top +
-        container.scrollTop;
-      // The breadcrumb only floats over a rail-capable view; elsewhere only
-      // the headings' own 16px margin applies.
-      const offset = railCapable ? HEADING_JUMP_OFFSET : 16;
-      container.scrollTo({ top: Math.max(0, top - offset), behavior: 'smooth' });
+      const el = containerRef.current?.querySelector(`#${CSS.escape(id)}`);
+      if (el) scrollRenderedToBlock(el, 'smooth');
     },
-    [setActiveHeadingId, viewMode, railCapable, scrollSpyRafRef, spyDisabledRef],
+    [
+      setActiveHeadingId,
+      viewMode,
+      scrollRenderedToBlock,
+      scrollSpyRafRef,
+      spyDisabledRef,
+      recordNavJump,
+    ],
   );
+
+  // A link to a Markdown file opens it in a tab and, when the link names a
+  // line (`notes.md:120`, `#L120`) or a heading (`#setup`), lands there once
+  // the file is on screen.
+  const [pendingLinkJumpToken, setPendingLinkJumpToken] = useState(0);
+  const handleLocalLinkClick = useCallback(
+    (path: string, target: LocalLinkTarget) => {
+      recordNavJump();
+      // Any link click replaces a jump still waiting from an earlier one, a
+      // Back or Forward still on its way, and a place a background open of
+      // this file was keeping for its first visit.
+      pendingLinkJumpRef.current = null;
+      backgroundLinkJumpsRef.current.delete(path);
+      cancelPendingNav();
+      if (target.line !== undefined || target.fragment) {
+        pendingLinkJumpRef.current = {
+          file: path,
+          target,
+          // Within the document the reader watches it move; arriving in
+          // another, an animated scroll from the top would only delay them.
+          behavior: path === activeFilePath ? 'smooth' : 'instant',
+          until: Date.now() + PENDING_LINK_JUMP_MS,
+        };
+        setPendingLinkJumpToken((n) => n + 1);
+      }
+      openTab(path);
+    },
+    [activeFilePath, openTab, recordNavJump, cancelPendingNav],
+  );
+  // A middle click or Cmd/Ctrl-click on a link into the document on screen
+  // (`#setup`, or this file by name): there is no tab to open behind this one,
+  // and the gesture asks to keep the reader's place, so nothing moves and no
+  // jump is recorded. The toast says why and how to go there.
+  const handleSameDocumentLinkInBackground = useCallback(
+    () => showToast('That link points to this document. Click it to go there.', 'info'),
+    [showToast],
+  );
+  // The same link opened in a tab behind this one (a middle click, Cmd/Ctrl-
+  // click), as a browser would: the reader stays where they are, so it is no
+  // jump for Back. A new tab starts at the place the link names. A tab already
+  // open keeps the reader's own place in it.
+  const handleLocalLinkOpenInBackground = useCallback(
+    (path: string, target: LocalLinkTarget) => {
+      if (path === activeFilePath) {
+        handleSameDocumentLinkInBackground();
+        return;
+      }
+      const alreadyOpen = tabs.some((t) => t.filePath === path);
+      if (!alreadyOpen && (target.line !== undefined || target.fragment)) {
+        backgroundLinkJumpsRef.current.set(path, target);
+      }
+      void openTabInBackground(path);
+    },
+    [activeFilePath, handleSameDocumentLinkInBackground, openTabInBackground, tabs],
+  );
+  // A link to a place in the document itself (`#setup`) lands as a link to
+  // the file would: below the breadcrumb, by the same heading match. One that
+  // match cannot find (a raw-HTML `<a name>` anchor) is scrolled to by the
+  // shared handler instead.
+  const handleFragmentLinkClick = useCallback(
+    (fragment: string): boolean => {
+      const blocks = getViewerBlocks();
+      if (!activeFilePath || !blocks) return false;
+      const el = fragment
+        ? findLinkJumpBlock(
+            blocks,
+            { fragment },
+            rawMarkdownRef.current ?? '',
+            cleanMarkdownRef.current,
+          )
+        : null;
+      if (!el || el.getClientRects().length === 0) {
+        // Left to the shared handler, which scrolls to it as the browser
+        // would (a name anchor, a heading in a closed <details>, the top):
+        // still a jump to come Back from, when it goes somewhere.
+        if (findFragmentTarget(blocks, fragment) || isTopFragment(fragment)) recordNavJump();
+        return false;
+      }
+      handleLocalLinkClick(activeFilePath, { fragment });
+      return true;
+    },
+    [activeFilePath, getViewerBlocks, handleLocalLinkClick, recordNavJump],
+  );
+  useEffect(() => {
+    const pending = pendingLinkJumpRef.current;
+    if (!pending) return;
+    if (Date.now() > pending.until) {
+      pendingLinkJumpRef.current = null;
+      return;
+    }
+    if (activeFilePath !== pending.file) {
+      // The reader went elsewhere after the file opened: the jump is theirs
+      // no longer, and the file's next visit restores as any other.
+      if (pending.arrived) pendingLinkJumpRef.current = null;
+      return;
+    }
+    pending.arrived = true;
+    // Wait for the body, and for the rendered view: a link clicked in the
+    // diff opens a tab whose first commit may still show the diff.
+    if (!activeBodyShown || readingView !== 'rendered') return;
+    const el = resolveLinkJump();
+    pendingLinkJumpRef.current = null;
+    if (el) scrollRenderedToBlock(el, pending.behavior);
+  }, [
+    pendingLinkJumpToken,
+    activeFilePath,
+    activeBodyShown,
+    readingView,
+    html,
+    resolveLinkJump,
+    scrollRenderedToBlock,
+  ]);
 
   const breadcrumbChain = useMemo(
     () => headingChain(tocHeadings, activeHeadingId),
@@ -2729,13 +3789,31 @@ export default function App() {
       setActiveCommentId(null);
       setDiffEnabled(false);
       setDiffPending(false);
-      // The selection is cleared by useCommentDrafts, which first sets aside
-      // any draft written on it.
+      // The selection is cleared by useCommentDrafts, and the draft session
+      // keeps any draft written on it.
       // The viewer's menu holds a SelectionInfo captured in the document being
       // left. Its items would anchor into the one arriving.
       closeViewerMenu();
     }
   }, [activeFilePath, setDiffEnabled, setActiveCommentId, closeViewerMenu]);
+
+  // Unsent replies and edits on comment cards, per file (#213). After the
+  // effect above, so the card whose editor comes back is selected again
+  // after a tab switch has cleared the selection. With no surface showing
+  // (the drawer closed by the switch, the raw view), one opens to hold it.
+  const {
+    api: cardDraftsApi,
+    setAside: setAsideCardDrafts,
+    discardSetAside: discardSetAsideCardDraft,
+  } = useCardDrafts({
+    file: firstLoadInProgress || (error !== null && !rawMarkdown) ? null : activeFilePath,
+    comments,
+    requestedEditor,
+    onEditorBack: (commentId, reveal) => {
+      setActiveCommentId(commentId);
+      if (reveal && !commentsSurfaceVisible) ensureCommentSurface(commentId);
+    },
+  });
 
   // IDs of the replies present in newContent but not in oldContent. Kept
   // separate from the two things done with them (marking unread, stamping a
@@ -2807,6 +3885,9 @@ export default function App() {
       opts: { priorLoaded: boolean; arrivingReplyIds?: ReadonlySet<string> },
     ): { content: string; arrivingReplyIds: ReadonlySet<string> } => {
       if (!opts.priorLoaded) return { content, arrivingReplyIds: NO_REPLY_IDS };
+      // Agent replies and questions notify from here, the one place all
+      // external content passes with a loaded prior to compare against.
+      reportAgentFileChange(path, priorContent, content);
       const arrivingReplyIds = opts.arrivingReplyIds ?? findArrivingReplies(priorContent, content);
       markRepliesUnread(path, arrivingReplyIds);
       return {
@@ -2814,7 +3895,7 @@ export default function App() {
         arrivingReplyIds,
       };
     },
-    [correctReplyTimestamps, findArrivingReplies, markRepliesUnread],
+    [correctReplyTimestamps, findArrivingReplies, markRepliesUnread, reportAgentFileChange],
   );
 
   // Reload fetches on its own inside useTabs, so it reaches the sequence above
@@ -2849,9 +3930,16 @@ export default function App() {
     );
   }, [activeCommentId, activeFilePath, comments, markRepliesRead]);
 
+  // How many external changes each path has taken in, so a catch-up read
+  // that answers after a newer change from the watcher can tell it is stale.
+  const externalChangeSeqRef = useRef(new Map<string, number>());
+  const bumpExternalChangeSeq = (path: string) =>
+    externalChangeSeqRef.current.set(path, (externalChangeSeqRef.current.get(path) ?? 0) + 1);
+
   // File watcher — live reload from server SSE (Feature 8: detect status transitions)
   const onExternalChange = useCallback(
     (content: string, mtime: number | undefined, path: string) => {
+      bumpExternalChangeSeq(path);
       // The event names the file it was raised for, which is not necessarily
       // the active tab by the time it lands: the callback is re-pointed on
       // every render while the EventSource is only closed in an effect
@@ -2864,8 +3952,12 @@ export default function App() {
       if (!isActiveTab && !snapshot) return;
       // Once the event turns out to belong to a tab the reader has moved off,
       // it gets the background handler's rules: never overwrite unsaved local
-      // edits, in memory or (via the debounced save below) on disk.
-      if (!isActiveTab && snapshot?.dirty === true) return;
+      // edits, in memory or (via the debounced save below) on disk. An agent's
+      // reply still notifies (#244): detection only reads.
+      if (!isActiveTab && snapshot?.dirty === true) {
+        if (!snapshot.isLoading) reportAgentFileChange(path, snapshot.rawMarkdown, content);
+        return;
+      }
       // The active tab's live content lives in the ref, which is ahead of the
       // snapshot; a background tab has only its snapshot. Either way, content
       // that hasn't loaded yet is not a baseline to diff against.
@@ -2974,6 +4066,7 @@ export default function App() {
       applyExternalContent,
       closeViewerMenu,
       getTabSnapshot,
+      reportAgentFileChange,
       scheduleBackfillWrite,
       setDiffEnabled,
       showToast,
@@ -2986,7 +4079,42 @@ export default function App() {
   const onExternalChangeRef = useRef(onExternalChange);
   onExternalChangeRef.current = onExternalChange;
 
-  useFileWatcher({ filePath: activeFilePath, onExternalChange });
+  // With agent notifications on, the watchers stay connected while the window
+  // is hidden: that is when the agent's replies need noticing. The connection
+  // limit they otherwise close for is a browser's, across its tabs; the
+  // desktop app has one window.
+  // Reads the file after the watcher comes back from a dropped connection,
+  // which the server only answers with "connected".
+  // A tab with unsaved edits keeps them: only an agent's reply is noted.
+  // `isCurrent` turns false once the watcher moved on (a tab switch) or a
+  // newer change arrived, so an older read never lands over it.
+  const onWatcherReconnect = useCallback(
+    (path: string, isCurrent: () => boolean) => {
+      // A focus catch-up that answered first has newer text than this read.
+      const seq = externalChangeSeqRef.current.get(path) ?? 0;
+      // After this tab's own writes land, for the reason given at readSettled.
+      readSettled(path)
+        .then((read) => (read?.res.ok ? read.data : null))
+        .then((data) => {
+          if (typeof data?.content !== 'string' || !isCurrent()) return;
+          if ((externalChangeSeqRef.current.get(path) ?? 0) !== seq) return;
+          if (data.content === rawMarkdownRef.current) return;
+          if (getTabSnapshot(path)?.dirty === true) {
+            reportAgentFileChange(path, rawMarkdownRef.current, data.content);
+            return;
+          }
+          onExternalChangeRef.current(data.content, data.mtime, path);
+        })
+        .catch(() => {});
+    },
+    [getTabSnapshot, reportAgentFileChange, readSettled],
+  );
+  useFileWatcher({
+    filePath: activeFilePath,
+    onExternalChange,
+    onReconnect: onWatcherReconnect,
+    keepWhileHidden: agentNotificationsOn,
+  });
 
   // Watch background tabs for external changes so they stay fresh during handoff.
   // The active tab is handled by useFileWatcher above; this covers the rest.
@@ -2996,8 +4124,9 @@ export default function App() {
     .filter((p) => p && p !== activeFilePath)
     .join('\0');
 
+  const watchBackgroundTabs = pageVisible || agentNotificationsOn;
   useEffect(() => {
-    if (!pageVisible) return;
+    if (!watchBackgroundTabs) return;
     const paths = backgroundPathsKey ? backgroundPathsKey.split('\0') : [];
     if (paths.length === 0) return;
 
@@ -3007,53 +4136,165 @@ export default function App() {
     // to the same server don't exhaust the limit.
     const params = paths.map((p) => `path=${encodeURIComponent(p)}`).join('&');
     const es = new EventSource(`/api/watch?${params}`);
+    const applyChange = (content: string, path: string, mtime: number | undefined) => {
+      bumpExternalChangeSeq(path);
+      const snapshot = getTabSnapshot(path);
+      // Skip dirty background tabs. The user has unsaved local edits we'd
+      // otherwise overwrite (in memory AND on disk via the backfill write
+      // below). They should resolve the conflict by switching to the tab and
+      // reloading explicitly. An agent's reply still notifies (#244):
+      // detection only reads.
+      if (snapshot?.dirty === true) {
+        if (!snapshot.isLoading) reportAgentFileChange(path, snapshot.rawMarkdown, content);
+        return;
+      }
+      if (!snapshot) return;
+      // Same sequence the active-tab handler runs (stamp the arriving
+      // replies, mark them unread), minus the toast, since background tabs
+      // aren't visible. The background case is the one that matters most: a
+      // handoff answered on a tab the reader isn't looking at, where the
+      // unread mark is the only thing that survives until they switch to it.
+      const { content: nextContent } = applyExternalContent(
+        path,
+        snapshot.rawMarkdown,
+        content,
+        mtime,
+        { priorLoaded: !snapshot.isLoading },
+      );
+      updateTab(path, {
+        rawMarkdown: nextContent,
+        ...(mtime != null ? { mtime } : {}),
+      });
+      if (nextContent !== content) {
+        scheduleBackfillWrite(path, nextContent, mtime);
+      }
+    };
+    const changesByPath = new Map<string, number>();
     es.addEventListener('change', (e) => {
+      let event: { content: string; path: string; mtime?: number };
       try {
-        const { content, path, mtime } = JSON.parse(e.data);
-        const snapshot = getTabSnapshot(path);
-        // Skip dirty background tabs entirely. The user has unsaved local
-        // edits we'd otherwise overwrite (in memory AND on disk via the
-        // backfill write below). They should resolve the conflict by switching
-        // to the tab and reloading explicitly.
-        if (snapshot?.dirty === true) return;
-        if (!snapshot) return;
-        // Same sequence the active-tab handler runs (stamp the arriving
-        // replies, mark them unread), minus the toast, since background tabs
-        // aren't visible. The background case is the one that matters most: a
-        // handoff answered on a tab the reader isn't looking at, where the
-        // unread mark is the only thing that survives until they switch to it.
-        const { content: nextContent } = applyExternalContent(
-          path,
-          snapshot.rawMarkdown,
-          content,
-          mtime,
-          { priorLoaded: !snapshot.isLoading },
-        );
-        updateTab(path, {
-          rawMarkdown: nextContent,
-          ...(mtime != null ? { mtime } : {}),
-        });
-        if (nextContent !== content) {
-          scheduleBackfillWrite(path, nextContent, mtime);
-        }
+        event = JSON.parse(e.data);
+      } catch {
+        return; // a malformed event
+      }
+      if (typeof event?.content !== 'string' || typeof event.path !== 'string') return;
+      changesByPath.set(event.path, (changesByPath.get(event.path) ?? 0) + 1);
+      // Kept apart from the parse, so a failure applying the change is
+      // reported instead of passing for a malformed event.
+      try {
+        applyChange(event.content, event.path, event.mtime);
+      } catch (err) {
+        console.error('[file watcher] applying an external change failed:', err);
+      }
+    });
+    // A dropped connection reconnects by itself, but the server only says
+    // "connected": a change made in the gap would never arrive. Each path
+    // that comes back after an error is read once.
+    // A read is dropped once a newer change for its path arrived, or the
+    // connection closed, so an older read never lands over newer content.
+    let missed = new Set<string>();
+    let closed = false;
+    es.onerror = () => {
+      missed = new Set(paths);
+    };
+    es.addEventListener('connected', (e) => {
+      try {
+        const { path } = JSON.parse(e.data) as { path?: string };
+        if (!path || !missed.delete(path)) return;
+        const seen = changesByPath.get(path) ?? 0;
+        const seq = externalChangeSeqRef.current.get(path) ?? 0;
+        fetch(`/api/file?path=${encodeURIComponent(path)}`)
+          .then((res) => (res.ok ? res.json() : null))
+          .then((data: { content?: string; mtime?: number } | null) => {
+            if (closed || (changesByPath.get(path) ?? 0) !== seen) return;
+            if ((externalChangeSeqRef.current.get(path) ?? 0) !== seq) return;
+            if (typeof data?.content === 'string') applyChange(data.content, path, data.mtime);
+          })
+          .catch(() => {});
       } catch {
         // ignore malformed events
       }
     });
 
-    return () => es.close();
+    return () => {
+      closed = true;
+      es.close();
+    };
   }, [
     applyExternalContent,
     backgroundPathsKey,
     getTabSnapshot,
-    pageVisible,
+    reportAgentFileChange,
+    watchBackgroundTabs,
     scheduleBackfillWrite,
     updateTab,
   ]);
 
-  // When the browser tab becomes visible again, fetch the active file and
-  // route through onExternalChange so the user gets toast/blue-dot notifications
-  // for changes that happened while SSE was disconnected.
+  /**
+   * Reads the active file and takes in whatever changed on disk, the way a
+   * watcher event would. The watcher can miss a change without anyone
+   * noticing (its connection closed while the page was hidden, or it went
+   * deaf), so the page also checks at the moments the reader comes back to
+   * it: the page becoming visible, and the window gaining focus. The second
+   * matters in the desktop app, where the connection stays open while the
+   * window is hidden and the hand-off flow is "paste into the terminal, come
+   * back". The read also lets the server repair a watcher that lost the file.
+   *
+   * One read at a time: a newer one aborts the older, so coming back to a
+   * hidden window (visible, then focused) reads once. Returns the controller,
+   * so a caller can abort the read when it moves on. `reloadOnError` falls
+   * back to a reload when the read fails; only the return from hidden asks
+   * for it, so a server that is down does not reload on every click.
+   */
+  const catchUpRef = useRef<AbortController | null>(null);
+  const catchUpWithDisk = useCallback(
+    (
+      path: string,
+      { reloadOnError = false }: { reloadOnError?: boolean } = {},
+    ): AbortController => {
+      catchUpRef.current?.abort();
+      const controller = new AbortController();
+      catchUpRef.current = controller;
+      // Right after an agent's reply came in, the tab holds it stamped while
+      // the file does not yet: nothing to catch up on, and a read would
+      // put the unstamped text back.
+      if (backfillBusy(path)) return controller;
+      const seq = externalChangeSeqRef.current.get(path) ?? 0;
+      // Read once this tab's own writes to the file have landed (#270): read
+      // while one is out, the old text would come back with the old mtime,
+      // the write's answer would move the mtime forward, and the next comment
+      // would save over the write.
+      readSettled(path, { signal: controller.signal })
+        .then((read) => (read?.res.ok ? read.data : null))
+        .then((data) => {
+          if (controller.signal.aborted || typeof data?.content !== 'string') return;
+          // A change that reached the tab while this read was out is newer
+          // than what the read saw.
+          if ((externalChangeSeqRef.current.get(path) ?? 0) !== seq) return;
+          if (backfillBusy(path)) return;
+          if (data.content === rawMarkdownRef.current) return;
+          // Edits this tab could not save stay until the reader reloads on
+          // purpose: replacing them here would clear the failure a hand-off
+          // checks for. An agent's reply in the file still notifies.
+          if (getTabSnapshot(path)?.dirty === true) {
+            reportAgentFileChange(path, rawMarkdownRef.current, data.content);
+            return;
+          }
+          onExternalChangeRef.current(data.content, data.mtime, path);
+        })
+        .catch((err) => {
+          if (err instanceof DOMException && err.name === 'AbortError') return;
+          // Network error: fall back to a silent reload, unless that would
+          // replace edits the tab could not save.
+          if (reloadOnError && getTabSnapshot(path)?.dirty !== true) reloadFile();
+        });
+      return controller;
+    },
+    [readSettled, getTabSnapshot, reportAgentFileChange, reloadFile],
+  );
+
+  // When the browser tab becomes visible again, catch up on what changed
+  // while SSE was disconnected; the toast and unread marks come with it.
   const wasHiddenRef = useRef(false);
   useEffect(() => {
     if (!pageVisible) {
@@ -3062,25 +4303,25 @@ export default function App() {
     }
     if (wasHiddenRef.current && activeFilePath) {
       wasHiddenRef.current = false;
-      const controller = new AbortController();
-      fetch(`/api/file?path=${encodeURIComponent(activeFilePath)}`, {
-        signal: controller.signal,
-      })
-        .then((res) => (res.ok ? res.json() : null))
-        .then((data: { content?: string; mtime?: number } | null) => {
-          if (!data?.content) return;
-          if (data.content !== rawMarkdownRef.current) {
-            onExternalChangeRef.current(data.content, data.mtime, activeFilePath);
-          }
-        })
-        .catch((err) => {
-          if (err instanceof DOMException && err.name === 'AbortError') return;
-          // Network error — fall back to silent reload
-          reloadFile();
-        });
+      const controller = catchUpWithDisk(activeFilePath, { reloadOnError: true });
       return () => controller.abort();
     }
-  }, [pageVisible, activeFilePath, reloadFile]);
+  }, [pageVisible, activeFilePath, catchUpWithDisk]);
+
+  // And when the window gains focus.
+  useEffect(() => {
+    if (!activeFilePath) return;
+    let inFlight: AbortController | null = null;
+    const onFocus = () => {
+      if (document.visibilityState !== 'visible') return;
+      inFlight = catchUpWithDisk(activeFilePath);
+    };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      inFlight?.abort();
+    };
+  }, [activeFilePath, catchUpWithDisk]);
 
   // Fetch the server's homeDir on mount so the trust prompt can show paths
   // in tilde-shortened form. Independent of the initial-file effect below
@@ -3101,22 +4342,30 @@ export default function App() {
     };
   }, []);
 
-  // Open files referenced by ?review=<sessionId> in URL on first load.
-  // The session itself is discovered via useReviewSession's poll; this
-  // effect just makes sure the relevant tabs are open, activating the one the
-  // reader had open before a reload (the first file on a first visit).
+  // Open the tabs referenced by a review session, activating the one the
+  // reader had open before a reload (the first file on a first visit). Shared
+  // by the ?review boot effect below and the desktop shell's __mdrOpenTarget
+  // hook. The session itself is discovered via useReviewSession's poll either
+  // way; this just makes sure the relevant tabs are open. Only the boot open
+  // (`boot`) marks the URL's review as opened and ends the boot wait: a review
+  // the shell opens later is not the one in the URL.
   const reviewTabsOpenedRef = useRef(false);
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const reviewId = params.get('review');
-    if (!reviewId) return;
-    let cancelled = false;
-    (async () => {
+  // The URL review's files as the boot open fetched them, so its active tab
+  // can be remembered before the first sessions poll answers.
+  const bootReviewFilesRef = useRef<readonly string[]>([]);
+  const openReviewSessionTabs = useCallback(
+    async (
+      reviewId: string,
+      {
+        boot = false,
+        isCancelled = () => false,
+      }: { boot?: boolean; isCancelled?: () => boolean } = {},
+    ) => {
       try {
-        const res = await fetch(`/api/review-sessions/${reviewId}`);
+        const res = await fetch(`/api/review-sessions/${encodeURIComponent(reviewId)}`);
         if (!res.ok) return;
         const session = (await res.json()) as { filePaths: string[] };
-        if (cancelled) return;
+        if (isCancelled()) return;
         // Same shape as the session restore above: the target opens via
         // openTab (which activates it) at its own position, and background
         // opens never steal activation, so both the order and the active tab are kept.
@@ -3128,7 +4377,10 @@ export default function App() {
             openTabInBackground(path);
           }
         }
-        reviewTabsOpenedRef.current = true;
+        if (boot) {
+          bootReviewFilesRef.current = session.filePaths;
+          reviewTabsOpenedRef.current = true;
+        }
         // The explorer starts beside the document that opens, which a reload
         // can make a file other than the first.
         if (activeTarget) {
@@ -3138,22 +4390,43 @@ export default function App() {
       } catch {
         /* ignore */
       } finally {
-        if (!cancelled) setReviewTargetKnown(true);
+        if (boot && !isCancelled()) setReviewTargetKnown(true);
       }
-    })();
+    },
+    [openTab, openTabInBackground, setExplorerDir],
+  );
+
+  // Open files referenced by ?review=<sessionId> in URL on first load.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const reviewId = params.get('review');
+    if (!reviewId) return;
+    let cancelled = false;
+    void openReviewSessionTabs(reviewId, { boot: true, isCancelled: () => cancelled });
     return () => {
       cancelled = true;
     };
-  }, [openTab, openTabInBackground]);
+  }, [openReviewSessionTabs]);
 
   // Remember the active document for a reload of this review. Only once the
   // review's own tabs are open: until then activeFilePath can be a file the
-  // CLI or config opened, which would overwrite the reader's choice.
+  // CLI or config opened, which would overwrite the reader's choice. And only
+  // a document of this review: a file opened beside it (another review the
+  // desktop app opened in place, say) would replace the reader's choice with
+  // one a reload ignores.
   useEffect(() => {
     if (!activeFilePath || !reviewTabsOpenedRef.current) return;
     const reviewId = new URLSearchParams(window.location.search).get('review');
-    if (reviewId) saveActiveTab(reviewId, activeFilePath);
-  }, [activeFilePath]);
+    if (!reviewId) return;
+    // The polled session also knows files added to the review since boot.
+    const session = reviewSessions.find((s) => s.id === reviewId);
+    if (
+      bootReviewFilesRef.current.includes(activeFilePath) ||
+      session?.filePaths.includes(activeFilePath)
+    ) {
+      saveActiveTab(reviewId, activeFilePath);
+    }
+  }, [activeFilePath, reviewSessions]);
 
   // Load initial file/dir from URL params, CLI arg, or restored session
   const initialLoadRef = useRef(false);
@@ -3172,14 +4445,14 @@ export default function App() {
       const parent = getParentDir(urlFile);
       if (parent) setExplorerDir(parent);
       setInitialTargetKnown(true);
-      window.history.replaceState({}, '', window.location.pathname);
+      replaceAppUrl(window.location.pathname);
       return;
     }
     if (urlDir) {
       setExplorerDir(urlDir);
       setExplorerVisible(true);
       setInitialTargetKnown(true);
-      window.history.replaceState({}, '', window.location.pathname);
+      replaceAppUrl(window.location.pathname);
       return;
     }
     if (savedSession && savedSession.openTabs.length > 0) {
@@ -3207,17 +4480,242 @@ export default function App() {
       })
       .catch(() => {})
       .finally(() => setInitialTargetKnown(true));
-  }, [openTab, addRecentFile, setExplorerVisible, savedSession]);
+  }, [openTab, addRecentFile, setExplorerVisible, savedSession, setExplorerDir]);
+
+  // Opening a file is a jump for Back, wherever the reader asked for it (the
+  // file opener, recent files, the explorer, `mdr foo.md`, an mdr:// link);
+  // not a click on a tab already open, nor a tab an agent adds.
+  const recordFileOpen = useCallback((path: string) => {
+    if (path !== activeFilePathRef.current) recordNavJumpRef.current();
+  }, []);
 
   const handleOpenFile = useCallback(
     (path: string) => {
       if (path.trim()) {
+        recordFileOpen(path.trim());
         openTab(path.trim());
         addRecentFile(path.trim());
       }
     },
-    [openTab, addRecentFile],
+    [openTab, addRecentFile, recordFileOpen],
   );
+
+  // A thread to focus once its file is the active tab and parsed: a desktop
+  // notification click opens the file and names the thread (#244). Dropped
+  // after PENDING_THREAD_MS (a file that never loads, a comment since gone),
+  // so it can never fire later out of nowhere.
+  const pendingThreadRef = useRef<{ file: string; commentId: string; until: number } | null>(null);
+  const [pendingThreadToken, setPendingThreadToken] = useState(0);
+  useEffect(() => {
+    const pending = pendingThreadRef.current;
+    if (!pending) return;
+    if (Date.now() > pending.until) {
+      pendingThreadRef.current = null;
+      return;
+    }
+    if (activeFilePath !== pending.file) return;
+    if (!comments.some((c) => c.id === pending.commentId)) return;
+    pendingThreadRef.current = null;
+    requestCommentFocus(pending.commentId);
+  }, [pendingThreadToken, activeFilePath, comments, requestCommentFocus]);
+
+  // The desktop shell's open entry point: it evals a call to this instead of
+  // navigating, so an `mdr foo.md` while the app is open adds a tab in place,
+  // with no reload and the open tabs kept. A file open mirrors the ?file boot
+  // path (the explorer moves to the file's folder); a folder open shows that
+  // folder in the explorer, switching to it and leaving focus mode.
+  useEffect(() => {
+    const openTarget: NonNullable<typeof window.__mdrOpenTarget> = (target) => {
+      if ('file' in target) {
+        recordFileOpen(target.file);
+        openTab(target.file);
+        addRecentFile(target.file);
+        const parent = getParentDir(target.file);
+        if (parent) setExplorerDir(parent);
+        // A click on an agent notification names the thread too (#244).
+        if (target.commentId) {
+          pendingThreadRef.current = {
+            file: target.file,
+            commentId: target.commentId,
+            until: Date.now() + PENDING_THREAD_MS,
+          };
+          setPendingThreadToken((n) => n + 1);
+        }
+      } else if ('files' in target) {
+        // Files dropped on the desktop app's window, in the order dropped:
+        // all open as tabs, the first one active (background opens never
+        // take activation), and the explorer moves beside it.
+        const [first, ...rest] = target.files;
+        if (!first) return;
+        recordFileOpen(first);
+        openTab(first);
+        for (const path of rest) void openTabInBackground(path);
+        // One update, the active first file newest.
+        addRecentFiles(target.files);
+        const parent = getParentDir(first);
+        if (parent) setExplorerDir(parent);
+      } else if ('dir' in target) {
+        revealDirInExplorer(target.dir);
+      } else {
+        void openReviewSessionTabs(target.review);
+      }
+    };
+    // Tells the shell this page takes { files }; a shell newer than the page
+    // opens them one { file } at a time instead.
+    window.__mdrOpenTarget = Object.assign(openTarget, { acceptsFiles: true as const });
+    return () => {
+      delete window.__mdrOpenTarget;
+    };
+  }, [
+    openTab,
+    openTabInBackground,
+    addRecentFile,
+    addRecentFiles,
+    setExplorerDir,
+    revealDirInExplorer,
+    openReviewSessionTabs,
+    recordFileOpen,
+  ]);
+
+  // What is on top of the document when a desktop shell shortcut arrives.
+  // Read through a ref so the window hooks below need not re-register on
+  // every overlay change. The rail's and the list's own confirm dialogs, and
+  // menus App does not own, are found in the DOM, as the Escape guard does.
+  const shellOverlayStateRef = useRef<() => ShellOverlayState | null>(() => null);
+  shellOverlayStateRef.current = () => ({
+    confirmOpen:
+      pendingClose !== null ||
+      confirmDeleteAll ||
+      document.querySelector('[role="alertdialog"]') !== null,
+    mermaidFullscreenOpen: mermaidFullscreen.isOpen,
+    activeModal,
+    drawerOpen,
+    contextMenuOpen:
+      viewerCtxMenu.isOpen || explorerCtxMenu.isOpen || tabCtxMenu.isOpen || sidebarCtxMenu.isOpen,
+    popupOpen:
+      document.querySelector(
+        '[role="menu"], [data-review-popover], [data-testid="tab-list-menu"]',
+      ) !== null,
+    commentPopoverOpen: document.querySelector('[data-comment-popover]') !== null,
+  });
+  const shellOverlayActionRef = useRef<() => ShellOverlayAction>(() => null);
+  shellOverlayActionRef.current = () => {
+    const state = shellOverlayStateRef.current();
+    return state ? shellOverlayAction(state) : null;
+  };
+  const mermaidFullscreenClose = mermaidFullscreen.close;
+  const closeShellOverlay = useCallback(
+    (action: Exclude<ShellOverlayAction, null>) => {
+      switch (action) {
+        case 'blocked':
+          return;
+        case 'close-mermaid':
+          mermaidFullscreenClose();
+          return;
+        case 'close-modal':
+          setActiveModal(null);
+          return;
+        case 'close-comment-popover':
+          setPopoverCommentId(null);
+          return;
+        case 'close-drawer':
+          setDrawerOpen(false);
+          return;
+        case 'close-context-menu':
+          closeViewerMenu();
+          closeExplorerMenu();
+          closeTabMenu();
+          closeSidebarMenu();
+          return;
+        case 'dismiss-popup':
+          // Menus App does not own close through useDismiss, which listens
+          // for this; nothing else sees it.
+          window.dispatchEvent(new Event(DISMISS_POPUPS_EVENT));
+          return;
+      }
+    },
+    [
+      mermaidFullscreenClose,
+      setActiveModal,
+      closeViewerMenu,
+      closeExplorerMenu,
+      closeTabMenu,
+      closeSidebarMenu,
+    ],
+  );
+
+  // Closes every overlay but a confirm dialog, for the shell's New Tab and
+  // Reopen Closed Tab, which bring a document forward: a menu opened over the
+  // drawer and the drawer both go. Returns false when a confirm dialog is up,
+  // which they wait for. Read once: the closes below land on the next render.
+  const clearOverlaysForShell = useCallback((): boolean => {
+    const state = shellOverlayStateRef.current();
+    if (!state) return true;
+    if (shellOverlayAction(state) === 'blocked') return false;
+    if (state.mermaidFullscreenOpen || state.activeModal === 'mermaidFullscreen') {
+      closeShellOverlay('close-mermaid');
+    }
+    if (state.activeModal !== null && state.activeModal !== 'search') {
+      closeShellOverlay('close-modal');
+    }
+    if (state.contextMenuOpen) closeShellOverlay('close-context-menu');
+    if (state.popupOpen) closeShellOverlay('dismiss-popup');
+    if (state.commentPopoverOpen) closeShellOverlay('close-comment-popover');
+    if (state.drawerOpen) closeShellOverlay('close-drawer');
+    return true;
+  }, [closeShellOverlay]);
+
+  // The desktop shell's New Tab (Cmd+T, Ctrl+T): the tab strip's "+", which
+  // opens the file picker. Browsers keep the key for their own tabs, so only
+  // the shell calls this. A confirm dialog waits for its answer first; any
+  // other overlay closes, so nothing is left open behind the picker (a modal
+  // the picker replaces anyway).
+  useEffect(() => {
+    window.__mdrNewTab = () => {
+      if (!clearOverlaysForShell()) return;
+      openFilePicker();
+    };
+    return () => {
+      delete window.__mdrNewTab;
+    };
+  }, [openFilePicker, clearOverlaysForShell]);
+
+  // The desktop shell's Close Tab (Cmd+W, Ctrl+W): browsers keep that key for
+  // their own tabs, so only the shell calls this. With an overlay open it
+  // closes the overlay, not the document behind it, and leaves a confirm
+  // dialog alone (shellOverlayAction).
+  useEffect(() => {
+    window.__mdrCloseActiveTab = () => {
+      const action = shellOverlayActionRef.current();
+      if (action !== null) {
+        closeShellOverlay(action);
+        return true;
+      }
+      if (!activeFilePath) return false;
+      closeTab(activeFilePath);
+      return true;
+    };
+    return () => {
+      delete window.__mdrCloseActiveTab;
+    };
+  }, [activeFilePath, closeTab, closeShellOverlay]);
+
+  // The desktop shell's Reopen Closed Tab (Cmd+Shift+T), which browsers also
+  // keep for their own tabs. The palette and the tab menu reach it in a browser.
+  // Like New Tab, it waits for a confirm dialog (returning false, so the shell
+  // does nothing) and closes any other overlay before the tab comes back.
+  useEffect(() => {
+    window.__mdrReopenClosedTab = () => {
+      // Nothing to reopen is a no-op: the overlays stay as they are. Read
+      // live, since a Cmd+W just before can land before this hook re-renders.
+      if (!hasClosedTab()) return false;
+      if (!clearOverlaysForShell()) return false;
+      return reopenClosedTab();
+    };
+    return () => {
+      delete window.__mdrReopenClosedTab;
+    };
+  }, [hasClosedTab, reopenClosedTab, clearOverlaysForShell]);
 
   const revealInFinder = useCallback(
     (path: string) => {
@@ -3227,7 +4725,11 @@ export default function App() {
         body: JSON.stringify({ path }),
       })
         .then((r) => {
-          if (!r.ok) showToast('Could not reveal file', 'error');
+          if (r.status === 404) {
+            showToast(`Could not find ${getPathBasename(path) || path}`, 'error');
+          } else if (!r.ok) {
+            showToast('Could not reveal file', 'error');
+          }
         })
         .catch(() => {
           showToast('Could not reveal file', 'error');
@@ -3236,12 +4738,52 @@ export default function App() {
     [showToast],
   );
 
+  // The desktop app's View, Go, File and Help menus and its tab keys
+  // (Ctrl+Tab, Cmd+1 to Cmd+9). The keys core already binds (Cmd+B and the
+  // rest) reach these only when the page left them unhandled, which is only
+  // while the Mermaid fullscreen view owns the keyboard, so there they do
+  // nothing, as the key does.
+  useDesktopShellHooks({
+    mermaidFullscreenOpen: () => activeModal === 'mermaidFullscreen',
+    clearOverlays: clearOverlaysForShell,
+    tabCount: () => tabs.length,
+    activeTabIndex: () => tabs.findIndex((tab) => tab.filePath === activeFilePath),
+    switchTabByOffset,
+    selectTabAt: (index) => {
+      const tab = tabs[index];
+      if (tab) switchTab(tab.filePath);
+    },
+    toggleExplorer: toggleExplorerPane,
+    toggleOutline: toggleOutlinePane,
+    toggleComments: toggleCommentsSurface,
+    toggleFocusMode,
+    jumpToComment: (offset) => (offset > 0 ? handleJumpToNext() : handleJumpToPrev()),
+    navigate: (offset) => !navBlockedRef.current() && navigateHistory(offset),
+    openSettings,
+    showShortcuts: () => setActiveModal('shortcuts'),
+    revealActiveFile: () => {
+      if (!activeFilePath) return false;
+      revealInFinder(activeFilePath);
+      return true;
+    },
+  });
+
   const handleExplorerOpenFile = useCallback(
     (path: string) => {
+      recordFileOpen(path.trim());
       openTab(path.trim());
       addRecentFile(path.trim());
     },
-    [openTab, addRecentFile],
+    [openTab, addRecentFile, recordFileOpen],
+  );
+  // A middle click or Cmd/Ctrl-click on a file: a tab behind the one on
+  // screen, so no jump for Back.
+  const handleExplorerOpenFileInBackground = useCallback(
+    (path: string) => {
+      void openTabInBackground(path.trim());
+      addRecentFile(path.trim());
+    },
+    [openTabInBackground, addRecentFile],
   );
 
   const { handlePositions, onHandlePointerDown } = useDragHandles({
@@ -3288,23 +4830,22 @@ export default function App() {
   }, [unlockSelection]);
   const selectionPlaceableRef = useRef(selectionPlaceable);
   selectionPlaceableRef.current = selectionPlaceable;
+  const resumedDraftOpen = draftSession.initialDraft !== null;
   const canPlaceSelection = useCallback(
     (sel: SelectionInfo) =>
       // The committed selection can no longer take a comment (its file changed
       // since it was made, or it was made in the diff view): its Comment item
-      // would only open a form whose submit is refused. A draft handed back
-      // also matches by text and offset, as it always has; any other
-      // selection only by identity, so a fresh selection of the same words
-      // made after the edit keeps its Comment item.
+      // would only open a form whose submit is refused. A draft resumed into
+      // the composer also matches by text and offset, as it always has; any
+      // other selection only by identity, so a fresh selection of the same
+      // words made after the edit keeps its Comment item.
       !(
         selectionUnplaceable &&
         selection !== null &&
         (sel === selection ||
-          (restoredDraft !== null &&
-            sel.text === selection.text &&
-            sel.offset === selection.offset))
+          (resumedDraftOpen && sel.text === selection.text && sel.offset === selection.offset))
       ) && canPlaceRenderedSelection(cleanMarkdown, sel),
-    [cleanMarkdown, canPlaceRenderedSelection, selectionUnplaceable, selection, restoredDraft],
+    [cleanMarkdown, canPlaceRenderedSelection, selectionUnplaceable, selection, resumedDraftOpen],
   );
 
   // Context menu handlers
@@ -3315,6 +4856,7 @@ export default function App() {
     sidebarCtxMenuItems,
     handleViewerContextMenu,
     handleExplorerContextMenu,
+    handleOtherFileActivate,
     handleTabContextMenu,
     handleSidebarContextMenu,
   } = useContextMenuItems({
@@ -3338,17 +4880,30 @@ export default function App() {
     addRecentFile,
     revealInFinder,
     revealLabel,
+    pageIsLocal: PAGE_IS_LOCAL,
+    onCopyFailed,
     revealDirInExplorer,
     tabs,
     closeTab,
     closeOtherTabs,
     closeAllTabs,
     closeTabsToRight,
+    reopenClosedTab,
+    canReopenClosedTab,
     viewerCtxMenu,
     explorerCtxMenu,
     tabCtxMenu,
     sidebarCtxMenu,
   });
+
+  const handleLocalOtherLink = useCallback(
+    (path: string, at: { x: number; y: number }, viaKeyboard: boolean) =>
+      handleOtherFileActivate(
+        { type: 'other', path, name: getPathBasename(path) || path, x: at.x, y: at.y },
+        viaKeyboard,
+      ),
+    [handleOtherFileActivate],
+  );
 
   // The effect that closes every context menu fires when an overlay OPENS, so
   // a menu opened while one is already up (search, which leaves the document
@@ -3393,12 +4948,7 @@ export default function App() {
       // Cmd+Shift+O : Toggle outline (must come before Cmd+O)
       if (mod && e.shiftKey && e.key.toLowerCase() === 'o') {
         e.preventDefault();
-        if (explorerVisible && leftPanelView === 'outline') {
-          setExplorerVisibleGuarded(false);
-        } else {
-          setExplorerVisibleGuarded(true);
-          setLeftPanelView('outline');
-        }
+        toggleOutlinePane();
         return;
       }
 
@@ -3467,11 +5017,22 @@ export default function App() {
 
       // Cmd+Shift+[ / ] : Switch tabs (matches VS Code / Safari). Not from a
       // text field, where a switch would throw away what is being typed,
-      // except the comment form's: its draft is set aside and handed back
-      // (#196). A draft handed back takes the keyboard, so without this the
-      // shortcut would stop for good at the first tab holding one.
-      const inCommentDraft = isInput && target.closest('[data-comment-form]') !== null;
+      // except the comment form's and a comment card's reply and edit fields:
+      // their drafts are set aside and handed back (#196, #213). A draft
+      // handed back takes the keyboard, so without this the shortcut would
+      // stop for good at the first tab holding one.
+      const inCommentDraft =
+        isInput &&
+        (target.closest('[data-comment-form]') !== null ||
+          target.closest('[data-card-editor]') !== null);
       if (mod && e.shiftKey && (!isInput || inCommentDraft) && activeModal !== 'commandPalette') {
+        // With Alt too, the same keys move the tab instead of leaving it.
+        if (e.altKey && (e.code === 'BracketLeft' || e.code === 'BracketRight')) {
+          e.preventDefault();
+          moveActiveTabBy(e.code === 'BracketLeft' ? -1 : 1);
+          return;
+        }
+
         if (e.code === 'BracketLeft') {
           e.preventDefault();
           switchTabByOffset(-1);
@@ -3599,12 +5160,10 @@ export default function App() {
     activeModal,
     toggleModal,
     handleSearchClose,
-    explorerVisible,
-    leftPanelView,
+    toggleOutlinePane,
     openFilePicker,
-    setExplorerVisibleGuarded,
-    setLeftPanelView,
     switchTabByOffset,
+    moveActiveTabBy,
     showSearch,
     setActiveModal,
     setSearchFocusTrigger,
@@ -3661,8 +5220,8 @@ export default function App() {
   }, [viewMode]);
 
   // Command palette commands — split into categories for manageable dependency arrays
-  const navigationCommands = useMemo(
-    (): Command[] => [
+  const navigationCommands = useMemo((): Command[] => {
+    const cmds: Command[] = [
       {
         id: 'next-comment',
         label: 'Jump to next comment',
@@ -3692,6 +5251,20 @@ export default function App() {
         onExecute: () => switchTabByOffset(1),
       },
       {
+        id: 'go-back',
+        label: 'Go back',
+        shortcut: goBackShortcut,
+        section: 'Navigation',
+        onExecute: () => navigateHistory(-1),
+      },
+      {
+        id: 'go-forward',
+        label: 'Go forward',
+        shortcut: goForwardShortcut,
+        section: 'Navigation',
+        onExecute: () => navigateHistory(1),
+      },
+      {
         id: 'find',
         label: 'Find in document',
         shortcut: `${modKey}+F`,
@@ -3701,9 +5274,71 @@ export default function App() {
           setSearchFocusTrigger((t) => t + 1);
         },
       },
-    ],
-    [handleJumpToNext, handleJumpToPrev, switchTabByOffset, setActiveModal, setSearchFocusTrigger],
-  );
+    ];
+    // The keys for these three are the desktop app's (browsers keep them for
+    // their own tabs), so they show only there. The commands work anywhere.
+    cmds.push({
+      id: 'new-tab',
+      label: 'New tab',
+      shortcut: newTabShortcut,
+      section: 'Tabs',
+      onExecute: openFilePicker,
+    });
+    if (activeFilePath) {
+      cmds.push({
+        id: 'close-tab',
+        label: 'Close tab',
+        shortcut: closeTabShortcut,
+        section: 'Tabs',
+        // Through the same unsaved-changes guard as the tab's x.
+        onExecute: () => closeTab(activeFilePath),
+      });
+    }
+    if (activeFilePath && tabs.length > 1) {
+      cmds.push(
+        {
+          id: 'move-tab-left',
+          label: 'Move tab left',
+          shortcut: moveTabLeftShortcut,
+          section: 'Tabs',
+          onExecute: () => moveActiveTabBy(-1),
+        },
+        {
+          id: 'move-tab-right',
+          label: 'Move tab right',
+          shortcut: moveTabRightShortcut,
+          section: 'Tabs',
+          onExecute: () => moveActiveTabBy(1),
+        },
+      );
+    }
+    if (canReopenClosedTab) {
+      cmds.push({
+        id: 'reopen-closed-tab',
+        label: 'Reopen closed tab',
+        shortcut: reopenTabShortcut,
+        section: 'Tabs',
+        onExecute: () => {
+          reopenClosedTab();
+        },
+      });
+    }
+    return cmds;
+  }, [
+    handleJumpToNext,
+    handleJumpToPrev,
+    switchTabByOffset,
+    moveActiveTabBy,
+    tabs.length,
+    setActiveModal,
+    setSearchFocusTrigger,
+    openFilePicker,
+    activeFilePath,
+    closeTab,
+    canReopenClosedTab,
+    reopenClosedTab,
+    navigateHistory,
+  ]);
 
   const viewCommands = useMemo((): Command[] => {
     const cmds: Command[] = [
@@ -3841,14 +5476,7 @@ export default function App() {
         label: 'Toggle document outline sidebar',
         shortcut: `${modKey}+Shift+O`,
         section: 'View',
-        onExecute: () => {
-          if (explorerVisible && leftPanelView === 'outline') {
-            setExplorerVisibleGuarded(false);
-          } else {
-            setExplorerVisibleGuarded(true);
-            setLeftPanelView('outline');
-          }
-        },
+        onExecute: toggleOutlinePane,
       },
     ];
     if (currentSnapshot != null) {
@@ -3892,10 +5520,7 @@ export default function App() {
     updateProseSize,
     updateKeepLineBreaks,
     settings.keepLineBreaks,
-    setExplorerVisibleGuarded,
-    setLeftPanelView,
-    explorerVisible,
-    leftPanelView,
+    toggleOutlinePane,
     currentSnapshot,
     diffEnabled,
     handleDiffToggle,
@@ -3931,6 +5556,23 @@ export default function App() {
         onExecute: openFilePicker,
       },
     ];
+    if (activeFilePath) {
+      cmds.push({
+        id: 'reveal-file',
+        // "Show in Finder" on macOS, as the tab and explorer menus say.
+        label: revealLabel,
+        section: 'File',
+        onExecute: () => revealInFinder(activeFilePath),
+      });
+    }
+    if (recentFiles.length > 0) {
+      cmds.push({
+        id: 'clear-recent-files',
+        label: 'Clear recent files',
+        section: 'File',
+        onExecute: clearRecentWithUndo,
+      });
+    }
     if (diffChunkCount > 0) {
       cmds.push({
         id: 'mark-reviewed',
@@ -3940,7 +5582,17 @@ export default function App() {
       });
     }
     return cmds;
-  }, [reloadFile, openFilePicker, handleMarkReviewed, diffChunkCount]);
+  }, [
+    reloadFile,
+    openFilePicker,
+    handleMarkReviewed,
+    diffChunkCount,
+    activeFilePath,
+    revealLabel,
+    revealInFinder,
+    recentFiles.length,
+    clearRecentWithUndo,
+  ]);
 
   const generalCommands = useMemo(
     (): Command[] => [
@@ -3959,6 +5611,12 @@ export default function App() {
         onExecute: () => setActiveModal('shortcuts'),
       },
       {
+        id: 'about',
+        label: 'About md-redline',
+        section: 'General',
+        onExecute: () => openSettings('about'),
+      },
+      {
         id: 'theme-system',
         label: 'Theme: System',
         section: 'Theme',
@@ -3971,7 +5629,7 @@ export default function App() {
         onExecute: () => setTheme(t.key),
       })),
     ],
-    [setTheme, setActiveModal],
+    [setTheme, setActiveModal, openSettings],
   );
 
   const commentCommands = useMemo((): Command[] => {
@@ -3995,7 +5653,7 @@ export default function App() {
     }
     // Gated on the total, not the open count: with the resolve workflow on, a
     // file whose comments are all resolved still has comments to delete.
-    if (comments.length > 0) {
+    if (comments.length > 0 || draftSession.draftCount > 0) {
       cmds.push({
         id: 'delete-all',
         label: 'Delete all comments',
@@ -4078,6 +5736,7 @@ export default function App() {
     handleResolve,
     handleUnresolve,
     handleDelete,
+    draftSession.draftCount,
   ]);
 
   // Cmd+Z's palette twin, named for what it would undo.
@@ -4254,9 +5913,9 @@ export default function App() {
   // Whether any overlay App renders is open: a modal (palette, file opener,
   // find bar, settings, shortcuts), a confirm dialog, the comments drawer, the
   // Mermaid fullscreen view, a context menu. Two things ask, and they ask the
-  // same question, so this is the one list.
-  const overlayOpen =
-    activeModal !== null ||
+  // same question, so this is the one list (Back and Forward ask it without
+  // the find bar).
+  const overlayOpenBesidesModal =
     pendingClose !== null ||
     confirmDeleteAll ||
     drawerOpen ||
@@ -4268,7 +5927,14 @@ export default function App() {
     explorerCtxMenu.isOpen ||
     tabCtxMenu.isOpen ||
     sidebarCtxMenu.isOpen;
+  const overlayOpen = activeModal !== null || overlayOpenBesidesModal;
   overlayOpenRef.current = overlayOpen;
+  // Back and Forward wait for every overlay but the find bar, which leaves the
+  // document in use, including those Escape asks about below.
+  navBlockedRef.current = () =>
+    (activeModal !== null && activeModal !== 'search') ||
+    overlayOpenBesidesModal ||
+    document.querySelector('[role="alertdialog"], [role="menu"], [data-review-popover]') !== null;
   // An Escape pressed while one is open closes it and leaves the selection,
   // and an expanded comment draft, alone (#100). Read when Escape goes down,
   // so it is reassigned every render.
@@ -4300,9 +5966,18 @@ export default function App() {
   // explorer before start-up has chosen its folder.
   const explorerDirKnown = startupTargetKnown || startupCapElapsed;
 
-  return (
+  const page = (
     <div data-app-root className="h-screen flex flex-col bg-frame">
-      <div className="flex-1 min-h-0 flex p-2 pb-0">
+      {/* --window-gutter / --window-gutter-top: a desktop shell sets the
+          gutter around the panels so it stays the same on screen at every
+          zoom, and the top rows center on its window controls. */}
+      <div
+        className="flex-1 min-h-0 flex"
+        style={{
+          padding: 'var(--window-gutter, 0.5rem)',
+          paddingTop: 'var(--window-gutter-top, var(--window-gutter, 0.5rem))',
+        }}
+      >
         <ReadingPositionCapture
           path={activeFilePath}
           view={readingView}
@@ -4329,20 +6004,22 @@ export default function App() {
                   data-sidebar-panel
                 >
                   {/* Top row: the Explorer and Outline switch, and close. Its
-                    34px matches the tab strip, so the two rows share a center
-                    line. Its left padding reads
+                    34px matches the tab strip's top row (the tabs, or the
+                    strip's controls when a narrow strip moves them above the
+                    tabs), so the two rows share a center line. Its left padding reads
                     --window-inset-left, which a desktop shell sets here to clear
                     its window controls; when that leaves the row too narrow,
-                    the two switches drop to icons (a container query). */}
+                    the two switches drop to icons (useLabelsFit, measured). */}
                   <div
+                    ref={sidebarTopRef}
                     data-sidebar-top
-                    className="@container h-[34px] flex items-center gap-1 pr-2 shrink-0"
+                    className="h-[34px] flex items-center gap-1 pr-2 shrink-0"
                     style={{ paddingLeft: 'calc(var(--window-inset-left, 0px) + 0.25rem)' }}
                   >
-                    <div className="min-w-0 flex items-center gap-0.5">
+                    <div ref={sidebarSwitchRef} className="min-w-0 flex items-center gap-0.5">
                       <button
                         onClick={() => setLeftPanelView('explorer')}
-                        className={`px-2.5 py-1.5 rounded text-xs font-medium transition-colors ${
+                        className={`px-2.5 py-1.5 rounded text-xs font-medium whitespace-nowrap transition-colors ${
                           leftPanelView === 'explorer'
                             ? 'bg-surface-inset text-content'
                             : 'text-content-muted hover:text-content-secondary hover:bg-tint/50'
@@ -4350,7 +6027,7 @@ export default function App() {
                         title="File explorer"
                       >
                         <svg
-                          className="w-3.5 h-3.5 inline-block mr-1 @max-[200px]:mr-0 -mt-0.5"
+                          className={`w-3.5 h-3.5 inline-block -mt-0.5 ${switchLabelsFit ? 'mr-1' : ''}`}
                           fill="none"
                           viewBox="0 0 24 24"
                           stroke="currentColor"
@@ -4362,11 +6039,11 @@ export default function App() {
                             d="M3.75 9.776c.112-.017.227-.026.344-.026h15.812c.117 0 .232.009.344.026m-16.5 0a2.25 2.25 0 00-1.883 2.542l.857 6a2.25 2.25 0 002.227 1.932H19.05a2.25 2.25 0 002.227-1.932l.857-6a2.25 2.25 0 00-1.883-2.542m-16.5 0V6A2.25 2.25 0 016 3.75h3.879a1.5 1.5 0 011.06.44l2.122 2.12a1.5 1.5 0 001.06.44H18A2.25 2.25 0 0120.25 9v.776"
                           />
                         </svg>
-                        <span className="@max-[200px]:sr-only">Explorer</span>
+                        <span className={switchLabelsFit ? undefined : 'sr-only'}>Explorer</span>
                       </button>
                       <button
                         onClick={() => setLeftPanelView('outline')}
-                        className={`px-2.5 py-1.5 rounded text-xs font-medium transition-colors ${
+                        className={`px-2.5 py-1.5 rounded text-xs font-medium whitespace-nowrap transition-colors ${
                           leftPanelView === 'outline'
                             ? 'bg-surface-inset text-content'
                             : 'text-content-muted hover:text-content-secondary hover:bg-tint/50'
@@ -4374,7 +6051,7 @@ export default function App() {
                         title="Document outline"
                       >
                         <svg
-                          className="w-3.5 h-3.5 inline-block mr-1 @max-[200px]:mr-0 -mt-0.5"
+                          className={`w-3.5 h-3.5 inline-block -mt-0.5 ${switchLabelsFit ? 'mr-1' : ''}`}
                           fill="none"
                           viewBox="0 0 24 24"
                           stroke="currentColor"
@@ -4386,7 +6063,7 @@ export default function App() {
                             d="M8.25 6.75h12M8.25 12h12m-12 5.25h12M3.75 6.75h.007v.008H3.75V6.75zm.375 0a.375.375 0 11-.75 0 .375.375 0 01.75 0zM3.75 12h.007v.008H3.75V12zm.375 0a.375.375 0 11-.75 0 .375.375 0 01.75 0zm-.375 5.25h.007v.008H3.75v-.008zm.375 0a.375.375 0 11-.75 0 .375.375 0 01.75 0z"
                           />
                         </svg>
-                        <span className="@max-[200px]:sr-only">Outline</span>
+                        <span className={switchLabelsFit ? undefined : 'sr-only'}>Outline</span>
                       </button>
                     </div>
                     <button
@@ -4421,6 +6098,7 @@ export default function App() {
                       {explorerDirKnown && (
                         <FileExplorer
                           initialDir={explorerDir}
+                          placement={explorerPlace.n}
                           revealNonce={explorerRevealNonce}
                           revealPath={explorerRevealPath}
                           revealConsumedNonce={explorerRevealConsumedRef.current}
@@ -4428,11 +6106,17 @@ export default function App() {
                           activeFilePath={activeFilePath}
                           homeDir={homeDir}
                           onOpenFile={handleExplorerOpenFile}
+                          onOpenFileInBackground={handleExplorerOpenFileInBackground}
                           onClose={() => setExplorerVisible(false)}
                           onContextMenu={handleExplorerContextMenu}
+                          onActivateOtherFile={handleOtherFileActivate}
+                          otherFileHint={PAGE_IS_LOCAL ? revealLabel : undefined}
                           onTrustFolder={handleTrustFolder}
                           trustPending={trustFolderPending}
                           grantNonce={grantNonce}
+                          grantedDir={grantedDir}
+                          memory={getExplorerMemory}
+                          onRemember={rememberExplorer}
                           hideHeader
                         />
                       )}
@@ -4479,7 +6163,7 @@ export default function App() {
                   className="absolute inset-y-0 left-0 w-10 flex flex-col items-center pb-1 gap-1.5"
                   // The collapsed form of the open panel, item for item: its
                   // first icon sits on the 34px row the panel's Explorer and
-                  // Outline switch (and the tabs) share, and no logo. A desktop
+                  // Outline switch (and the strip's top row) share, and no logo. A desktop
                   // shell whose window controls sit over this corner sets
                   // --window-inset-top to push the icons below them.
                   style={{ paddingTop: 'calc(var(--window-inset-top, 0px) + 5px)' }}
@@ -4572,6 +6256,14 @@ export default function App() {
                 <DocStrip
                   hasDocument={!!activeFilePath}
                   onCritique={activeFilePath && settings.enableFocus ? handleTriage : undefined}
+                  focusMode={focusMode}
+                  onExitFocus={focusDeckOpen ? exitFocusDeck : exitFocusMode}
+                  focusLabel={
+                    shownDeck
+                      ? `Critique · ${shownDeck.answeredCount} of ${shownDeck.ids.length} answered`
+                      : undefined
+                  }
+                  focusTitle={focusDeckOpen ? 'Leave critique' : undefined}
                   tabs={
                     <TabBar
                       tabs={tabs}
@@ -4582,6 +6274,7 @@ export default function App() {
                       onSwitchTab={switchTab}
                       onCloseTab={closeTab}
                       onOpenFile={openFilePicker}
+                      onMoveTab={moveTab}
                       onTabContextMenu={handleTabContextMenu}
                     />
                   }
@@ -4615,6 +6308,7 @@ export default function App() {
                     <CommentsButton
                       surfaceVisible={commentsSurfaceVisible}
                       openCount={commentCount}
+                      draftCount={draftSession.draftCount}
                       toggleLabel={`Toggle comments rail (${getPrimaryModifierLabel()}+\\)`}
                       onToggle={toggleCommentsSurface}
                       density={railCapable && geometry.railFits ? railDensity : null}
@@ -4626,7 +6320,7 @@ export default function App() {
                       onJumpNext={handleJumpToNext}
                       onBulkResolve={handleBulkResolve}
                       onBulkDeleteResolved={handleBulkDeleteResolved}
-                      onBulkDelete={handleBulkDelete}
+                      onBulkDelete={handleDeleteAll}
                       filePath={activeFilePath}
                     />
                   }
@@ -4654,6 +6348,25 @@ export default function App() {
                       review row's menus can hang past the card's edges. The
                       radius follows the card's (squared when a tab is flush). */}
                   <div className="flex-1 min-h-0 flex flex-col overflow-clip rounded-[inherit]">
+                    <PageNotice
+                      error={error}
+                      errorKind={errorKind}
+                      accessRequestShown={showAccessRequest}
+                      onTrustFolder={() => handleTrustFolder(accessDeniedDir)}
+                      // A first load only: a reload keeps the document on
+                      // screen, and a row appearing above it would shove it down.
+                      isLoading={firstLoadInProgress}
+                    />
+                    <CardDraftNotice
+                      setAside={setAsideCardDrafts}
+                      onCopy={(text) =>
+                        void navigator.clipboard.writeText(text).then(
+                          () => showToast('Copied.', 'success'),
+                          () => showToast("Couldn't copy the draft.", 'error'),
+                        )
+                      }
+                      onDiscard={discardSetAsideCardDraft}
+                    />
                     <DiffBar
                       diffEnabled={diffEnabled}
                       referenceLabel={
@@ -4789,6 +6502,10 @@ export default function App() {
                               explorerShown={explorerVisible}
                               onOpenPicker={openFilePicker}
                               onOpenRecent={handleOpenFile}
+                              onRemoveRecent={removeRecentFile}
+                              onClearRecent={clearRecentWithUndo}
+                              onOpenPalette={openCommandPalette}
+                              onOpenShortcuts={() => setActiveModal('shortcuts')}
                             />
                           )}
                           {showAccessRequest && (
@@ -4853,10 +6570,17 @@ export default function App() {
                                       : '100%',
                                   }}
                                 >
+                                  {/* flex-col makes the viewer a flex item, which WebKit
+                                      treats as a selection root. Otherwise the sheet is
+                                      the root (it is positioned), and a drag selection
+                                      paints block fills out to the sheet's edges plus a
+                                      stray bar in the right gutter. Positioning this
+                                      column instead would move the drag handles' and
+                                      popover's containing block off the sheet. */}
                                   <div
                                     ref={proseRef}
                                     data-prose-column
-                                    className={pageWidthTransition}
+                                    className={`flex flex-col ${pageWidthTransition}`}
                                     style={{ marginLeft: PAD_L, width: geometry.colWidth }}
                                   >
                                     {diffEnabled && currentSnapshot != null && diffLines ? (
@@ -4873,6 +6597,15 @@ export default function App() {
                                         diffLines={diffLines}
                                         keepLineBreaks={settings.keepLineBreaks}
                                         renderHtmlComments={settings.renderHtmlComments}
+                                        filePath={activeFilePath ?? undefined}
+                                        onLocalLinkClick={handleLocalLinkClick}
+                                        onLocalLinkOpenInBackground={
+                                          handleLocalLinkOpenInBackground
+                                        }
+                                        onSameDocumentLinkInBackground={
+                                          handleSameDocumentLinkInBackground
+                                        }
+                                        onLocalOtherLink={handleLocalOtherLink}
                                         hiddenCommentPrefixes={enabledHiddenCommentPrefixes}
                                       />
                                     ) : (
@@ -4896,18 +6629,28 @@ export default function App() {
                                           selectionText={paintedSelection?.text ?? null}
                                           selectionOffset={paintedSelection?.offset ?? null}
                                           onHighlightClick={handleHighlightClickWithPopover}
-                                          // Fragment arg is intentionally ignored in v1; openTab
-                                          // takes only the path. See spec §3 non-goals.
-                                          onLocalLinkClick={openTab}
+                                          onLocalLinkClick={handleLocalLinkClick}
+                                          onLocalLinkOpenInBackground={
+                                            handleLocalLinkOpenInBackground
+                                          }
+                                          onSameDocumentLinkInBackground={
+                                            handleSameDocumentLinkInBackground
+                                          }
+                                          onLocalOtherLink={handleLocalOtherLink}
+                                          onFragmentLinkClick={handleFragmentLinkClick}
                                           onContextMenu={handleViewerContextMenuUnlessOverlay}
                                           searchQuery={showSearch ? searchQuery : undefined}
                                           searchActiveIndex={activeSearchIndex}
                                           onSearchCount={handleSearchCount}
+                                          onSearchJump={handleSearchJump}
+                                          onCommentJump={handleCommentJump}
                                           sentCommentIds={sentCommentIds}
                                           theme={persistedTheme}
                                           mermaidSvgMap={mermaidSvgMap}
                                           onOpenMermaidFullscreen={handleOpenMermaidFullscreen}
                                           onHighlightsPainted={handleHighlightsPainted}
+                                          drafts={paintedDrafts}
+                                          onDraftClick={draftSession.resume}
                                         />
                                         <DragHandles
                                           startPos={handlePositions?.start ?? null}
@@ -4934,7 +6677,7 @@ export default function App() {
                                       }
                                       sentCommentIds={sentCommentIds}
                                       answeredCommentIds={answeredCommentIds}
-                                      onActivate={handleSidebarActivate}
+                                      onActivate={handleCardActivate}
                                       onReply={handleReply}
                                       onResolve={settings.enableResolve ? handleResolve : undefined}
                                       onUnresolve={handleUnresolve}
@@ -4942,7 +6685,7 @@ export default function App() {
                                       onEdit={handleEdit}
                                       onEditReply={handleEditReply}
                                       onDeleteReply={handleDeleteReply}
-                                      onBulkDelete={handleBulkDelete}
+                                      onBulkDelete={handleDeleteAll}
                                       onBulkResolve={handleBulkResolve}
                                       onBulkDeleteResolved={handleBulkDeleteResolved}
                                       onContextMenu={handleSidebarContextMenu}
@@ -4954,6 +6697,27 @@ export default function App() {
                                       onFocusHandled={() => setRequestedCommentFocus(null)}
                                       unreadReplyIds={unreadReplyIds}
                                       onOpenFocus={openFocusForMarker}
+                                      draftViews={railDraftViews}
+                                      fileDraftCount={draftSession.draftCount}
+                                      filePath={activeFilePath}
+                                      unpaintedDraftIds={
+                                        renderedViewerActive
+                                          ? unpaintedDraftIds
+                                          : NO_UNPAINTED_ANCHORS
+                                      }
+                                      draftMaxLength={settings.commentMaxLength}
+                                      onDraftResume={draftSession.resume}
+                                      onDraftPost={draftSession.post}
+                                      onDraftDiscard={draftSession.discard}
+                                      onDraftSelectNewText={draftSession.startRetarget}
+                                      onDraftCancelRetarget={draftSession.cancelRetarget}
+                                      composerSlotTop={
+                                        currentComposerPlacement?.kind === 'margin'
+                                          ? marginLayout.composerTop
+                                          : null
+                                      }
+                                      suppressCardTransitions={suppressCardTransitions}
+                                      holdCardPositions={composerInMargin}
                                     />
                                   )}
                                   {popoverCommentId &&
@@ -4988,6 +6752,7 @@ export default function App() {
                                 </div>
                               </div>
                               <DensityStrip ticks={commentTicks} onJump={handleDensityJump} />
+                              <LinkDestinationBubble containerRef={proseRef} homeDir={homeDir} />
                             </div>
                           )}
                           {/* Inside the body, so it floats below the diff bar when
@@ -5052,40 +6817,72 @@ export default function App() {
             Both handleExpand and handlePillTemplate call onLock first, so
             committing there means any engagement with the pill promotes the
             pending selection, whichever button the user reaches for. */}
-            {commentSelection && viewMode === 'rendered' && !selectionStale && (
-              <CommentForm
-                key={draftFormKey}
-                selection={commentSelection}
-                isPending={isPending}
-                autoExpand={autoExpandForm}
-                initialDraft={restoredDraft ?? undefined}
-                onDraftChange={reportDraft}
-                failedReason={unplaceableReason ?? undefined}
-                placeable={selectionPlaceable}
-                hidden={viewerCtxMenu.isOpen}
-                overlayOpen={activeModal !== null || drawerOpen}
-                onSubmit={(anchor, text, ctxBefore, ctxAfter, hintOffset) =>
-                  // A draft handed back on markdown that has changed since its
-                  // selection was made: the anchor search would settle for
-                  // other words, so it is refused the way an unplaceable one
-                  // is. Checked again against the source being written, which
-                  // a file-watcher update can reach before the screen does.
-                  selectionUnplaceable ||
-                  selectionStale ||
-                  (selectionDoc !== null &&
-                    draftDocKey(parseComments(rawMarkdownRef.current ?? '').cleanMarkdown, html) !==
-                      selectionDoc)
-                    ? false
-                    : handleAddComment(anchor, text, ctxBefore, ctxAfter, hintOffset)
-                }
-                onCancel={() => {
-                  clearSelection();
-                  setAutoExpandForm(false);
-                }}
-                onLock={lockSelection}
-                onUnlock={handleFormUnlock}
-              />
-            )}
+            {commentSelection &&
+              viewMode === 'rendered' &&
+              !selectionStale &&
+              // A selection made to move a draft is the draft's, and the
+              // composer opens on it with the draft's text.
+              !(draftSession.retargetId !== null && selection !== null) && (
+                <CommentForm
+                  key={draftFormKey}
+                  selection={commentSelection}
+                  isPending={isPending}
+                  autoExpand={autoExpandForm}
+                  initialDraft={draftSession.initialDraft ?? undefined}
+                  onDraftChange={handleComposerChange}
+                  onExpandedChange={handleComposerExpandedChange}
+                  marginSlot={composerMarginSlot}
+                  showQuote={marginLayout.composerAnchorMeasured === false}
+                  onHeightChange={setComposerSlotHeight}
+                  clipRect={composerClipRect}
+                  authorName={author}
+                  failedReason={unplaceableReason ?? undefined}
+                  placeable={selectionPlaceable}
+                  hidden={viewerCtxMenu.isOpen}
+                  overlayOpen={activeModal !== null || drawerOpen}
+                  onSubmit={(anchor, text, ctxBefore, ctxAfter, hintOffset) => {
+                    // A selection on markdown that has changed since it was
+                    // made: the anchor search would settle for other words,
+                    // so it is refused the way an unplaceable one is.
+                    // Checked again against the source being written, which
+                    // a file-watcher update can reach before the screen does.
+                    if (
+                      selectionUnplaceable ||
+                      selectionStale ||
+                      (selectionDoc !== null &&
+                        draftDocKey(
+                          parseComments(rawMarkdownRef.current ?? '').cleanMarkdown,
+                          html,
+                        ) !== selectionDoc)
+                    ) {
+                      return false;
+                    }
+                    // A draft posts through the session, which checks it the
+                    // same way a card's Post does and keeps it until the save
+                    // lands.
+                    if (draftSession.editingId !== null) {
+                      return draftSession.post(draftSession.editingId);
+                    }
+                    return handleAddComment(anchor, text, ctxBefore, ctxAfter, hintOffset);
+                  }}
+                  onSetAside={handleComposerSetAside}
+                  onCancel={() => {
+                    draftSession.cancelEmpty();
+                    clearSelection();
+                    setAutoExpandForm(false);
+                  }}
+                  onDiscard={
+                    draftSession.editingId !== null && draftSession.composerHasText
+                      ? () => {
+                          draftSession.discard(draftSession.editingId!);
+                          setAutoExpandForm(false);
+                        }
+                      : undefined
+                  }
+                  onLock={lockSelection}
+                  onUnlock={handleFormUnlock}
+                />
+              )}
           </>
 
           {/* Toast notification (Feature 8) */}
@@ -5097,6 +6894,8 @@ export default function App() {
             action={toast.action}
             kind={toast.kind}
           />
+
+          <DraftSaveNotice saveError={draftStore.saveError} />
 
           {/* Update-available notice: persistent sibling of the toast */}
           <UpdateNotice
@@ -5117,7 +6916,7 @@ export default function App() {
             selectionText={paintedSelection?.text ?? null}
             selectionOffset={paintedSelection?.offset ?? null}
             onReanchorToSelection={handleReanchorToSelection}
-            onActivate={handleSidebarActivate}
+            onActivate={handleCardActivate}
             onResolve={handleResolve}
             onUnresolve={handleUnresolve}
             onDelete={handleDelete}
@@ -5125,7 +6924,7 @@ export default function App() {
             onReply={handleReply}
             onEditReply={handleEditReply}
             onDeleteReply={handleDeleteReply}
-            onBulkDelete={handleBulkDelete}
+            onBulkDelete={handleDeleteAll}
             onBulkResolve={handleBulkResolve}
             onBulkDeleteResolved={handleBulkDeleteResolved}
             onContextMenu={handleSidebarContextMenu}
@@ -5135,6 +6934,16 @@ export default function App() {
             sentCommentIds={sentCommentIds}
             answeredCommentIds={answeredCommentIds}
             onOpenFocus={openFocusForMarker}
+            draftViews={railDraftViews}
+            fileDraftCount={draftSession.draftCount}
+            filePath={activeFilePath}
+            draftMaxLength={settings.commentMaxLength}
+            draftResumeInRendered={!renderedViewerActive}
+            onDraftResume={draftSession.resume}
+            onDraftPost={draftSession.post}
+            onDraftDiscard={draftSession.discard}
+            onDraftSelectNewText={draftSession.startRetarget}
+            onDraftCancelRetarget={draftSession.cancelRetarget}
           />
 
           {/* Command palette */}
@@ -5147,6 +6956,7 @@ export default function App() {
           {/* File opener */}
           <FileOpener
             open={activeModal === 'fileOpener'}
+            onError={(message) => showToast(message, 'error')}
             onClose={() => setActiveModal(null)}
             onOpenFile={(path) => {
               handleOpenFile(path);
@@ -5154,7 +6964,13 @@ export default function App() {
             }}
             recentFiles={recentFiles}
             activeFilePath={activeFilePath}
-            onClearRecent={clearRecentFiles}
+            onRemoveRecent={removeRecentFile}
+            // Closes first: the Undo toast sits under modals, so the
+            // opener's backdrop would cover it.
+            onClearRecent={() => {
+              setActiveModal(null);
+              clearRecentWithUndo();
+            }}
           />
 
           {/* Mermaid fullscreen modal */}
@@ -5218,6 +7034,7 @@ export default function App() {
               items={explorerCtxMenuItems}
               position={explorerCtxMenu.position}
               onClose={explorerCtxMenu.close}
+              focusFirst={explorerCtxMenu.focusFirst}
             />
           )}
           {tabCtxMenu.isOpen && (
@@ -5241,6 +7058,10 @@ export default function App() {
             onClose={() => setActiveModal(null)}
             author={author}
             onAuthorChange={setAuthor}
+            onOpenShortcuts={() => setActiveModal('shortcuts')}
+            initialSection={settingsSection}
+            canNotify={canNotify}
+            notificationPermission={agentNotificationPermission}
           />
           <KeyboardShortcutsPanel
             open={activeModal === 'shortcuts'}
@@ -5263,37 +7084,19 @@ export default function App() {
           <ConfirmDialog
             open={confirmDeleteAll}
             title="Delete all comments"
-            message="This will permanently delete all comments. This cannot be undone."
+            message={deleteAllMessage(draftSession.draftCount)}
             confirmLabel="Delete All"
             onConfirm={() => {
               setConfirmDeleteAll(false);
-              handleBulkDelete();
+              handleDeleteAll();
             }}
             onCancel={() => setConfirmDeleteAll(false)}
           />
         </div>
       </div>
-      <StatusBar
-        filePath={
-          activeFilePath ? tildeShortenPath(activeFilePath, homeDir) || activeFilePath : null
-        }
-        error={error}
-        errorKind={errorKind}
-        accessRequestShown={showAccessRequest}
-        onTrustFolder={() => handleTrustFolder(accessDeniedDir)}
-        isLoading={isLoading}
-        focusMode={focusMode}
-        onExitFocus={focusDeckOpen ? exitFocusDeck : exitFocusMode}
-        focusLabel={
-          shownDeck
-            ? `Critique · ${shownDeck.answeredCount} of ${shownDeck.ids.length} answered`
-            : undefined
-        }
-        focusTitle={focusDeckOpen ? 'Leave critique' : undefined}
-        onOpenPalette={openCommandPalette}
-        onOpenShortcuts={() => setActiveModal('shortcuts')}
-        hidden={!startupLaidOut}
-      />
     </div>
   );
+
+  // Every comment card, wherever it is drawn, reads its drafts from here.
+  return <CardDraftsContext.Provider value={cardDraftsApi}>{page}</CardDraftsContext.Provider>;
 }

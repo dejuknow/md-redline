@@ -1,6 +1,6 @@
 # md-redline
 
-Use [README.md](./README.md) as the canonical product, usage, and feature reference.
+Use [README.md](./README.md) and [docs/guide.md](./docs/guide.md) as the canonical product, usage, and feature reference. The README is the short landing page (it is also the npm page); the guide holds the full reference.
 
 **This is the single source of truth for agent-facing docs.** CLAUDE.md contains only
 Claude-specific skill routing and points here. Do not duplicate content between the two files.
@@ -11,6 +11,10 @@ Claude-specific skill routing and points here. Do not duplicate content between 
 - Frontend: React 19 + TypeScript + Tailwind CSS v4 + Vite 8
 - Backend: Hono server in `server/index.ts`
 - CLI entry: `bin/md-redline`, exposed as `mdr` and `md-redline`; the body is `bin/cli.js`
+- Naming in user-facing copy: the product is **md-redline** (app name, Settings, banners,
+  notifications, docs prose); `mdr` appears only where it is something you type (commands,
+  `mdr_*` tool names, prompts addressed to an agent). The desktop app keeps the
+  `com.dejuknow.mdr` identifier and the `mdr://` scheme.
 
 ## Architecture overview
 
@@ -40,6 +44,7 @@ An optional MCP stdio server lets AI agents request human review and wait for fe
 ## High-value files
 
 - `server/index.ts`: file I/O API, preferences, native picker, SSE watch, reveal-in-file-manager
+- `server/file-watch.ts`: `followFile`, the watcher behind `/api/watch`. It follows the path, not the inode it attached to: every atomic save replaces the file (a new inode, which a macOS kqueue watcher cannot see past), so it reattaches when any event in a debounce window was a `rename` or when the path now names a different inode. `ensureCurrent()` runs that check on demand
 - `server/review-sessions.ts`: review session store (create, batch, finish, abort, heartbeat, sweep)
 - `server/routes/review-sessions.ts`: HTTP routes for review session endpoints
 - `server/baselines.ts`: in-memory store of agent "before" copies behind `mdr_baseline` (newest copy per path, 64 entries, 2 MiB each, 24h lazy expiry)
@@ -76,7 +81,7 @@ An optional MCP stdio server lets AI agents request human review and wait for fe
 - `src/components/RawView.tsx`: raw markdown view with syntax highlighting and diff overlay
 - `src/components/RenderedDiffView.tsx`: rendered prose view of the diff overlay
 - `src/components/ReviewBand.tsx`: the review row as a band across the top of the document panel, mounted only while a review is shown
-- `src/components/StatusBar.tsx`: the bottom line on the frame: the active file's path, notices, Exit focus, and the Commands and Shortcuts hints
+- `src/components/PageNotice.tsx`: the thin line at the top of the page card for a load error, lost access with its Allow button, or a slow load; renders nothing otherwise
 - `src/components/CommentsButton.tsx`: the comments split button in the tab strip: the rail toggle plus a menu with Anchored/List, prev/next and the bulk actions
 - `src/components/ReviewBanner.tsx`: review session rows (send batch, finish, cancel, end review); `layout="header"` is the review band's one-row form
 - `src/components/ReviewRow.tsx`: the shared review row shape (`SessionRow`), the agent row and the pending-question chip
@@ -85,14 +90,21 @@ An optional MCP stdio server lets AI agents request human review and wait for fe
 - `src/components/DocStrip.tsx`: the document panel's tab row: tabs on the left; on the right the view switch, find, the View options menu (diff, copy), the comments button and Hand off
 - `src/components/DiffBar.tsx`: row under the tab strip with the change count, Show/Hide diff, diff reference label, prev/next change and Mark reviewed
 - `src/components/AccessRequest.tsx`: the folder-permission ask shown when a path is outside the allowed roots
-- `src/components/NoFileOpen.tsx`: what the page shows with no file open (the app logo, an Open file button with its shortcut, the five most recent files); with no file open the strip also drops its document controls (`DocStrip`'s `hasDocument`)
+- `src/components/NoFileOpen.tsx`: what the page shows with no file open (the app logo, an Open file button with its shortcut, Command palette and Keyboard shortcuts buttons with theirs, the five most recent files as borderless two-line rows: name, folder underneath, and when it was opened on the right (`timeAgo` for the last week, then a short date), which gives way to a remove × on hover or focus; a Clear link on the Recent label row); with no file open the strip also drops its document controls (`DocStrip`'s `hasDocument`)
+- `src/components/FileOpener.tsx`: the `Cmd+O` opener: a System file picker row, then recent files filtered by name or path (most recent first). A typed path (`/`, `~/`, `./`, `../`, a drive letter or a UNC prefix) opens directly on Enter. Otherwise every edit to the query re-selects: the first matching recent file when there is one, so Enter opens it, or the System file picker row when the query is empty or matches nothing. Arrow keys and the mouse move selection until the next edit. Each recent row has a remove ×, shown on the selected or hovered row, that keeps focus in the input; the Recent label row has Clear (hidden while a query filters the list) and the opener closes when it is used
 - `src/components/Tooltip.tsx`: portal-based tooltip with snappy delay + scrubbing grace period
 - `src/hooks/useComments.ts`: comment actions, handoff prompt generation, workflow logic
-- `src/hooks/useCommentDrafts.ts`: one unsent comment draft per file, set aside on a tab or view switch and handed back on return
+- `src/hooks/useDraftSession.ts`: any number of unsent comment drafts per file: set aside on a new selection, Escape or a tab or view switch, resumed, posted, discarded and retargeted (see Unsent comment drafts); `src/hooks/useDraftStore.ts` keeps them on disk through `/api/comment-drafts`, `src/components/DraftCard.tsx` is the draft card, and `src/hooks/useCommentDrafts.ts` records which document the committed selection was made on
+- `src/hooks/useCardDrafts.ts`: unsent reply and edit drafts on comment cards, and each file's open card editor, kept per file across tab and view switches; `src/contexts/CardDraftsContext.tsx` hands them to the cards and their surfaces, and `src/components/CardDraftNotice.tsx` offers a draft whose card cannot take it back
 - `src/hooks/useReviewSession.ts`: polling and heartbeat for active review sessions
+- `src/lib/agent-notifications.ts`: the desktop app's agent notifications (#244): what counts as an event, batching, dedupe and wording (see Desktop shell hooks)
+- `src/hooks/useAgentNotifications.ts`: feeds it from external file changes and review sessions, and registers `window.__mdrTakeAgentNotifications`
 - `src/hooks/useAgentBaselines.ts`: polls `/api/baselines` and seeds diff references for open tabs from agent before copies
 - `src/hooks/useDiffLines.ts`: single source of diff state shared by raw view, rendered view, and the change count in the diff bar (`DiffBar`) and the strip's View options menu (`DocStrip`)
-- `bin/cli.js`: auto-start CLI and browser opener
+- `bin/cli.js`: auto-start CLI and browser opener (prefers the desktop app on macOS, see Desktop app)
+- `bin/cli-args.js`: `parseCliArgs`, the flag and target parser for a plain `mdr [target]` run
+- `bin/app-handoff.js`: `shouldPreferApp`, when an open may go to the desktop app instead of the browser
+- `src-tauri/`: the optional macOS desktop app (see Desktop app)
 - `eval/runner.ts`: eval harness; default adapter is currently `claude-cli`
 
 ## Comment format
@@ -191,7 +203,10 @@ and only ever for PLACEMENT, to decide where not to write. Detection keeps its
 regexes. That split is the point: #30 let the parse decide where detection
 looks, and it corrupted documents six ways, since block node boundaries do not
 match the source. Only placement learns from the parse, and a move it makes
-has to land outside detection's ranges too.
+has to land outside detection's ranges too. Read [#30's review
+map](https://github.com/dejuknow/md-redline/issues/30#issuecomment-5259649223)
+before changing this split; the rejected rewrite is archived as tag
+`archive/parse-derived-container-ranges`.
 
 Known limits of the code-block relocation: the same code text twice inside
 one list means a drag onto the second copy records the first copy's context;
@@ -213,9 +228,11 @@ left as literal text: not stripped, not a comment, never deleted by cleanup.
 `getCommentMarkerRanges` exposes the same answer to views that style or strip
 markers (RawView), and Copy document uses `parseComments().cleanMarkdown`.
 
-**Placement alone treats an unclosed fence as running to end of document**
-(`getCodeBlockRanges`'s `unclosedRunsToEof`), because that is how every renderer
-reads one, and without it a marker went into the user's code. Detection is
+**Placement alone treats an unclosed fence as code to the end of its
+container** (the end of the document at top level), because that is how every
+renderer reads one, and without it a marker went into the user's code. The
+regex (`getCodeBlockRanges`) returns no range for a fence with no closer;
+placement learns the real extent from the parse (`getParsedCode`). Detection is
 deliberately NOT told: teaching it would make every marker below such a fence
 vanish from documents that already contain them. The asymmetry only runs one
 way on purpose. Insertion protecting more than detection sees can only push a
@@ -226,13 +243,14 @@ insertion knows about and detection does not, is what silently loses comments.
 
 **Files**
 
-- `GET /api/file?path=` — read markdown file
+- `GET /api/file?path=` — read markdown file (`.md` or `.markdown`, any case; anything else is a 400 `Only markdown files (.md, .markdown) are supported`). The rule lives in `src/lib/markdown-path.ts` (`isMarkdownExtension` for the server with Node's `extname`, `isMarkdownPath` for the SPA, `isMarkdownUrlPath` for classifying a decoded link path, where a backslash is part of the name); `vite.config.ts` imports the helper, and only `bin/cli.js` and `src-tauri/src/main.rs` (`is_markdown_ext`) keep their own copy of the list with a pointer to it. Also repairs the file's watcher if it is still bound to a file an atomic save replaced (`ensureCurrent`), so later changes reach it. It does not broadcast: the read catches its caller up, and a broadcast would reach a tab holding unsaved edits that the read deliberately leaves alone
 - `PUT /api/file` — write markdown file (supports optimistic concurrency via `expectedMtime`)
 - `GET /api/files?dir=` — list markdown files in a directory
-- `GET /api/browse?dir=` — browse directory structure (files + folders)
+- `GET /api/browse?dir=` — browse directory structure (files + folders), with `parent` and `ancestors` (the allowed folders above `dir`, outermost first, stopping at the first one outside the allowed roots) and `otherFiles` (`{ name, path }`, the visible non-markdown files, sorted by name; dotfiles are left out)
 - `GET /api/asset?path=` — serve image assets (PNG, JPG, SVG, etc.)
 - `GET /api/watch?path=` — SSE stream of external file changes
-- `POST /api/pick-file` — native file picker (macOS/Linux/Windows)
+- `GET /api/diagnostics/watch` — the file watchers' state, for diagnosing a tab that missed an external change: per watched file the subscriber count and the watched vs on-disk inode, plus the last 500 watcher events (subscribe, fs event, reattach, stale repair, broadcast with client count, skip reason). Paths and counts only, never content; in memory, since the CLI and the desktop app discard the server's output
+- `POST /api/pick-file` — native file picker (macOS/Linux/Windows). A cancel (including an empty pick on Windows) is `{ cancelled: true }`; a picker that cannot start (command missing or not executable, unsupported platform) is a 500 `Could not open the system file picker`; a refused pick is a 400 with the reason, which the file opener shows as an error toast after closing
 - `POST /api/pick-folder` — native folder picker
 
 These two are POST despite reading like reads. They spawn a native OS dialog and
@@ -252,19 +270,47 @@ open for clients that send no Fetch Metadata.
 
 One existing GET does write: `GET /api/file` calls `sweepStrandedAskMarkers`,
 which can rewrite the file to clear an `expectsReply` flag whose review session
-has already closed. That stays a GET deliberately. It is idempotent self-healing
+has already closed, or whose ask a restore closed (#273). That stays a GET
+deliberately. It is idempotent self-healing
 triggered by server-side session state, the caller cannot direct what it writes,
 and it only ever removes a stale flag. The rule above is about writes a caller
 chooses, not about every byte that can reach disk during a request.
 
+**Agent before copies** (`server/routes/baselines.ts`; see `mdr_baseline`)
+
+- `POST /api/baselines`: `{ filePaths, agentName?, onlyIfMissing? }`, saves the
+  current content of each markdown file as the diff view's before copy. Each path
+  goes through the folder trust check; `onlyIfMissing: true` keeps an existing
+  copy (the `mdr baseline` CLI always sends it). 400 for a malformed body.
+- `GET /api/baselines`: the files that have a before copy, without content.
+- `GET /api/baselines/content?path=`: one file's before copy, 404 when none.
+
+**Comment drafts** (`server/routes/comment-drafts.ts`, store in
+`server/comment-drafts.ts`; see Unsent comment drafts)
+
+- `GET /api/comment-drafts?path=&path=`: the stored drafts of the given files,
+  `{ drafts, skipped }`. Each path goes through the same folder trust check as
+  `GET /api/file` and is matched by its canonical path; a refused or missing
+  path is listed in `skipped` without hiding the others' drafts.
+- `PUT /api/comment-drafts/:id`: create or update one draft (the whole
+  `StoredDraft` as the body). `{ applied, draft }`: `applied: false` when the
+  stored revision is equal or newer, or a tombstone blocks it (then `draft` is
+  the stored record, or null). 400 for an id not starting `draft:`, a malformed
+  body, or a body id other than the URL's; 403 for an untrusted path; 409 when
+  the draft is stored under another file (a draft never moves files).
+- `POST /api/comment-drafts/:id/delete`: `{ file, rev }`, leaves a tombstone
+  and returns `{ ok, rev }` with the tombstone's revision, which a later undo
+  writes above. Same 400, 403 and 409 rules. POST rather than DELETE, so the
+  Content-Type guard covers it.
+
 **Review sessions**
 
 - `POST /api/review-sessions` — create a session (`{ filePaths, enableResolve?, origin?: 'user' | 'agent', clientId? }`). `enableResolve` defaults to the READER's saved setting, falling back to `DEFAULT_ENABLE_RESOLVE` in `src/lib/settings.ts` (currently resolve mode) when none is saved; an explicit boolean from the caller still wins. The two used to be independent, which let the sidebar show Open/Resolved while the agent had been handed remove-mode instructions telling it to delete every marker it addressed, destroying any comment that was a question. `origin` defaults to `'user'`; the `mdr_comment` MCP tool passes `'agent'` to enable agent-specific banner states and GC behavior. `clientId` is an opaque caller identity that scopes dedupe: two different agents on the same files get distinct sessions, while the same agent batching successive calls reuses its own. Reuse needs an exact match on the requested file set, compared against both the session's current files and the files it started with, so a session widened by `mdr_add_files` is found again when its original files are asked for (#117). A larger session is never joined for a smaller request, since one Done would then end both reviews. The MCP client sends a process-scoped UUID, or `MD_REDLINE_CLIENT_ID` when set (`resolveClientId` in `server/mcp-stdio/client.ts`), for clients that start a fresh `mdr mcp` per tool call and would otherwise never match their own session. It must be at most 256 characters, checked when `mdr mcp` starts.
-- `GET /api/review-sessions` — list open sessions. Each carries `hasQueuedBatch`, true while a batch sent during a busy agent waits for delivery (a finish folds it in).
+- `GET /api/review-sessions` — list open sessions. Each carries `hasQueuedBatch`, true while a batch sent during a busy agent waits for delivery (a finish folds it in), and `agentRounds`, the rounds of work the agent has finished and handed back to the reader (#244): on a user-origin session +1 each time the agent comes back to `/wait` after a batch was handed to it (not when a queued batch goes straight back out, and not when the 60s sweep clears `waitingForAgent`, which happens whether or not the agent is back); on an agent-origin session +1 each time `/agent-wait` is called with an agent post (any `recordAgentComments`, counted, not timed; a rolled-back post, `unrecordAgentComments`, does not count) since the last count, checked only after the request's `timeout` was accepted. Persisted with the session.
 - `GET /api/review-sessions/:id` — get session details
 - `POST /api/review-sessions/:id/batch` — send a batch of comments to the waiting agent. When the agent is busy with the previous batch, or no `/wait` poll is parked, the batch is queued instead (`{ ok: true, queued: true }`): its ids count as sent right away, and the next `/wait` delivers it with a prompt rebuilt from `commentCounts`. Optional `commentCounts` (`{ [filePath]: n }`) keeps the per-file counts in that prompt accurate; keys outside the session's files are ignored. Optional `replyIds` (array of strings, else 400) names the reviewer replies the batch carries, one per thread being sent that has a reviewer reply last. Each entry is a reply id plus a hash of the reply text (`replyKey` in `src/lib/answered-comments.ts`), so an edited reply, which keeps its id, counts as new; the server treats entries as opaque. They are recorded, deduplicated, in the session's `sentReplyIds` next to `sentCommentIds`, and never join `commentIds`, which the agent's prompt is built from verbatim. The banner uses `sentReplyIds` to stop offering a reply that already went out.
 - `POST /api/review-sessions/:id/finish` — send final batch and close session (`{ prompt?, commentIds?, replyIds?, commentCounts? }`). A batch still queued is delivered with the finishing result, not dropped: the terminal prompt is rebuilt for the queued ids plus `commentIds`, with `commentCounts` taking precedence over the counts recorded at queue time, and replaces any `prompt` sent. With nothing queued the `prompt` passes through unchanged. `replyIds` is validated and recorded exactly as on `/batch`. Pending asks do not block finish: inline replies found in the markers are delivered to the agent first, and remaining unanswered asks close as `done_without_reply` with their markers preserved (flags cleared).
-- `POST /api/review-sessions/:id/files` — add files to an open session (`{ filePaths }`, #117). Paths go through the same checks as creating a session (`resolveReviewPaths`: canonical, allowed roots, `.md` only), at most 64 per call and 256 per session (the total is checked in `ReviewSessionStore.addFiles` on the live list, so concurrent adds can't overshoot). Records each added file's time in `fileAddedAt`. Returns `{ sessionId, filePaths, added }`; 404 for an unknown session, 409 for one that has ended. A tab showing the session opens each newly added file in the background and toasts "{author} added b.md to this review" (`useOpenAddedReviewFiles`). A file counts as added when it appears after the tab first saw the session, or, for the review the page's `?review=` link opened, when its `fileAddedAt` is after the page loaded (covers a file added before the first poll; other reviews skip this, so a long-lived tab that only now shows a review doesn't open its older additions). Each opens at most once per page, so a file the reader closed is never reopened.
+- `POST /api/review-sessions/:id/files` — add files to an open session (`{ filePaths }`, #117). Paths go through the same checks as creating a session (`resolveReviewPaths`: canonical, allowed roots, markdown files (`.md`, `.markdown`) only), at most 64 per call and 256 per session (the total is checked in `ReviewSessionStore.addFiles` on the live list, so concurrent adds can't overshoot). Records each added file's time in `fileAddedAt`. Returns `{ sessionId, filePaths, added }`; 404 for an unknown session, 409 for one that has ended. A tab showing the session opens each newly added file in the background and toasts "{author} added b.md to this review" (`useOpenAddedReviewFiles`). A file counts as added when it appears after the tab first saw the session, or, for the review the page's `?review=` link opened, when its `fileAddedAt` is after the page loaded (covers a file added before the first poll; other reviews skip this, so a long-lived tab that only now shows a review doesn't open its older additions). Each opens at most once per page, so a file the reader closed is never reopened.
 - `POST /api/review-sessions/:id/abort` — cancel session
 - `POST /api/review-sessions/:id/heartbeat` — keep session alive (each browser tab sends every 10s for sessions covering a file it has open)
 - `GET /api/review-sessions/:id/wait` — long-poll for the user-batch flow; agent blocks here until a batch or finish arrives. 409 on agent-origin sessions (use `/agent-wait`). Optional `?timeout=<seconds>` returns `{ status: 'pending' }` for re-polling clients.
@@ -332,7 +378,7 @@ changed in another window. Reopen the deck and send again.' }` with no `retry`. 
 
 **Baselines (agent before copies)**
 
-- `POST /api/baselines` — `{ filePaths, agentName?, onlyIfMissing? }`, at most 64 paths (400 above that). With `onlyIfMissing: true`, a path whose copy the store already holds is left alone and reported in `kept` instead of being re-read; every other check still applies to it. A non-boolean `onlyIfMissing` is 400. Checks each path with the same allowed-roots rule as session creation, then stats and reads it. A path that does not exist yet (its parent does) is captured as an empty copy, so a file the agent is about to create diffs as fully added. All-or-nothing: 403 outside the roots, for a missing parent directory, or on a permission error; 400 for a malformed body or `agentName` (non-string, empty, or over 64 characters), non-`.md`, a directory, or another read error; 413 over 2 MiB (checked from the stat, before reading). Nothing is stored on any failure. 201 `{ baselines: [{ path, capturedAt, agentName?, bytes }], kept: [path] }`.
+- `POST /api/baselines` — `{ filePaths, agentName?, onlyIfMissing? }`, at most 64 paths (400 above that). With `onlyIfMissing: true`, a path whose copy the store already holds is left alone and reported in `kept` instead of being re-read; every other check still applies to it. A non-boolean `onlyIfMissing` is 400. Checks each path with the same allowed-roots rule as session creation, then stats and reads it. A path that does not exist yet (its parent does) is captured as an empty copy, so a file the agent is about to create diffs as fully added. All-or-nothing: 403 outside the roots or on a permission error; 404 for a missing parent directory under a root (`PathMissingError`); 400 for a malformed body or `agentName` (non-string, empty, or over 64 characters), non-`.md`, a directory, or another read error; 413 over 2 MiB (checked from the stat, before reading). Nothing is stored on any failure. 201 `{ baselines: [{ path, capturedAt, agentName?, bytes }], kept: [path] }`.
 - `GET /api/baselines` — metadata only, newest first. The browser polls this every 5s.
 - `GET /api/baselines/content?path=` — one full record `{ path, content, capturedAt, agentName?, bytes }`; 400 without a path or for non-`.md`, 403 outside the roots, 404 when nothing is held.
 
@@ -374,11 +420,37 @@ restart is not revived with a fresh timeout. The server listens before it
 knows its port, so every request is held until the restore finishes
 (`holdRequestsUntilOpen` in `server/session-persistence.ts`), or an early
 heartbeat or reconnecting poll would 404 on a session about to exist. Nothing
-edits a markdown file at load. `ReviewSessionStore.exportState`/`restoreState`
+edits a markdown file at load, except clearing the flags of an ask the
+trusted-folder check below closes. `ReviewSessionStore.exportState`/`restoreState`
 hold the serialization; `setOnChange` fires on every saved-state change
 except heartbeats and wait-park bookkeeping. `MD_REDLINE_PERSIST_SESSIONS=0`
 turns it off (the Playwright web server sets it, so one run never restores
-into the next). Accepted gap: a batch handed to a parked waiter at the
+into the next). The restore is checked against the folders the server trusts
+now, not the ones it trusted when it saved (#255): they can shrink across a
+restart (a server started from another folder, or a desktop-app server in
+restricted mode). `restoreReviewSessions` in `server/index.ts` runs every saved
+path through the same check as `/api/file`, and `restoreState` takes the ones
+outside the roots out of each session (its files, `fileAddedAt` and queued
+counts; `originalFilePaths` stays whole, since it is only matched for dedupe and
+trimming it would let a smaller request join a session that started larger). A
+queued batch whose counted files were all taken out is dropped; its comment ids
+name no file, so one with a file left keeps them all. A path that cannot be
+resolved at boot (its folder missing, a volume not mounted yet) is kept only if
+it still sits under a trusted folder. An open session left with no file is not restored, the
+same as one past the window; an ended one is kept, emptied, for its late poll. A
+pending ask with a question outside the roots is settled as
+`no_reply`/`file_untrusted`, so the agent gets an answer instead of a 404, and
+its questions' `expectsReply` flags are cleared in the files still trusted, as
+when any other ask closes; the files outside the roots are left as they are
+until a later restore trusts them again or the `GET /api/file` sweep reads
+them (see below).
+That clearing runs after the request gate opens, so a slow file cannot hold
+every request. Separately, every read or
+write a session drives rather than a request names (inline-reply delivery,
+clearing `expectsReply`, the abort and Done marker cleanup, the ask reply and
+release cleanup) checks the path against the current roots first
+(`checkSessionFile`), so a file outside them is never touched even if a session
+still names it. Accepted gap: a batch handed to a parked waiter at the
 instant the process dies is lost with the HTTP response, though
 `sentCommentIds` records it as sent.
 
@@ -413,8 +485,16 @@ starts again keeps its directory, as it keeps its sessions file.
 
 Markers persist on disk regardless. `GET /api/file` sweeps markers whose
 `expectsReply` flag references a session that is no longer open and clears
-the flag (marker preserved). A post-restart `mdr_wait` on an unknown session
-gets a graceful "re-read the file(s)" result instead of an error.
+the flag (marker preserved). It also clears a question whose ask a restore
+closed as `file_untrusted` while its session stays open (#273). The session
+keeps those questions in `closedQuestions` (comment id and file), saved with
+it: a later restore clears their flags in the files it trusts again, and the
+sweep clears any it meets on a read. A read with something to clear waits
+for the rewrite and answers with the cleared content and its mtime, since
+the page opens its watch only after the read and would miss the broadcast; a
+read with nothing to clear is not delayed. A post-restart `mdr_wait` on an
+unknown session gets a graceful "re-read the file(s)" result instead of an
+error.
 A call that loses the server itself gets `ServerUnreachableError` from
 `server/mcp-stdio/client.ts` instead of Node's bare `fetch failed` (#116): either
 nothing is listening (`ECONNREFUSED`), or the connection dropped mid-request or
@@ -478,7 +558,7 @@ checkedAt }`) is the server-owned npm registry cache, written only by the
   `updateDismissedVersion` is the viewer's per-version dismissal of the
   update notice and is written by the client like any other setting.
 - `POST /api/grant-access` — grant filesystem access to a new path
-- `POST /api/reveal` — open file location in OS file explorer
+- `POST /api/reveal` — show a file or folder in the OS file manager. Reveal only: nothing is ever opened or executed. A path that does not exist answers 404 `{ error: 'Not found' }` before any OS command runs. Linux asks `dbus-send` for `org.freedesktop.FileManager1.ShowItems` and, if that fails, falls back to `xdg-open` on a directory only (the folder itself, or a file's parent, passed as `<dir>/.` so a swapped-in file cannot be opened). Any D-Bus failure, including no reply within 5s (exec timeout 7s), takes that fallback. Windows accepts only explorer exit code 1 as success
 - `POST /api/shutdown` — graceful server shutdown
 - `GET /__mdr__` — dev client health check (Vite only); answers `mdr` with an `x-mdr-api-port` header naming the API port it proxies to
 
@@ -507,14 +587,14 @@ stripped from `PUT /api/preferences` because persisted roots hydrate into
 `allowedRoots` on the next launch (accepting it let a client grant itself a
 directory and read it back after a restart), and every route that lets a caller
 direct a change must use POST or PUT, the two verbs the `application/json` guard
-checks. See the README section "Reaching md-redline from another device" for the
+checks. See "Reaching md-redline from another device" in `docs/guide.md` for the
 operator-facing version.
 
 **Environment variables** that a user sets use the `MD_REDLINE_` prefix. New
 user-facing variables take the prefix.
 
 Two aliases predate the convention and still work, because both shipped and are
-documented in the README's config table: `MDR_BROWSER` for `MD_REDLINE_BROWSER`,
+documented in the config table in `docs/guide.md`: `MDR_BROWSER` for `MD_REDLINE_BROWSER`,
 and a bare `PORT` for `MD_REDLINE_PORT`. Do not remove either without a major. In
 both pairs the prefixed name wins, but only if it is non-EMPTY. Blank counts as
 unset everywhere, because a plain `??` keeps an empty string and an empty string
@@ -640,7 +720,9 @@ value counts as set.
 Two further sets are deliberately outside the rule. `MD_REDLINE_INTERNAL_BROWSER_*` are
 set by `bin/cli.js` and expanded by the Windows `cmd` it spawns, never read
 through `process.env`, so a `process.env` grep will not find them: they are an
-argument-passing mechanism rather than configuration. `RELEASE_SKIP_CI_CHECK` and
+argument-passing mechanism rather than configuration. `MD_REDLINE_INTERNAL_NO_CWD_TRUST`
+is set by the desktop app when it starts the server (see the desktop section) and
+is not for users. `RELEASE_SKIP_CI_CHECK` and
 `RELEASE_SKIP_CLAUDE` are local to `scripts/release.mjs`.
 
 **Ports and loopback discipline** — the API server binds IPv4 loopback only
@@ -689,6 +771,19 @@ The undocumented `mdr __port` prints the API port the CLI resolved and exits, wh
 is the only way to observe it: that value only seeds the fallback scan inside
 `findServerPort`, and `--stop` would kill whatever it found. The same test file uses
 it to prove the CLI agrees with the server and `vite.config.ts`.
+
+**Desktop app hand-off**: on macOS a plain `mdr [target]` (and the MCP review
+open) first tries the desktop app through `open mdr://open?...` and falls back
+to the browser launcher when that fails, which it does at once and without a
+prompt when no app has registered the scheme. `shouldPreferApp`
+(`bin/app-handoff.js`) allows the attempt only with no browser override, no
+named port (`MD_REDLINE_PORT` or `PORT`, even one inside the app's range), for
+the user's own home, and for a server port inside the app's scan range
+(6373-6382): the link carries only a path or review id, and the app finds its
+server on its own (port file, then scan), so any other instance stays on the
+browser with its exact URL. `--browser` skips the app, `--no-open` starts the server and opens
+nothing (the app boots the stack with it). `bin/app-open-cli.test.ts` drives
+the real CLI against a fake `open` on PATH (macOS only).
 
 The undocumented `mdr __find-server` prints which running server this invocation
 would act on (or `none`) and touches nothing, which is the only way to observe
@@ -1003,7 +1098,8 @@ type AskWaitResult =
         | 'cancelled'
         | 'done_without_reply'
         | 'timeout'
-        | 'agent_silent';
+        | 'agent_silent'
+        | 'file_untrusted';
     }
   | { status: 'pending' }; // a bounded poll ran out; the handler polls again and never returns it
 ```
@@ -1021,7 +1117,9 @@ design, unlike `mdr_wait`, which hands `pending` back to the agent.
 button produces this); `tab_closed` = browser disconnected; `cancelled` = user
 cancelled the review; `done_without_reply` = user clicked End review / Finish
 review without answering; `timeout` = session aged out; `agent_silent` = agent
-created a session but never posted comments (server GC fired). Comments already
+created a session but never posted comments (server GC fired); `file_untrusted` =
+the server restarted trusting fewer folders and a question sits in a file outside
+them (#255, see Restart recovery). Comments already
 written persist in the file; every reason except `agent_silent` tells the agent
 to re-read the file(s) since the user may have replied inline or edited the doc.
 
@@ -1064,10 +1162,28 @@ medium-weight width (an invisible `::after` copy), and no tab keeps room for its
 close button, which appears on hover (or keyboard focus) over the name's end on
 a patch of the tab's own fill that fades into the text. A tab with marks (comment
 badge, resolved mark, error dot) instead hides them on hover and shows the close
-button in their place. The active tab's top lines up with the sidebar's. The strip is
+button in their place. The active tab's top lines up with the sidebar's.
+A tab's `title` is the file's full path, the only place the path shows. When two
+open files share a name, each tab shows a muted folder label after it
+(`[data-tab-folder]`, from `tabDisambiguators` in `path-utils.ts`): the folder
+that differs, not the run of shared folders under it (`acme` and `globex` for
+`acme/specs/docs/README.md` and `globex/specs/docs/README.md`). Where two labels
+would still match, each adds the folder nearest the file that tells them apart,
+with `…` over the shared folders between (`north/…/design`). A label never names
+only a folder another same-named tab also sits in (`w/a` beside `w/b`, not `w`).
+Labels do not repeat in any realistic group (a group of hundreds of tabs can
+outrun the space; the tooltip still has the path), and each is at most `TAB_FOLDER_LABEL_CHARS` (14), shortened
+around the part that differs rather than off the end (labels that fit are left whole), because dated folders
+(`2026-01-05-alpha-rollout`) share long prefixes. The file name is the last
+thing a tab gives up: the label shrinks first (`shrink-[100]`). The rule was
+picked by a three-model council and checked against 5,000 realistic same-name
+groups; keep its tests (`path-utils.test.ts`) when changing it. The "Show all
+open tabs" list shows the same labels. The strip is
 not inside an `overflow-clip` ancestor (only the page card below it clips),
 which is what lets the "Show all open tabs" menu (`tab-list-menu`) hang below it
-unclipped.
+unclipped. It closes like the strip's other menus (`useDismiss`): on a press or
+focus outside it, and on Escape, which it keeps to itself, so that Escape does
+not also close the find bar.
 
 Tabs shrink before they scroll. The tabs' scrollport is sized to their natural
 widths (flex-basis auto, no `flex-1`) and may shrink; inactive tabs shrink down
@@ -1075,6 +1191,69 @@ to 112px and the active tab to 120px (both capped at 200px), with the file name
 truncating. Only past those floors does the scrollport overflow, which brings up
 the scroll arrows and the tab list. The open-file button sits right after the
 scrollport, not inside it, so a tab can never scroll under it.
+
+Tabs can be dragged into a new order (mouse and pen; a finger on the strip
+scrolls it instead). A press drags its tab once it travels
+`TAB_DRAG_THRESHOLD` (5px); less is a click. The drag uses pointer events, not
+HTML5 drag and drop, because the desktop shell takes native drops for opening
+files. The dragged tab follows the pointer, held inside the strip, and lands in
+the slot its middle passes (`tabDropIndex`), worked out from where the pointer
+would put it so the last slot is reachable while the tab is held at the strip's
+end. Near either end of an overflowing strip (32px) the strip scrolls. While
+dragging, the order is `TabBar`'s own and the parent hears once, on release,
+through `onMoveTab` (`useTabs.moveTab`, `moveTabInOrder`). Escape, a cancelled
+pointer, a lost window focus, or a tab opening or closing mid-drag puts the tab
+back. A drag never changes the active tab: the click that ends it is swallowed.
+The desktop shell's title-bar drag skips buttons, so dragging a tab never moves
+the window. `Cmd+Alt+Shift+[` / `]` (the palette's Move tab left / right) moves
+the active tab one place, stopping at the ends rather than wrapping. The order
+is the one saved with the session, and `Cmd+1`-`Cmd+9` follow it.
+
+A tab opens under the path asked for and moves to the path the server read
+(`applyLoadedTabState`) when that differs, a symlink or another spelling.
+When the read path is a tab already open and loaded, only the provisional tab
+goes: the open one keeps its content and mtime (`keptExisting`), which may be
+newer than a response read while one of its saves was on the way, and the
+watcher brings any later change from disk.
+
+Closed tabs can come back. `useTabs` keeps the 20 most recently closed tabs
+(`closedTabs`, newest first, one entry per path, in memory only) with the
+index each had, filled by every close path: Close, Close Others, Close Tabs to
+the Right and Close All. A close cancelled at the unsaved-changes dialog
+records nothing. While that dialog is up, every other close request (the
+palette's Close tab, which can open under it, a tab's x, a tab menu item) is
+ignored: the dialog answers for the close it asked about, and its message
+names no file. `reopenClosedTab()` takes the newest entry, opens it at its old
+index (clamped to the strip) and activates it, or just switches to it when that
+path is open again; a file deleted since loads into the usual missing-file
+error state. A batch close comes back one tab per call, leftmost first, so each
+lands back in its old slot. The entry points are the palette's **Reopen closed
+tab** (listed only while there is something to reopen) and the tab menu's
+**Reopen Closed Tab** (disabled when there is nothing). There is no browser
+shortcut: browsers keep `Cmd+Shift+T`, so the desktop shell binds it through
+`window.__mdrReopenClosedTab` (see Desktop shell hooks). The palette's **New
+tab** (the open-file button's action, the file picker) and **Close tab** (the
+active tab, through the same unsaved-changes guard as its x) sit beside it.
+All three work in a browser; their keys (`Cmd+T`, `Cmd+W`, `Cmd+Shift+T`)
+are the desktop app's, so the palette shows them only there.
+
+A reopened tab is fetched again, which takes a few milliseconds; what a reader
+waits for is the document being rendered and painted, the same work a switch
+to an open tab does. Two things keep that short on long documents with many
+comments. `renderDocumentHtml` (`useComments.ts`) keeps the HTML of the last 8
+documents rendered (keyed by the clean markdown, path and render options; the
+pipeline is pure), so a switch or a reopen skips the markdown pipeline. And the
+comment highlight pass shares one `WrapTextIndex` (`MarkdownViewer.tsx`) across
+its `wrapText` calls: wrapping never changes the visible text, so after the
+first wrap the pass keeps the document's text and each top-level block's span,
+and a call walks only the blocks its match spans instead of every text node in
+the document. A wrap that changes the container's own children or a block's
+text length drops the index, and the next call walks everything and rebuilds
+it, so every call paints what it would without it (`wrapTextIndex.test.ts`).
+The visible-text walker (`src/lib/visible-text.ts`) skips a hidden container
+(`<style>`, SVG `<defs>`) as a whole subtree rather than climbing every text
+node's ancestors. On a 134 KB document with 180 comments, a production build
+went from about 430 ms to about 120 ms for a reopen or a switch.
 
 The controls group on the right (`data-testid="panel-toolbar"`) is kept short
 so the tabs keep the width. In order:
@@ -1091,7 +1270,9 @@ so the tabs keep the width. In order:
   document."), since the menu closes and takes the copy item's checkmark with it;
 - a hairline, then the comments split button (`CommentsButton.tsx`, see
   Comments rail);
-- Hand off (`HandOffButton`), last, unless the active file is in a shown user review, whose own Send delivers its comments (`reviewOwnsSending`; the ⌘K Hand off command uses the same gate). An agent's review has no send of its own, so Hand off stays beside it. Its other-files picker leaves out files a shown user review owns.
+- Hand off (`HandOffButton`), unless the active file is in a shown user review, whose own Send delivers its comments (`reviewOwnsSending`; the ⌘K Hand off command uses the same gate). An agent's review has no send of its own, so Hand off stays beside it. Its other-files picker leaves out files a shown user review owns;
+- in focus mode, **Exit focus** (`data-focus-chip`, see Focus mode), last. It
+  sits outside `panel-toolbar`, so it shows with no file open too.
 
 Under 600px of strip width (`useElementNarrowerThan`), the rendered/raw choice
 folds into the same menu too, and its button reads **View** with a chevron; the
@@ -1153,35 +1334,65 @@ spare, so it never flip-flops; another review taking a folded row is tried wide
 again. The slot's `min-width` is set to the row's least width. Unmeasured (no
 layout) counts as wide.
 
-### Status bar
+### Page notices
 
-`StatusBar.tsx` (`[data-status-bar]`) is a 28px line on the frame under both
-panels:
+There is no status bar. What the page cannot say for itself goes in
+`PageNotice.tsx` (`[data-page-notices]`), a 32px line at the top of the page
+card, above the diff bar, rendered only when it has something to say:
 
-- the active file's full path (`[data-status-path]`, home shortened to `~`),
-  truncating with the full path in its `title`;
-- load errors, "Loading..." and the lost-access notice with its compact Allow
-  button (`toolbar-allow-access`), in `[data-status-notices]`, each text
-  truncating with its full text in `title`. The lost-access pair shows exactly
-  when `errorKind === 'access-denied' && !accessRequestShown`;
-- on the right: in focus mode an **Exit focus** button (`data-focus-chip`, title
-  "Exit focus mode", with the `⌘.` hint); the **Commands** hint
-  (`aria-label="Command palette"`, `⌘K` or `Ctrl+K`), which calls App's
-  `openCommandPalette()`, the same function the `Cmd+K` shortcut runs, so it
-  reads the selection for "Copy selection as markdown" first, and carries
-  `data-preserve-selection` so the click's mouseup does not drop a painted
-  selection; and the **Shortcuts** hint (`aria-label="Keyboard shortcuts"`),
-  which opens the shortcuts panel like `?`.
+- load errors, in `text-danger`, truncating with the full text in `title`;
+- the lost-access notice with its compact Allow button
+  (`toolbar-allow-access`), shown exactly when
+  `errorKind === 'access-denied' && !accessRequestShown`;
+- "Loading...", only for a file's first load (`firstLoadInProgress`; a reload
+  keeps the document up, and a row appearing above it would shove it down) and
+  only once it has run `PAGE_LOADING_DELAY_MS` (300ms), so a normal load never
+  flashes it.
+
+The `role="status"` wrapper stays mounted, empty, so screen readers announce a
+notice when it appears.
+
+The bar's other jobs moved: the file path to the tab's tooltip (and the folder
+label on same-named tabs, see Tab strip), Exit focus to the tab strip's right
+end, and the Commands and Shortcuts hints to the empty page (`NoFileOpen`: a
+**Command palette** button, `data-palette-hint`, and a **Keyboard shortcuts**
+button, `data-shortcuts-hint`, each with its key cap). The window keeps no
+persistent hint for either: a bare key cap in the sidebar footer read as the
+gear's shortcut. Shortcuts is also in the command palette, on `?`, and at the
+foot of the Settings dialog's section list (`settings-open-shortcuts`, styled
+like the section links).
 
 ### Folder permission requests
 
 Opening a file outside the allowed roots is a consent moment, not a failure, and
 `AccessRequest.tsx` is the only place that says so. The document area renders it
 over the sheet (`variant="page"`), the explorer renders the quieter
-`variant="panel"` when a browse is refused, and the status bar stays out of it
+`variant="panel"` when a browse is refused, and the page notice stays out of it
 whenever the card is up. Three surfaces shouting the same absolute path in
 `text-danger` was the state this replaced; if a fourth surface ever needs to
 report a refused folder, give it a variant here rather than its own copy.
+
+**A missing folder is not a refusal.** `resolveAndValidate` cannot resolve a
+path whose folder does not exist, so it cannot check the real path against the
+roots directly. `canonicalMissingPath` resolves the deepest folder above it
+that does exist (through symlinks and aliases such as `/tmp` for
+`/private/tmp`) and rejoins the missing names. When every missing name is
+plainly absent (ENOENT, not a permission error or a dangling symlink) and that
+canonical path sits under an allowed root (a deleted folder, a removed
+worktree a tab was left on), it throws `PathMissingError`
+(`server/path-missing.ts`), so the tab shows its load error rather than an
+Allow card no grant could satisfy. Anything else stays `Access denied: cannot
+resolve path` (403), as before. Statuses for `PathMissingError`: 404 from
+`/api/file` (read and write), `/api/asset`, `/api/files`, `/api/browse`,
+single-path `/api/watch`, `/api/reveal`, `/api/baselines` and its content
+route; 400 with a `Not found:` message from the review-session and
+comment-draft routes, whose status rule maps anything but an `Access denied`
+error to 400 (they still answer 403 for a refused path; a 404 there would
+break `mdr_add_files`, which reads an unexpected 404 from
+`/review-sessions/:id/files` as an older server). The
+GET routes answer it without logging, since a tab on a deleted folder reloads
+on every focus. Session restore treats it as unresolvable and keeps such a
+file, which still sits under a trusted folder.
 
 **The card covers the document, it does not replace it.** It is an
 `absolute inset-0` overlay inside the viewer's relative wrapper, and the viewer
@@ -1200,7 +1411,7 @@ Two conditions gate it, and they are not the same one:
   The `!rawMarkdown` term is load-bearing: `reloadFile` keeps the loaded content
   on failure, so a directory that rotates out from under an open file 403s a tab
   the user is still reading. The card must not cover a document it cannot give
-  back. Those tabs keep their content and the status bar reports the refusal with
+  back. Those tabs keep their content and the page notice reports the refusal with
   its own compact Allow button, so exactly one surface ever owns the ask.
 - `accessDeniedDir` may be null (`?file=~`, a Windows drive-relative path, both
   of which `getParentDir` answers with `''`). Null names no folder but still
@@ -1349,13 +1560,15 @@ the first two templates from Settings for one-tap prefill, and a **More template
 kebab when more than two templates are configured. The kebab expands an in-place
 menu (`data-pill-template-menu`) listing the remaining templates; picking one
 behaves like the inline one-tap buttons (prefills the form). Clicking **Comment**
-or any template opens the full form with the template grid hidden; the footer's
+or any template opens the full form (in the margin when it shows, see Comment
+box in the margin) with the template grid hidden; the footer's
 "Quick templates" toggle still opens the grid on demand. The pill follows its
 selection while the document scrolls (live DOM selection when available, a
 scroll-delta fallback for locked selections) and hides while the selected text is
-off-screen. Only the pill hides. The open form does not follow its text, so
+off-screen. Only the pill hides. A floating form does not follow its text, so
 nothing would bring it back: it is clamped into the window instead, wherever
-its selection's saved rect is. The **Quick comment** setting skips the pill entirely and opens the
+its selection's saved rect is. A form in the margin scrolls with its passage
+instead, like a card. The **Quick comment** setting skips the pill entirely and opens the
 full form immediately on selection, as before. That form locks its selection on
 mount, which lands between a triple-click's second and third presses, so
 `useSelection` lets the next press of the multi-click that committed a locked
@@ -1438,121 +1651,455 @@ same selection fails the same way: Comment stays disabled until the selection
 changes or the text returns to the file, the quoted anchor gets a danger border,
 the templates, their toggle and the shortcut hint hide (a template click would
 overwrite the draft), and the alert (linked to the textarea by
-`aria-describedby`) tells the reader to copy the draft, cancel, and select
-nearby text. A locked composer ignores new drags, so cancelling is the only way
-to reselect.
+`aria-describedby`) tells the reader to press Escape to set the draft aside
+and use `Select new text` on its card (Cancel also keeps it as a card, so
+"copy it and cancel" would leave a duplicate). The Mermaid fullscreen form,
+which has no set aside, still says to copy the draft, cancel, and select the
+text again. Selecting new text while the composer holds a typed draft sets
+the draft aside as a card (see Unsent comment drafts) rather than being
+ignored.
+
+### Comment box in the margin
+
+The expanded comment form opens in the comments margin, as a card beside its
+passage, whenever the margin shows in Anchored density, and floats under the
+selection everywhere else. The pill still floats next to the selection in both
+cases; only the expanded form moves.
+
+**Where it opens.** App's `marginComposerEligible` is
+`railShown && railDensity === 'anchored'`, and `railShown` covers the rest: the
+rendered view, no diff overlay, comments on (`sidebarVisible`), not focus mode,
+and a window wide enough for the rail. It is read when the form mounts
+expanded or expands (pill Comment, a template, quick comment, `Cmd+Enter`,
+Resume, and the tab or raw view hand-back, which mounts already expanded). List density, comments hidden,
+focus mode, the diff overlay, the raw view and a narrow window (drawer) keep
+the floating form exactly as it was. A file with no comments counts: the
+gutter opens in the same commit as the form (`gutterHeld`), and the page skips
+its 150ms width transition for that commit (`instantGutter`), so the form is
+in the gutter's column on its first frame rather than over a column still
+animating open. A gutter that is already animating open when the form opens
+(`Cmd+\` showed the empty margin a moment before `Cmd+Enter`) is finished in
+the opening commit (`finishWidthTransitions` in `App.tsx`, then
+`instantGutter`): dropping the transition class alone would not stop it, since
+the property falls back to the initial `all 0s`, which still lists width.
+
+**One box, two places.** There is still one `CommentForm`, in the same place in
+the DOM, `position: fixed` and never re-parented or portaled into the rail.
+In the margin, App passes `marginSlot` (a callback returning the slot's screen
+box from the page's geometry, `composerSlotRect`) and the form writes its own
+`left`, `top` and `width` from it: before paint on every render, once per frame
+on scroll and window resize, and in the `ResizeObserver` callback on the
+document scroller and the page (`[data-doc-page]`), so a width transition (the
+explorer opening, say, and the page's own width transition that trails it when
+the sheet's width is not capped) moves it in the same frame as its column. It never re-renders to follow a scroll. It is
+clipped to the scrollport with `clip-path` (`clipRect`), never hidden with
+`display` or `visibility`, which would blur the textarea. Because the element
+never moves, the text, the caret, an IME composition and focus survive every
+placement change. In the margin the form takes focus with `preventScroll`, so
+focusing it never scrolls the page.
+
+**The slot.** The margin layout (`useMarginLayout`, `resolveCollisions` with
+`pinnedId: COMPOSER_SLOT_ID`) gets one more entry with the form's reported
+height (`onHeightChange`), anchored at the start of the selection's first painted
+mark (`data-composer-anchor`, measured by `measureComposerAnchorWithin`,
+apart from the comment marks). The comment parser accepts any string as an id,
+so the slot never shares a namespace with comments: the measurement keeps the
+selection out of the comment map, and while the slot is in the layout every
+comment entry is keyed `c:<id>` (`commentLayoutId`) and the slot
+`slot:composer`. A comment whose id is `composer` is a card like any other.
+While the form is open the slot is the pinned entry, even over an active
+comment (which keeps its highlight but yields the pin). It keeps its place in
+document order like every card (by line, then by where the passage starts on
+the line; see Comments rail), so a box opened on a word
+after a comment on the same line sits below that comment's card, and one
+opened before it sits above. It wants its anchor, or the orphans' floor when
+its anchor is above that (it never covers the orphan stack): the cards before
+it may be lifted past `MAX_LIFT`, never above the floor, to keep it there, and
+when they still cannot all fit they stack from the floor and the slot moves
+down to sit directly below them. It never jumps ahead of an earlier card. The
+cards after it stack below it. A box on its fallback anchor has no left edge,
+so it follows the cards on its line.
+With no mark to measure (the selection could not be painted, or a
+file change took it away) the slot keeps its last measured anchor; a form that
+opens without one uses the selection's position at open time. It never goes to
+the orphan stack. A resumed draft's card is hidden while it is open, so its
+slot becomes the form's: setting aside and resuming look like the card
+collapsing and expanding in place.
+
+**First frame and transitions.** The form is visible and focused on the first
+frame after the click, at a provisional place (the rail's column and the
+selection's position) that the measured slot then settles by a few pixels at
+most. In the commit where the slot is inserted, removed, moved or resized, the
+cards and the connector drop their 150ms slide (`suppressCardTransitions` on
+`CommentsRail`, `.margin-notes-instant`), so the neighbours jump with the form
+and never slide under it. For as long as the form is open in the margin the
+cards' tops do not transition at all (`holdCardPositions`,
+`.margin-notes-still`; hover and active shadows still ease), so a card whose
+passage moves past the form (an agent's edit) jumps rather than sliding through
+it. The connector runs to the form, ahead of the active
+or hovered card, while its passage is measured on the page
+(`composerAnchorMeasured === true`); a form whose passage is gone has none.
+
+**What it looks like.** The rail card's width (280px), the raised look and
+border of the active card, and the author byline in its header. Its height is
+fixed: the textarea is four lines tall and scrolls inside past that, and the
+character counter near the limit takes the shortcut hint's place in the footer
+rather than a line of its own, so typing never resizes the slot or moves a
+card. It changes height only in steps: the templates row opening or closing,
+and a can't-place alert appearing. The "Commenting on" quote is hidden while
+its passage is highlighted beside it, and shown (`showQuote`, App's
+`marginLayout.composerAnchorMeasured === false`) when a measurement found no
+mark, such as after the file changed under it, so the reader still sees what
+the comment is about. `composerAnchorMeasured` is three-state: `null` until
+the first measurement of this opening, so the quote never shows (or flashes)
+while the box is waiting to be measured. Hidden, the quote stays in the form
+as `sr-only` text, so a screen reader still says what the comment is about.
+The floating form keeps its quote and its look.
+
+**Scrolling into view.** Every opening in the margin (pill Comment, a
+template, quick comment, `Cmd+Enter`, Resume, and the automatic hand-back on
+returning to a file or leaving the raw view) scrolls the document, at once and
+by the least amount, so the whole form is in view; nothing moves when it
+already is. So a handed-back form that would land below the bottom of a window
+that got shorter meanwhile comes into view rather than taking keystrokes
+off-screen.
+
+**Leaving the margin while open.** If the margin stops qualifying while the
+form is open (the window narrows, comments are toggled off, List density,
+focus mode, the diff overlay), the same form moves to its floating place with
+its text, caret and focus, and stays floating until it closes, even if the
+margin comes back. Only a loss that holds for two animation frames in a row
+counts, so a scrollbar or a layout flicker that drops the rail for one frame
+does not trip it. `Cmd+\` on a comment-free file with the form in the margin
+floats the form and collapses the empty gutter, the way it puts away the "No
+comments yet" note; the saved comments-pane setting is left alone, so comments
+still show on the next file that has them. Text typed in the form makes a draft,
+but one with no card, so it does not count as rail content
+(`anchoredRailEmpty` reads `railDraftViews`, which leaves out the draft being
+edited): the same press floats a typed form, and typing in a floating form
+never reopens the gutter.
+
+Everything else is the form as it was: Cancel and Discard, Escape and the #100
+overlay rules, click-away (a click on a comment card's body sets the draft
+aside), set aside, resume, posting (in Anchored density a new comment is not
+made active) and `Cmd+Shift+M` (it only locks the selection). The Mermaid
+fullscreen view's own form is unchanged. Covered end to end by
+`e2e/margin-composer.spec.ts` in both engines.
 
 ### Unsent comment drafts
 
-A draft the reader has typed and not posted survives leaving its document
-(#196). `useCommentDrafts` (`src/hooks/useCommentDrafts.ts`) keeps one per file:
-the text, whether it is an untouched template prefill, and the `SelectionInfo`
-it was written on. The form still owns the text while it is open and reports it
-upward through `onDraftChange`. The store only holds a draft while its form
-cannot show.
+A comment the reader has typed and not posted is a draft, and a file can have
+any number of them, the way Google Docs keeps unfinished comments in the
+margin. Drafts never go into the markdown file and never reach an agent (MCP,
+Hand off). They never count as comments anywhere comments are counted: tab
+badges, the comments button's open count, Hand off's count, the density
+strip, `missingAnchors`, N/J and P/K navigation, `activeCommentId`. Draft ids
+are `draft:<uuid>`, checked with `isDraftId` wherever ids mix.
 
-- **Set aside** when the file's rendered view goes away: a tab switch, closing
-  the tab, or the raw view by either route (the tab strip's rendered/raw control,
-  or its View menu when the strip is narrow, and the palette command). `App` passes the hook `surfaceFile`, which is the active file while
-  it is loaded and in the rendered view, and the hook acts when that changes.
-  It also clears the selection there, which the tab-switch effect and the
-  raw view control used to do themselves, because the draft has to be read
-  before the selection goes. Do not clear the selection in the same handler
-  that switches tab or view, or the hook finds nothing to keep.
-- **Handed back** when that file is on screen in the rendered view again. The
-  selection is committed and locked through `adoptSelection`, `MarkdownViewer`
-  repaints the highlight, and `CommentForm` mounts on the text
-  (`initialDraft`) with the caret at its end. An open overlay keeps the
-  keyboard and the form takes focus when it closes, as in #100. `App` keys the
-  form on the hook's `formKey`, because the form of the file being left can
-  still be mounted when another file's draft comes back. A file opened again
-  waits for its first load to finish. The rendered view counts with the diff
-  overlay on, as it does for any open form: the form comes back over the diff,
-  which paints no selection highlight. That is the usual way back from the
-  raw view, which turns the overlay on when there are changes.
-  Unchanged, the draft is postable there as before; changed, it is not (below).
-- **If the file changed meanwhile**, the draft comes back in the failed-submit
-  state above, with its text, and the reader selects again. A draft is
-  postable only on the markdown its selection was made on. After any change,
-  even one far from the selected words, the selection's offset and context may
-  point at other words, or at a copy of the same words the reader never chose,
-  and nothing on the page can prove which. An earlier version found the
-  selection again by its exact surrounding text and was dropped: an identical
-  paragraph elsewhere passes for one that was deleted, and a source edit can
-  leave the rendered page byte-identical.
-  - "The markdown" is `cleanMarkdown`, the file without its comment markers,
-    together with the rendered `html` made from it, which also changes with
-    render settings (HTML comments shown or hidden) that move the page text the
-    selection's offset and context were read from. An agent commenting,
-    replying or resolving elsewhere in the file changes neither, so it does not
-    count as a change.
-  - It is read when the selection is made (or, for a pending touch or pen
-    selection, when the form first reports it), not when the reader leaves, so
-    an edit that lands while the form is still open counts too.
-  - While a draft handed back is open, a change makes it not postable from
-    then on, and the file going back to exactly what it was makes it postable
-    again.
-  - **A form that never left gets the same check (#212).** Any committed
-    selection is judged against the markdown and view it was made on, so an
-    edit landing while the reader types makes it not postable too, and the
-    file going back makes it postable again. Without this, an open form kept
-    Comment available after an edit and placement only checked that the words
-    still existed somewhere, so it could post on another copy of them. A
-    selection made after the edit is placed as usual. With nothing typed, the
-    form collapses to the status pill, which then gives the same reason
-    ("The file changed since you selected this text." / "Select it again to
-    comment."); with a draft, the form stays and goes straight to the
-    failed state with that reason, Comment off, as a draft handed back does,
-    and comes back if the file returns to what it was. Selecting the same words
-    again reopens a quick-comment form; the file merely going back does not, so
-    focus stays where the reader put it.
-  - A selection made in the diff overlay counts as changed whenever the
-    plain viewer shows the file instead: its offset and context were read over
-    the diff's text, deleted blocks included, and point elsewhere in the plain
-    text. Over the diff again it is postable. A selection made in the plain
-    viewer still comes back postable over the diff, as before.
-  - The alert says why, rather than the #191 copy, which blames symbols in the
-    selected text: "The file changed since you selected this text." or "This
-    text was selected in the diff view." (`unplaceableReason`, passed as
-    `failedReason` to `CommentForm`, whose status pill uses it too).
-  - A draft whose submit had already failed (#191) comes back failed whatever
-    the file says now: the form reports `failed` with its text.
-  - Not postable means `selectionUnplaceable`: the selection is neither painted
-    nor offered to "re-anchor to selection", since the viewer would find the
-    words somewhere else, and `App` refuses its submit. Submit also checks the
-    file's current source (`rawMarkdownRef`, through the same `draftDocKey`)
-    against what the selection was made on (`selectionDoc`), since a file-watcher update can
-    reach the source before the screen.
-  - The commit that switches files renders before the selection is cleared,
-    with the outgoing file's selection still committed. The hook tracks which
-    file the committed selection was made in (`selectionStale`), and for that
-    commit `App` renders no form, paints no selection and refuses a submit.
-  - A file that fails to load when opened again gets the failed state, so the
-    text can still be copied.
-  - Known limits. A draft on an unchanged file comes back at the screen
-    position it was left at. In the failed state the only way to a new
-    selection is the #191 one: copy the text, Cancel, select again, paste. On an
-    unchanged file, posting still goes through the usual anchor search over the
-    source, which can choose a different copy where the rendered text and the
-    source disagree (a table cell, HTML the renderer strips). That is true of
-    every comment, not only drafts, and is tracked as its own issue, with a
-    selection made on deleted text in the diff overlay, which the same search
-    can post on a surviving copy.
+The pieces:
+
+- `src/lib/comment-drafts.ts`: the `StoredDraft` record (id, the comment id it
+  will post as, file, author, text, `prefillPristine`, `failed` (only the #191
+  anchor failure: the file could not place the selection), the selection's
+  text, offset and context, `underDiff`, `docHash`, `rev`, timestamps), the
+  fingerprint hash (`hashDocKey`), `isMeaningfulDraftText`, `draftStaleReason`
+  and `draftPostBlocker`.
+- `src/hooks/useDraftStore.ts`: the drafts of every open tab, loaded from the
+  server when a tab opens and written back per draft (see Storage below).
+- `src/hooks/useDraftSession.ts`: binds the one composer to at most
+  one draft at a time, and owns set aside, resume, post, discard and
+  retargeting. Its `views` (one `DraftView` per draft of the active file:
+  stale reason, editing, retargeting, `waitingForSave`) feed every surface.
+- `src/hooks/useCommentDrafts.ts`: records which markdown and view the
+  committed selection was made on (`selectionDoc`, `selectionStale`), which
+  the stale rule and the composer's own submit check read.
+- `src/components/DraftCard.tsx`: the card, used in the margin, the List
+  density and the drawer. `src/hooks/usePaintedDrafts.ts`: the drafts the
+  viewer paints.
+
+**Writing and setting aside.** The composer opens as it always did (pill,
+quick comment, templates, `Cmd+Enter`, `Cmd+Shift+M`). It becomes a draft
+record on its first meaningful text (`isMeaningfulDraftText`: non-blank and
+not an untouched template prefill; a prefill the reader edited counts, even
+back to its original words), and every change after is written to it. The
+record's comment id is minted then, so a post is recognizable later.
+
+- **A new selection** while the composer holds a draft sets it aside: the
+  draft stays at its own passage, and the new selection gets a fresh pill (or
+  an expanded composer under quick comment). `useSelection` takes a
+  `replaceLocked` callback: a press that resolves to new text while the
+  selection is locked asks it first, after the new range is resolved (so no
+  repaint can collapse it) and before the commit (so the session still sees
+  the old selection and stores it under its own id). The replacement arrives
+  unlocked and the remounted composer locks it. A mouse drag, a double- or
+  triple-click and a touch or pen selection all take this path. An empty
+  composer or an untouched prefill keeps no draft and simply closes.
+- **Escape** on a composer with a draft sets it aside (`onSetAside` on
+  `CommentForm`) and focus returns to the document. On an empty composer or an
+  untouched prefill it behaves as before (see the template rule above). An
+  Escape an overlay owns closes the overlay first and leaves the draft alone
+  (#100).
+- **A click away** in the reading area (the page, the margin rail, the drawer)
+  sets a draft aside too, through `useSelection`'s `clickAwayLocked`: a plain
+  mouse click that selects nothing while the composer holds a draft. Not a
+  press on something that acts on its own click (a link, a button, a comment
+  or draft highlight, the diagram expand button; `CLICK_TARGET_SELECTOR` in
+  `App.tsx`), since the set-aside repaints the page before that click would
+  land. Clicks on app chrome (tabs, toolbar, sidebars) are left alone, so
+  leaving the file there still hands the open draft back on return.
+- **One way out of the form.** Before there is a draft the form shows
+  **Cancel**, which closes it. Once there is one, **Discard** (with Undo)
+  stands in its place; nothing in the form throws text away silently.
+- **Leaving the file** (a tab switch, closing the tab, the raw view by any
+  route) keeps the draft open in the composer and remembers it; coming back to
+  that file in the rendered view opens it in the composer again, at its
+  passage, caret at the end, when it can still post there. Otherwise it comes
+  back as a card. Do not clear the selection in the same handler that switches
+  tab or view: the session reads the composer before the selection goes.
+- **Discard** (on a card, or in the composer while it holds a draft) removes
+  the record and offers undo through the shared undo slot (kind
+  `draft-discard`, `useDraftDiscardUndo`): a "Draft discarded." toast with
+  Undo, or `Cmd+Z`. The slot stays single, so a discard replaces any pending
+  undo, as a delete does. An undone discard is written back with a newer
+  revision and judged against the file like any restored draft, so it can
+  come back stale. Closing a composer whose text was emptied, or replaced by an
+  untouched template, goes the same way as a Discard, undo included.
+
+**Cards.** In the Anchored density a draft not open in the composer is a
+`DraftCard` in the rail, placed and collision-resolved with the comment cards
+(`useMarginLayout` takes both). The card is muted and dashed, with a `Draft`
+label and the author byline (never hidden), the first three lines of text,
+`Post` and `Discard` (accessible names `Post draft` and `Discard draft`). The
+body is a button named `Resume draft`: it opens the composer on the draft at
+its passage, and the card hides while it is open. Clicking a draft's highlight
+does the same (`onDraftClick`). A resume the reader asks for (a card, a list
+row, a highlight) first scrolls an offscreen passage to the middle of the
+document, at once rather than smoothly (`revealDraft` on the viewer's handle),
+then opens the composer at where the mark landed; the hand-back on returning
+to a file does not center its passage, and only brings the margin form into
+view. A margin card quotes its passage only when it has
+no highlight beside it (stale, failed, retargeting). A disabled Post explains itself in its title:
+`Select new text to post this draft`, `Waiting for the file to save`, `Write
+something to post`, `Too long to post (limit N)`.
+
+The passage gets a draft highlight, `mark.comment-highlight-draft` (lighter
+than a comment's, dashed, never `comment-highlight-active`), painted in the
+same pass as comments and after them. Its mark carries the draft id in
+`data-comment-ids` so `measureAnchorPositionsWithin` can place the card; a Mermaid
+label takes it in `data-draft-ids` instead, beside the label's comment ids.
+A draft paints only at its recorded occurrence (offset and context, never the
+first match), so a draft on the second copy of repeated words highlights that
+copy; one that cannot be placed there is reported in `unpaintedDraftIds` and
+its card goes to the orphan stack. A draft open in the composer, a stale one,
+and one whose post is waiting on its save do not paint. No draft paints while
+a recognized Mermaid diagram still has no SVG: its source text shifts the
+offsets after it, so the pass paints none and reports nothing (`null`) until
+the SVG arrives.
+
+On a file with no comments the rail's gutter is normally collapsed, and the
+first card would open it and rewrap the prose. So the gutter opens as the
+composer expands (`onExpandedChange`, App's `gutterHeld`), not when only the
+pill shows, and stays open until the file is switched, even if the composer
+closes with nothing kept. That is the one reflow, at the moment the reader
+starts writing; setting the draft aside moves nothing. The comments toggle
+treats a held gutter like `emptyRailRequested`: one click closes it.
+
+**Elsewhere.** In the List density, in the drawer (a window too narrow for the
+rail, the raw view, the diff overlay) drafts are a `Drafts (N)` section above
+the comments, outside the status filter and the search. Each row quotes its
+passage on one line (`showQuote` on `DraftCard`), since no highlight sits
+beside it. A row's Resume leaves the raw view first (`Resume in rendered
+view`). The comments button shows the
+number of drafts in a small dashed pill beside the open count (title
+`1 unsent draft` / `N unsent drafts`), never in the open count, and only
+while the comments surface is closed: open, the draft cards are in view. The
+pill counts
+`DraftSession.draftCount`: every draft of the file except one whose post is
+waiting on its save (its comment is already in the content and counts as a
+comment), plus the one open in the composer while the composer holds text.
+The section leaves out a draft waiting on its save (its comment is listed
+below) and the one open in the composer, and the `Drafts (N)` heading counts
+exactly the rows it shows. Hand off sends posted comments only; when the handed-off files
+have drafts (stale ones included) its toast ends with `1 draft not included.`
+/ `N drafts not included.` and the hand off goes ahead. A draft whose comment
+is already in its file's content (`commentIdsByFile`, a post waiting on its
+save) is not in that count, since its comment is handed off. The Mermaid
+fullscreen view's own form is not covered.
+
+**Stale drafts.** A draft is postable only on the markdown its selection was
+made on (#196, #212). Each draft stores a fingerprint, `docHash`: a hash of
+`draftDocKey(cleanMarkdown, html)`, the file without its comment markers plus
+the page rendered from it (which also changes with render settings such as
+showing HTML comments). After any change, even one far from the selected
+words, the offset and context may point at other words or at a copy the reader
+never chose, and nothing on the page can prove which. An earlier version
+re-found the selection by its surrounding text and was dropped: an identical
+paragraph elsewhere passes for one that was deleted.
+
+- A draft whose fingerprint differs from the file's now is stale
+  (`'changed'`). One made in the diff overlay is stale (`'diff'`) whenever the
+  plain viewer shows the file, since its offset was read over the diff's text,
+  deleted blocks included; over the diff again it is fine.
+- A stale draft never paints, even where its words still appear. Its card sits
+  in the orphan stack with its passage quoted, `Select new text`, and Post off.
+  Resuming it starts the same retargeting.
+- **Select new text** puts the card in retargeting (`Select the text this
+draft is about`, with Cancel; Escape cancels too unless an overlay owns it).
+  The next selection becomes the draft's passage, with a new fingerprint, and
+  the composer opens on it with the text. Cancelling leaves it stale.
+- Comments being added, resolved or replied to change neither part of the key,
+  so posting one draft never makes its siblings stale.
+- The composer applies the same rule to a selection with nothing stored yet:
+  an edit landing while the reader types makes it not postable (the inline
+  alert says "The file changed since you selected this text." or "This text
+  was selected in the diff view."), and the file going back makes it postable
+  again. Submit also checks the file's current source (`rawMarkdownRef`,
+  through `draftDocKey`) against `selectionDoc`, since a file-watcher update
+  can reach the source before the screen.
+- The commit that switches files renders before the selection is cleared,
+  with the outgoing file's selection still committed. `useCommentDrafts`
+  tracks which file it was made in (`selectionStale`), and for that commit
+  `App` renders no composer, paints no selection and refuses a submit.
+
+**Posting.** Post from a card and submit from the composer run the same checks
+(`draftPostBlocker`: stale, `failed`, empty, too long; then the source's
+fingerprint; then that its comment id is not already in the tab's content) and
+post through `handleAddComment` with the draft's comment id. A card post
+leaves an open composer and its selection alone and takes no focus. The draft
+is hidden while its save is in flight and removed only once the save carrying
+its comment has landed (`'saved'`), judged on the posted file's own content
+(`contentCommentIdsFor`), so a switch to another tab meanwhile does not keep
+it. A save that fails or conflicts (409) brings
+the draft back as it was, not marked `failed`: while its comment still sits in
+the tab's unsaved content (`waitingForSave`), Post says it is waiting for the
+file to save and the card's body does not open the composer (`resume` is a
+no-op for it, as is the hand-back on returning to the file). After a reload
+drops that comment, an unchanged file makes the draft postable straight away.
+`failed` is only ever the #191 anchor failure. A draft whose comment id is already in the file
+(the save went through but the answer, or the draft's delete, was lost) is
+dropped when the file loads instead of posting twice. A post whose anchor
+cannot be placed marks the draft `failed` with the toast "Couldn't anchor that
+draft. It is still in the margin." Posting goes through the usual anchor
+search over the source, which can pick another copy where the rendered text
+and the source disagree (a table cell, HTML the renderer strips); that is true
+of every comment and is tracked as its own issue.
+
+**Storage.** Drafts are kept in `~/.md-redline/drafts.json` (under
+`MD_REDLINE_HOME` when set; `server/comment-drafts.ts`), created with mode
+0600, keyed by draft id, each with the canonical path the server resolves its
+file to, so a symlink or another spelling of a path shares one set. Every
+write is a read-modify-write of the fresh file under the same cross-process
+lock preferences use (`bin/file-lock.js`), since two servers can share the
+home directory. A higher `rev` wins; an equal or older one is not applied. A
+delete leaves a tombstone (id and rev) for a day, so a delayed older write
+cannot bring a discarded draft back. A corrupt file is moved aside and
+replaced. There is no expiry: a draft is deleted only by Discard or once its
+comment is in the file and saved. A draft whose file is gone or no longer
+trusted stays on disk and shows again when the file can be opened.
+
+`useDraftStore` debounces typing (300 ms, `DRAFT_SAVE_DEBOUNCE_MS`), with a
+2 second max wait (`DRAFT_SAVE_MAX_WAIT_MS`) so typing that never pauses is
+still written, and writes at once on set aside, post and discard. A keystroke
+in the composer is a quiet upsert: recorded in the store and queued for the
+write without re-rendering the app (nothing on screen reads the editing
+draft's text from the store); closing the composer, posting and discarding
+write again and notify. A failed write retries after 1, 2 and 4 seconds, then
+every 10; after three failures in a row the page shows `Drafts aren't being
+saved. Retrying.` (`DraftSaveNotice`). A write the server refuses (400,
+403, 409) is not retried. `pagehide` flushes pending writes with `keepalive`
+requests. Writes for one draft otherwise go out one at a time, but a flush
+(`pagehide`, `__mdrFlushDrafts`) sends a write queued behind a put still in
+flight at once rather than after it answers: the server ignores a put whose
+rev is not above the stored one, and `__mdrDraftsPending` counts the earlier
+attempt until it settles. Never behind a delete, since the server's delete is
+unconditional (it removes whatever is stored, at any rev): a restore (undo of
+a discard) waits for its delete to answer, still within the flush, and goes
+out with `keepalive` after it. In the desktop app, the app menu's Quit (Cmd+Q) is a custom item
+(`MENU_QUIT`, not `PredefinedMenuItem::quit`, whose `terminate:` tao turns
+straight into `RunEvent::Exit`): it calls `window.__mdrFlushDrafts`, then
+polls `window.__mdrDraftsPending` until nothing is left or 1.5 seconds pass (a
+poll with no reply in time counts as pending), then exits, so Cmd+Q right
+after typing keeps the draft. A second Cmd+Q meanwhile exits at once. An exit
+request that reaches `RunEvent::ExitRequested` gets the same hold. Quit from
+the Dock and logout still send `terminate:` and skip the hold; on Windows and
+Linux, closing the last window relies on `pagehide` and `keepalive`. Drafts
+load per open tab when it opens; the stale check runs once the file's text is
+ready. The browser and the desktop app read the same store, so a draft
+started in one shows in the other.
 
 The tab shortcut (`Cmd+Shift+[` / `]`) works from inside the comment form's
-field, the one text field it is not ignored in. A draft handed back takes the
-keyboard, so cycling would otherwise stop at the first tab holding one, and
-the draft is safe across the switch. Reply and edit fields on cards still
-ignore it, because their text is lost on a switch.
+field and a comment card's reply and edit fields (`data-card-editor`), the
+text fields it is not ignored in. A draft handed back to the composer takes the keyboard, so
+cycling would otherwise stop at the first tab holding one, and the draft is
+safe across the switch.
 
-Only a form with text in it is kept. An empty form or a pill just closes, as
-before. Cancel, Escape and posting discard the draft for good. The store trusts
-the form's last report only while its selection is still the committed one,
-since all three clear the selection and tell nobody else.
+### Unsent replies and edits on comment cards
 
-Drafts live in memory. Closing a tab keeps its draft, so opening the file again
-brings it back, and a page reload drops them all. The Mermaid fullscreen view's
-own form is not covered.
+A reply, or an edit to a comment or a reply, typed on a card and not sent
+survives leaving its document, the raw view, a density change and the drawer
+closing (#213). `useCardDrafts` (`src/hooks/useCardDrafts.ts`) keeps, per file,
+the open card editor (which comment, which mode, its token) and one draft per
+editor target: the text, the caret, and the text the editor opened on (`base`;
+empty for a new reply). A target's key encodes its ids as a list, since ids
+are free text and a joined string could name two replies at once. `App` passes it the active file once loaded without an
+error, in either view, since the comments drawer shows cards in the raw view.
+The store reaches the cards through `CardDraftsContext`, and the surfaces read
+the file's editor from it through `useSurfaceCardEditor`, so the rail's two
+densities and the drawer share one editor per file instead of each keeping
+their own. Outside the app (no provider), a surface keeps its editor and a card
+its text, as before.
+
+- **Kept.** The card writes its field to the store on every change
+  (`writeDraft`) and the caret on every selection change. Text that is empty,
+  or only what the editor opened on, is not a draft and drops any kept one.
+  Typing does not re-render the app: drafts live in a ref, and the store
+  re-renders only when a draft appears or goes, or the editor changes.
+- **Handed back.** Coming back to the file, the same editor opens on the same
+  text and its card is selected again (the store runs after the tab-switch
+  effect that clears the selection, and calls `onEditorBack`). With no comment
+  surface showing, `App` opens one for it (`ensureCommentSurface`): the drawer
+  in the raw view or a narrow window, which is also what the desktop shell's
+  tab switch closes on the way out. A card mounting with its editor already
+  open starts its field on the draft and puts the caret back. Only an editor
+  the reader just opened takes the keyboard outright (`takeFreshOpen`, true
+  once per `setEditor`). One the store shows again, after a tab switch, a
+  Reopen or an undo, takes it only if no other text field or dialog has it,
+  so the comment form wins when both come back. It retries for a few frames,
+  because the anchored rail keeps a card `visibility: hidden` until it is
+  placed. An editor with nothing typed closes when its file is left, as an
+  empty comment form does.
+- **Two cards.** Only one card editor is open at a time, as before, but
+  opening another card's editor no longer loses the first one's text: its
+  draft is kept and comes back when that editor is opened again.
+- **Done with.** Cancel, Escape, Save and Reply discard the draft for good.
+  Cmd+Enter on text over the length limit keeps the field and its draft (the
+  button is off then), and an auto-repeated Escape does nothing, so a held key
+  that closed something else does not cancel an editor that took focus after
+  it. The card's Escape is its own: `useSelection` does not also clear the
+  selection, which would close an open comment form and its draft.
+- **When the card cannot take it back.** A reply belongs to one comment and an
+  edit to one text, so a draft is never put anywhere else. `judgeCardTarget`
+  refuses a draft whose comment is gone (deleted, resolved away in remove mode,
+  the file rewritten), whose reply is gone, whose thread is resolved (every
+  card hides its editors there), or, for an edit, whose comment or reply text
+  is no longer the text it opened on (saving would overwrite someone else's
+  change). The editor does not show, and `CardDraftNotice`, a line at the top
+  of the page under `PageNotice`, says why and offers **Copy** and **Discard**
+  for the first such draft (and counts the rest). Nothing is dropped: if the
+  comment comes back (an undo, a Reopen, the text changing back), the draft
+  and its editor go back in by themselves, and its card is selected (a compact
+  card hides a reply's editor), without opening a surface. Opening that editor afresh instead
+  (Edit on a comment whose text changed) moves the old draft out of its way;
+  it stays offered in the notice.
+- **Not a change.** An agent replying to the comment, other comments coming
+  and going, or the prose changing around the anchor leave a reply draft
+  alone: unlike a new comment (above), a reply has no anchor to place, only a
+  comment id.
+- Not covered: the highlight popover's and the Mermaid thread panel's cards.
+  They keep their own editor (`ThreadCard` without an `editor` prop), which
+  nothing reopens after a switch, so `ThreadCard` hands their card a null
+  store. Their text stays the card's own, as before, and their fields carry no
+  `data-card-editor`, so the tab shortcut stays off in them.
 
 ### Right-clicking a selection
 
@@ -1639,17 +2186,19 @@ until keyup. Asking what handlers did instead (`defaultPrevented`) missed the
 palette, the drawer and held keys. Before this, the Escape that closed Settings,
 search, the palette, the drawer or a context menu also dropped the selection
 and discarded an expanded draft. The draft also ignores an auto-repeated
-Escape, so a held key that closed an overlay does not carry on into cancelling
-the draft once focus comes back to it. One Escape per layer: the first closes
+Escape, so a held key that closed an overlay does not carry on into setting
+the draft aside once focus comes back to it. One Escape per layer: the first closes
 the overlay or menu, a second clears the selection.
 
 Two more rules on that keyup. An Escape that goes down in the comment form's
-field is the form's: it acts on keydown (clearing an untouched template, or
-cancelling), and the keyup clearing too closed the form a template had just
-been cleared from. And the release clears nothing if a selection was handed
-in from outside while the key was down (`useSelection` counts
-`adoptSelection` calls), so a held Escape that cancelled one file's form and
-was released after a tab switch leaves the draft handed back there (#196). It
+field, or in a comment card's reply or edit field (`data-card-editor`, #213),
+is that field's: it acts on keydown (clearing an untouched template, setting
+a typed draft aside, or cancelling), and the keyup clearing too closed the
+form a template had just been cleared from. And the release clears nothing if
+a selection was handed in from outside while the key was down (`useSelection`
+counts `adoptSelection` calls), so a held Escape that set one file's draft
+aside and was released after a tab switch leaves the draft handed back there
+(#196). It
 counts only those, not every selection write, so a touch selection that
 settles while the key is down is still cleared. A fresh press starts both over, and so does the window
 losing focus, so a release that went to another window does not swallow the
@@ -1664,9 +2213,12 @@ there, one step further along a path the reader is already on.
 
 **A menu resolved from a live range carries that range's text** (`liveText` on
 `ViewerContextMenuInfo`), and the consumer refuses when it does not match the
-committed selection. While a selection is locked a fresh drag never reaches the
-app, so the two hold different text, and a menu built from the committed one
-would sit over one passage while every item acted on another.
+committed selection. A fresh drag over a locked selection now replaces it:
+a composer holding a draft sets the draft aside as a card first, and an empty
+one simply closes, with nothing kept (see Unsent comment drafts). But a range
+moved without a release (assistive tech, an extension, a script) still leaves
+the two holding different text, and a menu built from the committed one would
+sit over one passage while every item acted on another.
 
 **Shift+right-click** returns before every branch, so the browser's own menu is
 never suppressed. That matches what the chord already means in Chrome on
@@ -1752,7 +2304,7 @@ Two details are load-bearing:
 The palette entry is called `Copy selection as markdown`, spelling out its
 subject because nothing sits under the cursor there. Like the menu, it resolves
 the markdown when the palette opens (`paletteSelectionMarkdown`, read by
-`openCommandPalette()`, behind both Cmd+K and the status bar's Commands hint, before the palette
+`openCommandPalette()`, behind Cmd+K, before the palette
 focuses its input) and copies that text, so it
 covers a committed selection and a pending touch or pen one alike (#163).
 Reading at run time failed both ways: focusing the palette's input takes the
@@ -1949,10 +2501,18 @@ count. The chevron (`[data-rail-actions]`, "Comment options") opens a menu:
 left out where the rail cannot show), previous/next comment (`[data-rail-prev]`,
 `[data-rail-next]`, wired to the same `handleJumpToPrev` / `handleJumpToNext` as
 the `P`/`N` shortcuts it names; disabled with no comments), then, while the file
-has comments, the bulk actions: **Resolve all open** (resolve workflow on, open
-comments exist), **Clear resolved** (resolved comments exist, in either mode),
-and **Delete all comments...** (behind a `ConfirmDialog`, which closes itself if
-the comments disappear underneath it). These duplicate `CommentListSurface`'s
+has comments or unsent drafts, the bulk actions: **Resolve all open** (resolve
+workflow on, open comments exist), **Clear resolved** (resolved comments exist,
+in either mode), and **Delete all comments...** (behind a `ConfirmDialog`, which
+closes itself if the comments and drafts disappear underneath it). Delete all,
+from here, the List footer or the palette, also deletes the file's drafts and
+closes the open comment box (`handleDeleteAll`: `draftSession.discardAll`, then
+`handleBulkDelete` only when the file has comments, so a drafts-only file is not
+written). Every entry point counts the draft typed in the open box
+(`draftSession.draftCount`; the List surface takes it as `fileDraftCount`), and
+the confirm says "all comments and drafts" when there are drafts. Each confirm
+closes itself when the file changes under it or nothing is left to delete. Like
+the rest of Delete all, the drafts have no Undo. These duplicate `CommentListSurface`'s
 footer buttons on purpose: the footer only exists in List density and the
 drawer, so the menu is the one route that works in Anchored density too.
 Picking a layout also brings the rail up.
@@ -2070,11 +2630,17 @@ accent:
   in full but does not clear the marks by itself, so a reply read there stays
   marked until the reader opens that comment. A connector line runs
   from the anchor to the active (or hovered) card along the rail's left edge.
-  Cards never overlap: they resolve top-down by anchor position, and the
+  Cards never overlap: they resolve top-down in document order (by line, the
+  anchor's top rounded to a whole pixel, then by the left edge of where the
+  anchor starts on that line, `anchorLeft`, measured with the top by
+  `measureAnchorPositionsWithin`; full ties keep list order), and the
   active card gets priority to sit at its anchor, compressing cards above it
   upward when needed, capped at `MAX_LIFT` (96px) above each card's own
   anchor (`src/lib/margin-layout.ts`); past the cap the active card shifts
-  down by the residual instead of lifting other cards further. Comments
+  down by the residual instead of lifting other cards further. While the
+  comment box is open in the margin its slot takes the pin instead, without
+  the cap; cards before it that cannot fit above it push it down rather than
+  going below it (see Comment box in the margin). Comments
   whose anchor text can't be found in the document (orphans) stack in a
   block at the top of the rail, above the
   anchored cards.
@@ -2163,7 +2729,9 @@ accent:
   long as resolved comments painted nothing.
   Geometry comes from `useMarginLayout`; card and connector position changes
   animate over 150ms via `.margin-note-pos`, disabled under
-  `prefers-reduced-motion`.
+  `prefers-reduced-motion`, for the commit where the comment box's slot
+  changes (`.margin-notes-instant`), and for card tops while the box is open
+  in the margin (`.margin-notes-still`).
 
 - **List**: a pinned instance of `CommentListSurface`, a column inside the page
   that runs to the page's right edge behind a single left divider (no card of
@@ -2519,6 +3087,255 @@ App derives "an overlay is open"
 once (`overlayOpen`) for both this reveal and the Escape guard that keeps a
 selection when Escape closes an overlay (#100).
 
+### Links to local files
+
+`rewriteLocalUrls` (`src/markdown/rewriteLocalUrls.ts`) rewrites every link to a
+local path, relative or absolute, to `href="#"`: left as written, the browser
+resolves the path against the app's own origin and the server answers it with
+the app, so the click reloads md-redline. A link to a markdown file (`.md` or `.markdown`) carries
+`data-mdr-local-md` (the absolute path) and opens it in a tab
+(`handleLocalLinkClick`). Any other local path (a script, an image, a folder)
+carries `data-mdr-local-other` and its click calls `onLocalOtherLink(path, at,
+viaKeyboard)`, which `App` routes to `handleOtherFileActivate`, the same handler
+the explorer's other-file rows use (reveal on a local page, a menu on a remote
+one). A middle or Cmd/Ctrl-click on such a link does nothing. A query-only link
+(`?tab=2`), one to the app root (`/?file=...`), and a relative link with no file
+to resolve it against are left as written. The href is classified as the browser trims it
+(`browserTrimUrl`), so ` //host/a.txt` stays an external link, and the
+`data-mdr-*` attributes raw HTML writes itself are dropped before the rewrite,
+since sanitize allows them for the rewriter's sake. The rendered view and the
+rendered diff (`RenderedDiffView`, which renders with the document's path)
+share the click handling (`handleLocalLinkClick` in `src/lib/source-jump.ts`).
+
+A markdown link can name a place in the file. `classifyUrl` reads an editor-style
+line suffix (`notes.md:120`, `notes.md:120:5`, the column ignored; this is how
+agents write file links, and without the strip `notes.md:` would read as a URL
+scheme) or a GitHub-style line fragment (`#L120`, `#L120C5`, `#L120-L130`)
+into `data-mdr-line`; any other fragment travels as `data-mdr-fragment`, a
+heading id. The click opens the tab and parks the target in
+`pendingLinkJumpRef` until that file is active with its body shown. Another
+link click replaces it, leaving the file after it became active abandons it,
+and it is dropped after `PENDING_LINK_JUMP_MS`; it moves with the tab across
+`onPathResolved` when the load resolves the path differently.
+`resolveLinkJump` (over `findLinkJumpBlock`) then finds the block: a line
+counts the file as saved, comment markers included, so it goes raw line to raw
+offset (`lineStartOffset`), to the marker-free offset (`rawToCleanOffset`), to
+the innermost rendered block whose `data-src-start`/`data-src-end` span holds
+it (`findBlockAtOffset` in `src/lib/source-jump.ts`; a gap between blocks takes
+the next one). A line in the frontmatter lands on the frontmatter box (a
+leading byte-order mark allowed for), and a line in a Mermaid block on its
+diagram or error box, which keeps the replaced `<pre>`'s span as
+`data-jump-start`/`data-jump-end` (not `data-src-*`, which would change what
+Copy as Markdown slices). A heading fragment is decoded and tried as written,
+then slugified (`#Setup` finds `setup`), but never as slugify's `heading`
+placeholder for text it strips to nothing; a heading wins over raw HTML that
+reuses its id. A block with no box (inside a closed `<details>`) counts as
+nowhere to land. The block lands below the section breadcrumb like an outline
+jump, instantly on arrival and smoothly within the same document. The reading
+position restore yields to the jump only when the jump resolves to a block, so
+a link whose heading is gone opens the file where the reader left it. Jumps
+land only in the rendered view (links are clicked there and the view mode is
+shared by every tab). While the diff shows, the jump waits for the rendered
+view (a link clicked in the diff opens a tab whose first commit may still show
+it), within the same time limit.
+
+A link to a place in the document itself (`#setup`) lands the same way in the
+rendered view: MarkdownViewer passes `onFragmentLinkClick` to the shared
+handler, and App treats the click as a link to the active file with that
+fragment, so it lands below the breadcrumb, by the same heading match, and the
+address does not take the fragment. Only a plain primary click on a
+same-window link; a middle click or Cmd/Ctrl-click is a background open (see
+below, Shift or Alt included), while Shift- or Alt-click alone, or an
+explicit `target`, keeps what the browser does. No same-document link is ever the browser's, whose own
+fragment navigation would add a history entry Back and Forward did not make:
+a fragment the heading match cannot find (a raw-HTML `<a name>` anchor, a
+heading inside a closed `<details>`), and every such link in the rendered
+diff (which passes no handler), is scrolled to by the shared handler, as the
+browser would: to the element it names in the document shown
+(`findFragmentTarget`: by id, else an `<a name>`), opening any closed
+`<details>` around it, or for `#` or `#top` naming nothing, to the top.
+
+A middle click or the platform's modifier-click (`isBackgroundOpenClick` in
+`src/lib/platform.ts`: Cmd on a Mac, Ctrl elsewhere, never the Mac's
+Ctrl-click, which is the secondary click) on a `.md` link opens the file in a
+tab behind the one shown (`onLocalLinkOpenInBackground`,
+`openTabInBackground`), as a browser opens a link in a background tab. A
+middle click sends only `auxclick`, which both viewers listen for (WebKit
+before Safari 18.2, on the older macOS versions the desktop app supports,
+sends a `click` instead, which the click handlers take: `isBackgroundOpenClick`
+counts button 1); without that, the browser opened the link's `href="#"`, a
+second copy of the app. On a path no tab can open it shows the
+same toast as a click. The reader stays put, so it is no jump for Back.
+
+A line or heading the link names becomes the new tab's starting place, in
+place of the top: it waits in `backgroundLinkJumpsRef` (by file) for the tab's
+first reading-position restore, which hands it over through
+`useScrollMemory`'s `landArrival` instead of restoring. So it lands only where
+that restore would have run, and loses to whatever the restore yields to: a
+link clicked to the file since (which also drops it), Find holding the scroll,
+Back or Forward landing there. Arriving in the raw view, or where the target
+is nowhere to land, spends it and the tab opens as any other. A tab already
+open keeps the reader's place (no target is kept for it, nor for a symlinked
+path `onPathResolved` finds already open; a symlinked load that brings no
+target drops the one its file was keeping), and closing the tab drops the
+target.
+
+A background open of a link into the document shown (a `#setup` link, or this
+file by name, which `handleLocalLinkOpenInBackground` finds by its path) has
+no tab to open behind this one, and the gesture asks to keep the reader's
+place: nothing moves, no jump is recorded, and a toast says "That link points
+to this document. Click it to go there." (`onSameDocumentLinkInBackground`,
+which both viewers pass; before it, the browser opened the app's own address
+in a new browser tab, a second copy of md-redline).
+
+### Link destination bubble
+
+Since a local link's href is `#`, a browser's own status bubble names the app,
+not the file, and the desktop app's web view shows no status bubble at all.
+`LinkDestinationBubble` (`src/components/LinkDestinationBubble.tsx`) fills the
+gap: a small label pinned to the document pane's bottom-left corner, never
+beside the link, so it does not cover the text the reader selects and comments
+on. It listens on the prose column (`proseRef`), which holds both the rendered
+view and the rendered diff. Hover shows it after `HOVER_DELAY_MS` (120ms),
+keyboard focus (`:focus-visible`) at once; pointer leave, blur, mouse down,
+Escape, and the viewer replacing the link's HTML hide it. A hover queued or
+crossed during a mouse-button drag is dropped. Hover and focus are kept apart,
+so leaving a hovered link hands the label back to the focused one.
+`describeLink` (`src/lib/link-destination.ts`) decides what it says: a local
+link always gets its `~`-shortened, middle-truncated path with `:line` or
+`#heading` muted, plus "not a markdown file" for `data-mdr-local-other`; any other
+link only in the desktop app (`isDesktopApp()`), since a browser shows a real
+href itself; footnote markers never. The bubble is `aria-hidden`: for screen
+readers `rewriteAnchor` writes each local link's href as written into
+`aria-description` (allowlisted in the pipeline's sanitize schema; DOMPurify
+keeps `aria-*`), and drops any `aria-description` the document wrote on any
+link, which could name a destination other than the real one.
+
+### Back and Forward
+
+`useNavHistory` (`src/hooks/useNavHistory.ts`, over the pure model in
+`src/lib/nav-history.ts`) takes the reader back through their jumps. One
+history for the window, across tabs, kept in the browser's own history: each
+jump pushes an entry (`history.pushState`, the address unchanged, the state
+marked `mdrNav: { session, index }`), and every move arrives as a `popstate`,
+wherever it came from. So every Back reaches it: the browser's toolbar, a
+trackpad swipe, a mouse whose Back button sends a swipe (Logi Options+ maps
+the MX Master's buttons to that gesture, never to mouse buttons 4 and 5), the
+mouse Back and Forward buttons (`MouseEvent.button` 3 and 4, at `mouseup`),
+`Cmd+[` / `Cmd+]` (`Ctrl+` elsewhere), `Alt+Left` / `Alt+Right`, the palette's
+Go back / Go forward, and the desktop Go menu and swipes. md-redline's own
+keys, buttons and commands ask the browser for the move rather than make it,
+one entry at a time (`history.go(±1)`), so the page always knows which entry
+it is on from that entry's own mark, whatever lies between: an entry the page
+did not add (an address typed with a `#`) is stepped past. Presses made while
+a step is on its way are queued and taken in order. The places are saved in
+sessionStorage, one key per page load's history (`md-redline-nav-history:<session>`,
+the last 200 places, the five most recent histories kept), so a reload comes
+back to the same history and another load of the app in the same browser tab
+never writes over it; a reload that finds them gone carries on the entry's
+numbering with no places before it. A push the browser refuses (Safari
+limits a burst of them) adds nothing, and the jump still happens. A press
+while a move into another file is still on its way counts the reader as
+already where it will land, and Back within a second of a jump always undoes
+it, even with its smooth scroll still near where it started.
+
+The address stays the app's on every entry: each change the app makes to it
+goes through `replaceAppUrl` (`src/lib/app-url.ts`: App's startup tidy,
+`stripReviewParamFromUrl`), which keeps the entry's mark, and every arrival
+puts the latest address back (`restoreAppUrl`), so Back onto an entry made
+before a review finished never brings its `?review=` back. A reload forgets
+that address, so a finished review is also remembered by id for the browser
+tab (`retireReview`, from `stripReviewParamFromUrl`): its `?review=` comes
+off any entry Back lands on, and off the address a page loads with, before
+the app reads it.
+
+- A jump records where the reader was just before it: a local link or a
+  same-document `#link` (`handleLocalLinkClick`), an outline heading, the
+  breadcrumb or a palette heading (`handleHeadingNavigate`), a scroll to a
+  comment's highlight that moves the page a quarter of a screen or more (the
+  viewer reports it, `onCommentJump`, from `scrollToComment`: a card clicked
+  in the rail, the list or the drawer, a density-strip tick, `N` / `P` and
+  their palette and menu entries, which make it a step of a run, a jump to an
+  agent's question), leaving the file for an agent's question in another, and
+  a search step in the rendered view (the viewer reports it,
+  `onSearchJump`, right before it scrolls to a match the reader moved to: a
+  new query or the next or previous match, never a query with no match), and
+  opening a file other than the one shown (`recordFileOpen`): the file
+  opener, recent files, the explorer, and the desktop app's way in for
+  `mdr foo.md`, `mdr://` links, files dropped on the window and notification
+  clicks (`__mdrOpenTarget`). In a browser, `mdr foo.md` opens a new browser
+  tab, which starts a history of its own. A click on a tab already open, the
+  tab-switch keys, tabs an agent adds and scrolling are not jumps. Handlers
+  defined above the hook call it through `recordNavJumpRef`.
+- An entry's place is where the reader was when they left it, written as
+  they leave (by a jump or by a move), so Forward returns to where the reader
+  had scrolled to, not to where the jump first put them. A jump drops every
+  entry past the current one, as a browser's navigation does.
+- Next and previous comment and search steps come in runs: a run of steps of
+  the same kind in one file adds one entry, so one Back leaves the whole run.
+  The find bar closing, however it closes, ends a search run, and a tab
+  switch ends any run.
+- A place is the file, the view (rendered, raw, or the diff), the scroll
+  offset and, in the rendered view, the block at the top of the viewport
+  (`captureViewportAnchor`). Where it lands is worked out against the document
+  as it is now (its block if still there, else its offset, clamped to what the
+  scroller can reach), and that same number decides whether the move would
+  show anything: in the same document, a place within a quarter of a screen of
+  where the reader is, or one the view on screen cannot show (the other view,
+  or any place while the diff is up), is passed over, so the key never looks
+  dead (a card clicked beside its highlight barely scrolls). When the browser
+  lands on such an entry, the page steps on in the same direction to the next
+  one that would show something, or to the first or last entry, so a Back
+  pressed again from there leaves md-redline as the browser's Back does.
+- In the same document a move scrolls there smoothly, as an outline click
+  does. A jump that scrolls smoothly (outline, comment, search step, a
+  fragment link's fallback, in either view) goes through
+  `lib/smooth-scroll.ts`, which announces its destination on the scroller
+  first; the scroller is found from the view's own container, since the
+  document can hold a scrolling block of its own. Until a smooth scroll ends
+  (any `scrollend` on the scroller, including one an instant scroll cuts
+  short; at most 2 s where the browser never says), the reader takes the
+  scroller (a wheel, touch or press inside it, or a key that scrolls outside a
+  text field; Space on a control presses it instead, and the mouse's Back and
+  Forward buttons are not a grab), or the document or view changes, the place
+  it is headed for counts as where the reader is: a press made mid-scroll
+  measures from there and keeps the jump's place, rather than wherever the
+  animation has got to. A Back or Forward landing keeps the offset it really
+  scrolls to (the entry's anchor resolved), not the one the entry was saved
+  at.
+  Into another file it opens or switches to its tab (reopening a closed one)
+  and waits, as a link jump does, until the body is on screen, taking the
+  place of the scroll memory's restore (`restoreYields`), and past the diff
+  the arriving tab can still show for a commit; there it lands instantly. A place in
+  the other view, or in the diff, brings back only the file. With every tab
+  closed, Back still goes (from the palette or the menu) and leaves nothing to
+  come Forward to. A Back or Forward drops a link jump still waiting, and a
+  link click drops a Back or Forward still waiting.
+- md-redline's keys and buttons do nothing under an overlay other than the
+  find bar (a dialog, the palette, the drawer, a menu, a confirm, the Mermaid
+  fullscreen view), and are kept from the browser there. A move the browser
+  makes on its own (the toolbar, a swipe) is not held back: it happens behind
+  the overlay. `Cmd+[` / `]` edit nothing in a
+  text field, so they work from any (the find bar while stepping through
+  matches; a comment draft is set aside as for a tab switch). `Alt+Left` /
+  `Right` do nothing from a field: on the Mac they move by word, and off it
+  (where they edit nothing) they are kept from the browser, whose Back they
+  are.
+- A press while a move into another file is still waiting for its body counts
+  the reader as already where that move will land, so the place written for
+  the file being left is that one, not the top of a document still loading.
+- With nowhere to go, the key and the button are left to the browser, whose
+  Back leaves md-redline as it would any page. The desktop app keeps them from
+  the web view regardless (WebView2 takes the mouse button and `Alt+Left` as
+  its own Back), so the app's page never navigates back to the loading page.
+  A held key repeats the move.
+- macOS desktop app: WKWebView does nothing with a swipe between pages (its
+  back-forward gestures stay off, or a swipe at the first entry would return
+  to the loading page), so the shell watches for it (`install_swipe_navigation`,
+  a local `NSEvent` monitor for `NSEventTypeSwipe`, which passes the event on):
+  a swipe right (`deltaX` positive) calls `__mdrNavigate(-1)`, left
+  `__mdrNavigate(1)`, nothing while the window is hidden.
+
 ### Handoff button
 
 `src/components/HandOffButton.tsx` (last in the tab strip's controls, hidden while the
@@ -2862,12 +3679,13 @@ conflict still 409s; Reload discards the open edit and loads the disk content.
 ### Left sidebar (full height)
 
 The sidebar owns the window's full left edge, top to bottom; the main column
-(the document panel: its tab strip, then the page, with the review band docked at its bottom while a review is shown) starts to its right; the status bar runs under both. Two states:
+(the document panel: its tab strip, then the page, with the review band docked at its bottom while a review is shown) starts to its right. Two states:
 
 - **Expanded panel** (`[data-sidebar-panel]`, resizable): the Explorer/Outline
   view tabs and close X share the 34px top row (`[data-sidebar-top]`, the tab
-  strip's height, so the two rows share a center line; no logo), then the panel content, and the settings gear pinned in a bottom row, with the author name button
-  (`AuthorButton`, click to edit in place) to the right of the gear.
+  strip's height, so the two rows share a center line; no logo), then the panel content, and the settings gear pinned in a bottom row, with the author name
+  button (`AuthorButton`, click to edit in place) to the right of the gear.
+  Nothing else goes in that row.
 - **Collapsed icon rail** (`[data-sidebar-rail]`, 40px): the open panel
   folded, item for item, with no logo: Show Explorer and Show Outline icon
   buttons (the first centered on the 34px row the tabs and the open panel's
@@ -2880,9 +3698,61 @@ The app logo and the settings gear live only in the sidebar.
 
 ### File explorer
 
-Sidebar view (`Cmd+B`) for browsing and opening markdown files. The panel sizes
+Sidebar view (`Cmd+B`) for browsing and opening markdown files. A middle click
+or Cmd/Ctrl-click on a file (`isBackgroundOpenClick`) opens it in a tab behind
+the one shown (`onOpenFileInBackground`), added to recent files but no jump for
+Back; the row cancels the middle button's press so Windows and Linux do not
+start autoscrolling. The panel sizes
 itself `flex-1 min-h-0` so a long listing scrolls inside the panel instead of
 pushing the settings button out of the sidebar's bottom corner.
+
+**Folder path.** `ExplorerPath` heads the listing with the path to the folder
+on screen, built from the browse response's `ancestors`, so only folders the
+server allows appear (the home folder reads `~`). Each folder above the current
+one is a button that goes there, and each `›` after a folder opens a menu of
+the folders in it (fetched from `/api/browse` on open), with the one on the
+path checked, to go to a sibling. Folders that do not fit fold, outermost
+first, into a `…` button whose menu lists them; the fit is measured from a
+hidden copy of the whole path and redone when the panel resizes, and the
+folder on screen always shows. Going up a level is the list's first row
+(`..`, titled "Go up to <folder>"), shown when the folder has an allowed
+parent.
+
+**Where the panel was left.** `FileExplorer` unmounts whenever it is hidden
+(the Outline tab, a closed panel, focus mode), so it reports each folder it
+lists through `onRemember` as an `ExplorerMemory` (`dir`, plus the
+`initialDir` and `revealNonce` that last placed it), which `App` keeps in a
+ref. On remount it browses the remembered `dir` only when both still match its
+props: a reveal, or a file opened from outside in another folder than the one
+the panel was placed in, moved the panel since and wins (an outside open into
+that same folder changes neither, as it would not move a mounted panel
+either). A remembered folder that fails to list (deleted, no longer trusted)
+falls back to `initialDir` before any error shows.
+The match is checked in the panel rather than by `App` clearing the memory in
+an effect, because a reveal mounts the panel in the same render that bumps the
+nonce, before any `App` effect runs.
+
+**Other files.** `/api/browse` returns `otherFiles`, and the listing ends with
+a quiet `N other files` disclosure line (a chevron, `aria-expanded`; the label
+keeps the count in both states) with the rows below it, after every markdown
+file so showing them never moves a review file. The open state lives in
+localStorage under `md-redline-explorer-other-files-open`, so it survives the
+panel unmounting; opening it by click scrolls the first row into view, a
+remembered open does not. Rows are muted, carry a type icon (image, table, code,
+text, page), and are never opened as tabs. `otherFileHint` (App passes
+`revealLabel` on a local page) is read out with the name (`data.csv, Show in
+Finder`); without it the row reads by name alone (no `aria-haspopup`, since
+`ContextMenu` has no menu roles). A row click calls `onActivateOtherFile(info,
+viaKeyboard)`, wired to `handleOtherFileActivate` in `useContextMenuItems`. On a
+local page (hostname `localhost`, `127.0.0.1`, `::1` or `[::1]`, a UI hint only;
+the server's rules are unchanged) it calls `revealInFinder` at once. On a remote
+page a reveal would happen on the host's desktop, so it opens a menu: Copy Path,
+Copy File Name, a divider, then `{revealLabel} on Host`; opened from the keyboard
+(`open(x, y, { focusFirst: true })`) the first item takes focus. The right-click
+menu on a row (local) is `{revealLabel}`, Copy Path, Copy File Name. Copy items
+use `copyText` (`src/lib/clipboard.ts`, with a fallback for non-secure pages) and
+toast `Could not copy` on failure. `revealInFinder` toasts `Could not find
+{basename}` on a 404 and `Could not reveal file` for any other failure.
 
 **Reveal in explorer.** `revealDirInExplorer(dir, filePath?)` in `App.tsx` backs
 both the tab context menu's "Reveal in Explorer Sidebar" and the explorer's
@@ -2933,7 +3803,7 @@ same shortcut always does the one useful thing.
 The file explorer and the comments rail both hide (their prior visibility is
 snapshotted first), leaving just the document. An **Exit focus** button
 (`data-focus-chip`, title "Exit focus mode") appears at the right end of the
-status bar (while a deck is open it reads "Critique · N of M answered", titled
+tab strip (while a deck is open it reads "Critique · N of M answered", titled
 "Leave critique"); click it, or press `Cmd+.` again, to exit and restore the
 panes to their snapshotted state. The density
 strip and section breadcrumb both stay available in focus mode. Toggling the
@@ -3161,27 +4031,163 @@ k of n answered` while a deck is open (tooltip `Leave critique`).
 
 ### Desktop shell hooks
 
-The desktop shell (a separate private shell around this app) styles the window
-chrome from outside, so these hooks are a contract. Keep them when restyling:
+The desktop app (`src-tauri/`, see Desktop app below) styles the window
+chrome and drives a few app actions from outside, so these hooks are a contract.
+Keep them when restyling or refactoring:
 
-- `data-app-root`: the root element that holds the frame background; its first
-  child is the padded row of panels, its last the status bar.
+- `data-app-root`: the root element that holds the frame background; its only
+  child is the padded row of panels.
 - `data-review-band`: the review row docked at the bottom of the page card, present only
   while a review is shown (see Review band above).
-- `data-status-bar`: the bottom line on the frame (see Status bar above).
+- `--window-gutter` / `--window-gutter-top`: CSS variables a desktop shell
+  sets on `data-app-root` for the padding around the panels (default 8px).
+  It keeps the gutter the same on screen at every page zoom, like native
+  window chrome, and grows the top one so the top rows center on window
+  controls that do not scale with the zoom (#253).
 - `--window-inset-top`: a CSS variable a desktop shell sets when its window
   controls sit over the collapsed rail's top; the rail's top padding adds it,
   pushing its icons below the controls. (There is no `data-sidebar-logo` any
   more: the rail has no logo.)
+- `window.__mdrOpenTarget({ file } | { files } | { dir } | { review })`: set
+  by `App.tsx` while mounted, for opens that arrive while the page is loaded.
+  A file opens as a tab on top of the open ones (the explorer moves to its
+  folder, as with `?file=`); `files` (several files dropped on the desktop
+  window) opens them all in order, the first one active and the rest in the
+  background, with the explorer beside the first; a folder is shown in the
+  explorer (`revealDirInExplorer`), and a review id opens that session's files
+  through the same code as the `?review=` boot open. Only the boot open marks
+  the URL's review as opened.
+- `window.__mdrOpenTarget({ file, commentId })`: a click on an agent
+  notification. Opens the file as above, then focuses that thread once the file
+  is the active tab and the comment is parsed (dropped after 10s if it never
+  is). A page older than the shell ignores `commentId` and just opens the file.
+- `window.__mdrDesktopNotifications`: set to `true` by the same init script as
+  `__mdrDesktop`, only where the shell can deliver notifications (the macOS
+  app run from its `.app` bundle). `desktopNotificationsSupported()`
+  (`src/lib/desktop.ts`) reads it; the agent notifications setting shows only
+  then.
+- `window.__mdrTakeAgentNotifications({ focused, permission })`: set by
+  `useAgentNotifications` while App is mounted; the shell calls it about once a
+  second (#244). `focused` is whether the app window has focus, `permission`
+  what macOS last said (`'unknown' | 'granted' | 'denied'`, shown in Settings).
+  Returns `{ enabled, items }`: whether the setting is on, and the
+  notifications that are ripe (`{ id, title, body, group, target }`, `target`
+  being `{ file, commentId? }` or `{ review }`), each handed over once. What
+  notifies: an agent reply new in an open file (`agent: true`, or unstamped and
+  not under the reader's author name), an agent question (`agentInitiated` and
+  `expectsReply`, new in the file), and a review whose `agentRounds` went up.
+  Never plain edits, fire-and-forget agent comments one by one, resolves or
+  counts. File events come from `applyExternalContent`, so a tab's first load
+  never counts its history (a dirty tab, which keeps its draft and takes no
+  disk change, still reports them); rounds take the first sessions list a
+  poll answers with after a load as a baseline (`useReviewSession`'s
+  `loaded`, not the empty placeholder, which made every open review look
+  new). Every event is marked seen the moment it arrives (a capped
+  list in localStorage, `md-redline-agent-notified`), so one the reader saw on
+  screen, or that a reload, reconnect or restart replays, never notifies; it
+  is queued only while the reader is away: the page hidden or unfocused, or
+  the shell's last take saying its window was (the page's own focus can lag a
+  switch away by a moment); the take, with the shell's current answer, drops
+  what is pending if the reader is back. A batch
+  goes out once nothing new has arrived for 3s, or 12s after its first event;
+  the shell's call is the clock, since a hidden page's timers are throttled.
+  One batch is one notification per file for questions (first), one per
+  review for finished rounds (taking in the replies on that review's files),
+  then one per file for the remaining replies; more than three become one
+  summary. A round takes in only its own agent's replies (same author) on its
+  files. While the setting is on, the file watchers (active and background)
+  stay connected when the page is hidden. Both watchers read a file again
+  when their connection comes back from an error, since the server answers a
+  reconnect with `connected` only and a change made in the gap never arrived
+  (the setting does not matter for this); a tab with unsaved edits keeps them
+  and only reports agent replies, and a read that answers after a newer change
+  for that path, or after the watcher closed, is dropped. The active tab also
+  reads its file when the window gains focus and when the page becomes
+  visible again (`catchUpWithDisk` in App), because a watcher can miss a
+  change with no error to show for it, and with the setting on nothing else
+  would rebuild it: the hand-off is "paste into the terminal, come back", so
+  coming back is when to check. The read goes through `readSettled`, drops
+  its answer if a newer change for the path arrived meanwhile (reconnect
+  reads check the same per-path count), keeps a dirty tab's edits the same
+  way, and is skipped while a reply-timestamp backfill for the path is
+  pending or in flight, when the file still lacks stamps the tab holds. Round counts are a
+  high-water mark, so an out-of-order poll answer never makes a round look
+  new again. Known limits: a take hands items
+  over once, so one lost between the page and macOS (a reload inside the 3s
+  window, a dropped eval answer) is gone; a file not open in a tab, or one
+  whose agent edit landed before its first load, does not notify.
+- `window.__mdrDesktop`: set to `true` by the shell's init script on every
+  platform, before the app's scripts run. It is the one signal that the page
+  runs inside the desktop app: `isDesktopApp()` (`src/lib/desktop.ts`) reads
+  it, and the palette's tab keys and the shortcuts panel's Tabs group show only
+  when it is set (its Zoom group only in the macOS app). Nothing else in the
+  app looks at Tauri's own globals. The same script sets
+  `window.__mdrDesktopVersion` to the app's own version (not the npm
+  package's), which Settings > About shows (`desktopAppVersion()`).
+- `window.__mdrNewTab()`: set by `App.tsx` while mounted, for the shell's New
+  Tab (`Cmd+T`, `Ctrl+T`). Does what the tab strip's open-file button does:
+  opens the file picker. A confirm dialog makes it wait (nothing happens);
+  every other overlay closes first.
+- `window.__mdrCloseActiveTab()`: set by `App.tsx` while mounted, for the
+  shell's Close Tab (`Cmd+W`, `Ctrl+W`). With something open on top of the
+  document it acts on that instead and returns true (`shellOverlayAction`,
+  `src/lib/shell-overlay.ts`, top down): a confirm dialog (unsaved changes,
+  delete all, the rail's own) is left waiting for its answer; otherwise the
+  topmost of the Mermaid fullscreen view, a modal (palette, file opener,
+  settings, shortcuts), App's context menus, other menus (the View menu, the
+  tab list, a review popover, closed through `useDismiss`'s
+  `mdr:dismiss-popups` window event, which they honor even with a dialog
+  open, unlike Escape), the comments drawer and
+  the highlight's comment popover closes (`Cmd+\` can open the drawer over
+  an open popover). The find bar does not count.
+  Otherwise it closes the active tab through the unsaved-changes guard and
+  returns true; returns false with no tab open, so the shell can close the
+  window instead.
+- `window.__mdrReopenClosedTab()`: set by `App.tsx` while mounted, for the
+  shell's Reopen Closed Tab (`Cmd+Shift+T`). Reopens the most recently closed
+  tab and returns true; returns false when none is left (see the tab strip
+  above), leaving any overlay as it is, or while a confirm dialog is up.
+  Otherwise any other overlay closes first, as for New Tab.
+- The menu and tab-key hooks, all set by `useDesktopShellHooks`
+  (`src/hooks/useDesktopShellHooks.ts`) while App is mounted, each returning
+  whether it acted:
+  - `__mdrSwitchTab(1 | -1)` (Next / Previous Tab, `Ctrl+Tab` /
+    `Ctrl+Shift+Tab`) and `__mdrSelectTab(n)` (`Cmd+1` to `Cmd+8` pick that
+    tab, `Cmd+9` the last; `Ctrl+` on Windows and Linux; past the last tab
+    nothing happens). Both keep the page's `Cmd+Shift+[` / `]` rule: nothing
+    while typing in a text field other than the comment form's or a comment
+    card's reply and edit fields (whose drafts are handed back), and nothing while the Mermaid fullscreen view is open (its
+    composer keeps no draft, and the page's key does nothing there either), or
+    for the tab already active. A confirm dialog makes them wait; any other
+    overlay closes first, as for New Tab.
+  - `__mdrToggleExplorer()`, `__mdrToggleOutline()`, `__mdrToggleComments()`,
+    `__mdrToggleFocusMode()`, `__mdrOpenSettings(section?)` (`'about'` opens
+    Settings on About; it opens rather than toggles) and
+    `__mdrShowShortcuts()`: the same actions as `Cmd+B`, `Cmd+Shift+O`,
+    `Cmd+\`, `Cmd+.`, `Cmd+,` and `?`. Each does nothing (returns false) while
+    the Mermaid fullscreen view is open, because that is where those keys do
+    nothing in the page and the one place a menu accelerator for them reaches
+    the hook (see Desktop app below). Keep it that way when changing what those
+    keys do, or the macOS menu and the key will disagree.
+  - `__mdrJumpToComment(1 | -1)`: Next / Previous Comment (`N` / `P`), with the
+    same Mermaid fullscreen rule.
+  - `__mdrNavigate(-1 | 1)`: Back / Forward (the Go menu's `Cmd+[` / `]`, and
+    a swipe between pages; see Back and Forward). False with nowhere to go,
+    under an overlay, and while the Mermaid fullscreen view is open.
+  - `__mdrRevealActiveFile()`: Show in Finder for the active tab, through the
+    same `POST /api/reveal` as the tab menu; false with no tab open.
 - `[data-sidebar-panel]`: the expanded sidebar panel; `[data-sidebar-top]` is its
   top row (Explorer/Outline and close).
 - `--window-inset-left`: a CSS variable the shell sets to clear native window
   controls, on whichever row sits under them: `[data-sidebar-top]` while the
   panel is open, `[data-doc-strip]` when no sidebar covers them. Each of those
   rows' left padding adds it. The review band no longer takes it: it is docked
-  at the bottom of the page, away from the window controls. `[data-sidebar-top]`
-  is a size container: when the inset leaves it under 200px, the Explorer and
-  Outline switches drop to icons (their labels stay as accessible names).
+  at the bottom of the page, away from the window controls. When the inset
+  leaves `[data-sidebar-top]` too little room, the Explorer and Outline
+  switches drop to icons (their labels stay as accessible names). The room is
+  measured (`useLabelsFit`), not a container query: under the desktop app's
+  page zoom, WKWebView let a 200px query show the labels in a row too narrow
+  for them, wrapping each under its icon.
 
 The main column (`data-main-column`), the document panel (`data-doc-panel`) and
 its tab strip (`data-doc-strip`) and the page card (`data-doc-page-surface`) are also
@@ -3189,46 +4195,48 @@ stable. The active tab's top lines up with the sidebar's, with or without a revi
 
 ### Keyboard shortcuts
 
-| Keys                    | Action                                                                                                   |
-| ----------------------- | -------------------------------------------------------------------------------------------------------- |
-| `E`                     | Toggle inline edit mode (rendered view)                                                                  |
-| `N` / `J`               | Next comment                                                                                             |
-| `P` / `K`               | Previous comment                                                                                         |
-| `Cmd+Enter`             | Start commenting on selection (or commit the open block when editing)                                    |
-| `Cmd+Shift+M`           | Lock selection for commenting                                                                            |
-| `D`                     | Delete active comment (undo from the toast or `Cmd+Z` while the file is unchanged)                       |
-| `Cmd+Z`                 | Undo what the last Undo toast offered: a delete or a diff reset (outside text fields)                    |
-| `A` / `X`               | Resolve active comment                                                                                   |
-| `U`                     | Reopen active comment                                                                                    |
-| `1`-`4` _(deck open)_   | Pick that option on the current card (again on the chosen one clears it)                                 |
-| `N` / `J` _(deck open)_ | Next card (or open the summary from the last card)                                                       |
-| `P` / `K` _(deck open)_ | Previous card (or back out of the summary)                                                               |
-| `S` _(deck open)_       | Decide later: move an unanswered card to the end                                                         |
-| `W` _(deck open)_       | Write my own answer, and focus the note field (again clears it)                                          |
-| `A` _(deck open)_       | Ask before deciding, and focus the note field (again clears it)                                          |
-| `O` _(deck open)_       | Toggle Full document (in the narrow document drawer, return to the card)                                 |
-| `Esc` _(deck open)_     | Back out of Full document, else blur a focused field (in the narrow document drawer, return to the card) |
-| `Cmd+F`                 | Find in document                                                                                         |
-| `Cmd+K`                 | Command palette                                                                                          |
-| `Cmd+\`                 | Toggle comments rail (drawer when the rail can't fit)                                                    |
-| `Cmd+B`                 | Toggle file explorer                                                                                     |
-| `Cmd+Shift+O`           | Toggle document outline                                                                                  |
-| `Cmd+.`                 | Toggle focus mode (opens or leaves decision cards when a deck is available)                              |
-| `Cmd+O`                 | Open file                                                                                                |
-| `Cmd+,`                 | Open settings                                                                                            |
-| `Cmd+Shift+[` / `]`     | Previous / next tab (outside text fields, and from the comment form's field)                             |
-| `?`                     | Keyboard shortcuts help                                                                                  |
-| `Esc`                   | Close fullscreen modal (Mermaid diagrams)                                                                |
-| `+` / `-`               | Zoom in / out (Mermaid fullscreen)                                                                       |
-| `0`                     | Fit to screen (Mermaid fullscreen)                                                                       |
-| Arrow keys              | Pan diagram (Mermaid fullscreen)                                                                         |
-
-While a deck is open, the plain `N` / `P` / `J` / `K` / `D` / `A` / `X` / `U` bindings above are
-suspended entirely (the deck's own handler owns the letter keys instead, so they do not delete
-or resolve the decision marker under the card); the deck rows are what runs instead. Inside the
-narrow drawer, the deck's own bindings are further suspended while the document tab is showing
-the full document (see Focus above), so no keyboard shortcut of either kind reaches a card that
-is not on screen.
+| Keys                          | Action                                                                                                   |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `E`                           | Toggle inline edit mode (rendered view)                                                                  |
+| `N` / `J`                     | Next comment                                                                                             |
+| `P` / `K`                     | Previous comment                                                                                         |
+| `Cmd+Enter`                   | Start commenting on selection (or commit the open block when editing)                                    |
+| `Cmd+Shift+M`                 | Lock selection for commenting                                                                            |
+| `D`                           | Delete active comment (undo from the toast or `Cmd+Z` while the file is unchanged)                       |
+| `Cmd+Z`                       | Undo the last toast's delete, draft discard or diff reset (outside text fields)                          |
+| `A` / `X`                     | Resolve active comment                                                                                   |
+| `U`                           | Reopen active comment                                                                                    |
+| `Cmd+F`                       | Find in document                                                                                         |
+| `Cmd+K`                       | Command palette                                                                                          |
+| `Cmd+\`                       | Toggle comments rail (drawer when the rail can't fit)                                                    |
+| `Cmd+B`                       | Toggle file explorer                                                                                     |
+| `Cmd+Shift+O`                 | Toggle document outline                                                                                  |
+| `Cmd+.`                       | Toggle focus mode                                                                                        |
+| `Cmd+O`                       | Open file                                                                                                |
+| `Cmd+,`                       | Open settings                                                                                            |
+| `Cmd+[` / `]`, `Alt+←` / `→`  | Back / forward through jumps; also the mouse Back and Forward buttons                                    |
+| `Cmd+Shift+[` / `]`           | Previous / next tab (outside text fields, and from the comment form's field)                             |
+| `Cmd+Alt+Shift+[` / `]`       | Move the active tab left / right (same fields as above)                                                  |
+| `Cmd+T`                       | New tab: the file picker (desktop app only)                                                              |
+| `Cmd+W`                       | Close tab, or the overlay on top of it (desktop app only)                                                |
+| `Cmd+Shift+T`                 | Reopen closed tab (desktop app only)                                                                     |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab (desktop app only)                                                                   |
+| `Cmd+1`-`Cmd+8` / `Cmd+9`     | Go to that tab / the last tab (desktop app only; `Ctrl+` on Windows and Linux)                           |
+| `Cmd+=` / `Cmd+-` / `Cmd+0`   | Zoom in / out / actual size, 125% (macOS desktop app only)                                               |
+| `1`-`4` _(deck open)_         | Pick that option on the current card (again on the chosen one clears it)                                 |
+| `N` / `J` _(deck open)_       | Next card (or open the summary from the last card)                                                       |
+| `P` / `K` _(deck open)_       | Previous card (or back out of the summary)                                                               |
+| `S` _(deck open)_             | Decide later: move an unanswered card to the end                                                         |
+| `W` _(deck open)_             | Write my own answer, and focus the note field (again clears it)                                          |
+| `A` _(deck open)_             | Ask before deciding, and focus the note field (again clears it)                                          |
+| `O` _(deck open)_             | Toggle Full document (in the narrow document drawer, return to the card)                                 |
+| `Esc` _(deck open)_           | Back out of Full document, else blur a focused field (in the narrow document drawer, return to the card) |
+| `?`                           | Keyboard shortcuts help                                                                                  |
+| `Esc`                         | Comment form: set a typed comment aside as a draft (an empty form just closes)                           |
+| `Esc`                         | Close fullscreen modal (Mermaid diagrams)                                                                |
+| `+` / `-`                     | Zoom in / out (Mermaid fullscreen)                                                                       |
+| `0`                           | Fit to screen (Mermaid fullscreen)                                                                       |
+| Arrow keys                    | Pan diagram (Mermaid fullscreen)                                                                         |
 
 ### Settings panel
 
@@ -3243,7 +4251,9 @@ is not on screen.
 - **Prose typeface**: `'serif'` or `'sans'`, default `'sans'`. Controls the rendered document body font (`[data-prose-font]` attribute plus `.prose` font-family in `src/index.css`). Set from the General tab.
 - **Document width**: `'narrow' | 'default' | 'wide'` (520/672/860px column caps, `DOC_WIDTH_COLS` in `src/lib/page-geometry.ts`), default `'default'`. Feeds the page geometry's `colMax`; also settable from the command palette ("Document width: ..."). The rail threshold (888px) is width-setting independent since `COL_MIN` governs it.
 - **Prose size**: `'small' | 'default' | 'large'` (14px/16px/18px), default `'default'`. Controls the rendered document body font size (`[data-prose-size]` attribute plus `.prose` font-size rules in `src/index.css`); the typography plugin's em-based spacing scales proportionally with it. Set from the General tab; also settable from the command palette ("Prose size: ...").
+- **Agent notifications**: boolean, default `false`, shown only in the desktop app where it can deliver them (`desktopNotificationsSupported()`). A system notification when an agent replies to a thread, asks a question or finishes a review while the window is in the background (see `__mdrTakeAgentNotifications` under Desktop shell hooks). With it on, a line under it says where to turn them on when macOS refuses notifications for md-redline, or when its prompt has not been answered yet (the shell reports `'unknown'`). Sits after Quick comment in the General tab.
 - **Keep line breaks**: boolean, default `false`. When on, `remark-breaks` (in `src/markdown/pipeline.ts`, via the `keepLineBreaks` render option) turns each single newline inside a paragraph into a `<br>`, the way Obsidian and GitHub comments render. Off follows CommonMark, where a soft break renders as a space, which is also what GitHub's file view does. The DOM text does not change (remark-rehype emits a `<br>` followed by a `"\n"` text node), so comment anchoring behaves the same either way. Applies to the rendered view and the rendered diff; fenced code is untouched. Set from the General tab; also togglable from the command palette ("Keep line breaks: On/Off").
+- **About** (last tab, `data-settings-about`): the md-redline version from `GET /api/version`, fetched only while the tab shows ("Unknown" when it fails), the desktop app's own version when `desktopAppVersion()` has one, and links to GitHub, new issues and releases (`target="_blank"`, which the desktop app hands to the system browser). The palette's "About md-redline" and `__mdrOpenSettings('about')` open Settings on it (`initialSection`, applied each time the dialog opens; without it the dialog keeps the last tab shown).
 
 The Prose typeface, Document width, and Prose size controls are each an accessible
 segmented control (`role="group"` with a label) whose segments show a crimson
@@ -3262,8 +4272,14 @@ into `Rewrite this`).
 Light: light, sepia, solarized, github. Dark: dark, nord, rose-pine, catppuccin. System follows OS.
 The default light and dark themes use cool neutral surfaces with a deep crimson accent
 (`#9a2d27` light, `#be4d45` dark) and amber comment highlights. The document viewer renders
-on a sheet via the `.doc-sheet` class (hairline border); its shadow is supplied per-theme
-through `--theme-sheet-shadow`, and the default light and dark themes set it to `none`. Rendered code blocks (`pre`) and
+on a sheet via the `.doc-sheet` class. Inside the document panel the sheet has no border,
+radius or shadow in any theme: the panel's page card is the only edge, so a theme never draws
+a second page outline inside it (there is no per-theme sheet shadow). Every theme layers its
+surfaces the same way: `--theme-frame` darkest, then
+`--theme-bg-secondary` (sidebar), then `--theme-bg` (page), with `--theme-bg-raised` for cards.
+`--theme-text-muted` holds 4.5:1 on the page, the sidebar and the frame (where inactive tabs
+sit), and `--theme-accent-text` on the page and the sidebar, in every theme
+(`server/theme-contrast.test.ts`). Rendered code blocks (`pre`) and
 raw-view fenced code use `--theme-code-text`, falling back to `--theme-text` so that a theme
 setting no value renders code at the same strength as the prose around it. No theme
 currently overrides it.
@@ -3295,9 +4311,8 @@ pair as the `var()` fallback, so a theme that sets none of them gets plugin defa
 `--theme-raw-bold-weight` is separate because the source view is 13px mono, where the
 rendered view's 780 is too heavy and its 350 body goes spindly; raw line content stays at
 400 in every theme. Counters, bullets, captions, and `.raw-blockquote` track
-`--theme-text-secondary` rather than `--theme-text-muted`: muted falls under 3.5:1 on the
-Nord, Rosé Pine, and Catppuccin backgrounds, which was tolerable when body was dimmed too
-and is not now.
+`--theme-text-secondary` rather than `--theme-text-muted`: muted is tuned for small UI
+labels at 4.5:1, and prose markers sit a step above it.
 
 Both weight rules are scoped, and the scoping is load-bearing rather than cosmetic.
 Blockquote paragraphs keep the plugin's 500 body weight: that block is italic as a whole,
@@ -3334,13 +4349,12 @@ never the crimson accent.
 
 The default dark theme's surfaces are cool neutral greys (`--theme-bg: #1f1f22`,
 `--theme-bg-secondary: #1a1a1d`), its comment highlight fill is a richer amber
-(`rgba(245, 158, 11, 0.32)`, hover `0.42`, opaque `#64481b`), and like the default light
-theme it sets no sheet shadow (`--theme-sheet-shadow: none`).
+(`rgba(245, 158, 11, 0.32)`, hover `0.42`, opaque `#64481b`).
 
 Every theme also defines `--theme-frame`, the window frame the inset panels sit on, which
 Tailwind exposes as `bg-frame` (`--color-frame`). `[data-app-root]` paints it and pads it by
 8px (`bg-frame p-2`), and the sidebar and the page (`[data-doc-page-surface]`) sit on it
-as rounded panels, with the tab strip and the status bar on the frame itself. It is a step darker than the panels in light themes (default light
+as rounded panels, with the tab strip on the frame itself. It is a step darker than the panels in light themes (default light
 `#ebebee`) and a step darker than the canvas in dark ones (default dark `#141416`). A new
 theme must set it: `server/theme-contrast.test.ts` (`inset frame`) checks every theme.
 
@@ -3395,7 +4409,7 @@ resolved card, in either mode) at the left, aligned to the card's content edge, 
 labelled "Delete thread" when the comment has replies and "Delete" when it has none. While
 the comment editor, a reply editor or the reply composer is open, every one of those steps
 aside (the first comment's Edit, the reply rows' actions, the anchor-repair pair, the reply
-field and the thread bar), because a click would switch editors and lose the draft. There
+field and the thread bar), so a click cannot switch editors under the draft. There
 is no footer Reply button in any state.
 
 Overlay surfaces (command palette, settings, file opener, keyboard shortcuts, confirm dialog)
@@ -3405,11 +4419,13 @@ share a 140ms fade/scale enter motion via the `.overlay-backdrop-enter` and
 
 ### Command palette
 
-`Cmd+K`, or the status bar's Commands hint, opens the palette; both run App's
+`Cmd+K`, or the empty page's Command palette button, opens the palette; both run App's
 `openCommandPalette()`. Commands include: navigation (next/prev comment, find),
-tabs (prev/next), view toggles (comments rail, file explorer, outline, raw/rendered, diff,
+tabs (prev/next, new tab, close tab while one is open, reopen closed tab while one is left; their
+desktop keys show only inside the desktop app), view toggles (comments rail, file explorer, outline, raw/rendered, diff,
 inline edit mode),
-file ops (reload, open, mark reviewed), settings, keyboard help, undo (Undo delete /
+file ops (reload, open, mark reviewed, clear recent files while there are some, and Show in Finder for the active tab, labeled per platform as
+in the tab menu), settings, keyboard help, About md-redline (Settings on its About tab), undo (Undo delete /
 Undo diff reset, while the open file has one), all themes,
 comment bulk ops (resolve all, clear resolved, delete all, hand off to agent),
 active comment ops
@@ -3424,6 +4440,21 @@ gated on the TOTAL comment count rather than the open count, so it still appears
 for a file whose comments are all resolved. Delete-all opens the same
 `ConfirmDialog` the rail kebab and list footer use (owned by `App`) instead of
 firing immediately.
+
+Recent files (`useRecentFiles`, saved in preferences, at most 10) can be removed
+one at a time (the × on a row in the empty page or the opener) or cleared (the
+empty page's Clear, the opener's Clear, or the palette). Every clear goes through
+App's `clearRecentWithUndo`: a toast with Undo, which puts the cleared files back
+behind any opened since (`restoreRecentFiles`). The Undo lives only on the toast,
+not the shared undo slot, because that slot is per file and taking it would drop
+a pending comment delete's undo. The opener's Clear closes the opener first,
+because toasts sit under modals. Removing a row by keyboard on the empty page
+moves focus to the row that takes its place; Clear moves it to Open file.
+
+Changes made before the saved list has loaded (a file opened at startup, as
+`mdr foo.md` does) show at once but are replayed over the loaded list and only
+then saved, so they never overwrite the history on disk. Saves go one at a time,
+newest waiting list last, so quick removes or a Clear then Undo land in order.
 
 ### Update notice
 
@@ -3440,7 +4471,7 @@ available: <current> -> <latest>. Run: npm install -g md-redline@latest`.
 The same pill also covers an upgrade under an open tab (#116): the server was
 restarted onto a new version while the tab kept running the old page code.
 `useUpdateNotice.ts` records the `version` from its first successful poll,
-and once a later poll reports a different one shows "mdr was updated. Reload
+and once a later poll reports a different one shows "md-redline was updated. Reload
 to get the new version." with a Reload button (`location.reload()`) in place
 of the update-available content, since stale page code matters more than a
 pending release and reloading picks up either. This reload note is not
@@ -3581,6 +4612,348 @@ It edits content near each open comment's anchor, adds a canned reply, and
 optionally resolves the thread, useful for poking at the diff overlay,
 the "no content changes" empty state, and the diff-reference/handoff plumbing.
 
+## Desktop app (Tauri, `src-tauri/`)
+
+`src-tauri/` holds an optional macOS desktop app: a thin Tauri v2 shell around
+the same local server. It is built from source (`src-tauri/README.md`) and is
+not part of the npm package (`files` in `package.json` leaves it out). Only
+macOS is supported: the code has Windows and Linux branches, noted below, but
+nothing builds or tests it there yet.
+
+- The shell is a pure client: it discovers the running server (port file, then
+  a scan of 6373-6382) and points one webview window at it. Like `bin/cli.js`'s
+  `checkServer`, it accepts only a server whose `/api/config` `homeDir` matches
+  its own home (`MD_REDLINE_HOME`, else `$HOME`, compared by realpath), so the
+  e2e suite's server on 3101, which writes the same port file, is never
+  adopted. A Vite dev client counts only when its `/__mdr__` `x-mdr-api-port`
+  header names that server. If nothing is running it spawns
+  `mdr --no-open` through `$SHELL -lic` (fallback `/bin/zsh`). It must be
+  interactive, not just login: nvm puts PATH in `~/.zshrc`, which `-lc`
+  never reads, so a Finder or Dock launch could not find an nvm-linked `mdr`.
+  The spawn runs from the user's home (made absolute, and passed on as
+  `MD_REDLINE_HOME` when that is set): a Finder or Dock launch has `/` as its
+  cwd. A server trusts the folder it starts in, so the spawn also sets
+  `MD_REDLINE_INTERNAL_NO_CWD_TRUST=1` (`mdr_no_open_command`); the CLI hands
+  its environment to the server it starts, and the server's `trustCwd: false`
+  leaves its start folder out of `allowedRoots`. The home is then trusted only
+  when the persisted roots say so (the default seed does), so restricted mode
+  (`mdr --restrict`) holds (#239). With no folder asked for, the explorer
+  browses the start folder; a refusal there names it (`dir` in the 403), and
+  the explorer offers the Allow-access card for it. After any grant it lists
+  the folder just allowed (`grantedDir`), not the start folder, which stays
+  refused when the user picked another. Two consequences in restricted mode:
+  a Finder open outside the trusted folders lands on the Allow card, because
+  `/api/grant-access` only confirms paths inside existing roots (no local
+  caller may widen trust without the picker); and when the launch-time
+  reconcile swaps a stale server, the replacement drops the old server's
+  start folder, as any restart does. Its output goes to
+  `~/Library/Logs/mdr/server-start.log`. A production server serves `/`
+  itself, so the shell skips the dev-mode wait for a Vite client there.
+  Every request to the server (`http_request_until`) ends by one deadline
+  across connect, write and read (at most 1.5s), and the start poll hands
+  discovery a cutoff (the 30s deadline, or the grace once the launcher fails
+  early) that it checks before each request, so a loopback listener that
+  never answers, or answers a byte at a time, cannot carry the poll past it
+  or hide an early exit. Once
+  per launch it also runs `mdr --no-open` against a running production server
+  so the CLI can swap a stale one after an upgrade; opens wait for that to
+  finish (`RECONCILING`, then `ENSURE_LOCK`), so a launch-time Finder open is
+  neither loaded from nor granted on a server about to be replaced. A CLI
+  still running after 45s is stopped rather than left to swap later.
+- A window left on another origin (a dead server, or one on another port)
+  is re-navigated on the next open or Dock click instead of eval'ing into it.
+- Start failures (`src-tauri/src/startup.rs`, wiring in `main.rs`). The
+  launcher runs in a session of its own (`setsid` before exec; its pgid is
+  its pid, stopped with `killpg`), so stopping it also stops whatever the
+  login shell spawned, and a terminal the app was started from
+  (`npm run app:dev`) cannot stop the interactive shell with SIGTTIN. Without a
+  terminal the shell's jobs stay in its group after it exits, so the group
+  is stopped whenever anything in it still runs, not only while the shell
+  does: before every new attempt, Retry included (`retire_launcher`), after
+  the reconcile and the probe, and on `RunEvent::Exit` when the app quits,
+  for both the attempt's launcher (`LAUNCHER`) and the launch-time
+  reconcile's, held in `RECONCILE_LAUNCHER` while it is waited on. After a
+  successful start a launcher whose shell has exited with nothing left in
+  its group is reaped at once (`reap_finished_launcher`), so a healthy app
+  keeps no zombie.
+  The server the CLI starts is spawned detached (its own session,
+  `bin/cli.js`), so it is never in the group and keeps running; a unit test
+  pins that with a `setsid` child. The launcher's watcher sees the shell exit
+  with `waitid(WNOWAIT)` and reaps it only when the launcher is dropped, after
+  any stop, so while a stop signals the group the shell's pid, and with it
+  the group id, cannot be reused. Each signal goes only while something in
+  the group still runs. A launcher that exits non-zero within 10s of the spawn
+  (`exit_grace`: no `mdr`, or one without `--no-open`) ends the wait 2s later
+  instead of at the 30s deadline; a later non-zero exit (the CLI's own 15s
+  start timeout) and a shell that could not be spawned at all leave the poll
+  running to the deadline, in case the server is still booting or is started
+  another way. Only after a failure does the shell run `run_probe` (with the
+  loading window already shown): the user's login shell is asked (10s limit,
+  returning as soon as the shell has exited with every marker printed; output
+  read for `MDR_PROBE_*` markers so rc-file noise is ignored) whether `mdr`
+  and `node` resolve and what `mdr --version` says. `classify` turns that into
+  one of four `StartErrorKind`s, sent to the loading page by
+  `show_start_state`: `missing` (no `mdr`), `no_node` (`mdr` but no `node`),
+  `outdated` (version below `MIN_MDR_VERSION`, defined once in `startup.rs`,
+  currently 0.16.0), and `failed` (everything else, including a probe that
+  returned nothing). When the md-redline UI is already showing (`NAVIGATED`),
+  a failed restart skips the probe and reports `failed`, since the loading
+  page is not there to explain anything. The page (`loading/start.js`,
+  `index.html`) renders the state, with Retry and the log path
+  (`~/Library/Logs/mdr/server-start.log`); the state is kept in
+  `START_STATE` and re-rendered whenever that page loads.
+- `startup::run_start` owns an attempt: one caller at a time runs
+  `ensure_server_running`, and opens that arrive meanwhile (Dock click, Finder
+  open, Retry) are queued in `START_QUEUE` and join it. When the attempt
+  fails the queued opens stay queued, each with its `grant` flag, and are
+  delivered after a later successful start (`deliver` grants Finder opens
+  then), so a Finder open of a `.md` file while `mdr` is missing still opens
+  with its grant after install and Retry. A callback that panics finishes the
+  attempt as failed, so the next open can start one.
+- `retry_start` (the app's one command) is locked three ways: the app manifest
+  in `build.rs` lists it, and `allow-retry-start` (generated into
+  `permissions/autogenerated/`) is granted only in `capabilities/default.json`,
+  which has no `remote` entry, so the loopback md-redline UI cannot call it;
+  the command checks at runtime that the caller's URL is the bundled loading
+  page (`is_bundled_page`; in debug builds under `tauri dev` also that page on
+  the CLI's dev server, `build.devUrl`) and that the window has not navigated
+  (`NAVIGATED`), and returns an error when it refuses, so the page restores
+  the error it showed; and the unit test
+  `only_window_drag_reaches_remote_pages_and_retry_is_local` pins the
+  capability files (`window-drag.json` keeps only dragging and maximize, the
+  `default.json` grant stays local, and no third capability file appears).
+  It is also refused while an attempt is running (`START_QUEUE`, through
+  `startup::check_retry`): a Retry that joined an attempt as it published its
+  failure would be kept for a later attempt and leave the page on its
+  spinner. Retry then runs `open_targets` with a bare activation.
+- The `mdr://open?file=...` link (registered via `src-tauri/Info.plist`) and
+  the `.md` file association both arrive through `RunEvent::Opened`. Only markdown
+  files (`.md`, `.markdown`) are associated, because the server opens nothing else. Once the SPA is
+  loaded, opens are delivered in place by eval'ing `window.__mdrOpenTarget`
+  (see Desktop shell hooks). The script waits up to ~5s for the hook (it is
+  registered once React mounts, which can be after the page has loaded) and
+  then falls back to full navigation (an error page, an SPA that never
+  mounts). An open that arrives while the window is loading a page (a
+  navigation the shell started, or a reload) waits for that load to finish
+  (`PendingOpens`, fed by the window's `on_page_load`) and then runs, in
+  arrival order. While a navigation the shell started to the UI is loading,
+  opens count the window as on the UI even though its URL can still read as
+  the page it is leaving, and only the UI page finishing releases them. A load still unfinished after 15s (a navigation that failed
+  before it committed never reports finishing) releases what it held, whose
+  scripts then fall back to navigation, and stops holding later opens.
+  Before that, a second file from a multi-file Finder open on a cold launch
+  ran in the page being replaced and was lost. Bare activations never
+  navigate away from an open doc.
+- Dropping files on the window (Tauri's `DragDrop` window event) opens every
+  markdown file (`.md`, `.markdown`) among them in the order dropped, the first one active, through
+  `{files}`; with no markdown file, the first folder is shown in the explorer as
+  `mdr <dir>` shows it; anything else is ignored (`drop_target`). A drop is a
+  user gesture like a Finder open, so it grants access the same way (each
+  path, through `/api/grant-access`); an `mdr://` link still never does. When
+  the window first has to load the app, it loads the app root and the files
+  follow through the hook, since a URL carries only one. The hook function
+  carries `acceptsFiles: true`; a page older than the shell, without it, is
+  sent the files one `{file}` at a time. A path outside the server's trusted
+  folders is not granted (`/api/grant-access` only grants inside them, for
+  Finder opens too) and lands on the access-request state.
+- The CLI side is described under "Desktop app hand-off" above. The MCP review
+  callback sends `mdr://open?review=<id>`; the hook's `{review}` variant opens
+  the session's files, and no filesystem grant is involved (the MCP handler
+  grants server-side first).
+- Finder "Open With" launches skip the CLI, so the shell POSTs
+  `/api/grant-access` itself before navigating, but ONLY for `file://` opens
+  (a real user gesture). `mdr://` links never auto-grant: any web page can fire
+  one (the OS shows a one-time open-in-app confirm), so granting there would
+  bypass restricted-mode consent. The CLI grants for its own links before
+  sending them; a hostile or hand-typed link to an untrusted path lands on the
+  SPA's access-denied tab state.
+- Window lifecycle on macOS: closing the window hides it, a Dock click reopens
+  it, Cmd-Q quits. Size, position and the maximized state are saved on quit
+  and put back at launch (`tauri-plugin-window-state`, not visibility, so a
+  window closed at quit still comes back). The window is built hidden, put
+  where it was (the plugin's moves land on the main queue, so the check waits
+  for them, `place_and_show`), checked by `fix_placement` (a window whose title bar no screen
+  shows at least 100px of, say one saved on a monitor since unplugged, is
+  fitted to the main screen and centered), and only then shown. The plugin's
+  own check only wants one corner on a monitor.
+- Menus (macOS, `build_app_menu`): app menu (About with copyright and a
+  GitHub credit, Settings... `Cmd-,`), File (New Tab `Cmd-T`, Close Tab
+  `Cmd-W`, Reopen Closed Tab `Shift-Cmd-T`, Show in Finder, Close Window
+  `Shift-Cmd-W`), Edit, View (Toggle Explorer `Cmd-B`, Toggle Outline
+  `Shift-Cmd-O`, Toggle Comments `Cmd-\`, Toggle Focus Mode `Cmd-.`, Actual
+  Size `Cmd-0`, Zoom In `Cmd-=`, Zoom Out `Cmd--`, full screen), Go (Back
+  `Cmd-[`, Forward `Cmd-]`, Previous / Next Tab `Ctrl-Shift-Tab` / `Ctrl-Tab`, Tab 1-8 and Last Tab `Cmd-1`-`Cmd-9`,
+  Next / Previous Comment), Window, Help (Keyboard Shortcuts, md-redline on GitHub,
+  Report an Issue, Release Notes; the links go through the same `open` as
+  external links, the navigation rule unchanged). Items call the hooks in
+  Desktop shell hooks (`menu_action` maps ids to them); with the window
+  closed (hidden), all but Settings and Keyboard Shortcuts, which bring it
+  back, do nothing. How keys reach them,
+  measured in WKWebView: a menu key fires only when the page left the keydown
+  unhandled; a page `preventDefault` suppresses it. Core's own keys (`Cmd-B`,
+  `Shift-Cmd-O`, `Cmd-\`, `Cmd-.`, `Cmd-,`) are handled by the page
+  everywhere except while the Mermaid fullscreen view is open, where the
+  hooks do nothing too, so their accelerators change nothing the keys did.
+  `Cmd-1`-`Cmd-9` and the zoom keys are the menu's (the Mermaid fullscreen
+  view takes `Cmd-=` / `Cmd--` / `Cmd-0` first for its own zoom).
+  `Cmd-[` / `Cmd-]` are the page's too, and it takes them everywhere, so the
+  accelerators change nothing the keys did.
+  `Ctrl-Tab` never reaches the menu, so the page key script reads it and the
+  Go menu only shows it. Single-letter keys (`N`, `P`, `?`) are never
+  accelerators: a menu key fires inside text fields. New Tab evals
+  `window.__mdrNewTab()` and shows the window if
+  closing the last tab hid it. Close Tab
+  evals `window.__mdrCloseActiveTab()` and hides the window when it returns
+  false or the hook is absent; Reopen Closed Tab evals
+  `window.__mdrReopenClosedTab()` (a no-op when there is nothing to reopen)
+  and shows the window again if closing the last tab hid it. The menu is
+  installed in `setup`, after the first window is built: set on the builder,
+  Reopen Closed Tab never showed, because Shift-Cmd-T is AppKit's Show Tab
+  Bar shortcut and automatic window tabbing is only turned off when the first
+  window is built. Settings and Keyboard Shortcuts also bring a hidden window
+  back. On Windows and Linux there is no Dock to bring a hidden window back,
+  so closing the window quits the app. `src-tauri/scripts/tab-keys.js` (an
+  init script on every platform, tested in jsdom by `tab-keys.test.ts`) reads
+  `Ctrl-Tab` / `Ctrl-Shift-Tab` everywhere and, on Windows and Linux, which
+  have no app menu, maps Ctrl-T, Ctrl-W, Ctrl-Shift-T and Ctrl-1 to Ctrl-9 to
+  the same hooks; Ctrl-W with no tab open does nothing. On every platform an
+  init script sets `window.__mdrDesktop` and `window.__mdrDesktopVersion` (see
+  Desktop shell hooks).
+- Agent notifications (#244, `src-tauri/src/notify.rs`): core words them and
+  the shell only delivers. About once a second the shell calls
+  `window.__mdrTakeAgentNotifications` with whether its window has focus (no
+  call stacks on one that has not answered) and posts what comes back through
+  UNUserNotificationCenter, grouped by file or review (`threadIdentifier`),
+  with the click target in `userInfo`, so a click still lands after a
+  relaunch. A click opens that file at that thread, or the review, through
+  `open_target` (`Target::Thread`, never a grant), which brings the window
+  forward; on a launch the click itself caused, the thread goes through the
+  open hook after the app root loads (as several dropped files do), since
+  `?file=` cannot carry it. The delegate is set in `setup`, before launch
+  finishes. Focus is checked again when the page answers and once more in
+  the delegate's `willPresent` (the app frontmost): a reader back at the
+  window gets nothing. Takes carry a generation: a late answer to one given
+  up on (30s) changes nothing once a newer take is out. The permission check
+  runs in an autorelease pool, on the shell's own polling thread. It asks for permission
+  the first time the setting is seen on (the prompt at most once per launch,
+  and again after the setting is switched off and on),
+  re-reads it every 15s while on, and hands it to core. Only from a `.app` bundle: the center throws
+  for a bare binary (`cargo run`), and in testing refused a bundle run from
+  `/private/tmp` ("Failed to find or validate client"), so put test copies
+  somewhere under the home folder.
+  Measured in the app: a hidden window's page keeps running with its timers
+  throttled to 2s, and after about four minutes hidden WebKit suspends it
+  outright (no timers, fetches or SSE until the window shows again), which
+  would stall detection. While the setting is on the shell sets
+  `WKPreferences.inactiveSchedulingPolicy` to throttle instead, and back to
+  suspend when it goes off. That setting is macOS 14+; on older systems the
+  setting still shows and works while the window is open, and a closed
+  window stops notifying after about four minutes. No Dock badge: open comments include
+  old threads that need nothing. Windows and Linux never set
+  `__mdrDesktopNotifications`, so the setting does not show there.
+- Zoom: the shell owns it. Tauri's zoom hotkeys are a page script that calls
+  a webview command the loopback page is not granted, so before the View
+  menu `Cmd-=` / `Cmd--` / `Cmd-0` did nothing and the page stayed at
+  DEFAULT_ZOOM (125%). Now Zoom In / Out step through `ZOOM_STEPS` (80% to
+  200%), Actual Size returns to 125%, and the level is saved to `zoom` in the
+  app config dir and applied when the window is built. The hotkeys script is
+  on only on Windows, where WebView2 zooms natively.
+- Overlay title bar (macOS): no native title strip; the traffic lights sit
+  on the top row, centered at DEFAULT_ZOOM (125%). They stay at fixed window
+  points while the page zooms, so the init script converts the room they need
+  to CSS px at the current zoom: the shell calls its `__mdrShellZoom(z)` on
+  every zoom change and every page load. Tauri cannot move the lights after
+  the window is built (tao re-applies their position on every redraw), so the
+  page frames itself around them: `--window-gutter` keeps the panels' gutter
+  at 10pt on screen at every zoom (the lights stay as far inside the panel's
+  edge), and `--window-gutter-top` grows past it until the 34px top rows
+  center on the lights. Zoomed in, the rows are too tall to center there
+  below a gutter, so the lights sit in their upper half (about 4pt above
+  center at 150%, 13pt at 200%). The insets are computed from the gutter.
+  It also sets the
+  app's `--window-inset-left` / `--window-inset-top` hooks for the open
+  sidebar, the collapsed rail plus tab strip, and focus mode, drops them in
+  native full screen, and makes the top 44px drag the window (double-click
+  zooms) outside interactive elements. The `window-drag` capability grants the
+  loopback UI only start-dragging and toggle-maximize.
+- External links (`<a target="_blank">` in rendered markdown) open in the
+  system browser, not the webview. An injected init script turns an
+  external-link click into a top-level navigation (a middle click, which sends
+  only `auxclick`, and a modified click too, since the webview opens no new
+  windows), and the window's
+  `on_navigation` handler (`classify_navigation`) sends every http(s)/mailto/tel
+  URL to `open` and cancels the in-webview load, except loopback on the one
+  port the shell picked for its UI (`UI_PORT`, set before it navigates there);
+  a link to another local service, such as a dev server on `localhost:3000`,
+  would otherwise replace the app. Internal schemes (tauri://, about:blank,
+  and Windows' http://tauri.localhost) are allowed through, and so, in debug
+  builds under `tauri dev`, is the loading page on the CLI's dev server
+  (`build.devUrl`, the same `is_bundled_page` check Retry makes), which loads
+  before any UI port is picked. The main
+  window is built in code (`build_main_window`), not declared in
+  tauri.conf.json, because init scripts and nav handlers are builder-only.
+
+The app has its own version, 1.0.0, tagged `app-v<version>`, separate from
+the npm package. It needs md-redline 0.16.0 or later on Node.js 20 or later,
+and macOS 11 or later (`minimumSystemVersion` in `tauri.conf.json`, the build
+floor, not a tested range).
+
+Release: `npm run app:release` (`src-tauri/scripts/release-app.sh`, tests in
+`release-app.test.ts`) builds a signed, notarized, stapled universal dmg and
+never runs in CI. Every mode builds with the Tauri CLI `package-lock.json`
+pins, run directly from `node_modules/.bin/tauri` (refused when it is missing
+or its `--version` differs from the lockfile; `npm ci` first), into
+`dist-app/.build` (`CARGO_TARGET_DIR`, whatever the caller set), under a
+`dist-app/.build.lock` directory held from before the build until the
+verified app is copied into the run's stage; a second run while it exists
+stops, and only the run that took it removes it. Modes: the default candidate
+(clean tree, any commit, output in `dist-app/candidate/<short-sha>/`);
+`--draft` (clean tree, HEAD must be on origin/main, npm must already carry the
+minimum md-redline version, and the tag must not exist on
+`dejuknow/md-redline`, checked through `gh api .../git/ref/tags/<tag>`, where
+a 404 means absent and any other failure stops; uploads the dmg and `.sha256`
+from the stage to a new draft `app-v<version>` release that is not marked
+Latest, checks with `gh release view --json targetCommitish,isDraft` that it
+is a draft on the captured commit, downloads both assets back and checks both
+hashes, and only then writes `dist-app/md-redline-<version>-universal.dmg`
+and its `.sha256`, the checksum first; a failed check writes neither and
+prints how to inspect or remove the draft; `--notes <file>` sets the body, a
+relative path read from the folder npm was run in, `INIT_CWD`); and
+`--skip-notarize` (local signed build in `dist-app/local/`, never drafts, not
+combinable with `--draft`). Credentials come from the env file at
+`MDR_NOTARY_ENV` (default `~/.config/md-redline/notary.env`), read only when
+`MDR_NOTARY_KEY_PATH`, `MDR_NOTARY_KEY_ID` and `MDR_NOTARY_ISSUER` are not
+already all set in the environment;
+`MDR_SIGN_IDENTITY` picks the Developer ID identity (default: the only one in
+the keychain). The notary values are left unexported so other child processes do not
+inherit them, and every inherited `APPLE_*` variable is unset at start; they
+reach only the Tauri build (as `APPLE_SIGNING_IDENTITY` and its `APPLE_API_*`
+variables, exported in the one subshell that runs it, never as arguments)
+and `notarytool` (as arguments). The tests run git with no system or global
+config, no hooks and a home inside the fixture, and the fake tools record
+only the variables the tests check. The Rust tests give every shell they
+start through `shell_command` an empty `HOME`, `ZDOTDIR`, `ENV` and
+`BASH_ENV` (`sandbox_test_shell`), so the maintainer's startup files never
+run. A
+notarization that is not `Accepted`, a garbled reply or a failed staple leaves
+no release-named dmg and uploads nothing. Order: merge the code, release to
+npm, `npm run app:release -- --draft`, review the draft, publish it, then
+switch the download links.
+
+Commands: `npm run app:dev` (tauri dev), `npm run app:build` (release bundle),
+`npx tauri build --debug` (fast bundle). Rust tests: `cargo test` in
+`src-tauri/`. Icons were generated with `npx tauri icon` from
+`public/favicon.svg` composited onto a red squircle. Nothing in CI builds the
+app: `scripts/release.mjs` gates `npm publish` on every GitHub Actions check of
+the commit, so an app job there would block npm releases on the app.
+
+Dev-mode gotcha: when the shell has to start the server it runs the
+globally-linked `mdr`, which picks prod vs dev solely by whether
+`dist/server.js` exists. A stale `dist/` (e.g. left by `npm test`) makes
+`npm run app:dev` silently boot the prod server with no HMR. Fix: `mdr
+--stop`, then start `npm run dev` yourself before (or instead of) relying
+on the shell's auto-start.
+
 ## Eval notes
 
 - `eval/fixtures/` currently contains 25 cases.
@@ -3614,10 +4987,10 @@ the previous tag and HEAD, then write notes matching the established pattern.
 
 ## Documentation policy
 
-- Update `README.md` first when product behavior changes.
+- Update `docs/guide.md` first when product behavior changes, and `README.md` too if it touches install, agent setup, the review table or permissions.
 - Keep this file as the single source of agent-facing docs. CLAUDE.md has only Claude-specific skill routing.
 - Do not duplicate content between AGENTS.md and CLAUDE.md.
 
 ## Known issue
 
-1. Saving `.md` files inside the project can still trigger Vite reloads even with `watch.ignored: ['**/*.md']`.
+1. Saving markdown files (`.md`, `.markdown`) inside the project can still trigger Vite reloads even though `watch.ignored` skips them.

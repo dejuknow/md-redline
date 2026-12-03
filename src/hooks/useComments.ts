@@ -41,6 +41,55 @@ import {
 import type { ShowToast } from './useToast';
 import type { UndoEntry, UndoSlot } from './useUndoSlot';
 
+/** How many rendered documents renderDocumentHtml keeps. */
+export const RENDERED_HTML_CACHE_SIZE = 8;
+
+// Keyed by the clean markdown string itself (held by the tab anyway), so no
+// copy of a long document is made for a key; each entry holds the HTML per
+// path and render options, since two copies of one document in different
+// folders resolve their links apart. The newest document is last.
+const renderedHtmlCache = new Map<string, Map<string, string>>();
+/** Path and option variants kept per document. */
+const VARIANTS_PER_DOCUMENT = 4;
+
+/**
+ * renderMarkdown for a whole document, remembering the last few. Switching to
+ * a tab, or reopening one just closed, shows a document rendered moments ago:
+ * the pipeline is pure, so the same markdown, path and options give the same
+ * HTML, and on a long document it is a good part of the time the switch takes.
+ */
+export function renderDocumentHtml(
+  cleanMarkdown: string,
+  filePath: string | undefined,
+  options: {
+    keepLineBreaks?: boolean;
+    renderHtmlComments?: boolean;
+    hiddenCommentPrefixes?: string[];
+  },
+): string {
+  const variantKey = JSON.stringify([
+    filePath ?? null,
+    options.keepLineBreaks ?? false,
+    options.renderHtmlComments ?? false,
+    options.hiddenCommentPrefixes ?? [],
+  ]);
+  const variants = renderedHtmlCache.get(cleanMarkdown) ?? new Map<string, string>();
+  renderedHtmlCache.delete(cleanMarkdown);
+  renderedHtmlCache.set(cleanMarkdown, variants);
+  let html = variants.get(variantKey);
+  if (html === undefined) {
+    html = renderMarkdown(cleanMarkdown, filePath, options);
+    variants.set(variantKey, html);
+    while (variants.size > VARIANTS_PER_DOCUMENT) {
+      variants.delete(variants.keys().next().value as string);
+    }
+  }
+  while (renderedHtmlCache.size > RENDERED_HTML_CACHE_SIZE) {
+    renderedHtmlCache.delete(renderedHtmlCache.keys().next().value as string);
+  }
+  return html;
+}
+
 interface TabInfo {
   filePath: string;
   rawMarkdown: string;
@@ -57,9 +106,20 @@ interface TabInfo {
  * would take the caret, the space bar and a screen reader out of the passage
  * mid-sentence. The rest are deliberate requests to go to a card: 'reveal'
  * opened a surface to hold it, 'jump' came from the palette or an agent ask,
- * 'creation' just wrote it.
+ * 'creation' just wrote it. 'card-post' is a creation from a draft card or
+ * list row: it behaves like 'creation' but never takes DOM focus, since the
+ * reader may be typing in an open composer.
  */
-export type CommentFocusOrigin = 'creation' | 'jump' | 'highlight' | 'reveal';
+export type CommentFocusOrigin = 'creation' | 'card-post' | 'jump' | 'highlight' | 'reveal';
+
+/**
+ * Whether an Anchored-density focus request activates the comment (pinning it
+ * and scrolling the viewer). A newly written comment's card is already at its
+ * anchor, so creations, including a card post, are consumed without it.
+ */
+export function focusRequestActivates(origin: CommentFocusOrigin | undefined): boolean {
+  return origin !== 'creation' && origin !== 'card-post';
+}
 
 export interface UseCommentsParams {
   rawMarkdown: string | undefined;
@@ -124,7 +184,7 @@ export function useComments(params: UseCommentsParams) {
   const html = useMemo(
     () =>
       cleanMarkdown
-        ? renderMarkdown(cleanMarkdown, activeFilePath ?? undefined, {
+        ? renderDocumentHtml(cleanMarkdown, activeFilePath ?? undefined, {
             keepLineBreaks,
             renderHtmlComments,
             hiddenCommentPrefixes,
@@ -310,7 +370,8 @@ export function useComments(params: UseCommentsParams) {
             return;
           }
           // The path check above means this delete-time writer still targets
-          // the open file, and saveFileAt reads the file's mtime when it runs.
+          // the open file, and saveFileAt takes the mtime the tab holds now,
+          // which goes with `after`.
           updateAndSave(before);
           onRestored?.();
           showToast(restoredMessage, 'info');
@@ -336,8 +397,19 @@ export function useComments(params: UseCommentsParams) {
        * context is the diagram's own text and its hint a plain-text offset.
        */
       fromRenderedView = true,
+      /**
+       * The id to write the comment under. A draft carries the id it posts
+       * as, so a post that landed can be recognized in the file later.
+       */
+      commentId?: string,
+      /**
+       * A draft posted from its margin card, not from the composer. The
+       * selection and the open form belong to whatever the reader is doing
+       * now, so they stay, and a failure says the draft is still in the margin.
+       */
+      fromCard = false,
     ) => {
-      const newCommentId = randomId();
+      const newCommentId = commentId ?? randomId();
       const currentRaw = rawMarkdownRef.current ?? '';
       // The comments the rendered view hides, which the selection's context
       // has no text from (#206).
@@ -368,13 +440,22 @@ export function useComments(params: UseCommentsParams) {
       // open. Clearing it unmounted the form and threw the draft away, after
       // all the typing was done (#191).
       if (newRaw === currentRaw) {
-        showToast("Couldn't anchor that comment. Your draft is still in the form.", 'error');
+        showToast(
+          fromCard
+            ? "Couldn't anchor that draft. It is still in the margin."
+            : "Couldn't anchor that comment. Your draft is still in the form.",
+          'error',
+        );
         return false;
       }
       updateAndSave(newRaw);
-      requestCommentFocus(newCommentId, 'creation');
-      clearSelection();
-      setAutoExpandForm(false);
+      // A post from a card can happen with a composer open: same as a creation
+      // (no activation in Anchored), but DOM focus stays where the reader types.
+      requestCommentFocus(newCommentId, fromCard ? 'card-post' : 'creation');
+      if (!fromCard) {
+        clearSelection();
+        setAutoExpandForm(false);
+      }
       return true;
     },
     [
@@ -480,7 +561,7 @@ export function useComments(params: UseCommentsParams) {
    * nothing, since its own toast already said why.
    */
   const handleCopyAgentPrompt = useCallback(
-    async (filePaths: string[], ready?: Promise<boolean>): Promise<boolean> => {
+    async (filePaths: string[], ready?: Promise<boolean>, draftCount = 0): Promise<boolean> => {
       if (filePaths.length === 0) return false;
       // Name exactly the comments the button counts. Without ids the prompt
       // told the agent to address every marker in the file, which reached
@@ -519,8 +600,14 @@ export function useComments(params: UseCommentsParams) {
         showToast("Couldn't copy to clipboard. Needs https:// or localhost.", 'error');
         return false;
       }
+      // One toast carries the drafts note too: the slot holds a single toast,
+      // so a second one would replace this confirmation.
+      const draftsNote =
+        draftCount > 0
+          ? ` ${draftCount === 1 ? '1 draft' : `${draftCount} drafts`} not included.`
+          : '';
       showToast(
-        `Copied agent instructions for ${fileCount} file${fileCount !== 1 ? 's' : ''}. Now tracking changes.`,
+        `Copied agent instructions for ${fileCount} file${fileCount !== 1 ? 's' : ''}. Now tracking changes.${draftsNote}`,
         'success',
       );
       return true;

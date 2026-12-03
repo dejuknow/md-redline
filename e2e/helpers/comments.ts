@@ -36,6 +36,51 @@ export async function selectText(page: Page, text: string) {
   }, text);
 }
 
+/**
+ * Select the n-th (1-based) rendered occurrence of `text`, counting matches
+ * inside each text node in document order. `selectText` picks the first.
+ */
+export async function selectTextOccurrence(page: Page, text: string, n: number) {
+  await page.evaluate(
+    ({ text, n }) => {
+      const walker = document.createTreeWalker(
+        document.querySelector('.prose') || document.body,
+        NodeFilter.SHOW_TEXT,
+      );
+      let seen = 0;
+      let node: Text | null;
+      while ((node = walker.nextNode() as Text | null)) {
+        const content = node.textContent ?? '';
+        let idx = content.indexOf(text);
+        while (idx >= 0) {
+          seen += 1;
+          if (seen === n) {
+            const range = document.createRange();
+            range.setStart(node, idx);
+            range.setEnd(node, idx + text.length);
+            node.parentElement?.scrollIntoView({ block: 'nearest' });
+            const sel = window.getSelection()!;
+            sel.removeAllRanges();
+            sel.addRange(range);
+            const rect = range.getBoundingClientRect();
+            node.parentElement?.dispatchEvent(
+              new MouseEvent('mouseup', {
+                bubbles: true,
+                clientX: rect.left + rect.width / 2,
+                clientY: rect.top + rect.height / 2,
+              }),
+            );
+            return;
+          }
+          idx = content.indexOf(text, idx + 1);
+        }
+      }
+      throw new Error(`Occurrence ${n} of "${text}" not found (only ${seen} found)`);
+    },
+    { text, n },
+  );
+}
+
 export async function addComment(page: Page, anchorText: string, commentText: string) {
   await selectText(page, anchorText);
   const commentBtn = page.locator('[data-comment-form] button', { hasText: 'Comment' });

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { writeTextWhenReady } from './clipboard';
+import { copyText, writeTextWhenReady } from './clipboard';
 
 class FakeClipboardItem {
   readonly items: Record<string, Promise<Blob>>;
@@ -104,5 +104,39 @@ describe('writeTextWhenReady', () => {
     vi.stubGlobal('ClipboardItem', undefined);
     expect(await writeTextWhenReady('the prompt', Promise.resolve(false))).toBe('not-ready');
     expect(writeText).not.toHaveBeenCalled();
+  });
+});
+
+describe('copyText', () => {
+  let execCommand: ReturnType<typeof vi.fn>;
+  beforeEach(() => {
+    execCommand = vi.fn(() => true);
+    Object.defineProperty(document, 'execCommand', { value: execCommand, configurable: true });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    delete (document as unknown as { execCommand?: unknown }).execCommand;
+  });
+
+  it('copies through writeText when the clipboard is there', async () => {
+    const writeText = vi.fn(() => Promise.resolve());
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    expect(await copyText('a path')).toBe(true);
+    expect(writeText).toHaveBeenCalledWith('a path');
+    expect(execCommand).not.toHaveBeenCalled();
+  });
+
+  it('falls back to execCommand when navigator.clipboard is missing', async () => {
+    vi.stubGlobal('navigator', {});
+    expect(await copyText('a path')).toBe(true);
+    expect(execCommand).toHaveBeenCalledWith('copy');
+    expect(document.querySelector('textarea')).toBeNull();
+  });
+
+  it('resolves false when both routes fail, leaving no textarea', async () => {
+    vi.stubGlobal('navigator', { clipboard: { writeText: () => Promise.reject(new Error('no')) } });
+    execCommand.mockReturnValue(false);
+    expect(await copyText('a path')).toBe(false);
+    expect(document.querySelector('textarea')).toBeNull();
   });
 });

@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { isDesktopApp } from '../lib/desktop';
 import { isApplePlatform } from '../lib/platform';
 import { StyledShortcut } from '../lib/shortcut-label';
 
@@ -10,6 +11,12 @@ interface Props {
 
 const mod = isApplePlatform() ? '\u2318' : 'Ctrl+';
 const shift = isApplePlatform() ? '\u21e7' : 'Shift+';
+// Ctrl+Alt+Shift off the Mac, in the order the command palette shows it.
+const modAltShift = isApplePlatform() ? '\u2325\u2318\u21e7' : 'Ctrl+Alt+Shift+';
+const goBack = isApplePlatform() ? '\u2318[' : 'Alt+\u2190';
+const goForward = isApplePlatform() ? '\u2318]' : 'Alt+\u2192';
+const ctrlTab = isApplePlatform() ? '\u2303\u21e5' : 'Ctrl+Tab';
+const ctrlShiftTab = isApplePlatform() ? '\u2303\u21e7\u21e5' : 'Ctrl+Shift+Tab';
 
 interface Shortcut {
   keys: string;
@@ -22,6 +29,10 @@ interface Section {
   shortcuts: Shortcut[];
   /** One-line clarification shown under the section's rows, no key chip. */
   note?: string;
+  /** Listed only inside the desktop app, which binds keys browsers keep for their own tabs. */
+  desktopOnly?: boolean;
+  /** Listed only inside the macOS desktop app, whose menus carry these keys. */
+  macDesktopOnly?: boolean;
 }
 
 const sections: Section[] = [
@@ -30,10 +41,36 @@ const sections: Section[] = [
     shortcuts: [
       { keys: 'N / J', label: 'Next comment' },
       { keys: 'P / K', label: 'Previous comment' },
+      { keys: goBack, label: 'Go back (or the mouse Back button)' },
+      { keys: goForward, label: 'Go forward (or the mouse Forward button)' },
       { keys: `${mod}F`, label: 'Find in document' },
       { keys: `${mod}K`, label: 'Command palette' },
       { keys: `${mod}${shift}[`, label: 'Previous tab' },
       { keys: `${mod}${shift}]`, label: 'Next tab' },
+      { keys: `${modAltShift}[`, label: 'Move tab left' },
+      { keys: `${modAltShift}]`, label: 'Move tab right' },
+    ],
+  },
+  {
+    title: 'Tabs',
+    desktopOnly: true,
+    shortcuts: [
+      { keys: `${mod}T`, label: 'New tab' },
+      { keys: `${mod}W`, label: 'Close tab' },
+      { keys: `${mod}${shift}T`, label: 'Reopen closed tab' },
+      { keys: ctrlTab, label: 'Show next tab' },
+      { keys: ctrlShiftTab, label: 'Show previous tab' },
+      { keys: `${mod}1-8`, label: 'Go to tab by position' },
+      { keys: `${mod}9`, label: 'Go to last tab' },
+    ],
+  },
+  {
+    title: 'Zoom',
+    macDesktopOnly: true,
+    shortcuts: [
+      { keys: `${mod}=`, label: 'Zoom in' },
+      { keys: `${mod}-`, label: 'Zoom out' },
+      { keys: `${mod}0`, label: 'Actual size' },
     ],
   },
   {
@@ -42,7 +79,7 @@ const sections: Section[] = [
       { keys: `${mod}Enter`, label: 'Start commenting on selection' },
       { keys: `${mod}${shift}M`, label: 'Lock selection for commenting' },
       { keys: 'D', label: 'Delete active comment' },
-      { keys: `${mod}Z`, label: 'Undo delete or diff reset' },
+      { keys: `${mod}Z`, label: 'Undo delete, draft discard or diff reset' },
       { keys: 'A / X', label: 'Resolve active comment', condition: 'resolve' },
       { keys: 'U', label: 'Reopen active comment' },
     ],
@@ -97,9 +134,15 @@ export function KeyboardShortcutsPanel({ open, onClose, resolveEnabled }: Props)
   }, [open, onClose]);
 
   if (!open) return null;
+  const desktopApp = isDesktopApp();
 
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center" onClick={onClose}>
+    <div
+      // Tells an open menu (useDismiss) that Escape is this panel's.
+      data-overlay
+      className="fixed inset-0 z-[100] flex items-center justify-center"
+      onClick={onClose}
+    >
       <div className="absolute inset-0 bg-black/40 overlay-backdrop-enter" />
       <div
         className="relative w-full max-w-lg bg-surface-raised rounded-xl shadow-2xl border border-border overflow-hidden overlay-panel-enter"
@@ -127,6 +170,8 @@ export function KeyboardShortcutsPanel({ open, onClose, resolveEnabled }: Props)
         {/* Body */}
         <div className="px-5 py-4 max-h-[70vh] overflow-y-auto space-y-5">
           {sections.map((section) => {
+            if (section.desktopOnly && !desktopApp) return null;
+            if (section.macDesktopOnly && !(desktopApp && isApplePlatform())) return null;
             const visibleShortcuts = section.shortcuts.filter(
               (s) => !s.condition || (s.condition === 'resolve' && resolveEnabled),
             );

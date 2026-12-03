@@ -8,10 +8,13 @@ import {
   useEffect,
 } from 'react';
 import { resolveSelection } from '../lib/selection-resolver';
+import { smoothScrollTo, smoothScrollIntoView } from '../lib/smooth-scroll';
 import type { MdComment } from '../types';
+import type { DraftSelection } from '../lib/comment-drafts';
 import { getEffectiveStatus } from '../types';
 import { stripAnchorFormatting, stripInlineFormatting } from '../lib/comment-parser';
 import { assignHeadingIds } from '../lib/heading-slugs';
+import { handleLocalLinkClick, type LocalLinkTarget } from '../lib/source-jump';
 import { sanitizeRenderedMarkdown } from '../lib/sanitize-html';
 import {
   useMermaidRenderer,
@@ -54,6 +57,18 @@ export interface ViewerContextMenuInfo {
   y: number;
 }
 
+/**
+ * A rendered diagram (or its error box) replaces the <pre> that carried the
+ * block's source span. A link to a line inside it still lands on it, through a
+ * range kept for jumps only: as a data-src span it would change what Copy as
+ * Markdown slices for a selection across the diagram.
+ */
+function keepJumpRange(pre: HTMLElement, replacement: HTMLElement): void {
+  if (!pre.dataset.srcStart || !pre.dataset.srcEnd) return;
+  replacement.dataset.jumpStart = pre.dataset.srcStart;
+  replacement.dataset.jumpEnd = pre.dataset.srcEnd;
+}
+
 interface Props {
   html: string;
   cleanMarkdown: string;
@@ -69,13 +84,35 @@ interface Props {
   selectionText: string | null;
   selectionOffset: number | null;
   onHighlightClick: (commentId: string) => void;
-  onLocalLinkClick?: (path: string, fragment?: string) => void;
+  /** A link to a Markdown file, with the place in it the link names, if any. */
+  onLocalLinkClick?: (path: string, target: LocalLinkTarget) => void;
+  /** The same link opened in a tab behind this one: a middle click or
+   *  Cmd/Ctrl-click. */
+  onLocalLinkOpenInBackground?: (path: string, target: LocalLinkTarget) => void;
+  /** A middle click or Cmd/Ctrl-click on a link to a place in this document,
+   *  which has no tab to open behind this one. */
+  onSameDocumentLinkInBackground?: () => void;
+  /** A plain click or Enter on a link to a local path no tab can open. */
+  onLocalOtherLink?: (path: string, at: { x: number; y: number }, viaKeyboard: boolean) => void;
+  /** A link to a place in this document (`#setup`); returns whether it took
+   *  it. The browser follows a link it does not take, or every such link
+   *  without it. */
+  onFragmentLinkClick?: (fragment: string) => boolean;
   /** Returns whether it opened a menu; the native one is suppressed only then. */
   onContextMenu?: (info: ViewerContextMenuInfo) => boolean;
   sentCommentIds?: string[];
   searchQuery?: string;
   searchActiveIndex?: number;
   onSearchCount?: (count: number) => void;
+  /** Called right before the reader is scrolled to a search match they moved
+   *  to (a new query, the next or previous match), not on a document's
+   *  arrival or a repaint, and only when there is a match to go to: Back
+   *  records the jump from where they were (useNavHistory). */
+  onSearchJump?: () => void;
+  /** Called right before a scroll to a comment's highlight that moves the
+   *  page a quarter of a screen or more (a card clicked, N / P, a jump to an
+   *  agent's question): Back records the jump from where the reader was. */
+  onCommentJump?: () => void;
   theme?: string;
   mermaidSvgMap?: Map<string, MermaidResult>;
   onOpenMermaidFullscreen?: (source: string, blockIndex: number) => void;
@@ -90,6 +127,16 @@ interface Props {
    * flash as unpainted for one pass before the diagram catches up.
    */
   onHighlightsPainted?: (unpaintedIds: ReadonlySet<string> | null) => void;
+  /**
+   * Unsent comment drafts to paint, already filtered by the caller to those
+   * that can be placed (not stale, not open in the composer). Each paints as a
+   * lighter mark of its own, never as a comment: it has no thread, no active
+   * state and no entry in the comment-mark click path. Keep the array stable
+   * between renders, since a new identity repaints the document.
+   */
+  drafts?: ReadonlyArray<{ id: string; selection: DraftSelection }>;
+  /** A click on a draft's mark. */
+  onDraftClick?: (id: string) => void;
 }
 
 export interface TocHeading {
@@ -110,8 +157,29 @@ export interface TocHeading {
  * useDragHandles checks status, so this omission is the only thing enforcing
  * that.
  */
-const COMMENT_MARK_SELECTOR =
+export const COMMENT_MARK_SELECTOR =
   '.comment-highlight, .comment-highlight-sent, .comment-highlight-resolved, .mermaid-comment-highlight';
+
+/**
+ * A painted draft: an HTML mark, or an SVG label inside a diagram. Kept out of
+ * COMMENT_MARK_SELECTOR on purpose, since a draft is not a thread: nothing that
+ * reads that list (drag-resize, the context menu, scroll-to-comment) should
+ * treat one as a comment.
+ */
+const DRAFT_MARK_SELECTOR = '.comment-highlight-draft, .mermaid-comment-draft';
+
+/**
+ * The draft ids a painted draft element answers for. An HTML mark is its own
+ * element and carries its id in data-comment-ids (so the margin layout finds
+ * it); an SVG label can also be a comment's, so its draft ids live apart in
+ * data-draft-ids and never touch the comment list.
+ */
+function draftIdsOf(el: HTMLElement): string[] {
+  const raw = el.classList.contains('mermaid-comment-draft')
+    ? el.dataset.draftIds
+    : el.dataset.commentIds;
+  return raw ? raw.split(',') : [];
+}
 
 /**
  * The mark a pointer event should act on. `closest` returns the innermost, and
@@ -144,6 +212,14 @@ export interface MarkdownViewerHandle {
   getActiveMark: () => HTMLElement | null;
   getActiveMarks: () => HTMLElement[];
   getHeadings: () => TocHeading[];
+  /** Where a draft's mark is on screen, or null when it is not painted. */
+  getDraftRect: (draftId: string) => DOMRect | null;
+  /**
+   * Scrolls a draft's mark to the middle of the document when it is not
+   * wholly in view, at once (not smoothly), so the next getDraftRect reads
+   * where it landed. Does nothing when it is not painted.
+   */
+  revealDraft: (draftId: string) => void;
 }
 
 // React.memo prevents re-renders from parent state changes that don't affect our props.
@@ -161,15 +237,23 @@ export const MarkdownViewer = memo(
       selectionOffset,
       onHighlightClick,
       onLocalLinkClick,
+      onLocalLinkOpenInBackground,
+      onSameDocumentLinkInBackground,
+      onLocalOtherLink,
+      onFragmentLinkClick,
       onContextMenu: onCtxMenu,
       sentCommentIds,
       searchQuery,
       searchActiveIndex,
       onSearchCount,
+      onSearchJump,
+      onCommentJump,
       theme,
       mermaidSvgMap: mermaidSvgMapProp,
       onOpenMermaidFullscreen,
       onHighlightsPainted,
+      drafts,
+      onDraftClick,
     },
     ref,
   ) {
@@ -177,6 +261,10 @@ export const MarkdownViewer = memo(
     const activeMarkRef = useRef<HTMLElement | null>(null);
     const searchCountCb = useRef(onSearchCount);
     searchCountCb.current = onSearchCount;
+    const searchJumpCb = useRef(onSearchJump);
+    searchJumpCb.current = onSearchJump;
+    const commentJumpCb = useRef(onCommentJump);
+    commentJumpCb.current = onCommentJump;
     // Ref (not a dep) so an unstable onHighlightsPainted identity from the
     // caller doesn't re-trigger the highlight effect below.
     const highlightsPaintedCb = useRef(onHighlightsPainted);
@@ -239,17 +327,70 @@ export const MarkdownViewer = memo(
         // Reveal the anchor a third from the container's top rather than
         // centered: reading continues downward from the anchor, so the
         // runway belongs below it. Raw view positions markers the same way.
-        const scroller = containerRef.current.closest('.overflow-y-auto');
+        const scroller = containerRef.current.closest<HTMLElement>('.overflow-y-auto');
         if (scroller) {
           const markRect = (mark as HTMLElement).getBoundingClientRect();
           const scRect = scroller.getBoundingClientRect();
-          scroller.scrollTo({
-            top: scroller.scrollTop + markRect.top - scRect.top - scRect.height / 3,
-            behavior: 'smooth',
-          });
+          const top = scroller.scrollTop + markRect.top - scRect.top - scRect.height / 3;
+          // Where the scroll will really end, within what the scroller can
+          // reach: a jump for Back only when that moves the page.
+          const reach = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+          const landing = Math.min(Math.max(0, top), reach);
+          if (Math.abs(landing - scroller.scrollTop) >= scroller.clientHeight / 4) {
+            commentJumpCb.current?.();
+          }
+          smoothScrollTo(scroller, top);
         } else {
           mark.scrollIntoView({ behavior: 'smooth', block: 'center' });
         }
+      },
+      getDraftRect: (draftId: string) => {
+        const container = containerRef.current;
+        if (!container) return null;
+        // Compared by attribute rather than built into a selector: draft ids
+        // carry a colon.
+        let rect: DOMRect | null = null;
+        for (const el of container.querySelectorAll<HTMLElement>(DRAFT_MARK_SELECTOR)) {
+          if (!draftIdsOf(el).includes(draftId)) continue;
+          const r = el.getBoundingClientRect();
+          rect = rect
+            ? new DOMRect(
+                Math.min(rect.left, r.left),
+                Math.min(rect.top, r.top),
+                Math.max(rect.right, r.right) - Math.min(rect.left, r.left),
+                Math.max(rect.bottom, r.bottom) - Math.min(rect.top, r.top),
+              )
+            : r;
+        }
+        return rect;
+      },
+      revealDraft: (draftId: string) => {
+        const container = containerRef.current;
+        if (!container) return;
+        let mark: HTMLElement | null = null;
+        for (const el of container.querySelectorAll<HTMLElement>(DRAFT_MARK_SELECTOR)) {
+          if (draftIdsOf(el).includes(draftId)) {
+            mark = el;
+            break;
+          }
+        }
+        if (!mark) return;
+        const r = mark.getBoundingClientRect();
+        const scroller = container.closest<HTMLElement>('.overflow-y-auto');
+        if (!scroller) {
+          if (r.top >= 0 && r.bottom <= window.innerHeight) return;
+          mark.scrollIntoView({ block: 'center', behavior: 'instant' });
+          return;
+        }
+        const sc = scroller.getBoundingClientRect();
+        if (r.top >= sc.top && r.bottom <= sc.bottom) return;
+        // Instant, overriding the scroller's smooth behavior: the composer
+        // opens at the rect read right after, and an expanded composer does
+        // not follow a scroll still running.
+        scroller.scrollTo({
+          top: scroller.scrollTop + r.top - sc.top - sc.height / 2 + r.height / 2,
+          behavior: 'instant',
+        });
       },
       getActiveMark: () => activeMarkRef.current,
       getActiveMarks: () => {
@@ -412,6 +553,7 @@ export const MarkdownViewer = memo(
         if (result?.svg) {
           const wrapper = document.createElement('div');
           wrapper.className = 'mermaid-block';
+          keepJumpRange(pre, wrapper);
           const svgDiv = document.createElement('div');
           svgDiv.className = 'mermaid-svg';
           // SVG is already sanitized via DOMPurify in mermaid-renderer.ts
@@ -435,6 +577,7 @@ export const MarkdownViewer = memo(
           // this one has none, so it carries it itself. viewportAnchorKey reads
           // it so a reader anchored on the diagram is found again.
           errDiv.dataset.mermaidSource = source;
+          keepJumpRange(pre, errDiv);
           errDiv.textContent = `Mermaid error: ${result.error}`;
           pre.replaceWith(errDiv);
         } else {
@@ -537,6 +680,9 @@ export const MarkdownViewer = memo(
       // resolved-only group's trace going unpainted is not reported here,
       // since it has no margin card to withhold in the first place.
       const unpaintedOpenIds = new Set<string>();
+      // Shared by every group's wrapText below, so the pass walks the whole
+      // document about once rather than once per comment.
+      const textIndex = createWrapTextIndex(container);
 
       for (const {
         anchor,
@@ -611,9 +757,82 @@ export const MarkdownViewer = memo(
               ids.join('-'),
             );
           },
+          false,
+          textIndex,
         );
         if (!painted && !allResolved) {
           for (const id of ids) unpaintedOpenIds.add(id);
+        }
+      }
+
+      // --- Draft highlights ---
+      // After the comments. A draft wholly inside a comment's mark nests in
+      // it; one that overlaps partway splits the comment's mark (wrapText
+      // extracts the overlapping contents). Each one must land at its recorded
+      // offset, where the visible text still reads as the draft's words, or it
+      // is reported unpainted: a draft is never painted on another copy.
+      // Not while a diagram is still loading: its source sits in the visible
+      // text until the SVG replaces it, which shifts every offset after it,
+      // so a short phrase could match another copy at the saved offset. The
+      // pass reports nothing then (null below), and the SVG's arrival runs
+      // it again.
+      const unpaintedDraftIds = new Set<string>();
+      if (drafts && drafts.length > 0 && !mermaidLoading) {
+        const style = getComputedStyle(document.documentElement);
+        const muted = style.getPropertyValue('--theme-text-muted').trim();
+        const draftTheme = { ...mermaidTheme, underline: muted, activeUnderline: muted };
+        for (const draft of drafts) {
+          const sel = draft.selection;
+          const painted = wrapText(
+            container,
+            sel.text,
+            (mark) => {
+              mark.className = 'comment-highlight-draft';
+              mark.dataset.commentIds = draft.id;
+            },
+            sel.offset,
+            sel.contextBefore,
+            sel.contextAfter,
+            // SVG <text> takes a sibling rect, as for comments, in the draft's
+            // quieter ink. Its id goes in its own attribute, appended, so the
+            // label's comment ids (and two drafts on one label) stay intact.
+            (textEl, matchStart, matchEnd) => {
+              if (!textEl.closest('.mermaid-block')) return;
+              textEl.classList.add('mermaid-comment-draft');
+              const existing = textEl.dataset.draftIds ? textEl.dataset.draftIds.split(',') : [];
+              if (!existing.includes(draft.id)) existing.push(draft.id);
+              textEl.dataset.draftIds = existing.join(',');
+              applyMermaidSvgTextHighlight(
+                textEl,
+                draftTheme,
+                false,
+                matchStart,
+                matchEnd,
+                `draft-${draft.id}`,
+              );
+            },
+            true,
+            textIndex,
+            true,
+          );
+          if (!painted) unpaintedDraftIds.add(draft.id);
+        }
+        // Same foreignObject quirks as the comment marks below: class-based
+        // fills are ignored and text-decoration stops wrapping, so a draft
+        // mark inside a diagram label gets inline styles and no underline.
+        for (const el of container.querySelectorAll<HTMLElement>(
+          '.mermaid-block mark.comment-highlight-draft',
+        )) {
+          el.style.backgroundColor = style.getPropertyValue('--theme-tint').trim();
+          el.style.backgroundImage = 'none';
+          el.style.color = mermaidTheme.color;
+          el.style.textDecoration = 'none';
+          el.style.borderBottom = `1px dashed ${muted}`;
+          el.style.display = 'inline';
+          el.style.whiteSpace = 'pre-wrap';
+          el.style.overflowWrap = 'break-word';
+          el.style.setProperty('-webkit-box-decoration-break', 'clone');
+          el.style.boxDecorationBreak = 'clone';
         }
       }
 
@@ -659,6 +878,7 @@ export const MarkdownViewer = memo(
           selectionText,
           (mark) => {
             mark.className = SELECTION_MARK_CLASS;
+            mark.dataset.composerAnchor = '';
           },
           selectionOffset ?? undefined,
           undefined,
@@ -667,6 +887,7 @@ export const MarkdownViewer = memo(
           // stays visible on sequence-diagram labels while the composer is open.
           (textEl, matchStart, matchEnd) => {
             if (!textEl.closest('.mermaid-block')) return;
+            textEl.setAttribute('data-composer-anchor', '');
             applyMermaidSvgTextHighlight(textEl, mermaidTheme, true, matchStart, matchEnd);
           },
           // The selection resolver measured this offset over the same text
@@ -682,12 +903,21 @@ export const MarkdownViewer = memo(
       // with the find bar open is neither: the reader stays where they are
       // reading, held there by the correction below.
       if (searchQuery) {
+        // A move through the matches (not an arrival) is a jump for Back,
+        // reported before the scroll starts, while the reader is still where
+        // they were, and only with a match to scroll to.
+        const reportJump = searchMoved && !arriving && !!searchJumpCb.current;
         const count = highlightSearchMatches(
           container,
           searchQuery,
           searchActiveIndex ?? 0,
-          searchMoved,
+          searchMoved && !reportJump,
         );
+        if (reportJump && count > 0) {
+          searchJumpCb.current?.();
+          const active = container.querySelector('mark[data-search-active]');
+          if (active) scrollMarkToCenter(container, active);
+        }
         searchCountCb.current?.(count);
       } else {
         searchCountCb.current?.(0);
@@ -702,6 +932,7 @@ export const MarkdownViewer = memo(
       // for any comment anchored inside it, so report nothing rather than a
       // set missing the entries that diagram would have cleared once it
       // rendered. The caller keeps whatever it already had.
+      for (const id of unpaintedDraftIds) unpaintedOpenIds.add(id);
       highlightsPaintedCb.current?.(mermaidLoading ? null : unpaintedOpenIds);
 
       // --- Wide-table scroll cues ---
@@ -802,22 +1033,32 @@ export const MarkdownViewer = memo(
       searchActiveIndex,
       mermaidSvgMap,
       extractableMermaidSources,
+      drafts,
     ]);
 
     const handleClick = (e: React.MouseEvent) => {
-      const link = (e.target as HTMLElement).closest(
-        'a[data-mdr-local-md]',
-      ) as HTMLAnchorElement | null;
-      if (link) {
-        e.preventDefault();
-        const path = link.dataset.mdrLocalMd;
-        if (path) {
-          onLocalLinkClick?.(path, link.dataset.mdrFragment);
-        }
+      if (
+        handleLocalLinkClick(e, {
+          onLocalLinkClick,
+          onLocalLinkOpenInBackground,
+          onSameDocumentLinkInBackground,
+          onLocalOtherLink,
+          onFragmentLinkClick,
+        })
+      ) {
         return;
       }
 
-      const mark = markToAct(e.target as HTMLElement);
+      const target = e.target as HTMLElement;
+      const mark = markToAct(target);
+      // The innermost of the two wins: a draft painted inside a comment's mark
+      // opens the draft, a comment painted inside a draft opens the comment.
+      const draftMark = target.closest<HTMLElement>(DRAFT_MARK_SELECTOR);
+      const draftIds = draftMark ? draftIdsOf(draftMark) : [];
+      if (draftMark && draftIds.length > 0 && (!mark || mark.contains(draftMark))) {
+        onDraftClick?.(draftIds[0]);
+        return;
+      }
       if (mark?.dataset.commentIds) {
         const ids = mark.dataset.commentIds.split(',');
         onHighlightClick(ids[0]);
@@ -914,6 +1155,17 @@ export const MarkdownViewer = memo(
           prose-th:font-semibold
           prose-code:rounded prose-code:px-1 prose-code:py-0.5 prose-code:text-sm prose-code:font-normal prose-code:before:content-none prose-code:after:content-none"
         onClick={handleClick}
+        // A middle click sends no click, only auxclick (WebKit before Safari
+        // 18.2 sends a click, which handleClick takes). On a local link (whose
+        // href is `#`) the browser would open the app itself in a new window.
+        onAuxClick={(e) => {
+          if (e.button !== 1) return;
+          handleLocalLinkClick(e, {
+            onLocalLinkOpenInBackground,
+            onSameDocumentLinkInBackground,
+            onLocalOtherLink,
+          });
+        }}
         onContextMenu={handleContextMenu}
       />
     );
@@ -930,7 +1182,11 @@ export const MarkdownViewer = memo(
  *  Returns whether it actually painted something: true if it wrapped at least
  *  one <mark> or handed a match to `onSvgText`, false on every early "no
  *  match" return. Callers use this to tell a real miss (the text is not in
- *  the render at all) apart from paint timing, which nothing here guesses at. */
+ *  the render at all) apart from paint timing, which nothing here guesses at.
+ *
+ *  `textIndex`, from createWrapTextIndex, lets a run of calls on one container
+ *  (the comment highlight pass) share the walk of the whole document: see
+ *  WrapTextIndex. Every call paints exactly what it would without it. */
 export function wrapText(
   container: HTMLElement,
   text: string,
@@ -940,20 +1196,38 @@ export function wrapText(
   contextAfter?: string,
   onSvgText?: (textEl: SVGElement, matchStart: number, matchEnd: number) => void,
   exactHint = false,
+  textIndex?: WrapTextIndex,
+  /**
+   * Paint only where `hintOffset` says, or not at all: no context scoring and
+   * no fallback tiers. For callers whose offset is exact and who would rather
+   * report a miss than mark another copy of the same words.
+   */
+  strictAtHint = false,
 ): boolean {
-  // Collect ALL text nodes — include those inside marks to support overlapping highlights
-  const allTextNodes = collectVisibleTextNodes(container);
-  if (allTextNodes.length === 0) return false;
+  const index = textIndex && textIndex.container === container ? textIndex : undefined;
+  const indexed = index?.segments != null;
 
-  // Build concatenated text with position tracking (all nodes, for offset-based matching)
-  const allNodeInfo: { node: Text; globalStart: number; length: number }[] = [];
-  let allPos = 0;
-  for (const tn of allTextNodes) {
-    const len = tn.textContent?.length || 0;
-    allNodeInfo.push({ node: tn, globalStart: allPos, length: len });
-    allPos += len;
+  // Collect ALL text nodes — include those inside marks to support overlapping highlights.
+  // With an index, the whole text is already known, and only the blocks the
+  // match spans are walked, once the match is found.
+  let allNodeInfo: TextNodeInfo[] = [];
+  let fullText: string;
+  if (indexed) {
+    if (index!.segments!.length === 0) return false;
+    fullText = index!.fullText;
+  } else {
+    const allTextNodes = collectVisibleTextNodes(container);
+    if (allTextNodes.length === 0) return false;
+
+    // Build concatenated text with position tracking (all nodes, for offset-based matching)
+    let allPos = 0;
+    for (const tn of allTextNodes) {
+      const len = tn.textContent?.length || 0;
+      allNodeInfo.push({ node: tn, globalStart: allPos, length: len });
+      allPos += len;
+    }
+    fullText = allTextNodes.map((n) => n.textContent || '').join('');
   }
-  const fullText = allTextNodes.map((n) => n.textContent || '').join('');
 
   // Find the match. The fallback tiers (literal → stripped → Mermaid label →
   // flexibleSearch) are shared between the hint-offset and no-offset paths;
@@ -965,13 +1239,18 @@ export function wrapText(
   // bold "source" opening a row painted the "knowledge source" ending the row
   // above. Comment hints come from the markdown, where table pipes push them
   // off the rendered text, so they keep the window.
-  const matchRange =
-    exactHint && hintOffset !== undefined && fullText.startsWith(text, hintOffset)
+  const matchRange = strictAtHint
+    ? hintOffset !== undefined && fullText.startsWith(text, hintOffset)
+      ? { start: hintOffset, end: hintOffset + text.length }
+      : strictFlexibleAt(fullText, text, hintOffset)
+    : exactHint && hintOffset !== undefined && fullText.startsWith(text, hintOffset)
       ? { start: hintOffset, end: hintOffset + text.length }
       : findMatchRange(fullText, text, hintOffset, contextBefore, contextAfter);
   if (!matchRange) return false;
   const matchStart = matchRange.start;
   const matchEnd = matchRange.end;
+  const touched = indexed ? segmentsInRange(index!.segments!, matchStart, matchEnd) : [];
+  if (indexed) allNodeInfo = textNodesOfSegments(touched);
 
   // Determine which text nodes the match spans and their local offsets
   const wraps: { node: Text; start: number; end: number }[] = [];
@@ -1025,7 +1304,11 @@ export function wrapText(
   }
   // A match entirely inside SVG <text> content has nothing left to wrap in an
   // HTML <mark>, but it was still found and handed off, so it counts as painted.
-  if (visibleWraps.length === 0) return svgTextRanges.size > 0;
+  if (visibleWraps.length === 0) {
+    // The SVG styling may have touched the blocks; nothing is tidied here.
+    if (indexed) settleIndexAfterWrap(index!, touched, false);
+    return svgTextRanges.size > 0;
+  }
 
   // Group wraps by block parent so we merge wraps within the same block
   // (e.g. text nodes split by <strong>) into a single <mark>, while creating
@@ -1141,8 +1424,138 @@ export function wrapText(
     }
   }
 
-  pruneEmptyInlineFormatting(container);
+  if (indexed) {
+    settleIndexAfterWrap(index!, touched);
+  } else {
+    pruneEmptyInlineFormatting(container);
+    if (index) buildWrapTextIndex(index);
+  }
   return true;
+}
+
+type TextNodeInfo = { node: Text; globalStart: number; length: number };
+
+interface WrapTextSegment {
+  /** A direct child of the container. */
+  node: ChildNode;
+  /** Its visible text's span in the container's visible text. */
+  start: number;
+  end: number;
+}
+
+/**
+ * The comment highlight pass calls wrapText once per comment group, and each
+ * call used to walk every text node in the document to find its anchor: on a
+ * long document with many comments that walk was most of the time it took to
+ * show the document. Wrapping never changes the visible text, only how it is
+ * split into nodes, so the pass keeps the text and the span of each top-level
+ * block. A call then matches against the kept text and walks only the blocks
+ * its match spans, and tidies only those.
+ *
+ * The index is built after the first wrap, which tidies the whole container
+ * (empty inline elements go); after that, only the blocks a wrap touched can
+ * change. When a wrap changes the container's own children (a mark at the top
+ * level) or a block's text length (tidying dropped whitespace), the index is
+ * dropped and the next call walks everything again and rebuilds it.
+ */
+export interface WrapTextIndex {
+  container: HTMLElement;
+  fullText: string;
+  /** Null until built, and again whenever a wrap invalidates it. */
+  segments: WrapTextSegment[] | null;
+  childCount: number;
+}
+
+export function createWrapTextIndex(container: HTMLElement): WrapTextIndex {
+  return { container, fullText: '', segments: null, childCount: 0 };
+}
+
+function visibleTextOf(node: ChildNode): string {
+  if (node.nodeType === Node.TEXT_NODE) return (node as Text).data;
+  if (node.nodeType !== Node.ELEMENT_NODE) return '';
+  let text = '';
+  for (const tn of collectVisibleTextNodes(node)) text += tn.data;
+  return text;
+}
+
+function buildWrapTextIndex(index: WrapTextIndex) {
+  const segments: WrapTextSegment[] = [];
+  let fullText = '';
+  for (const node of index.container.childNodes) {
+    const text = visibleTextOf(node);
+    segments.push({ node, start: fullText.length, end: fullText.length + text.length });
+    fullText += text;
+  }
+  index.fullText = fullText;
+  index.segments = segments;
+  index.childCount = index.container.childNodes.length;
+}
+
+/** The segments whose text overlaps [start, end), in order. */
+function segmentsInRange(
+  segments: WrapTextSegment[],
+  start: number,
+  end: number,
+): WrapTextSegment[] {
+  // First segment ending after `start`.
+  let lo = 0;
+  let hi = segments.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (segments[mid].end <= start) lo = mid + 1;
+    else hi = mid;
+  }
+  const out: WrapTextSegment[] = [];
+  for (let i = lo; i < segments.length && segments[i].start < end; i++) {
+    if (segments[i].end > segments[i].start) out.push(segments[i]);
+  }
+  return out;
+}
+
+function textNodesOfSegments(segments: WrapTextSegment[]): TextNodeInfo[] {
+  const out: TextNodeInfo[] = [];
+  for (const seg of segments) {
+    let pos = seg.start;
+    const nodes =
+      seg.node.nodeType === Node.TEXT_NODE ? [seg.node as Text] : collectVisibleTextNodes(seg.node);
+    for (const node of nodes) {
+      out.push({ node, globalStart: pos, length: node.data.length });
+      pos += node.data.length;
+    }
+  }
+  return out;
+}
+
+/**
+ * After an indexed wrap: tidy the blocks it touched, as the full walk tidies
+ * the whole container, and keep the index only if nothing it records moved.
+ */
+function settleIndexAfterWrap(index: WrapTextIndex, touched: WrapTextSegment[], tidy = true) {
+  const { container } = index;
+  let valid = container.childNodes.length === index.childCount;
+  for (const seg of touched) {
+    if (seg.node.parentNode !== container) {
+      valid = false;
+      continue;
+    }
+    // A wrap across top-level text can leave the container's child count as
+    // it was (a mark goes in as an empty node between the runs moves into
+    // it), so a text segment's own length is checked as well.
+    if (seg.node.nodeType === Node.TEXT_NODE) {
+      if ((seg.node as Text).data.length !== seg.end - seg.start) valid = false;
+      continue;
+    }
+    if (seg.node.nodeType !== Node.ELEMENT_NODE) continue;
+    const el = seg.node as HTMLElement;
+    if (tidy) pruneEmptyInlineFormatting(el);
+    if (tidy && isPrunableInline(el)) {
+      el.remove();
+      valid = false;
+      continue;
+    }
+    if (visibleTextOf(el).length !== seg.end - seg.start) valid = false;
+  }
+  if (!valid) index.segments = null;
 }
 
 const BLOCK_TAGS = new Set([
@@ -1525,6 +1938,23 @@ function findFlexibleMatch(
 }
 
 /**
+ * A whitespace-flexible match that starts exactly at `hintOffset`, or null.
+ * A selection across blocks is stored as the browser's toString(), which puts
+ * a blank line between blocks where the visible text has one newline (or
+ * none), so a literal comparison at the offset can never hold for it. Pinning
+ * the start keeps another copy of the words from winning.
+ */
+function strictFlexibleAt(
+  haystack: string,
+  needle: string,
+  hintOffset: number | undefined,
+): { start: number; end: number } | null {
+  if (hintOffset === undefined) return null;
+  const match = flexibleSearch(haystack, needle, hintOffset);
+  return match && match.start === hintOffset ? match : null;
+}
+
+/**
  * Search for `needle` in `haystack` with flexible whitespace matching.
  * Whitespace runs in the needle can match zero or more whitespace chars in the haystack,
  * handling cross-element selections where sel.toString() adds newlines that aren't in text nodes.
@@ -1566,6 +1996,13 @@ function flexibleSearch(
 
 const EMPTY_INLINE_TAGS = new Set(['CODE', 'EM', 'STRONG', 'DEL', 'S', 'SUB', 'SUP', 'SPAN', 'A']);
 
+/** An inline formatting element left with nothing to show, which a wrap can leave behind. */
+function isPrunableInline(el: Element): boolean {
+  if (!EMPTY_INLINE_TAGS.has(el.tagName)) return false;
+  if (el.querySelector('img, svg, input, br, hr, iframe, video, audio, canvas')) return false;
+  return (el.textContent || '').trim().length === 0;
+}
+
 function pruneEmptyInlineFormatting(container: HTMLElement) {
   const walker = document.createTreeWalker(container, NodeFilter.SHOW_ELEMENT);
   const toRemove: HTMLElement[] = [];
@@ -1573,15 +2010,21 @@ function pruneEmptyInlineFormatting(container: HTMLElement) {
 
   while ((node = walker.nextNode())) {
     const el = node as HTMLElement;
-    if (!EMPTY_INLINE_TAGS.has(el.tagName)) continue;
-    if (el.querySelector('img, svg, input, br, hr, iframe, video, audio, canvas')) continue;
-    if ((el.textContent || '').trim().length > 0) continue;
-    toRemove.push(el);
+    if (isPrunableInline(el)) toRemove.push(el);
   }
 
   for (const el of toRemove.reverse()) {
     el.remove();
   }
+}
+
+/** Scrolls a search match to the middle of the document's scroller, saying
+ *  where it is headed (lib/smooth-scroll.ts). The scroller is found from the
+ *  view's own container: the document itself can hold a scrolling block. */
+function scrollMarkToCenter(container: HTMLElement, mark: Element): void {
+  const scroller = container.closest<HTMLElement>('.overflow-y-auto');
+  if (scroller) smoothScrollIntoView(scroller, mark, 'center');
+  else mark.scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 
 /** Find all case-insensitive occurrences of `query` in the container's text and wrap them
@@ -1659,9 +2102,7 @@ export function highlightSearchMatches(
 
   // Scroll active match into view
   const activeMark = scrollToActive ? container.querySelector('mark[data-search-active]') : null;
-  if (activeMark) {
-    activeMark.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  }
+  if (activeMark) scrollMarkToCenter(container, activeMark);
 
   return matches.length;
 }

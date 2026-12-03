@@ -3,9 +3,18 @@ import { readFileSync, rmSync, writeFileSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { TEST_DOC_BASELINE, TEST_DOC_2_BASELINE } from './helpers/fixture-baselines';
-import { selectText } from './helpers/comments';
+import { selectText, selectTextOccurrence } from './helpers/comments';
+import { setRailDensity } from './helpers/strip';
 import { withMod } from './helpers/shortcuts';
 import { resetTestAppState } from './helpers/test-state';
+
+/**
+ * One unsent comment draft across the reader's moves: tab switches, the raw
+ * view, file edits, the diff overlay. A draft left open in its composer comes
+ * back in it; one that can no longer be placed comes back as a margin card
+ * asking for new text instead. Several drafts at once are in
+ * multi-drafts.spec.ts.
+ */
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const FIXTURE_1 = resolve(__dirname, 'fixtures/test-doc.md');
@@ -30,6 +39,9 @@ test.afterAll(() => {
 const form = (page: Page) => page.locator('[data-comment-form]');
 const draftField = (page: Page) => page.getByPlaceholder('Add your comment...');
 const selectionMark = (page: Page) => page.locator('mark.selection-highlight');
+const draftCard = (page: Page, text: string) =>
+  page.locator('[data-draft-card]', { hasText: text });
+const draftMarks = (page: Page) => page.locator('mark.comment-highlight-draft');
 const tab = (page: Page, name: string) =>
   page.locator('[data-doc-strip] button', { hasText: name }).first();
 
@@ -77,6 +89,20 @@ async function roundTripThroughRawView(page: Page) {
 async function expectDraftBack(page: Page, anchorText: string, draft: string) {
   await expect(draftField(page)).toHaveValue(draft, { timeout: 5000 });
   await expect(selectionMark(page)).toHaveText(anchorText);
+}
+
+/**
+ * Back as a card that cannot post until the reader selects new text: no
+ * composer, no highlight anywhere, its text intact.
+ */
+async function expectStaleCard(page: Page, draft: string) {
+  const card = draftCard(page, draft);
+  await expect(card).toBeVisible({ timeout: 5000 });
+  await expect(card.getByRole('button', { name: 'Select new text' })).toBeVisible();
+  await expect(card.getByRole('button', { name: 'Post draft' })).toBeDisabled();
+  await expect(form(page)).toHaveCount(0);
+  await expect(draftMarks(page)).toHaveCount(0);
+  await expect(selectionMark(page)).toHaveCount(0);
 }
 
 test.describe('An unsent comment draft', () => {
@@ -147,17 +173,20 @@ test.describe('An unsent comment draft', () => {
     await expect(form(page)).toHaveCount(0);
   });
 
-  test('stays gone when it is cancelled after coming back', async ({ page }) => {
+  test('stays gone when it is discarded after coming back', async ({ page }) => {
     await openFixture(page);
     const draft = 'Brought back, then dropped';
     await startDraft(page, 'brute force attacks', draft);
     await roundTripThroughRawView(page);
     await expectDraftBack(page, 'brute force attacks', draft);
 
-    await form(page).getByRole('button', { name: 'Cancel' }).click();
+    await form(page).getByRole('button', { name: 'Discard draft' }).click();
     await expect(form(page)).toHaveCount(0);
+    await expect(draftCard(page, draft)).toHaveCount(0);
     await roundTripThroughRawView(page);
     await expect(form(page)).toHaveCount(0);
+    await expect(draftCard(page, draft)).toHaveCount(0);
+    await expect(draftMarks(page)).toHaveCount(0);
   });
 
   test('is refused when the file changes after it came back', async ({ page }) => {
@@ -218,7 +247,7 @@ test.describe('An unsent comment draft', () => {
     expect(readFileSync(FIXTURE_1, 'utf8')).toBe(edited);
   });
 
-  test('comes back saying it cannot be placed when the file lost its text meanwhile', async ({
+  test('comes back as a card asking for new text when the file lost its text meanwhile', async ({
     page,
   }) => {
     await openFixture(page);
@@ -238,26 +267,46 @@ test.describe('An unsent comment draft', () => {
     });
 
     await page.locator('button[title="Switch to rendered view"]').click();
-    await expect(draftField(page)).toHaveValue(draft, { timeout: 5000 });
-    await expect(form(page).getByRole('alert')).toContainText(
-      'The file changed since you selected this text',
-    );
-    await expect(form(page).getByRole('button', { name: 'Comment' })).toBeDisabled();
+    await expect(page.locator('.prose')).toBeVisible();
+    await expectStaleCard(page, draft);
   });
 
-  test('stays gone after Cancel', async ({ page }) => {
+  test('is set aside as a card by a click away, and does not reopen its form', async ({ page }) => {
     await openFixture(page);
-    await startDraft(page, 'brute force attacks', 'Changed my mind about this one');
-    await form(page).getByRole('button', { name: 'Cancel' }).click();
+    const draft = 'Not now, but not thrown away';
+    await startDraft(page, 'brute force attacks', draft);
+    // Once there is a draft, Discard takes Cancel's place: there is no way
+    // to lose the text by closing the form.
+    await expect(form(page).getByRole('button', { name: 'Cancel' })).toHaveCount(0);
+    // A plain click on the page, away from the form and any link or highlight.
+    const heading = page.locator('.prose h1').first();
+    const box = (await heading.boundingBox())!;
+    await page.mouse.click(box.x + box.width + 40, box.y + box.height / 2);
     await expect(form(page)).toHaveCount(0);
+    await expect(draftCard(page, draft)).toBeVisible();
 
-    await page.locator('button[title="View raw markdown"]').click();
-    await expect(page.locator('.raw-view-table')).toBeVisible();
-    await page.locator('button[title="Switch to rendered view"]').click();
-    await expect(page.locator('.prose')).toBeVisible();
+    await roundTripThroughRawView(page);
 
     await expect(form(page)).toHaveCount(0);
     await expect(selectionMark(page)).toHaveCount(0);
+    await expect(draftCard(page, draft)).toBeVisible();
+    await expect(draftMarks(page)).toHaveText(['brute force attacks']);
+  });
+
+  test('stays gone after Discard', async ({ page }) => {
+    await openFixture(page);
+    const draft = 'Changed my mind about this one';
+    await startDraft(page, 'brute force attacks', draft);
+    await form(page).getByRole('button', { name: 'Discard draft' }).click();
+    await expect(form(page)).toHaveCount(0);
+
+    await roundTripThroughRawView(page);
+
+    await expect(form(page)).toHaveCount(0);
+    await expect(selectionMark(page)).toHaveCount(0);
+    await expect(draftCard(page, draft)).toHaveCount(0);
+    await expect(draftMarks(page)).toHaveCount(0);
+    expect(readFileSync(FIXTURE_1, 'utf8')).toBe(TEST_DOC_BASELINE);
   });
 
   test('comes back when its tab is closed and the file is opened again', async ({ page }) => {
@@ -282,6 +331,10 @@ test.describe('An unsent comment draft', () => {
   }) => {
     await page.setViewportSize({ width: 1280, height: 900 });
     await openFixture(page);
+    // The floating box, which keeps itself in the window. A box in the margin
+    // stays at its passage, and the hand-back does not scroll to it
+    // (margin-composer.spec.ts).
+    await setRailDensity(page, 'list');
     await openFile(page, FIXTURE_2, 'Second Test Document');
     await tab(page, 'test-doc.md').click();
     await expect(page.getByRole('heading', { name: 'Test Document', exact: true })).toBeVisible();
@@ -356,45 +409,6 @@ const REPEAT_DOC =
   'Some filler text sits between the two clauses here.\n\n' +
   'Second clause: target phrase for beta only.\n';
 
-/** Select the nth (0-based) occurrence of `text` in the rendered document. */
-async function selectOccurrence(page: Page, text: string, n: number) {
-  await page.evaluate(
-    ({ text, n }) => {
-      const walker = document.createTreeWalker(
-        document.querySelector('.prose')!,
-        NodeFilter.SHOW_TEXT,
-      );
-      let seen = 0;
-      let node: Text | null;
-      while ((node = walker.nextNode() as Text | null)) {
-        let idx = node.textContent!.indexOf(text);
-        while (idx >= 0) {
-          if (seen++ === n) {
-            const range = document.createRange();
-            range.setStart(node, idx);
-            range.setEnd(node, idx + text.length);
-            const sel = window.getSelection()!;
-            sel.removeAllRanges();
-            sel.addRange(range);
-            const rect = range.getBoundingClientRect();
-            node.parentElement!.dispatchEvent(
-              new MouseEvent('mouseup', {
-                bubbles: true,
-                clientX: rect.left + rect.width / 2,
-                clientY: rect.top + rect.height / 2,
-              }),
-            );
-            return;
-          }
-          idx = node.textContent!.indexOf(text, idx + 1);
-        }
-      }
-      throw new Error(`occurrence ${n} of "${text}" not found`);
-    },
-    { text, n },
-  );
-}
-
 /** Leave for the raw view, apply `edit` to the file, and come back once it shows. */
 async function editWhileInRawView(page: Page, edited: string, shows: string, path = FIXTURE_1) {
   await page.locator('button[title="View raw markdown"]').click();
@@ -415,7 +429,7 @@ test.describe('An unsent comment draft on words the file repeats', () => {
     await expect(page.getByRole('heading', { name: 'Repeat Doc' })).toBeVisible({
       timeout: 10_000,
     });
-    await selectOccurrence(page, 'target phrase', 0);
+    await selectTextOccurrence(page, 'target phrase', 1);
     await form(page).getByRole('button', { name: 'Comment' }).click();
     const draft = 'About the alpha clause, which an agent then rewrote';
     await draftField(page).fill(draft);
@@ -423,13 +437,8 @@ test.describe('An unsent comment draft on words the file repeats', () => {
     const edited = REPEAT_DOC.replace('First clause: target phrase', 'First clause: the plan');
     await editWhileInRawView(page, edited, 'the plan');
 
-    await expect(draftField(page)).toHaveValue(draft, { timeout: 5000 });
-    await expect(form(page).getByRole('alert')).toContainText(
-      'The file changed since you selected this text',
-    );
-    await expect(form(page).getByRole('button', { name: 'Comment' })).toBeDisabled();
-    // Painting it would show the words in the beta clause as the selection.
-    await expect(selectionMark(page)).toHaveCount(0);
+    // Painting it would show the words in the beta clause as its passage.
+    await expectStaleCard(page, draft);
     expect(readFileSync(FIXTURE_1, 'utf8')).toBe(edited);
   });
 
@@ -438,7 +447,7 @@ test.describe('An unsent comment draft on words the file repeats', () => {
     await expect(page.getByRole('heading', { name: 'Repeat Doc' })).toBeVisible({
       timeout: 10_000,
     });
-    await selectOccurrence(page, 'target phrase', 1);
+    await selectTextOccurrence(page, 'target phrase', 2);
     await form(page).getByRole('button', { name: 'Comment' }).click();
     const draft = 'About the beta clause';
     await draftField(page).fill(draft);
@@ -450,14 +459,12 @@ test.describe('An unsent comment draft on words the file repeats', () => {
     await editWhileInRawView(page, edited, 'An opening line');
 
     // Nothing on the page proves which copy is the reader's now.
-    await expect(draftField(page)).toHaveValue(draft, { timeout: 5000 });
-    await expect(selectionMark(page)).toHaveCount(0);
-    await expect(form(page).getByRole('alert')).toContainText(
-      'The file changed since you selected this text',
-    );
-    await expect(form(page).getByRole('button', { name: 'Comment' })).toBeDisabled();
-    await draftField(page).press(withMod('Enter'));
-    await expect(draftField(page)).toHaveValue(draft);
+    await expectStaleCard(page, draft);
+    // Resuming it asks for new text rather than opening it on either copy.
+    await draftCard(page, draft).getByRole('button', { name: 'Resume draft' }).click();
+    await expect(page.getByText('Select the text this draft is about')).toBeVisible();
+    await expect(form(page)).toHaveCount(0);
+    await expect(draftMarks(page)).toHaveCount(0);
     expect(readFileSync(FIXTURE_1, 'utf8')).toBe(edited);
   });
 });
@@ -471,16 +478,21 @@ test.describe('Escape and an unsent comment draft', () => {
     await tab(page, 'test-doc.md').click();
     await expect(page.getByRole('heading', { name: 'Test Document', exact: true })).toBeVisible();
 
-    await startDraft(page, 'valid credentials', 'Cancelled with Escape');
-    // Down in this file's form, which cancels it; up after the switch.
+    await startDraft(page, 'valid credentials', 'Set aside with Escape');
+    // Down in this file's form, which sets it aside; up after the switch.
     await page.keyboard.down('Escape');
     await expect(form(page)).toHaveCount(0);
+    await expect(draftCard(page, 'Set aside with Escape')).toBeVisible();
     await tab(page, 'test-doc-2.md').click();
     await expect(draftField(page)).toHaveValue(parked, { timeout: 5000 });
     await page.keyboard.up('Escape');
 
     await expect(draftField(page)).toHaveValue(parked);
     await expect(selectionMark(page)).toHaveText('additional information');
+
+    // The one set aside is still a card in its own file.
+    await tab(page, 'test-doc.md').click();
+    await expect(draftCard(page, 'Set aside with Escape')).toBeVisible();
   });
 
   test('a full press on an untouched template clears it and keeps the form', async ({ page }) => {
@@ -498,13 +510,16 @@ test.describe('Escape and an unsent comment draft', () => {
     await expect(draftField(page)).toBeVisible();
   });
 
-  test('is not kept across a page reload', async ({ page }) => {
+  test('comes back as a card after a page reload', async ({ page }) => {
     await openFixture(page);
-    await startDraft(page, 'valid credentials', 'Gone after a reload');
+    const draft = 'Still here after a reload';
+    await startDraft(page, 'valid credentials', draft);
     await page.reload();
     // The address bar no longer names the file, so open it again.
     await openFixture(page);
-    await expect(page.getByRole('heading', { name: 'Test Document', exact: true })).toBeVisible();
+    await expect(draftCard(page, draft)).toBeVisible({ timeout: 5000 });
+    await expect(draftMarks(page)).toHaveText(['valid credentials']);
+    // As a card, not reopened in a form.
     await expect(form(page)).toHaveCount(0);
     await expect(selectionMark(page)).toHaveCount(0);
   });
@@ -536,7 +551,7 @@ test.describe('An unsent comment draft and other changes to its file', () => {
       .toMatch(/<!-- @comment\{[^\n]*Written while an agent[^\n]*\} -->brute force attacks/);
   });
 
-  test('started in the diff view, comes back in the plain view without a place to post', async ({
+  test('started in the diff view, comes back in the plain view as a card asking for new text', async ({
     page,
     request,
     baseURL,
@@ -573,12 +588,10 @@ test.describe('An unsent comment draft and other changes to its file', () => {
     await tab(page, 'test-doc-2.md').click();
     await expect(page.getByRole('heading', { name: 'Second Test Document' })).toBeVisible();
     await tab(page, 'draft-diff-a.md').click();
+    await expect(page.getByRole('heading', { name: 'Test Document', exact: true })).toBeVisible();
 
-    await expect(draftField(page)).toHaveValue(draft, { timeout: 5000 });
     await expect(page.locator('.rendered-diff-removed')).toHaveCount(0);
-    await expect(form(page).getByRole('alert')).toContainText('selected in the diff view');
-    await expect(form(page).getByRole('button', { name: 'Comment' })).toBeDisabled();
-    await expect(selectionMark(page)).toHaveCount(0);
+    await expectStaleCard(page, draft);
     expect(readFileSync(DIFF_DOC_1, 'utf8')).toBe(edited);
   });
 

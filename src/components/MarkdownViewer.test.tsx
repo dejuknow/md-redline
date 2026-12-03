@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
 
+import { createRef } from 'react';
 import { fireEvent, render, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  COMMENT_MARK_SELECTOR,
   MarkdownViewer,
+  type MarkdownViewerHandle,
   isInsideSvgTextContent,
   computeTableOverflow,
   matchTableScroll,
@@ -11,7 +14,7 @@ import {
 } from './MarkdownViewer';
 import { renderMarkdown } from '../markdown/pipeline';
 import { insertComment, parseComments } from '../lib/comment-parser';
-import { getVisibleTextOffset } from '../lib/visible-text';
+import { getVisibleTextContent, getVisibleTextOffset } from '../lib/visible-text';
 import type { MdComment } from '../types';
 
 describe('matchTableScroll', () => {
@@ -758,6 +761,37 @@ describe('MarkdownViewer selection highlights', () => {
 
     const leadingCode = paragraph?.querySelector('mark.selection-highlight > code');
     expect(leadingCode?.textContent).toBe('md-redline');
+  });
+
+  it('tags the selection highlight as the composer anchor', async () => {
+    const markdown = 'Alpha beta gamma.\n\nDelta epsilon zeta.';
+    const html = renderMarkdown(markdown);
+    const comment: MdComment = {
+      id: 'c1',
+      anchor: 'epsilon',
+      text: 'note',
+      author: 'Test',
+      timestamp: '2026-04-11T00:00:00.000Z',
+    };
+    const { container } = render(
+      <MarkdownViewer
+        html={html}
+        cleanMarkdown={markdown}
+        comments={[comment]}
+        activeCommentId={null}
+        selectionText="beta"
+        selectionOffset={null}
+        onHighlightClick={vi.fn()}
+      />,
+    );
+    await waitFor(() => {
+      expect(container.querySelector('mark.selection-highlight')).not.toBeNull();
+    });
+    const selection = container.querySelectorAll('mark.selection-highlight');
+    for (const m of selection) expect((m as HTMLElement).dataset.composerAnchor).toBeDefined();
+    for (const m of container.querySelectorAll('[data-comment-ids]')) {
+      expect((m as HTMLElement).dataset.composerAnchor).toBeUndefined();
+    }
   });
 
   it('paints the occurrence at the selection offset, not a copy just before it', async () => {
@@ -1856,5 +1890,281 @@ describe('MarkdownViewer: native selection across a rebuild', () => {
       selection.removeAllRanges();
       outside.remove();
     }
+  });
+});
+
+describe('MarkdownViewer draft highlights', () => {
+  const baseProps = {
+    comments: [] as MdComment[],
+    activeCommentId: null,
+    selectionText: null,
+    selectionOffset: null,
+  };
+
+  /** Renders with no drafts, then reads where `text` sits in the visible text
+   *  (the space a recorded selection offset lives in) for its nth copy. */
+  function renderForDrafts(markdown: string, extra: Record<string, unknown> = {}) {
+    const html = renderMarkdown(markdown);
+    const props = {
+      html,
+      cleanMarkdown: markdown,
+      ...baseProps,
+      onHighlightClick: vi.fn(),
+      ...extra,
+    };
+    const utils = render(<MarkdownViewer {...props} />);
+    const visible = getVisibleTextContent(utils.container);
+    const offsetOf = (text: string, nth = 0) => {
+      let at = -1;
+      for (let n = 0; n <= nth; n++) at = visible.indexOf(text, at + 1);
+      return at;
+    };
+    const setDrafts = (
+      drafts: Array<{
+        id: string;
+        selection: { text: string; contextBefore: string; contextAfter: string; offset: number };
+      }>,
+    ) => utils.rerender(<MarkdownViewer {...props} drafts={drafts} />);
+    return { ...utils, offsetOf, setDrafts };
+  }
+
+  it('paints a draft as a draft mark with its id', async () => {
+    const { container, offsetOf, setDrafts } = renderForDrafts('# Notes\n\nHello brave world.\n');
+    setDrafts([
+      {
+        id: 'draft:one',
+        selection: {
+          text: 'brave world',
+          contextBefore: 'Hello ',
+          contextAfter: '.',
+          offset: offsetOf('brave world'),
+        },
+      },
+    ]);
+    const mark = container.querySelector('mark.comment-highlight-draft') as HTMLElement;
+    expect(mark.textContent).toBe('brave world');
+    expect(mark.dataset.commentIds).toBe('draft:one');
+  });
+
+  it('a draft on repeated text paints the copy at its offset', () => {
+    const { container, offsetOf, setDrafts } = renderForDrafts(
+      '# Notes\n\nFirst: same words here.\n\nSecond: same words here.\n',
+    );
+    setDrafts([
+      {
+        id: 'draft:two',
+        selection: {
+          text: 'same words here',
+          contextBefore: 'Second: ',
+          contextAfter: '.',
+          offset: offsetOf('same words here', 1),
+        },
+      },
+    ]);
+    const marks = container.querySelectorAll('mark.comment-highlight-draft');
+    expect(marks).toHaveLength(1);
+    expect(marks[0].closest('p')?.textContent).toContain('Second:');
+  });
+
+  it('reports a draft unpainted, with no mark, when its text is only at another offset', () => {
+    // The recorded offset points at the first copy's neighbor; the context
+    // even matches the second copy. Neither may win: the text at the recorded
+    // offset is not the draft's words.
+    const onHighlightsPainted = vi.fn();
+    const { container, offsetOf, setDrafts } = renderForDrafts(
+      '# Notes\n\nFirst: same words here.\n\nSecond: same words here.\n',
+      { onHighlightsPainted },
+    );
+    setDrafts([
+      {
+        id: 'draft:shifted',
+        selection: {
+          text: 'same words here',
+          contextBefore: 'Second: ',
+          contextAfter: '.',
+          offset: offsetOf('same words here', 1) + 3,
+        },
+      },
+    ]);
+    expect(container.querySelector('mark.comment-highlight-draft')).toBeNull();
+    const reported = onHighlightsPainted.mock.calls.at(-1)?.[0] as Set<string>;
+    expect(reported.has('draft:shifted')).toBe(true);
+  });
+
+  it('paints a draft that spans two paragraphs, stored with a blank line between them', () => {
+    const { container, offsetOf, setDrafts } = renderForDrafts(
+      '# Notes\n\nFirst para here.\n\nSecond para here.\n',
+    );
+    setDrafts([
+      {
+        id: 'draft:blocks',
+        selection: {
+          text: 'para here.\n\nSecond para',
+          contextBefore: 'First ',
+          contextAfter: ' here.',
+          offset: offsetOf('para here.', 0),
+        },
+      },
+    ]);
+    const marks = container.querySelectorAll('mark.comment-highlight-draft');
+    expect(marks.length).toBeGreaterThan(1);
+    expect(Array.from(marks, (m) => m.textContent).join('')).toBe('para here.Second para');
+  });
+
+  it('paints a draft that spans a heading and its paragraph', () => {
+    const { container, offsetOf, setDrafts } = renderForDrafts('# Notes\n\nBody text follows.\n');
+    setDrafts([
+      {
+        id: 'draft:heading',
+        selection: {
+          text: 'Notes\n\nBody text',
+          contextBefore: '',
+          contextAfter: ' follows.',
+          offset: offsetOf('Notes'),
+        },
+      },
+    ]);
+    expect(container.querySelectorAll('mark.comment-highlight-draft').length).toBeGreaterThan(1);
+  });
+
+  it('leaves a cross-block draft unpainted when its offset points at a different copy', () => {
+    const onHighlightsPainted = vi.fn();
+    const { container, offsetOf, setDrafts } = renderForDrafts(
+      '# Notes\n\nAlpha one.\n\nBeta two.\n\nAlpha one.\n\nBeta two.\n',
+      { onHighlightsPainted },
+    );
+    setDrafts([
+      {
+        id: 'draft:wrongcopy',
+        selection: {
+          text: 'one.\n\nBeta',
+          contextBefore: 'Alpha ',
+          contextAfter: ' two.',
+          // Points inside the second paragraph's text, where it does not start.
+          offset: offsetOf('Beta two.', 0),
+        },
+      },
+    ]);
+    expect(container.querySelector('mark.comment-highlight-draft')).toBeNull();
+    const reported = onHighlightsPainted.mock.calls.at(-1)?.[0] as Set<string>;
+    expect(reported.has('draft:wrongcopy')).toBe(true);
+  });
+
+  it('reports an unpainted draft id', () => {
+    const onHighlightsPainted = vi.fn();
+    const { offsetOf, setDrafts } = renderForDrafts('# Notes\n\nHello world.\n', {
+      onHighlightsPainted,
+    });
+    setDrafts([
+      {
+        id: 'draft:gone',
+        selection: { text: 'not in the page', contextBefore: '', contextAfter: '', offset: 0 },
+      },
+      {
+        id: 'draft:ok',
+        selection: {
+          text: 'Hello world',
+          contextBefore: '',
+          contextAfter: '.',
+          offset: offsetOf('Hello world'),
+        },
+      },
+    ]);
+    const reported = onHighlightsPainted.mock.calls.at(-1)?.[0] as Set<string>;
+    expect(reported.has('draft:gone')).toBe(true);
+    expect(reported.has('draft:ok')).toBe(false);
+  });
+
+  it('a click on a draft mark calls onDraftClick, not onHighlightClick', () => {
+    const onHighlightClick = vi.fn();
+    const onDraftClick = vi.fn();
+    const { container, offsetOf, setDrafts } = renderForDrafts('# Notes\n\nHello brave world.\n', {
+      onHighlightClick,
+      onDraftClick,
+    });
+    setDrafts([
+      {
+        id: 'draft:click',
+        selection: {
+          text: 'brave',
+          contextBefore: 'Hello ',
+          contextAfter: ' world',
+          offset: offsetOf('brave'),
+        },
+      },
+    ]);
+    fireEvent.click(container.querySelector('mark.comment-highlight-draft') as HTMLElement);
+    expect(onDraftClick).toHaveBeenCalledWith('draft:click');
+    expect(onHighlightClick).not.toHaveBeenCalled();
+  });
+
+  it('draft marks are not comment marks, and the handle reports their rect', () => {
+    const ref = createRef<MarkdownViewerHandle>();
+    const { container, offsetOf, setDrafts } = renderForDrafts('# Notes\n\nHello brave world.\n', {
+      ref,
+    });
+    setDrafts([
+      {
+        id: 'draft:plain',
+        selection: {
+          text: 'brave',
+          contextBefore: 'Hello ',
+          contextAfter: ' world',
+          offset: offsetOf('brave'),
+        },
+      },
+    ]);
+    const mark = container.querySelector('mark.comment-highlight-draft') as HTMLElement;
+    expect(mark.classList.contains('comment-highlight')).toBe(false);
+    expect(mark.matches(COMMENT_MARK_SELECTOR)).toBe(false);
+    expect(ref.current?.getDraftRect('draft:plain')).not.toBeNull();
+    expect(ref.current?.getDraftRect('draft:missing')).toBeNull();
+  });
+  it('revealDraft scrolls an offscreen mark to the middle at once, and leaves a visible one', () => {
+    const markdown = '# Notes\n\nHello brave world.\n';
+    const ref = createRef<MarkdownViewerHandle>();
+    const props = {
+      html: renderMarkdown(markdown),
+      cleanMarkdown: markdown,
+      ...baseProps,
+      onHighlightClick: vi.fn(),
+    };
+    const { container, rerender } = render(
+      <div className="overflow-y-auto">
+        <MarkdownViewer ref={ref} {...props} />
+      </div>,
+    );
+    const offset = getVisibleTextContent(container).indexOf('brave');
+    rerender(
+      <div className="overflow-y-auto">
+        <MarkdownViewer
+          ref={ref}
+          {...props}
+          drafts={[
+            {
+              id: 'draft:far',
+              selection: { text: 'brave', contextBefore: 'Hello ', contextAfter: ' world', offset },
+            },
+          ]}
+        />
+      </div>,
+    );
+    const scroller = container.querySelector('.overflow-y-auto') as HTMLElement;
+    const mark = container.querySelector('mark.comment-highlight-draft') as HTMLElement;
+    scroller.getBoundingClientRect = () => new DOMRect(0, 100, 600, 500);
+    scroller.scrollTop = 40;
+    const scrollTo = vi.fn();
+    scroller.scrollTo = scrollTo as unknown as typeof scroller.scrollTo;
+
+    mark.getBoundingClientRect = () => new DOMRect(10, 1500, 50, 20);
+    ref.current!.revealDraft('draft:far');
+    // Its middle lands on the scroller's: 40 + 1500 - 100 - 250 + 10.
+    expect(scrollTo).toHaveBeenCalledWith({ top: 1200, behavior: 'instant' });
+
+    scrollTo.mockClear();
+    mark.getBoundingClientRect = () => new DOMRect(10, 300, 50, 20);
+    ref.current!.revealDraft('draft:far');
+    ref.current!.revealDraft('draft:missing');
+    expect(scrollTo).not.toHaveBeenCalled();
   });
 });

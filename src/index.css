@@ -108,7 +108,7 @@ body {
   --theme-border-subtle: #ededef;
   --theme-text: #18181b;
   --theme-text-secondary: #3f3f46;
-  --theme-text-muted: #6b6b74;
+  --theme-text-muted: #68686f;
   --theme-text-faint: #a1a1aa;
   --theme-accent: #9a2d27;
   --theme-accent-hover: #842520;
@@ -163,7 +163,6 @@ body {
   --theme-scrollbar-thumb: #d4d4d8;
   --theme-scrollbar-thumb-hover: #a1a1aa;
   --theme-scrollbar-track: #f0f0f2;
-  --theme-sheet-shadow: none;
 }
 
 /* ========== Dark Theme ========== */
@@ -220,8 +219,12 @@ body {
   --theme-comment-underline: #f59e0b;
   --theme-comment-underline-active: #fbbf24;
   --theme-comment-ring: rgba(251, 191, 36, 0.3);
-  --theme-selection-bg: rgba(59, 130, 246, 0.25);
-  --theme-native-selection: rgba(129, 140, 248, 0.4);
+  /* One color for the drag and the painted selection that replaces it on
+     release, so committing a selection doesn't change its look. At 0.25 the
+     painted one barely cleared the page (about 1.4:1); the dark themes now
+     sit near 2.1:1, each in its own palette hue. */
+  --theme-selection-bg: rgba(99, 140, 255, 0.45);
+  --theme-native-selection: rgba(99, 140, 255, 0.45);
   --theme-drag-handle: #f59e0b;
   --theme-drag-handle-hover: #fbbf24;
   --theme-diff-added-bg: rgba(16, 185, 129, 0.15);
@@ -236,7 +239,6 @@ body {
   --theme-scrollbar-thumb: #3f3f46;
   --theme-scrollbar-thumb-hover: #52525b;
   --theme-scrollbar-track: #1f1f22;
-  --theme-sheet-shadow: none;
 }
 
 /* ========== Sepia Theme ========== */
@@ -251,7 +253,7 @@ body {
   --theme-border-subtle: #f0e8db;
   --theme-text: #3d3229;
   --theme-text-secondary: #5c4f42;
-  --theme-text-muted: #8b7e6f;
+  --theme-text-muted: #6d6051;
   --theme-text-faint: #b8ad9e;
   --theme-accent: #8b5e3c;
   --theme-accent-hover: #714b2f;
@@ -303,22 +305,21 @@ body {
   --theme-scrollbar-thumb: #c4b8a6;
   --theme-scrollbar-thumb-hover: #a89880;
   --theme-scrollbar-track: #f0e8db;
-  --theme-sheet-shadow: 0 1px 2px rgba(61, 50, 41, 0.06), 0 6px 20px rgba(61, 50, 41, 0.07);
 }
 
 /* ========== Nord Theme ========== */
 [data-theme="nord"] {
   color-scheme: dark;
-  --theme-frame: #2b303b;
+  --theme-frame: #242933;
   --theme-bg: #2e3440;
-  --theme-bg-secondary: #3b4252;
+  --theme-bg-secondary: #292e39;
   --theme-bg-raised: #3b4252;
   --theme-bg-inset: #272d38;
   --theme-border: #4c566a;
   --theme-border-subtle: #3b4252;
   --theme-text: #eceff4;
   --theme-text-secondary: #d8dee9;
-  --theme-text-muted: #7b88a1;
+  --theme-text-muted: #99a2b5;
   --theme-text-faint: #4c566a;
   /* Bold ink sits a step above --theme-text; body holds full strength. */
   --theme-prose-bold: #f7f9fc;
@@ -359,8 +360,8 @@ body {
   --theme-comment-underline: #ebcb8b;
   --theme-comment-underline-active: #d08770;
   --theme-comment-ring: rgba(208, 135, 112, 0.3);
-  --theme-selection-bg: rgba(94, 129, 172, 0.25);
-  --theme-native-selection: rgba(136, 192, 208, 0.3);
+  --theme-selection-bg: rgba(129, 161, 193, 0.45);
+  --theme-native-selection: rgba(129, 161, 193, 0.45);
   --theme-drag-handle: #d08770;
   --theme-drag-handle-hover: #ebcb8b;
   --theme-diff-added-bg: rgba(163, 190, 140, 0.15);
@@ -374,23 +375,22 @@ body {
   --theme-search-active-text: #eceff4;
   --theme-scrollbar-thumb: #4c566a;
   --theme-scrollbar-thumb-hover: #5e6a82;
-  --theme-scrollbar-track: #3b4252;
-  --theme-sheet-shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 6px 20px rgba(0, 0, 0, 0.25);
+  --theme-scrollbar-track: #2e3440;
 }
 
 /* ========== Rosé Pine Theme ========== */
 [data-theme="rose-pine"] {
   color-scheme: dark;
-  --theme-frame: #16141f;
+  --theme-frame: #0e0c15;
   --theme-bg: #191724;
-  --theme-bg-secondary: #1f1d2e;
+  --theme-bg-secondary: #16141f;
   --theme-bg-raised: #26233a;
   --theme-bg-inset: #13111e;
   --theme-border: #403d52;
   --theme-border-subtle: #26233a;
   --theme-text: #e0def4;
   --theme-text-secondary: #908caa;
-  --theme-text-muted: #6e6a86;
+  --theme-text-muted: #88839f;
   --theme-text-faint: #524f67;
   --theme-prose-bold: #efedff;
   --theme-prose-body-weight: 350;
@@ -430,8 +430,8 @@ body {
   --theme-comment-underline: #f6c177;
   --theme-comment-underline-active: #ea9d34;
   --theme-comment-ring: rgba(234, 157, 52, 0.3);
-  --theme-selection-bg: rgba(196, 167, 231, 0.2);
-  --theme-native-selection: rgba(196, 167, 231, 0.3);
+  --theme-selection-bg: rgba(196, 167, 231, 0.35);
+  --theme-native-selection: rgba(196, 167, 231, 0.35);
   --theme-drag-handle: #ea9d34;
   --theme-drag-handle-hover: #f6c177;
   --theme-diff-added-bg: rgba(156, 207, 216, 0.15);
@@ -445,8 +445,7 @@ body {
   --theme-search-active-text: #e0def4;
   --theme-scrollbar-thumb: #403d52;
   --theme-scrollbar-thumb-hover: #524f67;
-  --theme-scrollbar-track: #1f1d2e;
-  --theme-sheet-shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 6px 20px rgba(0, 0, 0, 0.3);
+  --theme-scrollbar-track: #191724;
 }
 
 /* ========== Solarized Light Theme ========== */
@@ -460,16 +459,16 @@ body {
   --theme-border: #d3cbb7;
   --theme-border-subtle: #eee8d5;
   --theme-text: #073642;
-  --theme-text-secondary: #586e75;
-  --theme-text-muted: #93a1a1;
+  --theme-text-secondary: #445b63;
+  --theme-text-muted: #4b6269;
   --theme-text-faint: #c0c4bb;
-  --theme-accent: #268bd2;
-  --theme-accent-hover: #1a6fb0;
-  --theme-accent-bg: rgba(38, 139, 210, 0.1);
-  --theme-accent-bg-strong: rgba(38, 139, 210, 0.18);
-  --theme-accent-text: #268bd2;
-  --theme-accent-border: rgba(38, 139, 210, 0.35);
-  --theme-accent-ring: rgba(38, 139, 210, 0.25);
+  --theme-accent: #2075b0;
+  --theme-accent-hover: #1a6399;
+  --theme-accent-bg: rgba(32, 117, 176, 0.1);
+  --theme-accent-bg-strong: rgba(32, 117, 176, 0.18);
+  --theme-accent-text: #1a6399;
+  --theme-accent-border: rgba(32, 117, 176, 0.35);
+  --theme-accent-ring: rgba(32, 117, 176, 0.25);
   --theme-on-accent: #fdf6e3;
   --theme-danger: #dc322f;
   --theme-danger-bg: rgba(220, 50, 47, 0.1);
@@ -481,14 +480,14 @@ body {
   --theme-warning-bg: rgba(181, 137, 0, 0.12);
   --theme-warning-text: #b58900;
   --theme-comment-anchor-bg: rgba(181, 137, 0, 0.12);
-  --theme-comment-anchor-text: #b58900;
+  --theme-comment-anchor-text: #795800;
   --theme-comment-anchor-border: rgba(181, 137, 0, 0.3);
   --theme-status-open-bg: rgba(38, 139, 210, 0.15);
   --theme-status-open-text: #268bd2;
   --theme-status-resolved-bg: rgba(133, 153, 0, 0.15);
   --theme-status-resolved-text: #859900;
   --theme-tint: rgba(7, 54, 66, 0.1);
-  --theme-tint-primary: rgba(38, 139, 210, 0.18);
+  --theme-tint-primary: rgba(32, 117, 176, 0.18);
   --theme-tint-success: rgba(133, 153, 0, 0.18);
   --theme-tint-danger: rgba(220, 50, 47, 0.15);
   --theme-comment-bg: rgba(181, 137, 0, 0.18);
@@ -513,7 +512,6 @@ body {
   --theme-scrollbar-thumb: #c0c4bb;
   --theme-scrollbar-thumb-hover: #a5a99e;
   --theme-scrollbar-track: #eee8d5;
-  --theme-sheet-shadow: 0 1px 2px rgba(7, 54, 66, 0.06), 0 6px 20px rgba(7, 54, 66, 0.07);
 }
 
 /* ========== GitHub Theme ========== */
@@ -524,11 +522,11 @@ body {
   --theme-bg-secondary: #f6f8fa;
   --theme-bg-raised: #ffffff;
   --theme-bg-inset: #f6f8fa;
-  --theme-border: #d0d7de;
+  --theme-border: #d1d9e0;
   --theme-border-subtle: #e8ecf0;
   --theme-text: #1f2328;
-  --theme-text-secondary: #656d76;
-  --theme-text-muted: #8b949e;
+  --theme-text-secondary: #59636e;
+  --theme-text-muted: #606a74;
   --theme-text-faint: #c0c8d0;
   --theme-accent: #0969da;
   --theme-accent-hover: #0550ae;
@@ -580,22 +578,21 @@ body {
   --theme-scrollbar-thumb: #c8cdd2;
   --theme-scrollbar-thumb-hover: #a8b0b8;
   --theme-scrollbar-track: #f6f8fa;
-  --theme-sheet-shadow: 0 1px 2px rgba(31, 35, 40, 0.05), 0 6px 20px rgba(31, 35, 40, 0.06);
 }
 
 /* ========== Catppuccin Mocha Theme ========== */
 [data-theme="catppuccin"] {
   color-scheme: dark;
-  --theme-frame: #262637;
+  --theme-frame: #11111b;
   --theme-bg: #1e1e2e;
-  --theme-bg-secondary: #313244;
+  --theme-bg-secondary: #181825;
   --theme-bg-raised: #313244;
   --theme-bg-inset: #181825;
   --theme-border: #45475a;
   --theme-border-subtle: #313244;
   --theme-text: #cdd6f4;
   --theme-text-secondary: #bac2de;
-  --theme-text-muted: #6c7086;
+  --theme-text-muted: #9399b2;
   --theme-text-faint: #45475a;
   /* Bold ink sits a step above --theme-text; body holds full strength. */
   --theme-prose-bold: #dfe6ff;
@@ -636,8 +633,8 @@ body {
   --theme-comment-underline: #f9e2af;
   --theme-comment-underline-active: #f2c97d;
   --theme-comment-ring: rgba(242, 201, 125, 0.3);
-  --theme-selection-bg: rgba(137, 180, 250, 0.2);
-  --theme-native-selection: rgba(203, 166, 247, 0.3);
+  --theme-selection-bg: rgba(137, 180, 250, 0.35);
+  --theme-native-selection: rgba(137, 180, 250, 0.35);
   --theme-drag-handle: #f2c97d;
   --theme-drag-handle-hover: #f9e2af;
   --theme-diff-added-bg: rgba(166, 227, 161, 0.15);
@@ -651,8 +648,7 @@ body {
   --theme-search-active-text: #1e1e2e;
   --theme-scrollbar-thumb: #45475a;
   --theme-scrollbar-thumb-hover: #585b70;
-  --theme-scrollbar-track: #313244;
-  --theme-sheet-shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 6px 20px rgba(0, 0, 0, 0.3);
+  --theme-scrollbar-track: #1e1e2e;
 }
 
 /* ========== Scrollbar Styles ========== */
@@ -1078,6 +1074,38 @@ mark.comment-highlight-resolved.comment-highlight-resolved-active {
   cursor: auto;
 }
 
+/* An unsent draft keeps a lighter mark than a comment: a neutral tint and a
+   dashed hairline in the muted ink, so it reads as "not sent yet" next to the
+   amber fill and 3px solid rule of a live comment. Neutral tokens only, so one
+   declaration holds across all eight themes. Hover deepens the tint. */
+.prose mark.comment-highlight-draft,
+mark.comment-highlight-draft {
+  background-color: var(--theme-tint);
+  color: inherit;
+  text-decoration: underline dashed 1px var(--theme-text-muted);
+  text-underline-offset: 3px;
+  cursor: pointer;
+  border-radius: 3px;
+  transition: background-color 0.15s ease;
+  line-height: inherit;
+}
+
+.prose mark.comment-highlight-draft:hover,
+mark.comment-highlight-draft:hover {
+  background-color: color-mix(in srgb, var(--theme-text) 14%, transparent);
+}
+
+/* Inside a diagram label the viewer applies inline styles instead (see the
+   Mermaid quirks note in MarkdownViewer); this only holds until it runs. */
+.prose .mermaid-block mark.comment-highlight-draft,
+.mermaid-block mark.comment-highlight-draft {
+  text-decoration: none;
+}
+
+.mermaid-comment-draft {
+  cursor: pointer;
+}
+
 /* Smooth scrolling for the viewer */
 .overflow-y-auto {
   scroll-behavior: smooth;
@@ -1101,6 +1129,24 @@ mark.comment-highlight-resolved.comment-highlight-resolved-active {
   transition:
     top 150ms ease,
     box-shadow 150ms ease;
+}
+
+/* The comment box is open in the margin: cards jump to new tops rather than
+   slide, so one whose passage moves past the box never slides through it.
+   Hover and active shadows still ease. Before the instant rule, which wins
+   when both apply. */
+.margin-notes-still .margin-note-pos {
+  transition: box-shadow 150ms ease;
+}
+.margin-notes-still .margin-connector {
+  transition: none;
+}
+
+/* The comment box's slot was inserted, removed or resized: the box moves at
+   once, so its neighbours and its connector do too rather than sliding. */
+.margin-notes-instant .margin-note-pos,
+.margin-notes-instant .margin-connector {
+  transition: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1348,7 +1394,6 @@ body {
   border: 1px solid var(--theme-border);
   border-bottom: 0;
   border-radius: 8px 8px 0 0;
-  box-shadow: var(--theme-sheet-shadow);
   /* clip, not hidden: both crop content to the rounded corners, but hidden
      turns the sheet into a scroll container, which captures position: sticky
      descendants (the rail header) so they never pin against the real

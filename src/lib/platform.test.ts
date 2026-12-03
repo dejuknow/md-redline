@@ -1,5 +1,10 @@
 import { describe, it, expect, afterEach } from 'vitest';
-import { isApplePlatform, getPrimaryModifierLabel } from './platform';
+import {
+  isApplePlatform,
+  getPrimaryModifierLabel,
+  isBackgroundOpenClick,
+  isLocalPage,
+} from './platform';
 
 const originalPlatform = Object.getOwnPropertyDescriptor(navigator, 'platform');
 const originalUserAgent = Object.getOwnPropertyDescriptor(navigator, 'userAgent');
@@ -55,4 +60,55 @@ describe('getPrimaryModifierLabel', () => {
     mockNavigator('Win32', 'Mozilla/5.0 (Windows NT 10.0)');
     expect(getPrimaryModifierLabel()).toBe('Ctrl');
   });
+});
+
+describe('isBackgroundOpenClick', () => {
+  const click = (o: Partial<{ button: number; metaKey: boolean; ctrlKey: boolean }>) => ({
+    button: 0,
+    metaKey: false,
+    ctrlKey: false,
+    ...o,
+  });
+
+  it('takes a middle click on any platform', () => {
+    mockNavigator('MacIntel', '');
+    expect(isBackgroundOpenClick(click({ button: 1 }))).toBe(true);
+    mockNavigator('Win32', 'Mozilla/5.0 (Windows NT 10.0)');
+    expect(isBackgroundOpenClick(click({ button: 1 }))).toBe(true);
+  });
+
+  it('takes Cmd-click on a Mac, where Ctrl-click is the secondary click', () => {
+    mockNavigator('MacIntel', '');
+    expect(isBackgroundOpenClick(click({ metaKey: true }))).toBe(true);
+    expect(isBackgroundOpenClick(click({ ctrlKey: true }))).toBe(false);
+  });
+
+  it('takes Ctrl-click elsewhere', () => {
+    mockNavigator('Win32', 'Mozilla/5.0 (Windows NT 10.0)');
+    expect(isBackgroundOpenClick(click({ ctrlKey: true }))).toBe(true);
+    expect(isBackgroundOpenClick(click({ metaKey: true }))).toBe(false);
+  });
+
+  it('leaves a plain click, a secondary click and the side buttons alone', () => {
+    mockNavigator('MacIntel', '');
+    expect(isBackgroundOpenClick(click({}))).toBe(false);
+    expect(isBackgroundOpenClick(click({ button: 2 }))).toBe(false);
+    expect(isBackgroundOpenClick(click({ button: 3 }))).toBe(false);
+  });
+});
+
+describe('isLocalPage', () => {
+  it.each(['localhost', 'localhost.', '127.0.0.1', '127.0.1.1', '127.255.0.3', '::1', '[::1]'])(
+    'is true for %s',
+    (host) => {
+      expect(isLocalPage(host)).toBe(true);
+    },
+  );
+
+  it.each(['mac.tailnet.ts.net', '192.168.1.5', 'example.com', '127.0.0', '1127.0.0.1'])(
+    'is false for %s',
+    (host) => {
+      expect(isLocalPage(host)).toBe(false);
+    },
+  );
 });

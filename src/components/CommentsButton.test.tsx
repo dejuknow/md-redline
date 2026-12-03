@@ -10,6 +10,7 @@ type Props = React.ComponentProps<typeof CommentsButton>;
 const baseProps = (): Props => ({
   surfaceVisible: true,
   openCount: 3,
+  draftCount: 0,
   toggleLabel: 'Toggle comments rail (Cmd+\\)',
   onToggle: vi.fn(),
   density: 'anchored',
@@ -120,6 +121,15 @@ describe('CommentsButton', () => {
     expect(screen.queryByText('Delete all comments…')).toBeNull();
   });
 
+  it('offers Delete all for drafts alone, and says they go too', () => {
+    const { props } = renderButton({ openCount: 0, totalCount: 0, draftCount: 2 });
+    openMenu();
+    fireEvent.click(screen.getByText('Delete all comments…'));
+    expect(screen.getByText(/delete all comments and drafts/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Delete All' }));
+    expect(props.onBulkDelete).toHaveBeenCalledTimes(1);
+  });
+
   it('drops an open delete dialog when the comments disappear underneath it', () => {
     const { props, rerender } = renderButton();
     openMenu();
@@ -146,5 +156,29 @@ describe('CommentsButton', () => {
     expect(screen.getByRole('menu')).toBeTruthy();
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.queryByRole('menu')).toBeNull();
+  });
+
+  it('shows unsent drafts as a count apart from the open count while the panel is closed', () => {
+    renderButton({ draftCount: 2, surfaceVisible: false });
+    const toggle = screen.getByRole('button', { name: 'Toggle comments rail (Cmd+\\)' });
+    // The open count is untouched by drafts.
+    expect(toggle.querySelector('.tabular-nums')!.textContent).toBe('3');
+    const marker = document.querySelector('[data-draft-marker]')!;
+    expect(marker.getAttribute('title')).toBe('2 unsent drafts');
+    expect(marker.textContent).toContain('2');
+    expect(screen.getByText('2 unsent drafts')).toBeTruthy();
+    expect(toggle.contains(marker)).toBe(false);
+  });
+
+  it('hides the draft count while the panel is open, where the cards show', () => {
+    renderButton({ draftCount: 2, surfaceVisible: true });
+    expect(document.querySelector('[data-draft-marker]')).toBeNull();
+  });
+
+  it('says 1 unsent draft in the singular and nothing for none', () => {
+    const { rerender, props } = renderButton({ draftCount: 1, surfaceVisible: false });
+    expect(screen.getByText('1 unsent draft')).toBeTruthy();
+    rerender(<CommentsButton {...props} draftCount={0} />);
+    expect(screen.queryByText(/unsent draft/)).toBeNull();
   });
 });

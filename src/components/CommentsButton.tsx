@@ -2,12 +2,15 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ConfirmDialog } from './ConfirmDialog';
 import { useDismiss } from '../hooks/useDismiss';
 import type { RailDensity } from '../hooks/usePaneLayout';
+import { deleteAllMessage } from '../lib/delete-all-copy';
 
 export interface CommentsButtonProps {
   /** Whether a comments surface (rail or drawer) is on screen. */
   surfaceVisible: boolean;
   /** Shown on the toggle, which also carries the rail's "N open". */
   openCount: number;
+  /** Unsent drafts in the open file. Shown apart from the open count. */
+  draftCount: number;
   toggleLabel: string;
   onToggle: () => void;
   /** Null where the rail cannot show (the drawer takes its place): no layout choice then. */
@@ -42,6 +45,7 @@ const menuItemClass =
 export function CommentsButton({
   surfaceVisible,
   openCount,
+  draftCount,
   toggleLabel,
   onToggle,
   density,
@@ -66,8 +70,8 @@ export function CommentsButton({
   // an agent rewriting the document), so the delete-all dialog would ask about
   // comments that are already gone.
   useEffect(() => {
-    if (totalCount === 0) setConfirmDeleteAll(false);
-  }, [totalCount]);
+    if (totalCount === 0 && draftCount === 0) setConfirmDeleteAll(false);
+  }, [totalCount, draftCount]);
   useEffect(() => {
     setConfirmDeleteAll(false);
   }, [filePath]);
@@ -77,6 +81,7 @@ export function CommentsButton({
     action();
   };
 
+  const draftCountLabel = draftCount === 1 ? '1 unsent draft' : `${draftCount} unsent drafts`;
   const canResolveAll = resolveEnabled && openCount > 0 && !!onBulkResolve;
   // Either mode: a file can carry resolved markers with the workflow off.
   const canClearResolved = resolvedCount > 0 && !!onBulkDeleteResolved;
@@ -96,7 +101,7 @@ export function CommentsButton({
             and a Tooltip stashes it while hovered. */}
         <button
           type="button"
-          className={`min-w-[40px] pl-2 pr-1.5 flex items-center justify-center gap-1.5 text-[13px] font-medium transition-colors ${
+          className={`min-w-[46px] pl-2 pr-1.5 flex items-center justify-center gap-1.5 text-[13px] font-medium transition-colors ${
             surfaceVisible ? '' : 'hover:text-content hover:bg-tint'
           }`}
           onClick={onToggle}
@@ -115,6 +120,23 @@ export function CommentsButton({
           </svg>
           {openCount > 0 && <span className="tabular-nums">{openCount}</span>}
         </button>
+        {/* Only while the comments surface is closed: open, its draft cards
+            are already in view. Dashed like the cards themselves. */}
+        {draftCount > 0 && !surfaceVisible && (
+          <span
+            data-draft-marker
+            className="flex items-center pr-1.5 text-content-muted"
+            title={draftCountLabel}
+          >
+            <span
+              className="min-w-[16px] h-4 px-1 rounded-full border border-dashed border-current text-[11px] leading-none flex items-center justify-center tabular-nums"
+              aria-hidden="true"
+            >
+              {draftCount}
+            </span>
+            <span className="sr-only">{draftCountLabel}</span>
+          </span>
+        )}
         <span className="w-px bg-border" aria-hidden="true" />
         <button
           type="button"
@@ -190,7 +212,7 @@ export function CommentsButton({
             <span className="flex-1">Next comment</span>
             <kbd className="text-[12px] text-content-muted font-sans">N</kbd>
           </button>
-          {totalCount > 0 && (
+          {(totalCount > 0 || draftCount > 0) && (
             <>
               <div className="my-1 h-px bg-border-subtle" aria-hidden="true" />
               {canResolveAll && (
@@ -229,7 +251,7 @@ export function CommentsButton({
       <ConfirmDialog
         open={confirmDeleteAll}
         title="Delete all comments"
-        message="This will permanently delete all comments. This cannot be undone."
+        message={deleteAllMessage(draftCount)}
         confirmLabel="Delete All"
         onConfirm={() => {
           setConfirmDeleteAll(false);

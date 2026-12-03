@@ -40,6 +40,20 @@ test.describe('Error states', () => {
     await expect(accessCard(page).getByTestId('access-request-allow')).toBeVisible();
   });
 
+  test('a file whose folder is gone, under an allowed root, says it failed to load, with no permission card', async ({
+    page,
+  }) => {
+    // A tab left on a deleted worktree: an Allow card here led nowhere, since
+    // no grant can make a missing folder readable.
+    const gone = resolve(__dirname, 'fixtures/deleted-worktree/docs/guide.md');
+    await page.goto(`/?file=${gone}`);
+
+    await expect(page.locator('[data-page-notices]')).toContainText('File not found', {
+      timeout: 10_000,
+    });
+    await expect(accessCard(page)).toHaveCount(0);
+  });
+
   test('a non-.md file under a denied root shows the permission card', async ({ page }) => {
     // Create a temporary .txt file
     const txtFile = '/tmp/md-redline-test-error.txt';
@@ -165,5 +179,28 @@ test.describe('Error states', () => {
 
     // Sanity check the route handler ran twice.
     expect(fileFetchCount).toBeGreaterThanOrEqual(2);
+  });
+});
+
+test.describe('System file picker refusal', () => {
+  test('a refused pick closes the opener and shows the server message', async ({ page }) => {
+    const message = 'Only markdown files (.md, .markdown) are supported';
+    await page.route('**/api/pick-file', (route) =>
+      route.fulfill({
+        status: 400,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: message }),
+      }),
+    );
+    await page.goto(`/?file=${FIXTURE}`);
+    await page.locator('.prose').waitFor({ timeout: 10_000 });
+
+    await page.locator('button[title="Open file"]').click();
+    const input = page.getByPlaceholder('File path or name...');
+    await expect(input).toBeVisible();
+    await input.press('Enter');
+
+    await expect(input).toBeHidden();
+    await expect(page.getByText(message)).toBeVisible();
   });
 });

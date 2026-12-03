@@ -3,7 +3,7 @@ import { writeFileSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { TEST_DOC_2_BASELINE, TEST_DOC_BASELINE } from './helpers/fixture-baselines';
-import { MOD_LABEL } from './helpers/shortcuts';
+import { MOD_LABEL, withMod } from './helpers/shortcuts';
 import { resetTestAppState } from './helpers/test-state';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -132,6 +132,136 @@ test.describe('Recent files', () => {
     opener = fileOpener(page);
     await expect(opener.getByText('test-doc.md').first()).toBeVisible({ timeout: 5000 });
     await expect(opener.getByText('test-doc-2.md').first()).toBeVisible({ timeout: 5000 });
+  });
+
+  test('typing a recent file name and pressing Enter opens it', async ({ page }) => {
+    await openFixture(page, FIXTURE_1);
+
+    // Wait until the first file is recorded in recent files.
+    await page.locator('button[title="Open file"]').click();
+    let opener = fileOpener(page);
+    await expect(opener.getByText('test-doc.md').first()).toBeVisible({ timeout: 5000 });
+    await page.keyboard.press('Escape');
+    await expect(opener).not.toBeVisible();
+
+    // Open the second file, so it becomes the active tab.
+    await page.locator('button[title="Open file"]').click();
+    await page.getByPlaceholder('File path or name...').fill(FIXTURE_2);
+    await page.getByPlaceholder('File path or name...').press('Enter');
+    await expect(page.getByRole('heading', { name: 'Second Test Document' })).toBeVisible({
+      timeout: 10_000,
+    });
+
+    // A name query that matches a recent file selects it, so Enter opens it
+    // instead of the system file picker. The picker route is stubbed so a
+    // regression fails here rather than opening a native dialog.
+    let pickerCalls = 0;
+    await page.route('**/api/pick-file', (route) => {
+      pickerCalls += 1;
+      return route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+    });
+    await page.locator('button[title="Open file"]').click();
+    opener = fileOpener(page);
+    const input = page.getByPlaceholder('File path or name...');
+    await input.fill('test-doc.md');
+    await expect(opener.locator('[data-selected="true"]')).toContainText('test-doc.md');
+    await input.press('Enter');
+    await expect(opener).not.toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Test Document', exact: true })).toBeVisible({
+      timeout: 10_000,
+    });
+    expect(pickerCalls).toBe(0);
+  });
+
+  /** Opens both fixtures so each is a recent file, then closes them for the empty page. */
+  async function emptyPageWithTwoRecents(page: Page) {
+    await openFixture(page, FIXTURE_1);
+    await page.locator('button[title="Open file"]').click();
+    await page.getByPlaceholder('File path or name...').fill(FIXTURE_2);
+    await page.getByPlaceholder('File path or name...').press('Enter');
+    await expect(page.getByRole('heading', { name: 'Second Test Document' })).toBeVisible({
+      timeout: 10_000,
+    });
+    // Close the tabs rather than reload: a reload can bring them back.
+    await page.getByRole('button', { name: 'Close test-doc-2.md', exact: true }).click();
+    await page.getByRole('button', { name: 'Close test-doc.md', exact: true }).click();
+    const empty = page.getByTestId('no-file-open');
+    await expect(empty).toBeVisible({ timeout: 10_000 });
+    await expect(empty.getByRole('button', { name: /^test-doc-2\.md/ })).toBeVisible();
+    await expect(empty.getByRole('button', { name: /^test-doc\.md/ })).toBeVisible();
+    return empty;
+  }
+
+  test('the empty page removes one recent file, and the opener agrees', async ({ page }) => {
+    const empty = await emptyPageWithTwoRecents(page);
+    await empty.getByRole('button', { name: /^test-doc\.md/ }).hover();
+    await empty.getByRole('button', { name: 'Remove test-doc.md from Recent' }).click();
+    await expect(empty.getByRole('button', { name: /^test-doc\.md/ })).toHaveCount(0);
+    await expect(empty.getByRole('button', { name: /^test-doc-2\.md/ })).toBeVisible();
+
+    await page.locator('button[title="Open file"]').first().click();
+    const opener = fileOpener(page);
+    await expect(opener.getByText('test-doc-2.md').first()).toBeVisible();
+    await expect(opener.getByText('test-doc.md', { exact: true })).toHaveCount(0);
+  });
+
+  test('removing a recent file from the keyboard moves focus to the next row', async ({ page }) => {
+    const empty = await emptyPageWithTwoRecents(page);
+    await empty.getByRole('button', { name: 'Remove test-doc-2.md from Recent' }).focus();
+    await page.keyboard.press('Enter');
+    await expect(empty.getByRole('button', { name: /^test-doc-2\.md/ })).toHaveCount(0);
+    await expect(empty.getByRole('button', { name: /^test-doc\.md/ })).toBeFocused();
+  });
+
+  test('the empty page clears recent files, and Undo brings them back', async ({ page }) => {
+    const empty = await emptyPageWithTwoRecents(page);
+    await empty.getByTestId('no-file-open-clear-recent').click();
+    await expect(empty.getByText('Recent', { exact: true })).toHaveCount(0);
+    const toast = page.getByRole('status').filter({ hasText: 'Recent files cleared.' });
+    // Waits for the restore to reach the server, so the reload reads it.
+    const saved = page.waitForResponse(
+      (r) =>
+        r.url().includes('/api/preferences') &&
+        r.request().method() === 'PUT' &&
+        (r.request().postData() ?? '').includes('test-doc-2.md'),
+    );
+    await toast.getByRole('button', { name: 'Undo' }).click();
+    await saved;
+    await expect(empty.getByRole('button', { name: /^test-doc-2\.md/ })).toBeVisible();
+    await expect(empty.getByRole('button', { name: /^test-doc\.md/ })).toBeVisible();
+
+    // The restore was saved, not just shown.
+    await page.reload();
+    await expect(
+      page.getByTestId('no-file-open').getByRole('button', { name: /^test-doc-2\.md/ }),
+    ).toBeVisible({ timeout: 10_000 });
+  });
+
+  test('Clear in the opener closes it, and Undo brings the files back', async ({ page }) => {
+    const empty = await emptyPageWithTwoRecents(page);
+    await page.locator('button[title="Open file"]').first().click();
+    const opener = fileOpener(page);
+    await opener.getByRole('button', { name: 'Clear', exact: true }).click();
+    await expect(page.getByPlaceholder('File path or name...')).toHaveCount(0);
+    await expect(empty.getByText('Recent', { exact: true })).toHaveCount(0);
+    const toast = page.getByRole('status').filter({ hasText: 'Recent files cleared.' });
+    await toast.getByRole('button', { name: 'Undo' }).click();
+    await expect(empty.getByRole('button', { name: /^test-doc-2\.md/ })).toBeVisible();
+  });
+
+  test('the palette clears recent files, and offers it only when there are some', async ({
+    page,
+  }) => {
+    const empty = await emptyPageWithTwoRecents(page);
+    await page.keyboard.press(withMod('k'));
+    const input = page.getByPlaceholder('Type a command...');
+    await input.fill('clear recent');
+    await page.getByText('Clear recent files').click();
+    await expect(empty.getByText('Recent', { exact: true })).toHaveCount(0);
+
+    await page.keyboard.press(withMod('k'));
+    await input.fill('clear recent');
+    await expect(page.getByText('Clear recent files')).toHaveCount(0);
   });
 });
 

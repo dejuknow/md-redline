@@ -1,11 +1,15 @@
 import { useState, useRef, useEffect } from 'react';
 import type { CommentStatus, MdComment } from '../types';
+import type { DraftView } from '../hooks/useDraftSession';
 import type { CommentFocusOrigin } from '../hooks/useComments';
 import { anchorSearchText, getEffectiveStatus } from '../types';
 import type { SidebarCommentEditorState } from '../lib/comment-editor-state';
 import { ThreadOrDecisionCard } from './ThreadCard';
+import { useSurfaceCardEditor } from '../contexts/CardDraftsContext';
 import { useSettings } from '../contexts/SettingsContext';
 import { ConfirmDialog } from './ConfirmDialog';
+import { DraftCard } from './DraftCard';
+import { deleteAllMessage } from '../lib/delete-all-copy';
 
 export interface SidebarContextMenuInfo {
   commentId: string;
@@ -53,7 +57,30 @@ interface Props {
   onReanchorToSelection?: (commentId: string, newAnchor: string, hintOffset?: number) => void;
   /** Decision markers only: open Focus on the card's decision. */
   onOpenFocus?: (commentId: string) => void;
+  /**
+   * The file's unsent drafts, for the Drafts section above the comments. One
+   * waiting on its save is not listed: its comment already is.
+   */
+  draftViews?: DraftView[];
+  draftMaxLength?: number;
+  /** Resuming a draft switches to the rendered view first (raw view or diff). */
+  draftResumeInRendered?: boolean;
+  onDraftResume?: (id: string) => void;
+  onDraftPost?: (id: string) => void;
+  onDraftDiscard?: (id: string) => void;
+  onDraftSelectNewText?: (id: string) => void;
+  onDraftCancelRetarget?: () => void;
+  /**
+   * The file's unsent drafts that Delete all takes with it, the one typed in
+   * the open comment box included. Defaults to the listed drafts.
+   */
+  fileDraftCount?: number;
+  /** The open file: a confirm opened for one file never deletes another's. */
+  filePath?: string | null;
 }
+
+const NO_DRAFTS: DraftView[] = [];
+const noop = () => {};
 
 type FilterMode = 'all' | 'open' | 'resolved';
 
@@ -114,20 +141,40 @@ export function CommentListSurface({
   selectionOffset,
   onReanchorToSelection,
   onOpenFocus,
+  draftViews = NO_DRAFTS,
+  draftMaxLength,
+  draftResumeInRendered = false,
+  onDraftResume = noop,
+  onDraftPost = noop,
+  onDraftDiscard = noop,
+  onDraftSelectNewText = noop,
+  onDraftCancelRetarget = noop,
+  fileDraftCount,
+  filePath = null,
 }: Props) {
   const activeRef = useRef<HTMLDivElement>(null);
   const commentRefs = useRef(new Map<string, HTMLDivElement>());
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<FilterMode>('all');
-  const [activeEditor, setActiveEditor] = useState<SidebarCommentEditorState>(null);
+  const [activeEditor, setActiveEditor] = useSurfaceCardEditor(requestedEditor, comments);
   const [confirmDeleteAll, setConfirmDeleteAll] = useState(false);
-  // The comments the delete-all confirmation was opened for. If none of them
-  // is still listed (the reader switched files by keyboard with the dialog
-  // up), the dialog closes rather than delete another file's comments.
+  const deletableDrafts = fileDraftCount ?? draftViews.filter((v) => !v.waitingForSave).length;
+  // The delete-all confirmation closes when the file changes under it (the
+  // reader switched files by keyboard with the dialog up), so it never
+  // deletes another file's comments, and when nothing is left to delete.
+  useEffect(() => {
+    setConfirmDeleteAll(false);
+  }, [filePath]);
+  useEffect(() => {
+    if (comments.length === 0 && deletableDrafts === 0) setConfirmDeleteAll(false);
+  }, [comments.length, deletableDrafts]);
+  // The comments it was opened for: once none of them is listed (another
+  // file's list, or an agent rewrote them all), the confirm is out of date.
   const confirmIdsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
-    if (!confirmDeleteAll) return;
-    if (!comments.some((c) => confirmIdsRef.current.has(c.id))) setConfirmDeleteAll(false);
+    const ids = confirmIdsRef.current;
+    if (!confirmDeleteAll || ids.size === 0) return;
+    if (!comments.some((c) => ids.has(c.id))) setConfirmDeleteAll(false);
   }, [comments, confirmDeleteAll]);
   const { settings } = useSettings();
   const resolveEnabled = settings.enableResolve;
@@ -212,7 +259,8 @@ export function CommentListSurface({
     // the rail, Tab walks the cards, and a screen reader is lifted out of the
     // sentence being read. Requests that named the card (see
     // CommentFocusOrigin) still land on it.
-    const takesFocus = requestedFocus.origin !== 'highlight';
+    const takesFocus =
+      requestedFocus.origin !== 'highlight' && requestedFocus.origin !== 'card-post';
 
     scrollCardIntoList(node);
     requestAnimationFrame(() => {
@@ -237,29 +285,6 @@ export function CommentListSurface({
     if (!matchesSearch(c, search)) setSearch('');
     if (widened) setFilter(widened);
   }, [activeCommentId, comments, filter, search, showStatus]);
-
-  useEffect(() => {
-    if (requestedEditor) {
-      setActiveEditor(requestedEditor);
-    }
-  }, [requestedEditor]);
-
-  useEffect(() => {
-    if (!activeEditor) return;
-
-    const comment = comments.find((candidate) => candidate.id === activeEditor.commentId);
-    if (!comment) {
-      setActiveEditor(null);
-      return;
-    }
-
-    if (
-      activeEditor.mode === 'reply-edit' &&
-      !comment.replies?.some((reply) => reply.id === activeEditor.replyId)
-    ) {
-      setActiveEditor(null);
-    }
-  }, [comments, activeEditor]);
 
   const openCommentEdit = (commentId: string) => {
     setActiveEditor({ mode: 'comment-edit', commentId, token: Date.now() });
@@ -313,7 +338,11 @@ export function CommentListSurface({
   const activeComments = activeCommentsAll.filter((c) => !missingAnchors.has(c.id));
   const resolvedComments = filtered.filter((c) => getEffectiveStatus(c) === 'resolved');
 
-  if (comments.length === 0) {
+  // A draft waiting on its save is left out: its comment is listed below,
+  // and the heading counts exactly the rows shown.
+  const listedDrafts = draftViews.filter((v) => !v.waitingForSave);
+
+  if (comments.length === 0 && listedDrafts.length === 0) {
     return (
       <div className="flex flex-col items-center justify-center h-full text-content-muted px-6">
         <svg
@@ -336,6 +365,38 @@ export function CommentListSurface({
       </div>
     );
   }
+
+  // Unsent drafts: their own section, outside the status filter and the
+  // search, which are about posted comments.
+  const draftSection =
+    listedDrafts.length > 0 ? (
+      <>
+        <div className="flex items-center gap-2 pb-1">
+          <div className="h-px flex-1 bg-border-subtle" />
+          <span className="text-xs text-content-muted font-medium">
+            Drafts ({listedDrafts.length})
+          </span>
+          <div className="h-px flex-1 bg-border-subtle" />
+        </div>
+        {listedDrafts.map((view) => (
+          <DraftCard
+            key={view.draft.id}
+            view={view}
+            quote={view.draft.selection.text}
+            // No highlight beside a list row to show what it is about.
+            showQuote
+            maxLength={draftMaxLength}
+            resumeInRendered={draftResumeInRendered}
+            onResume={onDraftResume}
+            onPost={onDraftPost}
+            onDiscard={onDraftDiscard}
+            onSelectNewText={onDraftSelectNewText}
+            onCancelRetarget={onDraftCancelRetarget}
+          />
+        ))}
+        <div className="h-2" />
+      </>
+    ) : null;
 
   const FILTER_TABS: { key: FilterMode; label: string }[] = [
     { key: 'all', label: 'All' },
@@ -386,6 +447,7 @@ export function CommentListSurface({
 
       {/* Comment list */}
       <div data-comment-list-scroll className="flex-1 overflow-y-auto px-3 pb-3 space-y-2">
+        {draftSection}
         {orphanActiveComments.length > 0 && (
           <>
             <div className="flex items-center gap-2 pb-1">
@@ -527,7 +589,7 @@ export function CommentListSurface({
           />
         ))}
 
-        {filtered.length === 0 && (
+        {comments.length > 0 && filtered.length === 0 && (
           <div className="text-center py-6">
             <p className="text-xs text-content-muted">
               {search ? 'No comments match your search' : 'No comments in this category'}
@@ -582,7 +644,7 @@ export function CommentListSurface({
             Clear Resolved
           </button>
         )}
-        {!resolveEnabled && comments.length > 0 && (
+        {!resolveEnabled && (comments.length > 0 || deletableDrafts > 0) && (
           <button
             type="button"
             className={`${footerButtonClass} hover:text-danger`}
@@ -601,7 +663,7 @@ export function CommentListSurface({
       <ConfirmDialog
         open={confirmDeleteAll}
         title="Delete all comments"
-        message="This will permanently delete all comments. This cannot be undone."
+        message={deleteAllMessage(deletableDrafts)}
         confirmLabel="Delete All"
         onConfirm={() => {
           setConfirmDeleteAll(false);

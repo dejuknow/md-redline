@@ -58,6 +58,10 @@ const sanitizeSchema = {
       ...(defaultSchema.attributes?.a || []),
       'dataMdrLocalMd',
       'dataMdrFragment',
+      'dataMdrLine',
+      'dataMdrLocalOther',
+      // Local links' destination for screen readers (rewriteLocalUrls).
+      'aria-description',
       'target',
       'rel',
     ],

@@ -7,6 +7,9 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, '..', '..');
 const e2eHomeDir = resolve(repoRoot, '.playwright-home');
 const prefsFile = resolve(e2eHomeDir, '.md-redline.json');
+// Unposted comment drafts persist across reloads and restarts, so one test's
+// drafts would otherwise come back as cards in the next.
+const draftsFile = resolve(e2eHomeDir, '.md-redline', 'drafts.json');
 
 /**
  * `enableResolve` is pinned rather than left to the shipped default. Specs
@@ -21,6 +24,7 @@ const E2E_BASELINE_PREFS = { settings: { enableResolve: false } };
 export async function resetTestAppState(page: Page) {
   mkdirSync(e2eHomeDir, { recursive: true });
   writeFileSync(prefsFile, JSON.stringify(E2E_BASELINE_PREFS), 'utf8');
+  clearPersistedDrafts();
   await page.goto('/');
 }
 
@@ -47,3 +51,12 @@ export function setPersistedSettings(settings: Record<string, unknown>) {
     'utf8',
   );
 }
+
+/** Drop every stored comment draft (and a lock left behind by a killed write). */
+export function clearPersistedDrafts() {
+  rmSync(draftsFile, { force: true });
+  rmSync(`${draftsFile}.lock`, { force: true });
+}
+
+/** The path of the stored drafts file, for specs that check what was kept. */
+export const persistedDraftsFile = draftsFile;
