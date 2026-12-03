@@ -147,7 +147,7 @@ describe('DecisionRailCard', () => {
       />,
     );
     expect(screen.getByText('Raise')).toBeInTheDocument();
-    expect(screen.getByText('Not sent, review ended')).toBeInTheDocument();
+    expect(screen.getByText('Not sent')).toBeInTheDocument();
     expect(screen.queryByText(/^Sent to/)).toBeNull();
   });
 

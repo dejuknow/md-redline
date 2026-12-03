@@ -728,8 +728,14 @@ describe('POST /api/review-sessions/:id/decisions/send', () => {
       ],
       comments: [],
     });
-    const after = parseComments(await readFile(filePath, 'utf8')).comments;
-    // The skipped decision had no replies, so it is gone; the others are compact threads.
+    const all = parseComments(await readFile(filePath, 'utf8')).comments;
+    // The skipped decision stays for later, a decision no deck owns; the
+    // others are compact threads.
+    const later = all.find((c) => c.id === commentIds[2])!;
+    expect(later.decision).toBeDefined();
+    expect(later.expectsReply).toBeUndefined();
+    expect(later.decided).toBeUndefined();
+    const after = all.filter((c) => c !== later);
     expect(after.map((c) => c.id).sort()).toEqual([commentIds[0], commentIds[1]].sort());
     for (const c of after) {
       expect(c.decision).toBeUndefined();
@@ -912,11 +918,11 @@ describe('POST /api/review-sessions/:id/decisions/send', () => {
     expect(await res.json()).toEqual({ ok: true, decided: 2, skipped: 1 });
   });
 
-  it('GET /asks lists the deck with its question ids in order and its file', async () => {
+  it('GET /asks lists the deck with its question ids in order, its file and when it was posted', async () => {
     const { app, sessionId, askId, commentIds, filePath } = await deck();
     const res = await app.request(`/api/review-sessions/${sessionId}/asks`);
     expect(await res.json()).toEqual({
-      asks: [{ askId, kind: 'focus', commentIds, filePath }],
+      asks: [{ askId, kind: 'focus', commentIds, filePath, createdAt: expect.any(String) }],
     });
   });
 
@@ -990,7 +996,8 @@ describe('POST /api/review-sessions/:id/decisions/send', () => {
     expect((await sending).status).toBe(200);
     await expect(waiter).resolves.toMatchObject({ status: 'decided' });
     const after = parseComments(await readFile(filePath, 'utf8')).comments;
-    expect(after.every((c) => c.decided !== undefined)).toBe(true);
+    // Two answered and compacted; the skipped one stays for later.
+    expect(after.filter((c) => c.decided !== undefined)).toHaveLength(2);
   });
 
   it('End review during the write: delivered first, then the session closes', async () => {
@@ -1013,7 +1020,8 @@ describe('POST /api/review-sessions/:id/decisions/send', () => {
     await vi.waitFor(() => expect(reviewSessions.getSession(sessionId)?.status).toBe('done'));
     expect(reviewSessions.getSettledAsk(sessionId, askId)).toMatchObject({ status: 'decided' });
     const after = parseComments(await readFile(filePath, 'utf8')).comments;
-    expect(after.every((c) => c.decided !== undefined)).toBe(true);
+    // Two answered and compacted; the skipped one stays for later.
+    expect(after.filter((c) => c.decided !== undefined)).toHaveLength(2);
   });
 
   it('cancel during the write: delivered first, then the session aborts', async () => {
@@ -1218,7 +1226,9 @@ describe('POST /api/review-sessions/:id/decisions/send', () => {
     // A snapshot from before the send: the deck pending, nothing stored.
     const early = JSON.parse(JSON.stringify(reviewSessions.exportState())) as PersistedStoreState;
     expect((await send({ askId, expected })).status).toBe(200);
-    expect(parseComments(await readFile(filePath, 'utf8')).comments[0].decided).toBeDefined();
+    expect(
+      parseComments(await readFile(filePath, 'utf8')).comments.some((c) => c.decided !== undefined),
+    ).toBe(true);
 
     const restarted = new ReviewSessionStore();
     restarted.restoreState(early, { now: new Date(), savedAt: Date.now() });

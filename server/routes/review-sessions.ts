@@ -1754,6 +1754,8 @@ export function registerReviewSessionRoutes(
       // The file the client opens to answer it. A deck is one file; a plain
       // ask names its first question's file.
       filePath: a.questions[0]?.filePath,
+      // When it was posted: a deck carries the reader's comments written since.
+      createdAt: a.createdAt,
     }));
     return c.json({ asks });
   });

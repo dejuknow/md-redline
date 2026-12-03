@@ -519,7 +519,7 @@ export function FocusDeck({
         {confirming && !resumed && (
           <span className="flex items-center gap-2">
             <span>
-              {deckSize - answered} unanswered will be reported as skipped
+              {deckSize - answered} unanswered will stay in the file for later
               {unansweredBlocks.length > 0 ? blocksNote(unansweredBlocks) : '.'}
             </span>
             <button

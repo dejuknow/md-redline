@@ -3881,7 +3881,7 @@ describe('POST /api/review-sessions/:id/agent-comments', () => {
     expect(reviewSessions.getPendingAsks(sessionId).map((a) => a.askId)).toEqual([askId]);
     const asks = await testApp.request(`/api/review-sessions/${sessionId}/asks`);
     expect(await asks.json()).toEqual({
-      asks: [{ askId, kind: 'focus', commentIds: ['d1'], filePath }],
+      asks: [{ askId, kind: 'focus', commentIds: ['d1'], filePath, createdAt: expect.any(String) }],
     });
   });
 

@@ -146,7 +146,7 @@ For "what do I need to decide here?" rather than a line-by-line review, turn on 
 - Each card has a question, why it matters, two to four options, and often a suggestion along with what would make that suggestion the wrong call.
 - Pick an option, **Write my own answer** when none of them fit, or **Ask before deciding** to get the agent's answer first. **Decide later** moves a card to the end, and **Clear answer** takes an answer back.
 - Nothing reaches the agent until you press **Review and send**. Answers you pick sit in the file as drafts until then.
-- After you send, picked options and your own answers turn into resolved threads in the file, and an Ask before deciding stays open so the agent can answer it on the same thread.
+- After you send, picked options and your own answers turn into resolved threads in the file, and an Ask before deciding stays open so the agent can answer it on the same thread. Cards you left unanswered stay in the file for later: **Resume critique** on one picks them back up.
 
 The setting is off by default. A deck you already have always opens and sends, whatever the setting says.
 

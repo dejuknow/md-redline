@@ -10,6 +10,8 @@ export interface PendingDeck {
   filePath: string;
   /** Every question id of the ask, in deck order (stakes tier, then the agent's order). */
   ids: string[];
+  /** When the deck was posted, ISO. Absent from a server that predates it. */
+  createdAt?: string;
 }
 
 export interface FocusDeck extends PendingDeck {
@@ -88,11 +90,23 @@ export async function fetchPendingDeck(sessionId: string): Promise<PendingDeck |
     if (res.status === 404) return null;
     if (!res.ok) return undefined;
     const data = (await res.json()) as {
-      asks?: Array<{ askId: string; kind?: string; commentIds: string[]; filePath?: string }>;
+      asks?: Array<{
+        askId: string;
+        kind?: string;
+        commentIds: string[];
+        filePath?: string;
+        createdAt?: string;
+      }>;
     };
     const focus = data.asks?.find((a) => a.kind === 'focus');
     if (!focus || typeof focus.filePath !== 'string') return null;
-    return { sessionId, askId: focus.askId, filePath: focus.filePath, ids: focus.commentIds };
+    return {
+      sessionId,
+      askId: focus.askId,
+      filePath: focus.filePath,
+      ids: focus.commentIds,
+      ...(typeof focus.createdAt === 'string' ? { createdAt: focus.createdAt } : {}),
+    };
   } catch {
     return undefined;
   }
@@ -105,6 +119,7 @@ function sameDeck(a: PendingDeck | null, b: PendingDeck | null): boolean {
     a.sessionId === b.sessionId &&
     a.askId === b.askId &&
     a.filePath === b.filePath &&
+    a.createdAt === b.createdAt &&
     a.ids.length === b.ids.length &&
     a.ids.every((id, i) => id === b.ids[i])
   );

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { insertComment, parseComments, setVerdict, addReply } from './comment-parser';
 import { compactSentDecisions } from './decision-records';
+import { isResumable } from './decisions';
 import { isDecision, type DecisionSpec } from '../types';
 
 const SPEC: DecisionSpec = {
@@ -111,19 +112,23 @@ describe('compactSentDecisions', () => {
     expect(c.replies![0].verdict).toEqual({ own: true });
   });
 
-  it('removes a skipped decision and leaves the document text identical', () => {
+  it('leaves a skipped decision in the file for later, resumable', () => {
     const original = deck();
     const doc = compactSentDecisions(original, ['d1', 'd2'], SENT);
-    expect(parseComments(doc).comments).toHaveLength(0);
-    expect(doc).toBe(parseComments(original).cleanMarkdown);
-  });
-
-  it('keeps a skipped decision that has other replies as an open ordinary comment', () => {
-    const doc = compactSentDecisions(addReply(deck(), 'd1', 'hold on'), ['d1'], SENT);
     const c = byId(doc, 'd1')!;
-    expect(c.decision).toBeUndefined();
+    expect(parseComments(doc).comments).toHaveLength(2);
+    expect(c.decision).toEqual(byId(original, 'd1')!.decision);
     expect(c.expectsReply).toBeUndefined();
     expect(c.decided).toBeUndefined();
+    expect(isResumable(c)).toBe(true);
+    expect(parseComments(doc).cleanMarkdown).toBe(parseComments(original).cleanMarkdown);
+  });
+
+  it('keeps the replies on a skipped decision', () => {
+    const doc = compactSentDecisions(addReply(deck(), 'd1', 'hold on'), ['d1'], SENT);
+    const c = byId(doc, 'd1')!;
+    expect(c.decision).toBeDefined();
+    expect(c.expectsReply).toBeUndefined();
     expect(c.status ?? 'open').toBe('open');
     expect(c.replies![0].text).toBe('hold on');
   });

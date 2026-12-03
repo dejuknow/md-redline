@@ -343,7 +343,7 @@ export const MDR_TOOLS = [
       'passages it rests on (at most 5). A suggested option also needs "unless": what would make it the wrong call. At most 30 decisions per deck. The user sees the cards one at a time in ' +
       'md-redline and sends the whole deck at once; the result lists each verdict (an option, an own ' +
       "answer in the reader's words, Discuss with a note, or skipped). Only one deck or mdr_ask can be " +
-      'pending per session. Picked options and own answers are resolved in the file; Discuss threads stay open. An own answer is final: apply ' +
+      'pending per session. Picked options and own answers are resolved in the file; Discuss threads stay open; skipped decisions stay for the user to decide later, so leave them alone. An own answer is final: apply ' +
       'it as written. Answer each Discuss verdict after this call with mdr_ask, ' +
       "passing that decision's commentId and the returned Session ID.",
     inputSchema: {

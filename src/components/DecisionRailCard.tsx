@@ -123,7 +123,7 @@ export function DecisionRailCard({
             {sentAgo ? ` · ${sentAgo}` : ''}
           </span>
         ) : (
-          <span className="text-xs text-content-muted">Not sent, review ended</span>
+          <span className="text-xs text-content-muted">Not sent</span>
         )}
         <span className="flex items-center gap-1">
           {state === 'pending' && onOpenFocus && (

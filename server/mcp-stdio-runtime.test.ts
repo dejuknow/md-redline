@@ -1473,7 +1473,9 @@ describe('handleFocusToolCall', () => {
       'Picked options and own answers are resolved in the file; Discuss threads stay open for your reply.',
     );
     expect(text).toMatch(/mdr_ask.*commentId.*Session ID/s);
-    expect(text).toMatch(/do not re-ask skipped decisions unless they matter/i);
+    expect(text).toMatch(
+      /skipped decisions stay in the file for the reader to decide later: do not act on them or ask about them again/i,
+    );
     // mdr_comment is only for the carried comments, never for Discuss verdicts.
     expect(text.split('Picked options and own answers are resolved')[1]).not.toContain(
       'mdr_comment',

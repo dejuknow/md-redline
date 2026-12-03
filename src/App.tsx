@@ -1467,6 +1467,41 @@ export default function App() {
       ),
     [activeFilePath, shownReviewSessions],
   );
+  // The server's pending deck per shown session: which questions it holds, in
+  // what order, under which askId, on which file. The banner counts and opens
+  // decks from this rather than from the markers, so a deck whose markers were
+  // all removed from the file still shows, and can be sent or ended. Read here,
+  // above the comments, because Hand off leaves out what a deck carries; the
+  // markers' refresh key is set further down (currentLiveDecisionKey).
+  const [liveDecisionKey, setLiveDecisionKey] = useState('');
+  const shownSessionIds = useMemo(
+    () => shownReviewSessions.map((s) => s.id),
+    [shownReviewSessions],
+  );
+  const { decks: pendingDecks, refresh: refreshPendingDecks } = usePendingDecks(
+    shownSessionIds,
+    liveDecisionKey,
+  );
+  // What open reviews already carry, which Hand off leaves out (HandoffHold):
+  // what they sent, and the reader's comments a live deck sends with it. A
+  // deck carries them only while its review is the file's one open review.
+  const handoffHold = useMemo(() => {
+    const open = reviewSessions.filter((s) => s.status === 'open');
+    const deckSinceByFile = new Map<string, number>();
+    for (const deck of pendingDecks.values()) {
+      if (!deck.createdAt) continue;
+      const shared = open.some(
+        (s) => s.id !== deck.sessionId && s.filePaths.includes(deck.filePath),
+      );
+      const at = Date.parse(deck.createdAt);
+      if (!shared && Number.isFinite(at)) deckSinceByFile.set(deck.filePath, at);
+    }
+    return {
+      sentIds: new Set(open.flatMap((s) => s.sentCommentIds)),
+      sentReplyKeys: new Set(open.flatMap((s) => s.sentReplyIds ?? [])),
+      deckSinceByFile,
+    };
+  }, [reviewSessions, pendingDecks]);
   const [shownReview, setShownReview] = useState<ShownReview | null>(null);
   const reviewFilePaths = useMemo(() => new Set(shownReview?.filePaths ?? []), [shownReview]);
   // An agent thread in a review that is still open belongs to the live agent
@@ -1531,6 +1566,7 @@ export default function App() {
     requestCommentFocus,
     undoSlot,
     liveSessionIds,
+    handoffHold,
   });
   // Hand off's file picker leaves out files a user review owns, whose
   // comments that review's Send delivers.
@@ -2252,27 +2288,17 @@ export default function App() {
     return map;
   }, [anyReviewSession, comments, tabs, activeFilePath]);
 
-  // Decision markers still asking, across the open tabs. The pending decks are
-  // re-read from the server the moment this changes (a deck posted, sent from
-  // another window, or let go by its agent), not only on the 5s poll.
-  const liveDecisionKey = useMemo(() => {
+  // Decision markers still asking, across the open tabs. The pending decks
+  // (read above the comments) are re-read from the server the moment this
+  // changes (a deck posted, sent from another window, or let go by its agent),
+  // not only on the 5s poll.
+  const currentLiveDecisionKey = useMemo(() => {
     const ids: string[] = [];
     for (const list of commentsByFile.values())
       for (const c of list) if (isDecision(c) && c.expectsReply === true) ids.push(c.id);
     return ids.sort().join(',');
   }, [commentsByFile]);
-  const shownSessionIds = useMemo(
-    () => shownReviewSessions.map((s) => s.id),
-    [shownReviewSessions],
-  );
-  // The server's pending deck per shown session: which questions it holds, in
-  // what order, under which askId, on which file. The banner counts and opens
-  // decks from this rather than from the markers, so a deck whose markers were
-  // all removed from the file still shows, and can be sent or ended.
-  const { decks: pendingDecks, refresh: refreshPendingDecks } = usePendingDecks(
-    shownSessionIds,
-    liveDecisionKey,
-  );
+  useEffect(() => setLiveDecisionKey(currentLiveDecisionKey), [currentLiveDecisionKey]);
 
   // Total and answered counts per pending deck, for the banner row, the send
   // confirm and the tab title. A removed card counts toward the total, as it
@@ -2505,7 +2531,7 @@ export default function App() {
       refreshReviewSessions();
       refreshPendingDecks();
       showToast(
-        `Sent ${decided} decision${decided === 1 ? '' : 's'}${skipped > 0 ? `, ${skipped} skipped` : ''}`,
+        `Sent ${decided} decision${decided === 1 ? '' : 's'}${skipped > 0 ? `, ${skipped} left for later` : ''}`,
         'success',
       );
     },

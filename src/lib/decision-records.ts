@@ -30,8 +30,8 @@ function verdictText(
  * - an own answer (the reader's words) becomes a resolved thread whose verdict
  *   reply reads `Decided: <note>`;
  * - Discuss becomes an open thread, so the agent's answer lands on it;
- * - a skipped decision with no replies is removed, and one with other replies
- *   stays as an ordinary open comment.
+ * - a skipped decision stays a decision, left for later: only `expectsReply`
+ *   goes, so no live deck owns it and it can be resumed (isResumable).
  * Markers outside `commentIds`, ordinary comments, markers whose `decision`
  * is malformed and legacy markers that already carry `decision.sentAt` are
  * left byte for byte as they were.
@@ -52,13 +52,9 @@ export function compactSentDecisions(
     if (!isDecision(cm)) return { type: 'keep' };
     const found = decisionVerdict(cm);
     const next: MdComment = { ...cm };
-    delete next.decision;
     delete next.expectsReply;
-
-    if (!found) {
-      if (!cm.replies || cm.replies.length === 0) return { type: 'remove' };
-      return { type: 'replace', comment: next };
-    }
+    if (!found) return { type: 'replace', comment: next };
+    delete next.decision;
 
     const discuss = 'discuss' in found.verdict;
     const decided: DecidedRecord = {

@@ -2,7 +2,7 @@
 import '@testing-library/jest-dom/vitest';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { useMemo, useState } from 'react';
-import { render, screen, fireEvent, waitFor, cleanup, act } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, cleanup, act, within } from '@testing-library/react';
 import { ReviewBanner } from './ReviewBanner';
 import type { ReviewSession } from '../hooks/useReviewSession';
 
@@ -1488,6 +1488,52 @@ describe('focus deck row', () => {
     fireEvent.click(screen.getByRole('button', { name: /Open .*'s critique/ }));
     expect(onOpenFocus).toHaveBeenCalledWith(agentSession().id);
     expect(screen.queryByRole('button', { name: /Send .* decisions now/ })).toBeNull();
+  });
+
+  describe('beside another review in the header', () => {
+    const sent: ReviewSession = {
+      ...agentSession(),
+      id: 'rev_sent',
+      lastDeck: { sentAt: '2026-01-01T00:10:00.000Z', decided: 6, skipped: 2 },
+    };
+    const deck: ReviewSession = { ...agentSession(), id: 'rev_deck' };
+    const renderHeader = (
+      sessions: ReviewSession[],
+      onOpenFocus = vi.fn(),
+      asks?: Map<string, number>,
+    ) =>
+      render(
+        <ReviewBanner
+          layout="header"
+          sessions={sessions}
+          commentCounts={new Map()}
+          commentIdsByFile={new Map()}
+          onHandoffSuccess={vi.fn()}
+          onResolved={vi.fn()}
+          pendingAskCountsBySession={asks}
+          decisionCountsBySession={new Map([['rev_deck', { total: 3, answered: 0 }]])}
+          onOpenFocus={onOpenFocus}
+        />,
+      );
+
+    it('leads with a live deck over a review that has already sent its own', () => {
+      renderHeader([sent, deck]);
+      expect(screen.getByTestId('review-banner').textContent).toContain(
+        "Claude's critique: 3 decisions for you to make.",
+      );
+      expect(screen.getByRole('button', { name: 'Other reviews' })).toBeTruthy();
+    });
+
+    it('closes the Other reviews popover when its deck is opened from there', () => {
+      const onOpenFocus = vi.fn();
+      // A question waiting on the first review keeps it on the row.
+      renderHeader([sent, deck], onOpenFocus, new Map([['rev_sent', 1]]));
+      fireEvent.click(screen.getByRole('button', { name: /^Other reviews/ }));
+      const popover = screen.getByRole('dialog', { name: 'Other reviews' });
+      fireEvent.click(within(popover).getByRole('button', { name: /Open .*'s critique/ }));
+      expect(onOpenFocus).toHaveBeenCalledWith('rev_deck');
+      expect(screen.queryByRole('dialog', { name: 'Other reviews' })).toBeNull();
+    });
   });
 
   it('shows progress and offers Review and send once something is answered', () => {

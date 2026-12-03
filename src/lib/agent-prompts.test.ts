@@ -84,6 +84,43 @@ describe('sendableComments and handoffComments', () => {
     expect(handoffComments([mine, card, sent]).map((c) => c.id)).toEqual(['mine', 'sent']);
   });
 
+  describe('with a hold for what open reviews carry', () => {
+    const none = new Set<string>();
+    const ids = (list: MdComment[], hold: Parameters<typeof handoffComments>[3]) =>
+      handoffComments(list, undefined, undefined, hold).map((c) => c.id);
+
+    it('leaves out a comment an open review has sent', () => {
+      const sent = comment({ id: 'sent' });
+      const hold = { sentIds: new Set(['sent']), sentReplyKeys: none };
+      expect(ids([mine, sent], hold)).toEqual(['mine']);
+    });
+
+    it('hands off a sent comment again once the reader replies after the send', () => {
+      const repliedSince = comment({
+        id: 'replied',
+        replies: [{ id: 'r1', text: 'one more thing', author: 'Dennis', timestamp: 'x' }],
+      });
+      const hold = { sentIds: new Set(['replied']), sentReplyKeys: none };
+      expect(ids([repliedSince], hold)).toEqual(['replied']);
+    });
+
+    it("leaves out the reader's comments written since the live deck was posted", () => {
+      const before = comment({ id: 'before', timestamp: '2026-01-01T00:00:00.000Z' });
+      const during = comment({ id: 'during', timestamp: '2026-01-02T00:00:00.000Z' });
+      const hold = {
+        sentIds: none,
+        sentReplyKeys: none,
+        deckSince: Date.parse('2026-01-01T12:00:00.000Z'),
+      };
+      expect(ids([before, during], hold)).toEqual(['before']);
+    });
+
+    it("keeps an agent's thread the reader answered, whatever the deck's time", () => {
+      const hold = { sentIds: none, sentReplyKeys: none, deckSince: 0 };
+      expect(ids([noteIAnswered], hold)).toEqual(['note-answered']);
+    });
+  });
+
   // A reply written before the `agent` stamp (#102) has only its author name
   // to go on. Only the reviewer's own name makes it theirs (#227).
   describe('a reply written before the agent stamp', () => {

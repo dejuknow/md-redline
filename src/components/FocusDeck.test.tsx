@@ -286,7 +286,7 @@ describe('FocusDeck', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Send 1 decision' }));
     expect(
       screen.getByText(
-        '2 unanswered will be reported as skipped, including 1 that blocks launch: "Q d1"',
+        '2 unanswered will stay in the file for later, including 1 that blocks launch: "Q d1"',
       ),
     ).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Send anyway' }));
@@ -491,7 +491,7 @@ describe('FocusDeck send integrity', () => {
       'Removed from the file',
     );
     fireEvent.click(screen.getByRole('button', { name: 'Send 1 decision' }));
-    expect(screen.getByText('1 unanswered will be reported as skipped.')).toBeInTheDocument();
+    expect(screen.getByText('1 unanswered will stay in the file for later.')).toBeInTheDocument();
   });
 
   it('a deck with every marker removed opens on its summary', () => {
@@ -564,7 +564,7 @@ describe('FocusDeck send integrity', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Send 1 decision' }));
     expect(
       screen.getByText(
-        '2 unanswered will be reported as skipped, including 1 that blocks launch: "Q d1"',
+        '2 unanswered will stay in the file for later, including 1 that blocks launch: "Q d1"',
       ),
     ).toBeInTheDocument();
   });
@@ -585,7 +585,7 @@ describe('FocusDeck send integrity', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Send 1 decision' }));
     expect(
       screen.getByText(
-        '5 unanswered will be reported as skipped, including 5 that block launch: "Q a", "Q b", "Q c", and 2 more',
+        '5 unanswered will stay in the file for later, including 5 that block launch: "Q a", "Q b", "Q c", and 2 more',
       ),
     ).toBeInTheDocument();
   });

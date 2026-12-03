@@ -5,6 +5,7 @@ import {
   type DecisionSpec,
   type MdComment,
 } from '../types';
+import { computeUserRepliedLast, isCommentSent } from './answered-comments';
 
 /**
  * The reviewer's own open comments: what the review banner's Send counts and
@@ -20,6 +21,35 @@ export function sendableComments(comments: readonly MdComment[]): MdComment[] {
 const NO_LIVE_SESSIONS: ReadonlySet<string> = new Set();
 
 /**
+ * The reader's comments a review that is still open already carries, which
+ * Hand off leaves out so the agent does not get them twice.
+ */
+export interface HandoffHold {
+  /** Comments an open review has sent, and the reader replies it sent with them. */
+  sentIds: ReadonlySet<string>;
+  sentReplyKeys: ReadonlySet<string>;
+  /**
+   * When this file's live critique deck was posted (epoch ms), if its review is
+   * the only one open on the file: the reader's comments written since then go
+   * to the agent with the deck's Send (carriedComments in server/routes/focus.ts).
+   */
+  deckSince?: number;
+}
+
+function isHeld(
+  c: MdComment,
+  hold: HandoffHold,
+  repliedLast: ReadonlyMap<string, string>,
+): boolean {
+  if (isCommentSent(c.id, hold.sentIds, hold.sentReplyKeys, repliedLast)) return true;
+  if (hold.deckSince === undefined || c.decision !== undefined || c.decided !== undefined) {
+    return false;
+  }
+  const at = Date.parse(c.timestamp);
+  return Number.isFinite(at) && at >= hold.deckSince;
+}
+
+/**
  * What the Hand off button sends: the sendable comments plus each open agent
  * thread whose last reply is the reviewer's, once the review it came from has
  * ended. Nothing else would carry that reply, so without it a "yes" under an
@@ -32,6 +62,9 @@ const NO_LIVE_SESSIONS: ReadonlySet<string> = new Set();
  * agent thread with no reply from the reviewer, or where the agent has the
  * last word, stays out too: the agent would only be answering itself.
  *
+ * With a `hold`, the reader's own comments that an open review already
+ * carries stay out as well (HandoffHold).
+ *
  * The button counts these, the prompt names them by id, and the eval
  * adapters hand over the same set. Document order is kept. `reviewer` is the
  * reader's author name, used only for replies written before the stamp.
@@ -40,10 +73,12 @@ export function handoffComments(
   comments: readonly MdComment[],
   liveSessionIds: ReadonlySet<string> = NO_LIVE_SESSIONS,
   reviewer?: string,
+  hold?: HandoffHold,
 ): MdComment[] {
+  const repliedLast = hold ? computeUserRepliedLast(comments) : undefined;
   return comments.filter((c) => {
     if (getEffectiveStatus(c) === 'resolved') return false;
-    if (!c.agentInitiated) return true;
+    if (!c.agentInitiated) return !(hold && repliedLast && isHeld(c, hold, repliedLast));
     // A decision card is the reader's deck to answer and send, never a handoff.
     if (c.decision) return false;
     if (c.sessionId !== undefined && liveSessionIds.has(c.sessionId)) return false;
@@ -250,7 +285,7 @@ Then call the \`mdr_critique\` tool with \`filePath\` set to that exact path, \`
 - \`unless\`: required whenever you set \`suggested\`: what would make your suggestion the wrong call
 - \`cites\`: optional list of \`{ "anchor", "note"? }\` naming other passages the decision rests on, at most 5 per decision
 
-One decision per card. The tool opens the document in md-redline, shows me the decisions one at a time, and returns my verdicts when I send them. Picked options and own answers are resolved in the file; Discuss threads stay open for your reply. An own answer is my final call in my own words: apply it as written. For any verdict marked Discuss, answer after the call with \`mdr_ask\`, passing that decision's \`commentId\` and the returned Session ID, then continue.`;
+One decision per card. The tool opens the document in md-redline, shows me the decisions one at a time, and returns my verdicts when I send them. Picked options and own answers are resolved in the file; Discuss threads stay open for your reply; decisions I skip stay in the file for me to decide later, so leave them alone. An own answer is my final call in my own words: apply it as written. For any verdict marked Discuss, answer after the call with \`mdr_ask\`, passing that decision's \`commentId\` and the returned Session ID, then continue.`;
 }
 
 function describeResumedDecision(c: MdComment & { decision: DecisionSpec }): string {

@@ -153,8 +153,8 @@ Some text <!-- @comment{"id":"uuid","anchor":"highlighted text","text":"comment 
   `. <note>` appended when the reader left one. An own answer is resolved too and reads
   `Decided: <note>`, since the reader's words are the decision. A Discuss stays open and reads
   `Discuss: <note>`.
-  A skipped decision's marker is removed, unless it picked up other replies, in which case it stays
-  as an ordinary open thread. The verdict reply keeps its `verdict` field. Other replies and markers
+  A skipped decision stays a decision, left for later: only `expectsReply` is dropped, so no live
+  deck owns it and it shows as resumable (Resume critique), replies and all. The verdict reply keeps its `verdict` field. Other replies and markers
   outside the sent deck are untouched.
 - A reply can carry `verdict`: `{ option: <index>, label }`, `{ own: true }` or `{ discuss: true }`.
   The reply's `text` is the user's note for the agent, not a second comment; for an own answer and
@@ -372,8 +372,8 @@ changed in another window. Reopen the deck and send again.' }` with no `retry`. 
 - `POST /api/review-sessions/:id/asks/:askId/reply` — structured reply channel; resolves the ask. The web UI no longer uses it (users reply inline on the comment card; the file-save sweep resolves the ask), but it remains for programmatic callers.
 - `POST /api/review-sessions/:id/asks/:askId/release` — resolve the ask with `{ status: 'no_reply', reason: 'released' }`. Only producer today is the agent's own tool-call cancellation (no UI button). While a deck is being sent it is a no-op answering `{ sending: true }`: if the send delivers, the release is dropped; if the send fails, the deck then ends `no_reply`/`released` and its markers' `expectsReply` is cleared.
 - `GET /api/review-sessions/:id/asks`: list pending asks for the session:
-  `{ asks: [{ askId, kind, commentIds, filePath }] }` (`filePath` is the first question's file; a
-  deck is one file). `kind` is `'ask'` for an `mdr_ask` question or `'focus'`
+  `{ asks: [{ askId, kind, commentIds, filePath, createdAt }] }` (`filePath` is the first question's
+  file; a deck is one file; `createdAt` is when it was posted, ISO). `kind` is `'ask'` for an `mdr_ask` question or `'focus'`
   for a deck; a session holds at most one pending ask of either kind at a time.
 
 **Baselines (agent before copies)**
@@ -1270,7 +1270,7 @@ so the tabs keep the width. In order:
   document."), since the menu closes and takes the copy item's checkmark with it;
 - a hairline, then the comments split button (`CommentsButton.tsx`, see
   Comments rail);
-- Hand off (`HandOffButton`), unless the active file is in a shown user review, whose own Send delivers its comments (`reviewOwnsSending`; the ⌘K Hand off command uses the same gate). An agent's review has no send of its own, so Hand off stays beside it. Its other-files picker leaves out files a shown user review owns;
+- Hand off (`HandOffButton`), unless the active file is in a shown user review, whose own Send delivers its comments (`reviewOwnsSending`; the ⌘K Hand off command uses the same gate). An agent's review has no send of its own, so Hand off stays beside it. It also leaves out the reader's comments an open review already carries (`HandoffHold`): ones an open review has sent, and ones written since a live critique deck on the file was posted while that deck's review is the file's only open one, since the deck's Send delivers them. Its other-files picker leaves out files a shown user review owns;
 - in focus mode, **Exit focus** (`data-focus-chip`, see Focus mode), last. It
   sits outside `panel-toolbar`, so it shows with no file open too.
 
@@ -1472,7 +1472,8 @@ no review covers the active file); **End review** and
 (`bg-primary-bg`).
 
 The band shows one review. `pickHeaderSessions` picks it: a review with an agent
-question awaiting a reply first, then a reviewer-origin review that is ready to
+question awaiting a reply or a live critique deck (any card count, answered or not, since it
+still needs its Send) first, then a reviewer-origin review that is ready to
 send (every file's count loaded, not `waitingForAgent`, and at least one unsent
 comment), then the first in the list; ties keep list order. That pick is redone
 on every render unless the row is **held**: the pointer is over the row
@@ -1490,11 +1491,12 @@ open state lives in `ReviewBanner`, so it stays open when another review takes
 the row. The rest sit behind a **+N** button
 (`aria-label="Other reviews"`) that opens a popover (`[data-review-popover]`)
 listing their rows with their full actions, in list order. When any of them has
-an agent question waiting, the button carries an amber dot (`bg-warning`, the
+an agent question or a live deck waiting, the button carries an amber dot (`bg-warning`, the
 app's colour for waiting on you; `[data-questions-marker]`) and its name says so (`Other reviews, N with
 questions`). The popover hangs from the row's right edge and is nudged back
 inside the window when that edge is too far left, again on a window resize or
-when the banner changes size while it is open (a ResizeObserver). An outside
+when the banner changes size while it is open (a ResizeObserver). A row action
+that takes the reader elsewhere (opening a deck, its summary, or a question) closes it. An outside
 press, focus moving outside it (a palette opened by keyboard) or Escape closes
 it and the More menu; Escape is left alone while another overlay is open above
 them (a dialog, or the command palette, which carries `data-overlay`). The tab
@@ -3940,7 +3942,7 @@ while any are), each row clickable to reopen that card, plus a line
 hidden when 0). **Send N decisions** (`data-focus-send`, labeled with the
 answered count) sends the deck. It is held while an own answer or a question has no words
 (`data-focus-missing-notes` says how many). If any card is still unanswered, clicking it
-first shows an inline confirm (`"<K> unanswered will be reported as skipped."`,
+first shows an inline confirm (`"<K> unanswered will stay in the file for later."`,
 extended with `including B that blocks launch: "<question>"` for unanswered
 `blocks` cards, up to 3 questions then `and N more`, plus **Send anyway**), and a fully answered deck sends at
 once. A card removed from the file is listed under "Removed" and counts as
@@ -3951,7 +3953,7 @@ Send flushes the tab's save queue, then posts the complete answer map built from
 window's copy of the file (see `/decisions/send`); a note still being typed goes out with
 its verdict. While a send runs the whole deck is frozen (keys, rows, progress, Send, Back,
 Prev/Decide later/Next, note field), and a failure toasts `Couldn't send: <error>`, keeps the deck
-open and unfreezes it. A successful send toasts `"Sent N decisions, K skipped"`, closes
+open and unfreezes it. A successful send toasts `"Sent N decisions, K left for later"`, closes
 the deck if the sent deck is the one currently shown, and compacts the sent markers into
 ordinary threads (see `decided` in the comment format), which takes the pending deck off
 the banner. A sent decision then renders as a standard `ThreadCard` tagged `Decision · sent
@@ -3960,8 +3962,8 @@ appears (rail, popover, mermaid thread panel, via `ThreadOrDecisionCard`):
 the question, **Your answer** (the option label, `Own answer`, `Ask before deciding`, or `Not
 answered`), the note, the agent's replies, and a status line. The status reads
 `Waiting for you to send` with **Open decision** while the deck is pending,
-`Sent to <agent> · <time>` for a legacy `decision.sentAt` marker, and `Not sent,
-review ended` for a deck that ended any other way, with **Resume critique**
+`Sent to <agent> · <time>` for a legacy `decision.sentAt` marker, and `Not sent` for a
+deck that ended any other way or a card skipped in a sent deck, with **Resume critique**
 (`data-decision-resume`) while that record is unresolved. Resolve and Delete appear
 only once the deck is no longer pending.
 
@@ -4504,7 +4506,7 @@ From `src/lib/agent-prompts.ts`:
 
 - `buildAddressCommentsPrompt(options)` — generate LLM prompt for addressing review comments
 - `sendableComments(comments)` — the reviewer's own open comments: the banner's Send set and the badge count
-- `handoffComments(comments, liveSessionIds?, reviewer?)` — what the Hand off button sends: the sendable comments plus open agent threads the reviewer replied to last, from reviews no longer open. `reviewer` is the reader's author name, consulted only for a reply written before the `agent` stamp; without it (the eval adapters) such a reply never counts
+- `handoffComments(comments, liveSessionIds?, reviewer?, hold?)` — what the Hand off button sends: the sendable comments plus open agent threads the reviewer replied to last, from reviews no longer open. `hold` (`HandoffHold`: open reviews' sent ids and reply keys, and `deckSince`, when the file's live deck was posted) leaves out the reader's comments an open review already carries. `reviewer` is the reader's author name, consulted only for a reply written before the `agent` stamp; without it (the eval adapters) such a reply never counts
 
   A scoped prompt (`commentIds`) tells the agent to leave other markers alone
   except for their `anchor` and context fields, which it must still keep valid
