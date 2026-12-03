@@ -99,19 +99,50 @@ test.describe('Desktop shell chrome: traffic lights and the top rows', () => {
     expect(plain).toBeCloseTo(expectedCenter(1.25), 0);
   });
 
+  async function top(page: Page, selector: string): Promise<number> {
+    const box = await page.locator(selector).first().boundingBox();
+    if (!box) throw new Error(`${selector} not laid out`);
+    return box.y;
+  }
+
   for (const zoom of [0.8, 1.25, 2]) {
-    test(`at ${zoom * 100}% the collapsed rail's icons start below the lights`, async ({
+    test(`at ${zoom * 100}% the collapsed rail starts below the lights, level with the page`, async ({
       page,
     }) => {
       await openAsMacApp(page, zoom);
       await page.keyboard.press(withMod('b'));
-      const firstIcon = page.locator('[data-sidebar-rail] button').first();
-      await expect(firstIcon).toBeVisible();
-      const box = await firstIcon.boundingBox();
-      // The lights' bottom plus a gap, in CSS px (LIGHTS_BOTTOM_PT / zoom).
-      expect(box!.y).toBeGreaterThanOrEqual(43 / zoom - 1);
+      await expect(page.locator('[data-sidebar-rail]')).toBeVisible();
+      // The whole rail, not just its icons, clears the lights' bottom
+      // (LIGHTS_BOTTOM_PT / zoom in CSS px), so they sit on the bare frame.
+      const railTop = await top(page, '[data-sidebar-rail]');
+      expect(railTop).toBeGreaterThanOrEqual(43 / zoom);
+      await expect
+        .poll(async () => (await top(page, '[data-doc-page-surface]')) - railTop)
+        .toBeCloseTo(0, 0);
     });
   }
+
+  test('the collapsed rail follows the page down when the tab strip wraps', async ({ page }) => {
+    await page.setViewportSize({ width: 560, height: 700 });
+    await openAsMacApp(page, 1.25);
+    await page.keyboard.press(withMod('b'));
+    await expect(page.locator('[data-sidebar-rail]')).toBeVisible();
+    await expect(page.locator('[data-doc-strip][data-wrapped]')).toHaveCount(1);
+    await expect
+      .poll(
+        async () =>
+          (await top(page, '[data-doc-page-surface]')) - (await top(page, '[data-sidebar-rail]')),
+      )
+      .toBeCloseTo(0, 0);
+  });
+
+  test('without the shell the collapsed rail keeps the full height', async ({ page }) => {
+    await page.goto(`/?file=${FIXTURE}`);
+    await page.locator('.prose').waitFor({ timeout: 10_000 });
+    await page.keyboard.press(withMod('b'));
+    await expect(page.locator('[data-sidebar-rail]')).toBeVisible();
+    await expect.poll(() => top(page, '[data-sidebar-rail]')).toBeCloseTo(8, 0);
+  });
 });
 
 test.describe('Desktop shell chrome: the page corner beside the first tab', () => {

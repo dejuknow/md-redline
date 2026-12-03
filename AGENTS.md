@@ -3621,7 +3621,17 @@ Keep them when restyling or refactoring:
 - `--window-inset-top`: a CSS variable a desktop shell sets when its window
   controls sit over the collapsed rail's top; the rail's top padding adds it,
   pushing its icons below the controls. (There is no `data-sidebar-logo` any
-  more: the rail has no logo.)
+  more: the rail has no logo.) The macOS shell no longer sets it; it uses
+  `--window-rail-top` instead.
+- `--window-rail-top`: a CSS variable a desktop shell sets on `data-app-root`
+  to start the whole collapsed rail that far down, so its window controls sit
+  on the bare frame instead of the rail's corner. Collapsing drops the rail at
+  once; opening the sidebar raises the panel only after it has widened (100ms
+  delay, 150ms slide). The open panel ignores it.
+- `--doc-strip-height`: published by `DocStrip` on `data-app-root`, the tab
+  strip's rendered height (one row, or more once it wraps). The macOS shell
+  sets `--window-rail-top` to it, which lines the collapsed rail up with the
+  page's top edge.
 - `window.__mdrOpenTarget({ file } | { files } | { dir } | { review })`: set
   by `App.tsx` while mounted, for opens that arrive while the page is loaded.
   A file opens as a tab on top of the open ones (the explorer moves to its
@@ -4436,8 +4446,11 @@ nothing builds or tests it there yet.
   below a gutter, so the lights sit in their upper half (about 4pt above
   center at 150%, 13pt at 200%). The insets are computed from the gutter.
   It also sets the
-  app's `--window-inset-left` / `--window-inset-top` hooks for the open
-  sidebar, the collapsed rail plus tab strip, and focus mode, drops them in
+  app's `--window-inset-left` hook for the open sidebar, the tab strip beside
+  the collapsed rail, and focus mode, and `--window-rail-top` (from
+  `--doc-strip-height`) so the collapsed rail starts level with the page,
+  below the lights. While the sidebar opens, the strip keeps its inset for
+  100ms, until the widening panel has pushed it past the lights. It drops them in
   native full screen, and makes the top 44px drag the window (double-click
   zooms) outside interactive elements. The `window-drag` capability grants the
   loopback UI only start-dragging and toggle-maximize.

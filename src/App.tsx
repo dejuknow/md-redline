@@ -5125,8 +5125,21 @@ export default function App() {
             <div
               className={`relative rounded-[10px] outline outline-1 outline-border -outline-offset-1 bg-surface-secondary shrink-0 overflow-hidden ${
                 explorerVisible ? '' : 'mr-2'
-              } ${isDragging ? '' : 'transition-[width] duration-200 ease-in-out'}`}
-              style={{ width: explorerVisible ? explorerWidth : 40 }}
+              }`}
+              style={{
+                width: explorerVisible ? explorerWidth : 40,
+                // A desktop shell whose window controls sit over this corner
+                // sets --window-rail-top to start the collapsed rail lower,
+                // level with the page. Collapsing drops it at once, before
+                // the width shrinks under the controls; opening raises it
+                // only once the panel is wide enough to hold them.
+                marginTop: explorerVisible ? 0 : 'var(--window-rail-top, 0px)',
+                transition: isDragging
+                  ? undefined
+                  : explorerVisible
+                    ? 'width 200ms ease-in-out, margin-top 150ms ease-out 100ms'
+                    : 'width 200ms ease-in-out',
+              }}
             >
               {/* Expanded panel. Fixed width so its content clips during the
                   width animation instead of reflowing. Mounted only while
@@ -5299,7 +5312,9 @@ export default function App() {
                   // first icon sits on the 34px row the panel's Explorer and
                   // Outline switch (and the strip's top row) share, and no logo. A desktop
                   // shell whose window controls sit over this corner sets
-                  // --window-inset-top to push the icons below them.
+                  // --window-inset-top to push the icons below them, or
+                  // --window-rail-top (on the container above) to start the
+                  // whole rail below them.
                   style={{ paddingTop: 'calc(var(--window-inset-top, 0px) + 5px)' }}
                 >
                   <IconButton

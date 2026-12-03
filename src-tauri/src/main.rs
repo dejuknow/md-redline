@@ -157,8 +157,9 @@ const EXTERNAL_LINK_SCRIPT: &str = r#"(function () {
 /// - marks the page `data-shell="mac"` and sets the app's documented
 ///   `--window-inset-left` / `--window-inset-top` hooks (AGENTS.md, "Desktop
 ///   shell hooks") on whichever row sits under the traffic lights: the
-///   sidebar's top row when it is open, the collapsed rail plus the tab strip
-///   when it is collapsed, the tab strip alone in focus mode;
+///   sidebar's top row when it is open, the tab strip when the sidebar is
+///   collapsed (the rail then starts below the lights, level with the page,
+///   through `--window-rail-top`) or hidden in focus mode;
 /// - drops the insets in native full screen, where macOS hides the lights;
 /// - makes the top 44px strip drag the window (double-click zooms), skipping
 ///   anything interactive. Geometry instead of `data-tauri-drag-region`
@@ -198,14 +199,20 @@ const SHELL_CHROME_SCRIPT: &str = r#"(function () {
   var on = 'html[data-shell="mac"]:not([data-fullscreen]) ';
   var css = [
     // The page's gutter around its panels (see GUTTER_PT above).
-    on + '[data-app-root] { --window-gutter: var(--mdr-gutter); --window-gutter-top: var(--mdr-gutter-top); }',
+    // The collapsed rail starts level with the page, below the tab strip
+    // (the app publishes its height, however many rows it wraps to), so the
+    // lights sit on the bare frame instead of straddling the rail's corner.
+    // The strip's bottom clears the lights at every zoom (44.9pt at 80%, the
+    // tightest, against their 43pt bottom).
+    on + '[data-app-root] { --window-gutter: var(--mdr-gutter); --window-gutter-top: var(--mdr-gutter-top); --window-rail-top: var(--doc-strip-height, 34px); }',
     // Sidebar open: its top row starts at the gutter and pads 4px past the inset.
     on + '[data-sidebar-top] { --window-inset-left: calc(var(--mdr-lights-r) - var(--mdr-gutter) - 4px); }',
-    // Sidebar collapsed: the rail's icons drop below the lights (rail top at
-    // the top gutter, plus its own 5px), and the tab strip (48px past the
-    // gutter: the 40px rail and its 8px gap) clears them.
-    on + '[data-sidebar-rail] { --window-inset-top: max(0px, calc(var(--mdr-lights-b) - var(--mdr-gutter-top) - 5px)); }',
+    // Sidebar collapsed: the tab strip (48px past the gutter: the 40px rail
+    // and its 8px gap) clears the lights.
     on + '[data-app-root]:has([data-sidebar-rail]) [data-doc-strip] { --window-inset-left: max(0px, calc(var(--mdr-lights-r) - var(--mdr-gutter) - 48px)); }',
+    // Sidebar opening: the strip keeps that inset until the widening panel
+    // has pushed it past the lights (the panel's width animates for 200ms).
+    on + '[data-app-root]:has([data-sidebar-panel]) [data-doc-strip] { transition: padding-left 0s 100ms; }',
     // No sidebar (focus mode): the tab strip starts at the gutter.
     on + '[data-app-root]:not(:has([data-sidebar-rail], [data-sidebar-panel])) [data-doc-strip] { --window-inset-left: calc(var(--mdr-lights-r) - var(--mdr-gutter)); }'
   ].join('\n');

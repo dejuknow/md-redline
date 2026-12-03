@@ -183,15 +183,29 @@ export function DocStrip({
           tabsRow.getBoundingClientRect().top > controls.getBoundingClientRect().top + 1,
       );
     };
-    measure();
+    // Publishes the strip's height on the app root as --doc-strip-height, so a
+    // desktop shell can line the collapsed rail up with the page's top edge
+    // however many rows the strip has wrapped to.
+    const appRoot = root.closest<HTMLElement>('[data-app-root]');
+    const publishHeight = () => {
+      appRoot?.style.setProperty('--doc-strip-height', `${root.getBoundingClientRect().height}px`);
+    };
+    const update = () => {
+      measure();
+      publishHeight();
+    };
+    update();
     // The rows too: the controls can move onto or off the tabs' row at the
     // same total height (when they had wrapped their own buttons), which
     // resizes the rows but not the strip.
-    const observer = new ResizeObserver(measure);
+    const observer = new ResizeObserver(update);
     observer.observe(root);
     if (tabsRowRef.current) observer.observe(tabsRowRef.current);
     if (controlsRef.current) observer.observe(controlsRef.current);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      appRoot?.style.removeProperty('--doc-strip-height');
+    };
   }, [showControls]);
 
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
