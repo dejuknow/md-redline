@@ -173,7 +173,16 @@ export function DocStrip({
   const [wrapped, setWrapped] = useState(false);
   useLayoutEffect(() => {
     const root = rootRef.current;
-    if (!root || typeof ResizeObserver === 'undefined') return;
+    if (!root) return;
+    // Publishes the strip's height on the app root as --doc-strip-height, so a
+    // desktop shell can line the collapsed rail up with the page's top edge
+    // however many rows the strip has wrapped to.
+    const appRoot = root.closest<HTMLElement>('[data-app-root]');
+    const publishHeight = () => {
+      appRoot?.style.setProperty('--doc-strip-height', `${root.getBoundingClientRect().height}px`);
+    };
+    publishHeight();
+    if (typeof ResizeObserver === 'undefined') return;
     const measure = () => {
       const tabsRow = tabsRowRef.current;
       const controls = controlsRef.current;
@@ -182,13 +191,6 @@ export function DocStrip({
           !!controls &&
           tabsRow.getBoundingClientRect().top > controls.getBoundingClientRect().top + 1,
       );
-    };
-    // Publishes the strip's height on the app root as --doc-strip-height, so a
-    // desktop shell can line the collapsed rail up with the page's top edge
-    // however many rows the strip has wrapped to.
-    const appRoot = root.closest<HTMLElement>('[data-app-root]');
-    const publishHeight = () => {
-      appRoot?.style.setProperty('--doc-strip-height', `${root.getBoundingClientRect().height}px`);
     };
     const update = () => {
       measure();

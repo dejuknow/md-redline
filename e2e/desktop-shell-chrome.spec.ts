@@ -136,6 +136,33 @@ test.describe('Desktop shell chrome: traffic lights and the top rows', () => {
       .toBeCloseTo(0, 0);
   });
 
+  test('only an open from the rail marks the sidebar as opening', async ({ page }) => {
+    await openAsMacApp(page, 1.25);
+    const opening = page.locator('[data-sidebar-opening]');
+    // Rail to panel: marked while the width animates, then cleared.
+    await page.keyboard.press(withMod('b'));
+    await expect(page.locator('[data-sidebar-rail]')).toBeVisible();
+    await page.keyboard.press(withMod('b'));
+    await expect(opening).toHaveCount(1);
+    await expect(opening).toHaveCount(0);
+    // Leaving focus mode brings the panel back at full width, unanimated.
+    await page.keyboard.press(withMod('.'));
+    await expect(page.locator('[data-focus-chip]')).toBeVisible();
+    await page.evaluate(() => {
+      (window as unknown as { __opened: boolean }).__opened = false;
+      new MutationObserver(() => {
+        if (document.querySelector('[data-sidebar-opening]'))
+          (window as unknown as { __opened: boolean }).__opened = true;
+      }).observe(document.body, { subtree: true, childList: true, attributes: true });
+    });
+    await page.keyboard.press(withMod('.'));
+    await expect(page.locator('[data-sidebar-panel]')).toBeVisible();
+    await page.waitForTimeout(500);
+    expect(await page.evaluate(() => (window as unknown as { __opened: boolean }).__opened)).toBe(
+      false,
+    );
+  });
+
   test('without the shell the collapsed rail keeps the full height', async ({ page }) => {
     await page.goto(`/?file=${FIXTURE}`);
     await page.locator('.prose').waitFor({ timeout: 10_000 });

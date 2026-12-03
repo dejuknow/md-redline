@@ -155,7 +155,7 @@ const EXTERNAL_LINK_SCRIPT: &str = r#"(function () {
 /// chrome from outside. The native title bar is gone (TitleBarStyle::Overlay),
 /// so this script:
 /// - marks the page `data-shell="mac"` and sets the app's documented
-///   `--window-inset-left` / `--window-inset-top` hooks (AGENTS.md, "Desktop
+///   `--window-inset-left` / `--window-rail-top` hooks (AGENTS.md, "Desktop
 ///   shell hooks") on whichever row sits under the traffic lights: the
 ///   sidebar's top row when it is open, the tab strip when the sidebar is
 ///   collapsed (the rail then starts below the lights, level with the page,
@@ -210,9 +210,12 @@ const SHELL_CHROME_SCRIPT: &str = r#"(function () {
     // Sidebar collapsed: the tab strip (48px past the gutter: the 40px rail
     // and its 8px gap) clears the lights.
     on + '[data-app-root]:has([data-sidebar-rail]) [data-doc-strip] { --window-inset-left: max(0px, calc(var(--mdr-lights-r) - var(--mdr-gutter) - 48px)); }',
-    // Sidebar opening: the strip keeps that inset until the widening panel
-    // has pushed it past the lights (the panel's width animates for 200ms).
-    on + '[data-app-root]:has([data-sidebar-panel]) [data-doc-strip] { transition: padding-left 0s 100ms; }',
+    // Sidebar opening from the rail: the strip keeps that inset until the
+    // widening panel (200ms) has pushed it past the lights, 150ms in at the
+    // narrowest panel and smallest zoom. A wrapped strip's tabs undo the inset
+    // with a negative margin (DocStrip), which waits with it.
+    on + '[data-app-root]:has([data-sidebar-opening]) [data-doc-strip] { transition: padding-left 0s 150ms; }',
+    on + '[data-app-root]:has([data-sidebar-opening]) [data-strip-tabs] > * { transition: margin-left 0s 150ms; }',
     // No sidebar (focus mode): the tab strip starts at the gutter.
     on + '[data-app-root]:not(:has([data-sidebar-rail], [data-sidebar-panel])) [data-doc-strip] { --window-inset-left: calc(var(--mdr-lights-r) - var(--mdr-gutter)); }'
   ].join('\n');

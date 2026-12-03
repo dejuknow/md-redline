@@ -3626,8 +3626,13 @@ Keep them when restyling or refactoring:
 - `--window-rail-top`: a CSS variable a desktop shell sets on `data-app-root`
   to start the whole collapsed rail that far down, so its window controls sit
   on the bare frame instead of the rail's corner. Collapsing drops the rail at
-  once; opening the sidebar raises the panel only after it has widened (100ms
-  delay, 150ms slide). The open panel ignores it.
+  once; opening the sidebar starts raising the panel 150ms into its 200ms
+  widening (a 120ms slide), when even the narrowest panel holds the controls
+  at the smallest zoom. The open panel ignores it.
+- `data-sidebar-opening`: on the sidebar container for 400ms after the
+  collapsed rail opens into the panel (not when leaving focus mode, which
+  restores the panel at full width with no animation). The macOS shell keys
+  the tab strip's delayed inset on it.
 - `--doc-strip-height`: published by `DocStrip` on `data-app-root`, the tab
   strip's rendered height (one row, or more once it wraps). The macOS shell
   sets `--window-rail-top` to it, which lines the collapsed rail up with the
@@ -4449,8 +4454,9 @@ nothing builds or tests it there yet.
   app's `--window-inset-left` hook for the open sidebar, the tab strip beside
   the collapsed rail, and focus mode, and `--window-rail-top` (from
   `--doc-strip-height`) so the collapsed rail starts level with the page,
-  below the lights. While the sidebar opens, the strip keeps its inset for
-  100ms, until the widening panel has pushed it past the lights. It drops them in
+  below the lights. While the sidebar opens from the rail
+  (`data-sidebar-opening`), the strip keeps its inset for 150ms, until the
+  widening panel has pushed it past the lights. It drops them in
   native full screen, and makes the top 44px drag the window (double-click
   zooms) outside interactive elements. The `window-drag` capability grants the
   loopback UI only start-dragging and toggle-maximize.

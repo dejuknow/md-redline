@@ -635,6 +635,29 @@ export default function App() {
   } = usePaneLayout();
 
   const [focusMode, setFocusMode] = useState(false);
+  // True from the render where the collapsed rail opens into the panel until
+  // its width animation is over. Leaving focus mode restores an open panel at
+  // full width with no animation, so that does not count. A desktop shell
+  // keys timings on it (data-sidebar-opening).
+  const [sidebarOpening, setSidebarOpening] = useState(false);
+  const [prevSidebarLayout, setPrevSidebarLayout] = useState({ explorerVisible, focusMode });
+  if (
+    prevSidebarLayout.explorerVisible !== explorerVisible ||
+    prevSidebarLayout.focusMode !== focusMode
+  ) {
+    setPrevSidebarLayout({ explorerVisible, focusMode });
+    setSidebarOpening(
+      explorerVisible &&
+        !prevSidebarLayout.explorerVisible &&
+        !focusMode &&
+        !prevSidebarLayout.focusMode,
+    );
+  }
+  useEffect(() => {
+    if (!sidebarOpening) return;
+    const timer = window.setTimeout(() => setSidebarOpening(false), 400);
+    return () => window.clearTimeout(timer);
+  }, [sidebarOpening]);
   const focusSnapshotRef = useRef<{ explorerVisible: boolean; sidebarVisible: boolean } | null>(
     null,
   );
@@ -5126,18 +5149,20 @@ export default function App() {
               className={`relative rounded-[10px] outline outline-1 outline-border -outline-offset-1 bg-surface-secondary shrink-0 overflow-hidden ${
                 explorerVisible ? '' : 'mr-2'
               }`}
+              data-sidebar-opening={sidebarOpening || undefined}
               style={{
                 width: explorerVisible ? explorerWidth : 40,
                 // A desktop shell whose window controls sit over this corner
                 // sets --window-rail-top to start the collapsed rail lower,
                 // level with the page. Collapsing drops it at once, before
                 // the width shrinks under the controls; opening raises it
-                // only once the panel is wide enough to hold them.
+                // 150ms into the 200ms widening, when even the narrowest
+                // panel holds them at the smallest zoom.
                 marginTop: explorerVisible ? 0 : 'var(--window-rail-top, 0px)',
                 transition: isDragging
                   ? undefined
                   : explorerVisible
-                    ? 'width 200ms ease-in-out, margin-top 150ms ease-out 100ms'
+                    ? 'width 200ms ease-in-out, margin-top 120ms ease-out 150ms'
                     : 'width 200ms ease-in-out',
               }}
             >
