@@ -116,7 +116,11 @@ export function HandOffButton({
             disabled
             title="Add comments first to hand off to an agent"
             data-testid="handoff-button"
-            className={`h-6 grid items-center ${joined ? 'rounded-r-md' : 'rounded-md'} ring-1 ring-inset ring-border text-content-muted opacity-40 cursor-not-allowed`}
+            // Joined to Critique, only the label fades: the outline stays whole so
+            // the pair still reads as one control, not a half-lit one.
+            className={`h-6 grid items-center ring-1 ring-inset ring-border text-content-muted cursor-not-allowed ${
+              joined ? 'rounded-r-md' : 'rounded-md opacity-40'
+            }`}
           >
             {/* An invisible copy of the enabled button (a count of 1, plus the
                 chevron when another tab already has comments) sets the width,
@@ -134,7 +138,9 @@ export function HandOffButton({
               </span>
               {hasOtherFiles && <span className={CHEVRON_CLASS}>{chevronIcon}</span>}
             </span>
-            <span className="col-start-1 row-start-1 justify-self-center flex items-center gap-1.5 text-[13px] font-medium whitespace-nowrap">
+            <span
+              className={`col-start-1 row-start-1 justify-self-center flex items-center gap-1.5 text-[13px] font-medium whitespace-nowrap ${joined ? 'opacity-40' : ''}`}
+            >
               <span className="block w-3.5 h-3.5 shrink-0">{handOffIcon}</span>
               <span>Hand off</span>
             </span>

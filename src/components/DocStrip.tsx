@@ -507,9 +507,11 @@ export function DocStrip({
               {comments}
               {/* Critique and Hand off are one joined group, apart from the
               comments button: the two ways to give the document to your
-              agent. Both carry their word. Critique is the tinted half and
-              Hand off the filled one, so Hand off leads once there are
-              comments to send, and Critique leads while Hand off is faded. */}
+              agent. Both carry their word, inside one plain outline like the
+              comments button's. Critique's word is crimson and Hand off fills
+              in crimson, so Hand off leads once there are comments to send,
+              and Critique leads while Hand off is faded. No tint on Critique:
+              a tinted half beside a faded one reads as a toggle, not a pair. */}
               <div className="ml-1 flex items-center">
                 {onCritique && (
                   <Tooltip text={critiqueTitle}>
@@ -518,7 +520,7 @@ export function DocStrip({
                       data-triage-button
                       title={critiqueTitle}
                       onClick={onCritique}
-                      className={`h-6 flex items-center gap-1.5 pl-2 pr-2.5 border border-primary-border bg-primary-bg text-[13px] font-medium whitespace-nowrap text-primary-text transition-colors hover:bg-primary-bg-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
+                      className={`h-6 flex items-center gap-1.5 pl-2 pr-2.5 border border-border text-[13px] font-medium whitespace-nowrap text-primary-text transition-colors hover:bg-tint focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
                         handOff ? 'rounded-l-md border-r-0' : 'rounded-md'
                       }`}
                     >
