@@ -895,7 +895,13 @@ still match the ask. A question that reopened a resolved thread records the old 
 (`reopenedFrom`, persisted with the ask and with a restore's closed questions); ended with no
 reader reply after it, the thread is resolved again. The save that answers such a question
 returns the mtime of the save itself, not of the hand-back write after it, so an editor save
-queued on the old text gets a 409 rather than undoing the hand-back. The same release runs when the ask is answered through the inline-reply
+queued on the old text gets a 409 rather than undoing the hand-back. Every server-side rewrite
+(`transformFile`) also moves the file's mtime past the conflict check's 1 ms same-version window
+(`ensureMtimeMoved` in `server/mtime-step.ts`), so a hand-back landing in the same millisecond as
+the save still reads as a newer version. The read-time stranded-marker sweep skips a thread with a
+live question on it, so an older ask a restore closed there never clears a newer question's flag.
+While a close is held (a deck being sent), a conditional close (silence, heartbeat expiry) is
+re-checked at replay and is replaced by any explicit close that follows, such as End review. The same release runs when the ask is answered through the inline-reply
 sweep, whether from `PUT /api/file` or the restore sweep. A failed registration
 removes the appended reply and restores the marker's previous flags and status.
 The inline-reply sweep also runs once right after registration and on restore, so

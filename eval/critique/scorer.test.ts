@@ -215,6 +215,21 @@ describe('scoreCritique', () => {
     expect(noJudge.deterministic).toBe(40);
     expect(noJudge.total).toBeNull();
   });
+  it('gives no abstention credit when the agent failed before posting', () => {
+    const settled: CritiqueExpected = { planted: [], traps: [], cardCount: { min: 0, max: 3 } };
+    for (const judge of [{ cards: [] }, null]) {
+      const r = scoreCritique({
+        caseName: 'c',
+        doc: DOC,
+        expected: settled,
+        calls: [],
+        judge,
+        agentFailed: true,
+      });
+      expect(r.deterministic).toBe(0);
+      expect(r.total ?? 0).toBe(0);
+    }
+  });
   it('still scores zero for posting nothing when the case needs cards', () => {
     const r = scoreCritique({
       caseName: 'c',

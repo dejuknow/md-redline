@@ -92,7 +92,14 @@ async function runOnce(
       }
     }
 
-    const result = scoreCritique({ caseName: c.name, doc, expected, calls: capture.calls, judge });
+    const result = scoreCritique({
+      caseName: c.name,
+      doc,
+      expected,
+      calls: capture.calls,
+      judge,
+      agentFailed: agentError !== undefined,
+    });
     if (judgeError) {
       // The judged 60% is unknown, so the case fails rather than reporting a
       // deterministic-only number as if it were the full score.

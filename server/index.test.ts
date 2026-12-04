@@ -6667,6 +6667,39 @@ describe('review sessions restored after the trusted folders shrank (#255)', () 
       }
       again.reviewSessions.dispose();
     });
+
+    it('reading the file keeps the flag of a new question asked on the closed thread', async () => {
+      const { saved, again, sessionId, outside } = await retrusted();
+      again.reviewSessions.restoreState(saved, { now: new Date(), savedAt: Date.now() });
+      const add = await again.app.request(`/api/review-sessions/${sessionId}/files`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ filePaths: [outside] }),
+      });
+      expect(add.status).toBe(200);
+      const closed = parseComments(await readFile(outside, 'utf8')).comments.find(
+        (c) => c.expectsReply === true,
+      )!;
+      // The agent asks again on that very thread.
+      const ask = await again.app.request(`/api/review-sessions/${sessionId}/agent-comments`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          questions: [{ filePath: outside, commentId: closed.id, text: 'again?' }],
+        }),
+      });
+      expect(ask.status).toBe(201);
+      const res = await again.app.request(`/api/file?path=${encodeURIComponent(outside)}`);
+      expect(res.status).toBe(200);
+      const { content } = (await res.json()) as { content: string };
+      const marker = parseComments(content).comments.find((c) => c.id === closed.id)!;
+      expect(marker.expectsReply).toBe(true);
+      expect(
+        parseComments(await readFile(outside, 'utf8')).comments.find((c) => c.id === closed.id)!
+          .expectsReply,
+      ).toBe(true);
+      again.reviewSessions.dispose();
+    });
   });
 
   describe('a session that still names an untrusted file never reads or writes it', () => {

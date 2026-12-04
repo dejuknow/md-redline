@@ -2182,6 +2182,39 @@ describe('sending a deck', () => {
     expect(store.getSession(s.id)?.status).toBe('open');
   });
 
+  it('an End review after a held heartbeat expiry still ends the session once the hold lifts', async () => {
+    vi.useFakeTimers();
+    const { s, askId, waiter } = deck();
+    store.beginSend(s.id, askId);
+    vi.advanceTimersByTime(31 * 60_000);
+    store.startSweep(1000);
+    vi.advanceTimersByTime(1000);
+    expect(store.getDeferredClose(s.id)).toBe('browser_disconnected');
+    // The tab came back, and the reader ended the review during the hold.
+    store.heartbeat(s.id);
+    store.abort(s.id, 'user_cancelled');
+    expect(store.getDeferredClose(s.id)).toBe('user_cancelled');
+    store.recordSendResult(askId, record());
+    store.settleSend(askId);
+    await expect(waiter).resolves.toMatchObject({ status: 'decided' });
+    expect(store.getSession(s.id)?.status).toBe('aborted');
+    expect(store.getTerminalReason(s.id)).toBe('user_cancelled');
+  });
+
+  it('a heartbeat expiry never replaces an explicit close already waiting on the hold', () => {
+    vi.useFakeTimers();
+    const { s, askId } = deck();
+    store.beginSend(s.id, askId);
+    store.abort(s.id, 'browser_disconnected');
+    vi.advanceTimersByTime(31 * 60_000);
+    store.startSweep(1000);
+    vi.advanceTimersByTime(1000);
+    store.heartbeat(s.id);
+    store.recordSendResult(askId, record());
+    store.settleSend(askId);
+    expect(store.getSession(s.id)?.status).toBe('aborted');
+  });
+
   it('cancelSend returns the ask to pending, then runs a deferred close as no_reply', async () => {
     const { s, askId, waiter } = deck();
     store.beginSend(s.id, askId);

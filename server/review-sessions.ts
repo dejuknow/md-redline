@@ -560,7 +560,12 @@ export class ReviewSessionStore {
     string,
     {
       holds: number;
-      queued: { reason: NonNullable<SessionTerminalReason>; run: () => unknown } | null;
+      queued: {
+        reason: NonNullable<SessionTerminalReason>;
+        run: () => unknown;
+        /** Re-checked at replay and possibly dropped (silence, heartbeat expiry). */
+        conditional: boolean;
+      } | null;
     }
   >();
   private sweepHandle: ReturnType<typeof setInterval> | null = null;
@@ -1483,12 +1488,15 @@ export class ReviewSessionStore {
     sessionId: string,
     reason: NonNullable<SessionTerminalReason>,
     run: () => unknown,
+    conditional = reason === 'agent_silent',
   ): boolean {
     const entry = this.closeHolds.get(sessionId);
     if (!entry || entry.holds === 0) return false;
-    // The first close wins, except a silence close: it is checked again at
-    // replay and may be dropped, so a real close that follows it takes its place.
-    if (!entry.queued || entry.queued.reason === 'agent_silent') entry.queued = { reason, run };
+    // The first close wins, except a conditional one (silence, heartbeat
+    // expiry): it is checked again at replay and may be dropped, so a close
+    // that follows it takes its place. An explicit close, End review or a
+    // closed tab, is never replaced by a conditional one.
+    if (!entry.queued || entry.queued.conditional) entry.queued = { reason, run, conditional };
     return true;
   }
 
@@ -1891,13 +1899,21 @@ export class ReviewSessionStore {
       if (s.status === 'open') {
         if (s.lastHeartbeatAt.getTime() < heartbeatCutoff) {
           if (
-            this.deferClose(id, 'browser_disconnected', () => {
-              // The tab may have come back while the close was held.
-              const current = this.sessions.get(id);
-              if (current && current.lastHeartbeatAt.getTime() >= Date.now() - HEARTBEAT_TIMEOUT_MS)
-                return;
-              this.abort(id, 'browser_disconnected');
-            })
+            this.deferClose(
+              id,
+              'browser_disconnected',
+              () => {
+                // The tab may have come back while the close was held.
+                const current = this.sessions.get(id);
+                if (
+                  current &&
+                  current.lastHeartbeatAt.getTime() >= Date.now() - HEARTBEAT_TIMEOUT_MS
+                )
+                  return;
+                this.abort(id, 'browser_disconnected');
+              },
+              true,
+            )
           )
             continue;
           const aborted = this.abortAsks(id, 'browser_disconnected');

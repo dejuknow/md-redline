@@ -3,6 +3,7 @@ import { cors } from 'hono/cors';
 import { bodyLimit } from 'hono/body-limit';
 import { serve } from '@hono/node-server';
 import { readFile, readdir, stat, lstat, realpath, open, unlink } from 'fs/promises';
+import { ensureMtimeMoved } from './mtime-step';
 import { promises as fsPromises } from 'fs';
 import { statSync, realpathSync, readFileSync, unlinkSync } from 'fs';
 import { join, extname, resolve, dirname, basename, isAbsolute } from 'path';
@@ -755,11 +756,15 @@ export function createAppFull(options: CreateAppOptions = {}) {
    * (#273): the server could not write the file at the time, and the agent
    * already has its answer.
    */
-  function isStrandedAskMarker(sessionId: unknown, commentId: unknown): boolean {
+  function isStrandedAskMarker(filePath: string, sessionId: unknown, commentId: unknown): boolean {
     const session =
       typeof sessionId === 'string' ? reviewSessions.getSession(sessionId) : undefined;
     if (!session || session.status !== 'open') return true;
-    return typeof commentId === 'string' && reviewSessions.isQuestionClosed(session.id, commentId);
+    if (typeof commentId !== 'string') return false;
+    // A newer question on the same thread is live: its flag is its own, even
+    // when a restore closed an older ask there.
+    if (reviewSessions.isThreadAsked(filePath, commentId)) return false;
+    return reviewSessions.isQuestionClosed(session.id, commentId);
   }
 
   function sweepStrandedAskMarkers(
@@ -771,7 +776,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
       const { comments } = parseComments(content);
       for (const cm of comments) {
         if (cm.expectsReply !== true) continue;
-        if (isStrandedAskMarker(cm.sessionId, cm.id)) {
+        if (isStrandedAskMarker(resolved, cm.sessionId, cm.id)) {
           foundStranded = true;
           break;
         }
@@ -800,7 +805,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
       const current = await readVersion();
       const updated = transformCommentMarkers(current.content, (cm) => {
         if (!cm?.expectsReply) return { type: 'keep' };
-        if (!isStrandedAskMarker(cm.sessionId, cm.id)) return { type: 'keep' };
+        if (!isStrandedAskMarker(resolved, cm.sessionId, cm.id)) return { type: 'keep' };
         const cleared = { ...cm };
         delete cleared.expectsReply;
         return { type: 'replace', comment: cleared };
@@ -832,6 +837,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
   ) => {
     const real = await checkSessionFile(resolved);
     return withFileLock(real, async () => {
+      const beforeMs = (await stat(real)).mtimeMs;
       const original = await fsPromises.readFile(real, 'utf8');
       let updated: string | null;
       try {
@@ -842,6 +848,8 @@ export function createAppFull(options: CreateAppOptions = {}) {
       }
       if (updated !== null && updated !== original) {
         await atomicWriteFile(real, updated);
+        // An editor holding the version before must see this one as newer.
+        await ensureMtimeMoved(real, beforeMs);
       }
       return { original, updated };
     });

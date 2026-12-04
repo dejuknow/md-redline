@@ -1019,6 +1019,33 @@ describe('a save that answers a follow-up', () => {
   });
 });
 
+describe('a save that answers a follow-up, with the hand-back right behind it', () => {
+  it('still gives the hand-back a distinct version, so the queued save conflicts', async () => {
+    const s = await sentDeck();
+    const other = await s.createSession('second-agent');
+    await s.app.request(`/api/review-sessions/${s.sessionId}/agent-done`, json({}));
+    await s.drainFileLock();
+    expect((await s.askOn(s.discussId, other)).status).toBe(201);
+    // No spacing: the two writes can land within the same millisecond.
+    const content = addReply(await readFile(s.filePath, 'utf8'), s.discussId, 'Ship it', 'Dennis');
+    const res = await s.app.request('/api/file', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ path: s.filePath, content }),
+    });
+    expect(res.status).toBe(200);
+    const { mtime } = (await res.json()) as { mtime: number };
+    expect(Math.abs((await stat(s.filePath)).mtimeMs - mtime)).toBeGreaterThan(1);
+    const next = await s.app.request('/api/file', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ path: s.filePath, content, expectedMtime: mtime }),
+    });
+    expect(next.status).toBe(409);
+    expect((await s.marker(s.discussId))!.sessionId).toBe(s.sessionId);
+  });
+});
+
 describe('a follow-up question an earlier restore closed (#273)', () => {
   it('the next restore hands the thread back and puts back a reopened status', async () => {
     const tmp = await realpath(await mkdtemp(join(tmpdir(), 'mdr-followup-closed-')));

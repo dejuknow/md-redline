@@ -163,13 +163,15 @@ export interface ScoreInput {
   calls: readonly CaptureCall[];
   /** Null when the judge was not run (--no-judge). */
   judge: JudgeResult | null;
+  /** The agent exited with an error or timed out. No call then is a failure, not restraint. */
+  agentFailed?: boolean;
 }
 
 export function scoreCritique(input: ScoreInput): CritiqueScoreResult {
   const details: string[] = [];
   // The prompt says to post no deck when nothing qualifies. On a fixture that
   // allows zero cards, making no call at all is that right answer.
-  if (input.calls.length === 0 && input.expected.cardCount.min === 0) {
+  if (input.calls.length === 0 && input.expected.cardCount.min === 0 && !input.agentFailed) {
     details.push('abstained: no mdr_critique call, and this case allows zero cards');
     const full = { ...MAX_POINTS };
     const deterministic = full.validity + full.grounding + full.shape;

@@ -171,7 +171,7 @@ npm run eval:critique -- --repeat 3 --label about-10 --extra-guidance "Aim for a
 
 Each case copies `input.md` to a temp dir and runs `claude -p` (model pinned as above, `--model` to override) with only `Read` and `mcp__mdr__mdr_critique`. The tool is served by [critique/capture-server.ts](./critique/capture-server.ts), which advertises the real `mdr_critique` entry from `MDR_TOOLS`, validates with the real `validateFocusInput`, records every call, and answers a valid one as if the user skipped every card. It never starts md-redline or touches the home dir.
 
-Fixtures live in `critique/fixtures/NN-name/` as `input.md` plus `expected.json` (`CritiqueExpected` in [critique/types.ts](./critique/types.ts)): planted decisions with verbatim `anchorHints`, traps, and a card count range. A settled fixture (nothing planted) may set `cardCount.min` to 0: the prompt says to post no deck when nothing qualifies, so a run that makes no call at all scores full marks there.
+Fixtures live in `critique/fixtures/NN-name/` as `input.md` plus `expected.json` (`CritiqueExpected` in [critique/types.ts](./critique/types.ts)): planted decisions with verbatim `anchorHints`, traps, and a card count range. A settled fixture (nothing planted) may set `cardCount.min` to 0: the prompt says to post no deck when nothing qualifies, so a run that makes no call at all scores full marks there, provided the agent exited cleanly (a crash or timeout before any call scores 0).
 
 Scoring (0 to 100, [critique/scorer.ts](./critique/scorer.ts)):
 
