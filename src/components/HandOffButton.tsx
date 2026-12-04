@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react';
-import { Tooltip } from './Tooltip';
 import { getPathBasename } from '../lib/path-utils';
 
 const handOffIcon = (
@@ -99,40 +98,40 @@ export function HandOffButton({ activeFilePath, commentCounts, onCopyAgentPrompt
   // Disabled rendering: the labeled button, outlined like the comments button
   // beside it and faded to the 40% every disabled control uses (IconButton),
   // with no dropdown and no click. It fills in crimson once there is something
-  // to hand off. Tooltip explains how.
+  // to hand off. Its title explains how; the group carries it too, for
+  // browsers that show no tooltip over a disabled button.
   if (disabled) {
     return (
-      <div className="relative flex items-center" data-testid="handoff-group">
-        <Tooltip text="Add comments first to hand off to an agent">
-          <button
-            type="button"
-            disabled
-            title="Add comments first to hand off to an agent"
-            data-testid="handoff-button"
-            className="h-6 grid items-center rounded-md ring-1 ring-inset ring-border text-content-muted opacity-40 cursor-not-allowed"
-          >
-            {/* An invisible copy of the enabled button (a count of 1, plus the
+      <div
+        className="relative flex items-center"
+        data-testid="handoff-group"
+        title="Add comments first to hand off to an agent"
+      >
+        <button
+          type="button"
+          disabled
+          title="Add comments first to hand off to an agent"
+          data-testid="handoff-button"
+          className="h-6 grid items-center rounded-md ring-1 ring-inset ring-border text-content-muted opacity-40 cursor-not-allowed"
+        >
+          {/* An invisible copy of the enabled button (a count of 1, plus the
                 chevron when another tab already has comments) sets the width,
                 so the slot keeps it when the first comment lands and the tabs
                 beside it do not shrink. The visible label sits centered over
                 it in the same grid cell. */}
-            <span
-              aria-hidden="true"
-              className="invisible col-start-1 row-start-1 flex items-center"
-            >
-              <span className={LABELED_CLASS}>
-                <span className="block w-3.5 h-3.5 shrink-0" />
-                <span>Hand off</span>
-                <span className="tabular-nums">1</span>
-              </span>
-              {hasOtherFiles && <span className={CHEVRON_CLASS}>{chevronIcon}</span>}
-            </span>
-            <span className="col-start-1 row-start-1 justify-self-center flex items-center gap-1.5 text-[13px] font-medium whitespace-nowrap">
-              <span className="block w-3.5 h-3.5 shrink-0">{handOffIcon}</span>
+          <span aria-hidden="true" className="invisible col-start-1 row-start-1 flex items-center">
+            <span className={LABELED_CLASS}>
+              <span className="block w-3.5 h-3.5 shrink-0" />
               <span>Hand off</span>
+              <span className="tabular-nums">1</span>
             </span>
-          </button>
-        </Tooltip>
+            {hasOtherFiles && <span className={CHEVRON_CLASS}>{chevronIcon}</span>}
+          </span>
+          <span className="col-start-1 row-start-1 justify-self-center flex items-center gap-1.5 text-[13px] font-medium whitespace-nowrap">
+            <span className="block w-3.5 h-3.5 shrink-0">{handOffIcon}</span>
+            <span>Hand off</span>
+          </span>
+        </button>
       </div>
     );
   }
@@ -149,21 +148,19 @@ export function HandOffButton({ activeFilePath, commentCounts, onCopyAgentPrompt
 
   return (
     <div className="relative flex items-center" data-testid="handoff-group" ref={ref}>
-      <Tooltip text="Hand off to agent. Copies instructions for this file.">
-        <button
-          type="button"
-          onClick={() => onCopyAgentPrompt([activeFilePath])}
-          title="Hand off to agent. Copies instructions for this file."
-          data-testid="handoff-button"
-          className={`${LABELED_CLASS} ${
-            hasOtherFiles ? 'rounded-l-md' : 'rounded-md'
-          } ${segmentClass}`}
-        >
-          <span className="block w-3.5 h-3.5 shrink-0">{handOffIcon}</span>
-          <span>Hand off</span>
-          <span className="tabular-nums opacity-70">{activeCount}</span>
-        </button>
-      </Tooltip>
+      <button
+        type="button"
+        onClick={() => onCopyAgentPrompt([activeFilePath])}
+        title="Hand off to agent. Copies instructions for this file."
+        data-testid="handoff-button"
+        className={`${LABELED_CLASS} ${
+          hasOtherFiles ? 'rounded-l-md' : 'rounded-md'
+        } ${segmentClass}`}
+      >
+        <span className="block w-3.5 h-3.5 shrink-0">{handOffIcon}</span>
+        <span>Hand off</span>
+        <span className="tabular-nums opacity-70">{activeCount}</span>
+      </button>
 
       {hasOtherFiles && (
         <button

@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Tooltip } from './Tooltip';
 import { useElementNarrowerThan } from '../hooks/useElementNarrowerThan';
 import { useDismiss } from '../hooks/useDismiss';
 import { getPrimaryModifierLabel, isApplePlatform } from '../lib/platform';
@@ -254,27 +253,25 @@ export function DocStrip({
   );
 
   const searchButton = (
-    <Tooltip text={searchLabel}>
-      <button
-        type="button"
-        className={iconButtonClass(searchActive)}
-        onClick={onSearch}
-        aria-label={searchLabel}
-        aria-pressed={searchActive}
-        title={searchLabel}
+    <button
+      type="button"
+      className={iconButtonClass(searchActive)}
+      onClick={onSearch}
+      aria-label={searchLabel}
+      aria-pressed={searchActive}
+      title={searchLabel}
+    >
+      <svg
+        className="w-4 h-4"
+        viewBox="0 0 16 16"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth={1.4}
       >
-        <svg
-          className="w-4 h-4"
-          viewBox="0 0 16 16"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth={1.4}
-        >
-          <circle cx="7" cy="7" r="4.5" />
-          <path d="M10.5 10.5L14 14" strokeLinecap="round" />
-        </svg>
-      </button>
-    </Tooltip>
+        <circle cx="7" cy="7" r="4.5" />
+        <path d="M10.5 10.5L14 14" strokeLinecap="round" />
+      </svg>
+    </button>
   );
 
   const viewMenu = (
@@ -446,30 +443,26 @@ export function DocStrip({
                   aria-label="View"
                   className="flex bg-surface-inset rounded-md p-0.5"
                 >
-                  <Tooltip text={renderedLabel}>
-                    <button
-                      type="button"
-                      className={segmentClass(!isRaw)}
-                      onClick={() => setView('rendered')}
-                      aria-label={renderedLabel}
-                      aria-pressed={!isRaw}
-                      title={renderedLabel}
-                    >
-                      <RenderedIcon />
-                    </button>
-                  </Tooltip>
-                  <Tooltip text={rawLabel}>
-                    <button
-                      type="button"
-                      className={segmentClass(isRaw)}
-                      onClick={() => setView('raw')}
-                      aria-label={rawLabel}
-                      aria-pressed={isRaw}
-                      title={rawLabel}
-                    >
-                      <RawIcon />
-                    </button>
-                  </Tooltip>
+                  <button
+                    type="button"
+                    className={segmentClass(!isRaw)}
+                    onClick={() => setView('rendered')}
+                    aria-label={renderedLabel}
+                    aria-pressed={!isRaw}
+                    title={renderedLabel}
+                  >
+                    <RenderedIcon />
+                  </button>
+                  <button
+                    type="button"
+                    className={segmentClass(isRaw)}
+                    onClick={() => setView('raw')}
+                    aria-label={rawLabel}
+                    aria-pressed={isRaw}
+                    title={rawLabel}
+                  >
+                    <RawIcon />
+                  </button>
                 </div>
               )}
               {narrow ? (
