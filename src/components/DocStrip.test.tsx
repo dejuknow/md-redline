@@ -183,10 +183,16 @@ describe('DocStrip', () => {
       Array.from(
         screen.getByRole('menu').querySelectorAll<HTMLButtonElement>('[role^="menuitem"]'),
       ).filter((el) => !el.disabled);
-
-    it('opening by click focuses the first item; arrows move with wrap; Home and End jump', () => {
-      renderStrip();
+    // Enter on a button fires its click after the keydown.
+    const openByKeyboard = () => {
+      viewBtn().focus();
+      fireEvent.keyDown(viewBtn(), { key: 'Enter' });
       fireEvent.click(viewBtn());
+    };
+
+    it('opening by keyboard focuses the first item; arrows move with wrap; Home and End jump', () => {
+      renderStrip();
+      openByKeyboard();
       const all = items();
       expect(all.map((el) => el.getAttribute('aria-label'))).toEqual([
         'Rendered view',
@@ -211,7 +217,7 @@ describe('DocStrip', () => {
 
     it('skips a disabled item', () => {
       renderStrip({ hasDiffSnapshot: false });
-      fireEvent.click(viewBtn());
+      openByKeyboard();
       const menu = screen.getByRole('menu');
       fireEvent.keyDown(menu, { key: 'ArrowDown' });
       fireEvent.keyDown(menu, { key: 'ArrowDown' });
@@ -232,7 +238,7 @@ describe('DocStrip', () => {
 
     it('Escape closes and focuses the button', () => {
       renderStrip();
-      fireEvent.click(viewBtn());
+      openByKeyboard();
       fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
       expect(screen.queryByRole('menu')).toBeNull();
       expect(document.activeElement).toBe(viewBtn());
@@ -241,7 +247,7 @@ describe('DocStrip', () => {
     it('choosing an item closes the menu and focuses the button', () => {
       const onViewModeChange = vi.fn();
       renderStrip({ onViewModeChange });
-      fireEvent.click(viewBtn());
+      openByKeyboard();
       fireEvent.click(items()[1]);
       expect(onViewModeChange).toHaveBeenCalledWith('raw');
       expect(screen.queryByRole('menu')).toBeNull();
@@ -250,10 +256,27 @@ describe('DocStrip', () => {
 
     it('Tab closes the menu, leaving focus on the button to move on from', () => {
       renderStrip();
-      fireEvent.click(viewBtn());
+      openByKeyboard();
       fireEvent.keyDown(screen.getByRole('menu'), { key: 'Tab' });
       expect(screen.queryByRole('menu')).toBeNull();
       expect(document.activeElement).toBe(viewBtn());
+    });
+    it('a mouse open and pick leave the focus where it was, such as in a comment box', () => {
+      const onViewModeChange = vi.fn();
+      renderStrip({ onViewModeChange });
+      const box = document.createElement('textarea');
+      document.body.appendChild(box);
+      try {
+        box.focus();
+        fireEvent.click(viewBtn());
+        expect(document.activeElement).toBe(box);
+        fireEvent.click(items()[1]);
+        expect(onViewModeChange).toHaveBeenCalledWith('raw');
+        expect(screen.queryByRole('menu')).toBeNull();
+        expect(document.activeElement).toBe(box);
+      } finally {
+        box.remove();
+      }
     });
   });
 

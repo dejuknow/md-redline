@@ -263,10 +263,15 @@ export function DocStrip({
   // Escape, which runs first, already counts an open menu as owning the key
   // and leaves the selection and any draft alone.
   const closeViewMenu = useCallback(() => setViewMenuOpen(false), []);
-  // Escape, Tab and choosing an item put the focus back on the View button.
+  // Escape, Tab and choosing an item put the focus back on the View button,
+  // but only from inside the menu. A mouse pick leaves the focus where it was,
+  // so a comment box being typed in keeps it (WebKit never focuses a clicked
+  // button, and the desktop app is WebKit).
   const closeViewMenuToButton = useCallback(() => {
     setViewMenuOpen(false);
-    viewButtonRef.current?.focus();
+    if (viewMenuListRef.current?.contains(document.activeElement)) {
+      viewButtonRef.current?.focus();
+    }
   }, []);
   useDismiss(viewMenuOpen, viewMenuRef, closeViewMenu, { onEscape: closeViewMenuToButton });
 
@@ -296,6 +301,12 @@ export function DocStrip({
     setViewMenuOpen(true);
   };
   const onViewButtonKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+    // Enter and Space open through the click that follows; only a keyboard
+    // open moves the focus into the menu.
+    if (e.key === 'Enter' || e.key === ' ') {
+      if (!viewMenuOpen) focusOnOpenRef.current = 'first';
+      return;
+    }
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
     e.preventDefault();
     openViewMenu(e.key === 'ArrowDown' ? 'first' : 'last');
@@ -383,7 +394,12 @@ export function DocStrip({
               : 'text-content-muted hover:text-content hover:bg-tint'
         }`}
         ref={viewButtonRef}
-        onClick={() => (viewMenuOpen ? setViewMenuOpen(false) : openViewMenu('first'))}
+        onClick={() => {
+          if (viewMenuOpen) {
+            focusOnOpenRef.current = null;
+            setViewMenuOpen(false);
+          } else setViewMenuOpen(true);
+        }}
         onKeyDown={onViewButtonKeyDown}
         aria-label="View options"
         title={

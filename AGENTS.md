@@ -1275,10 +1275,12 @@ In order:
   "Hide diff", titled the same, disabled with an explanatory title until a
   reference exists, with the change count) and Copy document (`copy-button`).
   The diff pending pulse sits on the menu button. It is a standard menu button:
-  opening it (click, Enter, Space, ArrowDown) focuses the first enabled item,
+  opening it from the keyboard (Enter, Space, ArrowDown) focuses the first enabled item,
   ArrowUp the last; ArrowUp/ArrowDown move with wrap, Home/End jump, disabled
-  items are skipped; Escape, Tab and choosing an item close it with the focus
-  back on the button (Escape through `useDismiss`'s opt-in `onEscape`). Copy from the menu shows a
+  items are skipped; Escape, Tab and choosing an item close it, putting the focus
+  back on the button when it was in the menu (Escape through `useDismiss`'s opt-in
+  `onEscape`). A mouse open and pick leave the focus alone, so a comment box being
+  typed in keeps it (WebKit never focuses a clicked button). Copy from the menu shows a
   toast ("Copied the document without comment markers." or "Couldn't copy the
   document."), since the menu closes and takes the copy item's checkmark with it;
 - a wider gap, then the comments split button (`CommentsButton.tsx`, see
