@@ -1,0 +1,50 @@
+name: Issue labels
+
+# Marks an open issue `needs-triage` while it is missing a type label or a
+# user-facing/internal label, and clears the mark once both are there. The
+# label rules are in AGENTS.md under "Filing issues". Issues filed with
+# `gh issue create` or another tool skip the templates, so nothing else
+# catches one that arrives with no labels at all.
+
+on:
+  issues:
+    types: [opened, reopened, labeled, unlabeled]
+
+permissions:
+  issues: write
+
+# Filing with several labels fires one event per label. Each run reads the
+# issue's current labels rather than the event payload, so only the latest
+# queued run needs to happen.
+concurrency:
+  group: issue-labels-${{ github.event.issue.number }}
+
+jobs:
+  triage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Add or clear needs-triage
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          ISSUE: ${{ github.event.issue.number }}
+        run: |
+          # shellcheck disable=SC2016 # the $names are jq variables, not shell
+          verdict=$(gh issue view "$ISSUE" --json state,labels --jq '
+            [.labels[].name] as $l
+            | if .state != "OPEN" then "skip"
+              else
+                ([$l[] | select(. == "bug" or . == "enhancement" or . == "documentation")] | length) as $type
+                | ([$l[] | select(. == "user-facing" or . == "internal")] | length) as $audience
+                | ($l | any(. == "needs-triage")) as $flagged
+                | if $type == 1 and $audience == 1
+                  then (if $flagged then "clear" else "ok" end)
+                  else (if $flagged then "ok" else "flag" end)
+                  end
+              end')
+          echo "Issue #$ISSUE: $verdict"
+          case "$verdict" in
+            flag) gh issue edit "$ISSUE" --add-label needs-triage ;;
+            clear) gh issue edit "$ISSUE" --remove-label needs-triage ;;
+          esac
