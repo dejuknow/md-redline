@@ -242,6 +242,9 @@ const MAX_WRITTEN_CACHE = 100;
 // adversarial trusted-root content) from OOMing the server on /api/file
 // or repeated watcher reads.
 const MAX_FILE_BYTES = 25 * 1024 * 1024;
+// How long the watcher waits to read a file again after a write landed during
+// its read. The same pause as followFile's debounce.
+const UNSETTLED_REREAD_MS = 150;
 
 export function createAppFull(options: CreateAppOptions = {}) {
   const cwd = options.cwd ? resolve(options.cwd) : process.cwd();
@@ -1550,12 +1553,48 @@ export function createAppFull(options: CreateAppOptions = {}) {
         // and must not act on that one's state.
         let disposed = false;
 
+        // The file's text and the mtime of that same version. The tab saves
+        // against this mtime, so a pair from two versions would let its next
+        // save overwrite a version it never saw (#267). One descriptor keeps
+        // an atomic replace from splitting them. A second fstat after the read
+        // catches a write that landed during it: then the read is not settled,
+        // and the caller sends nothing, since that write's own event reads the
+        // file again. ctime and size count as well as mtime, since a write
+        // within one mtime tick (or one that restores the mtime) still moves
+        // them. Content is null when the file is too large to load. The
+        // descriptor is closed before anything else runs: Windows refuses to
+        // replace an open file.
+        const readWatchedVersion = async (): Promise<{
+          content: string | null;
+          mtime: number;
+          settled: boolean;
+        }> => {
+          const fd = await open(resolved, 'r');
+          try {
+            const before = await fd.stat();
+            if (before.size > maxFileBytes) {
+              return { content: null, mtime: before.mtimeMs, settled: true };
+            }
+            const content = await fd.readFile('utf-8');
+            const after = await fd.stat();
+            const settled =
+              after.mtimeMs === before.mtimeMs &&
+              after.ctimeMs === before.ctimeMs &&
+              after.size === before.size;
+            return { content, mtime: before.mtimeMs, settled };
+          } finally {
+            // The content is already read; a failed close is no reason to
+            // tell every tab the file is gone.
+            await fd.close().catch(() => {});
+          }
+        };
+
         const broadcastChange = async (opts?: { internal?: boolean }) => {
           if (disposed) return;
           try {
-            const watchStat = await stat(resolved);
+            const { content, mtime, settled } = await readWatchedVersion();
             if (disposed) return;
-            if (watchStat.size > maxFileBytes) {
+            if (content === null) {
               // Don't load gigabyte-scale files into memory on every fs
               // event. Surface the same "file_gone" channel so the client
               // shows an error rather than silently stalling.
@@ -1571,8 +1610,14 @@ export function createAppFull(options: CreateAppOptions = {}) {
               }
               return;
             }
-            const content = await readFile(resolved, 'utf-8');
-            if (disposed) return;
+            if (!settled) {
+              // That write's own event normally reads the file again, but not
+              // every mount reports one, so read again after the same pause
+              // the watcher's debounce takes. Nothing changed means no frame.
+              noteWatch(resolved, 'skip', 'written during the read');
+              setTimeout(() => void broadcastChange(opts), UNSETTLED_REREAD_MS);
+              return;
+            }
             if (lastWrittenContent.get(resolved) === content) {
               noteWatch(resolved, 'skip', 'own write');
               return;
@@ -1594,12 +1639,8 @@ export function createAppFull(options: CreateAppOptions = {}) {
             }
             lastWrittenContent.delete(resolved);
             lastBroadcast = content;
-            const fileStat = await stat(resolved);
             noteWatch(resolved, 'broadcast', `${clients.size} client(s)`);
-            const frame = sseFrame(
-              'change',
-              JSON.stringify({ content, path: resolved, mtime: fileStat.mtimeMs }),
-            );
+            const frame = sseFrame('change', JSON.stringify({ content, path: resolved, mtime }));
             for (const client of clients) {
               client.write(frame).catch(() => {
                 clients.delete(client);
