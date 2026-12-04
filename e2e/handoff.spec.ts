@@ -93,15 +93,13 @@ test.describe('Hand-off button', () => {
     await expect(btn).toBeDisabled();
   });
 
-  test('hovering the disabled handoff button reveals the explanatory tooltip', async ({ page }) => {
+  test('the disabled handoff button explains itself in its title', async ({ page }) => {
     await openFixture(page);
-    // Hover the wrapping span (Tooltip wrapper). Disabled buttons don't fire
-    // mouseenter natively, so the wrapper has to do it — that's the whole
-    // point of the span-based Tooltip.
-    await page.getByTestId('handoff-button').hover();
-    // Wait long enough for the slow first-reveal delay (~600ms).
-    const tooltip = page.getByRole('tooltip', { name: /add comments first/i });
-    await expect(tooltip).toBeVisible({ timeout: 2_000 });
+    // Native tooltips, like every other toolbar button. The group carries the
+    // title too, for browsers that show none over a disabled button.
+    const title = /add comments first/i;
+    await expect(page.getByTestId('handoff-button')).toHaveAttribute('title', title);
+    await expect(page.getByTestId('handoff-group')).toHaveAttribute('title', title);
   });
 });
 
