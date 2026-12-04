@@ -48,6 +48,13 @@ vi.mock('fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('fs')>();
   return {
     ...actual,
+    // Drops a file's watch events while readRaceGate mutes it, the way some
+    // mounts never report a write.
+    watch: (path: string, listener: (eventType: string) => void) =>
+      actual.watch(path, (eventType) => {
+        if (readRaceGate.muted !== null && String(path) === readRaceGate.muted) return;
+        listener(eventType);
+      }),
     readFileSync: (path: string, encoding: BufferEncoding) => {
       if (syncReadFault.failuresLeft > 0 && String(path).endsWith('.md-redline.json')) {
         syncReadFault.failuresLeft -= 1;
@@ -89,10 +96,101 @@ const saveStatGate = vi.hoisted(() => ({
   waitMs: 0,
 }));
 
+// Lets a test land new versions of a file, each with a chosen mtime, in the
+// middle of the server's reads of it, which is where a reader can pair one
+// version's text with another's mtime (#267). Each queued version lands once;
+// the gate disarms when the queue is empty. Off by default.
+// - 'replace-after-read': an atomic replace the moment the content has been
+//   read. It waits for the read's file handle to close when it can't happen
+//   while the handle is open (Windows refuses to replace an open file).
+// - 'write-in-place-after-stat': an in-place write between a descriptor's
+//   first fstat and its read, one queued version per descriptor.
+const readRaceGate = vi.hoisted(() => ({
+  target: null as string | null,
+  mode: 'replace-after-read' as 'replace-after-read' | 'write-in-place-after-stat',
+  versions: [] as { content: string; mtimeMs: number }[],
+  // Mute the file's watch events once the last version has landed.
+  muteAfter: false,
+  muted: null as string | null,
+}));
+
 vi.mock('fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('fs/promises')>();
+  const armed = (path: unknown, mode: typeof readRaceGate.mode) =>
+    readRaceGate.target !== null &&
+    String(path) === readRaceGate.target &&
+    readRaceGate.mode === mode &&
+    readRaceGate.versions.length > 0;
+  let inPlaceWrites: Promise<void> = Promise.resolve();
+  const landed = () => {
+    readRaceGate.versions.shift();
+    if (readRaceGate.versions.length > 0) return;
+    if (readRaceGate.muteAfter) readRaceGate.muted = readRaceGate.target;
+    readRaceGate.target = null;
+  };
+  // Returns false when the replace has to wait for an open handle to close.
+  const replaceAfterRead = async (path: unknown, handleOpen: boolean): Promise<boolean> => {
+    if (!armed(path, 'replace-after-read')) return true;
+    const target = readRaceGate.target!;
+    const { content, mtimeMs } = readRaceGate.versions[0];
+    const staged = `${target}.gate`;
+    await actual.writeFile(staged, content);
+    await actual.utimes(staged, new Date(mtimeMs), new Date(mtimeMs));
+    try {
+      await actual.rename(staged, target);
+    } catch (err) {
+      if (!handleOpen) throw err;
+      return false;
+    }
+    landed();
+    return true;
+  };
   return {
     ...actual,
+    readFile: async (...args: Parameters<typeof actual.readFile>) => {
+      const out = await actual.readFile(...args);
+      await replaceAfterRead(args[0], false);
+      return out;
+    },
+    open: async (...args: Parameters<typeof actual.open>) => {
+      const handle = await actual.open(...args);
+      const path = args[0];
+      if (armed(path, 'write-in-place-after-stat')) {
+        const fstat = handle.stat.bind(handle);
+        let first = true;
+        handle.stat = (async (...a: Parameters<typeof handle.stat>) => {
+          const out = await fstat(...a);
+          if (first && armed(path, 'write-in-place-after-stat')) {
+            const { content, mtimeMs } = readRaceGate.versions[0];
+            landed();
+            // Two reads can be in flight at once; their writes land in queue
+            // order, or a later version could be overwritten by an earlier one.
+            inPlaceWrites = inPlaceWrites.then(async () => {
+              await actual.writeFile(String(path), content);
+              await actual.utimes(String(path), new Date(mtimeMs), new Date(mtimeMs));
+            });
+            await inPlaceWrites;
+          }
+          first = false;
+          return out;
+        }) as typeof handle.stat;
+        return handle;
+      }
+      if (!armed(path, 'replace-after-read')) return handle;
+      const read = handle.readFile.bind(handle);
+      const close = handle.close.bind(handle);
+      let deferred = false;
+      handle.readFile = (async (...a: Parameters<typeof handle.readFile>) => {
+        const out = await read(...a);
+        deferred = !(await replaceAfterRead(path, true));
+        return out;
+      }) as typeof handle.readFile;
+      handle.close = async () => {
+        await close();
+        if (deferred) await replaceAfterRead(path, false);
+      };
+      return handle;
+    },
     stat: async (...args: Parameters<typeof actual.stat>) => {
       const gate = saveStatGate;
       if (
@@ -1432,26 +1530,23 @@ describe('/api/watch', () => {
     expect(connectedPaths).toEqual([docsFile]);
   });
 
-  it('keeps delivering changes after an atomic replace, and reports itself in diagnostics', async () => {
-    const file = join(docsDir, 'watched-swap.md');
-    await writeFile(file, 'v0\n');
-    const response = await app.request(
-      `http://localhost/api/watch?path=${encodeURIComponent(file)}`,
-    );
+  /** Follow a watch stream's `change` frames as they arrive. */
+  function followChanges(response: Response) {
     const reader = response.body!.getReader();
     const decoder = new TextDecoder();
     let buffered = '';
     // One read stays pending across polls: a read dropped on timeout would
     // swallow the chunk it later resolves with.
     let pending: ReturnType<typeof reader.read> | null = null;
-    // Waits for a `change` frame carrying `content`, reading as frames arrive.
-    const nextChange = async (content: string) => {
+    const changes = (): { content: string; mtime: number }[] =>
+      parseSseEvents(buffered)
+        .filter((e) => e.event === 'change')
+        .map((e) => JSON.parse(e.data));
+    // Waits until `done` holds for the frames so far, reading as they arrive.
+    const waitFor = async (done: (cs: ReturnType<typeof changes>) => boolean, what: string) => {
       const deadline = Date.now() + 4000;
       while (Date.now() < deadline) {
-        const changes = parseSseEvents(buffered)
-          .filter((e) => e.event === 'change')
-          .map((e) => JSON.parse(e.data).content);
-        if (changes.includes(content)) return;
+        if (done(changes())) return;
         pending ??= reader.read();
         const result = await Promise.race([
           pending,
@@ -1462,8 +1557,109 @@ describe('/api/watch', () => {
         if (result.done) break;
         if (result.value) buffered += decoder.decode(result.value, { stream: true });
       }
-      throw new Error(`no change frame with ${JSON.stringify(content)}; got ${buffered}`);
+      throw new Error(`no change frames ${what}; got ${buffered}`);
     };
+    // Waits for a `change` frame carrying `content`.
+    const nextChange = (content: string) =>
+      waitFor((cs) => cs.some((c) => c.content === content), `with ${JSON.stringify(content)}`);
+    return { changes, waitFor, nextChange, cancel: () => reader.cancel().catch(() => {}) };
+  }
+
+  // #267: a change event's text and mtime must come from one version of the
+  // file, whichever way other versions land while the watcher reads, and the
+  // last frame must carry the last version with its own mtime. Whether a read
+  // that an atomic replace overtook still goes out differs by platform (the
+  // replaced inode's ctime moves on some), so that case pins only the pairing.
+  it.each([
+    {
+      what: 'replaced atomically just after the read',
+      mode: 'replace-after-read' as const,
+      landing: ['v2\n'],
+    },
+    {
+      what: 'written in place between the fstat and the read',
+      mode: 'write-in-place-after-stat' as const,
+      landing: ['v2\n'],
+      // The read is dropped, and v2's own event sends it with its mtime.
+      only: true,
+    },
+    {
+      what: 'written in place during several reads in a row',
+      mode: 'write-in-place-after-stat' as const,
+      landing: ['v2\n', 'v3\n', 'v4\n'],
+      // Every read is overtaken and dropped until the writes stop.
+      only: true,
+    },
+    {
+      what: 'written in place during a read, on a mount that reports no event for it',
+      mode: 'write-in-place-after-stat' as const,
+      landing: ['v2\n'],
+      // The dropped read schedules its own re-read, which sends v2. v1 is
+      // written in place too: after a rename the watcher reattaches and reads
+      // again by itself, which would hide a missing re-read.
+      only: true,
+      muteAfter: true,
+      v1InPlace: true,
+    },
+  ])("pairs a change's text with that version's mtime when the file is $what", async (t) => {
+    const file = join(docsDir, `watched-race-${t.what.replace(/\W+/g, '-')}.md`);
+    await writeFile(file, 'v0\n');
+    const response = await app.request(
+      `http://localhost/api/watch?path=${encodeURIComponent(file)}`,
+    );
+    const stream = followChanges(response);
+    // Whole seconds apart and in the past, so every filesystem stores them
+    // exactly and no two versions share one.
+    const base = Math.floor(Date.now() / 1000) * 1000;
+    const mtimeOf = (content: string) => base - 60_000 + Number(content[1]) * 10_000;
+    onTestFinished(() => {
+      readRaceGate.target = null;
+      readRaceGate.versions = [];
+      readRaceGate.muteAfter = false;
+      readRaceGate.muted = null;
+    });
+
+    try {
+      readRaceGate.mode = t.mode;
+      readRaceGate.muteAfter = t.muteAfter ?? false;
+      readRaceGate.versions = t.landing.map((content) => ({ content, mtimeMs: mtimeOf(content) }));
+      readRaceGate.target = file;
+      const v1 = t.v1InPlace ? file : `${file}.tmp`;
+      await writeFile(v1, 'v1\n');
+      await utimes(v1, new Date(mtimeOf('v1\n')), new Date(mtimeOf('v1\n')));
+      if (v1 !== file) await rename(v1, file);
+
+      const final = t.landing[t.landing.length - 1];
+      const frames = () =>
+        stream.changes().map((c) => ({ content: c.content, mtime: Math.round(c.mtime) }));
+      await stream
+        .waitFor(
+          (cs) => {
+            const last = cs[cs.length - 1];
+            return last?.content === final && Math.round(last.mtime) === mtimeOf(final);
+          },
+          `ending with ${JSON.stringify(final)} at its own mtime`,
+        )
+        .catch((err) => {
+          throw new Error(`${err.message}; frames ${JSON.stringify(frames())}`);
+        });
+      expect(readRaceGate.versions).toEqual([]);
+      for (const frame of frames()) {
+        expect(frame.mtime, JSON.stringify(frame)).toBe(mtimeOf(frame.content));
+      }
+      if (t.only) expect(frames()).toEqual([{ content: final, mtime: mtimeOf(final) }]);
+    } finally {
+      stream.cancel();
+    }
+  });
+
+  it('keeps delivering changes after an atomic replace, and reports itself in diagnostics', async () => {
+    const file = join(docsDir, 'watched-swap.md');
+    await writeFile(file, 'v0\n');
+    const response = await app.request(
+      `http://localhost/api/watch?path=${encodeURIComponent(file)}`,
+    );
+    const { nextChange, cancel } = followChanges(response);
 
     try {
       // An editor's atomic save replaces the file (a new inode on macOS)...
@@ -1488,7 +1684,7 @@ describe('/api/watch', () => {
       expect(kinds.filter((k) => k === 'broadcast')).toHaveLength(2);
       expect(JSON.stringify(body.log)).not.toContain('v2 in place');
     } finally {
-      reader.cancel().catch(() => {});
+      cancel();
     }
   });
 
