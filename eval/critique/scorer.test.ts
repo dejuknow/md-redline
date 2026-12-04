@@ -126,9 +126,16 @@ describe('judge aggregation', () => {
     );
     expect(both.recall).toBe(30);
   });
-  it('gives full recall when nothing was planted', () => {
+  it('scores restraint in place of recall when nothing was planted', () => {
     const settled = { ...EXPECTED, planted: [] };
-    expect(aggregateJudge({ cards: [verdict(0)] }, settled).recall).toBe(30);
+    // One card, not a real decision: nothing found, nothing earned.
+    expect(aggregateJudge({ cards: [verdict(0)] }, settled).recall).toBe(0);
+    // One real decision and one noise card: half.
+    const half = aggregateJudge(
+      { cards: [verdict(0, { otherIsRealDecision: true }), verdict(1)] },
+      settled,
+    );
+    expect(half.recall).toBe(15);
   });
   it('counts planted and real other cards as precise, traps and non-decisions against', () => {
     const j = aggregateJudge(

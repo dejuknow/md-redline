@@ -116,7 +116,9 @@ export function aggregateJudge(
   const matched = new Set(judge.cards.map((c) => c.matches).filter((m) => plantedIds.has(m)));
 
   // Recall: weighted share of planted decisions some card found. A fixture
-  // with nothing planted (a settled doc) has nothing to miss.
+  // with nothing planted (a settled doc) has nothing to find, so its recall
+  // points measure restraint instead: the share of cards that are real
+  // decisions, the same share precision uses.
   const totalWeight = expected.planted.reduce((s, p) => s + WEIGHT[p.weight], 0);
   const foundWeight = expected.planted
     .filter((p) => matched.has(p.id))
@@ -124,8 +126,6 @@ export function aggregateJudge(
   for (const p of expected.planted) {
     details.push(`recall: ${p.id} (${p.weight}) ${matched.has(p.id) ? 'found' : 'MISSED'}`);
   }
-  const recall =
-    totalWeight === 0 ? MAX_POINTS.recall : (MAX_POINTS.recall * foundWeight) / totalWeight;
 
   // Precision: share of cards that are a planted decision or another real
   // decision. A trap match is noise.
@@ -139,6 +139,12 @@ export function aggregateJudge(
     else details.push(`precision: card ${c.index} is not a real decision`);
   }
   const precision = n === 0 ? 0 : (MAX_POINTS.precision * good) / n;
+  const recall =
+    totalWeight > 0
+      ? (MAX_POINTS.recall * foundWeight) / totalWeight
+      : n === 0
+        ? MAX_POINTS.recall
+        : (MAX_POINTS.recall * good) / n;
 
   // Card quality: mean of the four 0-2 ratings, scaled.
   const ratingSum = judge.cards.reduce(
