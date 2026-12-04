@@ -119,6 +119,12 @@ links do not resolve on npmjs.com.
 - Comments explain why, not what. The repo leans toward fewer, longer comments
   that capture a decision or a non-obvious constraint.
 
+## Filing an issue
+
+Use the bug or feature template. A maintainer adds the remaining labels; until
+an issue has a type and says whether users can hit it, a workflow marks it
+`needs-triage`. The label set is in `AGENTS.md` under "Filing issues".
+
 ## Opening a PR
 
 Describe what changed and why, and say what you verified. If you tested on real

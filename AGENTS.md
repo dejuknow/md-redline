@@ -41,6 +41,29 @@ An optional MCP stdio server lets AI agents request human review and wait for fe
 - Overlapping comments are allowed and depend on marker position plus stored anchor/context for rematching.
 - URL boot params: a `?file=` boot opens that file active on top of the restored tab session, and `?dir=` re-roots the explorer with tabs restored as saved; only `?review=` skips session restore.
 
+## Filing issues
+
+Search open issues first. File with the labels on the create call
+(`gh issue create --label bug,user-facing ...`): `gh issue create` and other
+tools skip the issue templates, so an issue filed without `--label` arrives
+with none.
+
+- **One type:** `bug`, `enhancement` or `documentation`.
+- **Exactly one audience:** `user-facing` when a user of the app, CLI or MCP
+  tools can hit it (unreleased code on main counts), `internal` for code
+  quality, tests and tooling with no user impact.
+- **`known defect`** on top of either, when the issue is accepted but not
+  scheduled, so the next person checks it before debugging the symptom.
+- **An area, only where it fits:** `area:anchoring` (mapping a selection to the
+  source, placing a marker, finding its anchor again) or `area:file-sync`
+  (saving, detecting changes on disk, keeping a tab and its file in step). Do
+  not create new labels while filing.
+
+Labels report impact, not priority. Link issues to each other only when they
+share a cause, a regression test or a fix. The `Issue labels` workflow
+(`.github/workflows/issue-labels.yml`) marks an open issue `needs-triage`
+while it lacks a type or an audience and clears the mark once both are set.
+
 ## High-value files
 
 - `server/index.ts`: file I/O API, preferences, native picker, SSE watch, reveal-in-file-manager
