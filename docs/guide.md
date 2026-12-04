@@ -84,7 +84,7 @@ Prerequisite: `mdr` must be on your `PATH` (e.g. via `npm install -g md-redline`
 
 ### Checking it worked
 
-Restart your MCP client after installing; most clients only discover new servers at launch. Then ask your agent "what mdr tools do you have?" and it should list `mdr_request_review`, `mdr_comment`, `mdr_ask`, `mdr_wait`, `mdr_baseline`, and `mdr_add_files`. (`mdr_comment` was called `mdr_review` before 0.9; the old name still works if you have it saved in a prompt, but agents are no longer offered it.)
+Restart your MCP client after installing; most clients only discover new servers at launch. Then ask your agent "what mdr tools do you have?" and it should list `mdr_request_review`, `mdr_comment`, `mdr_ask`, `mdr_wait`, `mdr_baseline`, and `mdr_add_files`, plus `mdr_critique` when **Critique (beta)** is on in Settings (restart the agent after turning it on). (`mdr_comment` was called `mdr_review` before 0.9; the old name still works if you have it saved in a prompt, but agents are no longer offered it.)
 
 ## Review workflow
 
@@ -145,11 +145,12 @@ For "what do I need to decide here?" rather than a line-by-line review, turn on 
 
 - Each card has a question, why it matters, two to four options, and often a suggestion along with what would make that suggestion the wrong call.
 - Pick an option, **Write my own answer** when none of them fit, or **Ask before deciding** to get the agent's answer first. **Decide later** (the button beside Prev until you answer, when it turns into **Next**) moves a card to the end, and picking your answer again takes it back.
-- Nothing reaches the agent until you press **Review and send**. Answers you pick sit in the file as drafts until then.
+- Nothing reaches the agent until you send. **Review and send** shows a summary of your answers, and **Send N decisions** delivers them. Answers you pick sit in the file as drafts until then.
 - After you send, picked options and your own answers turn into resolved threads in the file, and an Ask before deciding stays open so the agent can answer it on the same thread. Once it has, the thread is marked **Your call** and offers the card's options under **Decide now**: one click sends your pick.
 - Cards you left unanswered stay in the file for later. The **Critique** button picks them back up (it shows how many), as does **Resume critique** on any one of them. It only asks your agent for a new critique when the file has none waiting.
+- If the review ended before you sent (the agent stopped waiting, say), a resumed deck offers **Copy N decisions for an agent** instead of sending: paste it to any agent and it applies your answers by editing the file.
 
-The setting is off by default. A deck you already have always opens and sends, whatever the setting says.
+The setting is off by default. Turning it off stops new critiques (the button, the command and the `mdr_critique` tool go away), but a deck you already have always opens and sends, whatever the setting says.
 
 ### Without MCP
 
@@ -185,6 +186,8 @@ This makes feedback:
 - portable with the markdown file
 - invisible in normal renderers (GitHub, VS Code preview)
 
+Critique (beta) cards are the same markers with a `decision` object added: why the card matters, its stakes, its options, any suggestion, and the passages it cites. An answer you pick is saved on the marker as a reply, so it stays in the file as a draft until you send. Sending turns picked options and your own answers into resolved threads with a short record of what you decided; an Ask before deciding stays open for the agent's answer, and cards you skipped keep their full marker so you can pick them up later. Like any comment, a card disappears from the file when its marker is removed.
+
 ## Features
 
 ### Review and commenting
@@ -194,7 +197,7 @@ This makes feedback:
 - Threaded replies and optional `open` / `resolved` review states
 - Adjustable anchors with drag handles
 - Touch and pen commenting: select with the native handles, then tap the floating **Comment** button when done (nothing pops up while you adjust)
-- Rendered, raw, and diff views
+- Rendered, raw, and diff views, switched from the **View** menu in the toolbar (the button shows the current view's icon), along with Copy document
 - Hand-off prompt copying for one or multiple files
 
 ### Navigation and editing
