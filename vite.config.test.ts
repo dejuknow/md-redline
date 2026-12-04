@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import config, { ignoreMarkdownHotUpdatePlugin } from './vite.config';
+import config, { ignoreMarkdownHotUpdatePlugin, keepFontsAsFiles } from './vite.config';
 
 describe('ignoreMarkdownHotUpdatePlugin', () => {
   it('suppresses hot updates for markdown files', () => {
@@ -24,6 +24,18 @@ describe('watch.ignored', () => {
     }
     for (const f of ['/a/x.ts', '/a/x.mdx', '/a/markdown']) {
       expect(ignored(f)).toBe(false);
+    }
+  });
+});
+
+describe('build.assetsInlineLimit', () => {
+  it('never inlines a font, which the server CSP would block, and leaves other assets alone', () => {
+    expect(config.build?.assetsInlineLimit).toBe(keepFontsAsFiles);
+    for (const f of ['/a/x.woff2', '/a/x.WOFF', '/a/x.ttf', '/a/x.otf', '/a/x.eot']) {
+      expect(keepFontsAsFiles(f)).toBe(false);
+    }
+    for (const f of ['/a/x.svg', '/a/x.png', '/a/woff2.css']) {
+      expect(keepFontsAsFiles(f)).toBeUndefined();
     }
   });
 });
