@@ -1274,15 +1274,19 @@ In order:
   document."), since the menu closes and takes the copy item's checkmark with it;
 - a wider gap, then the comments split button (`CommentsButton.tsx`, see
   Comments rail);
-- **Critique** (`data-triage-button`, see Critique), when the setting is on: an
-  icon with its count, beside Hand off, since both give the document to the agent;
+- **Critique** (`data-triage-button`, see Critique), when the setting is on,
+  joined to Hand off as one control, since both give the document to the agent:
+  one plain outline like the comments button's, Critique's word in crimson and
+  Hand off filled in crimson once it has comments (`HandOffButton`'s `joined`
+  squares its left corners; faded, only its label dims so the outline stays whole);
 - Hand off (`HandOffButton`), unless the active file is in a shown user review, whose own Send delivers its comments (`reviewOwnsSending`; the ⌘K Hand off command uses the same gate). An agent's review has no send of its own, so Hand off stays beside it. It also leaves out the reader's comments an open review already carries (`HandoffHold`): ones an open review has sent, and ones written since a live critique deck on the file was posted while that deck's review is the file's only open one, since the deck's Send delivers them. Its other-files picker leaves out files a shown user review owns;
 - in focus mode, **Exit focus** (`data-focus-chip`, see Focus mode), last. It
   sits outside `panel-toolbar`, so it shows with no file open too.
 
 Under 600px of strip width (`useElementNarrowerThan`), the menu button reads
 **View** with a chevron and moves before search; the items keep the same titles
-and test id. The menu closes on an outside press, on
+and test id. Critique's and Hand off's words (`data-agent-label`) go `sr-only`, so
+the pair folds to icons and counts and keeps its accessible names. The menu closes on an outside press, on
 focus moving outside it (the command palette or find bar taking focus) and on
 Escape, which it leaves to the palette while that is open (`useDismiss`).
 
@@ -3486,13 +3490,14 @@ What a click does (`src/hooks/useHandoff.ts`):
   was open drops out of it.
 
 Between the comments button and Hand off, the tab strip (`DocStrip`'s `onCritique`) renders a **Critique** button
-(`data-triage-button`): a balance-scales icon with no label, in the strip's quiet style so Hand off stays the
-primary action, named by its tooltip and `aria-label` (the same text as its title),
+(`data-triage-button`): a balance-scales icon and the word Critique, the left half of one control with Hand off
+(see Doc strip). Its crimson word stays plain while Hand off fills in crimson, so Hand off is the primary action
+once there are comments. Its title says what a click does,
 shown whenever a file is active and no deck is open. It picks up what the file already has
 before asking for more (`critiqueButton` in `App.tsx`): a critique waiting for the reader on
 this file opens (tooltip `Open the critique waiting for you (N decisions)`), else the file's
 resumable cards open as a resumed deck (tooltip `Resume N decisions left for later`); either
-way a muted count (`data-triage-count`) follows the icon. Only a file with neither copies the
+way a muted count (`data-triage-count`) follows the word. Only a file with neither copies the
 prompt, tooltip **Copies a prompt that has your agent critique this doc**. The command
 palette's **Critique this document** (View section) always copies; the copy
 toasts `Prompt copied. Paste it to your agent.` Both copies call

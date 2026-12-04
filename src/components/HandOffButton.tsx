@@ -133,7 +133,7 @@ export function HandOffButton({
           <span aria-hidden="true" className="invisible col-start-1 row-start-1 flex items-center">
             <span className={LABELED_CLASS}>
               <span className="block w-3.5 h-3.5 shrink-0" />
-              <span>Hand off</span>
+              <span data-agent-label>Hand off</span>
               <span className="tabular-nums">1</span>
             </span>
             {hasOtherFiles && <span className={CHEVRON_CLASS}>{chevronIcon}</span>}
@@ -142,7 +142,7 @@ export function HandOffButton({
             className={`col-start-1 row-start-1 justify-self-center flex items-center gap-1.5 text-[13px] font-medium whitespace-nowrap ${joined ? 'opacity-40' : ''}`}
           >
             <span className="block w-3.5 h-3.5 shrink-0">{handOffIcon}</span>
-            <span>Hand off</span>
+            <span data-agent-label>Hand off</span>
           </span>
         </button>
       </div>
@@ -171,7 +171,7 @@ export function HandOffButton({
         } ${segmentClass}`}
       >
         <span className="block w-3.5 h-3.5 shrink-0">{handOffIcon}</span>
-        <span>Hand off</span>
+        <span data-agent-label>Hand off</span>
         <span className="tabular-nums opacity-70">{activeCount}</span>
       </button>
 

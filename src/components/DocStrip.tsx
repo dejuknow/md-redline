@@ -509,19 +509,23 @@ export function DocStrip({
               in crimson, so Hand off leads once there are comments to send,
               and Critique leads while Hand off is faded. No tint on Critique:
               a tinted half beside a faded one reads as a toggle, not a pair. */}
-              <div className="ml-1 flex items-center">
+              {/* Under 600px both words go to screen readers only, so the pair
+              folds to icons and counts, still one click each. */}
+              <div
+                className={`ml-1 flex items-center ${narrow ? '[&_[data-agent-label]]:sr-only' : ''}`}
+              >
                 {onCritique && (
                   <button
                     type="button"
                     data-triage-button
                     title={critiqueTitle}
                     onClick={onCritique}
-                    className={`h-6 flex items-center gap-1.5 pl-2 pr-2.5 border border-border text-[13px] font-medium whitespace-nowrap text-primary-text transition-colors hover:bg-tint focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
+                    className={`h-6 flex items-center gap-1.5 ${narrow ? 'px-2' : 'pl-2 pr-2.5'} border border-border text-[13px] font-medium whitespace-nowrap text-primary-text transition-colors hover:bg-tint focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
                       handOff ? 'rounded-l-md border-r-0' : 'rounded-md'
                     }`}
                   >
                     <span className="block h-3.5 w-3.5 shrink-0">{critiqueIcon}</span>
-                    <span>Critique</span>
+                    <span data-agent-label>Critique</span>
                     {critiqueCount !== undefined && critiqueCount > 0 && (
                       <span data-triage-count className="tabular-nums opacity-70">
                         {critiqueCount}

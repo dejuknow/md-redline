@@ -253,6 +253,22 @@ describe('DocStrip', () => {
     expect(critique.textContent).toBe('Critique3');
   });
 
+  it('under 600px Critique and Hand off fold to icons, their words kept for screen readers', () => {
+    const handOff = (
+      <button type="button" data-testid="handoff-slot">
+        <span data-agent-label>Hand off</span>
+      </button>
+    );
+    const { props, rerender } = renderStrip({ onCritique: vi.fn(), handOff });
+    const group = () => screen.getByRole('button', { name: /^Critique/ }).parentElement!;
+    expect(group().className).not.toMatch(/sr-only/);
+    measuredWidth = 599;
+    rerender(<DocStrip {...props} />);
+    expect(group().className).toContain('[&_[data-agent-label]]:sr-only');
+    expect(group().contains(screen.getByTestId('handoff-slot'))).toBe(true);
+    expect(screen.getByRole('button', { name: 'Hand off' })).toBeTruthy();
+  });
+
   it('focus mode: "Exit focus" sits at the end of the strip, with no file open too', () => {
     const onExitFocus = vi.fn();
     const { props, rerender } = renderStrip({ onExitFocus });
