@@ -64,6 +64,8 @@ type Deps = Pick<
 > & {
   /** The "Critique (beta)" setting, read fresh on each deck post. */
   isFocusEnabled: () => Promise<boolean>;
+  /** The largest file the server will open: a deck may not push a file past it. */
+  maxFileBytes: number;
 };
 
 function str(v: unknown, max = MAX_TEXT): v is string {
@@ -286,6 +288,7 @@ export function registerFocusRoutes(
       const questions: AskQuestion[] = [];
       const inserted: string[] = [];
       let closedFirst = false;
+      let tooLarge = 0;
       try {
         await transformFile(filePath, (current) => {
           // The transform may be the only code that sees the file under its
@@ -342,6 +345,13 @@ export function registerFocusRoutes(
           }
           // One file, so "no partial decks" is a single null: nothing is written.
           if (failed.length > 0) return null;
+          // A deck that pushes the file past what the server opens would leave
+          // the reader a file they can no longer load, so nothing is written.
+          const size = Buffer.byteLength(next, 'utf8');
+          if (size > deps.maxFileBytes) {
+            tooLarge = size;
+            return null;
+          }
           // The last check before the write: a close that won until now wins,
           // and nothing is written. From here a close waits for the commit.
           reservation.declareMarkers(inserted);
@@ -357,6 +367,14 @@ export function registerFocusRoutes(
       }
       if (closedFirst) {
         return c.json({ error: 'session not found or already finished' }, 409);
+      }
+      if (tooLarge > 0) {
+        return c.json(
+          {
+            error: `the deck would make the file too large to open (${tooLarge} bytes; limit ${deps.maxFileBytes})`,
+          },
+          413,
+        );
       }
       if (failed.length > 0) {
         const first = decisions[failed[0]];

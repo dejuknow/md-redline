@@ -74,6 +74,7 @@ afterAll(async () => {
 async function setup(
   content = '# Spec\n\nThe cap is 3 seats.\n\nInvites are optional.\n',
   homeDir = fakeHome,
+  maxFileBytes?: number,
 ) {
   const tmp = await realpath(await mkdtemp(join(tmpdir(), 'mdr-focus-')));
   const filePath = join(tmp, 'spec.md');
@@ -87,6 +88,7 @@ async function setup(
     cwd: tmp,
     homeDir,
     platformName: 'linux',
+    maxFileBytes,
   });
   const create = await app.request('/api/review-sessions', {
     method: 'POST',
@@ -164,6 +166,19 @@ describe('POST /api/review-sessions/:id/focus', () => {
     expect(body.failedDecisions).toEqual([1]);
     expect(body.error).toMatch(/decisions\[1\]/);
     expect(body.error).toContain('no such text');
+    expect(await readFile(filePath, 'utf8')).toBe(before);
+    expect(reviewSessions.getPendingAsks(sessionId)).toEqual([]);
+  });
+
+  it('refuses a deck that would push the file past the open limit and writes nothing', async () => {
+    const content = '# Spec\n\nThe cap is 3 seats.\n\nInvites are optional.\n';
+    // Room for the file but not for the deck's markers.
+    const limit = Buffer.byteLength(content, 'utf8') + 50;
+    const { filePath, post, reviewSessions, sessionId } = await setup(content, fakeHome, limit);
+    const before = await readFile(filePath, 'utf8');
+    const res = await post({ filePath, decisions: [d()] });
+    expect(res.status).toBe(413);
+    expect(((await res.json()) as { error: string }).error).toMatch(/too large to open/);
     expect(await readFile(filePath, 'utf8')).toBe(before);
     expect(reviewSessions.getPendingAsks(sessionId)).toEqual([]);
   });

@@ -126,6 +126,8 @@ export interface CreateAppOptions {
    * authentication in front of it yourself. See "Reaching md-redline from another
    * device" in docs/guide.md. */
   allowedHosts?: string[];
+  /** Test seam: the largest file the server reads, and the largest a critique deck may leave. */
+  maxFileBytes?: number;
 }
 
 function canonicalize(p: string): string {
@@ -242,6 +244,7 @@ const MAX_FILE_BYTES = 25 * 1024 * 1024;
 
 export function createAppFull(options: CreateAppOptions = {}) {
   const cwd = options.cwd ? resolve(options.cwd) : process.cwd();
+  const maxFileBytes = options.maxFileBytes ?? MAX_FILE_BYTES;
   const homeDir = options.homeDir ?? resolveHomeDir();
   const initialArgRaw = options.initialArg ?? process.argv[2] ?? '';
   const initialArg = initialArgRaw ? resolve(cwd, initialArgRaw) : '';
@@ -914,6 +917,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
     transformFile,
     notifyFileChanged,
     isFocusEnabled: async () => (await readPreferences(homeDir)).settings?.enableFocus === true,
+    maxFileBytes,
   });
 
   app.get('/api/config', (c) => {
@@ -1022,10 +1026,10 @@ export function createAppFull(options: CreateAppOptions = {}) {
       let mtime: number;
       try {
         const fileStat = await fd.stat();
-        if (fileStat.size > MAX_FILE_BYTES) {
+        if (fileStat.size > maxFileBytes) {
           return c.json(
             {
-              error: `File too large to open (${fileStat.size} bytes; limit ${MAX_FILE_BYTES})`,
+              error: `File too large to open (${fileStat.size} bytes; limit ${maxFileBytes})`,
             },
             413,
           );
@@ -1185,9 +1189,9 @@ export function createAppFull(options: CreateAppOptions = {}) {
         return c.json({ error: 'Unsupported asset type' }, 400);
       }
       const assetStat = await stat(resolved);
-      if (assetStat.size > MAX_FILE_BYTES) {
+      if (assetStat.size > maxFileBytes) {
         return c.json(
-          { error: `Asset too large (${assetStat.size} bytes; limit ${MAX_FILE_BYTES})` },
+          { error: `Asset too large (${assetStat.size} bytes; limit ${maxFileBytes})` },
           413,
         );
       }
@@ -1575,7 +1579,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
           try {
             const watchStat = await stat(resolved);
             if (disposed) return;
-            if (watchStat.size > MAX_FILE_BYTES) {
+            if (watchStat.size > maxFileBytes) {
               // Don't load gigabyte-scale files into memory on every fs
               // event. Surface the same "file_gone" channel so the client
               // shows an error rather than silently stalling.
