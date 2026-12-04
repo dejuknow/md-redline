@@ -54,7 +54,13 @@ export interface CreateSessionInput {
 
 export interface AskQuestion {
   filePath: string;
-  anchor: string;
+  /** Exact text the question refers to. Give this or `commentId`, not both. */
+  anchor?: string;
+  /**
+   * Ask on an existing comment thread instead of a new anchored marker, e.g.
+   * to answer a Discuss verdict from mdr_critique.
+   */
+  commentId?: string;
   text: string;
   /** Agent name shown in the mdr UI for this question (e.g. "Claude", "Codex").
    *  Falls back to "Agent" when absent. */
@@ -68,8 +74,8 @@ export interface AskInput {
   questions: AskQuestion[];
 }
 
-import type { AskNoReplyReason } from '../review-sessions';
-export type { AskNoReplyReason };
+import type { AskNoReplyReason, CarriedComment, DecidedDecision } from '../review-sessions';
+export type { AskNoReplyReason, CarriedComment, DecidedDecision };
 
 export type AskWaitResult =
   | {
@@ -79,7 +85,34 @@ export type AskWaitResult =
     }
   | { status: 'no_reply'; reason: AskNoReplyReason }
   /** The long-poll timeout elapsed with the ask still open; poll again. */
-  | { status: 'pending' };
+  | { status: 'pending' }
+  | { status: 'decided'; decisions: DecidedDecision[]; comments?: CarriedComment[] };
+
+export interface FocusDecisionInput {
+  anchor: string;
+  contextBefore?: string;
+  contextAfter?: string;
+  question: string;
+  why: string;
+  stakes: 'blocks' | 'shapes' | 'minor';
+  options: Array<{ label: string; detail?: string }>;
+  suggested?: number;
+  /** What would make the suggested option the wrong call. Required with `suggested`. */
+  unless?: string;
+  cites?: Array<{ anchor: string; note?: string }>;
+}
+
+export interface FocusInput {
+  filePath: string;
+  decisions: FocusDecisionInput[];
+  author?: string;
+}
+
+export interface PostFocusResult {
+  askId: string;
+  commentIds: string[];
+  warnings: string[];
+}
 
 export interface PostAgentCommentsResult {
   askId: string;
@@ -244,6 +277,11 @@ export interface MdrClient {
    * [] on a non-ok response rather than throwing.
    */
   getSessionFilePaths(sessionId: string): Promise<string[]>;
+  /** POST /api/review-sessions/:id/focus. Throws with `failedDecisions` on a missing anchor. */
+  postFocus(
+    sessionId: string,
+    payload: { filePath: string; decisions: FocusDecisionInput[]; author?: string },
+  ): Promise<PostFocusResult>;
 }
 
 export interface ToolCallContext {
@@ -279,4 +317,6 @@ export interface RunMcpServerOptions {
   getBaseUrl: () => string;
   openInBrowser: (url: string) => Promise<void>;
   ensureServerRunning: () => Promise<void>;
+  /** Where the reader's preferences live. Defaults to the resolved home directory. */
+  homeDir?: string;
 }

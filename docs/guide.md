@@ -84,7 +84,7 @@ Prerequisite: `mdr` must be on your `PATH` (e.g. via `npm install -g md-redline`
 
 ### Checking it worked
 
-Restart your MCP client after installing; most clients only discover new servers at launch. Then ask your agent "what mdr tools do you have?" and it should list `mdr_request_review`, `mdr_comment`, `mdr_ask`, `mdr_wait`, `mdr_baseline`, and `mdr_add_files`. (`mdr_comment` was called `mdr_review` before 0.9; the old name still works if you have it saved in a prompt, but agents are no longer offered it.)
+Restart your MCP client after installing; most clients only discover new servers at launch. Then ask your agent "what mdr tools do you have?" and it should list `mdr_request_review`, `mdr_comment`, `mdr_ask`, `mdr_wait`, `mdr_baseline`, and `mdr_add_files`, plus `mdr_critique` when **Critique (beta)** is on in Settings (restart the agent after turning it on). (`mdr_comment` was called `mdr_review` before 0.9; the old name still works if you have it saved in a prompt, but agents are no longer offered it.)
 
 ## Review workflow
 
@@ -139,6 +139,19 @@ This shines during hand-offs. Leave a comment like "this conflicts with what we 
 
 Questions and reviews survive in the file as ordinary comment markers, so nothing is lost if a session ends early: the agent is always told to re-read the file.
 
+### Optional: critique (beta)
+
+For "what do I need to decide here?" rather than a line-by-line review, turn on **Critique (beta)** in Settings, then restart your agent so it picks up the `mdr_critique` tool. Ask it to critique a document, or use the **Critique** button (joined to **Hand off**, on its left), and it finds the gaps, contradictions and open questions and hands you the decisions to make, one card at a time:
+
+- Each card has a question, why it matters, two to four options, and often a suggestion along with what would make that suggestion the wrong call.
+- Pick an option, **Write my own answer** when none of them fit, or **Ask before deciding** to get the agent's answer first. **Decide later** (the button beside Prev until you answer, when it turns into **Next**) moves a card to the end, and picking your answer again takes it back.
+- Nothing reaches the agent until you send. **Review and send** shows a summary of your answers, and **Send N decisions** delivers them. Answers you pick sit in the file as drafts until then.
+- After you send, picked options and your own answers turn into resolved threads in the file, and an Ask before deciding stays open so the agent can answer it on the same thread. Once it has, the thread is marked **Your call** and offers the card's options under **Decide now**: one click sends your pick.
+- Cards you left unanswered stay in the file for later. The **Critique** button picks them back up (it shows how many), as does **Resume critique** on any one of them. It only asks your agent for a new critique when the file has none waiting.
+- If the review ended before you sent (the agent stopped waiting, say), a resumed deck offers **Copy N decisions for an agent** instead of sending: paste it to any agent and it applies your answers by editing the file.
+
+The setting is off by default. Turning it off stops new critiques (the button, the command and the `mdr_critique` tool go away), but a deck you already have always opens and sends, whatever the setting says.
+
 ### Without MCP
 
 1. Open a markdown file (`.md` or `.markdown`) with `mdr /path/to/spec.md`.
@@ -173,6 +186,8 @@ This makes feedback:
 - portable with the markdown file
 - invisible in normal renderers (GitHub, VS Code preview)
 
+Critique (beta) cards are the same markers with a `decision` object added: why the card matters, its stakes, its options, any suggestion, and the passages it cites. An answer you pick is saved on the marker as a reply, so it stays in the file as a draft until you send. Sending turns picked options and your own answers into resolved threads with a short record of what you decided; an Ask before deciding stays open for the agent's answer, and cards you skipped keep their full marker so you can pick them up later. Like any comment, a card disappears from the file when its marker is removed.
+
 ## Features
 
 ### Review and commenting
@@ -182,7 +197,7 @@ This makes feedback:
 - Threaded replies and optional `open` / `resolved` review states
 - Adjustable anchors with drag handles
 - Touch and pen commenting: select with the native handles, then tap the floating **Comment** button when done (nothing pops up while you adjust)
-- Rendered, raw, and diff views
+- Rendered, raw, and diff views, switched from the **View** menu in the toolbar (the button shows the current view's icon), along with Copy document
 - Hand-off prompt copying for one or multiple files
 
 ### Navigation and editing
@@ -228,16 +243,16 @@ File saves use atomic write-then-rename and mtime-based conflict detection to pr
 
 All of these environment variables are optional.
 
-| Variable | Default | Purpose |
-| --- | --- | --- |
-| `MD_REDLINE_BROWSER` | OS default browser | Command used to open the review URL. Set it to a specific browser binary (for example `MD_REDLINE_BROWSER=firefox`); it is spawned with the URL as its argument. The older `MDR_BROWSER` still works: it is used whenever this one is unset or blank. |
-| `MD_REDLINE_PORT` (or `PORT`) | `6373` | Port for the API server. Unset, it takes the first free port from 6373 through 6382. Set through `MD_REDLINE_PORT`, it means that instance only: `mdr` uses or starts a server on exactly that port, and `mdr --stop` stops only that one. `PORT` also sets it but stays lenient, since other apps export it too. `MD_REDLINE_PORT` wins when both are set; a blank one defers to `PORT`. |
-| `MD_REDLINE_VITE_PORT` | `5188` | Port for the Vite dev client (development only). |
-| `MD_REDLINE_HOME` | your OS home directory | Base directory for md-redline's preferences file (`.md-redline.json`, which stores trusted roots and the update-check cache). |
-| `MD_REDLINE_CLIENT_ID` | a new ID for each `mdr mcp` process | Identifies one agent session to `mdr mcp`. Set it once per agent session when a tool starts a fresh `mdr mcp` for every call (for example [mcp2cli](https://github.com/nilslice/mcp2cli) or a shell loop), so reopening the same files reuses that agent's review instead of starting another. Don't set it machine-wide (in a shell profile, say): every agent would then share one review. At most 256 characters. |
-| `MD_REDLINE_REGISTRY_URL` | public npm registry | Registry base URL used for the background update check. |
-| `MD_REDLINE_ALLOWED_HOSTS` | unset | Comma-separated extra hostnames accepted by the Host-header check, so the loopback-bound server can sit behind a trusted reverse proxy. Read [Reaching md-redline from another device](#reaching-md-redline-from-another-device) before setting it. |
-| `NO_UPDATE_NOTIFIER` or `CI` | unset | If either is present (any value, including empty), the background update check is disabled. |
+| Variable                      | Default                             | Purpose                                                                                                                                                                                                                                                                                                                                                                                                              |
+| ----------------------------- | ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `MD_REDLINE_BROWSER`          | OS default browser                  | Command used to open the review URL. Set it to a specific browser binary (for example `MD_REDLINE_BROWSER=firefox`); it is spawned with the URL as its argument. The older `MDR_BROWSER` still works: it is used whenever this one is unset or blank.                                                                                                                                                                |
+| `MD_REDLINE_PORT` (or `PORT`) | `6373`                              | Port for the API server. Unset, it takes the first free port from 6373 through 6382. Set through `MD_REDLINE_PORT`, it means that instance only: `mdr` uses or starts a server on exactly that port, and `mdr --stop` stops only that one. `PORT` also sets it but stays lenient, since other apps export it too. `MD_REDLINE_PORT` wins when both are set; a blank one defers to `PORT`.                            |
+| `MD_REDLINE_VITE_PORT`        | `5188`                              | Port for the Vite dev client (development only).                                                                                                                                                                                                                                                                                                                                                                     |
+| `MD_REDLINE_HOME`             | your OS home directory              | Base directory for md-redline's preferences file (`.md-redline.json`, which stores trusted roots and the update-check cache).                                                                                                                                                                                                                                                                                        |
+| `MD_REDLINE_CLIENT_ID`        | a new ID for each `mdr mcp` process | Identifies one agent session to `mdr mcp`. Set it once per agent session when a tool starts a fresh `mdr mcp` for every call (for example [mcp2cli](https://github.com/nilslice/mcp2cli) or a shell loop), so reopening the same files reuses that agent's review instead of starting another. Don't set it machine-wide (in a shell profile, say): every agent would then share one review. At most 256 characters. |
+| `MD_REDLINE_REGISTRY_URL`     | public npm registry                 | Registry base URL used for the background update check.                                                                                                                                                                                                                                                                                                                                                              |
+| `MD_REDLINE_ALLOWED_HOSTS`    | unset                               | Comma-separated extra hostnames accepted by the Host-header check, so the loopback-bound server can sit behind a trusted reverse proxy. Read [Reaching md-redline from another device](#reaching-md-redline-from-another-device) before setting it.                                                                                                                                                                  |
+| `NO_UPDATE_NOTIFIER` or `CI`  | unset                               | If either is present (any value, including empty), the background update check is disabled.                                                                                                                                                                                                                                                                                                                          |
 
 ## Reaching md-redline from another device
 

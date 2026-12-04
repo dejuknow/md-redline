@@ -145,6 +145,15 @@ export interface UseCommentsParams {
   undoSlot: Pick<UndoSlot, 'offer' | 'holds' | 'take'>;
   /** Review sessions still open; their agent threads stay out of a handoff. */
   liveSessionIds?: ReadonlySet<string>;
+  /**
+   * What open reviews already carry, which a handoff leaves out (HandoffHold):
+   * sent comments and reader replies, and per file when its live deck was posted.
+   */
+  handoffHold?: {
+    sentIds: ReadonlySet<string>;
+    sentReplyKeys: ReadonlySet<string>;
+    deckSinceByFile: ReadonlyMap<string, number>;
+  };
 }
 
 const NO_LIVE_SESSIONS: ReadonlySet<string> = new Set();
@@ -170,6 +179,7 @@ export function useComments(params: UseCommentsParams) {
     requestCommentFocus,
     undoSlot: { offer: offerUndo, holds: undoHolds, take: takeUndo },
     liveSessionIds = NO_LIVE_SESSIONS,
+    handoffHold,
   } = params;
 
   const [activeCommentId, setActiveCommentId] = useState<string | null>(null);
@@ -273,7 +283,16 @@ export function useComments(params: UseCommentsParams) {
         tab.filePath,
         fileComments.filter((c) => c.agentInitiated && getEffectiveStatus(c) !== 'resolved').length,
       );
-      const handoff = handoffComments(fileComments, liveSessionIds, author);
+      const handoff = handoffComments(
+        fileComments,
+        liveSessionIds,
+        author,
+        handoffHold && {
+          sentIds: handoffHold.sentIds,
+          sentReplyKeys: handoffHold.sentReplyKeys,
+          deckSince: handoffHold.deckSinceByFile.get(tab.filePath),
+        },
+      );
       handoffCountsByFile.set(tab.filePath, handoff.length);
       handoffIds.set(
         tab.filePath,
@@ -288,7 +307,7 @@ export function useComments(params: UseCommentsParams) {
       handoffCounts: handoffCountsByFile,
       handoffIdsByFile: handoffIds,
     };
-  }, [tabs, activeFilePath, comments, liveSessionIds, author]);
+  }, [tabs, activeFilePath, comments, liveSessionIds, author, handoffHold]);
 
   // Threads the reviewer replied to after the agent's last reply, each mapped
   // to that reply's key (id plus a hash of its text). A sent thread is pending

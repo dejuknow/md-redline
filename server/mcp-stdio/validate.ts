@@ -2,6 +2,8 @@ import type {
   AskInput,
   AddFilesInput,
   BaselineInput,
+  FocusDecisionInput,
+  FocusInput,
   RequestReviewInput,
   ReviewInput,
   ValidationResult,
@@ -17,6 +19,8 @@ import type {
 const MAX_ANCHOR_LEN = 8 * 1024;
 const MAX_TEXT_LEN = 64 * 1024;
 const MAX_CONTEXT_LEN = 8 * 1024;
+/** A byline, not a field: long enough for any agent name, short enough to read. */
+const MAX_AUTHOR_LEN = 64;
 
 function bounded(field: string, value: string, max: number): string | null {
   return value.length > max
@@ -276,6 +280,7 @@ export function validateAskInput(raw: unknown): ValidationResult<AskInput> {
     const q = raw as {
       filePath?: unknown;
       anchor?: unknown;
+      commentId?: unknown;
       text?: unknown;
       author?: unknown;
       contextBefore?: unknown;
@@ -284,7 +289,18 @@ export function validateAskInput(raw: unknown): ValidationResult<AskInput> {
     if (typeof q.filePath !== 'string' || q.filePath.length === 0) {
       return { ok: false, error: `questions[${i}].filePath must be a non-empty string` };
     }
-    if (typeof q.anchor !== 'string' || q.anchor.length === 0) {
+    // Exactly one target: new anchored text, or an existing thread.
+    if (q.anchor === undefined && q.commentId === undefined) {
+      return { ok: false, error: `questions[${i}] needs an anchor or a commentId` };
+    }
+    if (q.anchor !== undefined && q.commentId !== undefined) {
+      return { ok: false, error: `questions[${i}] needs either anchor or commentId, not both` };
+    }
+    if (q.commentId !== undefined) {
+      if (typeof q.commentId !== 'string' || q.commentId.length === 0) {
+        return { ok: false, error: `questions[${i}].commentId must be a non-empty string` };
+      }
+    } else if (typeof q.anchor !== 'string' || q.anchor.length === 0) {
       return { ok: false, error: `questions[${i}].anchor must be a non-empty string` };
     }
     if (typeof q.text !== 'string' || q.text.length === 0) {
@@ -300,7 +316,10 @@ export function validateAskInput(raw: unknown): ValidationResult<AskInput> {
       return { ok: false, error: `questions[${i}].contextAfter must be a string if present` };
     }
     const tooLong =
-      bounded(`questions[${i}].anchor`, q.anchor as string, MAX_ANCHOR_LEN) ||
+      (typeof q.anchor === 'string' &&
+        bounded(`questions[${i}].anchor`, q.anchor, MAX_ANCHOR_LEN)) ||
+      (typeof q.commentId === 'string' &&
+        bounded(`questions[${i}].commentId`, q.commentId, MAX_ANCHOR_LEN)) ||
       bounded(`questions[${i}].text`, q.text as string, MAX_TEXT_LEN) ||
       (typeof q.contextBefore === 'string' &&
         bounded(`questions[${i}].contextBefore`, q.contextBefore, MAX_CONTEXT_LEN)) ||
@@ -369,5 +388,127 @@ export function validateBaselineInput(raw: unknown): ValidationResult<BaselineIn
   return {
     ok: true,
     value: { filePaths: obj.filePaths as string[], ...(agentName ? { agentName } : {}) },
+  };
+}
+
+const MAX_DECISIONS = 30;
+const MAX_CITES = 5;
+const STAKES = ['blocks', 'shapes', 'minor'];
+
+function validateDecision(raw: unknown, i: number): FocusDecisionInput | string {
+  const p = `decisions[${i}]`;
+  if (typeof raw !== 'object' || raw === null) return `${p} must be an object`;
+  const d = raw as Record<string, unknown>;
+  const nonEmpty = (k: string, max: number): string | null => {
+    const v = d[k];
+    if (typeof v !== 'string' || v.length === 0) return `${p}.${k} must be a non-empty string`;
+    return bounded(`${p}.${k}`, v, max);
+  };
+  const bad =
+    nonEmpty('anchor', MAX_ANCHOR_LEN) ??
+    nonEmpty('question', MAX_TEXT_LEN) ??
+    nonEmpty('why', MAX_TEXT_LEN);
+  if (bad) return bad;
+  if (!STAKES.includes(d.stakes as string))
+    return `${p}.stakes must be one of blocks, shapes, minor`;
+  if (!Array.isArray(d.options) || d.options.length < 2 || d.options.length > 4)
+    return `${p}.options must have 2 to 4 entries`;
+  for (let j = 0; j < d.options.length; j++) {
+    const o = d.options[j] as Record<string, unknown> | null;
+    if (!o || typeof o !== 'object' || typeof o.label !== 'string' || o.label.length === 0)
+      return `${p}.options[${j}].label must be a non-empty string`;
+    const labelTooLong = bounded(`${p}.options[${j}].label`, o.label, MAX_CONTEXT_LEN);
+    if (labelTooLong) return labelTooLong;
+    if (o.detail !== undefined) {
+      if (typeof o.detail !== 'string')
+        return `${p}.options[${j}].detail must be a string if present`;
+      const detailTooLong = bounded(`${p}.options[${j}].detail`, o.detail, MAX_CONTEXT_LEN);
+      if (detailTooLong) return detailTooLong;
+    }
+  }
+  if (
+    d.suggested !== undefined &&
+    (!Number.isInteger(d.suggested) ||
+      (d.suggested as number) < 0 ||
+      (d.suggested as number) >= d.options.length)
+  )
+    return `${p}.suggested must index an option`;
+  if (d.suggested !== undefined || d.unless !== undefined) {
+    if (d.unless !== undefined && typeof d.unless !== 'string')
+      return `${p}.unless must be a string if present`;
+    const unless = typeof d.unless === 'string' ? d.unless.trim() : '';
+    if (d.suggested !== undefined && unless.length === 0)
+      return `${p}.unless is required when suggested is set`;
+    const unlessTooLong = bounded(`${p}.unless`, unless, MAX_CONTEXT_LEN);
+    if (unlessTooLong) return unlessTooLong;
+  }
+  if (d.cites !== undefined) {
+    if (!Array.isArray(d.cites)) return `${p}.cites must be an array if present`;
+    if (d.cites.length > MAX_CITES) return `${p}.cites must have at most ${MAX_CITES} entries`;
+    for (let j = 0; j < d.cites.length; j++) {
+      const c = d.cites[j] as Record<string, unknown> | null;
+      if (!c || typeof c !== 'object' || typeof c.anchor !== 'string' || c.anchor.length === 0)
+        return `${p}.cites[${j}].anchor must be a non-empty string`;
+      const anchorTooLong = bounded(`${p}.cites[${j}].anchor`, c.anchor, MAX_ANCHOR_LEN);
+      if (anchorTooLong) return anchorTooLong;
+      if (c.note !== undefined) {
+        if (typeof c.note !== 'string') return `${p}.cites[${j}].note must be a string if present`;
+        const noteTooLong = bounded(`${p}.cites[${j}].note`, c.note, MAX_CONTEXT_LEN);
+        if (noteTooLong) return noteTooLong;
+      }
+    }
+  }
+  for (const k of ['contextBefore', 'contextAfter']) {
+    const v = d[k];
+    if (v !== undefined) {
+      if (typeof v !== 'string') return `${p}.${k} must be a string if present`;
+      const tooLong = bounded(`${p}.${k}`, v, MAX_CONTEXT_LEN);
+      if (tooLong) return tooLong;
+    }
+  }
+  // The server stores the trimmed text, so send it that way.
+  const out = typeof d.unless === 'string' ? { ...d, unless: d.unless.trim() } : d;
+  return out as unknown as FocusDecisionInput;
+}
+
+/** Validate a raw mdr_critique argument object. The server re-checks anchors. */
+export function validateFocusInput(raw: unknown): ValidationResult<FocusInput> {
+  if (typeof raw !== 'object' || raw === null)
+    return { ok: false, error: 'input must be an object' };
+  const obj = raw as {
+    filePath?: unknown;
+    decisions?: unknown;
+    author?: unknown;
+  };
+  if (typeof obj.filePath !== 'string' || obj.filePath.length === 0)
+    return { ok: false, error: 'filePath must be a non-empty string' };
+  if (
+    !Array.isArray(obj.decisions) ||
+    obj.decisions.length < 1 ||
+    obj.decisions.length > MAX_DECISIONS
+  )
+    return { ok: false, error: `decisions must have 1 to ${MAX_DECISIONS} entries` };
+  const decisions: FocusDecisionInput[] = [];
+  for (let i = 0; i < obj.decisions.length; i++) {
+    const v = validateDecision(obj.decisions[i], i);
+    if (typeof v === 'string') return { ok: false, error: v };
+    decisions.push(v);
+  }
+  if (obj.author !== undefined && typeof obj.author !== 'string')
+    return { ok: false, error: 'author must be a string if present' };
+  // author is a byline on every card, so an overlong one is trimmed to fit
+  // rather than refused, the same way mdr_baseline treats agentName.
+  let author: string | undefined;
+  if (typeof obj.author === 'string') {
+    const trimmed = obj.author.trim().slice(0, MAX_AUTHOR_LEN);
+    if (trimmed.length > 0) author = trimmed;
+  }
+  return {
+    ok: true,
+    value: {
+      filePath: obj.filePath,
+      decisions,
+      author,
+    },
   };
 }

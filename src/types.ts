@@ -11,6 +11,7 @@ export interface CommentReply {
    * back to comparing author names.
    */
   agent?: boolean;
+  verdict?: Verdict;
 }
 
 export type CommentStatus = 'open' | 'resolved';
@@ -75,6 +76,25 @@ export interface MdComment {
   expectsReply?: boolean;
   /** Review session that owns this agent comment. Used for reply routing. */
   sessionId?: string;
+  decision?: DecisionSpec;
+  /**
+   * What a sent decision leaves behind once its `decision` object is dropped:
+   * the thread is an ordinary comment, and this records that it began as a
+   * decision, when it was sent, and how it was answered.
+   */
+  decided?: DecidedRecord;
+}
+
+export interface DecidedRecord {
+  sentAt: string;
+  stakes: DecisionStakes;
+  verdict: 'option' | 'discuss' | 'own';
+  /**
+   * Discuss only: the card's option labels (and the suggested one), kept so
+   * the reader can still pick one once the agent has answered the question.
+   */
+  options?: string[];
+  suggested?: number;
 }
 
 /**
@@ -137,4 +157,141 @@ export interface CommentDraft {
    * however the file reads now.
    */
   failed?: boolean;
+}
+
+export type DecisionStakes = 'blocks' | 'shapes' | 'minor';
+
+export interface DecisionOption {
+  label: string;
+  detail?: string;
+}
+
+export interface DecisionCite {
+  anchor: string;
+  note?: string;
+}
+
+/**
+ * The agent-authored part of a decision marker (mdr_critique). The question
+ * itself lives in `text` so a viewer that knows nothing about decisions
+ * still shows a sensible comment.
+ */
+export interface DecisionSpec {
+  why: string;
+  stakes: DecisionStakes;
+  options: DecisionOption[];
+  suggested?: number;
+  /** What would make the suggested option the wrong call. Required with `suggested`. */
+  unless?: string;
+  cites?: DecisionCite[];
+  /**
+   * When the deck was delivered to the agent (POST /decisions/send), as an
+   * ISO time. Absent while pending, and absent on a deck that ended without
+   * being sent (End review, cancel, tab closed): that absence is the only
+   * thing that tells "sent" apart from "ended first" on disk.
+   */
+  sentAt?: string;
+}
+
+/**
+ * The user's answer to a decision, stored on one reply of the marker. Discuss
+ * asks the agent a question before deciding; `own` is a final answer in the
+ * reader's words. Both carry their text in the reply's note.
+ */
+export type Verdict = { option: number; label: string } | { discuss: true } | { own: true };
+
+/** Discuss and an own answer say nothing without their note. */
+export function verdictNeedsNote(v: Verdict): boolean {
+  return 'discuss' in v || 'own' in v;
+}
+
+/**
+ * The verdict a reply holds, as exactly one kind, or null. The reply is JSON
+ * in the user's own file, so it can hold anything: a hand edit that mixes two
+ * kinds (`{ "own": true, "discuss": false }`) is no verdict at all, rather
+ * than one that each reader takes for a different kind. A legacy option
+ * verdict without a label reads with an empty one, which `verdictLabel` fills
+ * from the options.
+ */
+function readVerdict(v: unknown): Verdict | null {
+  if (typeof v !== 'object' || v === null) return null;
+  const o = v as Record<string, unknown>;
+  const kinds = [o.option !== undefined, o.discuss !== undefined, o.own !== undefined];
+  if (kinds.filter(Boolean).length !== 1) return null;
+  if (o.discuss === true) return { discuss: true };
+  if (o.own === true) return { own: true };
+  if (Number.isInteger(o.option) && (o.option as number) >= 0) {
+    if (o.label !== undefined && typeof o.label !== 'string') return null;
+    return { option: o.option as number, label: (o.label as string | undefined) ?? '' };
+  }
+  return null;
+}
+
+/**
+ * The label of the option a verdict picked. New verdicts store the label the
+ * reader clicked, so a later hand edit of the options cannot change what was
+ * answered. A legacy verdict has only the index, so it falls back to the
+ * option's current label. Null for Discuss or an index that no longer exists.
+ */
+export function verdictLabel(v: Verdict, spec: DecisionSpec): string | null {
+  if (!('option' in v)) return null;
+  if (typeof v.label === 'string' && v.label.length > 0) return v.label;
+  return spec.options[v.option]?.label ?? null;
+}
+
+function nonEmptyString(v: unknown): v is string {
+  return typeof v === 'string' && v.length > 0;
+}
+
+/**
+ * True when the marker carries a decision the deck and the rail can actually
+ * render. The `decision` object is JSON in the user's own file, so anyone can
+ * hand-edit it into a shape the cards do not expect: every field they read is
+ * checked here rather than at each reader. A marker that fails falls out of
+ * the deck and renders as a plain comment thread.
+ */
+export function isDecision(c: MdComment): c is MdComment & { decision: DecisionSpec } {
+  if (typeof c.decision !== 'object' || c.decision === null) return false;
+  const spec = c.decision as unknown as Record<string, unknown>;
+  if (typeof spec.why !== 'string') return false;
+  if (spec.stakes !== 'blocks' && spec.stakes !== 'shapes' && spec.stakes !== 'minor') return false;
+  if (spec.sentAt !== undefined && typeof spec.sentAt !== 'string') return false;
+  // Two options is the least a decision can be; one is a statement.
+  if (!Array.isArray(spec.options) || spec.options.length < 2) return false;
+  for (const option of spec.options) {
+    if (typeof option !== 'object' || option === null) return false;
+    const o = option as Record<string, unknown>;
+    if (!nonEmptyString(o.label)) return false;
+    if (o.detail !== undefined && typeof o.detail !== 'string') return false;
+  }
+  if (spec.suggested !== undefined) {
+    if (!Number.isInteger(spec.suggested)) return false;
+    const i = spec.suggested as number;
+    if (i < 0 || i >= spec.options.length) return false;
+  }
+  if (spec.cites !== undefined) {
+    if (!Array.isArray(spec.cites)) return false;
+    for (const cite of spec.cites) {
+      if (typeof cite !== 'object' || cite === null) return false;
+      if (!nonEmptyString((cite as Record<string, unknown>).anchor)) return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * The verdict reply of a decision marker: the last reply that carries a
+ * `verdict`. Agent replies (from mdr_comment) have none and are ignored, so
+ * a Discuss round-trip cannot masquerade as an answer.
+ */
+export function decisionVerdict(
+  c: MdComment,
+): { verdict: Verdict; note: string; replyId: string } | null {
+  const replies = c.replies ?? [];
+  for (let i = replies.length - 1; i >= 0; i--) {
+    const r = replies[i];
+    const verdict = readVerdict(r.verdict);
+    if (verdict) return { verdict, note: r.text, replyId: r.id };
+  }
+  return null;
 }

@@ -17,13 +17,16 @@ const OVERLAY_SELECTOR =
  * Escape is caught on the way down and stopped there, so App's own Escape
  * handling never sees it, unless another overlay is open (a dialog, or the
  * command palette, which marks itself `data-overlay`): that Escape is the
- * overlay's.
+ * overlay's. `onEscape`, when given, runs on that Escape instead of `close`,
+ * for a menu that closes and puts focus back on its button.
  */
 export function useDismiss(
   open: boolean,
   ref: React.RefObject<HTMLElement | null>,
   close: () => void,
+  options?: { onEscape?: () => void },
 ): void {
+  const onEscape = options?.onEscape;
   useEffect(() => {
     if (!open) return;
     const outside = (target: EventTarget | null) =>
@@ -42,7 +45,7 @@ export function useDismiss(
       if (otherOverlay) return;
       e.preventDefault();
       e.stopPropagation();
-      close();
+      (onEscape ?? close)();
     };
     document.addEventListener('mousedown', onPointerDown);
     document.addEventListener('focusin', onFocusIn);
@@ -54,5 +57,5 @@ export function useDismiss(
       window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener(DISMISS_POPUPS_EVENT, close);
     };
-  }, [open, ref, close]);
+  }, [open, ref, close, onEscape]);
 }

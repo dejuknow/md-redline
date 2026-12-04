@@ -3,6 +3,7 @@ import { cors } from 'hono/cors';
 import { bodyLimit } from 'hono/body-limit';
 import { serve } from '@hono/node-server';
 import { readFile, readdir, stat, lstat, realpath, open, unlink } from 'fs/promises';
+import { ensureMtimeMoved } from './mtime-step';
 import { promises as fsPromises } from 'fs';
 import { statSync, realpathSync, readFileSync, unlinkSync } from 'fs';
 import { join, extname, resolve, dirname, basename, isAbsolute } from 'path';
@@ -25,7 +26,14 @@ import { atomicWriteFile } from './fs-retry';
 import { followFile, type FollowedFile, type WatchLogEntry } from './file-watch';
 import { injectSvgDimensions } from './svg-dimensions';
 import { ReviewSessionStore, type PendingAsk, type PersistedStoreState } from './review-sessions';
-import { deliverInlineAskReplies, registerReviewSessionRoutes } from './routes/review-sessions';
+import {
+  deliverInlineAskReplies,
+  isFollowUp,
+  registerReviewSessionRoutes,
+  endedQuestionsOf,
+  releaseAskMarkers,
+} from './routes/review-sessions';
+import { reconcileRestoredSends, registerFocusRoutes } from './routes/focus';
 import { BaselineStore } from './baselines';
 import { registerBaselineRoutes } from './routes/baselines';
 import { PathMissingError } from './path-missing';
@@ -119,6 +127,8 @@ export interface CreateAppOptions {
    * authentication in front of it yourself. See "Reaching md-redline from another
    * device" in docs/guide.md. */
   allowedHosts?: string[];
+  /** Test seam: the largest file the server reads, and the largest a critique deck may leave. */
+  maxFileBytes?: number;
 }
 
 function canonicalize(p: string): string {
@@ -235,6 +245,7 @@ const MAX_FILE_BYTES = 25 * 1024 * 1024;
 
 export function createAppFull(options: CreateAppOptions = {}) {
   const cwd = options.cwd ? resolve(options.cwd) : process.cwd();
+  const maxFileBytes = options.maxFileBytes ?? MAX_FILE_BYTES;
   const homeDir = options.homeDir ?? resolveHomeDir();
   const initialArgRaw = options.initialArg ?? process.argv[2] ?? '';
   const initialArg = initialArgRaw ? resolve(cwd, initialArgRaw) : '';
@@ -585,61 +596,55 @@ export function createAppFull(options: CreateAppOptions = {}) {
   const reviewSessions = new ReviewSessionStore();
   const baselines = new BaselineStore();
 
+  // A session can end while asks are still open (heartbeat sweep, abort,
+  // finish). Plain asks are throwaway questions, so their markers go. A
+  // focus deck is not: its markers carry the agent's decision spec and the
+  // user's verdicts, which are the user's own work. Deleting those on an
+  // abort would silently eat answers the user typed, so a deck gets the
+  // same treatment as the Done path: keep the markers, drop the pending
+  // flag. A question asked on an existing thread is not the asker's marker
+  // either: the thread stays, only its flags go.
   reviewSessions.setOnSessionAborted((_sessionId, asks) => {
-    void cleanupAgentMarkers(asks).catch((err) => {
-      console.warn('[review-session] agent marker cleanup failed:', err);
-    });
+    const plain = asks.filter((a) => a.kind !== 'focus');
+    if (plain.some((a) => a.questions.some((q) => !isFollowUp(q)))) {
+      void cleanupAgentMarkers(plain).catch((err) => {
+        console.warn('[review-session] agent marker cleanup failed:', err);
+      });
+    }
+    const kept = asks
+      .map((a) =>
+        a.kind === 'focus' ? a : { ...a, questions: a.questions.filter((q) => isFollowUp(q)) },
+      )
+      .filter((a) => a.questions.length > 0);
+    if (kept.length > 0) releaseMarkers(kept);
   });
 
   // On the Done-without-reply path, preserve the markers but clear the
-  // expectsReply flag so the on-disk JSON accurately reflects "asked,
-  // closed without reply" rather than "still pending."
+  // pending flags so the on-disk JSON accurately reflects "asked, closed
+  // without reply" rather than "still pending."
   reviewSessions.setOnAsksClosedOnDone((_sessionId, asks) => {
-    void clearAskFlagsOnDisk(asks.flatMap((ask) => ask.questions));
+    releaseMarkers(asks);
   });
 
-  /** Clear expectsReply on these question markers, keeping the markers.
-   * Best-effort per file: a failure, a refused path included, is logged. */
-  async function clearAskFlagsOnDisk(
-    questions: ReadonlyArray<{ filePath: string; commentId: string }>,
-  ): Promise<void> {
-    const byFile = new Map<string, string[]>();
-    for (const q of questions) {
-      const ids = byFile.get(q.filePath) ?? [];
-      ids.push(q.commentId);
-      byFile.set(q.filePath, ids);
-    }
-    await Promise.all(
-      Array.from(byFile, async ([filePath, commentIds]) => {
-        try {
-          const real = await checkSessionFile(filePath);
-          const targetIds = new Set(commentIds);
-          const result = await withFileLock(real, async () => {
-            const original = await fsPromises.readFile(real, 'utf8');
-            const updated = transformCommentMarkers(original, (c) => {
-              if (!c?.id || !targetIds.has(c.id)) return { type: 'keep' };
-              if (!c.expectsReply) return { type: 'keep' };
-              const next = { ...c };
-              delete next.expectsReply;
-              return { type: 'replace', comment: next };
-            });
-            if (updated !== original) await atomicWriteFile(real, updated);
-            return { original, updated };
-          });
-          if (result.updated !== result.original) notifyFileChanged(filePath);
-        } catch (err) {
-          console.warn(`[review-session] clear expectsReply failed for ${filePath}:`, err);
-        }
-      }),
-    );
+  /**
+   * Take the pending flags off the markers of the given asks, leaving the
+   * markers (and any replies or verdicts on them) in place. Used by both
+   * ask-closing paths that preserve the record: Done-without-reply, and a
+   * focus deck or a question on an existing thread whose session ended.
+   */
+  function releaseMarkers(asks: PendingAsk[]): void {
+    void releaseAskMarkers({ reviewSessions, transformFile, notifyFileChanged }, asks);
   }
 
   async function cleanupAgentMarkers(asks: PendingAsk[]): Promise<void> {
-    const byFile = new Map<string, string[]>();
+    // commentId -> the session of the ask that ended.
+    const byFile = new Map<string, Map<string, string>>();
     for (const ask of asks) {
       for (const q of ask.questions) {
-        const ids = byFile.get(q.filePath) ?? [];
-        ids.push(q.commentId);
+        // Never the thread a question was asked on.
+        if (isFollowUp(q)) continue;
+        const ids = byFile.get(q.filePath) ?? new Map<string, string>();
+        ids.set(q.commentId, ask.sessionId);
         byFile.set(q.filePath, ids);
       }
     }
@@ -652,8 +657,18 @@ export function createAppFull(options: CreateAppOptions = {}) {
         // edit landed via PUT /api/file under writeLocks.
         const result = await withFileLock(real, async () => {
           const original = await fsPromises.readFile(real, 'utf8');
+          // This runs after the ask ended, so another session may have asked
+          // on the marker since. Leave one another live question holds, or
+          // one whose session is no longer the ended ask's.
+          const sessions = new Map(
+            parseComments(original).comments.map((c) => [c.id, c.sessionId]),
+          );
           let updated = original;
-          for (const id of commentIds) updated = removeComment(updated, id);
+          for (const [id, askSessionId] of commentIds) {
+            if (sessions.get(id) !== askSessionId) continue;
+            if (reviewSessions.isThreadAsked(filePath, id)) continue;
+            updated = removeComment(updated, id);
+          }
           if (updated !== original) {
             await atomicWriteFile(real, updated);
           }
@@ -741,11 +756,15 @@ export function createAppFull(options: CreateAppOptions = {}) {
    * (#273): the server could not write the file at the time, and the agent
    * already has its answer.
    */
-  function isStrandedAskMarker(sessionId: unknown, commentId: unknown): boolean {
+  function isStrandedAskMarker(filePath: string, sessionId: unknown, commentId: unknown): boolean {
     const session =
       typeof sessionId === 'string' ? reviewSessions.getSession(sessionId) : undefined;
     if (!session || session.status !== 'open') return true;
-    return typeof commentId === 'string' && reviewSessions.isQuestionClosed(session.id, commentId);
+    if (typeof commentId !== 'string') return false;
+    // A newer question on the same thread is live: its flag is its own, even
+    // when a restore closed an older ask there.
+    if (reviewSessions.isThreadAsked(filePath, commentId)) return false;
+    return reviewSessions.isQuestionClosed(session.id, commentId);
   }
 
   function sweepStrandedAskMarkers(
@@ -757,7 +776,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
       const { comments } = parseComments(content);
       for (const cm of comments) {
         if (cm.expectsReply !== true) continue;
-        if (isStrandedAskMarker(cm.sessionId, cm.id)) {
+        if (isStrandedAskMarker(resolved, cm.sessionId, cm.id)) {
           foundStranded = true;
           break;
         }
@@ -786,7 +805,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
       const current = await readVersion();
       const updated = transformCommentMarkers(current.content, (cm) => {
         if (!cm?.expectsReply) return { type: 'keep' };
-        if (!isStrandedAskMarker(cm.sessionId, cm.id)) return { type: 'keep' };
+        if (!isStrandedAskMarker(resolved, cm.sessionId, cm.id)) return { type: 'keep' };
         const cleared = { ...cm };
         delete cleared.expectsReply;
         return { type: 'replace', comment: cleared };
@@ -804,6 +823,38 @@ export function createAppFull(options: CreateAppOptions = {}) {
     });
   }
 
+  // Combined read-modify-write under the per-file lock. `transform` may
+  // return null to signal "no write needed" (apply detected a failure
+  // condition the caller will handle). If `transform` throws (e.g. parser
+  // corruption on a malformed marker), wrap with the path so the route sees
+  // a typed error rather than a generic 500 with no context. Shared by every
+  // route registration below so there is one write path to reason about.
+  // A session's file may sit outside the folders this server trusts now
+  // (#255), so every write checks it first and works on the real path.
+  const transformFile = async (
+    resolved: string,
+    transform: (current: string) => string | null | Promise<string | null>,
+  ) => {
+    const real = await checkSessionFile(resolved);
+    return withFileLock(real, async () => {
+      const beforeMs = (await stat(real)).mtimeMs;
+      const original = await fsPromises.readFile(real, 'utf8');
+      let updated: string | null;
+      try {
+        updated = await transform(original);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new Error(`transformFile callback failed for ${resolved}: ${msg}`);
+      }
+      if (updated !== null && updated !== original) {
+        await atomicWriteFile(real, updated);
+        // An editor holding the version before must see this one as newer.
+        await ensureMtimeMoved(real, beforeMs);
+      }
+      return { original, updated };
+    });
+  };
+
   registerReviewSessionRoutes(app, reviewSessions, {
     resolveAndValidate,
     // The reader's saved setting, so an agent that does not name a mode is
@@ -819,28 +870,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
         return DEFAULT_ENABLE_RESOLVE;
       }
     },
-    // Combined read-modify-write under the per-file lock. `transform` may
-    // return null to signal "no write needed" (apply detected a failure
-    // condition the caller will handle). If `transform` throws (e.g. parser
-    // corruption on a malformed marker), wrap with the path so the route
-    // sees a typed error rather than a generic 500 with no context.
-    transformFile: async (resolved, transform) => {
-      const real = await checkSessionFile(resolved);
-      return withFileLock(real, async () => {
-        const original = await fsPromises.readFile(real, 'utf8');
-        let updated: string | null;
-        try {
-          updated = transform(original);
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          throw new Error(`transformFile callback failed for ${resolved}: ${msg}`);
-        }
-        if (updated !== null && updated !== original) {
-          await atomicWriteFile(real, updated);
-        }
-        return { original, updated };
-      });
-    },
+    transformFile,
     // Used by the reply-cleanup path which is best-effort and racing-tolerant.
     readFileText: readSessionFile,
     writeFileText: async (p, content) => {
@@ -852,6 +882,15 @@ export function createAppFull(options: CreateAppOptions = {}) {
 
   registerBaselineRoutes(app, baselines, { resolveAndValidate });
   registerCommentDraftRoutes(app, { homeDir, resolveAndValidate });
+
+  registerFocusRoutes(app, reviewSessions, {
+    resolveAndValidate,
+    readFileText: readSessionFile,
+    transformFile,
+    notifyFileChanged,
+    isFocusEnabled: async () => (await readPreferences(homeDir)).settings?.enableFocus === true,
+    maxFileBytes,
+  });
 
   app.get('/api/config', (c) => {
     return c.json({ initialFile, initialDir, homeDir });
@@ -959,10 +998,10 @@ export function createAppFull(options: CreateAppOptions = {}) {
       let mtime: number;
       try {
         const fileStat = await fd.stat();
-        if (fileStat.size > MAX_FILE_BYTES) {
+        if (fileStat.size > maxFileBytes) {
           return c.json(
             {
-              error: `File too large to open (${fileStat.size} bytes; limit ${MAX_FILE_BYTES})`,
+              error: `File too large to open (${fileStat.size} bytes; limit ${maxFileBytes})`,
             },
             413,
           );
@@ -1079,7 +1118,10 @@ export function createAppFull(options: CreateAppOptions = {}) {
       // the user may still be typing the remaining replies, and /agent-done
       // delivers partials when they explicitly finish.
       try {
-        await deliverInlineAskReplies({
+        // A plain question's marker needs no write here: the reply this save
+        // carries already cleared `expectsReply`. A follow-up's thread still
+        // names the asking session, so it is handed back to its prior owner.
+        const delivered = await deliverInlineAskReplies({
           reviewSessions,
           // The ask can have questions in other files too, which this save's
           // path check did not cover.
@@ -1088,6 +1130,14 @@ export function createAppFull(options: CreateAppOptions = {}) {
           knownContent: new Map([[resolved, body.content]]),
           requireComplete: true,
         });
+        // The hand-back can rewrite the file just saved. The answer keeps the
+        // mtime of this save on purpose: the editor's text lacks the
+        // hand-back, so a save queued behind this one must get a conflict,
+        // not overwrite it. The change broadcast brings the editor up to date.
+        await releaseAskMarkers(
+          { reviewSessions, transformFile, notifyFileChanged },
+          delivered.map(endedQuestionsOf),
+        );
       } catch (err) {
         console.warn(`[review-session] inline-reply sweep after save failed for ${resolved}:`, err);
       }
@@ -1115,9 +1165,9 @@ export function createAppFull(options: CreateAppOptions = {}) {
         return c.json({ error: 'Unsupported asset type' }, 400);
       }
       const assetStat = await stat(resolved);
-      if (assetStat.size > MAX_FILE_BYTES) {
+      if (assetStat.size > maxFileBytes) {
         return c.json(
-          { error: `Asset too large (${assetStat.size} bytes; limit ${MAX_FILE_BYTES})` },
+          { error: `Asset too large (${assetStat.size} bytes; limit ${maxFileBytes})` },
           413,
         );
       }
@@ -1505,7 +1555,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
           try {
             const watchStat = await stat(resolved);
             if (disposed) return;
-            if (watchStat.size > MAX_FILE_BYTES) {
+            if (watchStat.size > maxFileBytes) {
               // Don't load gigabyte-scale files into memory on every fs
               // event. Surface the same "file_gone" channel so the client
               // shows an error rather than silently stalling.
@@ -1820,6 +1870,23 @@ export function createAppFull(options: CreateAppOptions = {}) {
   }
 
   /**
+   * After a restore: deliver a reply that landed on a follow-up thread while
+   * the server was down, and give the thread back to its prior owner.
+   */
+  async function sweepRestoredFollowUps(): Promise<void> {
+    const delivered = await deliverInlineAskReplies({
+      reviewSessions,
+      readFileText: readSessionFile,
+      followUpsOnly: true,
+      requireComplete: true,
+    });
+    await releaseAskMarkers(
+      { reviewSessions, transformFile, notifyFileChanged },
+      delivered.map(endedQuestionsOf),
+    );
+  }
+
+  /**
    * Restore saved review sessions (#116) against the folders this server
    * trusts now, not the ones it trusted when it saved them (#255): the
    * trusted folders can shrink across a restart (a server started from
@@ -1884,15 +1951,33 @@ export function createAppFull(options: CreateAppOptions = {}) {
     // refused files are left alone.
     // Questions an earlier restore closed whose files are trusted again (#273)
     // get the same cleanup, so their flags go even if nobody opens the file.
-    const closed = [
-      ...untrustedAsks.flatMap((ask) => ask.questions),
-      ...state.sessions.flatMap((s) => s.closedQuestions ?? []),
-    ];
-    const markersCleared = clearAskFlagsOnDisk(closed.filter((q) => !refused.has(q.filePath)));
+    // Both go through releaseAskMarkers, so a question asked on an existing
+    // thread also gives the thread back to its owner.
+    const markerDeps = { reviewSessions, transformFile, notifyFileChanged };
+    const markersCleared = Promise.all([
+      releaseAskMarkers(
+        markerDeps,
+        untrustedAsks
+          .map((ask) => ({
+            ...ask,
+            questions: ask.questions.filter((q) => !refused.has(q.filePath)),
+          }))
+          .filter((ask) => ask.questions.length > 0),
+      ),
+      releaseAskMarkers(
+        markerDeps,
+        state.sessions
+          .map((s) => ({
+            sessionId: s.id,
+            questions: (s.closedQuestions ?? []).filter((q) => !refused.has(q.filePath)),
+          }))
+          .filter((closed) => closed.questions.length > 0),
+      ),
+    ]).then(() => undefined);
     return { markersCleared };
   }
 
-  return { app, reviewSessions, baselines, restoreReviewSessions };
+  return { app, reviewSessions, baselines, sweepRestoredFollowUps, restoreReviewSessions };
 }
 
 /**
@@ -1952,13 +2037,14 @@ const updateChecker = createUpdateChecker({
 // createApp/createAppFull directly (never through this module-scope call, and
 // never through the isMainModule block that follows), so persistence stays
 // opt-in to a real server process.
-const { app, reviewSessions, baselines, restoreReviewSessions } = createAppFull({
-  staticDir: detectStaticDir(),
-  defaultTrustHome: true,
-  trustCwd: process.env.MD_REDLINE_INTERNAL_NO_CWD_TRUST !== '1',
-  getLatestVersion: updatesEnabled ? updateChecker.getLatest : undefined,
-  isUpdateCheckPending: updatesEnabled ? updateChecker.isPending : undefined,
-});
+const { app, reviewSessions, baselines, sweepRestoredFollowUps, restoreReviewSessions } =
+  createAppFull({
+    staticDir: detectStaticDir(),
+    defaultTrustHome: true,
+    trustCwd: process.env.MD_REDLINE_INTERNAL_NO_CWD_TRUST !== '1',
+    getLatestVersion: updatesEnabled ? updateChecker.getLatest : undefined,
+    isUpdateCheckPending: updatesEnabled ? updateChecker.isPending : undefined,
+  });
 export { app };
 
 const DEFAULT_PORT = resolveApiPort();
@@ -2077,6 +2163,12 @@ if (isMainModule) {
           try {
             await restoreReviewSessions(loaded.state, { now: new Date(), savedAt: loaded.savedAt });
             restored = true;
+            // A deck send cut short by the restart: settled if its markers were
+            // written, pending again if not.
+            await reconcileRestoredSends(reviewSessions, (p) => readFile(p, 'utf-8'));
+            // A reply on a thread the agent asked on may have landed while
+            // the server was down, when no sweep could see it.
+            await sweepRestoredFollowUps();
           } catch (err) {
             // A file that passed the shape check but still can't be
             // restored must not keep the server from starting.
@@ -2104,6 +2196,7 @@ if (isMainModule) {
           getState: () => reviewSessions.exportState(),
         });
         reviewSessions.setOnChange(saver.schedule);
+        reviewSessions.setPersistNow(saver.flushDurable);
         if (restored) {
           // Heartbeats are now part of what gets saved, and restoreState
           // just shifted every session's clock by the downtime; writing

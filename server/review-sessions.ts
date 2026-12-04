@@ -1,5 +1,6 @@
 import { randomUUID } from 'crypto';
 import { buildAddressCommentsPrompt } from '../src/lib/agent-prompts';
+import type { CommentStatus } from '../src/types';
 
 /**
  * How long we keep a session alive without a heartbeat before assuming the
@@ -73,6 +74,32 @@ export interface AskQuestion {
   text: string;
   contextBefore?: string;
   contextAfter?: string;
+  /**
+   * Set when the question was asked on an existing thread (mdr_ask with a
+   * commentId): the id of the agent reply the server appended as the
+   * question. It is the ask's ownership token. Only replies after it that are
+   * not the agent's answer the question, and the ask's end touches the
+   * marker's flags only while this reply is still on it. Such a marker is
+   * never deleted by an ask path.
+   */
+  afterReplyId?: string;
+  /**
+   * The marker's `sessionId` before the question took it, put back when the
+   * ask ends without an answer. Absent when the marker had none.
+   */
+  prevSessionId?: string;
+  /**
+   * Set when the question reopened a resolved thread: the marker's `status`
+   * and `resolved` before that, put back when the ask ends with no reader
+   * reply after the question. A thread the reader answered stays open.
+   */
+  reopenedFrom?: ReopenedFrom;
+}
+
+/** A thread's resolution fields from before a question reopened it. */
+export interface ReopenedFrom {
+  status?: CommentStatus;
+  resolved?: boolean;
 }
 
 /**
@@ -87,6 +114,9 @@ export interface AskQuestion {
  *   was pending (they ended the session intentionally without replying)
  * - timeout: reserved for future session-timeout mechanism (not yet emitted)
  * - agent_silent: agent session created but no comments posted in time (see Task 16, not yet emitted)
+ * - send_state_lost: after a restart, a deck's markers were already compacted
+ *   (written as sent) but the saved state had no stored result for it, so
+ *   whether the agent got it is unknown and nothing can be replayed
  * - file_untrusted: the server restarted trusting fewer folders, and a question
  *   sits in a file outside them, so the server may no longer read or clear it
  *   (#255). Set only by restoreState.
@@ -98,7 +128,47 @@ export type AskNoReplyReason =
   | 'done_without_reply'
   | 'timeout'
   | 'agent_silent'
+  | 'send_state_lost'
   | 'file_untrusted';
+
+export type AskKind = 'ask' | 'focus';
+
+export type DecidedVerdict =
+  | { option: number; label: string }
+  | { discuss: true }
+  | { own: true }
+  | { skipped: true; reason?: 'removed' };
+
+export interface DecidedDecision {
+  commentId: string;
+  question: string;
+  verdict: DecidedVerdict;
+  note?: string;
+  /**
+   * Present when the decision carried a `suggested` option: whether the reader
+   * picked it. Compared by index, since the reader saw that card's options.
+   */
+  matchesSuggestion?: boolean;
+}
+
+/**
+ * A comment the reader left in the deck's file while deciding, carried to the
+ * agent with the deck so it does not wait for an ordinary Send.
+ */
+export interface CarriedComment {
+  commentId: string;
+  anchor: string;
+  text: string;
+  /** The reader's own reply texts on it, oldest first. */
+  replies: string[];
+}
+
+export type DecidedResult = {
+  status: 'decided';
+  decisions: DecidedDecision[];
+  /** Absent on a result saved before comments were carried. */
+  comments?: CarriedComment[];
+};
 
 export type AskResult =
   | {
@@ -106,26 +176,107 @@ export type AskResult =
       replies: Array<{ questionIndex: number; text: string }>;
       totalQuestions: number;
     }
+  | DecidedResult
   | { status: 'no_reply'; reason: AskNoReplyReason };
+
+/**
+ * What a deck send commits to, stored on the ask (and saved) before the file
+ * is written, so a restart between the write and the settle replays exactly
+ * this result. `sentCommentIds` and `sentReplyIds` are what the send marks as
+ * sent for the carried comments (see recordSent).
+ */
+export interface SendRecord {
+  result: DecidedResult;
+  sentAt: string;
+  sentCommentIds: string[];
+  sentReplyIds: string[];
+}
+
+/** The last deck this session sent, for the banner's post-send row. */
+export interface LastDeck {
+  sentAt: string;
+  decided: number;
+  skipped: number;
+}
 
 export interface PendingAsk {
   askId: string;
   sessionId: string;
+  /**
+   * 'ask' resolves when the user replies inline (file-save sweep) or ends the
+   * review. 'focus' is a deck of decisions: verdicts land on disk as the user
+   * works, and only the explicit /decisions/send resolves it.
+   */
+  kind: AskKind;
   questions: AskQuestion[];
+  /**
+   * ISO time the ask took the session's ask slot: the reservation time for a
+   * deck, the addAsk time otherwise. Saved with the ask. One saved before
+   * this existed is given the restore time.
+   */
+  createdAt: string;
+}
+
+/**
+ * The session's single ask slot, taken before anything is written so a deck
+ * (or any ask) can be written and registered as one unit. See
+ * ReviewSessionStore.reserveAsk.
+ */
+export interface AskReservation {
+  readonly sessionId: string;
+  /** ISO time the slot was taken; becomes the ask's createdAt. */
+  readonly createdAt: string;
+  /**
+   * Call under the file lock, once the write is certain to go ahead. False
+   * means a close already won (the session is no longer open, or the
+   * reservation ended): write nothing. True means closes are deferred from
+   * here until commit or release, so the deck cannot be torn down halfway.
+   */
+  beginWrite(): boolean;
+  /** Turn the reservation into the pending ask, then run any deferred close. */
+  commit(questions: AskQuestion[], kind: AskKind): { askId: string };
+  /** Free the slot (idempotent), then run any deferred close. */
+  release(): void;
+}
+
+interface ReservationState {
+  sessionId: string;
+  createdAt: string;
+  ended: boolean;
+  releaseHold: (() => void) | null;
 }
 
 interface InternalPendingAsk extends PendingAsk {
   resolver: (result: AskResult) => void;
   waiter: Promise<AskResult>;
+  /**
+   * True from beginSend until the send settles or is cancelled. The ask stays
+   * pending (a re-poll still parks on it) and the session's closes are held.
+   */
+  sending: boolean;
+  /** Releases the close hold beginSend took; null when not sending. */
+  sendHold: (() => void) | null;
+  /** Set under the file lock once the send is certain; see SendRecord. */
+  sendRecord: SendRecord | null;
+  /**
+   * A release that arrived while sending. A release is a no-op then, since
+   * the send may still deliver; if it fails instead, cancelSend honours this.
+   */
+  releaseRequested: boolean;
 }
 
 export type SessionOrigin = 'user' | 'agent';
 
-/** A question marker whose ask a restore closed as file_untrusted (#273). */
-export interface ClosedQuestion {
-  commentId: string;
-  filePath: string;
-}
+/**
+ * A question marker whose ask a restore closed as file_untrusted (#273). A
+ * question asked on an existing thread also keeps what its release needs to
+ * hand the thread back (see AskQuestion); records saved before these fields
+ * existed have none and are released as plain questions.
+ */
+export type ClosedQuestion = Pick<
+  AskQuestion,
+  'commentId' | 'filePath' | 'afterReplyId' | 'prevSessionId' | 'reopenedFrom'
+>;
 
 export interface ReviewSession {
   id: string;
@@ -183,6 +334,8 @@ export interface ReviewSession {
    * files have saved before finishing whenever one is queued.
    */
   hasQueuedBatch: boolean;
+  /** The last deck this session sent; absent until one is. */
+  lastDeck?: LastDeck;
 }
 
 /**
@@ -359,6 +512,8 @@ export interface PersistedSession {
    * before it existed restore with none.
    */
   livenessShiftMs?: number;
+  /** Optional: absent until the session sends a deck. */
+  lastDeck?: LastDeck;
   /** Optional: files written before agent rounds were counted restore with 0 (#244). */
   agentRounds?: number;
   awaitingAgentReturn?: boolean;
@@ -376,18 +531,50 @@ export interface PersistedSession {
  */
 export interface PersistedStoreState {
   sessions: PersistedSession[];
-  pendingAsks: PendingAsk[];
+  /**
+   * `createdAt` is absent on a file saved before asks carried one. `sending`
+   * and `sendResult` describe a deck send in flight when the state was saved;
+   * restore keeps `sendResult` for reconcileRestoredSends and drops `sending`.
+   */
+  pendingAsks: Array<
+    Omit<PendingAsk, 'createdAt'> & {
+      createdAt?: string;
+      sending?: boolean;
+      sendResult?: SendRecord;
+    }
+  >;
   settledAsks: { askId: string; sessionId: string; result: AskResult; at: number }[];
 }
 
 export class ReviewSessionStore {
   private sessions = new Map<string, InternalSession>();
   private pendingAsks = new Map<string, InternalPendingAsk>();
+  /** The ask slot taken before a write, one per session. See reserveAsk. */
+  private reservations = new Map<string, ReservationState>();
+  /**
+   * Close deferral: while a session has a hold, every close path records the
+   * close here instead of running it. The first close wins; a session only
+   * closes once. See holdClose.
+   */
+  private closeHolds = new Map<
+    string,
+    {
+      holds: number;
+      queued: {
+        reason: NonNullable<SessionTerminalReason>;
+        run: () => unknown;
+        /** Re-checked at replay and possibly dropped (silence, heartbeat expiry). */
+        conditional: boolean;
+      } | null;
+    }
+  >();
   private sweepHandle: ReturnType<typeof setInterval> | null = null;
   private onSessionAborted: ((sessionId: string, asks: PendingAsk[]) => void) | null = null;
   private onAsksClosedOnDone: ((sessionId: string, asks: PendingAsk[]) => void) | null = null;
   /** Notified after every method that changes state exportState() would save. */
   private onChange: (() => void) | null = null;
+  /** Writes the saved state durably and rejects on failure. See setPersistNow. */
+  private persistNowHook: (() => void | Promise<void>) | null = null;
 
   setOnSessionAborted(cb: (sessionId: string, asks: PendingAsk[]) => void): void {
     this.onSessionAborted = cb;
@@ -404,6 +591,23 @@ export class ReviewSessionStore {
    */
   setOnChange(cb: () => void): void {
     this.onChange = cb;
+  }
+
+  /**
+   * The durable save a deck send needs before it writes the file
+   * (session-persistence's flushDurable). Null or never set (tests,
+   * persistence off) makes persistNow a no-op.
+   */
+  setPersistNow(fn: (() => void | Promise<void>) | null): void {
+    this.persistNowHook = fn;
+  }
+
+  /**
+   * Save the current state now. The hook is called synchronously; the promise
+   * settles when the save is on disk and rejects with whatever the save threw.
+   */
+  async persistNow(): Promise<void> {
+    await this.persistNowHook?.();
   }
 
   /**
@@ -649,6 +853,7 @@ export class ReviewSessionStore {
       );
     }
     if (s.sessionDoneAt) return; // already done, idempotent
+    if (this.deferClose(id, 'done', () => this.setSessionDone(id))) return;
     const now = new Date();
     s.sessionDoneAt = now;
     s.terminalReason = 'done';
@@ -919,6 +1124,12 @@ export class ReviewSessionStore {
   ): boolean {
     const s = this.sessions.get(id);
     if (!s || s.status !== 'open') return false;
+    if (
+      this.deferClose(id, 'finished', () =>
+        this.finish(id, prompt, commentIds, commentCountsByPath, replyIds),
+      )
+    )
+      return true;
 
     // Defensive: if anyone called finish while asks were pending, abort them.
     // The POST /finish route resolves pending asks BEFORE calling this method
@@ -973,6 +1184,17 @@ export class ReviewSessionStore {
   abort(id: string, reason: 'user_cancelled' | 'browser_disconnected' | 'agent_silent'): boolean {
     const s = this.sessions.get(id);
     if (!s || s.status !== 'open') return false;
+    if (
+      this.deferClose(id, reason, () => {
+        // A silence close is only right while the agent has posted nothing. A
+        // deck committed during the hold posted, so the close no longer holds.
+        if (reason === 'agent_silent' && (this.sessions.get(id)?.agentCommentCount ?? 0) > 0) {
+          return;
+        }
+        this.abort(id, reason);
+      })
+    )
+      return true;
     // Invariant: agent_silent only fires when agentCommentCount === 0
     // (see gcSilentAgentSessions), and addAsk requires the agent to have
     // posted comments first. So there should be no pending asks here. If
@@ -1048,6 +1270,20 @@ export class ReviewSessionStore {
   addAsk(
     sessionId: string,
     questions: AskQuestion[],
+    kind: AskKind = 'ask',
+  ): { askId: string; waiter: Promise<AskResult> } {
+    // A reservation holds the slot for a write that is still in flight.
+    if (this.reservations.has(sessionId)) {
+      throw new Error('a previous mdr_ask is still pending; receive its reply first');
+    }
+    return this.registerAsk(sessionId, questions, kind, new Date().toISOString());
+  }
+
+  private registerAsk(
+    sessionId: string,
+    questions: AskQuestion[],
+    kind: AskKind,
+    createdAt: string,
   ): { askId: string; waiter: Promise<AskResult> } {
     const s = this.sessions.get(sessionId);
     if (!s || s.status !== 'open') {
@@ -1080,12 +1316,188 @@ export class ReviewSessionStore {
     this.pendingAsks.set(askId, {
       askId,
       sessionId,
+      kind,
       questions: [...questions],
+      createdAt,
       resolver,
       waiter,
+      sending: false,
+      sendHold: null,
+      sendRecord: null,
+      releaseRequested: false,
     });
     this.onChange?.();
     return { askId, waiter };
+  }
+
+  /**
+   * Take the session's single ask slot before anything is written. Null when
+   * the session is not open or already has an ask or a reservation. While
+   * reserved, addAsk and the ask routes refuse, so two writers can never both
+   * put markers in a file and then fight over the slot.
+   *
+   * The reservation is the commit boundary for a deck: `beginWrite` (under the
+   * file lock) says whether a close won first, and from then on closes are
+   * deferred until `commit` registers the ask or `release` frees the slot.
+   */
+  reserveAsk(sessionId: string): AskReservation | null {
+    const s = this.sessions.get(sessionId);
+    if (!s || s.status !== 'open') return null;
+    if (this.reservations.has(sessionId)) return null;
+    for (const ask of this.pendingAsks.values()) {
+      if (ask.sessionId === sessionId) return null;
+    }
+    const state: ReservationState = {
+      sessionId,
+      createdAt: new Date().toISOString(),
+      ended: false,
+      releaseHold: null,
+    };
+    this.reservations.set(sessionId, state);
+    const live = () => !state.ended && this.reservations.get(sessionId) === state;
+    // Drop the reservation, then let a deferred close run.
+    const end = () => {
+      if (state.ended) return;
+      state.ended = true;
+      if (this.reservations.get(sessionId) === state) this.reservations.delete(sessionId);
+      const releaseHold = state.releaseHold;
+      state.releaseHold = null;
+      releaseHold?.();
+    };
+    return {
+      sessionId,
+      createdAt: state.createdAt,
+      beginWrite: () => {
+        if (!live()) return false;
+        if (this.sessions.get(sessionId)?.status !== 'open') return false;
+        if (!state.releaseHold) state.releaseHold = this.holdClose(sessionId);
+        return state.releaseHold !== null;
+      },
+      commit: (questions, kind) => {
+        if (!live()) throw new Error('ask reservation is no longer held');
+        // The ask is registered before the deferred close runs, so the close
+        // ends it through the ordinary abort path.
+        const { askId } = this.registerAsk(sessionId, questions, kind, state.createdAt);
+        end();
+        return { askId };
+      },
+      release: end,
+    };
+  }
+
+  /** Threads being asked on by a write whose ask is not registered yet. */
+  private threadClaims = new Set<string>();
+
+  /**
+   * True when a pending ask (any session) has a question on this marker, or
+   * a write in flight has claimed it. One live question per thread.
+   */
+  isThreadAsked(filePath: string, commentId: string): boolean {
+    if (this.threadClaims.has(`${filePath}\0${commentId}`)) return true;
+    for (const ask of this.pendingAsks.values()) {
+      if (ask.questions.some((q) => q.commentId === commentId && q.filePath === filePath)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Claim a thread for a question about to be written, under the file lock,
+   * so a second asker checking under the same lock sees it before the first
+   * ask is registered. Null when the thread is already asked. The returned
+   * release is idempotent; call it once the ask is registered or abandoned.
+   */
+  claimThread(filePath: string, commentId: string): (() => void) | null {
+    if (this.isThreadAsked(filePath, commentId)) return null;
+    const key = `${filePath}\0${commentId}`;
+    this.threadClaims.add(key);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.threadClaims.delete(key);
+    };
+  }
+
+  /** True while a reservation holds the session's ask slot. */
+  hasAskReservation(sessionId: string): boolean {
+    return this.reservations.has(sessionId);
+  }
+
+  /**
+   * Hold session closes. While at least one hold is outstanding, every close
+   * path (done, finish, cancel, abort, tab close, heartbeat or silence
+   * expiry) records itself instead of running: the session stays open, no
+   * waiter wakes and no marker is touched. Releasing the last hold runs the
+   * first recorded close normally. Returns the release function, or null for
+   * a session that is not open. Reusable by any multi-step write that must
+   * not be torn down halfway.
+   */
+  holdClose(sessionId: string): (() => void) | null {
+    const s = this.sessions.get(sessionId);
+    if (!s || s.status !== 'open') return null;
+    const entry = this.closeHolds.get(sessionId) ?? { holds: 0, queued: null };
+    entry.holds++;
+    this.closeHolds.set(sessionId, entry);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      entry.holds--;
+      if (entry.holds > 0) return;
+      if (this.closeHolds.get(sessionId) === entry) this.closeHolds.delete(sessionId);
+      const queued = entry.queued;
+      entry.queued = null;
+      if (!queued) return;
+      const failed = (err: unknown) =>
+        console.warn(
+          `[review-session] deferred ${queued.reason} close failed for ${sessionId}:`,
+          err,
+        );
+      try {
+        void Promise.resolve(queued.run()).catch(failed);
+      } catch (err) {
+        failed(err);
+      }
+    };
+  }
+
+  /** Test seam: the reason of the close waiting on a hold, if one was deferred. */
+  getDeferredClose(sessionId: string): NonNullable<SessionTerminalReason> | null {
+    return this.closeHolds.get(sessionId)?.queued?.reason ?? null;
+  }
+
+  /**
+   * For a close path that does work of its own before calling a store close
+   * (the routes deliver inline replies and close asks first). When the
+   * session is held, records `run` as the close and returns true: the caller
+   * answers "accepted" and does nothing else. `run` is invoked on release, so
+   * the whole close, pre-close handling included, happens then.
+   */
+  deferCloseWith(
+    sessionId: string,
+    reason: NonNullable<SessionTerminalReason>,
+    run: () => unknown,
+  ): boolean {
+    return this.deferClose(sessionId, reason, run);
+  }
+
+  /** True (and the close recorded) when the session is held; false means run it now. */
+  private deferClose(
+    sessionId: string,
+    reason: NonNullable<SessionTerminalReason>,
+    run: () => unknown,
+    conditional = reason === 'agent_silent',
+  ): boolean {
+    const entry = this.closeHolds.get(sessionId);
+    if (!entry || entry.holds === 0) return false;
+    // The first close wins, except a conditional one (silence, heartbeat
+    // expiry): it is checked again at replay and may be dropped, so a close
+    // that follows it takes its place. An explicit close, End review or a
+    // closed tab, is never replaced by a conditional one.
+    if (!entry.queued || entry.queued.conditional) entry.queued = { reason, run, conditional };
+    return true;
   }
 
   /**
@@ -1141,6 +1553,140 @@ export class ReviewSessionStore {
     return true;
   }
 
+  /**
+   * Start sending a pending deck. The ask stays pending, so the agent's
+   * re-poll keeps parking on it, and the session's closes are held (End
+   * review, finish, cancel, tab close, expiry all queue) until settleSend or
+   * cancelSend. False when the ask is not a pending deck of this session, is
+   * already being sent, or the session is not open.
+   */
+  beginSend(sessionId: string, askId: string): boolean {
+    const ask = this.pendingAsks.get(askId);
+    if (!ask || ask.sessionId !== sessionId || ask.kind !== 'focus' || ask.sending) return false;
+    const release = this.holdClose(sessionId);
+    if (!release) return false;
+    ask.sending = true;
+    ask.sendHold = release;
+    ask.sendRecord = null;
+    ask.releaseRequested = false;
+    return true;
+  }
+
+  /** True while a send of this ask is between beginSend and its settle or cancel. */
+  isSending(askId: string): boolean {
+    return this.pendingAsks.get(askId)?.sending === true;
+  }
+
+  /**
+   * Store what the send commits to, under the file lock and before the file
+   * write. It is saved with the ask, so a restart can replay it.
+   */
+  recordSendResult(askId: string, record: SendRecord): void {
+    const ask = this.pendingAsks.get(askId);
+    if (!ask || !ask.sending) throw new Error(`no send in progress for ${askId}`);
+    ask.sendRecord = record;
+    this.onChange?.();
+  }
+
+  /** The stored send result of a pending ask, or null. */
+  getSendRecord(askId: string): SendRecord | null {
+    return this.pendingAsks.get(askId)?.sendRecord ?? null;
+  }
+
+  /**
+   * The send failed or was refused: the deck is pending again with nothing
+   * stored. A release that arrived during the send is honoured now: the deck
+   * ends no_reply/released and is returned, so the caller clears its
+   * markers' flags as the release route would have. Then any close that
+   * waited on the send runs, which ends a still-pending deck as no_reply with
+   * that close's reason.
+   */
+  cancelSend(askId: string): PendingAsk | null {
+    const ask = this.pendingAsks.get(askId);
+    if (!ask) return null;
+    const release = ask.sendHold;
+    ask.sending = false;
+    ask.sendHold = null;
+    const hadRecord = ask.sendRecord !== null;
+    ask.sendRecord = null;
+    let released: PendingAsk | null = null;
+    if (ask.releaseRequested) {
+      ask.releaseRequested = false;
+      this.pendingAsks.delete(askId);
+      ask.resolver({ status: 'no_reply', reason: 'released' });
+      released = {
+        askId: ask.askId,
+        sessionId: ask.sessionId,
+        kind: ask.kind,
+        questions: ask.questions,
+        createdAt: ask.createdAt,
+      };
+    }
+    if (hadRecord || released) this.onChange?.();
+    release?.();
+    return released;
+  }
+
+  /**
+   * End a pending deck whose send cannot be replayed: its markers are already
+   * written as sent, but no stored result survived. See send_state_lost.
+   */
+  endLostSend(askId: string): boolean {
+    const ask = this.pendingAsks.get(askId);
+    if (!ask || ask.sending) return false;
+    this.pendingAsks.delete(askId);
+    ask.resolver({ status: 'no_reply', reason: 'send_state_lost' });
+    this.onChange?.();
+    return true;
+  }
+
+  /**
+   * The file is written: deliver the stored result to the agent (kept in
+   * settledAsks for a later poll), record the deck on the session, mark the
+   * carried comments sent, save at once, and only then run a close that
+   * waited on the send. Also the restore path's settle, with no hold to
+   * release. Returns the delivered result, or null when there is none.
+   */
+  settleSend(askId: string): DecidedResult | null {
+    const ask = this.pendingAsks.get(askId);
+    const record = ask?.sendRecord;
+    if (!ask || !record) return null;
+    const release = ask.sendHold;
+    ask.sending = false;
+    ask.sendHold = null;
+    this.pendingAsks.delete(askId);
+    ask.resolver(record.result);
+    const s = this.sessions.get(ask.sessionId);
+    if (s) {
+      const skipped = record.result.decisions.filter((d) => 'skipped' in d.verdict).length;
+      s.lastDeck = {
+        sentAt: record.sentAt,
+        decided: record.result.decisions.length - skipped,
+        skipped,
+      };
+      this.recordSent(s, record.sentCommentIds, record.sentReplyIds);
+    }
+    this.onChange?.();
+    // The deck is delivered and on disk; a failed save here is caught up by
+    // the debounced one, and the stored result already covers a restart.
+    void this.persistNow().catch((err) =>
+      console.warn(`[review-session] could not save sessions after sending ${askId}:`, err),
+    );
+    release?.();
+    return record.result;
+  }
+
+  /**
+   * Test seam: record comments (and reader replies, by replyKey) as sent, so
+   * a test can set up what an earlier Send carried.
+   */
+  markSent(sessionId: string, commentIds: string[], replyKeys: string[]): void {
+    const s = this.sessions.get(sessionId);
+    if (!s) return;
+    this.recordSent(s, commentIds, replyKeys);
+    this.onChange?.();
+  }
+
   abortAsks(
     sessionId: string,
     reason: 'session_cancelled' | 'browser_disconnected' | 'done_without_reply',
@@ -1154,8 +1700,17 @@ export class ReviewSessionStore {
     const removed: PendingAsk[] = [];
     for (const [id, ask] of this.pendingAsks.entries()) {
       if (ask.sessionId !== sessionId) continue;
+      // A deck being sent ends through settleSend or cancelSend. Every close
+      // path is held while it sends, so this is only a guard.
+      if (ask.sending) continue;
       ask.resolver({ status: 'no_reply', reason: noReplyReason });
-      removed.push({ askId: ask.askId, sessionId: ask.sessionId, questions: ask.questions });
+      removed.push({
+        askId: ask.askId,
+        sessionId: ask.sessionId,
+        kind: ask.kind,
+        questions: ask.questions,
+        createdAt: ask.createdAt,
+      });
       this.pendingAsks.delete(id);
     }
     return removed;
@@ -1164,6 +1719,12 @@ export class ReviewSessionStore {
   releaseAsk(sessionId: string, askId: string): boolean {
     const ask = this.pendingAsks.get(askId);
     if (!ask || ask.sessionId !== sessionId) return false;
+    // The deck is going out: the send delivers it, or, if it fails,
+    // cancelSend honours this release.
+    if (ask.sending) {
+      ask.releaseRequested = true;
+      return true;
+    }
     this.pendingAsks.delete(askId);
     ask.resolver({ status: 'no_reply', reason: 'released' });
     this.onChange?.();
@@ -1279,7 +1840,13 @@ export class ReviewSessionStore {
     const result: PendingAsk[] = [];
     for (const ask of this.pendingAsks.values()) {
       if (ask.sessionId === sessionId) {
-        result.push({ askId: ask.askId, sessionId: ask.sessionId, questions: ask.questions });
+        result.push({
+          askId: ask.askId,
+          sessionId: ask.sessionId,
+          kind: ask.kind,
+          questions: ask.questions,
+          createdAt: ask.createdAt,
+        });
       }
     }
     return result;
@@ -1293,7 +1860,13 @@ export class ReviewSessionStore {
   listPendingAsks(): PendingAsk[] {
     const result: PendingAsk[] = [];
     for (const ask of this.pendingAsks.values()) {
-      result.push({ askId: ask.askId, sessionId: ask.sessionId, questions: ask.questions });
+      result.push({
+        askId: ask.askId,
+        sessionId: ask.sessionId,
+        kind: ask.kind,
+        questions: ask.questions,
+        createdAt: ask.createdAt,
+      });
     }
     return result;
   }
@@ -1325,6 +1898,24 @@ export class ReviewSessionStore {
     for (const [id, s] of this.sessions.entries()) {
       if (s.status === 'open') {
         if (s.lastHeartbeatAt.getTime() < heartbeatCutoff) {
+          if (
+            this.deferClose(
+              id,
+              'browser_disconnected',
+              () => {
+                // The tab may have come back while the close was held.
+                const current = this.sessions.get(id);
+                if (
+                  current &&
+                  current.lastHeartbeatAt.getTime() >= Date.now() - HEARTBEAT_TIMEOUT_MS
+                )
+                  return;
+                this.abort(id, 'browser_disconnected');
+              },
+              true,
+            )
+          )
+            continue;
           const aborted = this.abortAsks(id, 'browser_disconnected');
           s.status = 'aborted';
           s.terminalAt = new Date(now);
@@ -1378,6 +1969,8 @@ export class ReviewSessionStore {
     }
     this.sessions.clear();
     this.pendingAsks.clear();
+    this.reservations.clear();
+    this.closeHolds.clear();
     this.recentlyDoneIds.clear();
     this.settledAsks.clear();
   }
@@ -1421,6 +2014,7 @@ export class ReviewSessionStore {
         waitingForAgentSince: s.waitingForAgentSince ? s.waitingForAgentSince.toISOString() : null,
         agentCommentCount: s.agentCommentCount,
         livenessShiftMs: s.livenessShiftMs,
+        ...(s.lastDeck ? { lastDeck: { ...s.lastDeck } } : {}),
         agentRounds: s.agentRounds,
         awaitingAgentReturn: s.awaitingAgentReturn,
         agentPostSeq: s.agentPostSeq,
@@ -1441,12 +2035,16 @@ export class ReviewSessionStore {
       });
     }
 
-    const pendingAsks: PendingAsk[] = [];
+    const pendingAsks: PersistedStoreState['pendingAsks'] = [];
     for (const ask of this.pendingAsks.values()) {
       pendingAsks.push({
         askId: ask.askId,
         sessionId: ask.sessionId,
+        kind: ask.kind,
         questions: [...ask.questions],
+        createdAt: ask.createdAt,
+        ...(ask.sending ? { sending: true } : {}),
+        ...(ask.sendRecord ? { sendResult: ask.sendRecord } : {}),
       });
     }
 
@@ -1612,6 +2210,7 @@ export class ReviewSessionStore {
         livenessShiftMs:
           (Number.isFinite(persisted.livenessShiftMs) ? (persisted.livenessShiftMs as number) : 0) +
           downtimeMs,
+        ...(persisted.lastDeck ? { lastDeck: { ...persisted.lastDeck } } : {}),
         agentRounds: countOrZero(persisted.agentRounds),
         awaitingAgentReturn: persisted.awaitingAgentReturn === true,
         agentPostSeq: countOrZero(persisted.agentPostSeq),
@@ -1631,7 +2230,12 @@ export class ReviewSessionStore {
         untrustedAsks.push({
           askId: ask.askId,
           sessionId: ask.sessionId,
+          kind: ask.kind === 'focus' ? 'focus' : 'ask',
           questions: [...ask.questions],
+          createdAt:
+            typeof ask.createdAt === 'string' && ask.createdAt.length > 0
+              ? ask.createdAt
+              : now.toISOString(),
         });
         continue;
       }
@@ -1652,9 +2256,25 @@ export class ReviewSessionStore {
       this.pendingAsks.set(ask.askId, {
         askId: ask.askId,
         sessionId: ask.sessionId,
+        // A file saved before decks existed has no kind; those were all asks.
+        // Losing 'focus' here would let the inline-reply sweep deliver a deck
+        // the moment the reader saves, before they chose to send it.
+        kind: ask.kind === 'focus' ? 'focus' : 'ask',
         questions: [...ask.questions],
+        // A file saved before asks carried a time has none; the restore time
+        // is the best a restart can say.
+        createdAt:
+          typeof ask.createdAt === 'string' && ask.createdAt.length > 0
+            ? ask.createdAt
+            : now.toISOString(),
         resolver,
         waiter,
+        // Nothing is mid-send after a restart. A stored result stays for
+        // reconcileRestoredSends, which settles or clears it against the file.
+        sending: false,
+        sendHold: null,
+        sendRecord: ask.kind === 'focus' && ask.sendResult ? ask.sendResult : null,
+        releaseRequested: false,
       });
     }
 
@@ -1672,7 +2292,13 @@ export class ReviewSessionStore {
       const session = this.sessions.get(ask.sessionId);
       for (const q of ask.questions) {
         if (session && !session.closedQuestions.some((c) => c.commentId === q.commentId)) {
-          session.closedQuestions.push({ commentId: q.commentId, filePath: q.filePath });
+          session.closedQuestions.push({
+            commentId: q.commentId,
+            filePath: q.filePath,
+            ...(q.afterReplyId !== undefined ? { afterReplyId: q.afterReplyId } : {}),
+            ...(q.prevSessionId !== undefined ? { prevSessionId: q.prevSessionId } : {}),
+            ...(q.reopenedFrom !== undefined ? { reopenedFrom: { ...q.reopenedFrom } } : {}),
+          });
         }
       }
       this.rememberSettledAsk(ask.askId, ask.sessionId, {
@@ -1701,6 +2327,7 @@ export class ReviewSessionStore {
       waitingForAgent: s.waitingForAgent,
       agentRounds: s.agentRounds,
       hasQueuedBatch: s.queuedBatch !== null,
+      ...(s.lastDeck ? { lastDeck: { ...s.lastDeck } } : {}),
     };
   }
 }

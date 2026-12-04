@@ -4,7 +4,7 @@ import type { DraftView } from '../hooks/useDraftSession';
 import type { CommentFocusOrigin } from '../hooks/useComments';
 import { anchorSearchText, getEffectiveStatus } from '../types';
 import type { SidebarCommentEditorState } from '../lib/comment-editor-state';
-import { ThreadCard } from './ThreadCard';
+import { ThreadOrDecisionCard } from './ThreadCard';
 import { useSurfaceCardEditor } from '../contexts/CardDraftsContext';
 import { useSettings } from '../contexts/SettingsContext';
 import { ConfirmDialog } from './ConfirmDialog';
@@ -55,6 +55,8 @@ interface Props {
   selectionText?: string | null;
   selectionOffset?: number | null;
   onReanchorToSelection?: (commentId: string, newAnchor: string, hintOffset?: number) => void;
+  /** Decision markers only: open Focus on the card's decision. */
+  onOpenFocus?: (commentId: string) => void;
   /**
    * The file's unsent drafts, for the Drafts section above the comments. One
    * waiting on its save is not listed: its comment already is.
@@ -138,6 +140,7 @@ export function CommentListSurface({
   selectionText,
   selectionOffset,
   onReanchorToSelection,
+  onOpenFocus,
   draftViews = NO_DRAFTS,
   draftMaxLength,
   draftResumeInRendered = false,
@@ -458,7 +461,7 @@ export function CommentListSurface({
               <div className="h-px flex-1 bg-border-subtle" />
             </div>
             {orphanActiveComments.map((comment) => (
-              <ThreadCard
+              <ThreadOrDecisionCard
                 key={comment.id}
                 thread={comment}
                 active={comment.id === activeCommentId}
@@ -495,13 +498,14 @@ export function CommentListSurface({
                 onContextMenu={
                   onCtxMenu ? (id, x, y) => onCtxMenu({ commentId: id, x, y }) : undefined
                 }
+                onOpenFocus={onOpenFocus}
               />
             ))}
             <div className="h-2" />
           </>
         )}
         {activeComments.map((comment) => (
-          <ThreadCard
+          <ThreadOrDecisionCard
             key={comment.id}
             thread={comment}
             active={comment.id === activeCommentId}
@@ -534,6 +538,7 @@ export function CommentListSurface({
             onRequestReplyEdit={openReplyEdit}
             onCloseEditor={closeEditor}
             onContextMenu={onCtxMenu ? (id, x, y) => onCtxMenu({ commentId: id, x, y }) : undefined}
+            onOpenFocus={onOpenFocus}
           />
         ))}
 
@@ -547,7 +552,7 @@ export function CommentListSurface({
           </div>
         )}
         {resolvedComments.map((comment) => (
-          <ThreadCard
+          <ThreadOrDecisionCard
             key={comment.id}
             thread={comment}
             active={comment.id === activeCommentId}
@@ -580,6 +585,7 @@ export function CommentListSurface({
             onRequestReplyEdit={openReplyEdit}
             onCloseEditor={closeEditor}
             onContextMenu={onCtxMenu ? (id, x, y) => onCtxMenu({ commentId: id, x, y }) : undefined}
+            onOpenFocus={onOpenFocus}
           />
         ))}
 

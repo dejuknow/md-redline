@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import type { MdComment } from '../types';
-import { ThreadCard } from './ThreadCard';
+import { ThreadOrDecisionCard } from './ThreadCard';
 
 interface Props {
   comment: MdComment;
@@ -18,6 +18,8 @@ interface Props {
   onEdit: (id: string, newText: string) => void;
   onEditReply: (commentId: string, replyId: string, newText: string) => void;
   onDeleteReply: (commentId: string, replyId: string) => void;
+  /** Opens Focus when the comment is a decision in a pending deck. */
+  onOpenFocus?: (commentId: string) => void;
 }
 
 const WIDTH = 320;
@@ -107,7 +109,7 @@ export function CommentPopover({
       style={{ left: pos.left, top: pos.top, width: WIDTH }}
       onMouseDown={(e) => e.stopPropagation()}
     >
-      <ThreadCard
+      <ThreadOrDecisionCard
         thread={comment}
         active
         anchorMissing={anchorMissing}
@@ -121,6 +123,7 @@ export function CommentPopover({
         onEdit={cb.onEdit}
         onEditReply={cb.onEditReply}
         onDeleteReply={cb.onDeleteReply}
+        onOpenFocus={cb.onOpenFocus}
       />
     </div>
   );

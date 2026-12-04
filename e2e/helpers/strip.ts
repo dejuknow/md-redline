@@ -1,7 +1,7 @@
 import { expect, type Page } from '@playwright/test';
 
 /**
- * The document strip keeps diff and copy in a menu (the "⋯" button, or
+ * The document strip keeps the view switch, diff and copy in a menu (the current view's icon, or
  * "View" when the strip is narrow), and the comment layout, prev/next and
  * bulk actions in the comments button's chevron menu. These open them.
  */
@@ -36,4 +36,12 @@ export async function openCommentOptions(page: Page) {
 export async function setRailDensity(page: Page, density: 'anchored' | 'list') {
   const menu = await openCommentOptions(page);
   await menu.locator(`[data-rail-density="${density}"]`).click();
+}
+
+/** Picks Raw markdown or Rendered in the View menu, which holds the view switch at every width. */
+export async function switchView(page: Page, view: 'raw' | 'rendered') {
+  const menu = await openViewMenu(page);
+  await menu
+    .getByRole('menuitemradio', { name: view === 'raw' ? /raw markdown/i : /rendered view/i })
+    .click();
 }

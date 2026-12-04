@@ -5,7 +5,7 @@ import type { RailDensity } from '../hooks/usePaneLayout';
 import type { SidebarCommentEditorState } from '../lib/comment-editor-state';
 import { GAP, RAIL, PAD_R } from '../lib/page-geometry';
 import type { DraftView } from '../hooks/useDraftSession';
-import { ThreadCard } from './ThreadCard';
+import { ThreadOrDecisionCard } from './ThreadCard';
 import { DraftCard } from './DraftCard';
 import { useSurfaceCardEditor } from '../contexts/CardDraftsContext';
 import {
@@ -51,6 +51,8 @@ interface CommentsRailProps {
    * anchored density can show one without showing its text, so only its cards
    * need it. */
   unreadReplyIds?: ReadonlySet<string>;
+  /** Decision markers only: open Focus on the card's decision. */
+  onOpenFocus?: (commentId: string) => void;
   /** Anchored density with no cards: show a note in the gutter instead of
    * nothing. App reserves the gutter for it only when the reader asked for
    * the rail (see toggleCommentsSurface), not on every comment-free file. */
@@ -179,6 +181,7 @@ export function CommentsRail(props: CommentsRailProps) {
               selectionText={props.selectionText}
               selectionOffset={props.selectionOffset}
               onReanchorToSelection={props.onReanchorToSelection}
+              onOpenFocus={props.onOpenFocus}
               draftViews={props.draftViews}
               fileDraftCount={props.fileDraftCount}
               filePath={props.filePath}
@@ -235,6 +238,7 @@ function AnchoredCards({
   requestedEditor,
   onReanchorToSelection,
   unreadReplyIds,
+  onOpenFocus,
   draftViews = NO_DRAFTS,
   unpaintedDraftIds,
   draftMaxLength,
@@ -419,7 +423,7 @@ function AnchoredCards({
             }`}
             style={{ top, visibility: placed ? undefined : 'hidden' }}
           >
-            <ThreadCard
+            <ThreadOrDecisionCard
               thread={comment}
               active={active}
               compact={!active}
@@ -445,6 +449,7 @@ function AnchoredCards({
               onRequestReplyCompose={openReplyCompose}
               onRequestReplyEdit={openReplyEdit}
               onCloseEditor={closeEditor}
+              onOpenFocus={onOpenFocus}
             />
           </div>
         );

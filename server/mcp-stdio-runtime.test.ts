@@ -5,6 +5,7 @@ import {
   handleAddFilesToolCall,
   handleAskToolCall,
   handleBaselineToolCall,
+  handleFocusToolCall,
   handleReviewToolCall,
   handleWaitToolCall,
   __resetOpenedBrowserUrlsForTests,
@@ -31,6 +32,7 @@ describe('handleRequestReviewToolCall', () => {
       captureBaseline: vi.fn(),
       getSessionFilePaths: vi.fn().mockResolvedValue([]),
       listBaselines: vi.fn().mockResolvedValue({ baselines: [] }),
+      postFocus: vi.fn(),
       ...overrides,
     } as MdrClient;
   }
@@ -153,6 +155,7 @@ describe('handleRequestReviewToolCall', () => {
       getSessionFilePaths: vi.fn().mockResolvedValue([]),
       listBaselines: vi.fn().mockResolvedValue({ baselines: [] }),
       addSessionFiles: vi.fn(),
+      postFocus: vi.fn(),
     };
     const openInBrowser = vi.fn().mockResolvedValue(undefined);
 
@@ -188,6 +191,7 @@ describe('handleRequestReviewToolCall', () => {
       getSessionFilePaths: vi.fn().mockResolvedValue([]),
       listBaselines: vi.fn().mockResolvedValue({ baselines: [] }),
       addSessionFiles: vi.fn(),
+      postFocus: vi.fn(),
     };
     const openInBrowser = vi.fn();
 
@@ -592,6 +596,7 @@ describe('handleAskToolCall', () => {
       postReview: vi.fn(),
       releaseAsk: vi.fn(),
       waitForReview: vi.fn(),
+      postFocus: vi.fn(),
       ...overrides,
     } as MdrClient;
   }
@@ -837,6 +842,7 @@ describe('handleWaitToolCall', () => {
       postReview: vi.fn(),
       releaseAsk: vi.fn(),
       waitForReview: vi.fn(),
+      postFocus: vi.fn(),
       ...overrides,
     } as MdrClient;
   }
@@ -910,6 +916,7 @@ describe('handleReviewToolCall (fire-and-forget)', () => {
       releaseAsk: vi.fn(),
       waitForReview: vi.fn(),
       captureBaseline: vi.fn(),
+      postFocus: vi.fn(),
       ...overrides,
     } as MdrClient;
   }
@@ -1169,6 +1176,7 @@ describe('handleBaselineToolCall', () => {
       releaseAsk: vi.fn(),
       waitForReview: vi.fn(),
       captureBaseline: vi.fn(),
+      postFocus: vi.fn(),
       ...overrides,
     } as MdrClient;
   }
@@ -1323,5 +1331,368 @@ describe('handleAddFilesToolCall (#117)', () => {
     expect(result.content[0].text).toBe(
       'mdr_add_files: Not a markdown file (.md, .markdown): /d/notes.txt',
     );
+  });
+});
+
+describe('handleFocusToolCall', () => {
+  const input = {
+    filePath: '/abs/spec.md',
+    author: 'Claude',
+    decisions: [
+      {
+        anchor: 'cap is 3',
+        question: 'Cap?',
+        why: 'lever',
+        stakes: 'blocks' as const,
+        options: [{ label: 'Keep' }, { label: 'Raise' }],
+      },
+    ],
+  };
+  function makeClient(overrides: Partial<MdrClient> = {}): MdrClient {
+    return {
+      grantAccess: vi.fn().mockResolvedValue(undefined),
+      createSession: vi
+        .fn()
+        .mockResolvedValue({ sessionId: 'rev_f', url: '/?review=rev_f', origin: 'agent' }),
+      waitForSession: vi.fn(),
+      abortSession: vi.fn(),
+      postAgentComments: vi.fn(),
+      waitForAsk: vi.fn(),
+      postReview: vi.fn(),
+      releaseAsk: vi.fn().mockResolvedValue(undefined),
+      waitForReview: vi.fn(),
+      captureBaseline: vi.fn(),
+      listBaselines: vi.fn().mockResolvedValue({ baselines: [] }),
+      getSessionFilePaths: vi.fn().mockResolvedValue([]),
+      postFocus: vi.fn().mockResolvedValue({ askId: 'ask_1', commentIds: ['c1'], warnings: [] }),
+      ...overrides,
+    } as MdrClient;
+  }
+
+  it('opens a session, posts the deck, and returns the verdicts', async () => {
+    const client = makeClient({
+      waitForAsk: vi.fn().mockResolvedValue({
+        status: 'decided',
+        decisions: [
+          {
+            commentId: 'c1',
+            question: 'Cap?',
+            verdict: { option: 1, label: 'Raise' },
+            note: 'to 5',
+          },
+        ],
+      }),
+    });
+    const openInBrowser = vi.fn().mockResolvedValue(undefined);
+    const result = await handleFocusToolCall(input, {
+      client,
+      openInBrowser,
+      baseUrl: 'http://localhost:1',
+      focusEnabled: () => true,
+    });
+    expect(client.grantAccess).toHaveBeenCalledWith(['/abs/spec.md']);
+    expect(client.createSession).toHaveBeenCalledWith({
+      filePaths: ['/abs/spec.md'],
+      enableResolve: undefined,
+      origin: 'agent',
+    });
+    expect(openInBrowser).toHaveBeenCalledWith('http://localhost:1/?review=rev_f');
+    expect(client.postFocus).toHaveBeenCalledWith('rev_f', {
+      filePath: '/abs/spec.md',
+      decisions: input.decisions,
+      author: 'Claude',
+    });
+    const text = result.content[0].text;
+    expect(result.isError).toBeUndefined();
+    expect(text).toContain('mdr_critique: user decided 1 of 1');
+    expect(text).toContain('"label": "Raise"');
+    expect(text).toContain('rev_f');
+  });
+
+  it('lists skipped and discuss verdicts in the summary', async () => {
+    const client = makeClient({
+      waitForAsk: vi.fn().mockResolvedValue({
+        status: 'decided',
+        decisions: [
+          { commentId: 'c1', question: 'Cap?', verdict: { discuss: true }, note: 'why?' },
+          { commentId: 'c2', question: 'Invite?', verdict: { skipped: true } },
+        ],
+      }),
+    });
+    const result = await handleFocusToolCall(input, {
+      client,
+      openInBrowser: vi.fn(),
+      baseUrl: 'http://x',
+      focusEnabled: () => true,
+    });
+    const text = result.content[0].text;
+    expect(text).toContain('user decided 1 of 2');
+    expect(text).toMatch(/Cap\?.*Discuss.*why\?/s);
+    expect(text).toMatch(/Invite\?.*skipped/);
+  });
+
+  it('reports suggestion matches, carried comments, and the Discuss follow-up', async () => {
+    const client = makeClient({
+      waitForAsk: vi.fn().mockResolvedValue({
+        status: 'decided',
+        decisions: [
+          {
+            commentId: 'c1',
+            question: 'Cap?',
+            verdict: { option: 0, label: 'Keep' },
+            matchesSuggestion: true,
+          },
+          {
+            commentId: 'c2',
+            question: 'Invite?',
+            verdict: { option: 1, label: 'Drop' },
+            matchesSuggestion: false,
+          },
+          { commentId: 'c3', question: 'Tier?', verdict: { discuss: true }, note: 'why?' },
+        ],
+        comments: [
+          { commentId: 'k1', anchor: 'the cap', text: 'also check this', replies: ['r1'] },
+        ],
+      }),
+    });
+    const result = await handleFocusToolCall(input, {
+      client,
+      openInBrowser: vi.fn(),
+      baseUrl: 'http://x',
+      focusEnabled: () => true,
+    });
+    const text = result.content[0].text;
+    expect(text).toContain('(matches your suggestion)');
+    expect(text).toContain('(overrides your suggestion)');
+    expect(text).toContain('Comments the user left while deciding:');
+    expect(text).toContain('also check this');
+    expect(text).toContain(
+      'Handle the comments above like any review comment: make the change, or reply with mdr_comment. They will not be sent to you again.',
+    );
+    expect(text).toContain(
+      'Picked options and own answers are resolved in the file; Discuss threads stay open for your reply.',
+    );
+    expect(text).toMatch(/mdr_ask.*commentId.*Session ID/s);
+    expect(text).toMatch(
+      /skipped decisions stay in the file for the reader to decide later: do not act on them or ask about them again/i,
+    );
+    // mdr_comment is only for the carried comments, never for Discuss verdicts.
+    expect(text.split('Picked options and own answers are resolved')[1]).not.toContain(
+      'mdr_comment',
+    );
+  });
+
+  it("reports an own answer as the final call, in the reader's words", async () => {
+    const client = makeClient({
+      waitForAsk: vi.fn().mockResolvedValue({
+        status: 'decided',
+        decisions: [
+          {
+            commentId: 'c1',
+            question: 'Cap?',
+            verdict: { own: true },
+            note: 'Keep the current behavior.',
+            matchesSuggestion: false,
+          },
+        ],
+      }),
+    });
+    const result = await handleFocusToolCall(input, {
+      client,
+      openInBrowser: vi.fn(),
+      baseUrl: 'http://x',
+      focusEnabled: () => true,
+    });
+    const text = result.content[0].text;
+    expect(text).toContain('Own answer (overrides your suggestion): Keep the current behavior.');
+    expect(text).toMatch(/own answer is the reader's final call.*apply it as written/is);
+  });
+
+  it('omits the comments block when the reader left none', async () => {
+    const client = makeClient({
+      waitForAsk: vi.fn().mockResolvedValue({
+        status: 'decided',
+        decisions: [{ commentId: 'c1', question: 'Cap?', verdict: { option: 0, label: 'Keep' } }],
+      }),
+    });
+    const result = await handleFocusToolCall(input, {
+      client,
+      openInBrowser: vi.fn(),
+      baseUrl: 'http://x',
+      focusEnabled: () => true,
+    });
+    const text = result.content[0].text;
+    expect(text).not.toContain('Comments the user left while deciding:');
+    expect(text).not.toContain('Handle the comments above');
+    expect(text).not.toContain('suggestion)');
+  });
+
+  it('prints a fallback label for a legacy option verdict without one', async () => {
+    const client = makeClient({
+      waitForAsk: vi.fn().mockResolvedValue({
+        status: 'decided',
+        decisions: [{ commentId: 'c1', question: 'Cap?', verdict: { option: 1 } }],
+      }),
+    });
+    const result = await handleFocusToolCall(input, {
+      client,
+      openInBrowser: vi.fn(),
+      baseUrl: 'http://x',
+      focusEnabled: () => true,
+    });
+    const text = result.content[0].text;
+    expect(text).toContain('1. Cap? -> Option 2');
+    expect(text).not.toContain('undefined');
+  });
+
+  it('calls unsent verdicts drafts on a no_reply', async () => {
+    const client = makeClient({
+      waitForAsk: vi.fn().mockResolvedValue({ status: 'no_reply', reason: 'tab_closed' }),
+    });
+    const result = await handleFocusToolCall(input, {
+      client,
+      openInBrowser: vi.fn(),
+      baseUrl: 'http://x',
+      focusEnabled: () => true,
+    });
+    const text = result.content[0].text;
+    expect(text).toContain(
+      "Verdicts left in the file were never sent: they are the user's drafts, not decisions. Do not act on them.",
+    );
+    expect(text).not.toMatch(/on disk/);
+  });
+
+  it('releases the deck and returns a structured error when a poll fails', async () => {
+    const releaseAsk = vi.fn().mockResolvedValue(undefined);
+    const client = makeClient({
+      releaseAsk,
+      waitForAsk: vi.fn().mockRejectedValue(new Error('HTTP 500: boom')),
+    });
+    const result = await handleFocusToolCall(input, {
+      client,
+      openInBrowser: vi.fn(),
+      baseUrl: 'http://x',
+      focusEnabled: () => true,
+    });
+    expect(releaseAsk).toHaveBeenCalledWith('rev_f', 'ask_1');
+    expect(result.isError).toBe(true);
+    const text = result.content[0].text;
+    expect(text).toContain('lost track of the deck');
+    expect(text).toContain('HTTP 500: boom');
+    expect(text).toContain('It was withdrawn');
+    expect(text).toContain('You can call mdr_critique again');
+  });
+
+  it('explains send_state_lost as an unknown delivery', async () => {
+    const client = makeClient({
+      waitForAsk: vi.fn().mockResolvedValue({ status: 'no_reply', reason: 'send_state_lost' }),
+    });
+    const result = await handleFocusToolCall(input, {
+      client,
+      openInBrowser: vi.fn(),
+      baseUrl: 'http://x',
+      focusEnabled: () => true,
+    });
+    const text = result.content[0].text;
+    expect(text).toMatch(/delivery is unknown/i);
+    expect(text).toContain('do not call mdr_critique again');
+    expect(text).toContain('decided');
+    expect(text).toMatch(/drafts/);
+  });
+
+  it('surfaces a refused deck as an error with the failed index', async () => {
+    const err = Object.assign(new Error('decisions[1]: anchor not found: "x"'), {
+      failedDecisions: [1],
+    });
+    const client = makeClient({ postFocus: vi.fn().mockRejectedValue(err) });
+    const result = await handleFocusToolCall(input, {
+      client,
+      openInBrowser: vi.fn(),
+      baseUrl: 'http://x',
+      focusEnabled: () => true,
+    });
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain('mdr_critique: decisions[1]: anchor not found');
+    expect(result.content[0].text).toContain('failedDecisions: [1]');
+  });
+
+  it('tells the agent to re-read the file on a no_reply', async () => {
+    const client = makeClient({
+      waitForAsk: vi.fn().mockResolvedValue({ status: 'no_reply', reason: 'tab_closed' }),
+    });
+    const result = await handleFocusToolCall(input, {
+      client,
+      openInBrowser: vi.fn(),
+      baseUrl: 'http://x',
+      focusEnabled: () => true,
+    });
+    expect(result.content[0].text).toContain('mdr_critique: no verdicts received');
+    expect(result.content[0].text).toContain('tab was closed');
+    expect(result.content[0].text).toMatch(/drafts/i);
+  });
+
+  it('releases the ask when the tool call is cancelled', async () => {
+    const controller = new AbortController();
+    const client = makeClient({
+      waitForAsk: vi
+        .fn()
+        .mockImplementation(
+          () =>
+            new Promise((resolve) =>
+              setTimeout(() => resolve({ status: 'no_reply', reason: 'released' }), 20),
+            ),
+        ),
+    });
+    const p = handleFocusToolCall(input, {
+      client,
+      openInBrowser: vi.fn(),
+      baseUrl: 'http://x',
+      focusEnabled: () => true,
+      signal: controller.signal,
+    });
+    controller.abort();
+    await p;
+    expect(client.releaseAsk).toHaveBeenCalledWith('rev_f', 'ask_1');
+  });
+  it('keeps polling while the deck is still open, then returns the verdicts', async () => {
+    const waitForAsk = vi
+      .fn()
+      .mockResolvedValueOnce({ status: 'pending' })
+      .mockResolvedValueOnce({ status: 'pending' })
+      .mockResolvedValueOnce({
+        status: 'decided',
+        decisions: [{ commentId: 'c1', question: 'Cap?', verdict: { option: 0, label: 'Keep' } }],
+      });
+    const client = makeClient({ waitForAsk });
+    const result = await handleFocusToolCall(input, {
+      client,
+      openInBrowser: vi.fn(),
+      baseUrl: 'http://x',
+      focusEnabled: () => true,
+    });
+    expect(waitForAsk).toHaveBeenCalledTimes(3);
+    // Bounded polls: every request names a timeout, so none outlives the
+    // client's header timeout while the reader works through the deck.
+    for (const call of waitForAsk.mock.calls) expect(call[2]).toBe(90);
+    expect(result.content[0].text).toContain('mdr_critique: user decided 1 of 1');
+  });
+
+  it('reports a lost server without releasing or re-posting the deck', async () => {
+    const client = makeClient({
+      waitForAsk: vi
+        .fn()
+        .mockRejectedValue(new ServerUnreachableError('http://localhost:5188', 'ECONNREFUSED')),
+    });
+    const result = await handleFocusToolCall(input, {
+      client,
+      openInBrowser: vi.fn(),
+      baseUrl: 'http://x',
+      focusEnabled: () => true,
+    });
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain('do not call mdr_critique again');
+    expect(result.content[0].text).toMatch(/decided/);
+    expect(client.releaseAsk).not.toHaveBeenCalled();
+    expect(client.postFocus).toHaveBeenCalledTimes(1);
   });
 });

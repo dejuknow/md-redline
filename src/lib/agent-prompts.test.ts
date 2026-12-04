@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { buildAddressCommentsPrompt, handoffComments, sendableComments } from './agent-prompts';
-import type { MdComment } from '../types';
+import {
+  buildAddressCommentsPrompt,
+  buildResumedDecisionsPrompt,
+  buildTriagePrompt,
+  handoffComments,
+  sendableComments,
+} from './agent-prompts';
+import type { DecisionSpec, MdComment } from '../types';
+import before from './__fixtures__/hand-off-prompts-before-resume.json';
 
 function comment(overrides: Partial<MdComment>): MdComment {
   return {
@@ -57,6 +64,61 @@ describe('sendableComments and handoffComments', () => {
     const fromEndedReview = comment({ ...noteIAnswered, id: 'ended', sessionId: 'rev_old' });
     const ids = handoffComments([mine, inLiveReview, fromEndedReview], new Set(['rev_live']));
     expect(ids.map((c) => c.id)).toEqual(['mine', 'ended']);
+  });
+
+  // A decision card belongs to the reader's deck, answered or not, so a
+  // handoff never carries it; once sent it is a `decided` thread like any other.
+  it('leaves out a decision card whose verdict is the last reply', () => {
+    const decision = {
+      why: 'w',
+      stakes: 'shapes' as const,
+      options: [{ label: 'A' }, { label: 'B' }],
+    };
+    const card = comment({ ...noteIAnswered, id: 'card', sessionId: 'deck_old', decision });
+    const sent = comment({
+      ...noteIAnswered,
+      id: 'sent',
+      sessionId: 'deck_old',
+      decided: { sentAt: '2026-01-01T00:00:00.000Z', stakes: 'shapes', verdict: 'discuss' },
+    });
+    expect(handoffComments([mine, card, sent]).map((c) => c.id)).toEqual(['mine', 'sent']);
+  });
+
+  describe('with a hold for what open reviews carry', () => {
+    const none = new Set<string>();
+    const ids = (list: MdComment[], hold: Parameters<typeof handoffComments>[3]) =>
+      handoffComments(list, undefined, undefined, hold).map((c) => c.id);
+
+    it('leaves out a comment an open review has sent', () => {
+      const sent = comment({ id: 'sent' });
+      const hold = { sentIds: new Set(['sent']), sentReplyKeys: none };
+      expect(ids([mine, sent], hold)).toEqual(['mine']);
+    });
+
+    it('hands off a sent comment again once the reader replies after the send', () => {
+      const repliedSince = comment({
+        id: 'replied',
+        replies: [{ id: 'r1', text: 'one more thing', author: 'Dennis', timestamp: 'x' }],
+      });
+      const hold = { sentIds: new Set(['replied']), sentReplyKeys: none };
+      expect(ids([repliedSince], hold)).toEqual(['replied']);
+    });
+
+    it("leaves out the reader's comments written since the live deck was posted", () => {
+      const before = comment({ id: 'before', timestamp: '2026-01-01T00:00:00.000Z' });
+      const during = comment({ id: 'during', timestamp: '2026-01-02T00:00:00.000Z' });
+      const hold = {
+        sentIds: none,
+        sentReplyKeys: none,
+        deckSince: Date.parse('2026-01-01T12:00:00.000Z'),
+      };
+      expect(ids([before, during], hold)).toEqual(['before']);
+    });
+
+    it("keeps an agent's thread the reader answered, whatever the deck's time", () => {
+      const hold = { sentIds: none, sentReplyKeys: none, deckSince: 0 };
+      expect(ids([noteIAnswered], hold)).toEqual(['note-answered']);
+    });
   });
 
   // A reply written before the `agent` stamp (#102) has only its author name
@@ -353,4 +415,175 @@ describe('buildAddressCommentsPrompt - answering versus editing', () => {
       expect(prompt).toContain('add a reply to the `replies` array');
     },
   );
+});
+
+describe('buildTriagePrompt', () => {
+  it('names the file, the tool, every field, and the framing rules', () => {
+    const p = buildTriagePrompt({ filePath: '/abs/prd.md' });
+    expect(p).toContain('/abs/prd.md');
+    expect(p).toContain('mdr_critique');
+    for (const f of [
+      'anchor',
+      'question',
+      'why',
+      'stakes',
+      'options',
+      'suggested',
+      'cites',
+      'author',
+    ])
+      expect(p).toContain(`\`${f}\``);
+    expect(p).toMatch(/one decision per card/i);
+    expect(p).toMatch(/gaps, contradictions, unstated choices, scope calls/);
+    expect(p).toMatch(/30 is the hard limit, not a target/);
+    expect(p).toMatch(/already answers/);
+    expect(p).toMatch(/If none qualify, tell me so and do not call the tool/);
+    expect(p).not.toMatch(/—/);
+  });
+  it('documents unless and the five-cite cap, and routes Discuss to mdr_ask', () => {
+    const p = buildTriagePrompt({ filePath: '/abs/prd.md' });
+    expect(p).toContain('`unless`');
+    expect(p).toMatch(/at most 5/i);
+    expect(p).toContain('mdr_ask');
+    expect(p).toContain('commentId');
+    expect(p).not.toContain('mdr_comment');
+  });
+});
+
+describe('buildAddressCommentsPrompt - focus decks', () => {
+  it.each([true, false])(
+    'leaves decision markers alone, decided threads normal (resolve=%s)',
+    (enableResolve) => {
+      const p = buildAddressCommentsPrompt({
+        filePaths: ['/tmp/spec.md'],
+        commentCounts: new Map([['/tmp/spec.md', 1]]),
+        enableResolve,
+      });
+      expect(p).toMatch(/`decision` object/);
+      expect(p).toMatch(/pending or unsent/i);
+      expect(p).toContain('`decided`');
+      expect(p).toMatch(/like any (other )?comment thread/);
+    },
+  );
+});
+
+describe('buildAddressCommentsPrompt after the shared-section refactor', () => {
+  const REWORDED = 'For this handoff, skip every marker that has a `decision` object, whether';
+  const OLD = 'Leave every marker that has a `decision` object alone, whether';
+  it('is unchanged apart from the decisionRule opening', () => {
+    const single = buildAddressCommentsPrompt({
+      filePaths: ['/a/spec.md'],
+      commentCounts: new Map(),
+      enableResolve: true,
+      commentIds: ['c1', 'c2'],
+    });
+    const multi = buildAddressCommentsPrompt({
+      filePaths: ['/a/x.md', '/a/y.md'],
+      commentCounts: new Map([['/a/x.md', 1]]),
+      enableResolve: false,
+      askSessionId: 's1',
+    });
+    expect(single).toBe(before.single.replace(OLD, REWORDED));
+    expect(multi).toBe(before.multi.replace(OLD, REWORDED));
+  });
+});
+
+describe('buildResumedDecisionsPrompt', () => {
+  const decision: DecisionSpec = {
+    why: 'Two flows disagree about retries.',
+    stakes: 'blocks',
+    options: [
+      { label: 'Retry twice', detail: 'matches the API doc' },
+      { label: 'Never retry', detail: 'simplest' },
+    ],
+    suggested: 0,
+    unless: 'the vendor charges per call',
+    cites: [{ anchor: 'Retries are best effort', note: 'conflicts' }],
+  };
+  const mk = (id: string, text: string, reply: object) =>
+    comment({
+      id,
+      text,
+      anchor: `anchor-${id}`,
+      agentInitiated: true,
+      decision,
+      replies: [{ id: `r-${id}`, author: 'Dennis', timestamp: 'x', agent: false, ...reply }],
+    } as Partial<MdComment>) as MdComment & { decision: DecisionSpec };
+  const decisions = [
+    mk('d-opt', 'How many retries?', {
+      text: 'go with it',
+      verdict: { option: 0, label: 'Retry twice' },
+    }),
+    mk('d-own', 'Which timeout?', { text: 'use 30 seconds flat', verdict: { own: true } }),
+    mk('d-disc', 'Is this safe?', { text: 'what about idempotency?', verdict: { discuss: true } }),
+  ];
+  const prompt = buildResumedDecisionsPrompt({ filePath: '/a/spec.md', decisions });
+
+  it('lists the file, ids and every card field', () => {
+    for (const s of [
+      '/a/spec.md',
+      'd-opt',
+      'd-own',
+      'd-disc',
+      'How many retries?',
+      'Which timeout?',
+      'Is this safe?',
+      'Two flows disagree about retries.',
+      'Retry twice',
+      'matches the API doc',
+      'Never retry',
+      'simplest',
+      'the vendor charges per call',
+      'Retries are best effort',
+      'go with it',
+      'use 30 seconds flat',
+      'what about idempotency?',
+    ]) {
+      expect(prompt).toContain(s);
+    }
+    expect(prompt).toContain('- My note: go with it');
+    expect(prompt).toContain('- My answer: use 30 seconds flat');
+    expect(prompt).toContain('- My question: what about idempotency?');
+  });
+
+  it('carries the rules', () => {
+    for (const s of [
+      'act only on the listed decision IDs',
+      '"status":"resolved"',
+      'leave the marker open',
+      'report',
+      '## Keeping anchors valid',
+      '## Identifying yourself',
+      '## Important: edit the original files',
+      '"id":',
+      '"author":',
+      '"text":',
+      'Do NOT include a `timestamp`',
+      'Do not set `"agent": false`',
+    ]) {
+      expect(prompt.toLowerCase()).toContain(s.toLowerCase());
+    }
+  });
+
+  it('rechecks before writing and skips a Discuss another agent answered', () => {
+    expect(prompt).toContain('immediately before you write each card');
+    expect(prompt).toContain('already has a reply after my question');
+    expect(prompt).toContain('a reply whose `agent` is not `false`');
+  });
+
+  it('names the picked and suggested option by label and 0-based index', () => {
+    expect(prompt).toContain('picked "Retry twice" (index 0 in the marker)');
+    expect(prompt).toContain('Suggested: "Retry twice" (index 0 in the marker)');
+    expect(prompt).toContain('"Never retry" (index 1 in the marker)');
+    expect(prompt).not.toContain('picked option 1');
+  });
+
+  it('has no live session', () => {
+    expect(prompt).not.toContain('mdr_ask');
+    expect(prompt.toLowerCase()).not.toContain('session');
+  });
+
+  it('has no em or en dashes', () => {
+    expect(prompt).not.toMatch(/[\u2013\u2014]/);
+  });
 });

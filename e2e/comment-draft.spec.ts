@@ -4,7 +4,7 @@ import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { TEST_DOC_BASELINE, TEST_DOC_2_BASELINE } from './helpers/fixture-baselines';
 import { selectText, selectTextOccurrence } from './helpers/comments';
-import { setRailDensity } from './helpers/strip';
+import { setRailDensity, switchView } from './helpers/strip';
 import { withMod } from './helpers/shortcuts';
 import { resetTestAppState } from './helpers/test-state';
 
@@ -80,9 +80,9 @@ async function runPaletteCommand(page: Page, label: string) {
 }
 
 async function roundTripThroughRawView(page: Page) {
-  await page.locator('button[title="View raw markdown"]').click();
+  await switchView(page, 'raw');
   await expect(page.locator('.raw-view-table')).toBeVisible();
-  await page.locator('button[title="Switch to rendered view"]').click();
+  await switchView(page, 'rendered');
   await expect(page.locator('.prose')).toBeVisible();
 }
 
@@ -131,11 +131,11 @@ test.describe('An unsent comment draft', () => {
     const draft = 'Checking the source before I finish this thought';
     await startDraft(page, 'brute force attacks', draft);
 
-    await page.locator('button[title="View raw markdown"]').click();
+    await switchView(page, 'raw');
     await expect(page.locator('.raw-view-table')).toBeVisible();
     await expect(form(page)).toHaveCount(0);
 
-    await page.locator('button[title="Switch to rendered view"]').click();
+    await switchView(page, 'rendered');
     await expectDraftBack(page, 'brute force attacks', draft);
   });
 
@@ -157,9 +157,9 @@ test.describe('An unsent comment draft', () => {
     const draft = 'Posted after a detour through the raw view';
     await startDraft(page, 'brute force attacks', draft);
 
-    await page.locator('button[title="View raw markdown"]').click();
+    await switchView(page, 'raw');
     await expect(page.locator('.raw-view-table')).toBeVisible();
-    await page.locator('button[title="Switch to rendered view"]').click();
+    await switchView(page, 'rendered');
     await expectDraftBack(page, 'brute force attacks', draft);
 
     await form(page).getByRole('button', { name: 'Comment' }).click();
@@ -256,7 +256,7 @@ test.describe('An unsent comment draft', () => {
 
     // In raw view the reader can watch the edit land, so the return below
     // happens against the changed file for certain.
-    await page.locator('button[title="View raw markdown"]').click();
+    await switchView(page, 'raw');
     await expect(page.locator('.raw-view-table')).toBeVisible();
     writeFileSync(
       FIXTURE_1,
@@ -266,7 +266,7 @@ test.describe('An unsent comment draft', () => {
       timeout: 15_000,
     });
 
-    await page.locator('button[title="Switch to rendered view"]').click();
+    await switchView(page, 'rendered');
     await expect(page.locator('.prose')).toBeVisible();
     await expectStaleCard(page, draft);
   });
@@ -411,11 +411,11 @@ const REPEAT_DOC =
 
 /** Leave for the raw view, apply `edit` to the file, and come back once it shows. */
 async function editWhileInRawView(page: Page, edited: string, shows: string, path = FIXTURE_1) {
-  await page.locator('button[title="View raw markdown"]').click();
+  await switchView(page, 'raw');
   await expect(page.locator('.raw-view-table')).toBeVisible();
   writeFileSync(path, edited);
   await expect(page.locator('.raw-view-table')).toContainText(shows, { timeout: 15_000 });
-  await page.locator('button[title="Switch to rendered view"]').click();
+  await switchView(page, 'rendered');
   await expect(page.locator('.prose')).toBeVisible();
 }
 

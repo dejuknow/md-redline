@@ -64,6 +64,8 @@ Pick by who is giving the feedback:
 
 In either direction, the agent can post anchored questions into the doc and wait for your answer instead of guessing. No MCP? Leave your comments, click **Hand off** to copy instructions for the file, and paste them into any agent.
 
+**Critique (beta):** turn it on in Settings and click **Critique** beside **Hand off**. Your agent picks out the decisions a doc needs and you answer them one card at a time. The [guide](https://github.com/dejuknow/md-redline/blob/main/docs/guide.md#optional-critique-beta) explains it.
+
 The [guide](https://github.com/dejuknow/md-redline/blob/main/docs/guide.md#review-workflow) covers each flow in detail, including a hook that captures a before copy so the diff view always works.
 
 ## How comments are stored

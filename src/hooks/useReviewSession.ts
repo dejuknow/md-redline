@@ -33,6 +33,8 @@ export interface ReviewSession {
   author?: string;
   /** When each file added after creation arrived (#117), ISO, keyed by path. */
   fileAddedAt?: Record<string, string>;
+  /** The last Focus deck sent from this session: answered and skipped counts. */
+  lastDeck?: { sentAt: string; decided: number; skipped: number };
 }
 
 const POLL_INTERVAL_MS = 5_000;
@@ -54,6 +56,7 @@ function sessionsEqual(a: ReviewSession[], b: ReviewSession[]): boolean {
       x.hasQueuedBatch !== y.hasQueuedBatch ||
       x.lastAgentActivityAt !== y.lastAgentActivityAt ||
       x.author !== y.author ||
+      x.lastDeck?.sentAt !== y.lastDeck?.sentAt ||
       x.filePaths.length !== y.filePaths.length ||
       x.sentCommentIds.length !== y.sentCommentIds.length ||
       (x.sentReplyIds ?? []).length !== (y.sentReplyIds ?? []).length

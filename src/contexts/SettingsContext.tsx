@@ -26,6 +26,7 @@ interface SettingsContextValue {
   updateCommentMaxLength: (maxLength: number) => void;
   updateShowTemplatesByDefault: (show: boolean) => void;
   updateEnableResolve: (enable: boolean) => void;
+  updateEnableFocus: (enable: boolean) => void;
   updateQuickComment: (quick: boolean) => void;
   updateMermaidFullscreenPanelCollapsed: (collapsed: boolean) => void;
   updateProseFont: (font: 'serif' | 'sans') => void;
@@ -116,6 +117,11 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     [update],
   );
 
+  const updateEnableFocus = useCallback(
+    (enableFocus: boolean) => update({ enableFocus }),
+    [update],
+  );
+
   const updateQuickComment = useCallback(
     (quickComment: boolean) => update({ quickComment }),
     [update],
@@ -176,6 +182,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
         updateCommentMaxLength,
         updateShowTemplatesByDefault,
         updateEnableResolve,
+        updateEnableFocus,
         updateQuickComment,
         updateMermaidFullscreenPanelCollapsed,
         updateProseFont,

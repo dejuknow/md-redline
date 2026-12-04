@@ -135,6 +135,7 @@ describe('loadPersistedState', () => {
         {
           askId: 'ask_1',
           sessionId: 'rev_abc',
+          kind: 'ask',
           questions: [
             {
               commentId: 'c1',
@@ -166,6 +167,155 @@ describe('loadPersistedState', () => {
 
     const result = await loadPersistedState(path, now);
     expect(result).toEqual({ state, savedAt: now.getTime() });
+  });
+
+  it('round-trips a pending focus deck and a sent deck result', async () => {
+    const path = join(testDir, 'sessions-focus.json');
+    const state: PersistedStoreState = {
+      sessions: [makeSession()],
+      pendingAsks: [
+        {
+          askId: 'ask_deck',
+          sessionId: 'rev_abc',
+          kind: 'focus',
+          questions: [{ commentId: 'd1', filePath: '/a.md', anchor: 'x', text: 'Cap at 3?' }],
+        },
+      ],
+      settledAsks: [
+        {
+          askId: 'ask_sent',
+          sessionId: 'rev_abc',
+          result: {
+            status: 'decided',
+            decisions: [
+              {
+                commentId: 'd2',
+                question: 'Invite?',
+                verdict: { option: 1, label: 'Required' },
+                note: 'day one',
+              },
+              { commentId: 'd3', question: 'Rename?', verdict: { skipped: true } },
+            ],
+          },
+          at: Date.now(),
+        },
+      ],
+    };
+
+    const now = new Date();
+    await writeRawFile(path, { version: 1, savedAt: now.getTime(), ...state });
+
+    // A decided result used to fail validation, which discarded the whole file
+    // and every open review with it.
+    const result = await loadPersistedState(path, now);
+    expect(result).toEqual({ state, savedAt: now.getTime() });
+  });
+
+  it('round-trips a deck being sent, its stored result, lastDeck and carried comments', async () => {
+    const path = join(testDir, 'sessions-sending.json');
+    const result = {
+      status: 'decided' as const,
+      decisions: [
+        {
+          commentId: 'd1',
+          question: 'Cap at 3?',
+          verdict: { option: 0, label: 'Keep' },
+          matchesSuggestion: true,
+        },
+      ],
+      comments: [{ commentId: 'c1', anchor: 'cap', text: 'Why 3?', replies: ['really'] }],
+    };
+    const state: PersistedStoreState = {
+      sessions: [
+        makeSession({ lastDeck: { sentAt: '2026-11-20T10:00:00.000Z', decided: 1, skipped: 0 } }),
+      ],
+      pendingAsks: [
+        {
+          askId: 'ask_deck',
+          sessionId: 'rev_abc',
+          kind: 'focus',
+          questions: [{ commentId: 'd1', filePath: '/a.md', anchor: 'x', text: 'Cap at 3?' }],
+          createdAt: '2026-11-20T09:00:00.000Z',
+          sending: true,
+          sendResult: {
+            result,
+            sentAt: '2026-11-20T10:00:00.000Z',
+            sentCommentIds: ['c1'],
+            sentReplyIds: ['r1~x'],
+          },
+        },
+      ],
+      settledAsks: [{ askId: 'ask_old', sessionId: 'rev_abc', result, at: Date.now() }],
+    };
+    const now = new Date();
+    await writeRawFile(path, { version: 1, savedAt: now.getTime(), ...state });
+    expect(await loadPersistedState(path, now)).toEqual({ state, savedAt: now.getTime() });
+  });
+
+  it.each([
+    ['sending', { sending: 'yes' }],
+    ['sendResult', { sendResult: { result: { status: 'nope' } } }],
+    [
+      'sendResult ids',
+      {
+        sendResult: {
+          result: { status: 'decided', decisions: [] },
+          sentAt: 'x',
+          sentCommentIds: [1],
+          sentReplyIds: [],
+        },
+      },
+    ],
+  ])('rejects a pending ask with a malformed %s', async (_n, extra) => {
+    const path = join(testDir, 'sessions-bad-send.json');
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const now = new Date();
+    await writeRawFile(path, {
+      version: 1,
+      savedAt: now.getTime(),
+      sessions: [makeSession()],
+      pendingAsks: [
+        {
+          askId: 'ask_deck',
+          sessionId: 'rev_abc',
+          kind: 'focus',
+          questions: [],
+          ...extra,
+        },
+      ],
+      settledAsks: [],
+    });
+    expect(await loadPersistedState(path, now)).toBeNull();
+  });
+
+  it('rejects a malformed lastDeck or carried comments list', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const now = new Date();
+    const badDeck = join(testDir, 'bad-deck.json');
+    await writeRawFile(badDeck, {
+      version: 1,
+      savedAt: now.getTime(),
+      sessions: [makeSession({ lastDeck: { sentAt: 1 } as never })],
+      pendingAsks: [],
+      settledAsks: [],
+    });
+    expect(await loadPersistedState(badDeck, now)).toBeNull();
+    const badComments = join(testDir, 'bad-comments.json');
+    await writeRawFile(badComments, {
+      version: 1,
+      savedAt: now.getTime(),
+      sessions: [makeSession()],
+      pendingAsks: [],
+      settledAsks: [
+        {
+          askId: 'a',
+          sessionId: 'rev_abc',
+          result: { status: 'decided', decisions: [], comments: [{ commentId: 'c1' }] },
+          at: now.getTime(),
+        },
+      ],
+    });
+    expect(await loadPersistedState(badComments, now)).toBeNull();
   });
 
   it('ignores a file whose savedAt is older than the restore window', async () => {
@@ -274,6 +424,89 @@ describe('loadPersistedState', () => {
     expect(result).toEqual({ state, savedAt: now.getTime() });
   });
 
+  it('accepts follow-up fields on closedQuestions and on pending ask questions', async () => {
+    const path = join(testDir, 'sessions-1.json');
+    const followUp = {
+      commentId: 'c',
+      filePath: '/a.md',
+      afterReplyId: 'rep_q',
+      prevSessionId: 'rev_prior',
+      reopenedFrom: { status: 'resolved' as const, resolved: true },
+    };
+    const state = {
+      sessions: [{ ...makeSession(), closedQuestions: [followUp] }],
+      pendingAsks: [
+        {
+          askId: 'ask_f',
+          sessionId: 'rev_abc',
+          kind: 'ask' as const,
+          questions: [{ ...followUp, anchor: 'x', text: 'q' }],
+          createdAt: '2026-11-20T09:00:00.000Z',
+        },
+      ],
+      settledAsks: [],
+    };
+    const now = new Date();
+    await writeRawFile(path, { version: 1, savedAt: now.getTime(), ...state });
+
+    const result = await loadPersistedState(path, now);
+    expect(result).toEqual({ state, savedAt: now.getTime() });
+  });
+
+  it.each([
+    [
+      'closedQuestions afterReplyId',
+      { closedQuestions: [{ commentId: 'c', filePath: '/a.md', afterReplyId: 1 }] },
+    ],
+    [
+      'closedQuestions prevSessionId',
+      { closedQuestions: [{ commentId: 'c', filePath: '/a.md', prevSessionId: 1 }] },
+    ],
+    [
+      'closedQuestions reopenedFrom',
+      {
+        closedQuestions: [{ commentId: 'c', filePath: '/a.md', reopenedFrom: { status: 'nope' } }],
+      },
+    ],
+  ])('rejects a session with a malformed %s', async (_n, extra) => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const path = join(testDir, 'sessions-1.json');
+    const badState = {
+      sessions: [{ ...makeSession(), ...extra }],
+      pendingAsks: [],
+      settledAsks: [],
+    };
+    await writeRawFile(path, { version: 1, savedAt: Date.now(), ...badState });
+    expect(await loadPersistedState(path, new Date())).toBeNull();
+  });
+
+  it('rejects a pending ask question with a malformed reopenedFrom', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const path = join(testDir, 'sessions-1.json');
+    await writeRawFile(path, {
+      version: 1,
+      savedAt: Date.now(),
+      sessions: [makeSession()],
+      pendingAsks: [
+        {
+          askId: 'ask_f',
+          sessionId: 'rev_abc',
+          questions: [
+            {
+              commentId: 'c',
+              filePath: '/a.md',
+              anchor: 'x',
+              text: 'q',
+              reopenedFrom: { resolved: 'yes' },
+            },
+          ],
+        },
+      ],
+      settledAsks: [],
+    });
+    expect(await loadPersistedState(path, new Date())).toBeNull();
+  });
+
   it('rejects a file whose closedQuestions are not { commentId, filePath }', async () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const path = join(testDir, 'sessions-1.json');
@@ -375,6 +608,73 @@ describe('createSessionSaver', () => {
 
     expect(() => saver.flushSync()).not.toThrow();
     expect(warnSpy).toHaveBeenCalledOnce();
+  });
+
+  it('flushSyncOrThrow writes immediately and throws when the write fails', () => {
+    const okPath = join(testDir, 'sessions-ok.json');
+    const ok = createSessionSaver({ path: okPath, getState: emptyState });
+    ok.flushSyncOrThrow();
+    expect(existsSync(okPath)).toBe(true);
+
+    const blockerFile = join(testDir, 'blocker2');
+    writeFileSync(blockerFile, 'not a directory');
+    const bad = createSessionSaver({
+      path: join(blockerFile, 'nested', 'sessions-1.json'),
+      getState: emptyState,
+    });
+    expect(() => bad.flushSyncOrThrow()).toThrow();
+  });
+
+  it('flushDurable waits out an async write in flight, so a stale snapshot cannot land after it', async () => {
+    const path = join(testDir, 'sessions-durable.json');
+    let state: PersistedStoreState = {
+      sessions: [makeSession({ id: 'first' })],
+      pendingAsks: [],
+      settledAsks: [],
+    };
+    let releaseSlowWrite!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseSlowWrite = resolve;
+    });
+    let asyncWrites = 0;
+    const saver = createSessionSaver({
+      path,
+      getState: () => state,
+      debounceMs: 5,
+      writeFileAsync: async (p, content) => {
+        asyncWrites += 1;
+        await gate;
+        await writeFile(p, content, 'utf8');
+      },
+    });
+    saver.schedule();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(asyncWrites).toBe(1);
+
+    // The deck's stored result lands while the async write holds the older
+    // snapshot; the durable save must not finish before that write has.
+    state = { sessions: [makeSession({ id: 'second' })], pendingAsks: [], settledAsks: [] };
+    let done = false;
+    const durable = saver.flushDurable().then(() => (done = true));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(done).toBe(false);
+    releaseSlowWrite();
+    await durable;
+    // At the moment the deck write would start, the file has the new state
+    // and nothing is left in flight to rename over it.
+    expect(JSON.parse(readFileSync(path, 'utf8')).sessions[0].id).toBe('second');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(JSON.parse(readFileSync(path, 'utf8')).sessions[0].id).toBe('second');
+  });
+
+  it('flushDurable rejects when the write fails', async () => {
+    const blockerFile = join(testDir, 'blocker3');
+    writeFileSync(blockerFile, 'not a directory');
+    const saver = createSessionSaver({
+      path: join(blockerFile, 'nested', 'sessions-1.json'),
+      getState: emptyState,
+    });
+    await expect(saver.flushDurable()).rejects.toThrow();
   });
 
   it('creates the directory at 0700 and the file at 0600 (POSIX only)', () => {

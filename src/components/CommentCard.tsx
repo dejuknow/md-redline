@@ -17,6 +17,7 @@ import type { CardEditorTarget } from '../hooks/useCardDrafts';
 import type { CommentCardEditorState } from '../lib/comment-editor-state';
 import { isTextClamped } from '../lib/text-clamp';
 import { timeAgo } from '../lib/time-ago';
+import { DECIDED_REPLY_PREFIX, discussTurn } from '../lib/decisions';
 import { ActionButton } from './ActionButton';
 import { LinkifiedText } from './LinkifiedText';
 
@@ -154,8 +155,13 @@ export const CommentCard = memo(function CommentCard({
   // but a question is told to stay open, so an answered question shows "Open"
   // and looks exactly like one nobody has touched. That is the same gap the
   // pill exists for. A resolved comment needs no such hint: it is finished.
-  const showAnswered = Boolean(answered) && !isResolved;
+  // A sent "Ask before deciding" says whose move it is instead: the reader's
+  // question makes the agent's thread look "Answered" while the reader waits.
+  const turn = discussTurn(comment);
+  const showAnswered = Boolean(answered) && !isResolved && turn === null;
+  const decideOptions = turn === 'reader' ? (comment.decided?.options ?? []) : [];
   const commentTimeAgo = timeAgo(comment.timestamp);
+  const decidedAgo = comment.decided ? timeAgo(comment.decided.sentAt) : null;
   const isEditing = editor?.mode === 'comment-edit';
   const isReplying = editor?.mode === 'reply-compose';
   const editingReplyId = editor?.mode === 'reply-edit' ? editor.replyId : null;
@@ -548,6 +554,44 @@ export const CommentCard = memo(function CommentCard({
               Answered
             </span>
           )}
+          {turn === 'reader' ? (
+            <span
+              data-discuss-turn="reader"
+              className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full whitespace-nowrap bg-primary-bg-strong text-primary-text"
+              title={`${comment.author} answered your question. The decision is yours to make.`}
+            >
+              Your call
+            </span>
+          ) : turn === 'decided' ? (
+            <span
+              data-discuss-turn="decided"
+              className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full whitespace-nowrap ${QUIET_BADGE}`}
+              title={`You decided. ${comment.author} applies it next.`}
+            >
+              Decided
+            </span>
+          ) : turn === 'agent' ? (
+            <span
+              data-discuss-turn="agent"
+              className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full whitespace-nowrap ${QUIET_BADGE}`}
+              title={`You asked before deciding. Waiting for ${comment.author} to answer.`}
+            >
+              Asked
+            </span>
+          ) : (
+            comment.decided && (
+              // The time is in the title: on a 280px card the badge row takes
+              // width from the anchor quote, and "sent 3m ago" squeezed it.
+              <span
+                className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full whitespace-nowrap ${QUIET_BADGE}`}
+                title={`This thread began as a decision card and was sent to the agent${
+                  decidedAgo ? ` ${decidedAgo}` : ''
+                }`}
+              >
+                Decision
+              </span>
+            )
+          )}
           {anchorBadge && (
             <span
               className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full whitespace-nowrap ${anchorBadge.className}`}
@@ -861,6 +905,37 @@ export const CommentCard = memo(function CommentCard({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Once the agent has answered an "Ask before deciding", the card's
+          options come back: one click replies with the decision. The reply
+          field below stays for anything else. */}
+      {isActive && !isResolved && !editorOpen && decideOptions.length > 0 && (
+        <div
+          data-decide-now
+          role="group"
+          aria-label="Decide now"
+          className="flex flex-col gap-1.5 px-3 pb-2"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <span className="text-[11px] font-medium text-content-muted">Decide now</span>
+          <div className="flex flex-wrap gap-1">
+            {decideOptions.map((label, i) => (
+              <button
+                key={i}
+                type="button"
+                data-decide-option={i}
+                onClick={() => onReply(comment.id, `${DECIDED_REPLY_PREFIX} ${label}`)}
+                className="rounded-md bg-surface-secondary px-2 py-1 text-left text-xs text-content hover:bg-tint focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-ring"
+              >
+                {label}
+                {comment.decided?.suggested === i && (
+                  <span className="text-content-muted"> · suggested</span>
+                )}
+              </button>
+            ))}
+          </div>
         </div>
       )}
 

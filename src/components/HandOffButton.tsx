@@ -35,6 +35,8 @@ interface Props {
   commentCounts: Map<string, number>;
   /** Resolves true when the handoff went out; the picker stays open otherwise. */
   onCopyAgentPrompt: (filePaths: string[]) => Promise<boolean> | void;
+  /** Joined to the Critique button on its left, so its left corners are square. */
+  joined?: boolean;
 }
 
 /**
@@ -56,7 +58,12 @@ interface Props {
  *   opt each one in — cross-project tabs are never assumed to belong to this
  *   review.
  */
-export function HandOffButton({ activeFilePath, commentCounts, onCopyAgentPrompt }: Props) {
+export function HandOffButton({
+  activeFilePath,
+  commentCounts,
+  onCopyAgentPrompt,
+  joined = false,
+}: Props) {
   const [open, setOpen] = useState(false);
   const [chevronHover, setChevronHover] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -112,7 +119,11 @@ export function HandOffButton({ activeFilePath, commentCounts, onCopyAgentPrompt
           disabled
           title="Add comments first to hand off to an agent"
           data-testid="handoff-button"
-          className="h-6 grid items-center rounded-md ring-1 ring-inset ring-border text-content-muted opacity-40 cursor-not-allowed"
+          // Joined to Critique, only the label fades: the outline stays whole so
+          // the pair still reads as one control, not a half-lit one.
+          className={`h-6 grid items-center ring-1 ring-inset ring-border text-content-muted cursor-not-allowed ${
+            joined ? 'rounded-r-md' : 'rounded-md opacity-40'
+          }`}
         >
           {/* An invisible copy of the enabled button (a count of 1, plus the
                 chevron when another tab already has comments) sets the width,
@@ -122,14 +133,16 @@ export function HandOffButton({ activeFilePath, commentCounts, onCopyAgentPrompt
           <span aria-hidden="true" className="invisible col-start-1 row-start-1 flex items-center">
             <span className={LABELED_CLASS}>
               <span className="block w-3.5 h-3.5 shrink-0" />
-              <span>Hand off</span>
+              <span data-agent-label>Hand off</span>
               <span className="tabular-nums">1</span>
             </span>
             {hasOtherFiles && <span className={CHEVRON_CLASS}>{chevronIcon}</span>}
           </span>
-          <span className="col-start-1 row-start-1 justify-self-center flex items-center gap-1.5 text-[13px] font-medium whitespace-nowrap">
+          <span
+            className={`col-start-1 row-start-1 justify-self-center flex items-center gap-1.5 text-[13px] font-medium whitespace-nowrap ${joined ? 'opacity-40' : ''}`}
+          >
             <span className="block w-3.5 h-3.5 shrink-0">{handOffIcon}</span>
-            <span>Hand off</span>
+            <span data-agent-label>Hand off</span>
           </span>
         </button>
       </div>
@@ -154,11 +167,11 @@ export function HandOffButton({ activeFilePath, commentCounts, onCopyAgentPrompt
         title="Hand off to agent. Copies instructions for this file."
         data-testid="handoff-button"
         className={`${LABELED_CLASS} ${
-          hasOtherFiles ? 'rounded-l-md' : 'rounded-md'
+          hasOtherFiles ? (joined ? '' : 'rounded-l-md') : joined ? 'rounded-r-md' : 'rounded-md'
         } ${segmentClass}`}
       >
         <span className="block w-3.5 h-3.5 shrink-0">{handOffIcon}</span>
-        <span>Hand off</span>
+        <span data-agent-label>Hand off</span>
         <span className="tabular-nums opacity-70">{activeCount}</span>
       </button>
 

@@ -50,16 +50,19 @@ describe('DocStrip', () => {
     expect(screen.queryByTestId('panel-toolbar')).toBeNull();
   });
 
-  it('renders the view toggle titled "View raw markdown" in rendered mode and "Switch to rendered view" in raw mode', () => {
+  it('the View menu switches views, titled "View raw markdown" in rendered mode and "Switch to rendered view" in raw mode', () => {
     const onViewModeChange = vi.fn();
     const { rerender, props } = renderStrip({ onViewModeChange });
-    fireEvent.click(screen.getByTitle('View raw markdown'));
+    expect(screen.queryByTitle('View raw markdown')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'View options' }));
+    fireEvent.click(within(screen.getByRole('menu')).getByTitle('View raw markdown'));
     expect(onViewModeChange).toHaveBeenCalledWith('raw');
-    expect(screen.queryByTitle('Switch to rendered view')).toBeNull();
 
     rerender(<DocStrip {...props} viewMode="raw" />);
-    expect(screen.queryByTitle('View raw markdown')).toBeNull();
-    fireEvent.click(screen.getByTitle('Switch to rendered view'));
+    fireEvent.click(screen.getByRole('button', { name: 'View options' }));
+    const menu = screen.getByRole('menu');
+    expect(within(menu).queryByTitle('View raw markdown')).toBeNull();
+    fireEvent.click(within(menu).getByTitle('Switch to rendered view'));
     expect(onViewModeChange).toHaveBeenLastCalledWith('rendered');
   });
 
@@ -131,7 +134,6 @@ describe('DocStrip', () => {
   it('the controls group carries data-testid "panel-toolbar"', () => {
     renderStrip();
     const group = screen.getByTestId('panel-toolbar');
-    expect(within(group).getByTitle('View raw markdown')).toBeTruthy();
     expect(within(group).getByRole('button', { name: 'View options' })).toBeTruthy();
   });
 
@@ -173,6 +175,109 @@ describe('DocStrip', () => {
     } finally {
       document.removeEventListener('keydown', outer);
     }
+  });
+
+  describe('View menu keyboard', () => {
+    const viewBtn = () => screen.getByRole('button', { name: 'View options' });
+    const items = () =>
+      Array.from(
+        screen.getByRole('menu').querySelectorAll<HTMLButtonElement>('[role^="menuitem"]'),
+      ).filter((el) => !el.disabled);
+    // Enter on a button fires its click after the keydown.
+    const openByKeyboard = () => {
+      viewBtn().focus();
+      fireEvent.keyDown(viewBtn(), { key: 'Enter' });
+      fireEvent.click(viewBtn());
+    };
+
+    it('opening by keyboard focuses the first item; arrows move with wrap; Home and End jump', () => {
+      renderStrip();
+      openByKeyboard();
+      const all = items();
+      expect(all.map((el) => el.getAttribute('aria-label'))).toEqual([
+        'Rendered view',
+        'View raw markdown',
+        'Show diff',
+        'Copy document without comment markers',
+      ]);
+      expect(document.activeElement).toBe(all[0]);
+      const menu = screen.getByRole('menu');
+      fireEvent.keyDown(menu, { key: 'ArrowDown' });
+      expect(document.activeElement).toBe(all[1]);
+      fireEvent.keyDown(menu, { key: 'ArrowUp' });
+      fireEvent.keyDown(menu, { key: 'ArrowUp' });
+      expect(document.activeElement).toBe(all[3]);
+      fireEvent.keyDown(menu, { key: 'ArrowDown' });
+      expect(document.activeElement).toBe(all[0]);
+      fireEvent.keyDown(menu, { key: 'End' });
+      expect(document.activeElement).toBe(all[3]);
+      fireEvent.keyDown(menu, { key: 'Home' });
+      expect(document.activeElement).toBe(all[0]);
+    });
+
+    it('skips a disabled item', () => {
+      renderStrip({ hasDiffSnapshot: false });
+      openByKeyboard();
+      const menu = screen.getByRole('menu');
+      fireEvent.keyDown(menu, { key: 'ArrowDown' });
+      fireEvent.keyDown(menu, { key: 'ArrowDown' });
+      expect(document.activeElement?.getAttribute('aria-label')).toBe(
+        'Copy document without comment markers',
+      );
+    });
+
+    it('ArrowDown on the button opens on the first item, ArrowUp on the last', () => {
+      renderStrip();
+      fireEvent.keyDown(viewBtn(), { key: 'ArrowDown' });
+      expect(document.activeElement).toBe(items()[0]);
+      fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+      fireEvent.keyDown(viewBtn(), { key: 'ArrowUp' });
+      const all = items();
+      expect(document.activeElement).toBe(all[all.length - 1]);
+    });
+
+    it('Escape closes and focuses the button', () => {
+      renderStrip();
+      openByKeyboard();
+      fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+      expect(screen.queryByRole('menu')).toBeNull();
+      expect(document.activeElement).toBe(viewBtn());
+    });
+
+    it('choosing an item closes the menu and focuses the button', () => {
+      const onViewModeChange = vi.fn();
+      renderStrip({ onViewModeChange });
+      openByKeyboard();
+      fireEvent.click(items()[1]);
+      expect(onViewModeChange).toHaveBeenCalledWith('raw');
+      expect(screen.queryByRole('menu')).toBeNull();
+      expect(document.activeElement).toBe(viewBtn());
+    });
+
+    it('Tab closes the menu, leaving focus on the button to move on from', () => {
+      renderStrip();
+      openByKeyboard();
+      fireEvent.keyDown(screen.getByRole('menu'), { key: 'Tab' });
+      expect(screen.queryByRole('menu')).toBeNull();
+      expect(document.activeElement).toBe(viewBtn());
+    });
+    it('a mouse open and pick leave the focus where it was, such as in a comment box', () => {
+      const onViewModeChange = vi.fn();
+      renderStrip({ onViewModeChange });
+      const box = document.createElement('textarea');
+      document.body.appendChild(box);
+      try {
+        box.focus();
+        fireEvent.click(viewBtn());
+        expect(document.activeElement).toBe(box);
+        fireEvent.click(items()[1]);
+        expect(onViewModeChange).toHaveBeenCalledWith('raw');
+        expect(screen.queryByRole('menu')).toBeNull();
+        expect(document.activeElement).toBe(box);
+      } finally {
+        box.remove();
+      }
+    });
   });
 
   it('closes the View menu when focus moves outside it, as when the palette opens', () => {
@@ -218,15 +323,53 @@ describe('DocStrip', () => {
     expect(dot!.className).not.toContain('bg-primary');
   });
 
-  it('at 600px or more the view switch stays inline and the menu holds only diff and copy', () => {
+  it('at 600px or more the view switch is in the menu too, behind an icon of the current view', () => {
     measuredWidth = 600;
     renderStrip();
-    expect(screen.getByTitle('View raw markdown')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'View options' }));
+    expect(screen.queryByTitle('View raw markdown')).toBeNull();
+    const viewBtn = screen.getByRole('button', { name: 'View options' });
+    expect(viewBtn.textContent).not.toContain('View');
+    fireEvent.click(viewBtn);
     const menu = screen.getByRole('menu');
-    expect(within(menu).queryByTitle('View raw markdown')).toBeNull();
+    expect(within(menu).getByTitle('View raw markdown')).toBeTruthy();
     expect(within(menu).getByTitle('Show diff')).toBeTruthy();
     expect(within(menu).getByTestId('copy-button')).toBeTruthy();
+  });
+
+  it('puts Critique between the comments button and Hand off, labelled, with its count and its title', () => {
+    renderStrip({
+      onCritique: vi.fn(),
+      critiqueTitle: 'Resume 3 decisions left for later',
+      critiqueCount: 3,
+      handOff: <button type="button" data-testid="handoff-slot" />,
+    });
+    const critique = screen.getByRole('button', { name: /^Critique/ });
+    expect(critique.getAttribute('title')).toBe('Resume 3 decisions left for later');
+    const comments = screen.getByTestId('comments-slot');
+    const handOff = screen.getByTestId('handoff-slot');
+    expect(
+      comments.compareDocumentPosition(critique) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      critique.compareDocumentPosition(handOff) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(critique.textContent).toBe('Critique3');
+  });
+
+  it('under 600px Critique and Hand off fold to icons, their words kept for screen readers', () => {
+    const handOff = (
+      <button type="button" data-testid="handoff-slot">
+        <span data-agent-label>Hand off</span>
+      </button>
+    );
+    const { props, rerender } = renderStrip({ onCritique: vi.fn(), handOff });
+    const group = () => screen.getByRole('button', { name: /^Critique/ }).parentElement!;
+    expect(group().className).not.toMatch(/sr-only/);
+    measuredWidth = 599;
+    rerender(<DocStrip {...props} />);
+    expect(group().className).toContain('[&_[data-agent-label]]:sr-only');
+    expect(group().contains(screen.getByTestId('handoff-slot'))).toBe(true);
+    expect(screen.getByRole('button', { name: 'Hand off' })).toBeTruthy();
   });
 
   it('focus mode: "Exit focus" sits at the end of the strip, with no file open too', () => {

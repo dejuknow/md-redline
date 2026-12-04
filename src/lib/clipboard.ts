@@ -13,11 +13,15 @@ export type DeferredCopyResult = 'copied' | 'not-ready' | 'failed';
  *
  * Where `ClipboardItem` is missing, this waits for `ready` and falls back to
  * `writeText`, which browsers without it accept after a short wait.
+ *
+ * `text` may be a function, read once `ready` resolves true, for text that is
+ * only known after the wait (built from the saved file, say).
  */
 export async function writeTextWhenReady(
-  text: string,
+  text: string | (() => string),
   ready: Promise<boolean>,
 ): Promise<DeferredCopyResult> {
+  const textOf = () => (typeof text === 'function' ? text() : text);
   const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard;
   if (typeof ClipboardItem === 'undefined' || typeof clipboard?.write !== 'function') {
     let ok: boolean;
@@ -28,7 +32,7 @@ export async function writeTextWhenReady(
     }
     if (!ok) return 'not-ready';
     try {
-      await clipboard?.writeText(text);
+      await clipboard?.writeText(textOf());
       return clipboard ? 'copied' : 'failed';
     } catch {
       return 'failed';
@@ -37,7 +41,7 @@ export async function writeTextWhenReady(
 
   const blob = ready.then((ok) => {
     if (!ok) throw new Error('not ready');
-    return new Blob([text], { type: 'text/plain' });
+    return new Blob([textOf()], { type: 'text/plain' });
   });
   // The clipboard may reject before it reads the blob; that rejection is
   // reported below, not left unhandled.
@@ -61,7 +65,7 @@ export async function writeTextWhenReady(
   // A browser that has ClipboardItem but refuses a promise for its content
   // may still take plain text now that the wait is over.
   try {
-    await clipboard.writeText(text);
+    await clipboard.writeText(textOf());
     return 'copied';
   } catch {
     return 'failed';

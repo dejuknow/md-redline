@@ -87,7 +87,7 @@ An optional MCP stdio server lets AI agents request human review and wait for fe
 - `src/components/ReviewRow.tsx`: the shared review row shape (`SessionRow`), the agent row and the pending-question chip
 - `src/components/ReviewHeaderMenus.tsx`: the review band's Other reviews popover, the More review actions menu, and `useDismiss`
 - `src/lib/header-session.ts`: `pickHeaderSessions`, which review takes the review band and which wait behind "+N"
-- `src/components/DocStrip.tsx`: the document panel's tab row: tabs on the left; on the right the view switch, find, the View options menu (diff, copy), the comments button and Hand off
+- `src/components/DocStrip.tsx`: the document panel's tab row: tabs on the left; on the right find, the View options menu (rendered/raw, diff, copy), the comments button, Critique and Hand off
 - `src/components/DiffBar.tsx`: row under the tab strip with the change count, Show/Hide diff, diff reference label, prev/next change and Mark reviewed
 - `src/components/AccessRequest.tsx`: the folder-permission ask shown when a path is outside the allowed roots
 - `src/components/LoadError.tsx`: the card that takes the page when a file failed its first load for any reason but permission (missing, too large, a server error), with Try again, Show folder and Close tab
@@ -133,6 +133,38 @@ Some text <!-- @comment{"id":"uuid","anchor":"highlighted text","text":"comment 
 - `agentInitiated` — `true` when the marker was created by an agent (via `mdr_ask` or `mdr_comment`). Like a reply stamped `agent: true`, such a comment gets no Edit, on its card or in the highlight's context menu; Delete and the reply field stay.
 - `expectsReply` — `true` while an `mdr_ask` question is awaiting the user's answer. Cleared when the user replies (addReply/appendReply), when the session ends (End review / Finish review), or by the stranded-marker sweep after a server restart. A marker with `agentInitiated: true` but no `expectsReply` is "asked, closed": a record, not a pending question.
 - `sessionId` — links an agent-initiated marker to a review session for reply routing.
+- `decision`: present on a marker created by `mdr_critique` (a decision card). An object
+  `{ why, stakes, options[], suggested?, unless?, cites? }`: `why` is the agent's rationale, `stakes` is
+  `"blocks"` | `"shapes"` | `"minor"`, `options` is 2 to 4 `{ label, detail? }` entries, `suggested?`
+  indexes the option the agent recommends, `unless?` says what would make that suggestion the wrong
+  call (required whenever `suggested` is set; markers from before it existed simply lack it), and
+  `cites?` is a list of at most 5 `{ anchor, note? }` naming other
+  passages the decision rests on. The question itself is the marker's `text`, the same field a plain
+  comment uses, so a viewer that knows nothing about decisions still shows something sensible.
+  `sentAt?` only exists on markers sent by an earlier build, which stamped it and kept the `decision`
+  object; those legacy markers are user data, read as a read-only "Sent to <agent>" record and never
+  rewritten. Every way a deck ends without a send (End review, cancel, tab closed) clears
+  `expectsReply` and leaves the `decision` object and any verdict in place, so an unsent deck is
+  still recognizable as one.
+- `decided`: `{ sentAt, stakes, verdict: 'option' | 'discuss' | 'own', options?, suggested? }`. What a sent decision becomes
+  (`compactSentDecisions` in `src/lib/decision-records.ts`, run by `POST /decisions/send`): the
+  `decision` object and `expectsReply` are dropped, so the marker is an ordinary compact thread.
+  An answered option is `status: resolved` and its verdict reply reads `Decided: <label>`, with
+  `. <note>` appended when the reader left one. An own answer is resolved too and reads
+  `Decided: <note>`, since the reader's words are the decision. A Discuss stays open and reads
+  `Before deciding: <note>`; its record keeps the card's option labels (`options`) and the
+  suggested index, so the thread can offer them once the agent has answered (see "Decide
+  now" below).
+  A skipped decision stays a decision, left for later: only `expectsReply` is dropped, so no live
+  deck owns it and it shows as resumable (Resume critique), replies and all. The verdict reply keeps its `verdict` field. Other replies and markers
+  outside the sent deck are untouched.
+- A reply can carry `verdict`: `{ option: <index>, label }`, `{ own: true }` or `{ discuss: true }`.
+  The reply's `text` is the user's note for the agent, not a second comment; for an own answer and
+  for Discuss it is the answer or the question itself. A `verdict` of any other shape, or one that mixes two kinds, is ignored. `decisionVerdict` reads the last reply that carries
+  a `verdict`, and picking a new option or note replaces that same reply rather than appending one, so
+  a marker holds at most one verdict reply. `clearVerdict` takes an answer back by dropping every
+  reply that carries a `verdict`. Writing a verdict does NOT clear `expectsReply`; only
+  `POST /decisions/send` does, once the deck is sent back to the agent.
 - Strip all `<!-- @comment{...} -->` markers to get clean content
 - Marker position disambiguates when the same text appears multiple times
 
@@ -289,15 +321,62 @@ chooses, not about every byte that can reach disk during a request.
 - `POST /api/review-sessions/:id/agent-comments` — agent posts comments and/or replies.
   Body accepts:
   - `mode: 'ask' | 'review'` — explicit intent. Without it, mode is inferred from shape (`questions[]` alone → ask; `comments[]` alone → review); contradictory combinations are rejected with specific 400s.
-  - `comments[]` (review mode) or `questions[]` (ask mode) — top-level anchored comments
+  - `comments[]` (review mode) or `questions[]` (ask mode) — top-level anchored comments. An ask-mode question may give `commentId` instead of `anchor` (exactly one; both is a 400) to ask on an existing thread; see `mdr_ask` below.
   - `replies[]` — `{ filePath, commentId, text }` objects to append to existing comments (review mode)
   - Ask mode works on BOTH session origins; asking about the user's own review comments (a `mdr_request_review` handoff) is the flagship case.
   - Length caps enforced server-side: anchor and context 8 KB, text 64 KB.
     Response includes `failedComments[]` and `failedReplies[]`.
-- `GET /api/review-sessions/:id/asks/:askId/wait?timeout=<seconds>` — agent long-polls for the user's reply. With `timeout` it returns `{ status: 'pending' }` when the time runs out, and the MCP handler re-polls every 90s until the ask ends; without it the request parks until the reply. An ask that already ended (reply, release, session abort) returns its result from `getSettledAsk`, even after its session ended, because the reply can land between two polls (#131). A settled result is only returned to its own session, and kept for `TERMINAL_RETENTION_MS` (the agent re-polls within 90s). `timeout` is capped at 240, below Node fetch's 300s header timeout, since a longer poll would fail on the client before the server answered `pending`. A client that drops mid-poll releases the request early; nothing is lost, since the result waits in `getSettledAsk`.
+- `POST /api/review-sessions/:id/focus`: the `mdr_critique` tool's write path. Body:
+  `{ filePath, decisions[], author? }`, one entry in `decisions` per card
+  (`{ anchor, question, why, stakes, options[], suggested?, unless?, cites?, contextBefore?, contextAfter? }`,
+  1 to 30 entries). A `suggested` index requires a non-blank `unless` (400 `decisions[i].unless is
+required when suggested is set`; capped at 8 KB), and `cites` holds at most 5 entries. Writes one decision marker per entry, ordered by stakes tier (`blocks` then
+  `shapes` then `minor`) and the agent's order within a tier, and opens one ask of `kind: 'focus'`
+  for the whole deck. The route reserves the session's ask slot before writing anything (409 when an
+  ask or deck is already pending or reserved on the session, or when `/agent-comments` holds the
+  slot), and a close that lands mid-write is held until the deck is committed. A failed
+  anchor writes nothing at all (single file, so the whole deck is one write, never a partial
+  deck). A new deck leaves every earlier deck's markers as
+  they are (answered, unanswered or replied), so the reader can resume them later. 201 `{ askId,
+commentIds, warnings, superseded }`; `superseded` is always 0 (kept for compatibility), and
+  `warnings` names any `cites[].anchor` not found in
+  the document (the citation is dropped, the decision is still written). Answers 403 while the
+  `enableFocus` setting is off.
+- `POST /api/review-sessions/:id/decisions/send`: sends the deck's verdicts back to the agent, the
+  way `Send N decisions` / `Send now` both end up here. Body
+  `{ askId, expected }`, where `expected` is the complete answer map as the reader sees it: one
+  `{ commentId, verdict: { option, label } | { own: true } | { discuss: true } | null, note }` per
+  question of the deck (400 for a missing `askId`, an unknown, duplicate or missing id, `every Discuss
+and own answer needs a note` when one has a blank note, or `nothing to send` when every verdict is
+  null). `beginSend` marks the ask `sending`: it stays pending (a `/wait` re-poll parks)
+  and every session close (End review, finish, cancel, tab close, heartbeat expiry) is held until the
+  send ends. Under the file lock, every expected entry is compared with its marker (verdict kind,
+  option index, label, trimmed note); any difference answers 409 `{ error: 'answers still saving',
+retry: true }` with nothing written. The client flushes its save queue and resends once with
+  `retry: true` in the body; a mismatch on that flagged resend answers 409 `{ error: 'your answers
+changed in another window. Reopen the deck and send again.' }` with no `retry`. Otherwise the result (labels, `matchesSuggestion`, and
+  `comments`: open reader comments in the file written since the deck was posted and not already
+  sent, with the reader's reply texts; none are carried while another open session covers the
+  file, since they may be meant for that session's ordinary Send) is stored on the ask and saved with `flushDurable` (waits out any async save in flight, then
+  writes synchronously; a failed save is a 500 and writes nothing), then the markers are compacted
+  (`compactSentDecisions`). On success the result settles the ask, the session records `lastDeck`
+  and marks the carried comments sent, sessions are saved at once, and only then does a held close
+  run. A failed write returns the deck to pending, then runs a held close (the deck ends `no_reply`
+  with that reason). After a restart, a deck whose stored result was saved is settled with exactly
+  that result if any of its markers carries `decided`, otherwise it is pending again
+  (`reconcileRestoredSends`); a deck whose markers carry `decided` with no stored result ends
+  `no_reply` with reason `send_state_lost`, as does a deck with a stored result whose file cannot
+  be read at restart (whether the write landed is unknown, so it is never reopened). A repeat send of a delivered deck answers 200 with the same counts;
+  409 `that deck is no longer pending` otherwise. 200 `{ ok: true, decided, skipped }`. `PUT
+/api/file` stats the file inside its own lock and returns that mtime, so a save that races a send
+  cannot report the other writer's mtime. Never gated by `enableFocus`.
+- `GET /api/review-sessions/:id/asks/:askId/wait?timeout=<seconds>` — agent long-polls for the user's reply. With `timeout` it returns `{ status: 'pending' }` when the time runs out, and the MCP handler re-polls every 90s until the ask ends; without it the request parks until the reply. An ask that already ended (reply, release, session abort) returns its result from `getSettledAsk`, even after its session ended, because the reply can land between two polls (#131). A settled result is only returned to its own session, and kept for `TERMINAL_RETENTION_MS` (the agent re-polls within 90s). `timeout` is capped at 240, below Node fetch's 300s header timeout, since a longer poll would fail on the client before the server answered `pending`. A client that drops mid-poll releases the request early; nothing is lost, since the result waits in `getSettledAsk`. For a deck, the result is the sent verdicts: `{ status: 'decided', decisions: [{ commentId, question, verdict, note?, matchesSuggestion? }], comments: [{ commentId, anchor, text, replies }] }`.
 - `POST /api/review-sessions/:id/asks/:askId/reply` — structured reply channel; resolves the ask. The web UI no longer uses it (users reply inline on the comment card; the file-save sweep resolves the ask), but it remains for programmatic callers.
-- `POST /api/review-sessions/:id/asks/:askId/release` — resolve the ask with `{ status: 'no_reply', reason: 'released' }`. Only producer today is the agent's own tool-call cancellation (no UI button).
-- `GET /api/review-sessions/:id/asks` — list pending asks for the session
+- `POST /api/review-sessions/:id/asks/:askId/release` — resolve the ask with `{ status: 'no_reply', reason: 'released' }`. Only producer today is the agent's own tool-call cancellation (no UI button). While a deck is being sent it is a no-op answering `{ sending: true }`: if the send delivers, the release is dropped; if the send fails, the deck then ends `no_reply`/`released` and its markers' `expectsReply` is cleared.
+- `GET /api/review-sessions/:id/asks`: list pending asks for the session:
+  `{ asks: [{ askId, kind, commentIds, filePath, createdAt }] }` (`filePath` is the first question's
+  file; a deck is one file; `createdAt` is when it was posted, ISO). `kind` is `'ask'` for an `mdr_ask` question or `'focus'`
+  for a deck; a session holds at most one pending ask of either kind at a time.
 
 **Baselines (agent before copies)**
 
@@ -771,7 +850,7 @@ terminal update notice.
 
 ## MCP stdio server
 
-The MCP server exposes six tools.
+The MCP server exposes seven tools.
 
 **`mdr_request_review`** — An AI agent calls it with `{ filePaths, enableResolve? }` to
 create a user-initiated review session. The server opens the browser with
@@ -797,6 +876,36 @@ the sessionId from a `mdr_request_review` handoff. Question markers are inserted
 Answered markers keep the question and the reply as a thread; unanswered markers
 are preserved with `expectsReply` cleared (a record of "asked, no answer").
 Only one ask can be pending per session at a time.
+
+A question may give `commentId` instead of `anchor` to ask on an existing thread,
+e.g. to answer a Discuss verdict from `mdr_critique`. v1 accepts only an agent-authored
+(`agentInitiated`) top-level comment that is not an unsent decision (400
+`commentId must name an agent comment`); a marker whose `sessionId` names a different session that is still open is refused (400 `commentId must name a thread from this session`); a resolved one is reopened. The server
+appends the question as an agent reply (`agent: true`), records its id as the
+question's `afterReplyId` (the ownership token), and sets `expectsReply` and
+`sessionId` on the marker. Only replies after that reply that are not the agent's
+answer it (a deleted question reply means no answer). One live question per thread
+across all sessions, checked under the file lock (409
+`that thread already has a pending question`). The agent's own `mdr_comment` reply on that
+thread does not answer it: only the reader does. Every way such an ask ends (reply,
+release, End review, finish, abort, `/reply`, a restore that closes it) keeps the
+thread and its replies and only drops `expectsReply` and puts back the `sessionId` the marker
+had before (dropping it when there was none), and only while the marker's `sessionId` and token
+still match the ask. A question that reopened a resolved thread records the old status
+(`reopenedFrom`, persisted with the ask and with a restore's closed questions); ended with no
+reader reply after it, the thread is resolved again. The save that answers such a question
+returns the mtime of the save itself, not of the hand-back write after it, so an editor save
+queued on the old text gets a 409 rather than undoing the hand-back. Every server-side rewrite
+(`transformFile`) also moves the file's mtime past the conflict check's 1 ms same-version window
+(`ensureMtimeMoved` in `server/mtime-step.ts`), so a hand-back landing in the same millisecond as
+the save still reads as a newer version. The read-time stranded-marker sweep skips a thread with a
+live question on it, so an older ask a restore closed there never clears a newer question's flag.
+While a close is held (a deck being sent), a conditional close (silence, heartbeat expiry) is
+re-checked at replay and is replaced by any explicit close that follows, such as End review. The same release runs when the ask is answered through the inline-reply
+sweep, whether from `PUT /api/file` or the restore sweep. A failed registration
+removes the appended reply and restores the marker's previous flags and status.
+The inline-reply sweep also runs once right after registration and on restore, so
+a reply saved before the ask existed is delivered.
 
 **`mdr_comment`** — Agent-initiated review; the reverse direction of
 `mdr_request_review`. The agent calls it with:
@@ -904,6 +1013,86 @@ gap (see Diff overlay).
 A review handoff also reports back: when the store held no copy for a file in the
 session, the `mdr_request_review` result ends with a note naming those files, which is
 the only signal an agent gets that it skipped the call.
+
+**`mdr_critique` is a beta feature behind the `enableFocus` setting** ("Critique (beta)",
+default off). While it is off, ListTools omits the tool (it reads the saved preferences straight
+from disk: no server start, no HTTP, no writes, so agents see a change after their next restart),
+`handleFocusToolCall` returns an `isError` result before any grant, session or browser window,
+`POST /api/review-sessions/:id/focus` answers 403, and the **Critique** toolbar
+button and palette command are hidden. Rendering and Send are never gated: a reader with an existing deck can always
+see and send it.
+
+**`mdr_critique`**: Hands the user a deck of decisions about one file and blocks until they
+send their verdicts, for "triage this document" style requests rather than a line-by-line
+review. Called with:
+
+```ts
+{
+  filePath: string                // absolute path to the markdown file
+  author?: string                 // shown on every card; defaults to "Agent"
+  decisions: Array<{              // 1 to 30 entries
+    anchor: string                 // exact text in the file this decision is about
+    contextBefore?: string
+    contextAfter?: string
+    question: string               // one sentence the user answers by picking an option
+    why: string                    // 2-3 sentences: what is at stake, what it conflicts with
+    stakes: 'blocks' | 'shapes' | 'minor'
+    options: Array<{ label: string; detail?: string }>  // 2 to 4 entries
+    suggested?: number             // index of the option the agent recommends
+    unless?: string                // required with suggested: what would make the suggestion wrong
+    cites?: Array<{ anchor: string; note?: string }>     // other passages the decision rests on (max 5)
+  }>
+}
+```
+
+The tool opens a session for that one file (`grantAccess` + `createSession`, same as
+`mdr_comment`'s `filePaths` form, except that it takes no `enableResolve`: nothing in a deck
+reads it, so the session takes the reader's own resolve setting) and writes one decision
+marker per entry, **ordered by
+`stakes` tier first (`blocks`, then `shapes`, then `minor`), the agent's own order within a
+tier second**, then opens the deck as the session's one pending ask (`kind: 'focus'`).
+Validation mirrors the schema above (`anchor`/`question`/`why` non-empty, `options` 2 to 4,
+`suggested` must index an option and comes with a non-blank `unless`, `cites` at most 5 entries with
+`cites[].anchor` checked separately; see `warnings` below)
+and is enforced twice: the input schema, then the server route, which additionally requires
+every `anchor` to actually be found in the file. A failed anchor leaves the file untouched:
+the deck is one write, so nothing lands unless all of it does. Only one ask or deck can be
+pending per session; call `mdr_critique` again once the current one is sent or closed.
+
+The user sees the cards one at a time in md-redline (`Cmd+.` opens the deck, or the banner's
+**Open critique**) and sends the whole deck at once. The tool call blocks on that send, polling
+`/asks/:askId/wait` in bounded requests exactly as `mdr_ask` does (a deck can take far longer
+than one request may stay open). A successful `/focus` also names the session after `author`,
+which is what the banner shows. If the server stays unreachable while waiting, the tool returns
+an error saying the deck is still in the file and must not be posted again. Any other poll
+failure (an HTTP 500, say) releases the deck and returns an error saying it was withdrawn and
+`mdr_critique` can be called again, so a failed poll never leaves the session's ask slot held. Otherwise it
+returns:
+
+- `decided`: the deck was sent. The result lists every decision's verdict: `{ option, label }`
+  for a picked option, `{ own: true }` with the reader's own answer in `note` (final: apply it as
+  written, no follow-up), `{ discuss: true }` with the question in `note` for Discuss,
+  or `{ skipped: true }` for a card the user never answered. Each option line says whether it
+  matches or overrides the agent's suggestion (`matchesSuggestion` in the data). It also carries
+  `comments`: open reader comments written in the file while the deck was open, with their
+  replies, which the agent should handle like any review comment (they are not sent again). Only
+  sent verdicts count: ones left in the file but never sent are drafts. A Discuss verdict wants a
+  reply: ask on its thread with `mdr_ask`, passing that decision's `commentId` and the returned
+  Session ID (see `mdr_ask` above); the reader answers in the card's reply field and the answer
+  comes back through the ordinary inline-reply sweep. Or open a follow-up deck with `mdr_critique`
+  once you have acted on the rest.
+- `no_reply` (+ `reason`): the same reasons `mdr_ask`'s wait uses (`released`, `tab_closed`,
+  `cancelled`, `done_without_reply`, `timeout`, `agent_silent`, plus `send_state_lost` when a
+  restart found a sent deck's markers compacted but its stored result gone, or its file unreadable). Verdicts the user
+  picked before the session ended were never sent: they are drafts, still on disk in the decision
+  markers (a reply carrying `verdict`), and the user may act on them in the file; re-read it rather
+  than assuming nothing was decided.
+
+`warnings` in the write's response names any `cites[].anchor` not found in the document; that
+citation is dropped and the decision is written anyway. `mdr_critique` never delivers through the
+inline-reply sweep that `mdr_ask` uses (a verdict sitting in a marker does not resolve the deck
+early): only `POST /decisions/send` resolves it, because the deck is sent as one batch, not
+question by question.
 
 The `AskWaitResult` type returned by `mdr_ask`'s wait:
 
@@ -1080,27 +1269,41 @@ node's ancestors. On a 134 KB document with 180 comments, a production build
 went from about 430 ms to about 120 ms for a reopen or a switch.
 
 The controls group on the right (`data-testid="panel-toolbar"`) is kept short
-so the tabs keep the width. In order:
+so the tabs keep the width, and on one row so it costs the page no height.
+In order:
 
-- the rendered/raw segmented control ("View raw markdown" / "Switch to rendered
-  view" on the segment that changes the view);
 - search ("Find in document (Cmd+F)");
-- the **View options** menu (`aria-label="View options"`, a `⋯` icon, titled
-  "Diff and copy"): the diff item (`menuitemcheckbox`, labeled "Show diff" /
+- the **View options** menu (`aria-label="View options"`; its button shows the
+  current view's icon and a chevron, titled "Rendered. View, diff and copy" or
+  "Raw markdown. View, diff and copy"): first the rendered/raw choice
+  (`menuitemradio` items titled "View raw markdown" / "Switch to rendered view"
+  on the item that changes the view, the current one checked), then the diff item (`menuitemcheckbox`, labeled "Show diff" /
   "Hide diff", titled the same, disabled with an explanatory title until a
   reference exists, with the change count) and Copy document (`copy-button`).
-  The diff pending pulse sits on the menu button. Copy from the menu shows a
+  The diff pending pulse sits on the menu button. It is a standard menu button:
+  opening it from the keyboard (Enter, Space, ArrowDown) focuses the first enabled item,
+  ArrowUp the last; ArrowUp/ArrowDown move with wrap, Home/End jump, disabled
+  items are skipped; Escape, Tab and choosing an item close it, putting the focus
+  back on the button when it was in the menu (Escape through `useDismiss`'s opt-in
+  `onEscape`). A mouse open and pick leave the focus alone, so a comment box being
+  typed in keeps it (WebKit never focuses a clicked button). Copy from the menu shows a
   toast ("Copied the document without comment markers." or "Couldn't copy the
   document."), since the menu closes and takes the copy item's checkmark with it;
-- a hairline, then the comments split button (`CommentsButton.tsx`, see
+- a wider gap, then the comments split button (`CommentsButton.tsx`, see
   Comments rail);
-- Hand off (`HandOffButton`), unless the active file is in a shown user review, whose own Send delivers its comments (`reviewOwnsSending`; the ⌘K Hand off command uses the same gate). An agent's review has no send of its own, so Hand off stays beside it. Its other-files picker leaves out files a shown user review owns;
+- **Critique** (`data-triage-button`, see Critique), when the setting is on,
+  joined to Hand off as one control, since both give the document to the agent:
+  one plain outline like the comments button's, Critique's word in crimson and
+  Hand off filled in crimson once it has comments (`HandOffButton`'s `joined`
+  squares its left corners; faded, only its label dims so the outline stays whole);
+- Hand off (`HandOffButton`), unless the active file is in a shown user review, whose own Send delivers its comments (`reviewOwnsSending`; the ⌘K Hand off command uses the same gate). An agent's review has no send of its own, so Hand off stays beside it. It also leaves out the reader's comments an open review already carries (`HandoffHold`): ones an open review has sent, and ones written since a live critique deck on the file was posted while that deck's review is the file's only open one, since the deck's Send delivers them. Its other-files picker leaves out files a shown user review owns;
 - in focus mode, **Exit focus** (`data-focus-chip`, see Focus mode), last. It
   sits outside `panel-toolbar`, so it shows with no file open too.
 
-Under 600px of strip width (`useElementNarrowerThan`), the rendered/raw choice
-folds into the same menu too, and its button reads **View** with a chevron; the
-items keep the same titles and test id. The menu closes on an outside press, on
+Under 600px of strip width (`useElementNarrowerThan`), the menu button reads
+**View** with a chevron and moves before search; the items keep the same titles
+and test id. Critique's and Hand off's words (`data-agent-label`) go `sr-only`, so
+the pair folds to icons and counts and keeps its accessible names. The menu closes on an outside press, on
 focus moving outside it (the command palette or find bar taking focus) and on
 Escape, which it leaves to the palette while that is open (`useDismiss`).
 
@@ -1326,7 +1529,8 @@ no review covers the active file); **End review** and
 (`bg-primary-bg`).
 
 The band shows one review. `pickHeaderSessions` picks it: a review with an agent
-question awaiting a reply first, then a reviewer-origin review that is ready to
+question awaiting a reply or a live critique deck (any card count, answered or not, since it
+still needs its Send) first, then a reviewer-origin review that is ready to
 send (every file's count loaded, not `waitingForAgent`, and at least one unsent
 comment), then the first in the list; ties keep list order. That pick is redone
 on every render unless the row is **held**: the pointer is over the row
@@ -1344,11 +1548,12 @@ open state lives in `ReviewBanner`, so it stays open when another review takes
 the row. The rest sit behind a **+N** button
 (`aria-label="Other reviews"`) that opens a popover (`[data-review-popover]`)
 listing their rows with their full actions, in list order. When any of them has
-an agent question waiting, the button carries an amber dot (`bg-warning`, the
+an agent question or a live deck waiting, the button carries an amber dot (`bg-warning`, the
 app's colour for waiting on you; `[data-questions-marker]`) and its name says so (`Other reviews, N with
 questions`). The popover hangs from the row's right edge and is nudged back
 inside the window when that edge is too far left, again on a window resize or
-when the banner changes size while it is open (a ResizeObserver). An outside
+when the banner changes size while it is open (a ResizeObserver). A row action
+that takes the reader elsewhere (opening a deck, its summary, or a question) closes it. An outside
 press, focus moving outside it (a palette opened by keyboard) or Escape closes
 it and the More menu; Escape is left alone while another overlay is open above
 them (a dialog, or the command palette, which carries `data-overlay`). The tab
@@ -2805,6 +3010,12 @@ Ending the review with unanswered questions (after the confirm dialog) reports
 them back to the agent as unanswered and keeps the markers as a record with
 `expectsReply` cleared.
 
+Decision markers (`mdr_critique`) are excluded from all of this: they never count
+toward the pending-questions chip or fire the "has a question" toast, since a
+deck has its own banner state, toast, rail cards, and tab-title count (see
+Focus above). `selectAgentAsks` (`src/lib/agent-asks.ts`) selects the plain asks; a deck's
+membership comes from its server ask (`deckMembership` in `src/lib/decisions.ts`).
+
 ### Density strip
 
 A thin overview ruler (`data-density-strip`) pinned to the document panel's right
@@ -3277,6 +3488,13 @@ What a click does (`src/hooks/useHandoff.ts`):
   `mdr_ask` and would otherwise go out twice.
   With no such comment in the files, nothing is copied (the palette command is
   gated on the same count). The eval adapters hand over the same ids.
+  A decision card (a marker with a `decision` object) is never in the set,
+  even with the reader's verdict as its last reply: a pending one goes back
+  through the deck's Send, and an ended one through a resumed deck's Copy (see
+  "Resuming an ended critique"). The prompt scopes its rule to itself ("For
+  this handoff, skip every marker that has a `decision` object ..."), so it
+  never reads as a standing rule against decision markers. Once sent it is a
+  `decided` thread and counts like any other.
 - **Moves the diff reference only on success, only for the files sent.** Each
   selected file's text is read at the click and recorded with
   `captureReferences` once the clipboard write succeeds. A failed copy moves no
@@ -3287,6 +3505,30 @@ What a click does (`src/hooks/useHandoff.ts`):
   showing the agent's last round. A refused handoff leaves the picker open with
   its selection, and a selected file whose comments went away while the picker
   was open drops out of it.
+
+Between the comments button and Hand off, the tab strip (`DocStrip`'s `onCritique`) renders a **Critique** button
+(`data-triage-button`): a balance-scales icon and the word Critique, the left half of one control with Hand off
+(see Doc strip). Its crimson word stays plain while Hand off fills in crimson, so Hand off is the primary action
+once there are comments. Its title says what a click does,
+shown whenever a file is active and no deck is open. It picks up what the file already has
+before asking for more (`critiqueButton` in `App.tsx`): a critique waiting for the reader on
+this file opens (from any open session on the file, the active session's first:
+`pendingDeckForFile` in `src/hooks/useFocusDeck.ts`, which Cmd+. and the palette's
+Critique: open use too, so a newer ordinary review on the file never hides an older deck) (tooltip `Open the critique waiting for you (N decisions)`), else the file's
+resumable cards open as a resumed deck (tooltip `Resume N decisions left for later`); either
+way a muted count (`data-triage-count`) follows the word. Only a file with neither copies the
+prompt, tooltip **Copies a prompt that has your agent critique this doc**. The command
+palette's **Critique this document** (View section) always copies; the copy
+toasts `Prompt copied. Paste it to your agent.` Both copies call
+`handleTriage`, which copies `buildTriagePrompt` (`src/lib/agent-prompts.ts`)
+to the clipboard: the prompt asks the agent to read the active file, pick out
+the decisions that would change what gets built (gaps, contradictions,
+unstated choices, scope calls; at most 30), and call `mdr_critique` with one
+entry per decision (`anchor`, `question`, `why`, `stakes`, `options`,
+optional `suggested` with the `unless` it requires, and optional `cites`, at most 5). The button
+and the palette command are hidden unless the `enableFocus` setting is on. This is the user-driven way into decision cards:
+the handoff button sends the user's comments to the agent, while triage asks
+the agent to hand the user a deck of decisions to answer.
 
 ### Diff overlay
 
@@ -3639,17 +3881,30 @@ so the active-file scroll keeps working after the reveal is spent.
 
 Sidebar view (`Cmd+Shift+O`) showing heading structure for quick navigation.
 
-### Focus mode
+### Focus mode and decision cards
 
-`Cmd+.` toggles focus mode: the file explorer and the comments rail both hide
-(their prior visibility is snapshotted first), leaving just the document. An
-**Exit focus** button (`data-focus-chip`, title "Exit focus mode") appears at the
-right end of the tab strip; click it, or press `Cmd+.` again, to exit and
-restore the panes to their snapshotted state, whatever mix they were in. The density strip and section breadcrumb both stay available in focus
-mode. Toggling
-the explorer or the rail individually while focus mode is active (`Cmd+B`,
-`Cmd+\`, the tab strip's comments toggle, or the command palette) exits focus mode and
-restores the snapshot instead of performing their normal toggle, with one
+The user-facing name of the feature is **Critique** (setting: **Critique (beta)**), and each card
+is a **decision** the reader makes; code
+keeps the older `focus` / `FocusDeck` names. `Cmd+.` means "the best focus this file has": a deck when an agent has asked
+for decisions on the active file, document-only focus otherwise. The palette
+command is "Toggle focus mode" either way (the Shortcuts panel lists `Cmd+.`
+under Critique as "Open or leave the critique"); `toggleFocusMode` picks the state
+to leave from first (exit the deck, then plain focus mode) and the state to
+enter second (a deck if one is available, otherwise plain focus mode), so the
+same shortcut always does the one useful thing.
+
+#### Document-only
+
+The file explorer and the comments rail both hide (their prior visibility is
+snapshotted first), leaving just the document. An **Exit focus** button
+(`data-focus-chip`, title "Exit focus mode") appears at the right end of the
+tab strip (while a deck is open it reads "Leave critique": the deck's own bar shows
+progress); click it, or press `Cmd+.` again, to exit and restore the
+panes to their snapshotted state. The density
+strip and section breadcrumb both stay available in focus mode. Toggling the
+explorer or the rail individually while focus mode is active (`Cmd+B`,
+`Cmd+\`, the tab strip's comments toggle, or the command palette) exits focus mode
+and restores the snapshot instead of performing their normal toggle, with one
 exception: on a window too narrow for the rail to fit at all, `Cmd+\` opens
 the comments drawer instead of exiting focus mode, since that check only
 looks at width and doesn't know about focus mode (see Comments rail above).
@@ -3659,6 +3914,239 @@ pane visibility it changes is (via the pane layout `localStorage` key). Quitting
 while focus mode is active leaves both panes hidden the next time the app opens,
 with no Exit focus button present to explain why or restore them. Toggle the explorer
 (`Cmd+B`) and rail (`Cmd+\`) back on individually to recover.
+
+#### The deck
+
+When an agent calls `mdr_critique`, the pending deck's cards render beside the
+document rather than as ordinary comment cards, one at a time
+(`data-focus-deck`). Entry points:
+
+- A new deck opens straight into its cards, no click needed, switching to its
+  file first, whether the tab was opened for it (`?review=<id>`) or was already
+  open (the desktop app hands a review to its one window in place). A deck is
+  new once per tab, by `askId`: leaving it never reopens it. It waits for the
+  file's markers, and the file has to be open in a tab. Decks that load in the
+  same pass open one at a time: the first opens, the rest are offered. A tab
+  opened by a review link gives that review's deck first claim for its first
+  10 seconds (`REVIEW_CLAIM_MS`), so another agent's deck already pending on
+  the file does not open in its place. Opening a deck on another file is
+  dropped if the reader moves to a third file before the switch lands.
+- A deck that arrives while the reader is busy (typing in a field, holding a
+  selection for a comment, touch and pen ones included, in a dialog or any
+  other overlay such as settings or a menu, or in another deck) is **offered**
+  instead, and waits for the click even once the reader is free: the review banner's row switches to
+  `"{Agent}'s critique: N decisions for you to make."` with an **Open critique**
+  button, a toast fires the same line with an **Open** action, and the rail
+  (with the deck's markers rendered as `DecisionRailCard`, `data-decision-rail-card`)
+  shows an inline **Open decision** button on each pending card. All three
+  call the same `enterFocusDeck`, switching tabs first if the deck belongs to
+  a session on a different file. After Send a decision is a compact ordinary
+  thread (`decided`, no `decision`) and renders as a standard `ThreadCard` tagged
+  `Decision` (the sent time is in its title); the always-on reply field answers a follow-up
+  `mdr_ask` on its `commentId`. A sent Ask before deciding that is still open says whose
+  move it is instead of `Answered` (`discussTurn` in `src/lib/decisions.ts`): **Asked**
+  (`data-discuss-turn="agent"`) until the agent replies after the reader's question, then
+  **Your call** (`data-discuss-turn="reader"`), counted from the last verdict reply. Once the
+  reader's last reply starts `Decided:` it reads **Decided** (`data-discuss-turn="decided"`,
+  quiet, titled `You decided. <agent> applies it next.`). While it is the reader's call, the selected card
+  shows **Decide now** (`data-decide-now`, a group of the record's `options`, the suggested one
+  marked `· suggested`; each `data-decide-option="<i>"`): a click replies `Decided: <label>`,
+  which answers a waiting `mdr_ask` like any reply and shows **Decided** until the agent replies. `DecisionRailCard` only shows pending and
+  ended-unsent markers, plus legacy `decision.sentAt` markers as a read-only record.
+- The command palette's **Critique: open** / **Critique: leave** (only listed
+  once a deck exists) and **Critique: review and send** (not listed while a
+  resumed deck is shown, unless the file also has a live deck), plus
+  **Critique: resume unsent decisions** (see "Resuming an ended critique" below).
+- The banner's row for a pending deck reads
+  `"{Agent} is waiting on N decisions · k answered."` with **Review and send**;
+  **End review** on a deck confirms first, saying that ending tells the agent
+  nothing about the answers (they stay in the file as drafts) and pointing at
+  **Review and send**.
+
+The **Critique** toolbar button and its palette command only appear
+while the `enableFocus` setting ("Critique (beta)", off by default) is on. Rendering
+and Send are never gated: an existing deck always opens and sends.
+
+**Layout.** The document area splits into two panes: the card column and the
+document pane, 60/40 by default (the document pane's fraction is persisted
+under the `md-redline-focus-doc-fraction` localStorage key, clamped to 25-60%,
+and survives a reload). A pointer-draggable divider (`data-focus-divider`)
+sits between them. One `FocusDeck` stays mounted for the lifetime of the
+open deck across every layout (narrow, Full document, and back), so the
+card cursor, the skip list, and note drafts survive switching between them.
+
+**Card anatomy** (`data-decision-card`): a header reading `Decision N of M ·
+§<heading text>` (the section the anchor falls under) plus a stakes badge
+("Blocks launch" / "Shapes scope" / "Nice to settle"), the question as the
+card's title, a "Why this matters" paragraph, a "Your call" radio group of
+2 to 4 options (`data-decision-option="<i>"`, keys `1`-`4`) with a quiet
+`Suggested` tag on the agent's pick (`data-decision-suggested`) and, under its detail, the
+condition as its own muted line `Unless <unless>` (`data-decision-unless`; absent on a
+marker written before `unless` existed), a note textarea
+(`data-decision-note`, "Add a note for the agent"), and below the options a quieter
+"None of these?" line holding **Write my own answer** (`data-decision-own`, key `W`): a final
+answer in the reader's words, carried by the note, and **Ask before deciding**
+(`data-decision-discuss`, key `A`, a Discuss verdict): a question the agent answers before the
+decision is made. All of them sit in the one radio group. Both need a non-empty note: the card
+flags a blank one, the summary marks the row and holds Send, and the server refuses it. Picking
+the chosen answer again (click or its key) takes it back with `clearVerdict` and keeps its note as
+the card's draft; there is no separate clear button. The progress, **Prev** and one way
+forward (`data-decision-prev`, then `data-decision-skip` or `data-decision-next`) share one bar
+under the column (`data-focus-deck-bar`: progress on the left, Prev and the way forward together
+in `data-focus-deck-footer` on the right), outside the scrolling card, so they stay in view on a
+long card. The way forward is **Decide later** while the card has no answer and **Next** (crimson)
+once it has one; it has a fixed width so Prev never moves under the pointer. The `N`/`J` keys
+still step forward without moving the card. The summary keeps **Prev** beside Send or Copy, back
+to the card it was opened from. The card sits on the page with no border of its own: sections are
+sentence-case labels and spacing, and options and summary rows use the comment card's look
+(`border-border bg-surface`, a darker border and light shadow on hover; when chosen,
+`border-primary-border bg-primary-bg ring-1 ring-primary-ring`, as an active comment). The note
+field has the comment box's border and crimson focus ring, and the divider between the panes is a
+1px rule with a 9px grab area. Decide later moves an unanswered card to
+the end and is off on an answered one. Picking an option, an own answer or Ask before deciding writes the
+verdict to the marker immediately (`setVerdict`); nothing is buffered
+client-side, so a verdict written from the rail while the deck sits on
+another card shows up on the card without any state of its own.
+
+**Spotlight and cites.** The document pane's header (`FocusDocHeader`) names
+the file and the current card's section, with a **Spotlight section** /
+**Show all text** toggle that fades everything outside the current card's
+section, and, when the card has `cites`, an "Also cited:" row of buttons that
+jump to those other passages (disabled when the cited anchor can't be found). A cite is
+found whether it was written verbatim or with inline markdown (`findTextRanges` falls back to
+the stripped text), and the spotlight leaves every block a cite range spans undimmed.
+**Full document** (`data-focus-full-document`, key `o`, or `Escape` while
+already full) swaps the card column for a narrow rail so the document takes
+the space instead; a second press or `Escape` returns to the split.
+
+**Drawer at narrow widths.** Below `900px` (`window.matchMedia('(max-width:
+900px)')`, independent of the rail's own narrow threshold, since the deck is
+itself what makes the document pane narrow), the two panes stop sharing the
+row: the card column takes the width, and the document pane is present but
+`hidden` behind a vertical **[filename]** tab (`data-focus-doc-tab`) docked to
+the right edge; clicking it sets Full document, which swaps the hidden panes
+so the document shows and the card column becomes the one that's `hidden`.
+The `FocusDeck` component stays mounted (and rendering) either way, which is
+why its own keyboard handling takes a `keyMode` prop (`'card' | 'document' | 'off'`). While the drawer is
+showing the document (narrow **and** Full document), `keyMode` is `'document'`:
+only `Escape` (when not typing) and `O` act, and both return to the card, so
+typing `1`-`4`, `n`/`j`, `p`/`k`, `s`, `w` or `a` does not silently write a verdict to,
+or otherwise act on, the card sitting behind the tab. While an overlay owns the
+keyboard (a dialog, alert dialog, the palette, a menu or the settings panel),
+`keyMode` is `'off'` and nothing acts; events whose target sits inside a
+`[role="dialog"]` or `[role="alertdialog"]` are ignored in every mode. A frozen deck
+ignores every key as well.
+
+**Summary and send.** The summary is the only place a deck is sent from.
+Pressing Next on the last card, clicking the progress bar (`data-focus-progress`,
+"k / n answered" (an own answer or a question with no words yet does not count until it
+has them, here, in the tier labels and in the banner's `k answered`; `hasCompleteAnswer`), then per stakes tier a label, `data-focus-progress-tier`, reading
+`<tier> · K left` or `<tier> ✓` when done, the current card's tier in full color
+(`data-current`), over a bar with one segment per tier, `data-focus-progress-bar`, sized
+by the tier's share of the deck; a tier with no cards has neither; the tier strip is
+hidden while the summary is open), the banner's **Review and send**, or the palette's **Critique:
+review and send** opens it (`data-focus-summary`; from outside the deck it opens
+the deck on its summary, or jumps an already open deck there without losing its
+skips; a note still in the focused field is committed first): every card
+grouped by stakes tier (each heading, `data-focus-summary-tier`, adds `· K unanswered`
+while any are), each row clickable to reopen that card, plus a line
+`N of M match the suggestion` (M is the answered cards that had a suggestion;
+hidden when 0) and, on a live deck, `The N comments you left while deciding go with them.`
+(`data-focus-carried`; App's count of what `carriedComments` will send). **Send N decisions** (`data-focus-send`, labeled with the
+answered count) sends the deck. It is held while an own answer or a question has no words
+(`data-focus-missing-notes` says how many). If any card is still unanswered, clicking it
+first shows an inline confirm (`"<K> unanswered will stay in the file for later."`,
+extended with `including B that blocks launch: "<question>"` for unanswered
+`blocks` cards, up to 3 questions then `and N more`, plus **Send anyway**), and a fully answered deck sends at
+once. A card removed from the file is listed under "Removed" and counts as
+unanswered. The deck is sent under the askId of the deck the summary belongs to, so two
+decks on one file (two agents) each open and send their own.
+
+Send flushes the tab's save queue, then posts the complete answer map built from this
+window's copy of the file (see `/decisions/send`); a note still being typed goes out with
+its verdict. While a send runs the whole deck is frozen (keys, rows, progress, Send, Back,
+Prev/Decide later/Next, note field), and a failure toasts `Couldn't send: <error>`, keeps the deck
+open and unfreezes it. The send is marked as this window's own just before its request
+goes (and the mark cleared if it fails), because the server writes the file before it
+answers: that write raises no external-change toast. A successful send toasts `"Sent N decisions, K left for later"`, closes
+the deck if the sent deck is the one currently shown, and compacts the sent markers into
+ordinary threads (see `decided` in the comment format), which takes the pending deck off
+the banner. A sent decision then renders as a standard `ThreadCard` tagged `Decision`. Outside the deck a still-pending decision renders as a decision record wherever it
+appears (rail, popover, mermaid thread panel, via `ThreadOrDecisionCard`):
+a header line `<agent> · <stakes>` with the status at its right, the question, **Your answer**
+(the option label, `Own answer` or `Ask before deciding`; left out while unanswered), the note,
+the agent's replies, and a footer of actions only. The status reads
+`Waiting for you to send` with **Open decision** while the deck is pending,
+`Sent to <agent> · <time>` for a legacy `decision.sentAt` marker, and `Not sent` for a
+deck that ended any other way or a card skipped in a sent deck, with **Resume critique**
+(`data-decision-resume`) while that record is unresolved. Resolve and Delete appear
+only once the deck is no longer pending.
+
+**Resuming an ended critique.** A decision marker is _resumable_ when it is a
+well-formed decision (`isDecision`), is not asking (`expectsReply !== true`), is not
+listed by any of this server's pending decks (a live marker whose flag was cleared
+stays live), was never sent (no `decision.sentAt`), and is not resolved (`isResumable`
+in `src/lib/decisions.ts`). A record's **Resume critique** and the palette's **Critique:
+resume unsent decisions** (listed while no deck is open and the active file has a
+resumable marker) reopen every resumable marker in the active file as one deck
+(`ResumedDeck`, `kind: 'resumed'`), ordered by stakes tier, then file order
+(`resumableIds`). A record opens it on its own card; the palette opens it on the first
+unanswered card, else on the summary. No session or ask stands behind it: it lives in
+this window only, gets no banner row, and is not restored after a reload. Its members
+are snapshotted when it opens: one that stops being resumable (an agent resolved or
+deleted it) drops out, and a newly ended marker joins only on the next open. It closes
+when the reader switches files, leaves it (`Cmd+.`, the chip), or its last member drops
+out; opening a live deck replaces it, and Resume on another record reopens it on that
+card. Opening it closes the comments drawer so the deck has the keys. Answering, notes,
+Decide later, the tier bar and the status chip work as in a live deck, and verdicts are
+written through the same `setVerdict` / `clearVerdict` path.
+
+Its summary has **Copy N decisions for an agent** (`data-focus-copy`) in place of
+Send. N counts the _copyable_ cards (`isCopyable`): an option or own-answer verdict, or
+a Discuss whose question is not answered yet. A Discuss counts as answered once a reply
+with no `verdict` and `agent !== false` comes after the verdict reply in `replies`
+(`discussAnswered`); the reader's own replies carry `agent: false`, so they never count.
+`setVerdict` moves the verdict reply to the end of `replies` whenever its verdict or note
+changes, so a changed question waits for a new answer. The button is held while an own
+answer or Discuss has no words, and disabled at 0. Copy commits the shown note, waits
+until no write of the file is pending (a write queued during the wait included), drops
+the copy without a word if the reader moved to another file or deck meanwhile, reads the
+markers again from the saved text, rechecks which are copyable and have their words,
+and writes `buildResumedDecisionsPrompt` (`src/lib/agent-prompts.ts`) to the clipboard.
+The clipboard write starts in the click, with those steps as its ready promise
+(`writeTextWhenReady`, as Hand off does), since WebKit refuses a write that starts later.
+It toasts `Copied N decisions. Paste them into your agent.` and shows `Copied N · <time>`
+on the summary, which stays open. A failed save or clipboard write toasts an error and
+copies nothing. Two refusals toast an error and copy nothing: `Couldn't copy: none of
+these decisions is ready to copy any more.` (every card stopped being copyable while the
+copy waited) and `Couldn't copy: N answers need your words.` (`1 answer needs` for one).
+Copy writes nothing to the file and is not a delivery: no `sentAt`, no
+compaction, no `Sent to` line. The prompt carries the file path and, per card, its ID,
+anchor, question, why, options with details, the suggestion and its `unless`, cites, the
+verdict and the note. It tells the agent to act only on the listed decision IDs in this
+file; to check, before acting on a card, that its marker still exists, still has a
+`decision` object, is not resolved and carries the listed verdict and note, and to skip
+and report any that do not; for an option or own answer, to apply it, append a reply
+saying what changed and set `"status":"resolved"`; for a Discuss, to answer in a reply
+and leave the marker open; to keep anchors valid; and to sign its replies with its own
+tool or model name.
+
+The banner row for a pending deck has one primary action, **Review and send**
+(hidden while that deck is already open on its summary). **End review** is a quiet text button, since it delivers
+nothing. After a send, with no pending deck and no pending plain ask, the row
+reads `Sent N decisions to <agent>.` (from the session's `lastDeck`) with the same quiet
+End review; a pending plain ask, such as a Discuss follow-up, keeps the waiting-for-reply
+row instead.
+
+**`Cmd+.` checks, in order:** deck open -> exit the deck (which exits focus
+mode with it, in the same press). Else document-only focus already on ->
+exit it, even if a deck has since become available; a deck that is only
+offered stays offered, and opens from its own entry points above, not from
+this shortcut. Else a deck is available -> open it (entering document-only
+focus underneath, in the same press, since the deck is drawn inside it).
+Else -> enter document-only focus. The hint-bar chip reflects the same
+states: hidden outside focus mode, `Focus` in document-only focus, `Leave critique`
+while a deck is open.
 
 ### Desktop shell hooks
 
@@ -3841,45 +4329,54 @@ stable. The active tab's top lines up with the sidebar's, with or without a revi
 
 ### Keyboard shortcuts
 
-| Keys                          | Action                                                                             |
-| ----------------------------- | ---------------------------------------------------------------------------------- |
-| `E`                           | Toggle inline edit mode (rendered view)                                            |
-| `N` / `J`                     | Next comment                                                                       |
-| `P` / `K`                     | Previous comment                                                                   |
-| `Cmd+Enter`                   | Start commenting on selection (or commit the open block when editing)              |
-| `Cmd+Shift+M`                 | Lock selection for commenting                                                      |
-| `D`                           | Delete active comment (undo from the toast or `Cmd+Z` while the file is unchanged) |
-| `Cmd+Z`                       | Undo the last toast's delete, draft discard or diff reset (outside text fields)    |
-| `A` / `X`                     | Resolve active comment                                                             |
-| `U`                           | Reopen active comment                                                              |
-| `Cmd+F`                       | Find in document                                                                   |
-| `Cmd+K`                       | Command palette                                                                    |
-| `Cmd+\`                       | Toggle comments rail (drawer when the rail can't fit)                              |
-| `Cmd+B`                       | Toggle file explorer                                                               |
-| `Cmd+Shift+O`                 | Toggle document outline                                                            |
-| `Cmd+.`                       | Toggle focus mode                                                                  |
-| `Cmd+O`                       | Open file                                                                          |
-| `Cmd+,`                       | Open settings                                                                      |
-| `Cmd+[` / `]`, `Alt+←` / `→`  | Back / forward through jumps; also the mouse Back and Forward buttons              |
-| `Cmd+Shift+[` / `]`           | Previous / next tab (outside text fields, and from the comment form's field)       |
-| `Cmd+Alt+Shift+[` / `]`       | Move the active tab left / right (same fields as above)                            |
-| `Cmd+T`                       | New tab: the file picker (desktop app only)                                        |
-| `Cmd+W`                       | Close tab, or the overlay on top of it (desktop app only)                          |
-| `Cmd+Shift+T`                 | Reopen closed tab (desktop app only)                                               |
-| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab (desktop app only)                                             |
-| `Cmd+1`-`Cmd+8` / `Cmd+9`     | Go to that tab / the last tab (desktop app only; `Ctrl+` on Windows and Linux)     |
-| `Cmd+=` / `Cmd+-` / `Cmd+0`   | Zoom in / out / actual size, 125% (macOS desktop app only)                         |
-| `?`                           | Keyboard shortcuts help                                                            |
-| `Esc`                         | Comment form: set a typed comment aside as a draft (an empty form just closes)     |
-| `Esc`                         | Close fullscreen modal (Mermaid diagrams)                                          |
-| `+` / `-`                     | Zoom in / out (Mermaid fullscreen)                                                 |
-| `0`                           | Fit to screen (Mermaid fullscreen)                                                 |
-| Arrow keys                    | Pan diagram (Mermaid fullscreen)                                                   |
+| Keys                          | Action                                                                                                   |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `E`                           | Toggle inline edit mode (rendered view)                                                                  |
+| `N` / `J`                     | Next comment                                                                                             |
+| `P` / `K`                     | Previous comment                                                                                         |
+| `Cmd+Enter`                   | Start commenting on selection (or commit the open block when editing)                                    |
+| `Cmd+Shift+M`                 | Lock selection for commenting                                                                            |
+| `D`                           | Delete active comment (undo from the toast or `Cmd+Z` while the file is unchanged)                       |
+| `Cmd+Z`                       | Undo the last toast's delete, draft discard or diff reset (outside text fields)                          |
+| `A` / `X`                     | Resolve active comment                                                                                   |
+| `U`                           | Reopen active comment                                                                                    |
+| `Cmd+F`                       | Find in document                                                                                         |
+| `Cmd+K`                       | Command palette                                                                                          |
+| `Cmd+\`                       | Toggle comments rail (drawer when the rail can't fit)                                                    |
+| `Cmd+B`                       | Toggle file explorer                                                                                     |
+| `Cmd+Shift+O`                 | Toggle document outline                                                                                  |
+| `Cmd+.`                       | Toggle focus mode                                                                                        |
+| `Cmd+O`                       | Open file                                                                                                |
+| `Cmd+,`                       | Open settings                                                                                            |
+| `Cmd+[` / `]`, `Alt+←` / `→`  | Back / forward through jumps; also the mouse Back and Forward buttons                                    |
+| `Cmd+Shift+[` / `]`           | Previous / next tab (outside text fields, and from the comment form's field)                             |
+| `Cmd+Alt+Shift+[` / `]`       | Move the active tab left / right (same fields as above)                                                  |
+| `Cmd+T`                       | New tab: the file picker (desktop app only)                                                              |
+| `Cmd+W`                       | Close tab, or the overlay on top of it (desktop app only)                                                |
+| `Cmd+Shift+T`                 | Reopen closed tab (desktop app only)                                                                     |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab (desktop app only)                                                                   |
+| `Cmd+1`-`Cmd+8` / `Cmd+9`     | Go to that tab / the last tab (desktop app only; `Ctrl+` on Windows and Linux)                           |
+| `Cmd+=` / `Cmd+-` / `Cmd+0`   | Zoom in / out / actual size, 125% (macOS desktop app only)                                               |
+| `1`-`4` _(deck open)_         | Pick that option on the current card (again on the chosen one clears it)                                 |
+| `N` / `J` _(deck open)_       | Next card (or open the summary from the last card)                                                       |
+| `P` / `K` _(deck open)_       | Previous card (or back out of the summary)                                                               |
+| `S` _(deck open)_             | Decide later: move an unanswered card to the end                                                         |
+| `W` _(deck open)_             | Write my own answer, and focus the note field (again clears it)                                          |
+| `A` _(deck open)_             | Ask before deciding, and focus the note field (again clears it)                                          |
+| `O` _(deck open)_             | Toggle Full document (in the narrow document drawer, return to the card)                                 |
+| `Esc` _(deck open)_           | Back out of Full document, else blur a focused field (in the narrow document drawer, return to the card) |
+| `?`                           | Keyboard shortcuts help                                                                                  |
+| `Esc`                         | Comment form: set a typed comment aside as a draft (an empty form just closes)                           |
+| `Esc`                         | Close fullscreen modal (Mermaid diagrams)                                                                |
+| `+` / `-`                     | Zoom in / out (Mermaid fullscreen)                                                                       |
+| `0`                           | Fit to screen (Mermaid fullscreen)                                                                       |
+| Arrow keys                    | Pan diagram (Mermaid fullscreen)                                                                         |
 
 ### Settings panel
 
 - **Author name** — name attached to comments and replies. Also editable in place from the expanded sidebar's footer; with the sidebar collapsed it is edited here only
 - **Enable resolve workflow** — adds the Resolve action and the open/resolved split, and has agents mark addressed comments resolved instead of removing them (off for AI agent workflows). Reopen and the resolved display work in both modes (#159)
+- **Critique (beta)**: boolean `enableFocus`, default `false`. Lets your agent critique a document and hand you the decisions to make, one card at a time, with `mdr_critique`. Agents see the tool after their next restart (see the `mdr_critique` gate paragraph above).
 - **Quick comment**: skip the selection pill and open the comment form immediately on text selection
 - **Comment max length** — character limit per comment (long markers confuse AI parsers)
 - **Show templates by default** — when Quick comment opens the form immediately, also show the template picker. When the selection pill is used, the form opens with the grid hidden; toggle it with the footer button to show templates.
@@ -4141,7 +4638,7 @@ From `src/lib/agent-prompts.ts`:
 
 - `buildAddressCommentsPrompt(options)` — generate LLM prompt for addressing review comments
 - `sendableComments(comments)` — the reviewer's own open comments: the banner's Send set and the badge count
-- `handoffComments(comments, liveSessionIds?, reviewer?)` — what the Hand off button sends: the sendable comments plus open agent threads the reviewer replied to last, from reviews no longer open. `reviewer` is the reader's author name, consulted only for a reply written before the `agent` stamp; without it (the eval adapters) such a reply never counts
+- `handoffComments(comments, liveSessionIds?, reviewer?, hold?)` — what the Hand off button sends: the sendable comments plus open agent threads the reviewer replied to last, from reviews no longer open. `hold` (`HandoffHold`: open reviews' sent ids and reply keys, and `deckSince`, when the file's live deck was posted) leaves out the reader's comments an open review already carries. `reviewer` is the reader's author name, consulted only for a reply written before the `agent` stamp; without it (the eval adapters) such a reply never counts
 
   A scoped prompt (`commentIds`) tells the agent to leave other markers alone
   except for their `anchor` and context fields, which it must still keep valid
@@ -4597,7 +5094,7 @@ on the shell's auto-start.
 
 ## Eval notes
 
-- `eval/fixtures/` currently contains 21 cases.
+- `eval/fixtures/` currently contains 25 cases.
 - Results are written to `eval/results/<timestamp>_<agent>_<format>/`.
 - Scoring weights: parsing 20% (markers handled per `markerMode`?), execution 40% (content changes address feedback?), integrity 20% (valid markdown, no malformed markers?), anchorIntegrity 20% (do surviving anchors still resolve?).
 - `expected.json` takes an optional `markerMode`: `remove` (default, the original contract, marker deleted once addressed) or `resolve` (marker stays, gains a reply, gets `status: resolved`). Anchor drift only shows up under `resolve`, since a deleted marker takes its anchor with it.
@@ -4611,12 +5108,13 @@ on the shell's auto-start.
   needs one SPECIFIC adapter rather than a mode: fixture 17 pins
   `claude-cli-remove` because `claude-cli` shares its mode but carries a frozen
   preamble that fails the case by design. Rules live in `eval/case-selection.ts`, along with `selectionProblems`, which `eval:dry` (and so CI) uses to reject a misspelled `markerMode` or an unknown `requiresAgent`: either would otherwise skip the case under every agent with only a log line (#105).
-- Marker expectations: `markerMode` sets a case-wide default (`remove` or `resolve`), and a comment may override it with `expectedMarker`: `removed`, `resolved`, or `answered`. `answered` is for a QUESTION — the marker survives carrying a reply, with no status required — which is what lets a remove-mode fixture assert that a question was answered rather than deleted. See `eval/fixtures/17-question-comment`. A `skip` comment can set `leaveUntouched: true`: its marker must then come through with the status and replies it had, and it counts in `parsing`. Without it a skipped comment is not scored at all, so deleting or replying to a thread the agent should have left alone went unseen. It is opt-in because some cases accept either outcome (11 lets a resolved marker be removed).
+- Marker expectations: `markerMode` sets a case-wide default (`remove` or `resolve`), and a comment may override it with `expectedMarker`: `removed`, `resolved`, or `answered`. `answered` is for a QUESTION — the marker survives carrying a reply, with no status required — which is what lets a remove-mode fixture assert that a question was answered rather than deleted. See `eval/fixtures/17-question-comment`. A `skip` comment can set `leaveUntouched: true`: its marker must then come through with the status and replies it had, and it counts in `parsing`. Without it a skipped comment is not scored at all, so deleting or replying to a thread the agent should have left alone went unseen. It is opt-in because some cases accept either outcome (11 lets a resolved marker be removed). Add `markerUnchanged: true` next to it to also require the marker's JSON to come through equal to the input's (parsed, so whitespace and key order do not matter): `leaveUntouched` alone only sees status and reply count, so an agent that rewrote a decision's verdict, label or note, or dropped its `decision` or `decided` object, would still pass.
 - Limit worth knowing before writing a question fixture: `contentHints` and `contentAssertions` run against `cleanMarkdown`, which strips markers entirely, so reply text is never in the string they see. No content assertion can check WHAT an agent answered, only the `parsing` dimension can check THAT it answered. A `shouldContain` naming prose next to a question therefore guards against the agent rewriting the document it was only asked about; it says nothing about the answer. Since parsing carries a weight of 0.2 and is averaged across a case's comments, an agent that ignores one question in a two-comment file still scores around 0.9 overall: read the per-comment `details` lines, not just the number.
 - `anchorIntegrity` scores each surviving marker: 1 for an anchor that still resolves, 0.5 where only position recovery saved it (the agent rewrote the anchored text without updating the marker), 0 for a detached anchor. Resolved comments are included. Half credit is deliberate: recovery is the app's safety net, not the agent doing its job.
 - `21-answered-thread-followup-resolve` covers the batch prompt's rule for threads that were sent in an earlier round: a comment the agent already replied to, with no later reviewer reply, must be left exactly as it is, and one the reviewer replied to after the agent's last reply must be addressed. The answered thread is `leaveUntouched`, so a duplicate reply on it now fails `parsing`; the reviewer's follow-up is checked through the resolved status and the edit. It pins `claude-cli-resolve`, the adapter that drives the shipped prompt.
 - `02-mixed-statuses` asks for specific rate limits, so the document carries them in a Plan Limits table (#167). Without it, careful runs rewrote the paragraph with TBD values and kept the thread open asking for the numbers, which the case scored as a failure (about one run in three), while runs that invented limits passed. With the table both the old and the new prompt pass 6 of 6.
 - `22-resolved-left-alone` (remove mode) and `23-resolved-left-alone-resolve` (resolve mode) cover the prompt's rule that a resolved marker is finished (#167): one open comment to address, and a resolved thread whose latest reply is the reviewer's, asking for something the text still lacks. The resolved marker is `leaveUntouched` and its passage must not change. Their per-case prompt is "Address the review comments in this file." on purpose: the usual "all open review comments" would itself supply the instruction under test. Before the rule, agents replied to the resolved thread in 3 of 3 remove-mode runs and 2 of 3 resolve-mode runs.
+- `24-sent-decisions` (remove mode) and `25-sent-decisions-resolve` (resolve mode, pinned to `claude-cli-resolve`) cover Focus decks in a file the agent is asked to review: two resolved `decided` threads, one pending `decision` marker holding a draft verdict, and an open Discuss thread whose last reply is the reader's, asking for a change. The three decision markers are `leaveUntouched` with `markerUnchanged`, so a changed verdict, label or note, a stripped `decision`, or a reply on them fails `parsing`; the Discuss thread is addressed like any other comment (the edit it asks for, then removed or resolved by mode). It guards the address-comments prompt's rule about `decision` objects and `decided` threads. A pair is needed because the marker contract differs by mode. The per-case prompt is the neutral "Address the review comments in this file." for the same reason as 22 and 23.
 - `16-restructuring-rewrite` is the regression case for that failure — raw notes with anchors quoting them verbatim, and comments that can only be addressed by rewriting those quotes into decisions.
 
 ## Release notes

@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
+import '@testing-library/jest-dom/vitest';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { useMemo, useState } from 'react';
-import { render, screen, fireEvent, waitFor, cleanup, act } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, cleanup, act, within } from '@testing-library/react';
 import { ReviewBanner } from './ReviewBanner';
 import type { ReviewSession } from '../hooks/useReviewSession';
 
@@ -1451,6 +1452,214 @@ describe('ReviewBanner: a reviewer reply on a sent thread', () => {
     expect(lastBody()).toMatchObject({ commentIds: ['c1'], replyIds: ['r2~a'] });
     expect(onBatchSent).toHaveBeenCalledWith(['c1'], ['r2~a']);
   });
+});
+
+describe('focus deck row', () => {
+  function agentSession(): ReviewSession {
+    return {
+      id: 'rev_focus',
+      filePaths: ['/tmp/spec-a.md'],
+      enableResolve: false,
+      status: 'open',
+      sentCommentIds: [],
+      waitingForAgent: false,
+      origin: 'agent',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      author: 'Claude',
+    };
+  }
+
+  it('asks for focus with the count and opens the deck', () => {
+    const onOpenFocus = vi.fn();
+    render(
+      <ReviewBanner
+        sessions={[agentSession()]}
+        commentCounts={new Map()}
+        commentIdsByFile={new Map()}
+        onHandoffSuccess={vi.fn()}
+        onResolved={vi.fn()}
+        decisionCountsBySession={new Map([[agentSession().id, { total: 11, answered: 0 }]])}
+        onOpenFocus={onOpenFocus}
+      />,
+    );
+    expect(
+      screen.getByText("Claude's critique: 11 decisions for you to make."),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Open .*'s critique/ }));
+    expect(onOpenFocus).toHaveBeenCalledWith(agentSession().id);
+    expect(screen.queryByRole('button', { name: /Send .* decisions now/ })).toBeNull();
+  });
+
+  describe('beside another review in the header', () => {
+    const sent: ReviewSession = {
+      ...agentSession(),
+      id: 'rev_sent',
+      lastDeck: { sentAt: '2026-01-01T00:10:00.000Z', decided: 6, skipped: 2 },
+    };
+    const deck: ReviewSession = { ...agentSession(), id: 'rev_deck' };
+    const renderHeader = (
+      sessions: ReviewSession[],
+      onOpenFocus = vi.fn(),
+      asks?: Map<string, number>,
+    ) =>
+      render(
+        <ReviewBanner
+          layout="header"
+          sessions={sessions}
+          commentCounts={new Map()}
+          commentIdsByFile={new Map()}
+          onHandoffSuccess={vi.fn()}
+          onResolved={vi.fn()}
+          pendingAskCountsBySession={asks}
+          decisionCountsBySession={new Map([['rev_deck', { total: 3, answered: 0 }]])}
+          onOpenFocus={onOpenFocus}
+        />,
+      );
+
+    it('leads with a live deck over a review that has already sent its own', () => {
+      renderHeader([sent, deck]);
+      expect(screen.getByTestId('review-banner').textContent).toContain(
+        "Claude's critique: 3 decisions for you to make.",
+      );
+      expect(screen.getByRole('button', { name: 'Other reviews' })).toBeTruthy();
+    });
+
+    it('closes the Other reviews popover when its deck is opened from there', () => {
+      const onOpenFocus = vi.fn();
+      // A question waiting on the first review keeps it on the row.
+      renderHeader([sent, deck], onOpenFocus, new Map([['rev_sent', 1]]));
+      fireEvent.click(screen.getByRole('button', { name: /^Other reviews/ }));
+      const popover = screen.getByRole('dialog', { name: 'Other reviews' });
+      fireEvent.click(within(popover).getByRole('button', { name: /Open .*'s critique/ }));
+      expect(onOpenFocus).toHaveBeenCalledWith('rev_deck');
+      expect(screen.queryByRole('dialog', { name: 'Other reviews' })).toBeNull();
+    });
+  });
+
+  it('shows progress and offers Review and send once something is answered', () => {
+    const onReviewAndSend = vi.fn();
+    render(
+      <ReviewBanner
+        sessions={[agentSession()]}
+        commentCounts={new Map()}
+        commentIdsByFile={new Map()}
+        onHandoffSuccess={vi.fn()}
+        onResolved={vi.fn()}
+        decisionCountsBySession={new Map([[agentSession().id, { total: 11, answered: 7 }]])}
+        onOpenFocus={vi.fn()}
+        onReviewAndSend={onReviewAndSend}
+      />,
+    );
+    expect(screen.getByText('Claude is waiting on 11 decisions · 7 answered.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Send now|decisions now/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Review and send' }));
+    expect(onReviewAndSend).toHaveBeenCalledWith(agentSession().id);
+  });
+
+  it('makes Review and send the one primary action, hides Open critique while open, and quiets End review', () => {
+    render(
+      <ReviewBanner
+        sessions={[agentSession()]}
+        commentCounts={new Map()}
+        commentIdsByFile={new Map()}
+        onHandoffSuccess={vi.fn()}
+        onResolved={vi.fn()}
+        decisionCountsBySession={new Map([[agentSession().id, { total: 11, answered: 7 }]])}
+        onOpenFocus={vi.fn()}
+        onReviewAndSend={vi.fn()}
+        openDeckSessionId={agentSession().id}
+      />,
+    );
+    expect(screen.queryByRole('button', { name: /Open .*'s critique/ })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Review and send' }).className).toContain(
+      'bg-primary',
+    );
+    expect(screen.getByRole('button', { name: /End review/ }).className).not.toContain(
+      'bg-primary',
+    );
+  });
+
+  describe('after a deck is sent', () => {
+    const sentSession = (decided: number): ReviewSession => ({
+      ...agentSession(),
+      lastDeck: { sentAt: '2026-01-01T00:00:00.000Z', decided, skipped: 1 },
+    });
+    const renderRow = (session: ReviewSession, pendingAsks = 0) =>
+      render(
+        <ReviewBanner
+          sessions={[session]}
+          commentCounts={new Map()}
+          commentIdsByFile={new Map()}
+          onHandoffSuccess={vi.fn()}
+          onResolved={vi.fn()}
+          pendingAskCountsBySession={new Map([[session.id, pendingAsks]])}
+        />,
+      );
+
+    it('reads Sent N decisions to the agent, with End review quiet', () => {
+      renderRow(sentSession(3));
+      expect(screen.getByText('Sent 3 decisions to Claude.')).toBeInTheDocument();
+      expect(screen.queryByText(/is reviewing/)).toBeNull();
+      expect(screen.getByRole('button', { name: /End review/ }).className).not.toContain(
+        'bg-primary',
+      );
+    });
+
+    it('uses the singular for one decision', () => {
+      renderRow(sentSession(1));
+      expect(screen.getByText('Sent 1 decision to Claude.')).toBeInTheDocument();
+    });
+
+    it('keeps the waiting-for-reply row while a plain ask is pending', () => {
+      renderRow(sentSession(3), 1);
+      expect(screen.getByText('Claude is waiting on your reply.')).toBeInTheDocument();
+      expect(screen.queryByText(/Sent 3 decisions/)).toBeNull();
+      expect(screen.getByText(/1 question awaiting your reply/)).toBeInTheDocument();
+    });
+  });
+
+  it('End review with a deck pending says the agent hears nothing about it', () => {
+    render(
+      <ReviewBanner
+        sessions={[agentSession()]}
+        commentCounts={new Map()}
+        commentIdsByFile={new Map()}
+        onHandoffSuccess={vi.fn()}
+        onResolved={vi.fn()}
+        decisionCountsBySession={new Map([[agentSession().id, { total: 11, answered: 7 }]])}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /End review/ }));
+    // /agent-done aborts the deck with no_reply, so the confirm must not
+    // promise the unanswered ones get reported: nothing is sent at all.
+    expect(
+      screen.getByText(
+        'You answered 7 of 11. Ending the review tells the agent nothing about them; your answers stay in the file. Use Review and send to deliver them.',
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/reported as unanswered/)).not.toBeInTheDocument();
+  });
+  it.each([
+    [11, "Ending the review closes the agent's 11 decisions unanswered."],
+    [1, "Ending the review closes the agent's 1 decision unanswered."],
+  ])(
+    'End review with nothing answered (%i decisions) does not point at Review and send',
+    (total, message) => {
+      render(
+        <ReviewBanner
+          sessions={[agentSession()]}
+          commentCounts={new Map()}
+          commentIdsByFile={new Map()}
+          onHandoffSuccess={vi.fn()}
+          onResolved={vi.fn()}
+          decisionCountsBySession={new Map([[agentSession().id, { total, answered: 0 }]])}
+        />,
+      );
+      fireEvent.click(screen.getByRole('button', { name: /End review/ }));
+      expect(screen.getByText(message)).toBeInTheDocument();
+      expect(screen.queryByText(/Review and send/)).not.toBeInTheDocument();
+    },
+  );
 });
 
 describe('ReviewBanner: header layout', () => {

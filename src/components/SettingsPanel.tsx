@@ -70,6 +70,7 @@ export function SettingsPanel({
     updateCommentMaxLength,
     updateShowTemplatesByDefault,
     updateEnableResolve,
+    updateEnableFocus,
     updateQuickComment,
     updateProseFont,
     updateDocWidth,
@@ -794,6 +795,34 @@ export function SettingsPanel({
                       <span
                         className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-sm transition-transform ${
                           settings.enableResolve ? 'translate-x-[18px]' : 'translate-x-[3px]'
+                        }`}
+                      />
+                    </button>
+                  </label>
+                </div>
+
+                {/* Critique (beta) */}
+                <div>
+                  <label className="flex items-center justify-between gap-4">
+                    <div>
+                      <h3 className="text-sm font-semibold text-content">Critique (beta)</h3>
+                      <p className="text-xs text-content-muted mt-0.5">
+                        Lets your agent critique a document and hand you the decisions to make, one
+                        card at a time. Restart your agent after turning this on.
+                      </p>
+                    </div>
+                    <button
+                      role="switch"
+                      aria-label="Critique (beta)"
+                      aria-checked={settings.enableFocus}
+                      onClick={() => updateEnableFocus(!settings.enableFocus)}
+                      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                        settings.enableFocus ? 'bg-primary' : 'bg-border'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-sm transition-transform ${
+                          settings.enableFocus ? 'translate-x-[18px]' : 'translate-x-[3px]'
                         }`}
                       />
                     </button>

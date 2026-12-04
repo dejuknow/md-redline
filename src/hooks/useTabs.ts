@@ -831,6 +831,25 @@ export function useTabs(options?: {
     [updateTab, onSaveError, noteOwnWrite],
   );
 
+  /**
+   * Resolves once every save queued so far, and any queued while waiting, has
+   * finished. Fails with the tab's error when the last save of `path` did not
+   * land, so a caller about to act on what is on disk knows it is not there.
+   */
+  const flushSaves = useCallback(
+    async (path: string): Promise<{ ok: true } | { ok: false; error: string }> => {
+      let tail: Promise<void>;
+      do {
+        tail = saveQueueRef.current;
+        await tail;
+      } while (tail !== saveQueueRef.current);
+      const key = findTabKey(tabDataRef.current, path) ?? path;
+      const error = tabDataRef.current.get(key)?.error;
+      return error ? { ok: false, error } : { ok: true };
+    },
+    [],
+  );
+
   const saveFile = useCallback(
     (content: string) => {
       if (!activeFilePath) return;
@@ -850,7 +869,8 @@ export function useTabs(options?: {
   const whenSaved = useCallback((): Promise<void> => saveQueueRef.current, []);
 
   const getTabSnapshot = useCallback((path: string): TabState | undefined => {
-    return tabDataRef.current.get(path);
+    // Resolved like updateTab, so a tab keyed apart from its filePath is found.
+    return tabDataRef.current.get(findTabKey(tabDataRef.current, path) ?? path);
   }, []);
 
   /**
@@ -1041,6 +1061,7 @@ export function useTabs(options?: {
     noteOwnWrite,
     getSaveState,
     whenSaved,
+    flushSaves,
     getTabSnapshot,
     reloadFile,
     readSettled,

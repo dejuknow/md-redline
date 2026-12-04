@@ -31,9 +31,11 @@ import {
   resolveAnchorOffset,
   canPlaceAnchor,
   recoverAnchorAtOffset,
+  setVerdict,
+  clearVerdict,
 } from './comment-parser';
 import type { MdComment } from '../types';
-import { getEffectiveStatus } from '../types';
+import { decisionVerdict, getEffectiveStatus } from '../types';
 
 // Helper to make a comment marker
 function marker(overrides: Partial<MdComment> = {}): string {
@@ -4610,5 +4612,215 @@ describe('strikethrough and list markers match the renderer (#200)', () => {
     const md = '~~Status: draft and pending review~~';
     const comments = [{ id: 'a', anchor: '~~Status: draft' }] as MdComment[];
     expect(detectMissingAnchors(md, comments).has('a')).toBe(false);
+  });
+});
+
+describe('setVerdict', () => {
+  const marker =
+    '<!-- @comment{"id":"d1","anchor":"cap at 3","text":"Cap?","author":"Claude","timestamp":"t","agentInitiated":true,"expectsReply":true,"sessionId":"s1","decision":{"why":"w","stakes":"blocks","options":[{"label":"Keep"},{"label":"Raise"}]}} -->';
+  const doc = `# Spec\n\n${marker}cap at 3 seats.\n`;
+
+  it('appends a verdict reply and keeps expectsReply', () => {
+    const out = setVerdict(doc, 'd1', { option: 1, label: 'Raise' }, 'go to 5', 'Dennis');
+    const c = parseComments(out).comments[0];
+    expect(c.expectsReply).toBe(true);
+    expect(c.decision?.options).toHaveLength(2);
+    expect(c.replies).toHaveLength(1);
+    expect(c.replies?.[0].verdict).toEqual({ option: 1, label: 'Raise' });
+    expect(c.replies?.[0].text).toBe('go to 5');
+    expect(c.replies?.[0].author).toBe('Dennis');
+  });
+
+  it('replaces the existing verdict reply instead of appending a second one', () => {
+    const once = setVerdict(doc, 'd1', { option: 1, label: 'Raise' }, 'first', 'Dennis');
+    const twice = setVerdict(once, 'd1', { discuss: true }, 'talk', 'Dennis');
+    const c = parseComments(twice).comments[0];
+    expect(c.replies).toHaveLength(1);
+    expect(c.replies?.[0].verdict).toEqual({ discuss: true });
+    expect(c.replies?.[0].text).toBe('talk');
+  });
+
+  it('leaves agent replies alone and returns input unchanged for an unknown id', () => {
+    const withAgent = appendReply(doc, 'd1', {
+      id: 'r-agent',
+      text: 'context',
+      author: 'Claude',
+      timestamp: 't',
+    });
+    const out = setVerdict(withAgent, 'd1', { option: 0, label: 'Keep' }, '', 'Dennis');
+    const c = parseComments(out).comments[0];
+    expect(c.replies?.map((r) => r.id)).toContain('r-agent');
+    expect(c.replies).toHaveLength(2);
+    expect(setVerdict(doc, 'nope', { option: 0, label: 'Keep' }, '', 'Dennis')).toBe(doc);
+  });
+
+  it('replaces the last verdict reply when a hand edit left two', () => {
+    // decisionVerdict reads the LAST verdict reply, so that is the one a new
+    // choice has to overwrite: writing to the first would leave the deck
+    // showing a verdict the user did not pick. Two verdict replies only
+    // arrive by hand, so the fixture is written out as the file holds it.
+    const replies =
+      '"replies":[' +
+      '{"id":"r-old","text":"stale","author":"Dennis","timestamp":"t","verdict":{"option":0}},' +
+      '{"id":"r-new","text":"current","author":"Dennis","timestamp":"t","verdict":{"discuss":true}}]';
+    const handEdited = doc.replace('"decision":', `${replies},"decision":`);
+    expect(parseComments(handEdited).comments[0].replies).toHaveLength(2);
+
+    const out = setVerdict(handEdited, 'd1', { option: 1, label: 'Raise' }, 'go to 5', 'Dennis');
+    const c = parseComments(out).comments[0];
+    expect(c.replies).toHaveLength(2);
+    expect(c.replies?.[0]).toMatchObject({
+      id: 'r-old',
+      text: 'stale',
+      verdict: { option: 0 },
+    });
+    expect(c.replies?.[1]).toMatchObject({
+      id: 'r-new',
+      text: 'go to 5',
+      verdict: { option: 1, label: 'Raise' },
+    });
+    expect(decisionVerdict(c)).toMatchObject({
+      verdict: { option: 1, label: 'Raise' },
+      note: 'go to 5',
+    });
+  });
+
+  describe('with a later reply', () => {
+    const replies =
+      '"replies":[' +
+      '{"id":"r-v","text":"Q1","author":"Dennis","timestamp":"t0","agent":false,"verdict":{"discuss":true}},' +
+      '{"id":"r-a","text":"A1","author":"Claude","timestamp":"t1"}]';
+    const asked = doc.replace('"decision":', `${replies},"decision":`);
+
+    it('moves a changed verdict below the agent reply', () => {
+      const out = setVerdict(asked, 'd1', { discuss: true }, 'Q2', 'Dennis');
+      const c = parseComments(out).comments[0];
+      expect(c.replies?.map((r) => r.id)).toEqual(['r-a', 'r-v']);
+      expect(c.replies?.[1]).toMatchObject({ text: 'Q2', verdict: { discuss: true } });
+      expect(c.replies?.[1].timestamp).not.toBe('t0');
+    });
+
+    it('moves a switch from Discuss to an option', () => {
+      const out = setVerdict(asked, 'd1', { option: 0, label: 'Keep' }, '', 'Dennis');
+      const c = parseComments(out).comments[0];
+      expect(c.replies?.map((r) => r.id)).toEqual(['r-a', 'r-v']);
+      expect(c.replies?.[1].verdict).toEqual({ option: 0, label: 'Keep' });
+    });
+
+    it('leaves an unchanged verdict in place', () => {
+      expect(setVerdict(asked, 'd1', { discuss: true }, 'Q1', 'Dennis')).toBe(asked);
+    });
+
+    it('keeps the slot when nothing follows', () => {
+      const first = setVerdict(doc, 'd1', { discuss: true }, 'Q1', 'Dennis');
+      const out = setVerdict(first, 'd1', { discuss: true }, 'Q2', 'Dennis');
+      const before = parseComments(first).comments[0];
+      const c = parseComments(out).comments[0];
+      expect(c.replies).toHaveLength(1);
+      expect(c.replies?.[0].id).toBe(before.replies?.[0].id);
+      expect(c.replies?.[0].text).toBe('Q2');
+    });
+  });
+
+  it('round-trips decision and verdict through serializeComment', () => {
+    const out = setVerdict(doc, 'd1', { option: 0, label: 'Keep' }, 'ok', 'Dennis');
+    const c = parseComments(out).comments[0];
+    const again = parseComments(serializeComment(c) + 'cap at 3').comments[0];
+    expect(again.decision).toEqual(c.decision);
+    expect(again.replies?.[0].verdict).toEqual({ option: 0, label: 'Keep' });
+  });
+});
+
+describe('decision markers and replies', () => {
+  const dm =
+    '<!-- @comment{"id":"d1","anchor":"cap at 3","text":"Cap?","author":"Claude","timestamp":"t","agentInitiated":true,"expectsReply":true,"sessionId":"s1","decision":{"why":"w","stakes":"blocks","options":[{"label":"Keep"},{"label":"Raise"}]}} -->';
+  const doc = `# Spec\n\n${dm}cap at 3 seats, then more words.\n`;
+  const ask =
+    '<!-- @comment{"id":"a1","anchor":"cap at 3","text":"Cap?","author":"Claude","timestamp":"t","agentInitiated":true,"expectsReply":true,"sessionId":"s1"} -->';
+  const askDoc = `# Spec\n\n${ask}cap at 3 seats.\n`;
+
+  it('moveComment keeps the decision object', () => {
+    const out = moveComment(doc, 'd1', 'more words');
+    const c = parseComments(out).comments[0];
+    expect(c.anchor).toBe('more words');
+    expect(c.decision?.options).toHaveLength(2);
+  });
+
+  it('a user reply on a decision keeps expectsReply', () => {
+    const c = parseComments(addReply(doc, 'd1', 'why?', 'Dennis')).comments[0];
+    expect(c.expectsReply).toBe(true);
+    expect(c.replies).toHaveLength(1);
+  });
+
+  it('an agent reply on a decision keeps expectsReply', () => {
+    const out = appendReply(doc, 'd1', {
+      id: 'r',
+      text: 'because',
+      author: 'Claude',
+      timestamp: 't',
+    });
+    expect(parseComments(out).comments[0].expectsReply).toBe(true);
+  });
+
+  it('replies on a plain ask still clear expectsReply', () => {
+    expect(
+      parseComments(addReply(askDoc, 'a1', 'ok', 'Dennis')).comments[0].expectsReply,
+    ).toBeUndefined();
+    const out = appendReply(askDoc, 'a1', {
+      id: 'r',
+      text: 'ok',
+      author: 'Claude',
+      timestamp: 't',
+    });
+    expect(parseComments(out).comments[0].expectsReply).toBeUndefined();
+  });
+});
+
+describe('moveComment carries decided', () => {
+  it('keeps the decided record when the anchor moves', () => {
+    const marker =
+      '<!-- @comment{"id":"c1","anchor":"first","text":"t","author":"Claude","timestamp":"2026-01-01T00:00:00Z","decided":{"sentAt":"2026-11-20T10:00:00.000Z","stakes":"blocks","verdict":"option"}} -->';
+    const doc = `# Doc\n\n${marker}first part and second part.\n`;
+    const out = moveComment(doc, 'c1', 'second part');
+    const c = parseComments(out).comments[0];
+    expect(c.anchor).toBe('second part');
+    expect(c.decided).toEqual({
+      sentAt: '2026-11-20T10:00:00.000Z',
+      stakes: 'blocks',
+      verdict: 'option',
+    });
+  });
+});
+
+describe('clearVerdict', () => {
+  const marker =
+    '<!-- @comment{"id":"d1","anchor":"cap at 3","text":"Cap?","author":"Claude","timestamp":"t","agentInitiated":true,"expectsReply":true,"sessionId":"s1","decision":{"why":"w","stakes":"blocks","options":[{"label":"Keep"},{"label":"Raise"}]}} -->';
+  const doc = `# Spec\n\n${marker}cap at 3 seats.\n`;
+
+  it('takes back the answer and keeps the card pending', () => {
+    const answered = setVerdict(doc, 'd1', { option: 1, label: 'Raise' }, 'go to 5', 'Dennis');
+    const c = parseComments(clearVerdict(answered, 'd1')).comments[0];
+    expect(decisionVerdict(c)).toBeNull();
+    expect(c.replies ?? []).toHaveLength(0);
+    expect(c.expectsReply).toBe(true);
+    expect(c.decision?.options).toHaveLength(2);
+  });
+
+  it('drops every verdict reply a hand edit left, and keeps other replies', () => {
+    const replies =
+      '"replies":[' +
+      '{"id":"r-old","text":"stale","author":"Dennis","timestamp":"t","verdict":{"option":0}},' +
+      '{"id":"r-agent","text":"context","author":"Claude","timestamp":"t","agent":true},' +
+      '{"id":"r-new","text":"current","author":"Dennis","timestamp":"t","verdict":{"discuss":true}}]';
+    const handEdited = doc.replace('"decision":', `${replies},"decision":`);
+    const c = parseComments(clearVerdict(handEdited, 'd1')).comments[0];
+    expect(c.replies?.map((r) => r.id)).toEqual(['r-agent']);
+    expect(decisionVerdict(c)).toBeNull();
+  });
+
+  it('returns the input unchanged with no verdict or an unknown id', () => {
+    expect(clearVerdict(doc, 'd1')).toBe(doc);
+    const answered = setVerdict(doc, 'd1', { own: true }, 'keep it', 'Dennis');
+    expect(clearVerdict(answered, 'nope')).toBe(answered);
   });
 });

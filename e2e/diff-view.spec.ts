@@ -6,7 +6,7 @@ import { addComment, clickCardAction, openCommentsDrawer } from './helpers/comme
 import { withMod } from './helpers/shortcuts';
 import { TEST_DOC_BASELINE } from './helpers/fixture-baselines';
 import { resetTestAppState } from './helpers/test-state';
-import { openViewMenu, toggleDiffFromMenu } from './helpers/strip';
+import { openViewMenu, toggleDiffFromMenu, switchView } from './helpers/strip';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const FIXTURE = resolve(__dirname, 'fixtures/test-doc.md');
@@ -40,7 +40,7 @@ async function takeSnapshotViaHandoff(
 
 /** Switch to raw view via the toolbar button. */
 async function switchToRaw(page: Page) {
-  await page.locator('button[title="View raw markdown"]').click();
+  await switchView(page, 'raw');
   await expect(page.locator('.raw-view')).toBeVisible({ timeout: 5_000 });
 }
 
@@ -664,7 +664,7 @@ test.describe('Rendered diff overlay', () => {
     await expectActive(diffBarToggle(page));
 
     // Switch back to rendered — diff should still be enabled and visible
-    await page.locator('button[title="Switch to rendered view"]').click();
+    await switchView(page, 'rendered');
     await expect(page.locator('.prose')).toBeVisible();
     await expect(page.locator('.rendered-diff-added').first()).toBeVisible();
     await expect(page.locator('.rendered-diff-removed').first()).toBeVisible();

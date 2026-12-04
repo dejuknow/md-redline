@@ -3,6 +3,7 @@ import {
   validateAddFilesInput,
   validateAskInput,
   validateBaselineInput,
+  validateFocusInput,
   validateReviewInput,
   validateWaitInput,
 } from './validate';
@@ -252,6 +253,43 @@ describe('validateAskInput', () => {
     if (!res.ok) expect(res.error).toMatch(/anchor/);
   });
 
+  it('accepts a question on an existing thread (commentId instead of anchor)', () => {
+    const res = validateAskInput({
+      sessionId: 'rev_x',
+      questions: [{ filePath: '/tmp/a.md', commentId: 'cmt_1', text: 'q?' }],
+    });
+    expect(res.ok).toBe(true);
+    if (res.ok) expect(res.value.questions[0].commentId).toBe('cmt_1');
+  });
+
+  it('rejects a question with both anchor and commentId', () => {
+    const res = validateAskInput({
+      sessionId: 'rev_x',
+      questions: [validQuestion, { ...validQuestion, commentId: 'cmt_1' }],
+    });
+    expect(res).toEqual({
+      ok: false,
+      error: 'questions[1] needs either anchor or commentId, not both',
+    });
+  });
+
+  it('rejects a question with neither anchor nor commentId', () => {
+    const res = validateAskInput({
+      sessionId: 'rev_x',
+      questions: [{ filePath: '/tmp/a.md', text: 'q?' }],
+    });
+    expect(res).toEqual({ ok: false, error: 'questions[0] needs an anchor or a commentId' });
+  });
+
+  it('rejects an empty commentId', () => {
+    const res = validateAskInput({
+      sessionId: 'rev_x',
+      questions: [{ filePath: '/tmp/a.md', commentId: '', text: 'q?' }],
+    });
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.error).toMatch(/commentId/);
+  });
+
   it('rejects non-string author', () => {
     const res = validateAskInput({
       sessionId: 'rev_x',
@@ -387,5 +425,115 @@ describe('validateAddFilesInput (#117)', () => {
     const result = validateAddFilesInput(input);
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error).toContain(error);
+  });
+});
+
+describe('validateFocusInput', () => {
+  const good = {
+    filePath: '/abs/spec.md',
+    decisions: [
+      {
+        anchor: 'cap is 3',
+        question: 'Cap?',
+        why: 'lever',
+        stakes: 'blocks',
+        options: [{ label: 'Keep' }, { label: 'Raise', detail: 'to 5' }],
+        suggested: 0,
+        unless: 'Seats stop mattering.',
+        cites: [{ anchor: 'invites', note: 'day 1' }],
+      },
+    ],
+    author: 'Claude',
+  };
+
+  it('accepts a full deck', () => {
+    const r = validateFocusInput(good);
+    expect(r.ok).toBe(true);
+    if (r.ok) expect(r.value.decisions[0].options[1].detail).toBe('to 5');
+  });
+
+  it('drops an enableResolve an agent still passes, rather than refusing the deck', () => {
+    const r = validateFocusInput({ ...good, enableResolve: 'yes' });
+    expect(r.ok).toBe(true);
+    if (r.ok) expect(r.value).not.toHaveProperty('enableResolve');
+  });
+
+  it.each([
+    [{ ...good, filePath: '' }, /filePath/],
+    [{ ...good, decisions: [] }, /decisions must have 1 to 30/],
+    [{ ...good, decisions: Array.from({ length: 31 }, () => good.decisions[0]) }, /1 to 30/],
+    [
+      { ...good, decisions: [{ ...good.decisions[0], options: [{ label: 'a' }] }] },
+      /options must have 2 to 4/,
+    ],
+    [{ ...good, decisions: [{ ...good.decisions[0], suggested: 5 }] }, /suggested/],
+    [{ ...good, decisions: [{ ...good.decisions[0], stakes: 'big' }] }, /stakes/],
+    [{ ...good, decisions: [{ ...good.decisions[0], why: '' }] }, /why/],
+    [
+      { ...good, decisions: [{ ...good.decisions[0], cites: [{ note: 'x' }] }] },
+      /cites\[0\].anchor/,
+    ],
+    [
+      {
+        ...good,
+        decisions: [
+          { ...good.decisions[0], cites: Array.from({ length: 6 }, () => ({ anchor: 'a' })) },
+        ],
+      },
+      /decisions\[0\]\.cites must have at most 5 entries/,
+    ],
+    [
+      { ...good, decisions: [{ ...good.decisions[0], unless: undefined }] },
+      /decisions\[0\]\.unless is required when suggested is set/,
+    ],
+    [
+      { ...good, decisions: [{ ...good.decisions[0], unless: '  ' }] },
+      /decisions\[0\]\.unless is required when suggested is set/,
+    ],
+    [
+      { ...good, decisions: [{ ...good.decisions[0], unless: 'x'.repeat(8 * 1024 + 1) }] },
+      /unless exceeds maximum length/,
+    ],
+    [{ ...good, author: 3 }, /author/],
+  ])('rejects %j', (input, re) => {
+    const r = validateFocusInput(input);
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error).toMatch(re);
+  });
+
+  it('rejects an oversize options[].detail (DoS guard)', () => {
+    const huge = 'x'.repeat(9000);
+    const r = validateFocusInput({
+      ...good,
+      decisions: [
+        { ...good.decisions[0], options: [{ label: 'Keep' }, { label: 'Raise', detail: huge }] },
+      ],
+    });
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error).toMatch(/decisions\[0\]\.options\[1\]\.detail/);
+  });
+
+  it('rejects an oversize contextBefore (DoS guard)', () => {
+    const huge = 'x'.repeat(9000);
+    const r = validateFocusInput({
+      ...good,
+      decisions: [{ ...good.decisions[0], contextBefore: huge }],
+    });
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error).toMatch(/decisions\[0\]\.contextBefore/);
+  });
+
+  it('trims the author and caps it at 64 chars', () => {
+    // The author is a byline on every card the deck writes, so an agent
+    // cannot push an essay into the user's file through it.
+    const r = validateFocusInput({ ...good, author: `  ${'a'.repeat(200)}  ` });
+    expect(r.ok).toBe(true);
+    if (r.ok) expect(r.value.author).toBe('a'.repeat(64));
+  });
+
+  it('drops a blank author so the route falls back to its default', () => {
+    const r = validateFocusInput({ ...good, author: '   ' });
+    expect(r.ok).toBe(true);
+    if (r.ok) expect(r.value.author).toBeUndefined();
   });
 });

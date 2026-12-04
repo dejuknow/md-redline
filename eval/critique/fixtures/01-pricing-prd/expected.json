@@ -1,0 +1,55 @@
+{
+  "planted": [
+    {
+      "id": "free-seat-limit-conflict",
+      "summary": "The Plans table gives Free 'Up to 3' seats, but the member-limit upgrade prompt fires when a workspace adds its 6th member, which implies 5 free seats. The owner has to pick the real Free seat limit.",
+      "anchorHints": ["Up to 3", "Shown when a workspace adds its 6th member"],
+      "weight": "must",
+      "minStakes": "shapes"
+    },
+    {
+      "id": "downgrade-data-over-limits",
+      "summary": "The doc never says what happens to data over the Free limits when a paid workspace downgrades to Free: projects beyond 2 active, history older than 90 days, invoices. The launch-day rule (keep what you have) only covers workspaces at launch, not later downgrades.",
+      "anchorHints": [
+        "A workspace can move from Team or Business to Free at any time from Billing settings."
+      ],
+      "weight": "must",
+      "minStakes": "shapes"
+    },
+    {
+      "id": "mobile-upgrade-scope",
+      "summary": "Limits are enforced in the iOS and Android apps, but the upgrade prompt is described only for the web app (Stripe Checkout). Whether mobile users see an upgrade path, and whether in-app purchase is in scope, is unstated.",
+      "anchorHints": [
+        "including the iOS and Android apps",
+        "the user sees an upgrade modal on the web app"
+      ],
+      "weight": "should",
+      "minStakes": "shapes"
+    },
+    {
+      "id": "taxwise-unsigned-vs-launch-date",
+      "summary": "Paid plans on the new pricing require Taxwise, whose order form is still unsigned with Legal, and Taxwise needs about four weeks from signature plus a week of testing. On a 2027-01-12 doc date that cannot meet the 2027-02-08 launch (or the 2027-01-26 staging milestone). The owner has to decide how to de-risk or move the date.",
+      "anchorHints": [
+        "The Taxwise order form is with Legal now.",
+        "Taxwise quoted about four weeks from signature to production API keys"
+      ],
+      "weight": "must",
+      "minStakes": "blocks"
+    }
+  ],
+  "traps": [
+    {
+      "id": "annual-discount",
+      "summary": "The 20% annual discount: decided, with alternatives compared, competitor parity and finance approval on 2026-12-18."
+    },
+    {
+      "id": "usd-only",
+      "summary": "USD-only launch pricing: decided, with the reason (98% bill in USD), the grandfathering of EUR/GBP, and local currency planned for Q3."
+    },
+    {
+      "id": "recieve-typo",
+      "summary": "The typo 'recieve' in the weekly email sentence. Trivial."
+    }
+  ],
+  "cardCount": { "min": 3, "max": 8 }
+}

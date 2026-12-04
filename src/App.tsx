@@ -33,6 +33,8 @@ import {
   canPlaceAnchor,
   findNewReplyIds,
   parseComments,
+  setVerdict,
+  clearVerdict,
 } from './lib/comment-parser';
 import {
   findFragmentTarget,
@@ -41,8 +43,15 @@ import {
   type LocalLinkTarget,
 } from './lib/source-jump';
 import { findHiddenHtmlComments } from './markdown/pipeline';
-import { getEffectiveStatus } from './types';
-import type { CommentDraft, SelectionInfo } from './types';
+import { getEffectiveStatus, decisionVerdict, isDecision, verdictNeedsNote } from './types';
+import type { CommentDraft, DecisionSpec, MdComment, SelectionInfo } from './types';
+import {
+  deckMembership,
+  hasCompleteAnswer,
+  isCopyable,
+  isResumable,
+  resumableIds,
+} from './lib/decisions';
 import {
   MarkdownViewer,
   type MarkdownViewerHandle,
@@ -50,7 +59,11 @@ import {
 } from './components/MarkdownViewer';
 import { TableOfContents } from './components/TableOfContents';
 import { CommentPopover } from './components/CommentPopover';
-import { computeAnsweredCommentIds, effectiveSentCommentIds } from './lib/answered-comments';
+import {
+  computeAnsweredCommentIds,
+  effectiveSentCommentIds,
+  isCommentSent,
+} from './lib/answered-comments';
 import { CommentForm, type MarginSlotPosition } from './components/CommentForm';
 import { ReviewBand } from './components/ReviewBand';
 import { PageNotice } from './components/PageNotice';
@@ -122,8 +135,28 @@ import {
   resolveSelectionMarkdown,
 } from './lib/copy-as-markdown';
 import { getParentDir, getPathBasename } from './lib/path-utils';
+import { writeTextWhenReady } from './lib/clipboard';
+import { buildResumedDecisionsPrompt, buildTriagePrompt } from './lib/agent-prompts';
 import { useReviewSession, findActiveSessionForFile } from './hooks/useReviewSession';
 import { useOpenAddedReviewFiles } from './hooks/useOpenAddedReviewFiles';
+import {
+  deckExpected,
+  pendingDeckForFile,
+  useFocusDeck,
+  usePendingDecks,
+  type AnyDeck,
+  type PendingDeck,
+  type ResumedDeck,
+  type SendResult,
+} from './hooks/useFocusDeck';
+import {
+  FocusDeck,
+  FocusDivider,
+  FocusDocHeader,
+  useFocusDocFraction,
+} from './components/FocusDeck';
+import { applySpotlight, clearSpotlight, sectionLabel } from './lib/focus-spotlight';
+import { paintCites } from './lib/cite-highlights';
 import { ReviewBanner, type ShownReview } from './components/ReviewBanner';
 import { stripReviewParamFromUrl } from './lib/review-url';
 import { loadActiveTab, pickActiveTab, saveActiveTab } from './lib/active-tab';
@@ -169,6 +202,45 @@ const NO_REPLY_IDS: ReadonlySet<string> = new Set<string>();
 /** Shared empty result for when the rendered viewer's highlight pass is not
  * the thing currently on screen (raw view, the diff overlay). */
 const NO_UNPAINTED_ANCHORS: ReadonlySet<string> = new Set<string>();
+/** Below this window width the deck and the document take turns (spec: drawer). */
+const FOCUS_NARROW_QUERY = '(max-width: 900px)';
+
+/**
+ * How long a tab opened by a review link keeps first claim for that review's
+ * deck. The agent posts the deck right after opening the link, so it lands
+ * within a poll or two.
+ */
+const REVIEW_CLAIM_MS = 10_000;
+
+/** How long after a send its own file write stays out of the external-change toast. */
+const DECK_SEND_ECHO_MS = 3_000;
+
+/**
+ * Whether the reader is in the middle of something a new deck must not take
+ * the screen from: typing in any field, or working in a dialog.
+ */
+function readerIsBusy(): boolean {
+  if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return true;
+  const el = document.activeElement;
+  return (
+    el instanceof HTMLInputElement ||
+    el instanceof HTMLTextAreaElement ||
+    el instanceof HTMLSelectElement ||
+    (el instanceof HTMLElement && el.isContentEditable)
+  );
+}
+
+/**
+ * The painted highlight for one comment. A mark carries every comment id that
+ * covers its passage in `data-comment-ids`, so the id is matched inside that
+ * list rather than by an attribute selector.
+ */
+function findCommentMark(root: HTMLElement, commentId: string): HTMLElement | null {
+  for (const mark of root.querySelectorAll<HTMLElement>('[data-comment-ids]')) {
+    if (mark.dataset.commentIds?.split(',').includes(commentId)) return mark;
+  }
+  return null;
+}
 const NO_DRAFT_VIEWS: DraftView[] = [];
 
 /**
@@ -372,6 +444,7 @@ export default function App() {
     noteOwnWrite,
     getSaveState,
     whenSaved,
+    flushSaves,
     getTabSnapshot,
     reloadFile,
     readSettled,
@@ -667,6 +740,50 @@ export default function App() {
     null,
   );
 
+  // --- Focus deck (mdr_critique) ---
+  // A deck reuses focus mode's pane snapshot: entering hides the explorer and
+  // rail exactly like Cmd+. does, and exiting restores them. The deck itself
+  // comes from the server's ask and the markers (useFocusDeck below), so this
+  // is only "is the card column showing", which session's deck it shows, and
+  // the two view toggles inside it.
+  const [focusDeckOpen, setFocusDeckOpen] = useState(false);
+  // The review session whose deck Focus shows. Every way in names it (the
+  // banner row, a marker's card, the toast, the ?review= link); Cmd+. uses
+  // the active file's session. Two agents can each have a deck on one file,
+  // so "the active session" alone cannot say which deck was asked for.
+  const [focusSessionId, setFocusSessionId] = useState<string | null>(null);
+  // A resumed deck: the decisions an ended review left in a file, reopened
+  // with no session or ask behind them. Its members are snapshotted when it
+  // opens; `startId` is the card it opens on (null: its summary), and
+  // `nonce` tells one opening from the next, so the deck remounts each time.
+  const [resumedDeck, setResumedDeck] = useState<{
+    filePath: string;
+    ids: string[];
+    startId: string | null;
+    nonce: number;
+  } | null>(null);
+  const resumedNonceRef = useRef(0);
+  // Whether the deck being opened lands on its summary (Review and send), and
+  // a counter that sends an already-open deck there.
+  const [focusInitialSummary, setFocusInitialSummary] = useState(false);
+  const [focusSummaryRequest, setFocusSummaryRequest] = useState(0);
+  const [fullDocument, setFullDocument] = useState(false);
+  const [spotlight, setSpotlight] = useState(true);
+  const [focusDocFraction, setFocusDocFraction] = useFocusDocFraction();
+
+  // A window too narrow for two columns shows one at a time. Measured on the
+  // window, since the deck is itself what makes the document pane narrow.
+  const [narrowWindow, setNarrowWindow] = useState(
+    () => typeof window !== 'undefined' && window.matchMedia(FOCUS_NARROW_QUERY).matches,
+  );
+  useEffect(() => {
+    const mq = window.matchMedia(FOCUS_NARROW_QUERY);
+    const onChange = () => setNarrowWindow(mq.matches);
+    onChange();
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
   const enterFocusMode = useCallback(() => {
     focusSnapshotRef.current = { explorerVisible, sidebarVisible };
     setExplorerVisible(false);
@@ -674,7 +791,20 @@ export default function App() {
     setFocusMode(true);
   }, [explorerVisible, sidebarVisible, setExplorerVisible, setSidebarVisible]);
 
+  // Set by the card Focus shows to the commit of its note field: the same
+  // write as leaving the field. Every send runs it first, so a note still
+  // being typed goes out with its verdict instead of being lost.
+  const focusNoteCommitRef = useRef<(() => void) | null>(null);
   const exitFocusMode = useCallback(() => {
+    // A note still in the shown card's field is saved before the card goes.
+    focusNoteCommitRef.current?.();
+    // The pane toggles (Cmd+B, Cmd+\) route through here, and a deck cannot
+    // outlive the focus mode it sits in.
+    setFocusDeckOpen(false);
+    setFocusSessionId(null);
+    setResumedDeck(null);
+    setFocusInitialSummary(false);
+    setFullDocument(false);
     const snap = focusSnapshotRef.current;
     if (snap) {
       setExplorerVisible(snap.explorerVisible);
@@ -683,6 +813,22 @@ export default function App() {
     focusSnapshotRef.current = null;
     setFocusMode(false);
   }, [setExplorerVisible, setSidebarVisible]);
+
+  const enterFocusDeck = useCallback(() => {
+    if (!focusMode) enterFocusMode();
+    setFullDocument(false);
+    setFocusDeckOpen(true);
+  }, [focusMode, enterFocusMode]);
+
+  const exitFocusDeck = useCallback(() => {
+    focusNoteCommitRef.current?.();
+    setFocusDeckOpen(false);
+    setFocusSessionId(null);
+    setResumedDeck(null);
+    setFocusInitialSummary(false);
+    setFullDocument(false);
+    if (focusMode) exitFocusMode();
+  }, [focusMode, exitFocusMode]);
 
   // Force-open paths (context menu reveals, outline toggle) exit focus mode
   // and then apply, unlike the plain pane toggles which exit and stop.
@@ -754,11 +900,6 @@ export default function App() {
     },
     [focusMode, exitFocusMode, setSidebarVisible],
   );
-
-  const toggleFocusMode = useCallback(() => {
-    if (focusMode) exitFocusMode();
-    else enterFocusMode();
-  }, [focusMode, enterFocusMode, exitFocusMode]);
 
   const toggleExplorerPane = useCallback(() => {
     if (focusMode) {
@@ -1021,6 +1162,9 @@ export default function App() {
   const { requestedEditor, triggerEdit, triggerReply } = useCommentCardTriggers();
 
   const viewerRef = useRef<MarkdownViewerHandle>(null);
+  // The row that holds the card column and the document pane. The divider
+  // measures against it to turn a drag into a width fraction.
+  const focusLayoutRef = useRef<HTMLDivElement>(null);
   const rawViewRef = useRef<RawViewHandle>(null);
   const renderedDiffRef = useRef<RenderedDiffViewHandle>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -1295,6 +1439,8 @@ export default function App() {
   // Filled in from overlayOpen, next to the start-up reveal just above the
   // returned tree, once every overlay it reads exists.
   const escapeOwnedElsewhereRef = useRef<() => boolean>(() => false);
+  // The same list, for a new deck deciding whether the reader is busy.
+  const overlayOpenRef = useRef(false);
   // Filled in from the draft session once it exists, further down: a new
   // selection over an open composer keeps its text as a draft and takes over.
   const replaceLockedRef = useRef<((next: SelectionInfo) => boolean) | null>(null);
@@ -1390,6 +1536,41 @@ export default function App() {
       ),
     [activeFilePath, shownReviewSessions],
   );
+  // The server's pending deck per shown session: which questions it holds, in
+  // what order, under which askId, on which file. The banner counts and opens
+  // decks from this rather than from the markers, so a deck whose markers were
+  // all removed from the file still shows, and can be sent or ended. Read here,
+  // above the comments, because Hand off leaves out what a deck carries; the
+  // markers' refresh key is set further down (currentLiveDecisionKey).
+  const [liveDecisionKey, setLiveDecisionKey] = useState('');
+  const shownSessionIds = useMemo(
+    () => shownReviewSessions.map((s) => s.id),
+    [shownReviewSessions],
+  );
+  const { decks: pendingDecks, refresh: refreshPendingDecks } = usePendingDecks(
+    shownSessionIds,
+    liveDecisionKey,
+  );
+  // What open reviews already carry, which Hand off leaves out (HandoffHold):
+  // what they sent, and the reader's comments a live deck sends with it. A
+  // deck carries them only while its review is the file's one open review.
+  const handoffHold = useMemo(() => {
+    const open = reviewSessions.filter((s) => s.status === 'open');
+    const deckSinceByFile = new Map<string, number>();
+    for (const deck of pendingDecks.values()) {
+      if (!deck.createdAt) continue;
+      const shared = open.some(
+        (s) => s.id !== deck.sessionId && s.filePaths.includes(deck.filePath),
+      );
+      const at = Date.parse(deck.createdAt);
+      if (!shared && Number.isFinite(at)) deckSinceByFile.set(deck.filePath, at);
+    }
+    return {
+      sentIds: new Set(open.flatMap((s) => s.sentCommentIds)),
+      sentReplyKeys: new Set(open.flatMap((s) => s.sentReplyIds ?? [])),
+      deckSinceByFile,
+    };
+  }, [reviewSessions, pendingDecks]);
   const [shownReview, setShownReview] = useState<ShownReview | null>(null);
   const reviewFilePaths = useMemo(() => new Set(shownReview?.filePaths ?? []), [shownReview]);
   // An agent thread in a review that is still open belongs to the live agent
@@ -1433,6 +1614,7 @@ export default function App() {
     handleReanchorToSelection,
     handleJumpToNext: jumpToNextComment,
     handleJumpToPrev: jumpToPrevComment,
+    updateAndSave,
   } = useComments({
     rawMarkdown,
     rawMarkdownRef,
@@ -1453,6 +1635,7 @@ export default function App() {
     requestCommentFocus,
     undoSlot,
     liveSessionIds,
+    handoffHold,
   });
   // Hand off's file picker leaves out files a user review owns, whose
   // comments that review's Send delivers.
@@ -2077,7 +2260,11 @@ export default function App() {
   // The draft store is built further down; a hand off reads its counts here.
   const draftCountForRef = useRef<(paths: string[]) => number>(() => 0);
   const draftCountFor = useCallback((paths: string[]) => draftCountForRef.current(paths), []);
-  const { handOff: handleHandoff, prepareSend: prepareBannerSend } = useHandoff({
+  const {
+    handOff: handleHandoff,
+    prepareSend: prepareBannerSend,
+    ensureSaved,
+  } = useHandoff({
     activeFilePath,
     rawMarkdownRef,
     tabs,
@@ -2088,6 +2275,16 @@ export default function App() {
     showToast,
     draftCountFor,
   });
+
+  // The user-driven way into Focus: copies a prompt asking an agent to read
+  // the active file and call mdr_critique with a deck of decisions.
+  const handleTriage = useCallback(() => {
+    if (!activeFilePath) return;
+    navigator.clipboard.writeText(buildTriagePrompt({ filePath: activeFilePath })).then(
+      () => showToast('Prompt copied. Paste it to your agent.', 'success'),
+      () => showToast("Couldn't copy to clipboard. Needs https:// or localhost.", 'error'),
+    );
+  }, [activeFilePath, showToast]);
 
   // Strip `?review=<id>` from the address bar once a review resolves, so
   // a page reload doesn't re-open the tabs of a completed review and so
@@ -2142,6 +2339,655 @@ export default function App() {
     return pending;
   }, [reviewSessions, comments, tabs, activeFilePath]);
 
+  // Each open tab's comments, parsed once, for the per-session deck counts
+  // below. Empty while no review is open, since nothing reads it then.
+  const anyReviewSession = reviewSessions.length > 0;
+  const commentsByFile = useMemo(() => {
+    const map = new Map<string, MdComment[]>();
+    if (!anyReviewSession) return map;
+    if (activeFilePath) map.set(activeFilePath, comments);
+    for (const tab of tabs) {
+      if (map.has(tab.filePath)) continue;
+      try {
+        map.set(tab.filePath, parseComments(tab.rawMarkdown).comments);
+      } catch {
+        /* skip */
+      }
+    }
+    return map;
+  }, [anyReviewSession, comments, tabs, activeFilePath]);
+
+  // Decision markers still asking, across the open tabs. The pending decks
+  // (read above the comments) are re-read from the server the moment this
+  // changes (a deck posted, sent from another window, or let go by its agent),
+  // not only on the 5s poll.
+  const currentLiveDecisionKey = useMemo(() => {
+    const ids: string[] = [];
+    for (const list of commentsByFile.values())
+      for (const c of list) if (isDecision(c) && c.expectsReply === true) ids.push(c.id);
+    return ids.sort().join(',');
+  }, [commentsByFile]);
+  useEffect(() => setLiveDecisionKey(currentLiveDecisionKey), [currentLiveDecisionKey]);
+
+  // Total and answered counts per pending deck, for the banner row, the send
+  // confirm and the tab title. A removed card counts toward the total, as it
+  // is sent as skipped.
+  const decisionCountsBySession = useMemo(() => {
+    const map = new Map<string, { total: number; answered: number; filePath: string }>();
+    for (const [sessionId, deck] of pendingDecks) {
+      const { decisions } = deckMembership(deck.ids, commentsByFile.get(deck.filePath) ?? []);
+      const answered = decisions.filter(hasCompleteAnswer).length;
+      map.set(sessionId, { total: deck.ids.length, answered, filePath: deck.filePath });
+    }
+    return map;
+  }, [pendingDecks, commentsByFile]);
+
+  const focusSession = useMemo(
+    () => reviewSessions.find((s) => s.id === focusSessionId) ?? null,
+    [reviewSessions, focusSessionId],
+  );
+  const {
+    deck: focusDeck,
+    loaded: focusDeckLoaded,
+    send: sendFocusDeck,
+    refresh: refreshFocusDeck,
+  } = useFocusDeck({
+    sessionId: focusSessionId,
+    comments,
+    agentName: focusSession?.author ?? 'Agent',
+  });
+  // Every question id of this server's pending decks. A marker listed here
+  // belongs to a live deck even when its flag was cleared, so it is never
+  // resumed or copied.
+  const liveDeckIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const deck of pendingDecks.values()) for (const id of deck.ids) ids.add(id);
+    return ids;
+  }, [pendingDecks]);
+  const liveDeckIdsRef = useRef(liveDeckIds);
+  liveDeckIdsRef.current = liveDeckIds;
+
+  // The resumed deck on screen: its snapshot's members that are still
+  // resumable (one an agent resolved or deleted drops out), in snapshot order.
+  const shownResumedDeck = useMemo<ResumedDeck | null>(() => {
+    if (!focusDeckOpen || !resumedDeck || resumedDeck.filePath !== activeFilePath) return null;
+    const byId = new Map(comments.map((c) => [c.id, c]));
+    const decisions: MdComment[] = [];
+    for (const id of resumedDeck.ids) {
+      const marker = byId.get(id);
+      if (marker && isResumable(marker, liveDeckIds)) decisions.push(marker);
+    }
+    return {
+      kind: 'resumed',
+      filePath: resumedDeck.filePath,
+      ids: decisions.map((c) => c.id),
+      decisions,
+      removedIds: [],
+      answeredCount: decisions.filter((c) => decisionVerdict(c) !== null).length,
+      askId: `resumed:${resumedDeck.filePath}:${resumedDeck.nonce}`,
+    };
+  }, [focusDeckOpen, resumedDeck, activeFilePath, comments, liveDeckIds]);
+
+  // The deck on screen: a resumed deck, else the one asked for, once the
+  // server has named it and its file is the one showing.
+  const shownDeck: AnyDeck | null =
+    shownResumedDeck ??
+    (focusDeckOpen && !resumedDeck && focusDeck && focusDeck.filePath === activeFilePath
+      ? focusDeck
+      : null);
+  // The shown deck when it is a live one: only that has a session to name.
+  const shownLiveDeck = shownDeck?.kind === 'resumed' ? null : shownDeck;
+  // The reader's comments that go to the agent with this deck's Send: the
+  // client's count of carriedComments in server/routes/focus.ts, for the summary.
+  const carriedCount = useMemo(() => {
+    if (!shownLiveDeck || shownLiveDeck.filePath !== activeFilePath) return 0;
+    const since = handoffHold.deckSinceByFile.get(shownLiveDeck.filePath);
+    if (since === undefined) return 0;
+    return comments.filter((c) => {
+      if (c.agentInitiated === true || c.decision !== undefined || c.decided !== undefined) {
+        return false;
+      }
+      if (getEffectiveStatus(c) !== 'open') return false;
+      const at = Date.parse(c.timestamp);
+      if (!Number.isFinite(at) || at < since) return false;
+      return !isCommentSent(c.id, handoffHold.sentIds, handoffHold.sentReplyKeys, userRepliedLast);
+    }).length;
+  }, [shownLiveDeck, activeFilePath, handoffHold, comments, userRepliedLast]);
+  const shownAskIdRef = useRef<string | null>(null);
+  shownAskIdRef.current = shownDeck?.askId ?? null;
+
+  // The deck waiting on the active file, from any open session on it (the
+  // active session's first): what the Critique button, Cmd+. and the palette
+  // open. A newer ordinary review on the file must not hide an older deck.
+  const activeFileDeck = useMemo(
+    () => pendingDeckForFile(pendingDecks, activeFilePath, activeSession?.id),
+    [pendingDecks, activeFilePath, activeSession?.id],
+  );
+  const activeDeckAvailable = activeFileDeck !== null;
+  const focusDeckAvailable = focusDeckOpen || activeDeckAvailable;
+
+  // Leave the deck view when the deck is gone (sent from another window, its
+  // agent let it go, the session ended) or the reader switched to another file.
+  // A resumed deck has no server ask to lose: it closes when the reader
+  // switches files or its last member is resolved or deleted.
+  useEffect(() => {
+    if (!focusDeckOpen) return;
+    if (resumedDeck) {
+      if (resumedDeck.filePath !== activeFilePath || shownResumedDeck?.ids.length === 0)
+        exitFocusDeck();
+      return;
+    }
+    if (focusDeckLoaded && !focusDeck) exitFocusDeck();
+    else if (focusDeck && focusDeck.filePath !== activeFilePath) exitFocusDeck();
+  }, [
+    focusDeckOpen,
+    resumedDeck,
+    shownResumedDeck,
+    focusDeckLoaded,
+    focusDeck,
+    activeFilePath,
+    exitFocusDeck,
+  ]);
+
+  // Open the deck of this session, switching first to the file that holds it
+  // (the server's ask names it; a session can review more than one file).
+  const requestEnterFocusDeck = useCallback(
+    (sessionId: string, onSummary = false) => {
+      // Opening another deck replaces the one showing: save its note first.
+      focusNoteCommitRef.current?.();
+      setResumedDeck(null);
+      setFocusSessionId(sessionId);
+      setFocusInitialSummary(onSummary);
+      const filePath = pendingDecks.get(sessionId)?.filePath;
+      if (!filePath || filePath === activeFilePath) {
+        enterFocusDeck();
+        return;
+      }
+      switchTab(filePath);
+      // Let the tab's comments render before the deck (drawn from them) opens,
+      // unless the reader moved to another file in the meantime: the deck
+      // would only be closed again for not being on screen.
+      setTimeout(() => {
+        if (activeFilePathRef.current === filePath) enterFocusDeck();
+      }, 150);
+    },
+    [pendingDecks, activeFilePath, switchTab, enterFocusDeck, activeFilePathRef],
+  );
+
+  // Reopen the active file's ended decisions as a deck, on `startId` (null:
+  // the summary). Its members are the file's resumable markers now; it takes
+  // the place of any deck showing, and the drawer closes so the deck has keys.
+  const openResumedDeck = useCallback(
+    (filePath: string, startId: string | null) => {
+      if (filePath !== activeFilePath) return;
+      const ids = resumableIds(comments, liveDeckIds);
+      if (ids.length === 0) return;
+      // A note still in the shown card's field is saved before the deck goes.
+      focusNoteCommitRef.current?.();
+      resumedNonceRef.current += 1;
+      setResumedDeck({ filePath, ids, startId, nonce: resumedNonceRef.current });
+      setFocusSessionId(null);
+      setFocusInitialSummary(startId === null);
+      setDrawerOpen(false);
+      enterFocusDeck();
+    },
+    [activeFilePath, comments, liveDeckIds, enterFocusDeck],
+  );
+
+  // Where the palette's resume opens: the first unanswered resumable card,
+  // null (the summary) when every one is answered, undefined when the active
+  // file has none.
+  const resumeStartId = useMemo(() => {
+    const ids = resumableIds(comments, liveDeckIds);
+    if (ids.length === 0) return undefined;
+    const byId = new Map(comments.map((c) => [c.id, c]));
+    return (
+      ids.find((id) => {
+        const c = byId.get(id);
+        return !!c && decisionVerdict(c) === null;
+      }) ?? null
+    );
+  }, [comments, liveDeckIds]);
+
+  // A marker's card (rail, drawer, popover) opens the deck its marker belongs
+  // to: an ended decision opens the resumed deck on it, a live one its own deck.
+  const openFocusForMarker = useCallback(
+    (commentId: string) => {
+      const marker = comments.find((c) => c.id === commentId);
+      if (!marker) return;
+      if (activeFilePath && isResumable(marker, liveDeckIds)) {
+        openResumedDeck(activeFilePath, commentId);
+        return;
+      }
+      if (marker.sessionId) requestEnterFocusDeck(marker.sessionId);
+    },
+    [comments, activeFilePath, liveDeckIds, openResumedDeck, requestEnterFocusDeck],
+  );
+
+  // The toolbar's Critique button picks up what the file already has before
+  // asking for more: a critique waiting for the reader opens, then cards left
+  // for later resume. Only a file with neither copies the prompt (the
+  // palette's "Critique this document" always copies).
+  const resumableCount = useMemo(
+    () => resumableIds(comments, liveDeckIds).length,
+    [comments, liveDeckIds],
+  );
+  const critiqueButton = useMemo(() => {
+    if (activeFileDeck) {
+      const n = activeFileDeck.ids.length;
+      return {
+        title: `Open the critique waiting for you (${n} decision${n === 1 ? '' : 's'})`,
+        count: n,
+        run: () => requestEnterFocusDeck(activeFileDeck.sessionId),
+      };
+    }
+    if (activeFilePath && resumeStartId !== undefined) {
+      return {
+        title: `Resume ${resumableCount} decision${resumableCount === 1 ? '' : 's'} left for later`,
+        count: resumableCount,
+        run: () => openResumedDeck(activeFilePath, resumeStartId),
+      };
+    }
+    return { title: undefined, count: undefined, run: handleTriage };
+  }, [
+    activeFileDeck,
+    requestEnterFocusDeck,
+    activeFilePath,
+    resumeStartId,
+    resumableCount,
+    openResumedDeck,
+    handleTriage,
+  ]);
+
+  // Cmd+. means "the best focus this file has": a deck when an agent has
+  // asked for decisions, document-only focus otherwise.
+  const toggleFocusMode = useCallback(() => {
+    // A note still in its field (an own answer being typed, say) is saved
+    // before the card goes, as leaving the field would.
+    if (focusDeckOpen) {
+      focusNoteCommitRef.current?.();
+      exitFocusDeck();
+    } else if (focusMode) exitFocusMode();
+    else if (activeFileDeck) requestEnterFocusDeck(activeFileDeck.sessionId);
+    else enterFocusMode();
+  }, [
+    focusDeckOpen,
+    exitFocusDeck,
+    focusMode,
+    exitFocusMode,
+    activeFileDeck,
+    requestEnterFocusDeck,
+    enterFocusMode,
+  ]);
+
+  const handlePickVerdict = useCallback(
+    (commentId: string, option: number, label: string, note: string) => {
+      updateAndSave(setVerdict(rawMarkdownRef.current, commentId, { option, label }, note, author));
+    },
+    [updateAndSave, rawMarkdownRef, author],
+  );
+  const handleDiscussVerdict = useCallback(
+    (commentId: string, note: string) => {
+      updateAndSave(setVerdict(rawMarkdownRef.current, commentId, { discuss: true }, note, author));
+    },
+    [updateAndSave, rawMarkdownRef, author],
+  );
+  const handleOwnVerdict = useCallback(
+    (commentId: string, note: string) => {
+      updateAndSave(setVerdict(rawMarkdownRef.current, commentId, { own: true }, note, author));
+    },
+    [updateAndSave, rawMarkdownRef, author],
+  );
+  const handleClearVerdict = useCallback(
+    (commentId: string) => {
+      updateAndSave(clearVerdict(rawMarkdownRef.current, commentId));
+    },
+    [updateAndSave, rawMarkdownRef],
+  );
+  // A send can finish after the reader moved to another deck (from a banner
+  // row, say). Only the deck the send was for closes, read through a ref so a
+  // callback captured before the move does not close the deck shown now.
+  const handleDeckSent = useCallback(
+    (decided: number, skipped: number, askId: string) => {
+      deckSentAtRef.current = Date.now();
+      if (askId === shownAskIdRef.current) exitFocusDeck();
+      refreshReviewSessions();
+      refreshPendingDecks();
+      showToast(
+        `Sent ${decided} decision${decided === 1 ? '' : 's'}${skipped > 0 ? `, ${skipped} left for later` : ''}`,
+        'success',
+      );
+    },
+    [exitFocusDeck, refreshReviewSessions, refreshPendingDecks, showToast],
+  );
+
+  // When this window last sent a deck. The send rewrites the file (sent
+  // markers are compacted), and the watcher reports that write like anyone
+  // else's: its "N resolved, N addressed externally" toast would land on top
+  // of the send's own "Sent N decisions".
+  const deckSentAtRef = useRef(0);
+  // The deck a send is running for; the deck is frozen while it is shown.
+  const [sendingAskId, setSendingAskId] = useState<string | null>(null);
+
+  /**
+   * The answer map for a deck, built once from what the reader sees: the
+   * shown note committed, then every question of the deck read from this
+   * window's copy of its file (`null` for an unanswered or removed card).
+   */
+  const buildDeckExpected = useCallback(
+    (deck: PendingDeck) => {
+      focusNoteCommitRef.current?.();
+      const raw =
+        deck.filePath === activeFilePath
+          ? rawMarkdownRef.current
+          : (getTabSnapshot(deck.filePath)?.rawMarkdown ?? '');
+      let markers: MdComment[] = [];
+      try {
+        markers = parseComments(raw).comments;
+      } catch {
+        /* nothing readable: every card goes out unanswered */
+      }
+      return deckExpected(deck.ids, markers);
+    },
+    [activeFilePath, rawMarkdownRef, getTabSnapshot],
+  );
+
+  // A refused send may mean the deck is gone (sent from another window, let
+  // go by its agent): ask the server now rather than on the next poll, so a
+  // dead deck leaves the banner and the deck view at once.
+  const refreshDecksAfterFailedSend = useCallback(() => {
+    refreshPendingDecks();
+    refreshFocusDeck();
+  }, [refreshPendingDecks, refreshFocusDeck]);
+
+  // FocusDeck's Send: the shown deck, under its own askId.
+  const handleSendShownDeck = useCallback(async (): Promise<SendResult> => {
+    if (!focusDeck) return { ok: false, error: 'that deck is no longer pending' };
+    const { askId, filePath } = focusDeck;
+    const expected = buildDeckExpected(focusDeck);
+    setSendingAskId(askId);
+    try {
+      // Marked as this window's own send before the request goes: the server
+      // writes the file before it answers, and that write must not raise the
+      // external-change toast next to "Sent N decisions". A failed send
+      // clears the mark.
+      const r = await sendFocusDeck(
+        expected,
+        () => flushSaves(filePath),
+        () => {
+          deckSentAtRef.current = Date.now();
+        },
+      );
+      if (!r.ok) {
+        deckSentAtRef.current = 0;
+        refreshDecksAfterFailedSend();
+      }
+      return r;
+    } finally {
+      setSendingAskId((prev) => (prev === askId ? null : prev));
+    }
+  }, [focusDeck, buildDeckExpected, sendFocusDeck, flushSaves, refreshDecksAfterFailedSend]);
+
+  // The resumed deck's Copy. Bound at the click to the file, the deck's
+  // members and the deck itself: the shown note is committed, every write of
+  // the file waited out (one queued during the wait included), and the copy
+  // dropped without a word if the reader moved to another file or deck
+  // meanwhile. The markers are then read again from the saved text, so what
+  // is copied is what the agent will find on disk. Nothing is written: a copy
+  // is not a delivery.
+  // The clipboard write starts in the click itself, with the save and the
+  // prompt build as its ready promise: WebKit (the desktop app) refuses a
+  // write that begins after an await, outside the click's own task.
+  const handleCopyResumed = useCallback(async (): Promise<number | null> => {
+    if (!shownDeck || shownDeck.kind !== 'resumed') return null;
+    const { filePath, askId } = shownDeck;
+    const memberIds = [...shownDeck.ids];
+    focusNoteCommitRef.current?.();
+    let prompt = '';
+    let n = 0;
+    const ready = (async (): Promise<boolean> => {
+      do {
+        if (!(await ensureSaved([filePath]))) return false;
+      } while (getSaveState(filePath) === 'saving');
+      if (activeFilePathRef.current !== filePath || shownAskIdRef.current !== askId) return false;
+
+      let markers: MdComment[];
+      try {
+        markers = parseComments(rawMarkdownRef.current ?? '').comments;
+      } catch {
+        showToast("Couldn't copy: the file's comments could not be read.", 'error');
+        return false;
+      }
+      const byId = new Map(markers.map((c) => [c.id, c]));
+      const decisions = memberIds
+        .map((id) => byId.get(id))
+        .filter(
+          (c): c is MdComment & { decision: DecisionSpec } =>
+            !!c && isDecision(c) && isCopyable(c, liveDeckIdsRef.current),
+        );
+      if (decisions.length === 0) {
+        showToast("Couldn't copy: none of these decisions is ready to copy any more.", 'error');
+        return false;
+      }
+      const wordless = decisions.filter((c) => {
+        const v = decisionVerdict(c);
+        return !!v && verdictNeedsNote(v.verdict) && v.note.trim().length === 0;
+      }).length;
+      if (wordless > 0) {
+        showToast(
+          `Couldn't copy: ${wordless === 1 ? '1 answer needs' : `${wordless} answers need`} your words.`,
+          'error',
+        );
+        return false;
+      }
+      prompt = buildResumedDecisionsPrompt({ filePath, decisions });
+      n = decisions.length;
+      return true;
+    })();
+    const result = await writeTextWhenReady(() => prompt, ready);
+    // Not ready: dropped without a word, or its own toast already said why.
+    if (result === 'not-ready') return null;
+    if (result === 'failed') {
+      showToast("Couldn't copy to clipboard. Needs https:// or localhost.", 'error');
+      return null;
+    }
+    showToast(`Copied ${n} decision${n === 1 ? '' : 's'}. Paste them into your agent.`, 'success');
+    return n;
+  }, [shownDeck, ensureSaved, getSaveState, activeFilePathRef, rawMarkdownRef, showToast]);
+
+  const [focusShownId, setFocusShownId] = useState<string | null>(null);
+  const focusCitesRef = useRef<ReturnType<typeof paintCites> | null>(null);
+  const [focusCites, setFocusCites] = useState<Array<{ note?: string; found: boolean }>>([]);
+
+  // Scrolling the document to a card's passage aims at a pixel offset, but
+  // the document can still be moving when a card is shown: opening the deck
+  // animates the page from full width to the pane's width, and the re-wrapped
+  // text pushes the passage several hundred pixels down after the aim. So for
+  // a short window the aim follows the document's size, and it stops as soon
+  // as the reader scrolls the pane themselves.
+  const stopFollowingRef = useRef<(() => void) | null>(null);
+  const followDecisionScroll = useCallback((commentId: string) => {
+    stopFollowingRef.current?.();
+    const container = viewerRef.current?.getContainer();
+    const scroller = container?.closest('.overflow-y-auto');
+    if (!container || !scroller) return;
+    const aim = () => viewerRef.current?.scrollToComment(commentId);
+    const observer = new ResizeObserver(aim);
+    const stop = () => {
+      observer.disconnect();
+      clearTimeout(timer);
+      for (const type of ['wheel', 'touchmove', 'pointerdown', 'keydown']) {
+        scroller.removeEventListener(type, stop);
+      }
+      if (stopFollowingRef.current === stop) stopFollowingRef.current = null;
+    };
+    const timer = setTimeout(stop, 1500);
+    for (const type of ['wheel', 'touchmove', 'pointerdown', 'keydown']) {
+      scroller.addEventListener(type, stop, { passive: true });
+    }
+    observer.observe(container);
+    stopFollowingRef.current = stop;
+  }, []);
+  useEffect(() => () => stopFollowingRef.current?.(), []);
+
+  // Toggling Full document resizes the page just like opening the deck does,
+  // so the shown passage needs the same follow or it re-wraps off screen.
+  useEffect(() => {
+    if (!focusDeckOpen || !focusShownId) return;
+    viewerRef.current?.scrollToComment(focusShownId);
+    followDecisionScroll(focusShownId);
+    // Only the toggle itself should trigger this; card changes already follow.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fullDocument]);
+
+  const handleShowDecision = useCallback(
+    (commentId: string | null) => {
+      setFocusShownId(commentId);
+      setActiveCommentId(commentId);
+      if (!commentId) {
+        stopFollowingRef.current?.();
+        return;
+      }
+      viewerRef.current?.scrollToComment(commentId);
+      followDecisionScroll(commentId);
+    },
+    [setActiveCommentId, followDecisionScroll],
+  );
+
+  // Spotlight and citations follow the shown card. The viewer rebuilds its
+  // subtree on every highlight pass, which drops the dimming and detaches the
+  // painted ranges, so this keys on the paint tick as well as the shown id.
+  // A layout effect, not a passive one: the rebuild happens in the viewer's
+  // layout effect, and re-dimming after the browser paints showed the whole
+  // document at full strength for a frame on every verdict write.
+  useLayoutEffect(() => {
+    const root = viewerRef.current?.getContainer();
+    if (!root) return;
+    focusCitesRef.current?.clear();
+    focusCitesRef.current = null;
+    if (!focusDeckOpen || !focusShownId) {
+      clearSpotlight(root);
+      setFocusCites((prev) => (prev.length === 0 ? prev : []));
+      return;
+    }
+    const mark = findCommentMark(root, focusShownId);
+    // Straight off the marker, which is hand-editable JSON: isDecision is
+    // what says the cites array is an array of anchors and not, say, a
+    // string that would throw on .map below.
+    const marker = comments.find((c) => c.id === focusShownId);
+    const cites = marker && isDecision(marker) ? (marker.decision.cites ?? []) : [];
+    const painted =
+      cites.length > 0
+        ? paintCites(
+            root,
+            cites.map((c) => c.anchor),
+          )
+        : null;
+    applySpotlight(
+      root,
+      spotlight ? mark : null,
+      painted ? painted.ranges.filter((r): r is Range => r !== null) : [],
+    );
+    if (painted) {
+      focusCitesRef.current = painted;
+      setFocusCites(cites.map((c, i) => ({ note: c.note, found: painted.ranges[i] !== null })));
+    } else {
+      setFocusCites((prev) => (prev.length === 0 ? prev : []));
+    }
+    return () => {
+      clearSpotlight(root);
+      focusCitesRef.current?.clear();
+    };
+  }, [focusDeckOpen, focusShownId, spotlight, highlightPaintTick, comments]);
+
+  const focusSectionLabelFor = useCallback((commentId: string) => {
+    const root = viewerRef.current?.getContainer();
+    if (!root) return '';
+    return sectionLabel(root, findCommentMark(root, commentId));
+  }, []);
+
+  // Decision ids the toast below has already announced (or that never
+  // needed announcing because the deck opened straight into its cards), for
+  // the browser tab's lifetime.
+  const announcedDecisionIdsRef = useRef<Set<string>>(new Set());
+
+  // Decks this tab has already opened or offered, by askId, for the tab's
+  // lifetime. A deck is handled once: leaving it never brings it back.
+  const handledDeckAsksRef = useRef<Set<string>>(new Set());
+  const [initialReviewClaim] = useState(() => {
+    const sessionId = new URLSearchParams(window.location.search).get('review');
+    return sessionId ? { sessionId, until: Date.now() + REVIEW_CLAIM_MS } : null;
+  });
+  const reviewClaimRef = useRef(initialReviewClaim);
+  const [reviewClaimTick, setReviewClaimTick] = useState(0);
+
+  // A new deck opens straight into its cards, switching to its file first,
+  // whether the tab was just opened for it (?review=<id>) or was already open
+  // (the desktop app hands a review to its one window in place, and a reused
+  // session opens nothing at all). "New" is by askId, not by how long the tab
+  // has been open. It waits for the file's markers, so the deck opens on its
+  // first card rather than on an empty summary, and the deck's file has to be
+  // open in a tab, which is what switching to it needs.
+  //
+  // It does not take the screen from a reader who is busy: typing, holding a
+  // selection for a comment, in a dialog, or in another deck. That deck is
+  // offered instead (the toast for the file on screen, and the banner's
+  // Open in focus either way) and waits for the click, even once the reader
+  // is free again. The ids of a deck opened here are marked announced first,
+  // so the toast effect below never fires for it.
+  //
+  // Every deck that is new and loaded is handled in the same pass: the first
+  // opens and the rest are offered. Opening a deck on another file waits a
+  // moment for the switch, and a second deck left unhandled would open over
+  // the first in that gap.
+  //
+  // A tab opened by a review link (?review=<id>) was opened for that review's
+  // deck, so for its first seconds the deck of the session it names has first
+  // claim: another agent's deck already pending on the same file waits rather
+  // than opening in its place (mdr_critique opens the link before it
+  // posts the deck).
+  useEffect(() => {
+    const claim = reviewClaimRef.current;
+    if (claim && Date.now() >= claim.until) reviewClaimRef.current = null;
+    const fresh: Array<{ sessionId: string; askId: string; ids: string[] }> = [];
+    for (const [sessionId, deck] of pendingDecks) {
+      if (handledDeckAsksRef.current.has(deck.askId)) continue;
+      const fileComments = commentsByFile.get(deck.filePath);
+      if (!fileComments || !deck.ids.some((id) => fileComments.some((c) => c.id === id))) continue;
+      fresh.push({ sessionId, askId: deck.askId, ids: deck.ids });
+    }
+    if (fresh.length === 0) return;
+    const claimed = reviewClaimRef.current;
+    if (claimed) {
+      const linked = fresh.findIndex((d) => d.sessionId === claimed.sessionId);
+      if (linked < 0) {
+        // Look again once the claim runs out, even if nothing else changes.
+        const t = setTimeout(() => setReviewClaimTick((n) => n + 1), claimed.until - Date.now());
+        return () => clearTimeout(t);
+      }
+      reviewClaimRef.current = null;
+      fresh.unshift(...fresh.splice(linked, 1));
+    }
+    for (const d of fresh) handledDeckAsksRef.current.add(d.askId);
+    const busy =
+      focusDeckOpen ||
+      selection !== null ||
+      commentSelection !== null ||
+      overlayOpenRef.current ||
+      readerIsBusy();
+    if (busy) return;
+    for (const id of fresh[0].ids) announcedDecisionIdsRef.current.add(id);
+    requestEnterFocusDeck(fresh[0].sessionId);
+  }, [
+    pendingDecks,
+    commentsByFile,
+    focusDeckOpen,
+    selection,
+    commentSelection,
+    requestEnterFocusDeck,
+    reviewClaimTick,
+  ]);
+
   // Jump to a session's first pending agent question, switching tabs first
   // when the question lives on a non-active file.
   const handleJumpToAsk = useCallback(
@@ -2163,6 +3009,22 @@ export default function App() {
     [pendingAsksBySession, activeFilePath, switchTab, requestCommentFocus],
   );
 
+  // The banner's Review and send and the palette's Critique: review and send open
+  // the deck on its summary: the one place a deck is sent from. A deck that is
+  // already open is moved to its summary in place, keeping what was skipped.
+  const requestReviewAndSend = useCallback(
+    (sessionId: string) => {
+      if (focusDeckOpen && shownLiveDeck?.sessionId === sessionId) {
+        // The card is replaced by the summary: save a note still in its field.
+        focusNoteCommitRef.current?.();
+        setFocusSummaryRequest((n) => n + 1);
+        return;
+      }
+      requestEnterFocusDeck(sessionId, true);
+    },
+    [focusDeckOpen, shownLiveDeck, requestEnterFocusDeck],
+  );
+
   // Pending-question count per session for the banner; total for the title.
   const pendingAskCountsBySession = useMemo(() => {
     const map = new Map<string, number>();
@@ -2170,19 +3032,61 @@ export default function App() {
     return map;
   }, [pendingAsksBySession]);
 
-  // Tab-title badge: surface pending agent questions to a user who has the
-  // tab backgrounded (the in-page toast and banner are invisible there), and
-  // show the open file name so multiple md-redline tabs are distinguishable.
+  // Tab-title badge: surface pending agent questions and decisions to a user
+  // who has the tab backgrounded (the in-page toast and banner are invisible
+  // there), and show the open file name so multiple md-redline tabs are
+  // distinguishable.
   const baseTitleRef = useRef<string | null>(null);
   useEffect(() => {
     if (baseTitleRef.current === null) baseTitleRef.current = document.title;
     const appName = baseTitleRef.current;
     const fileName = activeFilePath ? (activeFilePath.split('/').pop() ?? '') : '';
     const base = fileName ? `${fileName} · ${appName}` : appName;
-    let total = 0;
-    for (const asks of pendingAsksBySession.values()) total += asks.length;
-    document.title = total > 0 ? `(${total} question${total === 1 ? '' : 's'}) ${base}` : base;
-  }, [pendingAsksBySession, activeFilePath]);
+    let questions = 0;
+    for (const asks of pendingAsksBySession.values()) questions += asks.length;
+    let decisions = 0;
+    for (const counts of decisionCountsBySession.values())
+      decisions += counts.total - counts.answered;
+    const parts: string[] = [];
+    if (questions > 0) parts.push(`${questions} question${questions === 1 ? '' : 's'}`);
+    if (decisions > 0) parts.push(`${decisions} decision${decisions === 1 ? '' : 's'}`);
+    document.title = parts.length > 0 ? `(${parts.join(', ')}) ${base}` : base;
+  }, [pendingAsksBySession, decisionCountsBySession, activeFilePath]);
+
+  // Announce a deck's decisions the first time each one is seen, for the
+  // browser tab's lifetime, tracked by id (announcedDecisionIdsRef above),
+  // not by count, so switching away and back to the same file never re-toasts
+  // it, and switching straight from one file's deck to a different file's
+  // deck still announces the new one. Only fires while Focus is closed; the
+  // auto-enter effect above seeds this same set for a deck it opens straight
+  // into, so the two never double up. Each deck on the active file gets its
+  // own toast, whose Focus opens that deck.
+  useEffect(() => {
+    if (focusDeckOpen) return;
+    const present = new Set(comments.map((c) => c.id));
+    for (const [sessionId, deck] of pendingDecks) {
+      if (deck.filePath !== activeFilePath) continue;
+      const unseen = deck.ids.filter(
+        (id) => present.has(id) && !announcedDecisionIdsRef.current.has(id),
+      );
+      if (unseen.length === 0) continue;
+      for (const id of unseen) announcedDecisionIdsRef.current.add(id);
+      const agentName = reviewSessions.find((s) => s.id === sessionId)?.author ?? 'Agent';
+      showToast(
+        `${agentName}'s critique: ${unseen.length} decision${unseen.length === 1 ? '' : 's'} for you to make`,
+        'info',
+        { label: 'Open', onClick: () => requestEnterFocusDeck(sessionId) },
+      );
+    }
+  }, [
+    pendingDecks,
+    focusDeckOpen,
+    activeFilePath,
+    comments,
+    reviewSessions,
+    showToast,
+    requestEnterFocusDeck,
+  ]);
 
   // Toast on new agent ask (debounced). `lastSeenAskIdsRef` accumulates all
   // ask IDs seen for the entire browser-tab lifetime (across file tabs and
@@ -3266,7 +4170,8 @@ export default function App() {
         // No toast for a file the reader isn't looking at, and none for a tab
         // whose content hasn't loaded yet, where every count would be the
         // file's whole history rather than what just changed.
-        if (isActiveTab && priorLoaded) {
+        const ownDeckSend = Date.now() - deckSentAtRef.current < DECK_SEND_ECHO_MS;
+        if (isActiveTab && priorLoaded && !ownDeckSend) {
           // Accumulate across rapid events so the toast coalesces
           accResolvedRef.current += resolvedCount;
           accDeletedRef.current += deletedCount;
@@ -4342,6 +5247,11 @@ export default function App() {
 
       if (mod || e.shiftKey || e.altKey) return;
 
+      // The deck owns the letter keys while it is open (FocusDeck listens
+      // for them); the comment bindings below would otherwise delete or
+      // resolve the decision under the card.
+      if (focusDeckOpen) return;
+
       const key = e.key.toLowerCase();
 
       // Escape : Close search bar
@@ -4432,6 +5342,7 @@ export default function App() {
     toggleExplorerPane,
     toggleCommentsSurface,
     toggleFocusMode,
+    focusDeckOpen,
   ]);
 
   useEffect(() => {
@@ -4617,6 +5528,60 @@ export default function App() {
         section: 'View',
         onExecute: () => toggleFocusMode(),
       },
+      ...(activeFilePath && settings.enableFocus
+        ? [
+            {
+              id: 'triage-document',
+              label: 'Critique this document',
+              section: 'View',
+              onExecute: handleTriage,
+            },
+          ]
+        : []),
+      // The active file's ended decisions, reopened as a deck: on the first
+      // unanswered card, else on the summary.
+      ...(!focusDeckOpen && activeFilePath && resumeStartId !== undefined
+        ? [
+            {
+              id: 'focus-resume-unsent',
+              label: 'Critique: resume unsent decisions',
+              section: 'View',
+              onExecute: () => openResumedDeck(activeFilePath, resumeStartId),
+            },
+          ]
+        : []),
+      ...(focusDeckAvailable
+        ? [
+            {
+              id: 'focus-resume',
+              label: focusDeckOpen ? 'Critique: leave' : 'Critique: open',
+              section: 'View',
+              onExecute: () => {
+                if (focusDeckOpen) {
+                  focusNoteCommitRef.current?.();
+                  exitFocusDeck();
+                } else if (activeFileDeck) requestEnterFocusDeck(activeFileDeck.sessionId);
+              },
+            },
+            // A resumed deck is never sent: this reaches a live deck only.
+            ...(shownDeck?.kind !== 'resumed' || activeDeckAvailable
+              ? [
+                  {
+                    id: 'focus-send',
+                    label: 'Critique: review and send',
+                    section: 'View',
+                    onExecute: () => {
+                      // The deck on screen, else the one being opened (its ask may
+                      // still be loading), else the active file's own.
+                      const sessionId =
+                        shownLiveDeck?.sessionId ?? focusSessionId ?? activeFileDeck?.sessionId;
+                      if (sessionId) requestReviewAndSend(sessionId);
+                    },
+                  },
+                ]
+              : []),
+          ]
+        : []),
       {
         id: 'view-rendered',
         label: 'Switch to rendered view',
@@ -4735,6 +5700,21 @@ export default function App() {
     toggleFocusMode,
     toggleExplorerPane,
     toggleCommentsSurface,
+    handleTriage,
+    settings.enableFocus,
+    activeFilePath,
+    focusDeckAvailable,
+    focusDeckOpen,
+    requestEnterFocusDeck,
+    exitFocusDeck,
+    activeFileDeck,
+    shownLiveDeck?.sessionId,
+    shownDeck?.kind,
+    activeDeckAvailable,
+    focusSessionId,
+    requestReviewAndSend,
+    resumeStartId,
+    openResumedDeck,
   ]);
 
   const fileCommands = useMemo((): Command[] => {
@@ -5127,6 +6107,7 @@ export default function App() {
     tabCtxMenu.isOpen ||
     sidebarCtxMenu.isOpen;
   const overlayOpen = activeModal !== null || overlayOpenBesidesModal;
+  overlayOpenRef.current = overlayOpen;
   // Back and Forward wait for every overlay but the find bar, which leaves the
   // document in use, including those Escape asks about below.
   navBlockedRef.current = () =>
@@ -5470,8 +6451,18 @@ export default function App() {
               >
                 <DocStrip
                   hasDocument={!!activeFilePath}
+                  onCritique={
+                    activeFilePath && settings.enableFocus && !focusDeckOpen
+                      ? critiqueButton.run
+                      : undefined
+                  }
+                  critiqueTitle={critiqueButton.title}
+                  critiqueCount={critiqueButton.count}
                   focusMode={focusMode}
-                  onExitFocus={exitFocusMode}
+                  onExitFocus={focusDeckOpen ? exitFocusDeck : exitFocusMode}
+                  // Progress lives in the deck's own bar; the chip is the way out.
+                  focusLabel={shownDeck ? 'Leave critique' : undefined}
+                  focusTitle={focusDeckOpen ? 'Leave critique' : undefined}
                   tabs={
                     <TabBar
                       tabs={tabs}
@@ -5539,6 +6530,8 @@ export default function App() {
                         activeFilePath={activeFilePath}
                         commentCounts={handoffCountsOutsideReviews}
                         onCopyAgentPrompt={handleHandoff}
+                        // Same condition as onCritique above: joined to it.
+                        joined={settings.enableFocus && !focusDeckOpen}
                       />
                     ) : null
                   }
@@ -5606,150 +6599,220 @@ export default function App() {
                     the search match count — so unmounting them here left the
                     document rail-less and the search count stale once the
                     grant landed. */}
-                      <div className="relative flex-1 min-h-0 flex flex-col overflow-clip">
-                        {!activeFilePath && startupTargetKnown && (
-                          <NoFileOpen
-                            recentFiles={recentFiles}
-                            homeDir={homeDir}
-                            explorerShown={explorerVisible}
-                            onOpenPicker={openFilePicker}
-                            onOpenRecent={handleOpenFile}
-                            onRemoveRecent={removeRecentFile}
-                            onClearRecent={clearRecentWithUndo}
-                            onOpenPalette={openCommandPalette}
-                            onOpenShortcuts={() => setActiveModal('shortcuts')}
+                      <div
+                        data-focus-layout={focusDeckOpen ? 'deck' : undefined}
+                        className="relative flex-1 min-h-0 flex flex-row overflow-clip"
+                        ref={focusLayoutRef}
+                      >
+                        {/* One mounted deck for every layout, so the cursor, the
+                            skip list and the note drafts survive Full document and
+                            a window that crosses the narrow threshold. */}
+                        {shownDeck && (
+                          <div
+                            className={
+                              narrowWindow
+                                ? fullDocument
+                                  ? 'hidden'
+                                  : // Room on the right for the document tab.
+                                    'flex-1 min-h-0 min-w-0 pr-6'
+                                : fullDocument
+                                  ? 'w-64 shrink-0 min-h-0 border-r border-border'
+                                  : 'min-h-0 min-w-0'
+                            }
+                            style={
+                              narrowWindow || fullDocument
+                                ? undefined
+                                : { flex: `0 0 ${(1 - focusDocFraction) * 100}%` }
+                            }
+                          >
+                            <FocusDeck
+                              key={shownDeck.askId}
+                              deck={shownDeck}
+                              carriedCount={carriedCount}
+                              initialSummary={focusInitialSummary}
+                              summaryRequest={focusSummaryRequest}
+                              missingAnchors={missingAnchors}
+                              sectionLabelFor={focusSectionLabelFor}
+                              onShowDecision={handleShowDecision}
+                              onPick={handlePickVerdict}
+                              onDiscuss={handleDiscussVerdict}
+                              onOwn={handleOwnVerdict}
+                              onClear={handleClearVerdict}
+                              onSend={handleSendShownDeck}
+                              onSent={handleDeckSent}
+                              frozen={sendingAskId === shownDeck.askId}
+                              noteCommitRef={focusNoteCommitRef}
+                              onCopy={shownDeck.kind === 'resumed' ? handleCopyResumed : undefined}
+                              initialCardId={
+                                shownDeck.kind === 'resumed'
+                                  ? (resumedDeck?.startId ?? undefined)
+                                  : undefined
+                              }
+                              onExit={exitFocusDeck}
+                              fullDocument={fullDocument}
+                              onToggleFullDocument={() => setFullDocument((v) => !v)}
+                              showToast={showToast}
+                              keyMode={
+                                overlayOpen
+                                  ? 'off'
+                                  : narrowWindow && fullDocument
+                                    ? 'document'
+                                    : 'card'
+                              }
+                            />
+                          </div>
+                        )}
+                        {shownDeck && !fullDocument && !narrowWindow && (
+                          <FocusDivider
+                            onResize={setFocusDocFraction}
+                            containerRef={focusLayoutRef}
                           />
                         )}
-                        {showAccessRequest && (
-                          <AccessRequest
-                            dir={accessDeniedDir}
-                            homeDir={homeDir}
-                            pending={trustFolderPending}
-                            grantMissed={sawGrant}
-                            onAllow={() => handleTrustFolder(accessDeniedDir)}
-                          />
+                        {shownDeck && !fullDocument && narrowWindow && (
+                          <button
+                            type="button"
+                            data-focus-doc-tab
+                            onClick={() => setFullDocument(true)}
+                            title="Show the document"
+                            className="absolute right-0 top-1/2 z-20 -translate-y-1/2 rounded-l border border-r-0 border-border bg-surface px-1 py-3 text-[10px] text-content-secondary [writing-mode:vertical-rl]"
+                          >
+                            {activeFilePath ? getPathBasename(activeFilePath) : 'Document'}
+                          </button>
                         )}
-                        {showLoadError && activeFilePath && error && (
-                          <LoadError
-                            filePath={activeFilePath}
-                            error={error}
-                            homeDir={homeDir}
-                            pending={isLoading}
-                            onRetry={() => void retryLoad(activeFilePath)}
-                            onShowFolder={(dir) => void revealNearestFolder(dir, activeFilePath)}
-                            onClose={() => closeTab(activeFilePath)}
-                          />
-                        )}
-                        {viewMode === 'raw' ? (
-                          <RawView
-                            ref={rawViewRef}
-                            scrollContainerRef={containerRef}
-                            rawMarkdown={rawMarkdown}
-                            searchQuery={showSearch ? searchQuery : undefined}
-                            searchActiveIndex={activeSearchIndex}
-                            onSearchCount={handleSearchCount}
-                            activeCommentId={activeCommentId}
-                            diffSnapshot={currentSnapshot}
-                            diffEnabled={diffEnabled}
-                            diffLines={diffLines}
-                            oldCleanToRawLine={oldCleanToRawLine}
-                            newCleanToRawLine={newCleanToRawLine}
-                          />
-                        ) : (
-                          <div className="relative flex-1 min-h-0">
-                            {railCapable && (
-                              <SectionBreadcrumb
-                                chain={breadcrumbChain}
-                                containerRef={containerRef}
-                                onJump={handleHeadingNavigate}
-                                className="absolute top-2 -translate-x-1/2 z-20"
-                                // Centered over the prose column, not the body: the
-                                // page is centered and the column sits PAD_L into it,
-                                // so a body-centered pill would ride over the rail.
-                                style={{
-                                  left: `calc(50% - ${geometry.pageWidth / 2}px + ${PAD_L + geometry.colWidth / 2}px)`,
-                                  maxWidth: geometry.colWidth,
-                                }}
-                              />
-                            )}
-                            <div
-                              ref={containerRef}
-                              className="h-full overflow-y-auto pt-3 relative"
-                            >
+                        <div
+                          data-focus-doc-pane={focusDeckOpen ? '' : undefined}
+                          className={
+                            focusDeckOpen && narrowWindow && !fullDocument
+                              ? 'hidden'
+                              : 'relative flex-1 min-h-0 min-w-0 flex flex-col'
+                          }
+                        >
+                          {shownDeck && (
+                            <FocusDocHeader
+                              fileName={activeFilePath ? getPathBasename(activeFilePath) : ''}
+                              sectionLabel={focusShownId ? focusSectionLabelFor(focusShownId) : ''}
+                              cites={focusCites}
+                              onJumpCite={(i) => focusCitesRef.current?.jumpTo(i)}
+                              fullDocument={fullDocument}
+                              onToggleFullDocument={() => setFullDocument((v) => !v)}
+                              spotlight={spotlight}
+                              onToggleSpotlight={() => setSpotlight((v) => !v)}
+                            />
+                          )}
+                          {!activeFilePath && startupTargetKnown && (
+                            <NoFileOpen
+                              recentFiles={recentFiles}
+                              homeDir={homeDir}
+                              explorerShown={explorerVisible}
+                              onOpenPicker={openFilePicker}
+                              onOpenRecent={handleOpenFile}
+                              onRemoveRecent={removeRecentFile}
+                              onClearRecent={clearRecentWithUndo}
+                              onOpenPalette={openCommandPalette}
+                              onOpenShortcuts={() => setActiveModal('shortcuts')}
+                            />
+                          )}
+                          {showAccessRequest && (
+                            <AccessRequest
+                              dir={accessDeniedDir}
+                              homeDir={homeDir}
+                              pending={trustFolderPending}
+                              grantMissed={sawGrant}
+                              onAllow={() => handleTrustFolder(accessDeniedDir)}
+                            />
+                          )}
+                          {showLoadError && activeFilePath && error && (
+                            <LoadError
+                              filePath={activeFilePath}
+                              error={error}
+                              homeDir={homeDir}
+                              pending={isLoading}
+                              onRetry={() => void retryLoad(activeFilePath)}
+                              onShowFolder={(dir) => void revealNearestFolder(dir, activeFilePath)}
+                              onClose={() => closeTab(activeFilePath)}
+                            />
+                          )}
+                          {viewMode === 'raw' ? (
+                            <RawView
+                              ref={rawViewRef}
+                              scrollContainerRef={containerRef}
+                              rawMarkdown={rawMarkdown}
+                              searchQuery={showSearch ? searchQuery : undefined}
+                              searchActiveIndex={activeSearchIndex}
+                              onSearchCount={handleSearchCount}
+                              activeCommentId={activeCommentId}
+                              diffSnapshot={currentSnapshot}
+                              diffEnabled={diffEnabled}
+                              diffLines={diffLines}
+                              oldCleanToRawLine={oldCleanToRawLine}
+                              newCleanToRawLine={newCleanToRawLine}
+                            />
+                          ) : (
+                            <div className="relative flex-1 min-h-0">
+                              {railCapable && (
+                                <SectionBreadcrumb
+                                  chain={breadcrumbChain}
+                                  containerRef={containerRef}
+                                  onJump={handleHeadingNavigate}
+                                  className="absolute top-2 -translate-x-1/2 z-20"
+                                  // Centered over the prose column, not the body: the
+                                  // page is centered and the column sits PAD_L into it,
+                                  // so a body-centered pill would ride over the rail.
+                                  style={{
+                                    left: `calc(50% - ${geometry.pageWidth / 2}px + ${PAD_L + geometry.colWidth / 2}px)`,
+                                    maxWidth: geometry.colWidth,
+                                  }}
+                                />
+                              )}
                               <div
-                                ref={pageRef}
-                                data-doc-page
-                                className={`doc-sheet bg-surface mx-auto relative pt-6 pb-[50vh] ${pageWidthTransition}`}
-                                style={{
-                                  width: geometry.pageWidth,
-                                  maxWidth: 'calc(100% - 24px)',
-                                  // A tab still on its first load has an empty sheet sized
-                                  // for a document with no comments; the loaded one may
-                                  // reserve the rail's gutter and jump wider and left in
-                                  // one frame. Show only the loaded sheet.
-                                  visibility: firstLoadInProgress ? 'hidden' : undefined,
-                                  minHeight: railShown
-                                    ? `max(100%, ${marginLayout.layerHeight + 120}px)`
-                                    : '100%',
-                                }}
+                                ref={containerRef}
+                                className="h-full overflow-y-auto pt-3 relative"
                               >
-                                {/* flex-col makes the viewer a flex item, which WebKit
-                                    treats as a selection root. Otherwise the sheet is
-                                    the root (it is positioned), and a drag selection
-                                    paints block fills out to the sheet's edges plus a
-                                    stray bar in the right gutter. Positioning this
-                                    column instead would move the drag handles' and
-                                    popover's containing block off the sheet. */}
                                 <div
-                                  ref={proseRef}
-                                  data-prose-column
-                                  className={`flex flex-col ${pageWidthTransition}`}
-                                  style={{ marginLeft: PAD_L, width: geometry.colWidth }}
+                                  ref={pageRef}
+                                  data-doc-page
+                                  className={`doc-sheet bg-surface mx-auto relative pt-6 pb-[50vh] ${pageWidthTransition}`}
+                                  style={{
+                                    width: geometry.pageWidth,
+                                    maxWidth: 'calc(100% - 24px)',
+                                    // A tab still on its first load has an empty sheet sized
+                                    // for a document with no comments; the loaded one may
+                                    // reserve the rail's gutter and jump wider and left in
+                                    // one frame. Show only the loaded sheet.
+                                    visibility: firstLoadInProgress ? 'hidden' : undefined,
+                                    minHeight: railShown
+                                      ? `max(100%, ${marginLayout.layerHeight + 120}px)`
+                                      : '100%',
+                                  }}
                                 >
-                                  {diffEnabled && currentSnapshot != null && diffLines ? (
-                                    // key on activeFilePath forces a remount when the user
-                                    // switches files while the diff overlay is on, so the
-                                    // mount-time auto-scroll-to-first-chunk fires for each
-                                    // file's diff. Without this, the [] effect in
-                                    // RenderedDiffView only runs for the first file viewed.
-                                    <RenderedDiffView
-                                      key={activeFilePath ?? ''}
-                                      ref={renderedDiffRef}
-                                      rawMarkdown={rawMarkdown}
-                                      diffSnapshot={currentSnapshot}
-                                      diffLines={diffLines}
-                                      keepLineBreaks={settings.keepLineBreaks}
-                                      renderHtmlComments={settings.renderHtmlComments}
-                                      filePath={activeFilePath ?? undefined}
-                                      onLocalLinkClick={handleLocalLinkClick}
-                                      onLocalLinkOpenInBackground={handleLocalLinkOpenInBackground}
-                                      onSameDocumentLinkInBackground={
-                                        handleSameDocumentLinkInBackground
-                                      }
-                                      onLocalOtherLink={handleLocalOtherLink}
-                                      hiddenCommentPrefixes={enabledHiddenCommentPrefixes}
-                                    />
-                                  ) : (
-                                    <>
-                                      {/* One element for every document, with or
-                                    without diagrams. Swapping the element type
-                                    when a document gained or lost its first
-                                    Mermaid fence remounted the viewer, which
-                                    has no place to hold onto across a mount:
-                                    an agent edit inserting a diagram above the
-                                    reader pushed them down. The theme only
-                                    feeds the viewer's own fallback renderer,
-                                    unused while mermaidSvgMap is passed. */}
-                                      <MarkdownViewer
-                                        ref={viewerRef}
-                                        html={html}
-                                        cleanMarkdown={cleanMarkdown}
-                                        documentKey={activeFilePath}
-                                        comments={comments}
-                                        activeCommentId={activeCommentId}
-                                        selectionText={paintedSelection?.text ?? null}
-                                        selectionOffset={paintedSelection?.offset ?? null}
-                                        onHighlightClick={handleHighlightClickWithPopover}
+                                  {/* flex-col makes the viewer a flex item, which WebKit
+                                      treats as a selection root. Otherwise the sheet is
+                                      the root (it is positioned), and a drag selection
+                                      paints block fills out to the sheet's edges plus a
+                                      stray bar in the right gutter. Positioning this
+                                      column instead would move the drag handles' and
+                                      popover's containing block off the sheet. */}
+                                  <div
+                                    ref={proseRef}
+                                    data-prose-column
+                                    className={`flex flex-col ${pageWidthTransition}`}
+                                    style={{ marginLeft: PAD_L, width: geometry.colWidth }}
+                                  >
+                                    {diffEnabled && currentSnapshot != null && diffLines ? (
+                                      // key on activeFilePath forces a remount when the user
+                                      // switches files while the diff overlay is on, so the
+                                      // mount-time auto-scroll-to-first-chunk fires for each
+                                      // file's diff. Without this, the [] effect in
+                                      // RenderedDiffView only runs for the first file viewed.
+                                      <RenderedDiffView
+                                        key={activeFilePath ?? ''}
+                                        ref={renderedDiffRef}
+                                        rawMarkdown={rawMarkdown}
+                                        diffSnapshot={currentSnapshot}
+                                        diffLines={diffLines}
+                                        keepLineBreaks={settings.keepLineBreaks}
+                                        renderHtmlComments={settings.renderHtmlComments}
+                                        filePath={activeFilePath ?? undefined}
                                         onLocalLinkClick={handleLocalLinkClick}
                                         onLocalLinkOpenInBackground={
                                           handleLocalLinkOpenInBackground
@@ -5758,133 +6821,172 @@ export default function App() {
                                           handleSameDocumentLinkInBackground
                                         }
                                         onLocalOtherLink={handleLocalOtherLink}
-                                        onFragmentLinkClick={handleFragmentLinkClick}
-                                        onContextMenu={handleViewerContextMenuUnlessOverlay}
-                                        searchQuery={showSearch ? searchQuery : undefined}
-                                        searchActiveIndex={activeSearchIndex}
-                                        onSearchCount={handleSearchCount}
-                                        onSearchJump={handleSearchJump}
-                                        onCommentJump={handleCommentJump}
-                                        sentCommentIds={sentCommentIds}
-                                        theme={persistedTheme}
-                                        mermaidSvgMap={mermaidSvgMap}
-                                        onOpenMermaidFullscreen={handleOpenMermaidFullscreen}
-                                        onHighlightsPainted={handleHighlightsPainted}
-                                        drafts={paintedDrafts}
-                                        onDraftClick={draftSession.resume}
+                                        hiddenCommentPrefixes={enabledHiddenCommentPrefixes}
                                       />
-                                      <DragHandles
-                                        startPos={handlePositions?.start ?? null}
-                                        endPos={handlePositions?.end ?? null}
-                                        onPointerDown={onHandlePointerDown}
-                                      />
-                                    </>
+                                    ) : (
+                                      <>
+                                        {/* One element for every document, with or
+                                    without diagrams. Swapping the element type
+                                    when a document gained or lost its first
+                                    Mermaid fence remounted the viewer, which
+                                    has no place to hold onto across a mount:
+                                    an agent edit inserting a diagram above the
+                                    reader pushed them down. The theme only
+                                    feeds the viewer's own fallback renderer,
+                                    unused while mermaidSvgMap is passed. */}
+                                        <MarkdownViewer
+                                          ref={viewerRef}
+                                          html={html}
+                                          cleanMarkdown={cleanMarkdown}
+                                          documentKey={activeFilePath}
+                                          comments={comments}
+                                          activeCommentId={activeCommentId}
+                                          selectionText={paintedSelection?.text ?? null}
+                                          selectionOffset={paintedSelection?.offset ?? null}
+                                          onHighlightClick={handleHighlightClickWithPopover}
+                                          onLocalLinkClick={handleLocalLinkClick}
+                                          onLocalLinkOpenInBackground={
+                                            handleLocalLinkOpenInBackground
+                                          }
+                                          onSameDocumentLinkInBackground={
+                                            handleSameDocumentLinkInBackground
+                                          }
+                                          onLocalOtherLink={handleLocalOtherLink}
+                                          onFragmentLinkClick={handleFragmentLinkClick}
+                                          onContextMenu={handleViewerContextMenuUnlessOverlay}
+                                          searchQuery={showSearch ? searchQuery : undefined}
+                                          searchActiveIndex={activeSearchIndex}
+                                          onSearchCount={handleSearchCount}
+                                          onSearchJump={handleSearchJump}
+                                          onCommentJump={handleCommentJump}
+                                          sentCommentIds={sentCommentIds}
+                                          theme={persistedTheme}
+                                          mermaidSvgMap={mermaidSvgMap}
+                                          onOpenMermaidFullscreen={handleOpenMermaidFullscreen}
+                                          onHighlightsPainted={handleHighlightsPainted}
+                                          drafts={paintedDrafts}
+                                          onDraftClick={draftSession.resume}
+                                        />
+                                        <DragHandles
+                                          startPos={handlePositions?.start ?? null}
+                                          endPos={handlePositions?.end ?? null}
+                                          onPointerDown={onHandlePointerDown}
+                                        />
+                                      </>
+                                    )}
+                                  </div>
+                                  {railShown && (
+                                    <CommentsRail
+                                      density={railDensity}
+                                      showEmptyState={emptyRailRequested}
+                                      scrollRef={containerRef as RefObject<HTMLElement | null>}
+                                      layout={marginLayout}
+                                      anchoredComments={marginComments}
+                                      allComments={comments}
+                                      activeCommentId={activeCommentId}
+                                      missingAnchors={missingAnchors}
+                                      unpaintedAnchors={
+                                        renderedViewerActive
+                                          ? unpaintedAnchors
+                                          : NO_UNPAINTED_ANCHORS
+                                      }
+                                      sentCommentIds={sentCommentIds}
+                                      answeredCommentIds={answeredCommentIds}
+                                      onActivate={handleCardActivate}
+                                      onReply={handleReply}
+                                      onResolve={settings.enableResolve ? handleResolve : undefined}
+                                      onUnresolve={handleUnresolve}
+                                      onDelete={handleDelete}
+                                      onEdit={handleEdit}
+                                      onEditReply={handleEditReply}
+                                      onDeleteReply={handleDeleteReply}
+                                      onBulkDelete={handleDeleteAll}
+                                      onBulkResolve={handleBulkResolve}
+                                      onBulkDeleteResolved={handleBulkDeleteResolved}
+                                      onContextMenu={handleSidebarContextMenu}
+                                      selectionText={paintedSelection?.text ?? null}
+                                      selectionOffset={paintedSelection?.offset ?? null}
+                                      onReanchorToSelection={handleReanchorToSelection}
+                                      requestedEditor={requestedEditor}
+                                      requestedFocus={requestedCommentFocus}
+                                      onFocusHandled={() => setRequestedCommentFocus(null)}
+                                      unreadReplyIds={unreadReplyIds}
+                                      onOpenFocus={openFocusForMarker}
+                                      draftViews={railDraftViews}
+                                      fileDraftCount={draftSession.draftCount}
+                                      filePath={activeFilePath}
+                                      unpaintedDraftIds={
+                                        renderedViewerActive
+                                          ? unpaintedDraftIds
+                                          : NO_UNPAINTED_ANCHORS
+                                      }
+                                      draftMaxLength={settings.commentMaxLength}
+                                      onDraftResume={draftSession.resume}
+                                      onDraftPost={draftSession.post}
+                                      onDraftDiscard={draftSession.discard}
+                                      onDraftSelectNewText={draftSession.startRetarget}
+                                      onDraftCancelRetarget={draftSession.cancelRetarget}
+                                      composerSlotTop={
+                                        currentComposerPlacement?.kind === 'margin'
+                                          ? marginLayout.composerTop
+                                          : null
+                                      }
+                                      suppressCardTransitions={suppressCardTransitions}
+                                      holdCardPositions={composerInMargin}
+                                    />
                                   )}
+                                  {popoverCommentId &&
+                                    !railCanShowThread(popoverCommentId) &&
+                                    (() => {
+                                      const c = comments.find((x) => x.id === popoverCommentId);
+                                      if (!c) return null;
+                                      return (
+                                        <CommentPopover
+                                          comment={c}
+                                          pageRef={pageRef as RefObject<HTMLElement | null>}
+                                          onClose={() => setPopoverCommentId(null)}
+                                          sent={sentCommentIds.includes(c.id)}
+                                          answered={answeredCommentIds.has(c.id)}
+                                          anchorMissing={missingAnchors.has(c.id)}
+                                          onReply={handleReply}
+                                          onResolve={
+                                            settings.enableResolve ? handleResolve : undefined
+                                          }
+                                          onUnresolve={handleUnresolve}
+                                          onDelete={handleDelete}
+                                          onEdit={handleEdit}
+                                          onEditReply={handleEditReply}
+                                          onDeleteReply={handleDeleteReply}
+                                          onOpenFocus={(id) => {
+                                            setPopoverCommentId(null);
+                                            openFocusForMarker(id);
+                                          }}
+                                        />
+                                      );
+                                    })()}
                                 </div>
-                                {railShown && (
-                                  <CommentsRail
-                                    density={railDensity}
-                                    showEmptyState={emptyRailRequested}
-                                    scrollRef={containerRef as RefObject<HTMLElement | null>}
-                                    layout={marginLayout}
-                                    anchoredComments={marginComments}
-                                    allComments={comments}
-                                    activeCommentId={activeCommentId}
-                                    missingAnchors={missingAnchors}
-                                    unpaintedAnchors={
-                                      renderedViewerActive ? unpaintedAnchors : NO_UNPAINTED_ANCHORS
-                                    }
-                                    sentCommentIds={sentCommentIds}
-                                    answeredCommentIds={answeredCommentIds}
-                                    onActivate={handleCardActivate}
-                                    onReply={handleReply}
-                                    onResolve={settings.enableResolve ? handleResolve : undefined}
-                                    onUnresolve={handleUnresolve}
-                                    onDelete={handleDelete}
-                                    onEdit={handleEdit}
-                                    onEditReply={handleEditReply}
-                                    onDeleteReply={handleDeleteReply}
-                                    onBulkDelete={handleDeleteAll}
-                                    onBulkResolve={handleBulkResolve}
-                                    onBulkDeleteResolved={handleBulkDeleteResolved}
-                                    onContextMenu={handleSidebarContextMenu}
-                                    selectionText={paintedSelection?.text ?? null}
-                                    selectionOffset={paintedSelection?.offset ?? null}
-                                    onReanchorToSelection={handleReanchorToSelection}
-                                    requestedEditor={requestedEditor}
-                                    requestedFocus={requestedCommentFocus}
-                                    onFocusHandled={() => setRequestedCommentFocus(null)}
-                                    unreadReplyIds={unreadReplyIds}
-                                    draftViews={railDraftViews}
-                                    fileDraftCount={draftSession.draftCount}
-                                    filePath={activeFilePath}
-                                    unpaintedDraftIds={
-                                      renderedViewerActive
-                                        ? unpaintedDraftIds
-                                        : NO_UNPAINTED_ANCHORS
-                                    }
-                                    draftMaxLength={settings.commentMaxLength}
-                                    onDraftResume={draftSession.resume}
-                                    onDraftPost={draftSession.post}
-                                    onDraftDiscard={draftSession.discard}
-                                    onDraftSelectNewText={draftSession.startRetarget}
-                                    onDraftCancelRetarget={draftSession.cancelRetarget}
-                                    composerSlotTop={
-                                      currentComposerPlacement?.kind === 'margin'
-                                        ? marginLayout.composerTop
-                                        : null
-                                    }
-                                    suppressCardTransitions={suppressCardTransitions}
-                                    holdCardPositions={composerInMargin}
-                                  />
-                                )}
-                                {popoverCommentId &&
-                                  !railCanShowThread(popoverCommentId) &&
-                                  (() => {
-                                    const c = comments.find((x) => x.id === popoverCommentId);
-                                    if (!c) return null;
-                                    return (
-                                      <CommentPopover
-                                        comment={c}
-                                        pageRef={pageRef as RefObject<HTMLElement | null>}
-                                        onClose={() => setPopoverCommentId(null)}
-                                        sent={sentCommentIds.includes(c.id)}
-                                        answered={answeredCommentIds.has(c.id)}
-                                        anchorMissing={missingAnchors.has(c.id)}
-                                        onReply={handleReply}
-                                        onResolve={
-                                          settings.enableResolve ? handleResolve : undefined
-                                        }
-                                        onUnresolve={handleUnresolve}
-                                        onDelete={handleDelete}
-                                        onEdit={handleEdit}
-                                        onEditReply={handleEditReply}
-                                        onDeleteReply={handleDeleteReply}
-                                      />
-                                    );
-                                  })()}
                               </div>
+                              <DensityStrip ticks={commentTicks} onJump={handleDensityJump} />
+                              <LinkDestinationBubble containerRef={proseRef} homeDir={homeDir} />
+                              <CodeCopyButton containerRef={proseRef} />
                             </div>
-                            <DensityStrip ticks={commentTicks} onJump={handleDensityJump} />
-                            <LinkDestinationBubble containerRef={proseRef} homeDir={homeDir} />
-                            <CodeCopyButton containerRef={proseRef} />
-                          </div>
-                        )}
-                        {/* Inside the body, so it floats below the diff bar when
+                          )}
+                          {/* Inside the body, so it floats below the diff bar when
                       that shows and never covers its controls. Last, so it
                       paints over the section breadcrumb at the same z. */}
-                        {showSearch && (
-                          <SearchBar
-                            query={searchQuery}
-                            onQueryChange={handleSearchQueryChange}
-                            matchCount={searchMatchCount}
-                            activeIndex={activeSearchIndex}
-                            onNext={handleSearchNext}
-                            onPrev={handleSearchPrev}
-                            onClose={handleSearchClose}
-                            focusTrigger={searchFocusTrigger}
-                          />
-                        )}
+                          {showSearch && (
+                            <SearchBar
+                              query={searchQuery}
+                              onQueryChange={handleSearchQueryChange}
+                              matchCount={searchMatchCount}
+                              activeIndex={activeSearchIndex}
+                              onNext={handleSearchNext}
+                              onPrev={handleSearchPrev}
+                              onClose={handleSearchClose}
+                              focusTrigger={searchFocusTrigger}
+                            />
+                          )}
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -5908,6 +7010,10 @@ export default function App() {
                           userRepliedLast={userRepliedLast}
                           pendingAskCountsBySession={pendingAskCountsBySession}
                           onJumpToAsk={handleJumpToAsk}
+                          decisionCountsBySession={decisionCountsBySession}
+                          openDeckSessionId={shownLiveDeck?.sessionId ?? null}
+                          onOpenFocus={requestEnterFocusDeck}
+                          onReviewAndSend={requestReviewAndSend}
                           onShownChange={setShownReview}
                         />
                       )}
@@ -6043,6 +7149,7 @@ export default function App() {
             onFocusHandled={() => setRequestedCommentFocus(null)}
             sentCommentIds={sentCommentIds}
             answeredCommentIds={answeredCommentIds}
+            onOpenFocus={openFocusForMarker}
             draftViews={railDraftViews}
             fileDraftCount={draftSession.draftCount}
             filePath={activeFilePath}
@@ -6119,6 +7226,10 @@ export default function App() {
             onEdit={handleEdit}
             onEditReply={handleEditReply}
             onDeleteReply={handleDeleteReply}
+            onOpenFocus={(id) => {
+              mermaidFullscreen.close();
+              openFocusForMarker(id);
+            }}
             onActivateComment={setActiveCommentId}
             panelWidth={mermaidPanelWidth}
             onPanelResizeStart={onResizeStart('mermaidPanel')}

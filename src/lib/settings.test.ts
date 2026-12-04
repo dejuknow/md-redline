@@ -104,6 +104,7 @@ describe('parseSettings', () => {
       commentMaxLength: 750,
       showTemplatesByDefault: true,
       enableResolve: true,
+      enableFocus: true,
       quickComment: true,
       mermaidFullscreenPanelCollapsed: false,
       proseFont: 'serif',

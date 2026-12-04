@@ -31,10 +31,45 @@ export interface DocStripProps {
    * open one (NoFileOpen).
    */
   hasDocument?: boolean;
+  /**
+   * Copies a prompt asking an agent to critique this file into a Focus deck.
+   * Labeled, unlike the view icons, so the way into decisions is visible, and
+   * quiet beside Hand off, which stays the primary action.
+   */
+  onCritique?: () => void;
+  /**
+   * What the Critique button does now, for its tooltip, and how many
+   * decisions it opens: a critique waiting for the reader, or cards left for
+   * later. With no count it copies the prompt.
+   */
+  critiqueTitle?: string;
+  critiqueCount?: number;
   /** While focus mode is on, the strip's last control is the way out. */
   focusMode?: boolean;
   onExitFocus?: () => void;
+  /** Replaces "Exit focus" while a critique deck is open (its progress). */
+  focusLabel?: string;
+  /** The button's title in that case ("Leave critique"). */
+  focusTitle?: string;
 }
+
+const critiqueIcon = (
+  // Balance scales: the critique hands the reader judgments to weigh.
+  <svg
+    fill="none"
+    viewBox="0 0 24 24"
+    stroke="currentColor"
+    strokeWidth={2}
+    strokeLinecap="round"
+    strokeLinejoin="round"
+  >
+    <path d="m16 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z" />
+    <path d="m2 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z" />
+    <path d="M7 21h10" />
+    <path d="M12 3v18" />
+    <path d="M3 7h2c2 0 5-1 7-2 2 1 5 2 7 2h2" />
+  </svg>
+);
 
 /** Under this strip width, the view switch folds into the menu with diff and copy. */
 const NARROW_STRIP_WIDTH = 600;
@@ -42,11 +77,6 @@ const NARROW_STRIP_WIDTH = 600;
 const iconButtonClass = (pressed: boolean) =>
   `h-6 w-7 flex items-center justify-center rounded-md transition-colors ${
     pressed ? 'bg-tint text-content' : 'text-content-muted hover:text-content hover:bg-tint'
-  }`;
-
-const segmentClass = (on: boolean) =>
-  `h-5 w-7 flex items-center justify-center rounded transition-colors ${
-    on ? 'bg-surface text-content shadow-sm' : 'text-content-muted hover:text-content'
   }`;
 
 const menuItemClass =
@@ -129,14 +159,14 @@ function CopyIcon({ done }: { done: boolean }) {
  * The document panel's top row, on the frame: the open tabs on the left, the
  * active one attached to the page below like a folder tab (it is drawn over
  * the page's top edge, hence z-10), and the document's controls on the right:
- * the view switch, find, a menu with diff and copy, the comments split
- * button, then Hand off. The controls stay few so the tabs keep the width;
- * the tabs scroll in their own region, so the controls never cover a tab.
+ * find, a View menu (rendered or raw, diff, copy), the comments split button,
+ * Critique, then Hand off. The controls stay few so the tabs keep the width,
+ * and stay in this one row so reading keeps the height; the tabs scroll in
+ * their own region, so the controls never cover a tab.
  *
  * Every control keeps the title, aria-label and test id it had in the old
  * panel toolbar; e2e specs and screen readers find them by those. When the
- * strip gets narrow, the view switch folds into the menu too, which then
- * reads "View".
+ * strip gets narrow, the menu button reads "View".
  */
 export function DocStrip({
   tabs,
@@ -154,8 +184,13 @@ export function DocStrip({
   comments,
   handOff,
   hasDocument = true,
+  onCritique,
+  critiqueTitle = 'Copies a prompt that has your agent critique this doc',
+  critiqueCount,
   focusMode = false,
   onExitFocus,
+  focusLabel,
+  focusTitle,
 }: DocStripProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   // Not measured yet counts as wide: render the wide layout until we know better.
@@ -211,6 +246,11 @@ export function DocStrip({
 
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
   const viewMenuRef = useRef<HTMLDivElement>(null);
+  const viewButtonRef = useRef<HTMLButtonElement>(null);
+  const viewMenuListRef = useRef<HTMLDivElement>(null);
+  // Which item takes the focus once the menu opens: the standard menu button,
+  // so the arrows work from the moment it opens.
+  const focusOnOpenRef = useRef<'first' | 'last' | null>(null);
 
   // A layout change, or the controls leaving with the last file, closes the
   // menu; left open, it would come back with the next file.
@@ -223,7 +263,73 @@ export function DocStrip({
   // Escape, which runs first, already counts an open menu as owning the key
   // and leaves the selection and any draft alone.
   const closeViewMenu = useCallback(() => setViewMenuOpen(false), []);
-  useDismiss(viewMenuOpen, viewMenuRef, closeViewMenu);
+  // Escape, Tab and choosing an item put the focus back on the View button,
+  // but only from inside the menu. A mouse pick leaves the focus where it was,
+  // so a comment box being typed in keeps it (WebKit never focuses a clicked
+  // button, and the desktop app is WebKit).
+  const closeViewMenuToButton = useCallback(() => {
+    setViewMenuOpen(false);
+    if (viewMenuListRef.current?.contains(document.activeElement)) {
+      viewButtonRef.current?.focus();
+    }
+  }, []);
+  useDismiss(viewMenuOpen, viewMenuRef, closeViewMenu, { onEscape: closeViewMenuToButton });
+
+  const viewMenuItems = () =>
+    Array.from(
+      viewMenuListRef.current?.querySelectorAll<HTMLButtonElement>('[role^="menuitem"]') ?? [],
+    ).filter((el) => !el.disabled);
+  const focusViewMenuItem = (which: 'first' | 'last') => {
+    const items = viewMenuItems();
+    (which === 'first' ? items[0] : items[items.length - 1])?.focus();
+  };
+  useLayoutEffect(() => {
+    const which = focusOnOpenRef.current;
+    if (!viewMenuOpen || !which) return;
+    focusOnOpenRef.current = null;
+    const items = Array.from(
+      viewMenuListRef.current?.querySelectorAll<HTMLButtonElement>('[role^="menuitem"]') ?? [],
+    ).filter((el) => !el.disabled);
+    (which === 'first' ? items[0] : items[items.length - 1])?.focus();
+  }, [viewMenuOpen]);
+  const openViewMenu = (which: 'first' | 'last') => {
+    if (viewMenuOpen) {
+      focusViewMenuItem(which);
+      return;
+    }
+    focusOnOpenRef.current = which;
+    setViewMenuOpen(true);
+  };
+  const onViewButtonKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+    // Enter and Space open through the click that follows; only a keyboard
+    // open moves the focus into the menu.
+    if (e.key === 'Enter' || e.key === ' ') {
+      if (!viewMenuOpen) focusOnOpenRef.current = 'first';
+      return;
+    }
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    e.preventDefault();
+    openViewMenu(e.key === 'ArrowDown' ? 'first' : 'last');
+  };
+  const onViewMenuKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'Tab') {
+      // Not prevented: the focus moves on from the button, as from any
+      // closed menu button.
+      closeViewMenuToButton();
+      return;
+    }
+    const items = viewMenuItems();
+    if (items.length === 0) return;
+    const at = items.indexOf(document.activeElement as HTMLButtonElement);
+    let next: HTMLButtonElement;
+    if (e.key === 'ArrowDown') next = items[(at + 1) % items.length];
+    else if (e.key === 'ArrowUp') next = items[(at - 1 + items.length) % items.length];
+    else if (e.key === 'Home') next = items[0];
+    else if (e.key === 'End') next = items[items.length - 1];
+    else return;
+    e.preventDefault();
+    next.focus();
+  };
 
   const modLabel = getPrimaryModifierLabel();
   const isRaw = viewMode === 'raw';
@@ -279,7 +385,7 @@ export function DocStrip({
       <button
         type="button"
         className={`relative h-6 flex items-center rounded-md transition-colors ${
-          narrow ? 'pl-2 pr-1.5 gap-1 text-[13px] font-medium' : 'w-7 justify-center'
+          narrow ? 'pl-2 pr-1.5 gap-1 text-[13px] font-medium' : 'pl-1.5 pr-1 gap-0.5'
         } ${
           viewMenuOpen
             ? 'bg-tint text-content'
@@ -287,9 +393,22 @@ export function DocStrip({
               ? 'text-content-secondary hover:text-content hover:bg-tint'
               : 'text-content-muted hover:text-content hover:bg-tint'
         }`}
-        onClick={() => setViewMenuOpen((open) => !open)}
+        ref={viewButtonRef}
+        onClick={() => {
+          if (viewMenuOpen) {
+            focusOnOpenRef.current = null;
+            setViewMenuOpen(false);
+          } else setViewMenuOpen(true);
+        }}
+        onKeyDown={onViewButtonKeyDown}
         aria-label="View options"
-        title={narrow ? 'View options' : 'Diff and copy'}
+        title={
+          narrow
+            ? 'View options'
+            : isRaw
+              ? 'Raw markdown. View, diff and copy'
+              : 'Rendered. View, diff and copy'
+        }
         aria-haspopup="menu"
         aria-expanded={viewMenuOpen}
       >
@@ -307,21 +426,30 @@ export function DocStrip({
             </svg>
           </>
         ) : (
-          <svg className="w-4 h-4" viewBox="0 0 16 16" fill="currentColor">
-            <circle cx="3.5" cy="8" r="1.3" />
-            <circle cx="8" cy="8" r="1.3" />
-            <circle cx="12.5" cy="8" r="1.3" />
-          </svg>
+          <>
+            {isRaw ? <RawIcon /> : <RenderedIcon />}
+            <svg
+              className="w-3 h-3"
+              viewBox="0 0 14 14"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth={1.4}
+            >
+              <path d="M3.5 5.5L7 9l3.5-3.5" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </>
         )}
         {diffPendingDot}
       </button>
       {viewMenuOpen && (
         <div
+          ref={viewMenuListRef}
           role="menu"
           aria-label="View options"
+          onKeyDown={onViewMenuKeyDown}
           className="absolute right-0 top-full z-50 mt-1 w-56 rounded-lg border border-border bg-surface shadow-lg py-1"
         >
-          {narrow && (
+          {
             <>
               <button
                 type="button"
@@ -330,7 +458,7 @@ export function DocStrip({
                 className={menuItemClass}
                 onClick={() => {
                   setView('rendered');
-                  setViewMenuOpen(false);
+                  closeViewMenuToButton();
                 }}
                 aria-label={renderedLabel}
                 title={renderedLabel}
@@ -346,7 +474,7 @@ export function DocStrip({
                 className={menuItemClass}
                 onClick={() => {
                   setView('raw');
-                  setViewMenuOpen(false);
+                  closeViewMenuToButton();
                 }}
                 aria-label={rawLabel}
                 title={rawLabel}
@@ -357,7 +485,7 @@ export function DocStrip({
               </button>
               <div className="my-1 h-px bg-border-subtle" aria-hidden="true" />
             </>
-          )}
+          }
           <button
             type="button"
             role="menuitemcheckbox"
@@ -366,7 +494,7 @@ export function DocStrip({
             className={`${menuItemClass} relative`}
             onClick={() => {
               onDiffToggle();
-              setViewMenuOpen(false);
+              closeViewMenuToButton();
             }}
             aria-label={diffLabel}
             title={diffLabel}
@@ -382,7 +510,7 @@ export function DocStrip({
             className={menuItemClass}
             onClick={() => {
               onCopyDocument(true);
-              setViewMenuOpen(false);
+              closeViewMenuToButton();
             }}
             aria-label="Copy document without comment markers"
             title={copyLabel}
@@ -437,34 +565,6 @@ export function DocStrip({
               className="min-w-0 max-w-full flex flex-wrap items-center justify-end gap-1 pl-2"
               data-testid="panel-toolbar"
             >
-              {!narrow && (
-                <div
-                  role="group"
-                  aria-label="View"
-                  className="flex bg-surface-inset rounded-md p-0.5"
-                >
-                  <button
-                    type="button"
-                    className={segmentClass(!isRaw)}
-                    onClick={() => setView('rendered')}
-                    aria-label={renderedLabel}
-                    aria-pressed={!isRaw}
-                    title={renderedLabel}
-                  >
-                    <RenderedIcon />
-                  </button>
-                  <button
-                    type="button"
-                    className={segmentClass(isRaw)}
-                    onClick={() => setView('raw')}
-                    aria-label={rawLabel}
-                    aria-pressed={isRaw}
-                    title={rawLabel}
-                  >
-                    <RawIcon />
-                  </button>
-                </div>
-              )}
               {narrow ? (
                 <>
                   {viewMenu}
@@ -482,7 +582,39 @@ export function DocStrip({
               (4px to 8px) so the two groups still read apart. */}
               <span aria-hidden="true" />
               {comments}
-              {handOff && <div className="ml-1 flex items-center">{handOff}</div>}
+              {/* Critique and Hand off are one joined group, apart from the
+              comments button: the two ways to give the document to your
+              agent. Both carry their word, inside one plain outline like the
+              comments button's. Critique's word is crimson and Hand off fills
+              in crimson, so Hand off leads once there are comments to send,
+              and Critique leads while Hand off is faded. No tint on Critique:
+              a tinted half beside a faded one reads as a toggle, not a pair. */}
+              {/* Under 600px both words go to screen readers only, so the pair
+              folds to icons and counts, still one click each. */}
+              <div
+                className={`ml-1 flex items-center ${narrow ? '[&_[data-agent-label]]:sr-only' : ''}`}
+              >
+                {onCritique && (
+                  <button
+                    type="button"
+                    data-triage-button
+                    title={critiqueTitle}
+                    onClick={onCritique}
+                    className={`h-6 flex items-center gap-1.5 ${narrow ? 'px-2' : 'pl-2 pr-2.5'} border border-border text-[13px] font-medium whitespace-nowrap text-primary-text transition-colors hover:bg-tint focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
+                      handOff ? 'rounded-l-md border-r-0' : 'rounded-md'
+                    }`}
+                  >
+                    <span className="block h-3.5 w-3.5 shrink-0">{critiqueIcon}</span>
+                    <span data-agent-label>Critique</span>
+                    {critiqueCount !== undefined && critiqueCount > 0 && (
+                      <span data-triage-count className="tabular-nums opacity-70">
+                        {critiqueCount}
+                      </span>
+                    )}
+                  </button>
+                )}
+                {handOff && <div className="flex items-center">{handOff}</div>}
+              </div>
             </div>
           )}
 
@@ -494,11 +626,11 @@ export function DocStrip({
               type="button"
               data-focus-chip
               onClick={onExitFocus}
-              aria-label="Exit focus"
-              title="Exit focus mode"
+              aria-label={focusTitle ?? 'Exit focus'}
+              title={focusTitle ?? 'Exit focus mode'}
               className="ml-1 h-6 shrink-0 px-2 flex items-center gap-1.5 rounded-md border border-border text-[12px] font-medium text-content-secondary hover:text-content hover:bg-tint transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
             >
-              Exit focus
+              {focusLabel ?? 'Exit focus'}
               <kbd
                 aria-hidden="true"
                 className="px-1 rounded border border-border-subtle bg-surface font-sans text-[11px] leading-[16px] text-content-muted"

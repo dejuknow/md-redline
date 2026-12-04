@@ -121,11 +121,33 @@ const STATUSES = new Set(['open', 'done', 'aborted']);
  * restoreState only assigns through without touching (like terminalResult's
  * inner union) get a lighter check.
  */
+/** A thread's status before a question reopened it (AskQuestion.reopenedFrom). */
+function isReopenedFrom(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    (value.status === undefined || value.status === 'open' || value.status === 'resolved') &&
+    (value.resolved === undefined || typeof value.resolved === 'boolean')
+  );
+}
+
+/** The optional fields a question asked on an existing thread carries. */
+function hasValidFollowUpFields(value: Record<string, unknown>): boolean {
+  return (
+    (value.afterReplyId === undefined || typeof value.afterReplyId === 'string') &&
+    (value.prevSessionId === undefined || typeof value.prevSessionId === 'string') &&
+    (value.reopenedFrom === undefined || isReopenedFrom(value.reopenedFrom))
+  );
+}
+
 function isClosedQuestions(value: unknown): boolean {
   return (
     Array.isArray(value) &&
     value.every(
-      (q) => isRecord(q) && typeof q.commentId === 'string' && typeof q.filePath === 'string',
+      (q) =>
+        isRecord(q) &&
+        typeof q.commentId === 'string' &&
+        typeof q.filePath === 'string' &&
+        hasValidFollowUpFields(q),
     )
   );
 }
@@ -157,7 +179,17 @@ function isPersistedSession(value: unknown): boolean {
     isTerminalReason(value.terminalReason) &&
     isNullableString(value.terminalAt) &&
     isReviewResult(value.terminalResult) &&
-    isQueuedBatch(value.queuedBatch)
+    isQueuedBatch(value.queuedBatch) &&
+    (value.lastDeck === undefined || isLastDeck(value.lastDeck))
+  );
+}
+
+function isLastDeck(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value.sentAt === 'string' &&
+    typeof value.decided === 'number' &&
+    typeof value.skipped === 'number'
   );
 }
 
@@ -169,7 +201,8 @@ function isAskQuestion(value: unknown): boolean {
     typeof value.anchor === 'string' &&
     typeof value.text === 'string' &&
     (value.contextBefore === undefined || typeof value.contextBefore === 'string') &&
-    (value.contextAfter === undefined || typeof value.contextAfter === 'string')
+    (value.contextAfter === undefined || typeof value.contextAfter === 'string') &&
+    hasValidFollowUpFields(value)
   );
 }
 
@@ -178,8 +211,34 @@ function isPendingAsk(value: unknown): boolean {
   return (
     typeof value.askId === 'string' &&
     typeof value.sessionId === 'string' &&
+    (value.kind === undefined || value.kind === 'ask' || value.kind === 'focus') &&
+    (value.createdAt === undefined || typeof value.createdAt === 'string') &&
     Array.isArray(value.questions) &&
-    value.questions.every(isAskQuestion)
+    value.questions.every(isAskQuestion) &&
+    (value.sending === undefined || typeof value.sending === 'boolean') &&
+    (value.sendResult === undefined || isSendRecord(value.sendResult))
+  );
+}
+
+/** A deck send's stored result (SendRecord), saved before the file write. */
+function isSendRecord(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    isAskResult(value.result) &&
+    value.result.status === 'decided' &&
+    typeof value.sentAt === 'string' &&
+    isStringArray(value.sentCommentIds) &&
+    isStringArray(value.sentReplyIds)
+  );
+}
+
+function isCarriedComment(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value.commentId === 'string' &&
+    typeof value.anchor === 'string' &&
+    typeof value.text === 'string' &&
+    isStringArray(value.replies)
   );
 }
 
@@ -195,6 +254,24 @@ function isAskResult(value: unknown): value is AskResult {
     );
   }
   if (value.status === 'no_reply') return typeof value.reason === 'string';
+  // A sent focus deck: its result waits in settledAsks for the agent's next
+  // poll, so a restart inside that window has to be able to read it back.
+  if (value.status === 'decided') {
+    return (
+      Array.isArray(value.decisions) &&
+      value.decisions.every(
+        (d) =>
+          isRecord(d) &&
+          typeof d.commentId === 'string' &&
+          typeof d.question === 'string' &&
+          isRecord(d.verdict) &&
+          (d.note === undefined || typeof d.note === 'string') &&
+          (d.matchesSuggestion === undefined || typeof d.matchesSuggestion === 'boolean'),
+      ) &&
+      (value.comments === undefined ||
+        (Array.isArray(value.comments) && value.comments.every(isCarriedComment)))
+    );
+  }
   return false;
 }
 
@@ -310,6 +387,21 @@ export interface SessionSaver {
    * may not survive long enough for an async write (or a setTimeout) to
    * run. Never throws. */
   flushSync(): void;
+  /**
+   * flushSync for a caller that must know the state reached disk (a deck
+   * send saves its result before writing the file): same ordering, but a
+   * failed write throws instead of being logged.
+   */
+  flushSyncOrThrow(): void;
+  /**
+   * The save a deck send waits on before it writes the deck file: lets any
+   * async write already in flight finish first, then writes synchronously and
+   * throws on failure. flushSyncOrThrow alone is not enough there, because an
+   * async write that took its snapshot earlier can rename over it afterwards
+   * (it rewrites current state, but only once its own rename has landed), and
+   * a crash in between would restore the older state.
+   */
+  flushDurable(): Promise<void>;
 }
 
 /**
@@ -388,6 +480,16 @@ export function createSessionSaver(opts: {
     }
   }
 
+  function flushSyncOrThrow(): void {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    const mySeq = ++seq;
+    writeSyncNow(path, getState());
+    lastCompletedSeq = Math.max(lastCompletedSeq, mySeq);
+  }
+
   return {
     schedule() {
       if (timer) clearTimeout(timer);
@@ -403,19 +505,27 @@ export function createSessionSaver(opts: {
     },
 
     flushSync() {
-      if (timer) {
-        clearTimeout(timer);
-        timer = null;
-      }
-      const mySeq = ++seq;
       try {
-        writeSyncNow(path, getState());
-        lastCompletedSeq = Math.max(lastCompletedSeq, mySeq);
+        flushSyncOrThrow();
       } catch (err) {
         // The shutdown path that called this must still exit; losing the
         // last few hundred ms of state is far better than hanging on exit.
         console.warn(`[session-persistence] failed to flush sessions to ${path}:`, err);
       }
+    },
+
+    flushSyncOrThrow,
+
+    async flushDurable() {
+      // Wait until no async write is in flight. The chain only ever grows at
+      // its tail, so once the tail awaited is still the tail, nothing is
+      // running; the synchronous write then follows with no gap for one to start.
+      for (;;) {
+        const tail = chain;
+        await tail;
+        if (tail === chain) break;
+      }
+      flushSyncOrThrow();
     },
   };
 }

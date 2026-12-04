@@ -4,6 +4,9 @@ import {
   type MdComment,
   type ParseResult,
   type CommentReply,
+  type DecisionSpec,
+  type DecidedRecord,
+  type Verdict,
 } from '../types';
 import { randomId } from './random-id';
 import { unified } from 'unified';
@@ -1113,6 +1116,10 @@ export interface InsertCommentExtras {
    *  the marker is a fire-and-forget mdr_comment comment with no toast. */
   expectsReply?: boolean;
   sessionId?: string;
+  /** Present on mdr_critique decision markers. Stored verbatim. */
+  decision?: DecisionSpec;
+  /** Present on a sent decision that was compacted into an ordinary thread. */
+  decided?: DecidedRecord;
   /**
    * For a selection made in the rendered view, the source ranges of the HTML
    * comments that view hides (findHiddenHtmlComments); see
@@ -1266,6 +1273,8 @@ export function insertComment(
     ...(extras?.agentInitiated ? { agentInitiated: true } : {}),
     ...(extras?.expectsReply ? { expectsReply: true } : {}),
     ...(extras?.sessionId ? { sessionId: extras.sessionId } : {}),
+    ...(extras?.decision ? { decision: extras.decision } : {}),
+    ...(extras?.decided ? { decided: extras.decided } : {}),
   };
 
   // Find the anchor text in the CLEAN markdown (no comment markers),
@@ -1596,6 +1605,8 @@ export function moveComment(
       agentInitiated: existing.agentInitiated,
       expectsReply: existing.expectsReply,
       sessionId: existing.sessionId,
+      decision: existing.decision,
+      decided: existing.decided,
     },
   );
 
@@ -1645,7 +1656,8 @@ export function addReply(
     found = true;
     const existingReplies = comment.replies ?? [];
     const next = { ...comment, replies: [...existingReplies, reply] };
-    if (next.expectsReply) delete next.expectsReply;
+    // A decision stays pending until its deck is sent, whoever replies.
+    if (next.expectsReply && !next.decision) delete next.expectsReply;
     return { type: 'replace', comment: next };
   });
   return found ? result : rawMarkdown;
@@ -1672,10 +1684,101 @@ export function appendReply(
     found = true;
     const existingReplies = comment.replies ?? [];
     const next = { ...comment, replies: [...existingReplies, reply] };
-    if (next.expectsReply) delete next.expectsReply;
+    // A decision stays pending until its deck is sent, whoever replies.
+    if (next.expectsReply && !next.decision) delete next.expectsReply;
     return { type: 'replace', comment: next };
   });
   return found ? result : content;
+}
+
+function sameVerdict(a: Verdict | undefined, b: Verdict): boolean {
+  if (!a) return false;
+  if ('option' in a || 'option' in b) {
+    return 'option' in a && 'option' in b && a.option === b.option && a.label === b.label;
+  }
+  if ('discuss' in a || 'discuss' in b) return 'discuss' in a && 'discuss' in b;
+  return 'own' in a && 'own' in b;
+}
+
+/**
+ * Record the user's verdict on a decision marker. The verdict lives on one
+ * reply (the one carrying `verdict`); choosing again replaces that reply so a
+ * marker never holds two verdicts. A hand-edited marker can arrive with more
+ * than one, so the LAST one is the slot that gets replaced: that is the one
+ * `decisionVerdict` reads, and writing to any other would leave the file
+ * saying one thing and the deck showing another. Unlike addReply/appendReply
+ * this does NOT clear `expectsReply`: a deck stays pending until the user
+ * sends it. A changed answer with replies after it moves below them; an
+ * unchanged one is a no-op. Returns the input unchanged when the comment is
+ * not found.
+ */
+export function setVerdict(
+  rawMarkdown: string,
+  commentId: string,
+  verdict: Verdict,
+  note: string,
+  author: string = 'User',
+): string {
+  let found = false;
+  const result = transformCommentMarkers(rawMarkdown, (comment) => {
+    if (comment?.id !== commentId) return { type: 'keep' };
+    found = true;
+    const existing = comment.replies ?? [];
+    let slot = -1;
+    for (let i = existing.length - 1; i >= 0; i--) {
+      if (existing[i].verdict !== undefined) {
+        slot = i;
+        break;
+      }
+    }
+    // Callers re-commit the note on blur, so an unchanged answer must not
+    // move or re-timestamp anything.
+    if (slot >= 0 && existing[slot].text === note && sameVerdict(existing[slot].verdict, verdict)) {
+      return { type: 'keep' };
+    }
+    const reply: CommentReply = {
+      id: slot >= 0 ? existing[slot].id : randomId(),
+      text: note,
+      author,
+      timestamp: new Date().toISOString(),
+      // The reader's own answer, written from mdr's UI, same as addReply.
+      agent: false,
+      verdict,
+    };
+    // A changed answer with replies after it moves to the end, so a Discuss
+    // question reads as unanswered again until the agent replies.
+    const replies =
+      slot < 0
+        ? [...existing, reply]
+        : slot < existing.length - 1
+          ? [...existing.filter((_, i) => i !== slot), reply]
+          : existing.map((r, i) => (i === slot ? reply : r));
+    return { type: 'replace', comment: { ...comment, replies } };
+  });
+  return found ? result : rawMarkdown;
+}
+
+/**
+ * Take back the user's answer to a decision: drop every reply that carries a
+ * `verdict`, not only the last. A hand-edited marker can hold more than one,
+ * and removing only the last would surface the one before it as the answer.
+ * Other replies, `expectsReply` and the decision itself are kept, so the card
+ * stays pending and unanswered. Returns the input unchanged when the comment
+ * is not found or has no verdict.
+ */
+export function clearVerdict(rawMarkdown: string, commentId: string): string {
+  let changed = false;
+  const result = transformCommentMarkers(rawMarkdown, (comment) => {
+    if (comment?.id !== commentId) return { type: 'keep' };
+    const existing = comment.replies ?? [];
+    const replies = existing.filter((r) => r.verdict === undefined);
+    if (replies.length === existing.length) return { type: 'keep' };
+    changed = true;
+    const next: MdComment = { ...comment, replies };
+    if (replies.length === 0) delete next.replies;
+    return { type: 'replace', comment: next };
+  });
+  return changed ? result : rawMarkdown;
 }
 
 export function editReply(

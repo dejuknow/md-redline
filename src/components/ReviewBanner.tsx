@@ -55,6 +55,14 @@ interface ReviewBannerProps {
   pendingAskCountsBySession?: Map<string, number>;
   /** Scroll/focus the session's first pending agent question. */
   onJumpToAsk?: (sessionId: string) => void;
+  /** Total and answered decision-marker counts per session, for a pending focus deck. */
+  decisionCountsBySession?: Map<string, { total: number; answered: number }>;
+  /** Enter Focus on the session's deck. */
+  onOpenFocus?: (sessionId: string) => void;
+  /** Open Focus on the session's deck, on its summary: the one place a deck is sent from. */
+  onReviewAndSend?: (sessionId: string) => void;
+  /** The session whose deck is open in Focus right now, if any. */
+  openDeckSessionId?: string | null;
   /**
    * `'banner'` (the default) is a bar of its own with one row per review.
    * `'header'` sits inside the app header: no bar styling, one row for the
@@ -164,6 +172,10 @@ export function ReviewBanner({
   userRepliedLast = NO_REPLIES,
   pendingAskCountsBySession,
   onJumpToAsk,
+  decisionCountsBySession,
+  onOpenFocus,
+  onReviewAndSend,
+  openDeckSessionId,
   layout = 'banner',
   compact = false,
   onShownChange,
@@ -485,8 +497,17 @@ export function ReviewBanner({
       leading?: React.ReactNode;
       actionsInert?: boolean;
       onMenuOpenChange?: (open: boolean) => void;
+      /** Runs before a row action that takes the reader elsewhere (opening a
+       *  deck, its summary, or a question): the Other reviews popover closes. */
+      onLeave?: () => void;
     },
   ) => {
+    const leaving =
+      <A extends unknown[]>(fn: ((...args: A) => void) | undefined) =>
+      (...args: A) => {
+        opts.onLeave?.();
+        fn?.(...args);
+      };
     // Unified agent-reviewing row: covers both wait-mode (pending ask) and
     // fire-and-forget. Shape is always the same; only the status differs.
     if (s.origin === 'agent') {
@@ -504,9 +525,13 @@ export function ReviewBanner({
           agentName={agentName}
           agentCommentCount={agentCommentCount}
           pendingAskCount={pendingAskCountsBySession?.get(s.id) ?? 0}
+          decisions={decisionCountsBySession?.get(s.id)}
           busy={busyId === s.id}
           onDone={handleDone}
-          onJumpToAsk={onJumpToAsk}
+          onJumpToAsk={onJumpToAsk && leaving(onJumpToAsk)}
+          onOpenFocus={onOpenFocus && leaving(onOpenFocus)}
+          onReviewAndSend={onReviewAndSend && leaving(onReviewAndSend)}
+          deckOpen={openDeckSessionId === s.id}
           compact={opts.compact}
           inline={opts.inline}
           leading={opts.leading}
@@ -585,9 +610,16 @@ export function ReviewBanner({
 
   if (layout === 'header') {
     const asks = pendingAskCountsBySession ?? NO_ASKS;
+    // A live critique deck waits on the reader like a question does, so its
+    // review takes the row ahead of one that has only finished or sent.
+    const waiting = new Map(asks);
+    for (const [id, deck] of decisionCountsBySession ?? []) {
+      // Fully answered still waits: it needs its Send.
+      if (deck.total > 0) waiting.set(id, Math.max(waiting.get(id) ?? 0, 1));
+    }
     const { primary, others, heldEnded } = pickHeaderSessions(
       sessions,
-      asks,
+      waiting,
       (s) =>
         sessionIsReady(s, commentCounts) &&
         !s.waitingForAgent &&
@@ -608,6 +640,7 @@ export function ReviewBanner({
           filePaths: primary.filePaths,
           needsReader:
             (asks.get(primary.id) ?? 0) > 0 ||
+            (decisionCountsBySession?.get(primary.id)?.total ?? 0) > 0 ||
             (primary.origin !== 'agent' && !primary.waitingForAgent),
         }
       : null;
@@ -616,7 +649,7 @@ export function ReviewBanner({
     // The held review ended with the pointer on its row: whatever took its
     // place must not take the click meant for it.
     if (heldEnded && rowHovered && !rowInert) setRowInert(true);
-    const othersWithQuestions = others.filter((s) => (asks.get(s.id) ?? 0) > 0).length;
+    const othersWithQuestions = others.filter((s) => (waiting.get(s.id) ?? 0) > 0).length;
     // The popover went with the last other review.
     if (others.length === 0 && othersOpen) setOthersOpen(false);
     const othersButton = others.length > 0 && (
@@ -626,7 +659,9 @@ export function ReviewBanner({
         open={othersOpen}
         onOpenChange={setOthersOpen}
       >
-        {others.map((s) => renderRow(s, { compact: false, inline: false }))}
+        {others.map((s) =>
+          renderRow(s, { compact: false, inline: false, onLeave: () => setOthersOpen(false) }),
+        )}
       </OtherReviews>
     );
     return (

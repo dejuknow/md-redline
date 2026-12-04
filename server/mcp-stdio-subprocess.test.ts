@@ -1,8 +1,21 @@
 import { afterAll, describe, it, expect } from 'vitest';
 import { spawn } from 'child_process';
-import { existsSync, mkdtempSync, readdirSync, rmSync, statSync } from 'fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  realpathSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { serve } from '@hono/node-server';
+import { createAppFull } from './index';
+import { setVerdict } from '../src/lib/comment-parser';
 
 import { createBrowserStub } from '../bin/cli-browser-stub.js';
 
@@ -123,13 +136,53 @@ async function waitFor(
   return parseResponses(stdoutRef.current);
 }
 
+/**
+ * The port `findClientPort` (bin/cli.js) probes first. The CLI hands the MCP
+ * server whichever port in 5188-5197 answers `/__mdr__`, before it falls back
+ * to the API port, so a test server that wants the spawned `mdr mcp` to talk
+ * to IT has to hold this exact port. If something else already does (a dev
+ * vite server, another mdr), the test skips rather than risk driving a real
+ * document in somebody else's open app.
+ */
+const CLIENT_PORT = 5188;
+
+/** A no-op stand-in for the browser launcher, same idea as bin/cli-browser-stub.ts. */
+function writeBrowserStub(dir: string): string {
+  if (process.platform === 'win32') {
+    const stub = join(dir, 'browser-stub.cmd');
+    writeFileSync(stub, '@echo off\r\nexit /b 0\r\n');
+    return stub;
+  }
+  const stub = join(dir, 'browser-stub.sh');
+  writeFileSync(stub, '#!/bin/sh\nexit 0\n');
+  chmodSync(stub, 0o755);
+  return stub;
+}
+
+/** Poll `probe` until it returns a value or the ceiling elapses. */
+async function until<T>(probe: () => Promise<T | null>, ceilingMs: number): Promise<T | null> {
+  const deadline = Date.now() + ceilingMs;
+  while (Date.now() < deadline) {
+    const value = await probe();
+    if (value !== null) return value;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  return null;
+}
+
 // Requires dist/mcp-stdio.js — `npm test` builds first, but local
 // `vitest run` may not. Skip cleanly so local dev isn't blocked.
 (HAS_DIST ? describe : describe.skip)('mdr mcp stdio (subprocess)', () => {
   it('exposes both mdr_request_review and mdr_ask in ListTools', async () => {
+    const focusHome = mkdtempSync(join(tmpdir(), 'mdr-list-home-'));
+    writeFileSync(
+      join(focusHome, '.md-redline.json'),
+      JSON.stringify({ settings: { enableFocus: true } }),
+      'utf8',
+    );
     const child = spawn('node', [BIN, 'mcp'], {
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: mcpEnv(),
+      env: { ...mcpEnv(), MD_REDLINE_HOME: focusHome },
     });
 
     const stdoutRef = { current: '' };
@@ -171,11 +224,43 @@ async function waitFor(
         'mdr_ask',
         'mdr_baseline',
         'mdr_comment',
+        'mdr_critique',
         'mdr_request_review',
         'mdr_wait',
       ]);
     } finally {
       child.kill();
+    }
+  }, 15_000);
+
+  it('omits mdr_critique from ListTools while the beta setting is off', async () => {
+    const offHome = mkdtempSync(join(tmpdir(), 'mdr-list-off-'));
+    const child = spawn('node', [BIN, 'mcp'], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, NODE_ENV: 'test', MD_REDLINE_HOME: offHome },
+    });
+    const stdoutRef = { current: '' };
+    child.stdout.on('data', (chunk: Buffer) => {
+      stdoutRef.current += chunk.toString('utf8');
+    });
+    try {
+      child.stdin.write(
+        rpcRequest(1, 'initialize', {
+          protocolVersion: '2024-11-05',
+          capabilities: {},
+          clientInfo: { name: 'test', version: '0' },
+        }),
+      );
+      await waitFor(stdoutRef, (parsed) => parsed.some((r) => r.id === 1), 5_000);
+      child.stdin.write(rpcRequest(2, 'tools/list'));
+      const after = await waitFor(stdoutRef, (parsed) => parsed.some((r) => r.id === 2), 5_000);
+      const tools = (after.find((r) => r.id === 2)?.result as { tools: Array<{ name: string }> })
+        .tools;
+      expect(tools.map((t) => t.name)).not.toContain('mdr_critique');
+      expect(tools.map((t) => t.name)).toContain('mdr_request_review');
+    } finally {
+      child.kill();
+      rmSync(offHome, { recursive: true, force: true });
     }
   }, 15_000);
 
@@ -370,4 +455,172 @@ async function waitFor(
       child.kill();
     }
   }, 15_000);
+  it('drives mdr_critique end to end: deck written, verdict sent, decision reported', async (ctx) => {
+    // The one path nothing else covers: the real stdio server, the real
+    // handler, the real HTTP client and the real /focus route, over a real
+    // subprocess. Everything else about mdr_critique runs against mocks or
+    // against the Hono app in-process.
+    // Real paths: on Windows tmpdir() can be an 8.3 short path, which the
+    // server's allowed-root check (on real paths) would refuse.
+    const tmp = realpathSync.native(mkdtempSync(join(tmpdir(), 'mdr-focus-stdio-')));
+    const home = realpathSync.native(mkdtempSync(join(tmpdir(), 'mdr-focus-home-')));
+    const file = join(tmp, 'spec.md');
+    writeFileSync(file, '# Spec\n\nThe free tier is capped at 3 seats.\n', 'utf8');
+
+    writeFileSync(
+      join(home, '.md-redline.json'),
+      JSON.stringify({ settings: { enableFocus: true } }),
+      'utf8',
+    );
+    const { app } = createAppFull({ cwd: tmp, homeDir: home });
+    // What findClientPort looks for. The production server answers it next to
+    // its static files; this one has no static dir, so add it by hand.
+    app.get('/__mdr__', (c) => c.text('mdr'));
+    const server = await new Promise<ReturnType<typeof serve> | null>((settle) => {
+      let handle: ReturnType<typeof serve>;
+      try {
+        handle = serve({ fetch: app.fetch, port: CLIENT_PORT, hostname: '127.0.0.1' }, () =>
+          settle(handle),
+        );
+        handle.on('error', () => settle(null));
+      } catch {
+        settle(null);
+      }
+    });
+    if (!server) {
+      rmSync(tmp, { recursive: true, force: true });
+      rmSync(home, { recursive: true, force: true });
+      ctx.skip(`port ${CLIENT_PORT} is taken; another mdr or vite server is running`);
+      return;
+    }
+    const api = (path: string, init?: RequestInit) =>
+      fetch(`http://127.0.0.1:${CLIENT_PORT}${path}`, init);
+
+    const child = spawn('node', [BIN, 'mcp'], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: {
+        ...process.env,
+        NODE_ENV: 'test',
+        MD_REDLINE_PORT: String(CLIENT_PORT),
+        PORT: '',
+        MD_REDLINE_HOME: home,
+        MD_REDLINE_BROWSER: writeBrowserStub(tmp),
+        NO_UPDATE_NOTIFIER: '1',
+      },
+    });
+    const stdoutRef = { current: '' };
+    child.stdout.on('data', (chunk: Buffer) => {
+      stdoutRef.current += chunk.toString('utf8');
+    });
+
+    try {
+      child.stdin.write(
+        rpcRequest(1, 'initialize', {
+          protocolVersion: '2024-11-05',
+          capabilities: {},
+          clientInfo: { name: 'test', version: '0' },
+        }),
+      );
+      await waitFor(stdoutRef, (parsed) => parsed.some((r) => r.id === 1), 10_000);
+
+      child.stdin.write(
+        rpcRequest(2, 'tools/call', {
+          name: 'mdr_critique',
+          arguments: {
+            filePath: file,
+            author: 'Claude',
+            decisions: [
+              {
+                anchor: 'capped at 3 seats',
+                question: 'Cap at 3?',
+                why: 'Only conversion lever.',
+                stakes: 'blocks',
+                options: [{ label: 'Keep' }, { label: 'Raise', detail: 'to 5' }],
+                suggested: 0,
+                unless: 'Seats stop mattering.',
+              },
+            ],
+          },
+        }),
+      );
+
+      // The tool call blocks on the deck, so the deck is what says the call
+      // got through: wait for the pending focus ask to appear.
+      const ask = await until(async () => {
+        const list = (await (await api('/api/review-sessions')).json()) as {
+          sessions: Array<{ id: string; status: string }>;
+        };
+        for (const session of list.sessions.filter((s) => s.status === 'open')) {
+          const res = await api(`/api/review-sessions/${session.id}/asks`);
+          if (!res.ok) continue;
+          const body = (await res.json()) as {
+            asks: Array<{ askId: string; kind?: string; commentIds: string[] }>;
+          };
+          const focus = body.asks.find((a) => a.kind === 'focus');
+          if (focus)
+            return {
+              sessionId: session.id,
+              askId: focus.askId,
+              commentId: focus.commentIds[0],
+            };
+        }
+        return null;
+      }, 20_000);
+      expect(ask, `no focus ask appeared; raw stdout:\n${stdoutRef.current}`).not.toBeNull();
+
+      // The user picks an option, which lands on the marker as a verdict
+      // reply, and then sends the deck.
+      writeFileSync(
+        file,
+        setVerdict(
+          readFileSync(file, 'utf8'),
+          ask!.commentId,
+          { option: 1, label: 'Raise' },
+          'go to 5',
+          'Dennis',
+        ),
+        'utf8',
+      );
+      const send = await api(`/api/review-sessions/${ask!.sessionId}/decisions/send`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          askId: ask!.askId,
+          expected: [
+            { commentId: ask!.commentId, verdict: { option: 1, label: 'Raise' }, note: 'go to 5' },
+          ],
+        }),
+      });
+      expect(send.status).toBe(200);
+
+      const afterCall = await waitFor(
+        stdoutRef,
+        (parsed) => parsed.some((r) => r.id === 2),
+        15_000,
+      );
+      const callResp = afterCall.find((r) => r.id === 2);
+      expect(
+        callResp,
+        `tools/call response missing; raw stdout:\n${stdoutRef.current}`,
+      ).toBeDefined();
+      const text = (callResp?.result as { content: Array<{ text: string }> }).content
+        .map((c) => c.text)
+        .join('\n');
+      expect(text).toContain('mdr_critique: user decided 1 of 1 decision(s)');
+      expect(text).toContain('1. Cap at 3? -> Raise (overrides your suggestion) (note: go to 5)');
+      expect(text).toContain('"option": 1');
+      expect(text).toContain('"label": "Raise"');
+      expect(text).toContain('"note": "go to 5"');
+      // The marker keeps the user's verdict, compacted into a sent record.
+      const onDisk = readFileSync(file, 'utf8');
+      expect(onDisk).toContain('"verdict":{"option":1,"label":"Raise"}');
+      expect(onDisk).toContain('"decided":{');
+      expect(onDisk).not.toContain('"expectsReply":true');
+    } finally {
+      child.kill();
+      await new Promise<void>((done) => server.close(() => done()));
+      rmSync(tmp, { recursive: true, force: true });
+      rmSync(home, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

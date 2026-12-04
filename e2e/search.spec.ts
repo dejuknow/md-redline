@@ -5,6 +5,7 @@ import { fileURLToPath } from 'url';
 import { TEST_DOC_BASELINE } from './helpers/fixture-baselines';
 import { MOD_LABEL, withMod } from './helpers/shortcuts';
 import { resetTestAppState } from './helpers/test-state';
+import { switchView } from './helpers/strip';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const FIXTURE = resolve(__dirname, 'fixtures/test-doc.md');
@@ -229,7 +230,7 @@ test.describe('Search in raw view', () => {
     await openFixture(page);
 
     // Switch to raw view
-    await page.locator('button[title="View raw markdown"]').click();
+    await switchView(page, 'raw');
     await expect(page.locator('.raw-view-table')).toBeVisible();
 
     await page.keyboard.press(withMod('f'));
@@ -243,7 +244,7 @@ test.describe('Search in raw view', () => {
 
   test('raw view search navigates between matches', async ({ page }) => {
     await openFixture(page);
-    await page.locator('button[title="View raw markdown"]').click();
+    await switchView(page, 'raw');
 
     await page.keyboard.press(withMod('f'));
     await searchInput(page).fill('##');

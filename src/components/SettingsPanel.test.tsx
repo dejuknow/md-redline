@@ -51,6 +51,20 @@ afterEach(() => {
 });
 
 describe('SettingsPanel', () => {
+  it('has a Critique (beta) switch, off by default, with its help text', () => {
+    renderPanel({ open: true });
+    expect(screen.getByText('Critique (beta)')).not.toBeNull();
+    expect(
+      screen.getByText(
+        'Lets your agent critique a document and hand you the decisions to make, one card at a time. Restart your agent after turning this on.',
+      ),
+    ).not.toBeNull();
+    const sw = screen.getByRole('switch', { name: /Critique \(beta\)/ });
+    expect(sw.getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(sw);
+    expect(sw.getAttribute('aria-checked')).toBe('true');
+  });
+
   it('renders General settings when open=true', () => {
     renderPanel({ open: true });
     expect(screen.getByText(/general/i)).not.toBeNull();

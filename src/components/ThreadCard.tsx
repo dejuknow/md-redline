@@ -1,7 +1,9 @@
 import { useState } from 'react';
 import type { MdComment } from '../types';
+import { isDecision } from '../types';
 import type { SidebarCommentEditorState } from '../lib/comment-editor-state';
 import { CommentCard } from './CommentCard';
+import { DecisionRailCard } from './DecisionRailCard';
 import { CardDraftsContext, useCardDraftsApi } from '../contexts/CardDraftsContext';
 
 export interface ThreadCardProps {
@@ -45,6 +47,10 @@ export interface ThreadCardProps {
   compact?: boolean;
   /** Externally-arrived replies not yet opened; forwarded to CommentCard. */
   unreadReplyIds?: ReadonlySet<string>;
+  /** Decision markers only: open Focus on this card. Ignored by ThreadCard
+   * itself (see ThreadOrDecisionCard), carried in the shared props type so
+   * every call site can pass it uniformly. */
+  onOpenFocus?: (commentId: string) => void;
 }
 
 /** How much of the anchor a card's accessible name quotes. */
@@ -182,4 +188,29 @@ export function ThreadCard({
       </CardDraftsContext.Provider>
     </div>
   );
+}
+
+/**
+ * Routes a rail/list card to the right renderer: a decision marker becomes a
+ * DecisionRailCard (answering happens in Focus, not in this card), anything
+ * else is a ThreadCard. This is a wrapper rather than an early return inside
+ * ThreadCard itself, because ThreadCard calls hooks unconditionally and an
+ * early return ahead of them would break the rules of hooks.
+ */
+export function ThreadOrDecisionCard(props: ThreadCardProps) {
+  if (isDecision(props.thread)) {
+    return (
+      <DecisionRailCard
+        comment={props.thread}
+        active={props.active}
+        onActivate={props.onSelect}
+        onOpenFocus={props.onOpenFocus}
+        onResolve={props.onResolve}
+        onUnresolve={props.onUnresolve}
+        onDelete={props.onDelete}
+        divRef={props.divRef}
+      />
+    );
+  }
+  return <ThreadCard {...props} />;
 }

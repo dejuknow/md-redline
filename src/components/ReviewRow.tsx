@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { getPathBasename } from '../lib/path-utils';
 import type { ReviewSession } from '../hooks/useReviewSession';
+import { ConfirmDialog } from './ConfirmDialog';
 import { MoreReviewActions, type RowAction } from './ReviewHeaderMenus';
 
 const actionBase =
@@ -135,9 +136,17 @@ interface AgentSessionRowProps {
   agentName: string;
   agentCommentCount: number;
   pendingAskCount: number;
+  /** A pending critique deck's decision counts, when the agent sent one. */
+  decisions?: { total: number; answered: number };
   busy: boolean;
   onDone: (s: ReviewSession) => void;
   onJumpToAsk?: (sessionId: string) => void;
+  /** Enter Focus on the session's deck. */
+  onOpenFocus?: (sessionId: string) => void;
+  /** Open Focus on the deck's summary: the one place a deck is sent from. */
+  onReviewAndSend?: (sessionId: string) => void;
+  /** True while this session's deck is the one open in Focus. */
+  deckOpen?: boolean;
   compact: boolean;
   inline: boolean;
   leading?: React.ReactNode;
@@ -183,9 +192,13 @@ export function AgentSessionRow({
   agentName,
   agentCommentCount,
   pendingAskCount,
+  decisions,
   busy,
   onDone,
   onJumpToAsk,
+  onOpenFocus,
+  onReviewAndSend,
+  deckOpen,
   compact,
   inline,
   leading,
@@ -205,8 +218,18 @@ export function AgentSessionRow({
     ? now - new Date(session.lastAgentActivityAt).getTime() < AGENT_ACTIVE_WINDOW_MS
     : true;
   const awaitingReply = pendingAskCount > 0;
+  const deck = decisions && decisions.total > 0 ? decisions : null;
+  // A deck went out and nothing else is asked of the reader: the row says so
+  // and stops asking for anything. A pending plain ask (a Discuss follow-up)
+  // keeps the waiting-for-reply row instead.
+  const sentDeck = !deck && !awaitingReply ? (session.lastDeck ?? null) : null;
+  const [confirmEndReview, setConfirmEndReview] = useState(false);
 
   const handleEndReview = () => {
+    if (deck) {
+      setConfirmEndReview(true);
+      return;
+    }
     if (awaitingReply) {
       const confirmed = window.confirm(
         `${agentName} has ${pendingAskCount} unanswered question${pendingAskCount === 1 ? '' : 's'}. ` +
@@ -228,59 +251,124 @@ export function AgentSessionRow({
     </>
   );
 
+  // With a deck there is exactly one primary action: Review and send once
+  // anything is answered (it is what moves the agent forward), otherwise
+  // opening the deck. Open critique goes while the deck is already open, and
+  // End review stays the quiet way out.
+  const openCritique: RowAction | undefined =
+    deck && !deckOpen
+      ? {
+          label: 'Open critique',
+          onClick: () => onOpenFocus?.(session.id),
+          ariaLabel: `Open ${agentName}'s critique`,
+        }
+      : undefined;
+  const reviewAndSend: RowAction | undefined =
+    deck && deck.answered > 0
+      ? {
+          label: 'Review and send',
+          onClick: () => onReviewAndSend?.(session.id),
+          ariaLabel: 'Review and send',
+        }
+      : undefined;
+
   return (
-    <SessionRow
-      compact={compact}
-      inline={inline}
-      leading={leading}
-      actionsInert={actionsInert}
-      onMenuOpenChange={onMenuOpenChange}
-      indicator={
-        awaitingReply ? (
-          <span
-            className="inline-block h-2 w-2 animate-pulse rounded-full bg-warning"
-            aria-hidden
-          />
-        ) : isAgentActive ? (
-          <span
-            role="status"
-            className="inline-block h-3.5 w-3.5 animate-spin rounded-full border-2 border-primary border-t-transparent"
-            aria-label="Agent is active"
-          />
-        ) : (
-          <span className="inline-block h-2 w-2 rounded-full bg-content-muted" aria-hidden />
-        )
-      }
-      status={
-        <>
-          {awaitingReply ? (
-            <strong>{agentName} is waiting on your reply.</strong>
+    <>
+      <SessionRow
+        compact={compact}
+        inline={inline}
+        leading={leading}
+        actionsInert={actionsInert}
+        onMenuOpenChange={onMenuOpenChange}
+        indicator={
+          awaitingReply || deck ? (
+            <span
+              className="inline-block h-2 w-2 animate-pulse rounded-full bg-warning"
+              aria-hidden
+            />
+          ) : isAgentActive ? (
+            <span
+              role="status"
+              className="inline-block h-3.5 w-3.5 animate-spin rounded-full border-2 border-primary border-t-transparent"
+              aria-label="Agent is active"
+            />
           ) : (
-            <strong>
-              {agentName} is reviewing {fileList}.
-            </strong>
-          )}
-          {!awaitingReply && agentCommentCount > 0 && (
-            <span className="ml-2 text-content-secondary">
-              ({agentCommentCount} comment{agentCommentCount === 1 ? '' : 's'})
-            </span>
-          )}
-        </>
-      }
-      chip={
-        awaitingReply && (
-          <PendingAskChip
-            count={pendingAskCount}
-            onJump={onJumpToAsk ? () => onJumpToAsk(session.id) : undefined}
-          />
-        )
-      }
-      quiet={{
-        label: 'End review',
-        onClick: handleEndReview,
-        disabled: busy,
-        ariaLabel: `End review with ${agentName}`,
-      }}
-    />
+            <span className="inline-block h-2 w-2 rounded-full bg-content-muted" aria-hidden />
+          )
+        }
+        status={
+          <>
+            {deck ? (
+              <strong>
+                {deck.answered === 0
+                  ? `${agentName}'s critique: ${deck.total} decision${deck.total === 1 ? '' : 's'} for you to make.`
+                  : `${agentName} is waiting on ${deck.total} decision${deck.total === 1 ? '' : 's'} · ${deck.answered} answered.`}
+              </strong>
+            ) : sentDeck ? (
+              <strong>
+                Sent {sentDeck.decided} decision{sentDeck.decided === 1 ? '' : 's'} to {agentName}.
+              </strong>
+            ) : awaitingReply ? (
+              <strong>{agentName} is waiting on your reply.</strong>
+            ) : (
+              <strong>
+                {agentName} is reviewing {fileList}.
+              </strong>
+            )}
+            {!awaitingReply && !deck && !sentDeck && agentCommentCount > 0 && (
+              <span className="ml-2 text-content-secondary">
+                ({agentCommentCount} comment{agentCommentCount === 1 ? '' : 's'})
+              </span>
+            )}
+          </>
+        }
+        chip={
+          awaitingReply && (
+            <PendingAskChip
+              count={pendingAskCount}
+              onJump={onJumpToAsk ? () => onJumpToAsk(session.id) : undefined}
+            />
+          )
+        }
+        quiet={{
+          label: 'End review',
+          onClick: handleEndReview,
+          disabled: busy,
+          ariaLabel: `End review with ${agentName}`,
+        }}
+        secondary={reviewAndSend ? openCritique : undefined}
+        primary={reviewAndSend ?? openCritique}
+      />
+      {deck && (
+        <ConfirmDialog
+          open={confirmEndReview}
+          title="End review?"
+          message={endReviewMessage(deck.answered, deck.total)}
+          confirmLabel="End review"
+          onConfirm={() => {
+            setConfirmEndReview(false);
+            onDone(session);
+          }}
+          onCancel={() => setConfirmEndReview(false)}
+        />
+      )}
+    </>
+  );
+}
+
+/**
+ * What End review does to a deck that has not been sent. /agent-done aborts
+ * the pending ask with no_reply, so the agent hears nothing about the
+ * answers: the copy points at Review and send rather than promising a report.
+ */
+function endReviewMessage(answered: number, total: number): string {
+  if (answered === 0) {
+    return `Ending the review closes the agent's ${total} ${total === 1 ? 'decision' : 'decisions'} unanswered.`;
+  }
+  const it = answered === 1 ? 'it' : 'them';
+  const stay = answered === 1 ? 'answer stays' : 'answers stay';
+  return (
+    `You answered ${answered} of ${total}. Ending the review tells the agent nothing about ${it}; ` +
+    `your ${stay} in the file. Use Review and send to deliver ${it}.`
   );
 }

@@ -3,7 +3,7 @@ import { mkdirSync, rmSync, writeFileSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { TEST_DOC_BASELINE } from './helpers/fixture-baselines';
-import { setRailDensity } from './helpers/strip';
+import { setRailDensity, switchView } from './helpers/strip';
 import { withMod } from './helpers/shortcuts';
 import { resetTestAppState } from './helpers/test-state';
 
@@ -675,9 +675,9 @@ test.describe('in the margin', () => {
   test('raw view round trip hands the box back at its passage, in view', async ({ page }) => {
     await openDoc(page, LONG_DOC);
     const roundTrip = async () => {
-      await page.locator('button[title="View raw markdown"]').click();
+      await switchView(page, 'raw');
       await expect(page.locator('.raw-view')).toBeVisible({ timeout: 5000 });
-      await page.locator('button[title="Switch to rendered view"]').click();
+      await switchView(page, 'rendered');
       await expect(page.locator('.raw-view')).toHaveCount(0);
     };
     const settledScroll = async () => {
@@ -706,10 +706,10 @@ test.describe('in the margin', () => {
     expect(await settledScroll()).toBe(scrollAtOpen);
     await expectInMargin(page);
     await field(page).fill('Across the raw view');
-    await page.locator('button[title="View raw markdown"]').click();
+    await switchView(page, 'raw');
     await expect(page.locator('.raw-view')).toBeVisible({ timeout: 5000 });
     await startQuoteWatcher(page, 800);
-    await page.locator('button[title="Switch to rendered view"]').click();
+    await switchView(page, 'rendered');
     await expect(page.locator('.raw-view')).toHaveCount(0);
     // Handed back beside its highlighted passage: no quote, in any frame.
     const quote = await quoteSightings(page);

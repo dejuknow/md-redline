@@ -6,7 +6,7 @@ import { TEST_DOC_BASELINE } from './helpers/fixture-baselines';
 import { resetTestAppState } from './helpers/test-state';
 import { addComment, clickCardAction, getCard } from './helpers/comments';
 import { withMod } from './helpers/shortcuts';
-import { setRailDensity } from './helpers/strip';
+import { setRailDensity, switchView } from './helpers/strip';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const TEMP_FIXTURE_DIR = resolve(__dirname, '..', 'node_modules', '.md-redline-e2e');
@@ -343,7 +343,7 @@ test.describe('Resolved anchor traces (Anchored density)', () => {
 
     // Coming back can use the button: the popover is unmounted in raw view,
     // so its outside-click listener is gone and cannot mask anything.
-    await page.locator('button[title="Switch to rendered view"]').click();
+    await switchView(page, 'rendered');
     await expect(page.locator('mark.comment-highlight-resolved')).toHaveCount(1);
     await expect(pop).not.toBeVisible();
 

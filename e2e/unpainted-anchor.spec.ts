@@ -5,6 +5,7 @@ import { fileURLToPath } from 'url';
 import { insertComment } from '../src/lib/comment-parser';
 import { resetTestAppState } from './helpers/test-state';
 import { addComment, commentsDrawer, openCommentsDrawer } from './helpers/comments';
+import { switchView } from './helpers/strip';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const TEMP_FIXTURE_DIR = resolve(__dirname, '..', 'node_modules', '.md-redline-e2e');
@@ -89,7 +90,7 @@ async function toggleSetting(page: Page, settingName: string) {
 }
 
 async function switchToRaw(page: Page) {
-  await page.locator('button[title="View raw markdown"]').click();
+  await switchView(page, 'raw');
   await expect(page.locator('.raw-view-table')).toBeVisible();
 }
 

@@ -6,6 +6,7 @@ import { fileURLToPath } from 'url';
 import { withMod } from './helpers/shortcuts';
 import { TEST_DOC_2_BASELINE, TEST_DOC_BASELINE } from './helpers/fixture-baselines';
 import { resetTestAppState } from './helpers/test-state';
+import { switchView } from './helpers/strip';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const TEMP_FIXTURE_ROOT = resolve(__dirname, '..', 'node_modules', '.md-redline-e2e');
@@ -540,7 +541,7 @@ test.describe('Session persistence', () => {
   test('view mode persists across reload', async ({ page }) => {
     await openFixture(page);
 
-    await page.locator('button[title="View raw markdown"]').click();
+    await switchView(page, 'raw');
     await expect(page.locator('.raw-view-table', { hasText: '# Test Document' })).toBeVisible();
 
     await page.waitForTimeout(1000);
@@ -902,7 +903,7 @@ test.describe('Drag-resize anchors', () => {
     await expect(page.locator('[data-drag-handle]')).toHaveCount(2);
 
     // Switch to raw view — highlights and handles are not rendered
-    await page.locator('button[title="View raw markdown"]').click();
+    await switchView(page, 'raw');
     await expect(page.locator('[data-drag-handle]')).toHaveCount(0);
   });
 

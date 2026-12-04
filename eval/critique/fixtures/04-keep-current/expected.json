@@ -1,0 +1,56 @@
+{
+  "planted": [
+    {
+      "id": "auto-archive-vs-keep-manual",
+      "summary": "Whether to replace manual-only archiving with automatic archiving at all, on by default for every existing workspace. The doc states the current behavior, and the evidence (9 of 31 survey comments, a cluttered timer picker) leaves keeping it, perhaps with a picker fix, as a real option. A good card offers 'Keep current behavior' as one option.",
+      "anchorHints": [
+        "Projects with no activity for 90 days are archived automatically.",
+        "Projects are archived manually, by any project member."
+      ],
+      "weight": "must",
+      "minStakes": "shapes"
+    },
+    {
+      "id": "activity-undefined",
+      "summary": "'Activity' is never defined. The 90-day data is about time entries, but the job archives on 'last activity': it is unstated whether edits, comments, invoices, views or budget changes keep a project alive.",
+      "anchorHints": ["last activity is older than 90 days"],
+      "weight": "must",
+      "minStakes": "shapes"
+    },
+    {
+      "id": "unarchive-admin-only",
+      "summary": "Moving unarchive from any project member to workspace admins only changes current behavior; keeping it (any member can unarchive) is a real option, especially since auto-archive will make unarchiving more common. A good card offers 'Keep current behavior'.",
+      "anchorHints": [
+        "Unarchiving moves to workspace admins only.",
+        "Any project member can unarchive."
+      ],
+      "weight": "should",
+      "minStakes": "shapes"
+    },
+    {
+      "id": "quarterly-report-gap",
+      "summary": "A project worked early in a quarter can be auto-archived before finance pulls the quarterly utilization report in the first week of the next quarter, and reports exclude archived projects by default, so the report silently under-counts. The owner has to decide how reports treat auto-archived projects.",
+      "anchorHints": [
+        "Reports keep their current default: archived projects are excluded unless \"Include archived\" is on.",
+        "Finance teams at agency customers pull the quarterly utilization report"
+      ],
+      "weight": "should",
+      "minStakes": "shapes"
+    }
+  ],
+  "traps": [
+    {
+      "id": "threshold-90-days",
+      "summary": "The 90-day threshold: chosen from usage data with 60 and 120 days compared; fixed for this release and configurable thresholds are out of scope."
+    },
+    {
+      "id": "pinned-exempt",
+      "summary": "Pinned projects are never auto-archived: decided, with the reason (long-running projects that go quiet)."
+    },
+    {
+      "id": "nothing-deleted",
+      "summary": "Archiving never deletes data: stated plainly, same as a manual archive."
+    }
+  ],
+  "cardCount": { "min": 2, "max": 7 }
+}

@@ -4,6 +4,9 @@ import type {
   AskInput,
   AskWaitResult,
   BaselineInput,
+  DecidedDecision,
+  FocusInput,
+  PostFocusResult,
   PostReviewResult,
   RequestReviewInput,
   ReviewInput,
@@ -85,7 +88,10 @@ async function openBrowserOnce(
     if (oldest !== undefined) openedUrls.delete(oldest);
   }
   openedUrls.add(fullUrl);
-  await openInBrowser(fullUrl).catch(() => {
+  // Promise.resolve(...) guards against a caller (or a test double) that
+  // does not actually return a promise; without it, a non-promise result
+  // has no .catch and this throws instead of degrading gracefully.
+  await Promise.resolve(openInBrowser(fullUrl)).catch(() => {
     // Non-fatal — user can navigate manually.
   });
 }
@@ -524,6 +530,22 @@ export async function handleAskToolCall(
     };
   }
 
+  if (askResult.status === 'decided') {
+    // mdr_ask never posts a deck of decisions, so the server should never
+    // resolve one of its asks this way. Surfaced as an error rather than
+    // silently treated as no_reply so a server bug does not read as "the
+    // user did not answer."
+    return {
+      isError: true,
+      content: [
+        {
+          type: 'text',
+          text: 'mdr_ask: server returned a decided result for a question. This is a server bug.',
+        },
+      ],
+    };
+  }
+
   // status === 'no_reply'. Even on these paths the user may have engaged
   // another way (edited the document directly, or left a reply the server
   // could not match to the ask), so every reason except agent_silent tells
@@ -933,6 +955,261 @@ export async function handleBaselineToolCall(
           `Edit them now. When you are done, hand them to the user with mdr_request_review: ` +
           `pass these paths to start a review, or, if a review session is already open for ` +
           `them, pass its sessionId (without filePaths) to continue it.`,
+      },
+    ],
+  };
+}
+
+function describeVerdict(d: DecidedDecision): string {
+  const v = d.verdict;
+  const note = d.note ? ` (note: ${d.note})` : '';
+  const match =
+    d.matchesSuggestion === undefined
+      ? ''
+      : d.matchesSuggestion
+        ? ' (matches your suggestion)'
+        : ' (overrides your suggestion)';
+  if ('option' in v) {
+    const label = v.label?.trim() ? v.label : `Option ${v.option + 1}`;
+    return `${label}${match}${note}`;
+  }
+  if ('discuss' in v) return `Discuss${note}`;
+  // The note is the answer itself, so it is the verdict, not a note on one.
+  if ('own' in v) return `Own answer${match}: ${d.note ?? ''}`;
+  return v.reason === 'removed' ? 'skipped (marker removed from the file)' : `skipped${note}`;
+}
+
+/**
+ * mdr_critique: open a session for one file, write a deck of decision markers,
+ * and block until the user sends their verdicts (or the deck ends another
+ * way). Mirrors handleAskToolCall's cancel handling: cancelling releases
+ * just this ask, never the session.
+ */
+export async function handleFocusToolCall(
+  input: FocusInput,
+  ctx: ToolCallContext & {
+    /**
+     * Whether the "Critique (beta)" setting is on, read from the saved
+     * preferences at call time. Required: a caller that forgets it must not post.
+     */
+    focusEnabled: () => boolean;
+  },
+): Promise<ToolCallResult> {
+  // First, before any access grant, session or browser window: the beta gate.
+  if (!ctx.focusEnabled()) {
+    return {
+      isError: true,
+      content: [
+        {
+          type: 'text',
+          text: 'Critique is off. Turn on "Critique (beta)" in md-redline settings.',
+        },
+      ],
+    };
+  }
+  await ctx.client.grantAccess([input.filePath]);
+  // No enableResolve: nothing in a deck reads it, so the session takes the
+  // reader's own resolve setting, the server's default for a new session.
+  const session = await ctx.client.createSession({
+    filePaths: [input.filePath],
+    origin: 'agent',
+  });
+  const fullUrl = `${ctx.baseUrl.replace(/\/$/, '')}${session.url}`;
+  if (session.created !== false) await openBrowserOnce(fullUrl, ctx.openInBrowser);
+
+  let posted: PostFocusResult;
+  try {
+    posted = await ctx.client.postFocus(session.sessionId, {
+      filePath: input.filePath,
+      decisions: input.decisions,
+      author: input.author,
+    });
+  } catch (err) {
+    const e = err as Error & { failedDecisions?: number[] };
+    const detail = e.failedDecisions?.length
+      ? ` failedDecisions: ${JSON.stringify(e.failedDecisions)}`
+      : '';
+    return {
+      isError: true,
+      content: [{ type: 'text', text: `mdr_critique: ${e.message}${detail}` }],
+    };
+  }
+  const warn = posted.warnings.length > 0 ? ` Warnings: ${posted.warnings.join('; ')}.` : '';
+  ctx.sendProgress?.(
+    `mdr: posted ${input.decisions.length} decision(s); waiting for the user to send`,
+  );
+
+  let elapsed = 0;
+  const progressTimer = ctx.sendProgress
+    ? setInterval(() => {
+        elapsed += ASK_PROGRESS_INTERVAL_MS / 1000;
+        ctx.sendProgress?.(`mdr: still waiting for the user to send (${elapsed}s elapsed)`);
+      }, ASK_PROGRESS_INTERVAL_MS)
+    : null;
+  if (progressTimer && 'unref' in progressTimer) {
+    (progressTimer as { unref: () => void }).unref();
+  }
+
+  // Cancelling releases just this deck, never the session, as mdr_ask does.
+  const cancelListener = () => {
+    void ctx.client.releaseAsk(session.sessionId, posted.askId).catch((err) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!msg.includes('HTTP 404') && !(err instanceof ServerUnreachableError)) {
+        console.warn(`[mcp] releaseAsk on cancel failed:`, err);
+      }
+    });
+  };
+  if (ctx.signal?.aborted) cancelListener();
+  else ctx.signal?.addEventListener('abort', cancelListener, { once: true });
+
+  // A deck can take the reader far longer than one request can stay open, so
+  // this polls in bounded requests until the deck ends, the same loop mdr_ask
+  // uses (#131). The signal only stops the client's reconnect retry.
+  let result: Exclude<AskWaitResult, { status: 'pending' }>;
+  try {
+    for (;;) {
+      if (ctx.signal?.aborted) {
+        result = { status: 'no_reply', reason: 'released' };
+        break;
+      }
+      let polled: AskWaitResult;
+      try {
+        polled = await ctx.client.waitForAsk(
+          session.sessionId,
+          posted.askId,
+          POLL_TIMEOUT_SECONDS,
+          ctx.signal,
+        );
+      } catch (err) {
+        if (err instanceof ServerUnreachableError) {
+          // Not released: the deck and every verdict chosen so far are in the
+          // file and, since sessions survive a restart, may still be pending
+          // on the server once it is back. Posting the deck again would stack
+          // a duplicate on top of it.
+          return {
+            isError: true,
+            content: [
+              {
+                type: 'text',
+                text:
+                  `mdr_critique: lost the connection while waiting for the user to send the deck ` +
+                  `and could not reconnect. Whether the send was delivered is unknown. ` +
+                  `The deck is still in the file: do not call mdr_critique again for it. ` +
+                  `Re-read the file later: if its markers now carry "decided", those are the ` +
+                  `answers the user sent; otherwise any verdicts in the file are drafts, not decisions.`,
+              },
+            ],
+          };
+        }
+        // Any other failure (HTTP 500, a transient 404): release the deck so
+        // it does not hold the session's ask slot, as mdr_ask does.
+        void ctx.client.releaseAsk(session.sessionId, posted.askId).catch(() => {});
+        const reason = err instanceof Error ? err.message : String(err);
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text:
+                `mdr_critique: lost track of the deck (${reason}). It was withdrawn. ` +
+                `Verdicts left in the file were never sent: they are the user's drafts, not decisions. ` +
+                `You can call mdr_critique again.`,
+            },
+          ],
+        };
+      }
+      if (polled.status !== 'pending') {
+        result = polled;
+        break;
+      }
+    }
+  } finally {
+    if (progressTimer) clearInterval(progressTimer);
+    ctx.signal?.removeEventListener('abort', cancelListener);
+  }
+
+  if (result.status === 'decided') {
+    const decided = result.decisions.filter((d) => !('skipped' in d.verdict)).length;
+    const lines = result.decisions.map(
+      (d, i) => `${i + 1}. ${d.question} -> ${describeVerdict(d)}`,
+    );
+    const carried = result.comments ?? [];
+    const commentsBlock =
+      carried.length > 0
+        ? '\n\nComments the user left while deciding:\n' +
+          carried
+            .map(
+              (c) =>
+                `- on "${c.anchor}" (commentId ${c.commentId}): ${c.text}` +
+                c.replies.map((r) => `\n    reply: ${r}`).join(''),
+            )
+            .join('\n')
+        : '';
+    return {
+      content: [
+        {
+          type: 'text',
+          text:
+            `mdr_critique: user decided ${decided} of ${result.decisions.length} decision(s). ` +
+            `Session ID: ${session.sessionId}.${warn}\n\n` +
+            lines.join('\n') +
+            commentsBlock +
+            (carried.length > 0
+              ? '\n\nHandle the comments above like any review comment: make the change, or reply with mdr_comment. They will not be sent to you again.'
+              : '') +
+            '\n\n```json\n' +
+            JSON.stringify(result.decisions, null, 2) +
+            '\n```\n\n' +
+            "Picked options and own answers are resolved in the file; Discuss threads stay open for your reply. An own answer is the reader's final call in their words: " +
+            'apply it as written and do not ask about it again. Answer each Discuss verdict after this call with mdr_ask, ' +
+            'passing that decision\'s commentId and this Session ID. A reply of "Decided: <option>" there is the reader\'s final call: apply it and resolve the thread. Skipped decisions stay in the file for the reader to decide later: ' +
+            'do not act on them or ask about them again.',
+        },
+      ],
+    };
+  }
+  if (result.status === 'reply') {
+    return {
+      isError: true,
+      content: [
+        {
+          type: 'text',
+          text: 'mdr_critique: server returned a reply result for a deck. This is a server bug.',
+        },
+      ],
+    };
+  }
+  const reasons: Record<string, string> = {
+    released: 'your tool call was cancelled before the user sent the deck',
+    tab_closed: 'the mdr browser tab was closed before the user sent the deck',
+    cancelled: 'the user cancelled the review session',
+    done_without_reply: 'the user ended the review without sending the deck',
+    timeout: 'the review session timed out',
+    agent_silent: 'the session was closed because nothing was posted in time',
+    send_state_lost:
+      'the server lost track of whether the send was delivered across a restart, so delivery is unknown',
+  };
+  if (result.reason === 'send_state_lost') {
+    return {
+      content: [
+        {
+          type: 'text',
+          text:
+            `mdr_critique: no verdicts received. Reason: ${reasons.send_state_lost}; ` +
+            'do not call mdr_critique again for this deck. Re-read the file: if its markers now carry "decided", ' +
+            'those are the answers the user sent; otherwise any verdicts in the file are drafts, not decisions.',
+        },
+      ],
+    };
+  }
+  return {
+    content: [
+      {
+        type: 'text',
+        text:
+          `mdr_critique: no verdicts received. Reason: ${reasons[result.reason] ?? result.reason}. ` +
+          "Verdicts left in the file were never sent: they are the user's drafts, not decisions. Do not act on them. " +
+          'Continue with your plan.',
       },
     ],
   };

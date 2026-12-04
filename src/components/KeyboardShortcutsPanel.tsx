@@ -27,6 +27,8 @@ interface Shortcut {
 interface Section {
   title: string;
   shortcuts: Shortcut[];
+  /** One-line clarification shown under the section's rows, no key chip. */
+  note?: string;
   /** Listed only inside the desktop app, which binds keys browsers keep for their own tabs. */
   desktopOnly?: boolean;
   /** Listed only inside the macOS desktop app, whose menus carry these keys. */
@@ -81,6 +83,23 @@ const sections: Section[] = [
       { keys: 'A / X', label: 'Resolve active comment', condition: 'resolve' },
       { keys: 'U', label: 'Reopen active comment' },
     ],
+    note: 'While a deck is open, D, A, X act on the card, not the comment.',
+  },
+  {
+    title: 'Critique',
+    shortcuts: [
+      { keys: '1 to 4', label: 'Pick an option' },
+      { keys: 'W', label: 'Write my own answer' },
+      { keys: 'A', label: 'Ask before deciding' },
+      { keys: 'S', label: 'Decide later' },
+      { keys: 'N / J', label: 'Next decision' },
+      { keys: 'P / K', label: 'Previous decision' },
+      { keys: 'O', label: 'Full document' },
+      { keys: 'Esc', label: 'Close full document' },
+      { keys: `${mod}Enter`, label: 'Save and advance (in the note)' },
+      { keys: `${mod}.`, label: 'Open or leave the critique' },
+    ],
+    note: 'Press the key of the chosen answer again to clear it.',
   },
   {
     title: 'View',
@@ -173,6 +192,9 @@ export function KeyboardShortcutsPanel({ open, onClose, resolveEnabled }: Props)
                     </div>
                   ))}
                 </div>
+                {section.note && (
+                  <p className="mt-1.5 text-[11px] text-content-muted">{section.note}</p>
+                )}
               </div>
             );
           })}

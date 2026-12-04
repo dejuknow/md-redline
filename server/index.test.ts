@@ -1,4 +1,14 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from 'vitest';
 import {
   mkdtemp,
   mkdir,
@@ -24,7 +34,7 @@ import {
   writePortFile,
   type CreateAppOptions,
 } from './index';
-import { addReply, insertComment, parseComments } from '../src/lib/comment-parser';
+import { addReply, insertComment, parseComments, setVerdict } from '../src/lib/comment-parser';
 import { DEFAULT_ENABLE_RESOLVE } from '../src/lib/settings';
 import { handleReviewToolCall } from './mcp-stdio/handler';
 
@@ -3836,6 +3846,143 @@ describe('POST /api/review-sessions/:id/agent-comments', () => {
     const pending = reviewSessions.getPendingAsks(sessionId);
     expect(pending[0].questions[0].filePath).toBe(filePath); // canonical path stored
   });
+
+  it('does not deliver a focus deck through the inline-reply sweep', async () => {
+    const tmp = await realpath(await mkdtemp(join(tmpdir(), 'mdr-focus-')));
+    const filePath = join(tmp, 'spec.md');
+    await writeFile(filePath, '# Title\n\nThe cap is 3 seats.\n', 'utf8');
+    const { app: testApp, reviewSessions } = await buildTestApp({ allowedRoots: [tmp] });
+    const create = await testApp.request('/api/review-sessions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ filePaths: [filePath], origin: 'agent' }),
+    });
+    const { sessionId } = (await create.json()) as { sessionId: string };
+    // A focus ask registered by hand: the route lands in Task 3.
+    reviewSessions.recordAgentComments(sessionId, 1);
+    const { askId } = reviewSessions.addAsk(
+      sessionId,
+      [{ commentId: 'd1', filePath, anchor: 'cap is 3', text: 'Cap?' }],
+      'focus',
+    );
+    await writeFile(
+      filePath,
+      '# Title\n\n<!-- @comment{"id":"d1","anchor":"cap is 3","text":"Cap?","author":"Claude","timestamp":"t","agentInitiated":true,"expectsReply":true,"sessionId":"' +
+        sessionId +
+        '","decision":{"why":"w","stakes":"blocks","options":[{"label":"a"},{"label":"b"}]},"replies":[{"id":"r1","text":"go to 5","author":"U","timestamp":"t","verdict":{"option":0}}]} -->The cap is 3 seats.\n',
+      'utf8',
+    );
+    const save = await testApp.request('/api/file', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ path: filePath, content: await readFile(filePath, 'utf8') }),
+    });
+    expect(save.status).toBe(200);
+    expect(reviewSessions.getPendingAsks(sessionId).map((a) => a.askId)).toEqual([askId]);
+    const asks = await testApp.request(`/api/review-sessions/${sessionId}/asks`);
+    expect(await asks.json()).toEqual({
+      asks: [{ askId, kind: 'focus', commentIds: ['d1'], filePath, createdAt: expect.any(String) }],
+    });
+  });
+
+  it('keeps a deck and its verdicts when the session is aborted, and still drops a plain ask', async () => {
+    // A deck's markers are the user's own work: the agent's decision spec
+    // plus whatever verdicts the user has recorded. An abort (tab closed,
+    // heartbeat sweep, Cancel) must not take those out of the file the way
+    // it takes out a plain ask's throwaway question.
+    const tmp = await realpath(await mkdtemp(join(tmpdir(), 'mdr-focus-abort-')));
+    // Decks are gated behind the beta setting; this test posts one.
+    const prefsPath = join(fakeHome, '.md-redline.json');
+    await writeFile(prefsPath, JSON.stringify({ settings: { enableFocus: true } }), 'utf8');
+    onTestFinished(() => rm(prefsPath, { force: true }));
+    const deckFile = join(tmp, 'deck.md');
+    const askFile = join(tmp, 'ask.md');
+    await writeFile(deckFile, '# Title\n\nThe cap is 3 seats.\n', 'utf8');
+    await writeFile(askFile, '# Title\n\nAn anchor sentence.\n', 'utf8');
+    const { app: testApp } = await buildTestApp({ allowedRoots: [tmp] });
+    const newSession = async (filePath: string) => {
+      const create = await testApp.request('/api/review-sessions', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ filePaths: [filePath], origin: 'agent' }),
+      });
+      expect(create.status).toBe(201);
+      return ((await create.json()) as { sessionId: string }).sessionId;
+    };
+
+    const deckSession = await newSession(deckFile);
+    const focus = await testApp.request(`/api/review-sessions/${deckSession}/focus`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        filePath: deckFile,
+        author: 'Claude',
+        decisions: [
+          {
+            anchor: 'cap is 3 seats',
+            question: 'Cap at 3?',
+            why: 'Only conversion lever.',
+            stakes: 'blocks',
+            options: [{ label: 'Keep' }, { label: 'Raise' }],
+          },
+        ],
+      }),
+    });
+    expect(focus.status).toBe(201);
+    const { commentIds } = (await focus.json()) as { commentIds: string[] };
+    // The user answers one decision, the way the deck does on disk.
+    await writeFile(
+      deckFile,
+      setVerdict(
+        await readFile(deckFile, 'utf8'),
+        commentIds[0],
+        { option: 1, label: 'Raise' },
+        'go to 5',
+        'Dennis',
+      ),
+      'utf8',
+    );
+
+    // A plain ask, in its own session: one session holds one pending ask.
+    const askSession = await newSession(askFile);
+    const plain = await testApp.request(`/api/review-sessions/${askSession}/agent-comments`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ questions: [{ filePath: askFile, anchor: 'An anchor', text: 'q?' }] }),
+    });
+    expect(plain.status).toBe(201);
+
+    for (const id of [deckSession, askSession]) {
+      const abort = await testApp.request(`/api/review-sessions/${id}/abort`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+      });
+      expect(abort.status).toBe(200);
+    }
+
+    // Both ask-closing paths are fire-and-forget, so poll for the settled state.
+    let deckAfter = '';
+    let askAfter = '';
+    for (let attempt = 0; attempt < 40; attempt++) {
+      deckAfter = await readFile(deckFile, 'utf8');
+      askAfter = await readFile(askFile, 'utf8');
+      if (!deckAfter.includes('"expectsReply":true') && !askAfter.includes('@comment')) break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    expect(deckAfter).toMatch(/@comment/);
+    expect(deckAfter).toContain('"decision"');
+    expect(deckAfter).toContain('"verdict":{"option":1,"label":"Raise"}');
+    expect(deckAfter).not.toMatch(/"expectsReply":true/);
+    const marker = parseComments(deckAfter).comments.find((c) => c.id === commentIds[0]);
+    expect(marker?.decision?.options).toHaveLength(2);
+    expect(marker?.replies?.[0].verdict).toEqual({ option: 1, label: 'Raise' });
+    // Ended, not sent: no sentAt, which is how the rail tells the two apart.
+    expect(marker?.decision?.sentAt).toBeUndefined();
+    // A plain ask keeps today's behaviour: the marker comes back out.
+    expect(askAfter).not.toMatch(/@comment/);
+
+    await rm(tmp, { recursive: true, force: true });
+  });
 });
 
 describe('POST /api/review-sessions origin validation', () => {
@@ -6518,6 +6665,39 @@ describe('review sessions restored after the trusted folders shrank (#255)', () 
         expect(answer.content).toBe(await readFile(outside, 'utf8'));
         expect(answer.mtime).toBe((await stat(outside)).mtimeMs);
       }
+      again.reviewSessions.dispose();
+    });
+
+    it('reading the file keeps the flag of a new question asked on the closed thread', async () => {
+      const { saved, again, sessionId, outside } = await retrusted();
+      again.reviewSessions.restoreState(saved, { now: new Date(), savedAt: Date.now() });
+      const add = await again.app.request(`/api/review-sessions/${sessionId}/files`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ filePaths: [outside] }),
+      });
+      expect(add.status).toBe(200);
+      const closed = parseComments(await readFile(outside, 'utf8')).comments.find(
+        (c) => c.expectsReply === true,
+      )!;
+      // The agent asks again on that very thread.
+      const ask = await again.app.request(`/api/review-sessions/${sessionId}/agent-comments`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          questions: [{ filePath: outside, commentId: closed.id, text: 'again?' }],
+        }),
+      });
+      expect(ask.status).toBe(201);
+      const res = await again.app.request(`/api/file?path=${encodeURIComponent(outside)}`);
+      expect(res.status).toBe(200);
+      const { content } = (await res.json()) as { content: string };
+      const marker = parseComments(content).comments.find((c) => c.id === closed.id)!;
+      expect(marker.expectsReply).toBe(true);
+      expect(
+        parseComments(await readFile(outside, 'utf8')).comments.find((c) => c.id === closed.id)!
+          .expectsReply,
+      ).toBe(true);
       again.reviewSessions.dispose();
     });
   });

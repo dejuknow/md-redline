@@ -1211,6 +1211,72 @@ describe('ReviewSessionStore', () => {
       expect(store.hasParkedWaiter(session.id)).toBe(false);
     });
   });
+
+  describe('focus asks', () => {
+    function agentSession() {
+      const s = store.createSession({
+        filePaths: ['/tmp/a.md'],
+        enableResolve: false,
+        origin: 'agent',
+      });
+      store.recordAgentComments(s.id, 1);
+      return s;
+    }
+    const q = { commentId: 'd1', filePath: '/tmp/a.md', anchor: 'x', text: 'q?' };
+
+    it('defaults kind to ask and exposes kind on pending asks', () => {
+      const s = agentSession();
+      store.addAsk(s.id, [q]);
+      expect(store.getPendingAsks(s.id)[0].kind).toBe('ask');
+      expect(store.listPendingAsks()[0].kind).toBe('ask');
+    });
+
+    it('resolves a focus ask with the decided result', async () => {
+      const s = agentSession();
+      const { askId, waiter } = store.addAsk(s.id, [q], 'focus');
+      expect(store.getPendingAsks(s.id)[0].kind).toBe('focus');
+      const result = {
+        status: 'decided' as const,
+        decisions: [
+          { commentId: 'd1', question: 'q?', verdict: { option: 1, label: 'Raise' }, note: 'to 5' },
+        ],
+        comments: [],
+      };
+      expect(store.beginSend(s.id, askId)).toBe(true);
+      store.recordSendResult(askId, {
+        result,
+        sentAt: '2026-11-20T10:00:00.000Z',
+        sentCommentIds: [],
+        sentReplyIds: [],
+      });
+      expect(store.settleSend(askId)).toEqual(result);
+      await expect(waiter).resolves.toEqual(result);
+      expect(store.getPendingAsks(s.id)).toEqual([]);
+    });
+
+    it('refuses a deck while a plain ask is pending, and the reverse', () => {
+      const s = agentSession();
+      store.addAsk(s.id, [q]);
+      expect(() => store.addAsk(s.id, [q], 'focus')).toThrow(/still pending/);
+    });
+
+    it('beginSend is false for a wrong session, an unknown ask or a plain ask', () => {
+      const s = agentSession();
+      const { askId } = store.addAsk(s.id, [q], 'focus');
+      expect(store.beginSend('rev_other', askId)).toBe(false);
+      expect(store.beginSend(s.id, 'ask_nope')).toBe(false);
+      const p = agentSession();
+      const plain = store.addAsk(p.id, [q]);
+      expect(store.beginSend(p.id, plain.askId)).toBe(false);
+    });
+
+    it('aborts a focus ask with the same no_reply reasons as an ask', async () => {
+      const s = agentSession();
+      const { waiter } = store.addAsk(s.id, [q], 'focus');
+      store.abortAsks(s.id, 'browser_disconnected');
+      await expect(waiter).resolves.toEqual({ status: 'no_reply', reason: 'tab_closed' });
+    });
+  });
 });
 
 describe('recordAgentAuthor (#113)', () => {
@@ -1427,6 +1493,102 @@ describe('persistence (#116)', () => {
     after.waitForSession(session.id);
     expect(after.sendBatch(session.id, 'batch', ['c1'], ['r1'])).toBe(true);
     expect(after.getSession(session.id)?.sentReplyIds).toEqual(['r1']);
+    after.dispose();
+  });
+
+  it('a pending focus deck comes back as a deck and resolves with its verdicts', async () => {
+    const before = new ReviewSessionStore();
+    const session = before.createSession({
+      filePaths: ['/tmp/a.md'],
+      enableResolve: false,
+      origin: 'agent',
+    });
+    before.recordAgentComments(session.id, 1);
+    const q = { commentId: 'd1', filePath: '/tmp/a.md', anchor: 'x', text: 'q?' };
+    const { askId } = before.addAsk(session.id, [q], 'focus');
+    const savedAt = Date.now();
+    const state = roundTrip(before.exportState());
+    before.dispose();
+
+    const after = new ReviewSessionStore();
+    after.restoreState(state, { now: new Date(), savedAt });
+    // Still a deck, so the inline-reply sweep (which skips focus asks) leaves it alone.
+    expect(after.getPendingAsks(session.id).map((a) => a.kind)).toEqual(['focus']);
+    const waiter = after.waitForAsk(askId)!;
+    const result = {
+      status: 'decided' as const,
+      decisions: [
+        { commentId: 'd1', question: 'q?', verdict: { option: 0, label: 'Keep' }, note: 'ok' },
+      ],
+      comments: [],
+    };
+    expect(after.beginSend(session.id, askId)).toBe(true);
+    after.recordSendResult(askId, {
+      result,
+      sentAt: new Date().toISOString(),
+      sentCommentIds: [],
+      sentReplyIds: [],
+    });
+    after.settleSend(askId);
+    await expect(waiter).resolves.toEqual(result);
+    after.dispose();
+  });
+
+  it("a sent deck's result survives a restart for the agent's next poll", () => {
+    const before = new ReviewSessionStore();
+    const session = before.createSession({
+      filePaths: ['/tmp/a.md'],
+      enableResolve: false,
+      origin: 'agent',
+    });
+    before.recordAgentComments(session.id, 1);
+    const q = { commentId: 'd1', filePath: '/tmp/a.md', anchor: 'x', text: 'q?' };
+    const { askId } = before.addAsk(session.id, [q], 'focus');
+    before.beginSend(session.id, askId);
+    before.recordSendResult(askId, {
+      result: {
+        status: 'decided',
+        decisions: [{ commentId: 'd1', question: 'q?', verdict: { skipped: true } }],
+        comments: [],
+      },
+      sentAt: new Date().toISOString(),
+      sentCommentIds: [],
+      sentReplyIds: [],
+    });
+    before.settleSend(askId);
+    const savedAt = Date.now();
+    const state = roundTrip(before.exportState());
+    before.dispose();
+
+    const after = new ReviewSessionStore();
+    after.restoreState(state, { now: new Date(), savedAt });
+    expect(after.getSettledAsk(session.id, askId)).toEqual({
+      status: 'decided',
+      decisions: [{ commentId: 'd1', question: 'q?', verdict: { skipped: true } }],
+      comments: [],
+    });
+    after.dispose();
+  });
+
+  it('an ask saved before decks existed (no kind) restores as a plain ask', () => {
+    const before = new ReviewSessionStore();
+    const session = before.createSession({
+      filePaths: ['/tmp/a.md'],
+      enableResolve: false,
+      origin: 'agent',
+    });
+    before.recordAgentComments(session.id, 1);
+    before.addAsk(session.id, [
+      { commentId: 'c1', filePath: '/tmp/a.md', anchor: 'x', text: 'q?' },
+    ]);
+    const savedAt = Date.now();
+    const state = roundTrip(before.exportState());
+    before.dispose();
+    for (const ask of state.pendingAsks) delete (ask as { kind?: string }).kind;
+
+    const after = new ReviewSessionStore();
+    after.restoreState(state, { now: new Date(), savedAt });
+    expect(after.getPendingAsks(session.id).map((a) => a.kind)).toEqual(['ask']);
     after.dispose();
   });
 
@@ -1771,6 +1933,443 @@ describe('persistence (#116)', () => {
     store.abort(session.id, 'user_cancelled');
     expect(calls).toBeGreaterThan(0);
     store.dispose();
+  });
+});
+
+describe('ask reservations and close deferral', () => {
+  const q = { commentId: 'd1', filePath: '/tmp/a.md', anchor: 'x', text: 'q?' };
+  let store: ReviewSessionStore;
+  beforeEach(() => {
+    store = new ReviewSessionStore();
+  });
+  afterEach(() => store.dispose());
+
+  function agentSession() {
+    const s = store.createSession({
+      filePaths: ['/tmp/a.md'],
+      enableResolve: false,
+      origin: 'agent',
+    });
+    store.recordAgentComments(s.id, 1);
+    return s;
+  }
+
+  it('reserves the single ask slot and blocks addAsk and a second reservation', () => {
+    const s = agentSession();
+    const r = store.reserveAsk(s.id)!;
+    expect(r).not.toBeNull();
+    expect(store.reserveAsk(s.id)).toBeNull();
+    expect(() => store.addAsk(s.id, [q])).toThrow(/still pending/);
+    r.release();
+    expect(() => store.addAsk(s.id, [q])).not.toThrow();
+    expect(store.reserveAsk(s.id)).toBeNull();
+  });
+
+  it('refuses a reservation on a closed session', () => {
+    const s = agentSession();
+    store.abort(s.id, 'user_cancelled');
+    expect(store.reserveAsk(s.id)).toBeNull();
+  });
+
+  it('commit turns the reservation into a pending ask with the reservation time', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-20T10:00:00Z'));
+    const s = agentSession();
+    const r = store.reserveAsk(s.id)!;
+    vi.setSystemTime(new Date('2026-11-20T10:00:30Z'));
+    const { askId } = r.commit([q], 'focus');
+    const ask = store.getPendingAsks(s.id)[0];
+    expect(ask.askId).toBe(askId);
+    expect(ask.kind).toBe('focus');
+    expect(ask.createdAt).toBe('2026-11-20T10:00:00.000Z');
+    expect(store.reserveAsk(s.id)).toBeNull();
+    vi.useRealTimers();
+  });
+
+  it('a close before the write wins: beginWrite is false and commit throws', () => {
+    const s = agentSession();
+    const r = store.reserveAsk(s.id)!;
+    store.abort(s.id, 'user_cancelled');
+    expect(r.beginWrite()).toBe(false);
+    expect(() => r.commit([q], 'focus')).toThrow();
+    r.release();
+  });
+
+  it.each([
+    ['abort', 'cancelled', (id: string) => store.abort(id, 'user_cancelled')],
+    ['browser disconnect', 'tab_closed', (id: string) => store.abort(id, 'browser_disconnected')],
+    ['done', 'done_without_reply', (id: string) => store.setSessionDone(id)],
+    ['finish', 'cancelled', (id: string) => store.finish(id)],
+  ] as const)(
+    'a %s during the write phase is queued and runs after commit',
+    (_n, reason, close) => {
+      const s = agentSession();
+      const r = store.reserveAsk(s.id)!;
+      expect(r.beginWrite()).toBe(true);
+      close(s.id);
+      expect(store.getSession(s.id)?.status).toBe('open');
+      expect(store.getTerminalReason(s.id)).toBeNull();
+      const { askId } = r.commit([q], 'focus');
+      expect(store.getSession(s.id)?.status).not.toBe('open');
+      expect(store.getSettledAsk(s.id, askId)).toEqual({
+        status: 'no_reply',
+        reason,
+      });
+    },
+  );
+
+  it('a heartbeat expiry during the write phase is queued', () => {
+    vi.useFakeTimers();
+    const s = agentSession();
+    const r = store.reserveAsk(s.id)!;
+    r.beginWrite();
+    vi.advanceTimersByTime(31 * 60_000);
+    store.startSweep(1000);
+    vi.advanceTimersByTime(1000);
+    expect(store.getSession(s.id)?.status).toBe('open');
+    r.release();
+    expect(store.getSession(s.id)?.status).toBe('aborted');
+    expect(store.getTerminalReason(s.id)).toBe('browser_disconnected');
+    vi.useRealTimers();
+  });
+
+  it('release frees the slot and runs a queued close', () => {
+    const s = agentSession();
+    const r = store.reserveAsk(s.id)!;
+    r.beginWrite();
+    store.abort(s.id, 'user_cancelled');
+    expect(store.getSession(s.id)?.status).toBe('open');
+    r.release();
+    r.release();
+    expect(store.getSession(s.id)?.status).toBe('aborted');
+  });
+
+  it('createdAt survives a persistence round trip, and an old ask gets the restore time', () => {
+    const s = agentSession();
+    store.addAsk(s.id, [q], 'focus');
+    const created = store.getPendingAsks(s.id)[0].createdAt;
+    const state = JSON.parse(JSON.stringify(store.exportState())) as PersistedStoreState;
+    const after = new ReviewSessionStore();
+    after.restoreState(state, { now: new Date(), savedAt: Date.now() });
+    expect(after.getPendingAsks(s.id)[0].createdAt).toBe(created);
+
+    delete (state.pendingAsks[0] as { createdAt?: string }).createdAt;
+    const restoredAt = new Date('2030-01-02T03:04:05Z');
+    const old = new ReviewSessionStore();
+    old.restoreState(state, { now: restoredAt, savedAt: Date.now() });
+    expect(old.getPendingAsks(s.id)[0].createdAt).toBe(restoredAt.toISOString());
+    after.dispose();
+    old.dispose();
+  });
+});
+
+describe('sending a deck', () => {
+  const q = { commentId: 'd1', filePath: '/tmp/a.md', anchor: 'x', text: 'q?' };
+  let store: ReviewSessionStore;
+  beforeEach(() => {
+    store = new ReviewSessionStore();
+  });
+  afterEach(() => {
+    store.dispose();
+    vi.useRealTimers();
+  });
+
+  function deck() {
+    const s = store.createSession({
+      filePaths: ['/tmp/a.md'],
+      enableResolve: false,
+      origin: 'agent',
+    });
+    store.recordAgentComments(s.id, 1);
+    const { askId, waiter } = store.addAsk(s.id, [q], 'focus');
+    return { s, askId, waiter };
+  }
+  const record = (over: Partial<{ sentCommentIds: string[]; sentReplyIds: string[] }> = {}) => ({
+    result: {
+      status: 'decided' as const,
+      decisions: [{ commentId: 'd1', question: 'q?', verdict: { option: 0, label: 'Keep' } }],
+      comments: [],
+    },
+    sentAt: '2026-11-20T10:00:00.000Z',
+    sentCommentIds: [],
+    sentReplyIds: [],
+    ...over,
+  });
+  const settledYet = async (waiter: Promise<unknown>) => {
+    let done = false;
+    void waiter.then(() => (done = true));
+    await Promise.resolve();
+    await Promise.resolve();
+    return done;
+  };
+
+  it('a sending ask stays pending and a second beginSend is refused', async () => {
+    const { s, askId, waiter } = deck();
+    expect(store.beginSend(s.id, askId)).toBe(true);
+    expect(store.isSending(askId)).toBe(true);
+    expect(store.getPendingAsks(s.id).map((a) => a.askId)).toEqual([askId]);
+    expect(store.waitForAsk(askId)).toBe(waiter);
+    expect(store.beginSend(s.id, askId)).toBe(false);
+    expect(await settledYet(waiter)).toBe(false);
+  });
+
+  it('release during sending is a no-op and the deck is still delivered', async () => {
+    const { s, askId, waiter } = deck();
+    store.beginSend(s.id, askId);
+    expect(store.releaseAsk(s.id, askId)).toBe(true);
+    expect(await settledYet(waiter)).toBe(false);
+    store.recordSendResult(askId, record());
+    store.settleSend(askId);
+    await expect(waiter).resolves.toMatchObject({ status: 'decided' });
+  });
+
+  it('abortAsks leaves a sending ask alone', async () => {
+    const { s, askId, waiter } = deck();
+    store.beginSend(s.id, askId);
+    expect(store.abortAsks(s.id, 'browser_disconnected')).toEqual([]);
+    expect(await settledYet(waiter)).toBe(false);
+  });
+
+  it.each([
+    ['End review', (id: string) => store.setSessionDone(id), 'done'],
+    ['cancel', (id: string) => store.abort(id, 'user_cancelled'), 'user_cancelled'],
+    ['tab close', (id: string) => store.abort(id, 'browser_disconnected'), 'browser_disconnected'],
+    ['finish', (id: string) => store.finish(id), 'finished'],
+  ] as const)(
+    '%s during sending: delivered first, then the session closes',
+    async (_n, close, reason) => {
+      const { s, askId, waiter } = deck();
+      store.beginSend(s.id, askId);
+      close(s.id);
+      expect(store.getSession(s.id)?.status).toBe('open');
+      expect(store.getDeferredClose(s.id)).toBe(reason);
+      store.recordSendResult(askId, record());
+      store.settleSend(askId);
+      await expect(waiter).resolves.toMatchObject({ status: 'decided' });
+      expect(store.getSettledAsk(s.id, askId)).toMatchObject({ status: 'decided' });
+      expect(store.getSession(s.id)?.status).not.toBe('open');
+    },
+  );
+
+  it('heartbeat expiry during sending is deferred the same way', async () => {
+    vi.useFakeTimers();
+    const { s, askId, waiter } = deck();
+    store.beginSend(s.id, askId);
+    vi.advanceTimersByTime(31 * 60_000);
+    store.startSweep(1000);
+    vi.advanceTimersByTime(1000);
+    expect(store.getSession(s.id)?.status).toBe('open');
+    store.recordSendResult(askId, record());
+    store.settleSend(askId);
+    await expect(waiter).resolves.toMatchObject({ status: 'decided' });
+    expect(store.getSession(s.id)?.status).toBe('aborted');
+    expect(store.getTerminalReason(s.id)).toBe('browser_disconnected');
+  });
+
+  it('a deferred heartbeat-expiry close is dropped when heartbeats resumed during the hold', async () => {
+    vi.useFakeTimers();
+    const { s, askId, waiter } = deck();
+    store.beginSend(s.id, askId);
+    vi.advanceTimersByTime(31 * 60_000);
+    store.startSweep(1000);
+    vi.advanceTimersByTime(1000);
+    expect(store.getDeferredClose(s.id)).toBe('browser_disconnected');
+    // The tab came back while the send held the close.
+    store.heartbeat(s.id);
+    store.recordSendResult(askId, record());
+    store.settleSend(askId);
+    await expect(waiter).resolves.toMatchObject({ status: 'decided' });
+    expect(store.getSession(s.id)?.status).toBe('open');
+  });
+
+  it('an End review after a held heartbeat expiry still ends the session once the hold lifts', async () => {
+    vi.useFakeTimers();
+    const { s, askId, waiter } = deck();
+    store.beginSend(s.id, askId);
+    vi.advanceTimersByTime(31 * 60_000);
+    store.startSweep(1000);
+    vi.advanceTimersByTime(1000);
+    expect(store.getDeferredClose(s.id)).toBe('browser_disconnected');
+    // The tab came back, and the reader ended the review during the hold.
+    store.heartbeat(s.id);
+    store.abort(s.id, 'user_cancelled');
+    expect(store.getDeferredClose(s.id)).toBe('user_cancelled');
+    store.recordSendResult(askId, record());
+    store.settleSend(askId);
+    await expect(waiter).resolves.toMatchObject({ status: 'decided' });
+    expect(store.getSession(s.id)?.status).toBe('aborted');
+    expect(store.getTerminalReason(s.id)).toBe('user_cancelled');
+  });
+
+  it('a heartbeat expiry never replaces an explicit close already waiting on the hold', () => {
+    vi.useFakeTimers();
+    const { s, askId } = deck();
+    store.beginSend(s.id, askId);
+    store.abort(s.id, 'browser_disconnected');
+    vi.advanceTimersByTime(31 * 60_000);
+    store.startSweep(1000);
+    vi.advanceTimersByTime(1000);
+    store.heartbeat(s.id);
+    store.recordSendResult(askId, record());
+    store.settleSend(askId);
+    expect(store.getSession(s.id)?.status).toBe('aborted');
+  });
+
+  it('cancelSend returns the ask to pending, then runs a deferred close as no_reply', async () => {
+    const { s, askId, waiter } = deck();
+    store.beginSend(s.id, askId);
+    store.recordSendResult(askId, record());
+    store.abort(s.id, 'user_cancelled');
+    store.cancelSend(askId);
+    expect(store.isSending(askId)).toBe(false);
+    expect(store.getSendRecord(askId)).toBeNull();
+    await expect(waiter).resolves.toEqual({ status: 'no_reply', reason: 'cancelled' });
+    expect(store.getSession(s.id)?.status).toBe('aborted');
+  });
+
+  it('a release during sending is honoured when the send fails', async () => {
+    const { s, askId, waiter } = deck();
+    store.beginSend(s.id, askId);
+    store.releaseAsk(s.id, askId);
+    store.abort(s.id, 'user_cancelled');
+    const released = store.cancelSend(askId);
+    expect(released?.askId).toBe(askId);
+    await expect(waiter).resolves.toEqual({ status: 'no_reply', reason: 'released' });
+    expect(store.getPendingAsks(s.id)).toEqual([]);
+    // The close that waited on the send still runs.
+    expect(store.getSession(s.id)?.status).toBe('aborted');
+  });
+
+  it('a release during sending is dropped when the send delivers', async () => {
+    const { s, askId, waiter } = deck();
+    store.beginSend(s.id, askId);
+    store.releaseAsk(s.id, askId);
+    store.recordSendResult(askId, record());
+    store.settleSend(askId);
+    await expect(waiter).resolves.toMatchObject({ status: 'decided' });
+  });
+
+  it('endLostSend ends a pending deck as send_state_lost and frees the slot', async () => {
+    const { s, askId, waiter } = deck();
+    expect(store.endLostSend(askId)).toBe(true);
+    await expect(waiter).resolves.toEqual({ status: 'no_reply', reason: 'send_state_lost' });
+    expect(store.reserveAsk(s.id)).not.toBeNull();
+  });
+
+  it('cancelSend with no close leaves the ask pending and sendable again', async () => {
+    const { s, askId, waiter } = deck();
+    store.beginSend(s.id, askId);
+    store.cancelSend(askId);
+    expect(store.getPendingAsks(s.id)).toHaveLength(1);
+    expect(await settledYet(waiter)).toBe(false);
+    expect(store.beginSend(s.id, askId)).toBe(true);
+  });
+
+  it('settleSend records lastDeck, marks the carried comments sent and persists at once', () => {
+    const { s, askId } = deck();
+    const persisted: unknown[] = [];
+    store.setPersistNow(() => {
+      persisted.push(store.exportState());
+    });
+    store.beginSend(s.id, askId);
+    store.recordSendResult(askId, record({ sentCommentIds: ['c1'], sentReplyIds: ['r1~abc'] }));
+    store.settleSend(askId);
+    const session = store.getSession(s.id)!;
+    expect(session.lastDeck).toEqual({
+      sentAt: '2026-11-20T10:00:00.000Z',
+      decided: 1,
+      skipped: 0,
+    });
+    expect(session.sentCommentIds).toEqual(['c1']);
+    expect(session.sentReplyIds).toEqual(['r1~abc']);
+    expect(persisted).toHaveLength(1);
+    expect(store.settleSend(askId)).toBeNull();
+  });
+
+  it('persistNow rejects with what the saver throws, and is a no-op without one', async () => {
+    await expect(store.persistNow()).resolves.toBeUndefined();
+    store.setPersistNow(() => {
+      throw new Error('disk full');
+    });
+    await expect(store.persistNow()).rejects.toThrow(/disk full/);
+    store.setPersistNow(async () => {
+      throw new Error('later');
+    });
+    await expect(store.persistNow()).rejects.toThrow(/later/);
+  });
+
+  it('markSent records ids and reply keys once', () => {
+    const { s } = deck();
+    store.markSent(s.id, ['c1', 'c1'], ['k1']);
+    store.markSent(s.id, ['c1'], ['k1']);
+    expect(store.getSession(s.id)?.sentCommentIds).toEqual(['c1']);
+    expect(store.getSession(s.id)?.sentReplyIds).toEqual(['k1']);
+  });
+
+  it('a recorded send result and lastDeck survive a persistence round trip', () => {
+    const { s, askId } = deck();
+    store.beginSend(s.id, askId);
+    store.recordSendResult(askId, record());
+    const state = JSON.parse(JSON.stringify(store.exportState())) as PersistedStoreState;
+    const after = new ReviewSessionStore();
+    after.restoreState(state, { now: new Date(), savedAt: Date.now() });
+    expect(after.isSending(askId)).toBe(false);
+    expect(after.getSendRecord(askId)).toEqual(record());
+    // The restored ask settles with exactly the stored result.
+    expect(after.settleSend(askId)).toEqual(record().result);
+    const again = JSON.parse(JSON.stringify(after.exportState())) as PersistedStoreState;
+    const third = new ReviewSessionStore();
+    third.restoreState(again, { now: new Date(), savedAt: Date.now() });
+    expect(third.getSession(s.id)?.lastDeck).toEqual({
+      sentAt: '2026-11-20T10:00:00.000Z',
+      decided: 1,
+      skipped: 0,
+    });
+    after.dispose();
+    third.dispose();
+  });
+});
+
+describe('a deferred silence close whose precondition no longer holds', () => {
+  const q = { commentId: 'd1', filePath: '/tmp/a.md', anchor: 'x', text: 'q?' };
+  let store: ReviewSessionStore;
+  beforeEach(() => {
+    store = new ReviewSessionStore();
+  });
+  afterEach(() => store.dispose());
+
+  it('is dropped at replay once the agent has posted', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const s = store.createSession({
+      filePaths: ['/tmp/a.md'],
+      enableResolve: false,
+      origin: 'agent',
+    });
+    const r = store.reserveAsk(s.id)!;
+    expect(r.beginWrite()).toBe(true);
+    store.abort(s.id, 'agent_silent');
+    store.recordAgentComments(s.id, 1);
+    const { askId } = r.commit([q], 'focus');
+    expect(store.getSession(s.id)?.status).toBe('open');
+    expect(store.getPendingAsks(s.id).map((a) => a.askId)).toEqual([askId]);
+    expect(warn).not.toHaveBeenCalledWith(expect.stringMatching(/invariant violation/));
+    warn.mockRestore();
+  });
+
+  it('a real close arriving after it still runs', () => {
+    const s = store.createSession({
+      filePaths: ['/tmp/a.md'],
+      enableResolve: false,
+      origin: 'agent',
+    });
+    const r = store.reserveAsk(s.id)!;
+    r.beginWrite();
+    store.abort(s.id, 'agent_silent');
+    store.abort(s.id, 'user_cancelled');
+    store.recordAgentComments(s.id, 1);
+    const { askId } = r.commit([q], 'focus');
+    expect(store.getSession(s.id)?.status).toBe('aborted');
+    expect(store.getSettledAsk(s.id, askId)).toEqual({ status: 'no_reply', reason: 'cancelled' });
   });
 });
 

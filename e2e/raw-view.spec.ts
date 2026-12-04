@@ -5,7 +5,7 @@ import { fileURLToPath } from 'url';
 import { TEST_DOC_BASELINE } from './helpers/fixture-baselines';
 import { resetTestAppState } from './helpers/test-state';
 import { commentsDrawer, openCommentsDrawer } from './helpers/comments';
-import { copyDocumentFromMenu, openViewMenu } from './helpers/strip';
+import { copyDocumentFromMenu, openViewMenu, switchView } from './helpers/strip';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const FIXTURE = resolve(__dirname, 'fixtures/test-doc.md');
@@ -28,7 +28,7 @@ async function openFixture(page: Page) {
 }
 
 async function switchToRaw(page: Page) {
-  await page.locator('button[title="View raw markdown"]').click();
+  await switchView(page, 'raw');
   await expect(page.locator('.raw-view-table')).toBeVisible();
 }
 
