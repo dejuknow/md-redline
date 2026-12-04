@@ -167,6 +167,27 @@ export interface ScoreInput {
 
 export function scoreCritique(input: ScoreInput): CritiqueScoreResult {
   const details: string[] = [];
+  // The prompt says to post no deck when nothing qualifies. On a fixture that
+  // allows zero cards, making no call at all is that right answer.
+  if (input.calls.length === 0 && input.expected.cardCount.min === 0) {
+    details.push('abstained: no mdr_critique call, and this case allows zero cards');
+    const full = { ...MAX_POINTS };
+    const deterministic = full.validity + full.grounding + full.shape;
+    return {
+      case: input.caseName,
+      scores: {
+        ...full,
+        recall: input.judge ? full.recall : null,
+        precision: input.judge ? full.precision : null,
+        cardQuality: input.judge ? full.cardQuality : null,
+      },
+      deterministic,
+      total: input.judge ? 100 : null,
+      retries: 0,
+      cardCount: 0,
+      details,
+    };
+  }
   const { decisions, retries } = pickCapture(input.calls);
   const validity = scoreValidity(decisions !== null, retries);
   details.push(

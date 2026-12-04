@@ -25,6 +25,8 @@ interface RunOptions {
   judgeModel: string;
   noJudge: boolean;
   verbose: boolean;
+  /** A paragraph added to both the prompt and the tool description, for A/B runs. */
+  extraGuidance?: string;
 }
 
 const errMsg = (err: unknown) => (err instanceof Error ? err.message : String(err));
@@ -43,7 +45,13 @@ async function runOnce(
   try {
     await copyFile(c.inputPath, inputPath);
     try {
-      const stdout = await runCritiqueAgent({ tempDir, inputPath, capturePath, model: opts.model });
+      const stdout = await runCritiqueAgent({
+        tempDir,
+        inputPath,
+        capturePath,
+        model: opts.model,
+        extraGuidance: opts.extraGuidance,
+      });
       await writeFile(join(outDir, 'agent.txt'), stdout);
     } catch (err) {
       // A timeout or non-zero exit after a valid call still leaves a deck to score.
@@ -118,6 +126,8 @@ async function main() {
       repeat: { type: 'string', default: '1' },
       'dry-run': { type: 'boolean', default: false },
       verbose: { type: 'boolean', short: 'v', default: false },
+      'extra-guidance': { type: 'string' },
+      label: { type: 'string' },
     },
     strict: true,
   });
@@ -164,13 +174,16 @@ async function main() {
     judgeModel: values['judge-model'] ?? values.model!,
     noJudge: values['no-judge']!,
     verbose: values.verbose!,
+    extraGuidance: values['extra-guidance'],
   };
+  if (opts.extraGuidance) console.log(`\nExtra guidance: ${JSON.stringify(opts.extraGuidance)}`);
   console.log(
     `\nRunning model="${opts.model}"${opts.noJudge ? ', no judge' : `, judge="${opts.judgeModel}"`}, repeat=${repeat}\n`,
   );
 
   const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-  const runDir = join(RESULTS_DIR, `${timestamp}_critique_${opts.model}`);
+  const label = values.label ? `_${values.label.replace(/[^\w.-]+/g, '-')}` : '';
+  const runDir = join(RESULTS_DIR, `${timestamp}_critique_${opts.model}${label}`);
   await mkdir(runDir, { recursive: true });
 
   const perCase: {
@@ -262,6 +275,7 @@ async function main() {
     model: opts.model,
     judgeModel: opts.noJudge ? null : opts.judgeModel,
     judged: !opts.noJudge,
+    extraGuidance: opts.extraGuidance ?? null,
     maxScore: max,
     repeat,
     cases: perCase.length,

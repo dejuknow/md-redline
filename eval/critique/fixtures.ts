@@ -89,8 +89,10 @@ export function expectedProblems(raw: unknown, doc: string): string[] {
   const cc = raw.cardCount;
   if (!isObj(cc) || !Number.isInteger(cc.min) || !Number.isInteger(cc.max)) {
     errors.push('cardCount must be { min, max } integers');
-  } else if ((cc.min as number) < 1 || (cc.min as number) > (cc.max as number)) {
-    errors.push(`cardCount must satisfy 1 <= min <= max (got ${cc.min}-${cc.max})`);
+  } else if ((cc.min as number) < 0 || (cc.min as number) > (cc.max as number)) {
+    errors.push(`cardCount must satisfy 0 <= min <= max (got ${cc.min}-${cc.max})`);
+  } else if (cc.min === 0 && Array.isArray(raw.planted) && raw.planted.length > 0) {
+    errors.push('cardCount.min can be 0 only when nothing is planted');
   } else if ((cc.max as number) > 30) {
     errors.push('cardCount.max cannot exceed 30, the tool limit');
   }

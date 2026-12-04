@@ -3,9 +3,17 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { validateFocusInput } from '../../server/mcp-stdio/validate.js';
-import { ALLOWED_TOOLS, buildAgentArgs, buildMcpConfig, CAPTURE_SERVER, TSX_BIN } from './agent.js';
+import {
+  ALLOWED_TOOLS,
+  buildAgentArgs,
+  buildAgentPrompt,
+  buildMcpConfig,
+  CAPTURE_SERVER,
+  TSX_BIN,
+} from './agent.js';
 import {
   CAPTURE_ENV,
+  EXTRA_GUIDANCE_ENV,
   appendCaptureFile,
   critiqueTools,
   handleCaptureCall,
@@ -126,5 +134,16 @@ describe('agent invocation', () => {
     expect(args[args.indexOf('--mcp-config') + 1]).toBe('/tmp/mcp.json');
     expect(args[args.indexOf('--allowedTools') + 1]).toBe(ALLOWED_TOOLS);
     expect(ALLOWED_TOOLS).toBe('Read,mcp__mdr__mdr_critique');
+  });
+  it('adds --extra-guidance to both the prompt and the tool description, and nothing without it', () => {
+    const extra = 'Aim for about 10 decisions.';
+    expect(buildAgentPrompt('/tmp/x.md', extra).endsWith(`\n\n${extra}`)).toBe(true);
+    expect(buildAgentPrompt('/tmp/x.md')).not.toContain(extra);
+    expect(critiqueTools(extra)[0].description.endsWith(`\n\n${extra}`)).toBe(true);
+    expect(critiqueTools()[0].description).not.toContain(extra);
+    expect(buildMcpConfig('/tmp/cap.json', extra).mcpServers.mdr.env).toEqual({
+      [CAPTURE_ENV]: '/tmp/cap.json',
+      [EXTRA_GUIDANCE_ENV]: extra,
+    });
   });
 });

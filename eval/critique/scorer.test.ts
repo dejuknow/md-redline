@@ -194,6 +194,37 @@ describe('scoreCritique', () => {
     });
     expect(r.total).toBe(100);
   });
+  it('gives full marks for posting nothing when the case allows zero cards', () => {
+    const settled: CritiqueExpected = { planted: [], traps: [], cardCount: { min: 0, max: 3 } };
+    const r = scoreCritique({
+      caseName: 'c',
+      doc: DOC,
+      expected: settled,
+      calls: [],
+      judge: { cards: [] },
+    });
+    expect(r.total).toBe(100);
+    expect(r.cardCount).toBe(0);
+    const noJudge = scoreCritique({
+      caseName: 'c',
+      doc: DOC,
+      expected: settled,
+      calls: [],
+      judge: null,
+    });
+    expect(noJudge.deterministic).toBe(40);
+    expect(noJudge.total).toBeNull();
+  });
+  it('still scores zero for posting nothing when the case needs cards', () => {
+    const r = scoreCritique({
+      caseName: 'c',
+      doc: DOC,
+      expected: EXPECTED,
+      calls: [],
+      judge: { cards: [] },
+    });
+    expect(r.total).toBe(0);
+  });
   it('scores zero across the board without a valid call', () => {
     const r = scoreCritique({
       caseName: 'c',

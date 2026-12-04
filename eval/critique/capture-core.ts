@@ -8,18 +8,28 @@ export const CRITIQUE_TOOL = 'mdr_critique';
 /** Env var that tells the capture server where to append calls. */
 export const CAPTURE_ENV = 'MDR_CRITIQUE_CAPTURE';
 
+/** Env var with an A/B sentence added to the tool description (`--extra-guidance`). */
+export const EXTRA_GUIDANCE_ENV = 'MDR_CRITIQUE_EXTRA_GUIDANCE';
+
+/** Text with an extra paragraph of guidance, or the text unchanged. */
+export function withExtraGuidance(text: string, extra?: string): string {
+  const e = extra?.trim();
+  return e ? `${text}\n\n${e}` : text;
+}
+
 /**
  * The tools the capture server advertises: exactly the real `mdr_critique`
  * entry, so a change to its description or schema reaches the eval unchanged.
  */
-export function critiqueTools(): (typeof MDR_TOOLS)[number][] {
+export function critiqueTools(extraGuidance?: string): (typeof MDR_TOOLS)[number][] {
   const tools = MDR_TOOLS.filter((t) => t.name === CRITIQUE_TOOL);
   if (tools.length !== 1) {
     throw new Error(
       `expected exactly one ${CRITIQUE_TOOL} entry in MDR_TOOLS, found ${tools.length}`,
     );
   }
-  return tools;
+  if (!extraGuidance?.trim()) return tools;
+  return tools.map((t) => ({ ...t, description: withExtraGuidance(t.description, extraGuidance) }));
 }
 
 /** What the real server says when the user skips every card. */

@@ -435,7 +435,9 @@ describe('buildTriagePrompt', () => {
       expect(p).toContain(`\`${f}\``);
     expect(p).toMatch(/one decision per card/i);
     expect(p).toMatch(/gaps, contradictions, unstated choices, scope calls/);
-    expect(p).toMatch(/at most 30/i);
+    expect(p).toMatch(/30 is the hard limit, not a target/);
+    expect(p).toMatch(/already answers/);
+    expect(p).toMatch(/If none qualify, tell me so and do not call the tool/);
     expect(p).not.toMatch(/—/);
   });
   it('documents unless and the five-cite cap, and routes Discuss to mdr_ask', () => {

@@ -83,7 +83,9 @@ describe('mdr_critique', () => {
     for (const word of ['anchor', 'question', 'why', 'stakes', 'options', 'suggested', 'cites'])
       expect(d).toContain(word);
     expect(d).toMatch(/one decision per card/);
-    expect(d).toMatch(/30/);
+    expect(d).toMatch(/30 decisions per deck is the hard limit, not a target/);
+    expect(d).toMatch(/already answers/);
+    expect(d).toMatch(/do not call this tool/);
   });
   it('claims the triage phrasing', () => {
     expect(describeOf('mdr_critique')).toMatch(/triage/);

@@ -273,7 +273,7 @@ After you are done, give me a brief summary:
  * listed mdr_critique yet still writes a valid call.
  */
 export function buildTriagePrompt({ filePath }: { filePath: string }): string {
-  return `Critique ${filePath}: read it and identify the decisions I have to make about it: gaps, contradictions, unstated choices, scope calls. Do not summarize the document and do not list every issue; pick the decisions that would change what gets built, at most 30.
+  return `Critique ${filePath}: read it and identify the decisions I have to make about it: gaps, contradictions, unstated choices, scope calls. Do not summarize the document and do not list every issue; pick the decisions that would change what gets built. Leave out a question the document already answers, a duplicate, and a choice the document has settled, unless you can point to a concrete conflict or consequence it leaves unresolved. Stop when you run out of such decisions: 30 is the hard limit, not a target. If none qualify, tell me so and do not call the tool.
 
 Then call the \`mdr_critique\` tool with \`filePath\` set to that exact path, \`author\` set to your own tool or model name, and one entry in \`decisions\` per decision. Each entry has:
 - \`anchor\`: the exact text in the file the decision is about (copy it verbatim; it must be found in the file)

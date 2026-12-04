@@ -340,7 +340,11 @@ export const MDR_TOOLS = [
       "a suggested option only when you have a reason (put the reason in that option's detail), a " +
       '"why" written for someone who has not read the section, and honest stakes (most decisions ' +
       'are not "blocks"). Set each decision\'s anchor to the exact text it is about; "cites" may name other ' +
-      'passages it rests on (at most 5). A suggested option also needs "unless": what would make it the wrong call. At most 30 decisions per deck. The user sees the cards one at a time in ' +
+      'passages it rests on (at most 5). A suggested option also needs "unless": what would make it the wrong call. ' +
+      'Post only decisions that would change what gets built: leave out questions the document already answers, ' +
+      'duplicates, and choices it has settled, unless you can name a concrete conflict or consequence it leaves ' +
+      'unresolved. Stop when you run out; 30 decisions per deck is the hard limit, not a target. If none ' +
+      'qualify, do not call this tool: tell the user so instead. The user sees the cards one at a time in ' +
       'md-redline and sends the whole deck at once; the result lists each verdict (an option, an own ' +
       "answer in the reader's words, Discuss with a note, or skipped). Only one deck or mdr_ask can be " +
       'pending per session. Picked options and own answers are resolved in the file; Discuss threads stay open; skipped decisions stay for the user to decide later, so leave them alone. An own answer is final: apply ' +

@@ -14,6 +14,7 @@ import {
 } from '@modelcontextprotocol/sdk/types.js';
 import {
   CAPTURE_ENV,
+  EXTRA_GUIDANCE_ENV,
   appendCaptureFile,
   critiqueTools,
   handleCaptureCall,
@@ -27,7 +28,9 @@ async function main(): Promise<void> {
     { name: 'md-redline', version: '0.0.0' },
     { capabilities: { tools: {} } },
   );
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: critiqueTools() }));
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({
+    tools: critiqueTools(process.env[EXTRA_GUIDANCE_ENV]),
+  }));
   server.setRequestHandler(
     CallToolRequestSchema,
     async (request) =>

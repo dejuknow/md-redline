@@ -32,6 +32,11 @@ describe('expectedProblems', () => {
     expect(errs).toMatch(/weight/);
     expect(errs).toMatch(/min <= max/);
   });
+  it('allows a zero-card minimum only when nothing is planted', () => {
+    const zero = { ...ok, cardCount: { min: 0, max: 3 } };
+    expect(expectedProblems(zero, DOC).join()).toMatch(/only when nothing is planted/);
+    expect(expectedProblems({ ...zero, planted: [] }, DOC)).toEqual([]);
+  });
 });
 
 describe('shipped fixtures', () => {
