@@ -4,6 +4,7 @@ import {
   chmodSync,
   existsSync,
   mkdtempSync,
+  realpathSync,
   readdirSync,
   readFileSync,
   rmSync,
@@ -459,8 +460,10 @@ async function until<T>(probe: () => Promise<T | null>, ceilingMs: number): Prom
     // handler, the real HTTP client and the real /focus route, over a real
     // subprocess. Everything else about mdr_critique runs against mocks or
     // against the Hono app in-process.
-    const tmp = mkdtempSync(join(tmpdir(), 'mdr-focus-stdio-'));
-    const home = mkdtempSync(join(tmpdir(), 'mdr-focus-home-'));
+    // Real paths: on Windows tmpdir() can be an 8.3 short path, which the
+    // server's allowed-root check (on real paths) would refuse.
+    const tmp = realpathSync.native(mkdtempSync(join(tmpdir(), 'mdr-focus-stdio-')));
+    const home = realpathSync.native(mkdtempSync(join(tmpdir(), 'mdr-focus-home-')));
     const file = join(tmp, 'spec.md');
     writeFileSync(file, '# Spec\n\nThe free tier is capped at 3 seats.\n', 'utf8');
 

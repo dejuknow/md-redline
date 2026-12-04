@@ -124,7 +124,7 @@ describe('agent invocation', () => {
       args: [CAPTURE_SERVER],
       env: { [CAPTURE_ENV]: '/tmp/cap.json' },
     });
-    expect(TSX_BIN).toMatch(/node_modules\/\.bin\/tsx$/);
+    expect(TSX_BIN).toMatch(/node_modules[\\/]\.bin[\\/]tsx$/);
   });
   it('pins the model, uses a strict MCP config, and allows only Read and mdr_critique', () => {
     const args = buildAgentArgs('the prompt', 'some-model', '/tmp/mcp.json');
