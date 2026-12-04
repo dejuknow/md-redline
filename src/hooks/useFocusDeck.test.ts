@@ -3,6 +3,7 @@ import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, waitFor, act } from '@testing-library/react';
 import {
   deckExpected,
+  pendingDeckForFile,
   postDeck,
   STILL_SAVING,
   useFocusDeck,
@@ -262,6 +263,28 @@ describe('postDeck', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  // The server writes the file (and the watcher reports it) before it
+  // answers, so the send is marked as this window's own before each request.
+  it('calls onRequest before each request, after the flush', async () => {
+    const order: string[] = [];
+    const flush = vi.fn(async () => {
+      order.push('flush');
+      return { ok: true as const };
+    });
+    fetchMock
+      .mockImplementationOnce(async () => {
+        order.push('post');
+        return sendResponse(409, { error: 'answers still saving', retry: true });
+      })
+      .mockImplementationOnce(async () => {
+        order.push('post');
+        return sendResponse(200, { ok: true, decided: 1, skipped: 0 });
+      });
+    const onRequest = vi.fn(() => order.push('request'));
+    await postDeck({ ...target, flush, onRequest });
+    expect(order).toEqual(['flush', 'request', 'post', 'flush', 'request', 'post']);
+  });
+
   it('on 409 retry, flushes again and resends the same payload once, flagged', async () => {
     const flush = vi.fn().mockResolvedValue({ ok: true });
     fetchMock
@@ -373,5 +396,34 @@ describe('usePendingDecks', () => {
     fetchMock.mockResolvedValue(asksResponse([]));
     act(() => result.current.refresh());
     await waitFor(() => expect(result.current.decks.size).toBe(0));
+  });
+});
+
+describe('pendingDeckForFile', () => {
+  const deck = (sessionId: string, filePath: string) => ({
+    sessionId,
+    askId: 'a-' + sessionId,
+    filePath,
+    ids: ['d1'],
+  });
+
+  it("prefers the active session's deck on the file", () => {
+    const decks = new Map([
+      ['old', deck('old', '/f.md')],
+      ['new', deck('new', '/f.md')],
+    ]);
+    expect(pendingDeckForFile(decks, '/f.md', 'new')?.sessionId).toBe('new');
+  });
+
+  it("finds an older session's deck when a newer review on the file has none", () => {
+    const decks = new Map([['old', deck('old', '/f.md')]]);
+    expect(pendingDeckForFile(decks, '/f.md', 'new')?.sessionId).toBe('old');
+    expect(pendingDeckForFile(decks, '/f.md', null)?.sessionId).toBe('old');
+  });
+
+  it("skips the active session's deck on another file, and finds nothing without a file", () => {
+    const decks = new Map([['s', deck('s', '/other.md')]]);
+    expect(pendingDeckForFile(decks, '/f.md', 's')).toBeNull();
+    expect(pendingDeckForFile(decks, null, 's')).toBeNull();
   });
 });

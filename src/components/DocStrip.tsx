@@ -246,6 +246,11 @@ export function DocStrip({
 
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
   const viewMenuRef = useRef<HTMLDivElement>(null);
+  const viewButtonRef = useRef<HTMLButtonElement>(null);
+  const viewMenuListRef = useRef<HTMLDivElement>(null);
+  // Which item takes the focus once the menu opens: the standard menu button,
+  // so the arrows work from the moment it opens.
+  const focusOnOpenRef = useRef<'first' | 'last' | null>(null);
 
   // A layout change, or the controls leaving with the last file, closes the
   // menu; left open, it would come back with the next file.
@@ -258,7 +263,62 @@ export function DocStrip({
   // Escape, which runs first, already counts an open menu as owning the key
   // and leaves the selection and any draft alone.
   const closeViewMenu = useCallback(() => setViewMenuOpen(false), []);
-  useDismiss(viewMenuOpen, viewMenuRef, closeViewMenu);
+  // Escape, Tab and choosing an item put the focus back on the View button.
+  const closeViewMenuToButton = useCallback(() => {
+    setViewMenuOpen(false);
+    viewButtonRef.current?.focus();
+  }, []);
+  useDismiss(viewMenuOpen, viewMenuRef, closeViewMenu, { onEscape: closeViewMenuToButton });
+
+  const viewMenuItems = () =>
+    Array.from(
+      viewMenuListRef.current?.querySelectorAll<HTMLButtonElement>('[role^="menuitem"]') ?? [],
+    ).filter((el) => !el.disabled);
+  const focusViewMenuItem = (which: 'first' | 'last') => {
+    const items = viewMenuItems();
+    (which === 'first' ? items[0] : items[items.length - 1])?.focus();
+  };
+  useLayoutEffect(() => {
+    const which = focusOnOpenRef.current;
+    if (!viewMenuOpen || !which) return;
+    focusOnOpenRef.current = null;
+    const items = Array.from(
+      viewMenuListRef.current?.querySelectorAll<HTMLButtonElement>('[role^="menuitem"]') ?? [],
+    ).filter((el) => !el.disabled);
+    (which === 'first' ? items[0] : items[items.length - 1])?.focus();
+  }, [viewMenuOpen]);
+  const openViewMenu = (which: 'first' | 'last') => {
+    if (viewMenuOpen) {
+      focusViewMenuItem(which);
+      return;
+    }
+    focusOnOpenRef.current = which;
+    setViewMenuOpen(true);
+  };
+  const onViewButtonKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    e.preventDefault();
+    openViewMenu(e.key === 'ArrowDown' ? 'first' : 'last');
+  };
+  const onViewMenuKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'Tab') {
+      // Not prevented: the focus moves on from the button, as from any
+      // closed menu button.
+      closeViewMenuToButton();
+      return;
+    }
+    const items = viewMenuItems();
+    if (items.length === 0) return;
+    const at = items.indexOf(document.activeElement as HTMLButtonElement);
+    let next: HTMLButtonElement;
+    if (e.key === 'ArrowDown') next = items[(at + 1) % items.length];
+    else if (e.key === 'ArrowUp') next = items[(at - 1 + items.length) % items.length];
+    else if (e.key === 'Home') next = items[0];
+    else if (e.key === 'End') next = items[items.length - 1];
+    else return;
+    e.preventDefault();
+    next.focus();
+  };
 
   const modLabel = getPrimaryModifierLabel();
   const isRaw = viewMode === 'raw';
@@ -322,7 +382,9 @@ export function DocStrip({
               ? 'text-content-secondary hover:text-content hover:bg-tint'
               : 'text-content-muted hover:text-content hover:bg-tint'
         }`}
-        onClick={() => setViewMenuOpen((open) => !open)}
+        ref={viewButtonRef}
+        onClick={() => (viewMenuOpen ? setViewMenuOpen(false) : openViewMenu('first'))}
+        onKeyDown={onViewButtonKeyDown}
         aria-label="View options"
         title={
           narrow
@@ -365,8 +427,10 @@ export function DocStrip({
       </button>
       {viewMenuOpen && (
         <div
+          ref={viewMenuListRef}
           role="menu"
           aria-label="View options"
+          onKeyDown={onViewMenuKeyDown}
           className="absolute right-0 top-full z-50 mt-1 w-56 rounded-lg border border-border bg-surface shadow-lg py-1"
         >
           {
@@ -378,7 +442,7 @@ export function DocStrip({
                 className={menuItemClass}
                 onClick={() => {
                   setView('rendered');
-                  setViewMenuOpen(false);
+                  closeViewMenuToButton();
                 }}
                 aria-label={renderedLabel}
                 title={renderedLabel}
@@ -394,7 +458,7 @@ export function DocStrip({
                 className={menuItemClass}
                 onClick={() => {
                   setView('raw');
-                  setViewMenuOpen(false);
+                  closeViewMenuToButton();
                 }}
                 aria-label={rawLabel}
                 title={rawLabel}
@@ -414,7 +478,7 @@ export function DocStrip({
             className={`${menuItemClass} relative`}
             onClick={() => {
               onDiffToggle();
-              setViewMenuOpen(false);
+              closeViewMenuToButton();
             }}
             aria-label={diffLabel}
             title={diffLabel}
@@ -430,7 +494,7 @@ export function DocStrip({
             className={menuItemClass}
             onClick={() => {
               onCopyDocument(true);
-              setViewMenuOpen(false);
+              closeViewMenuToButton();
             }}
             aria-label="Copy document without comment markers"
             title={copyLabel}

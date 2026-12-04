@@ -91,21 +91,30 @@ export function hasCompleteAnswer(c: MdComment): boolean {
   return !!v && !(verdictNeedsNote(v.verdict) && v.note.trim().length === 0);
 }
 
+/** The reply prefix a Decide now pick writes, which the MCP handler also reads. */
+export const DECIDED_REPLY_PREFIX = 'Decided:';
+
+export type DiscussTurn = 'agent' | 'reader' | 'decided';
+
 /**
  * Whose move it is on a sent "Ask before deciding" thread that is still open:
  * 'agent' while the reader's question (or last reply) waits for an answer,
  * 'reader' once the agent has answered and the decision is the reader's to
- * make. null for any other comment.
+ * make, 'decided' once the reader's last reply made the call ("Decided: ...")
+ * and the agent has yet to apply it. Counted from the last verdict reply, as
+ * `decisionVerdict` reads it. null for any other comment.
  */
-export function discussTurn(c: MdComment): 'agent' | 'reader' | null {
+export function discussTurn(c: MdComment): DiscussTurn | null {
   if (c.decided?.verdict !== 'discuss' || getEffectiveStatus(c) === 'resolved') return null;
   const replies = c.replies ?? [];
-  const at = replies.findIndex((r) => r.verdict);
+  const at = replies.findLastIndex((r) => r.verdict);
   // No verdict reply: a hand-edited thread, with no question to track.
   if (at < 0) return null;
   const after = replies.slice(at + 1);
   const last = after[after.length - 1];
-  return last && last.agent !== false ? 'reader' : 'agent';
+  if (!last) return 'agent';
+  if (last.agent !== false) return 'reader';
+  return last.text.trimStart().startsWith(DECIDED_REPLY_PREFIX) ? 'decided' : 'agent';
 }
 
 /** An ended marker with something worth copying: an answer, or a Discuss still waiting. */

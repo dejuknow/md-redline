@@ -886,11 +886,16 @@ question's `afterReplyId` (the ownership token), and sets `expectsReply` and
 `sessionId` on the marker. Only replies after that reply that are not the agent's
 answer it (a deleted question reply means no answer). One live question per thread
 across all sessions, checked under the file lock (409
-`that thread already has a pending question`). Every way such an ask ends (reply,
-release, End review, finish, abort, `/reply`, an `mdr_comment` reply) keeps the
+`that thread already has a pending question`). The agent's own `mdr_comment` reply on that
+thread does not answer it: only the reader does. Every way such an ask ends (reply,
+release, End review, finish, abort, `/reply`, a restore that closes it) keeps the
 thread and its replies and only drops `expectsReply` and puts back the `sessionId` the marker
 had before (dropping it when there was none), and only while the marker's `sessionId` and token
-still match the ask. The same release runs when the ask is answered through the inline-reply
+still match the ask. A question that reopened a resolved thread records the old status
+(`reopenedFrom`, persisted with the ask and with a restore's closed questions); ended with no
+reader reply after it, the thread is resolved again. The save that answers such a question
+returns the mtime of the save itself, not of the hand-back write after it, so an editor save
+queued on the old text gets a 409 rather than undoing the hand-back. The same release runs when the ask is answered through the inline-reply
 sweep, whether from `PUT /api/file` or the restore sweep. A failed registration
 removes the appended reply and restores the marker's previous flags and status.
 The inline-reply sweep also runs once right after registration and on restore, so
@@ -1269,7 +1274,11 @@ In order:
   on the item that changes the view, the current one checked), then the diff item (`menuitemcheckbox`, labeled "Show diff" /
   "Hide diff", titled the same, disabled with an explanatory title until a
   reference exists, with the change count) and Copy document (`copy-button`).
-  The diff pending pulse sits on the menu button. Copy from the menu shows a
+  The diff pending pulse sits on the menu button. It is a standard menu button:
+  opening it (click, Enter, Space, ArrowDown) focuses the first enabled item,
+  ArrowUp the last; ArrowUp/ArrowDown move with wrap, Home/End jump, disabled
+  items are skipped; Escape, Tab and choosing an item close it with the focus
+  back on the button (Escape through `useDismiss`'s opt-in `onEscape`). Copy from the menu shows a
   toast ("Copied the document without comment markers." or "Couldn't copy the
   document."), since the menu closes and takes the copy item's checkmark with it;
 - a wider gap, then the comments split button (`CommentsButton.tsx`, see
@@ -3495,7 +3504,9 @@ Between the comments button and Hand off, the tab strip (`DocStrip`'s `onCritiqu
 once there are comments. Its title says what a click does,
 shown whenever a file is active and no deck is open. It picks up what the file already has
 before asking for more (`critiqueButton` in `App.tsx`): a critique waiting for the reader on
-this file opens (tooltip `Open the critique waiting for you (N decisions)`), else the file's
+this file opens (from any open session on the file, the active session's first:
+`pendingDeckForFile` in `src/hooks/useFocusDeck.ts`, which Cmd+. and the palette's
+Critique: open use too, so a newer ordinary review on the file never hides an older deck) (tooltip `Open the critique waiting for you (N decisions)`), else the file's
 resumable cards open as a resumed deck (tooltip `Resume N decisions left for later`); either
 way a muted count (`data-triage-count`) follows the word. Only a file with neither copies the
 prompt, tooltip **Copies a prompt that has your agent critique this doc**. The command
@@ -3927,10 +3938,12 @@ document rather than as ordinary comment cards, one at a time
   `mdr_ask` on its `commentId`. A sent Ask before deciding that is still open says whose
   move it is instead of `Answered` (`discussTurn` in `src/lib/decisions.ts`): **Asked**
   (`data-discuss-turn="agent"`) until the agent replies after the reader's question, then
-  **Your call** (`data-discuss-turn="reader"`). While it is the reader's call, the selected card
+  **Your call** (`data-discuss-turn="reader"`), counted from the last verdict reply. Once the
+  reader's last reply starts `Decided:` it reads **Decided** (`data-discuss-turn="decided"`,
+  quiet, titled `You decided. <agent> applies it next.`). While it is the reader's call, the selected card
   shows **Decide now** (`data-decide-now`, a group of the record's `options`, the suggested one
   marked `· suggested`; each `data-decide-option="<i>"`): a click replies `Decided: <label>`,
-  which answers a waiting `mdr_ask` like any reply and makes it the agent's move again. `DecisionRailCard` only shows pending and
+  which answers a waiting `mdr_ask` like any reply and shows **Decided** until the agent replies. `DecisionRailCard` only shows pending and
   ended-unsent markers, plus legacy `decision.sentAt` markers as a read-only record.
 - The command palette's **Critique: open** / **Critique: leave** (only listed
   once a deck exists) and **Critique: review and send** (not listed while a
@@ -4045,7 +4058,9 @@ Send flushes the tab's save queue, then posts the complete answer map built from
 window's copy of the file (see `/decisions/send`); a note still being typed goes out with
 its verdict. While a send runs the whole deck is frozen (keys, rows, progress, Send, Back,
 Prev/Decide later/Next, note field), and a failure toasts `Couldn't send: <error>`, keeps the deck
-open and unfreezes it. A successful send toasts `"Sent N decisions, K left for later"`, closes
+open and unfreezes it. The send is marked as this window's own just before its request
+goes (and the mark cleared if it fails), because the server writes the file before it
+answers: that write raises no external-change toast. A successful send toasts `"Sent N decisions, K left for later"`, closes
 the deck if the sent deck is the one currently shown, and compacts the sent markers into
 ordinary threads (see `decided` in the comment format), which takes the pending deck off
 the banner. A sent decision then renders as a standard `ThreadCard` tagged `Decision`. Outside the deck a still-pending decision renders as a decision record wherever it
@@ -4090,6 +4105,8 @@ until no write of the file is pending (a write queued during the wait included),
 the copy without a word if the reader moved to another file or deck meanwhile, reads the
 markers again from the saved text, rechecks which are copyable and have their words,
 and writes `buildResumedDecisionsPrompt` (`src/lib/agent-prompts.ts`) to the clipboard.
+The clipboard write starts in the click, with those steps as its ready promise
+(`writeTextWhenReady`, as Hand off does), since WebKit refuses a write that starts later.
 It toasts `Copied N decisions. Paste them into your agent.` and shows `Copied N · <time>`
 on the summary, which stays open. A failed save or clipboard write toasts an error and
 copies nothing. Two refusals toast an error and copy nothing: `Couldn't copy: none of

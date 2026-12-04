@@ -53,6 +53,19 @@ describe('writeTextWhenReady', () => {
     expect(writeText).not.toHaveBeenCalled();
   });
 
+  it('reads text built during the wait once ready resolves true', async () => {
+    const ready = deferred();
+    let built = '';
+    const result = writeTextWhenReady(() => built, ready.promise);
+
+    expect(write).toHaveBeenCalledTimes(1);
+    built = 'built after the save';
+    ready.resolve(true);
+    expect(await result).toBe('copied');
+    const blob = await (write.mock.calls[0][0][0] as FakeClipboardItem).items['text/plain'];
+    expect(await blob.text()).toBe('built after the save');
+  });
+
   it('copies nothing and reports not-ready when ready resolves false', async () => {
     const ready = deferred();
     const result = writeTextWhenReady('the prompt', ready.promise);

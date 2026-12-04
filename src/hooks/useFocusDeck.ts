@@ -14,6 +14,23 @@ export interface PendingDeck {
   createdAt?: string;
 }
 
+/**
+ * The pending deck waiting on this file: the active session's when it has
+ * one here, else any other open session's deck on the file. A newer ordinary
+ * review on the file must not hide an older session's deck.
+ */
+export function pendingDeckForFile(
+  decks: ReadonlyMap<string, PendingDeck>,
+  filePath: string | null,
+  activeSessionId: string | null | undefined,
+): PendingDeck | null {
+  if (!filePath) return null;
+  const own = activeSessionId ? decks.get(activeSessionId) : undefined;
+  if (own?.filePath === filePath) return own;
+  for (const deck of decks.values()) if (deck.filePath === filePath) return deck;
+  return null;
+}
+
 export interface FocusDeck extends PendingDeck {
   kind?: 'live';
   agentName: string;
@@ -129,18 +146,22 @@ function sameDeck(a: PendingDeck | null, b: PendingDeck | null): boolean {
  * Send a deck: flush this window's saves, post the reader's answer map, and on
  * a 409 `retry` (the file did not match yet) flush again and resend the same
  * map once, flagged so the server knows a second mismatch is final.
+ * `onRequest` runs just before each request: the server writes the file, and
+ * the watcher reports it, before the response arrives.
  */
 export async function postDeck(args: {
   sessionId: string;
   askId: string;
   expected: ExpectedAnswer[];
   flush: () => Promise<FlushResult>;
+  onRequest?: () => void;
 }): Promise<SendResult> {
-  const { sessionId, askId, expected, flush } = args;
+  const { sessionId, askId, expected, flush, onRequest } = args;
   try {
     for (let attempt = 0; attempt < 2; attempt++) {
       const flushed = await flush();
       if (!flushed.ok) return { ok: false, error: flushed.error };
+      onRequest?.();
       const res = await fetch(`/api/review-sessions/${sessionId}/decisions/send`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -233,9 +254,19 @@ export function useFocusDeck(args: {
 
   /** Send this deck's answer map under its own askId. */
   const send = useCallback(
-    async (expected: ExpectedAnswer[], flush: () => Promise<FlushResult>): Promise<SendResult> => {
+    async (
+      expected: ExpectedAnswer[],
+      flush: () => Promise<FlushResult>,
+      onRequest?: () => void,
+    ): Promise<SendResult> => {
       if (!pending) return { ok: false, error: 'that deck is no longer pending' };
-      return postDeck({ sessionId: pending.sessionId, askId: pending.askId, expected, flush });
+      return postDeck({
+        sessionId: pending.sessionId,
+        askId: pending.askId,
+        expected,
+        flush,
+        onRequest,
+      });
     },
     [pending],
   );

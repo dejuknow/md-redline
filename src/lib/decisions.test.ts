@@ -245,9 +245,27 @@ describe('discussTurn', () => {
   const reader = { id: 'r3', text: 'Decided: A', author: 'U', timestamp: 't', agent: false };
 
   it("is the agent's until it answers, then the reader's, then the agent's again", () => {
+    const followUp = { ...reader, text: 'And the cost?' };
     expect(discussTurn(sent([question]))).toBe('agent');
     expect(discussTurn(sent([question, answer]))).toBe('reader');
-    expect(discussTurn(sent([question, answer, reader]))).toBe('agent');
+    expect(discussTurn(sent([question, answer, followUp]))).toBe('agent');
+  });
+
+  it("is 'decided' once the reader's last reply makes the call", () => {
+    expect(discussTurn(sent([question, answer, reader]))).toBe('decided');
+    // An agent reply after it hands the move back to the reader.
+    expect(discussTurn(sent([question, answer, reader, { ...answer, id: 'r4' }]))).toBe('reader');
+    // Only a reader reply makes the call.
+    expect(discussTurn(sent([question, answer, { ...reader, agent: undefined }]))).toBe('reader');
+  });
+
+  it('starts from the last verdict reply', () => {
+    const again = { ...question, id: 'r5', text: 'Before deciding: and now?' };
+    expect(discussTurn(sent([question, answer, again]))).toBe('agent');
+    expect(discussTurn(sent([question, answer, again, { ...answer, id: 'r6' }]))).toBe('reader');
+    // A later verdict reply is a new question, not a reply after the first one.
+    const reasked = { ...question, id: 'r7', text: 'Decided: not yet, why A?' };
+    expect(discussTurn(sent([question, answer, reasked]))).toBe('agent');
   });
 
   it('is null once resolved, for other verdicts, and without a verdict reply', () => {

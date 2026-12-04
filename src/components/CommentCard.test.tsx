@@ -1216,16 +1216,33 @@ describe('CommentCard sent Ask before deciding', () => {
     expect(document.querySelector('[data-decide-now]')).toBeNull();
   });
 
-  it('goes back to Asked after the reader replies', () => {
+  it('goes back to Asked after the reader replies with another question', () => {
     const replied: MdComment = {
+      ...answered,
+      replies: [
+        ...answered.replies!,
+        { id: 'r3', text: 'What about cost?', author: 'Dennis', timestamp: 't3', agent: false },
+      ],
+    };
+    renderCard({ comment: replied, isActive: true });
+    expect(screen.getByText('Asked')).toBeTruthy();
+    expect(document.querySelector('[data-decide-now]')).toBeNull();
+  });
+
+  it('says Decided, not Asked, once the reader picked an option', () => {
+    const decidedNow: MdComment = {
       ...answered,
       replies: [
         ...answered.replies!,
         { id: 'r3', text: 'Decided: Daily', author: 'Dennis', timestamp: 't3', agent: false },
       ],
     };
-    renderCard({ comment: replied, isActive: true });
-    expect(screen.getByText('Asked')).toBeTruthy();
+    renderCard({ comment: decidedNow, answered: true, isActive: true });
+    const badge = screen.getByText('Decided');
+    expect(badge.getAttribute('data-discuss-turn')).toBe('decided');
+    expect(badge.getAttribute('title')).toBe('You decided. Claude applies it next.');
+    expect(screen.queryByText('Asked')).toBeNull();
+    expect(screen.queryByText('Answered')).toBeNull();
     expect(document.querySelector('[data-decide-now]')).toBeNull();
   });
 });

@@ -290,8 +290,8 @@ test.describe('Focus', () => {
     const followUp = await followUpWait;
     expect(followUp.status()).toBe(200);
     expect(JSON.stringify(await followUp.json())).toContain('Decided: Required');
-    // The pick is a reply: the agent's move again.
-    await expect(card.locator('[data-discuss-turn="agent"]')).toHaveText('Asked');
+    // The pick is a reply that settles it: the agent applies it next.
+    await expect(card.locator('[data-discuss-turn="decided"]')).toHaveText('Decided');
     await expect(card.getByRole('group', { name: 'Decide now' })).toHaveCount(0);
   });
 

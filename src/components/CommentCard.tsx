@@ -17,7 +17,7 @@ import type { CardEditorTarget } from '../hooks/useCardDrafts';
 import type { CommentCardEditorState } from '../lib/comment-editor-state';
 import { isTextClamped } from '../lib/text-clamp';
 import { timeAgo } from '../lib/time-ago';
-import { discussTurn } from '../lib/decisions';
+import { DECIDED_REPLY_PREFIX, discussTurn } from '../lib/decisions';
 import { ActionButton } from './ActionButton';
 import { LinkifiedText } from './LinkifiedText';
 
@@ -562,6 +562,14 @@ export const CommentCard = memo(function CommentCard({
             >
               Your call
             </span>
+          ) : turn === 'decided' ? (
+            <span
+              data-discuss-turn="decided"
+              className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full whitespace-nowrap ${QUIET_BADGE}`}
+              title={`You decided. ${comment.author} applies it next.`}
+            >
+              Decided
+            </span>
           ) : turn === 'agent' ? (
             <span
               data-discuss-turn="agent"
@@ -918,7 +926,7 @@ export const CommentCard = memo(function CommentCard({
                 key={i}
                 type="button"
                 data-decide-option={i}
-                onClick={() => onReply(comment.id, `Decided: ${label}`)}
+                onClick={() => onReply(comment.id, `${DECIDED_REPLY_PREFIX} ${label}`)}
                 className="rounded-md bg-surface-secondary px-2 py-1 text-left text-xs text-content hover:bg-tint focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-ring"
               >
                 {label}

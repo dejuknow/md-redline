@@ -177,6 +177,86 @@ describe('DocStrip', () => {
     }
   });
 
+  describe('View menu keyboard', () => {
+    const viewBtn = () => screen.getByRole('button', { name: 'View options' });
+    const items = () =>
+      Array.from(
+        screen.getByRole('menu').querySelectorAll<HTMLButtonElement>('[role^="menuitem"]'),
+      ).filter((el) => !el.disabled);
+
+    it('opening by click focuses the first item; arrows move with wrap; Home and End jump', () => {
+      renderStrip();
+      fireEvent.click(viewBtn());
+      const all = items();
+      expect(all.map((el) => el.getAttribute('aria-label'))).toEqual([
+        'Rendered view',
+        'View raw markdown',
+        'Show diff',
+        'Copy document without comment markers',
+      ]);
+      expect(document.activeElement).toBe(all[0]);
+      const menu = screen.getByRole('menu');
+      fireEvent.keyDown(menu, { key: 'ArrowDown' });
+      expect(document.activeElement).toBe(all[1]);
+      fireEvent.keyDown(menu, { key: 'ArrowUp' });
+      fireEvent.keyDown(menu, { key: 'ArrowUp' });
+      expect(document.activeElement).toBe(all[3]);
+      fireEvent.keyDown(menu, { key: 'ArrowDown' });
+      expect(document.activeElement).toBe(all[0]);
+      fireEvent.keyDown(menu, { key: 'End' });
+      expect(document.activeElement).toBe(all[3]);
+      fireEvent.keyDown(menu, { key: 'Home' });
+      expect(document.activeElement).toBe(all[0]);
+    });
+
+    it('skips a disabled item', () => {
+      renderStrip({ hasDiffSnapshot: false });
+      fireEvent.click(viewBtn());
+      const menu = screen.getByRole('menu');
+      fireEvent.keyDown(menu, { key: 'ArrowDown' });
+      fireEvent.keyDown(menu, { key: 'ArrowDown' });
+      expect(document.activeElement?.getAttribute('aria-label')).toBe(
+        'Copy document without comment markers',
+      );
+    });
+
+    it('ArrowDown on the button opens on the first item, ArrowUp on the last', () => {
+      renderStrip();
+      fireEvent.keyDown(viewBtn(), { key: 'ArrowDown' });
+      expect(document.activeElement).toBe(items()[0]);
+      fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+      fireEvent.keyDown(viewBtn(), { key: 'ArrowUp' });
+      const all = items();
+      expect(document.activeElement).toBe(all[all.length - 1]);
+    });
+
+    it('Escape closes and focuses the button', () => {
+      renderStrip();
+      fireEvent.click(viewBtn());
+      fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+      expect(screen.queryByRole('menu')).toBeNull();
+      expect(document.activeElement).toBe(viewBtn());
+    });
+
+    it('choosing an item closes the menu and focuses the button', () => {
+      const onViewModeChange = vi.fn();
+      renderStrip({ onViewModeChange });
+      fireEvent.click(viewBtn());
+      fireEvent.click(items()[1]);
+      expect(onViewModeChange).toHaveBeenCalledWith('raw');
+      expect(screen.queryByRole('menu')).toBeNull();
+      expect(document.activeElement).toBe(viewBtn());
+    });
+
+    it('Tab closes the menu, leaving focus on the button to move on from', () => {
+      renderStrip();
+      fireEvent.click(viewBtn());
+      fireEvent.keyDown(screen.getByRole('menu'), { key: 'Tab' });
+      expect(screen.queryByRole('menu')).toBeNull();
+      expect(document.activeElement).toBe(viewBtn());
+    });
+  });
+
   it('closes the View menu when focus moves outside it, as when the palette opens', () => {
     measuredWidth = 599;
     renderStrip();

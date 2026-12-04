@@ -135,11 +135,13 @@ import {
   resolveSelectionMarkdown,
 } from './lib/copy-as-markdown';
 import { getParentDir, getPathBasename } from './lib/path-utils';
+import { writeTextWhenReady } from './lib/clipboard';
 import { buildResumedDecisionsPrompt, buildTriagePrompt } from './lib/agent-prompts';
 import { useReviewSession, findActiveSessionForFile } from './hooks/useReviewSession';
 import { useOpenAddedReviewFiles } from './hooks/useOpenAddedReviewFiles';
 import {
   deckExpected,
+  pendingDeckForFile,
   useFocusDeck,
   usePendingDecks,
   type AnyDeck,
@@ -2454,10 +2456,14 @@ export default function App() {
   const shownAskIdRef = useRef<string | null>(null);
   shownAskIdRef.current = shownDeck?.askId ?? null;
 
-  // Whether the active file's own session has a deck here: what Cmd+. and the
-  // palette open.
-  const activeDeckAvailable =
-    !!activeSession && pendingDecks.get(activeSession.id)?.filePath === activeFilePath;
+  // The deck waiting on the active file, from any open session on it (the
+  // active session's first): what the Critique button, Cmd+. and the palette
+  // open. A newer ordinary review on the file must not hide an older deck.
+  const activeFileDeck = useMemo(
+    () => pendingDeckForFile(pendingDecks, activeFilePath, activeSession?.id),
+    [pendingDecks, activeFilePath, activeSession?.id],
+  );
+  const activeDeckAvailable = activeFileDeck !== null;
   const focusDeckAvailable = focusDeckOpen || activeDeckAvailable;
 
   // Leave the deck view when the deck is gone (sent from another window, its
@@ -2567,13 +2573,12 @@ export default function App() {
     [comments, liveDeckIds],
   );
   const critiqueButton = useMemo(() => {
-    if (activeDeckAvailable && activeSession) {
-      const deck = pendingDecks.get(activeSession.id);
-      const n = deck?.ids.length ?? 0;
+    if (activeFileDeck) {
+      const n = activeFileDeck.ids.length;
       return {
         title: `Open the critique waiting for you (${n} decision${n === 1 ? '' : 's'})`,
         count: n,
-        run: () => requestEnterFocusDeck(activeSession.id),
+        run: () => requestEnterFocusDeck(activeFileDeck.sessionId),
       };
     }
     if (activeFilePath && resumeStartId !== undefined) {
@@ -2585,9 +2590,7 @@ export default function App() {
     }
     return { title: undefined, count: undefined, run: handleTriage };
   }, [
-    activeDeckAvailable,
-    activeSession,
-    pendingDecks,
+    activeFileDeck,
     requestEnterFocusDeck,
     activeFilePath,
     resumeStartId,
@@ -2605,15 +2608,14 @@ export default function App() {
       focusNoteCommitRef.current?.();
       exitFocusDeck();
     } else if (focusMode) exitFocusMode();
-    else if (activeDeckAvailable && activeSession) requestEnterFocusDeck(activeSession.id);
+    else if (activeFileDeck) requestEnterFocusDeck(activeFileDeck.sessionId);
     else enterFocusMode();
   }, [
     focusDeckOpen,
     exitFocusDeck,
     focusMode,
     exitFocusMode,
-    activeDeckAvailable,
-    activeSession,
+    activeFileDeck,
     requestEnterFocusDeck,
     enterFocusMode,
   ]);
@@ -2705,8 +2707,21 @@ export default function App() {
     const expected = buildDeckExpected(focusDeck);
     setSendingAskId(askId);
     try {
-      const r = await sendFocusDeck(expected, () => flushSaves(filePath));
-      if (!r.ok) refreshDecksAfterFailedSend();
+      // Marked as this window's own send before the request goes: the server
+      // writes the file before it answers, and that write must not raise the
+      // external-change toast next to "Sent N decisions". A failed send
+      // clears the mark.
+      const r = await sendFocusDeck(
+        expected,
+        () => flushSaves(filePath),
+        () => {
+          deckSentAtRef.current = Date.now();
+        },
+      );
+      if (!r.ok) {
+        deckSentAtRef.current = 0;
+        refreshDecksAfterFailedSend();
+      }
       return r;
     } finally {
       setSendingAskId((prev) => (prev === askId ? null : prev));
@@ -2720,52 +2735,62 @@ export default function App() {
   // meanwhile. The markers are then read again from the saved text, so what
   // is copied is what the agent will find on disk. Nothing is written: a copy
   // is not a delivery.
+  // The clipboard write starts in the click itself, with the save and the
+  // prompt build as its ready promise: WebKit (the desktop app) refuses a
+  // write that begins after an await, outside the click's own task.
   const handleCopyResumed = useCallback(async (): Promise<number | null> => {
     if (!shownDeck || shownDeck.kind !== 'resumed') return null;
     const { filePath, askId } = shownDeck;
     const memberIds = [...shownDeck.ids];
     focusNoteCommitRef.current?.();
-    do {
-      if (!(await ensureSaved([filePath]))) return null;
-    } while (getSaveState(filePath) === 'saving');
-    if (activeFilePathRef.current !== filePath || shownAskIdRef.current !== askId) return null;
+    let prompt = '';
+    let n = 0;
+    const ready = (async (): Promise<boolean> => {
+      do {
+        if (!(await ensureSaved([filePath]))) return false;
+      } while (getSaveState(filePath) === 'saving');
+      if (activeFilePathRef.current !== filePath || shownAskIdRef.current !== askId) return false;
 
-    let markers: MdComment[];
-    try {
-      markers = parseComments(rawMarkdownRef.current ?? '').comments;
-    } catch {
-      showToast("Couldn't copy: the file's comments could not be read.", 'error');
-      return null;
-    }
-    const byId = new Map(markers.map((c) => [c.id, c]));
-    const decisions = memberIds
-      .map((id) => byId.get(id))
-      .filter(
-        (c): c is MdComment & { decision: DecisionSpec } =>
-          !!c && isDecision(c) && isCopyable(c, liveDeckIdsRef.current),
-      );
-    if (decisions.length === 0) {
-      showToast("Couldn't copy: none of these decisions is ready to copy any more.", 'error');
-      return null;
-    }
-    const wordless = decisions.filter((c) => {
-      const v = decisionVerdict(c);
-      return !!v && verdictNeedsNote(v.verdict) && v.note.trim().length === 0;
-    }).length;
-    if (wordless > 0) {
-      showToast(
-        `Couldn't copy: ${wordless === 1 ? '1 answer needs' : `${wordless} answers need`} your words.`,
-        'error',
-      );
-      return null;
-    }
-    try {
-      await navigator.clipboard.writeText(buildResumedDecisionsPrompt({ filePath, decisions }));
-    } catch {
+      let markers: MdComment[];
+      try {
+        markers = parseComments(rawMarkdownRef.current ?? '').comments;
+      } catch {
+        showToast("Couldn't copy: the file's comments could not be read.", 'error');
+        return false;
+      }
+      const byId = new Map(markers.map((c) => [c.id, c]));
+      const decisions = memberIds
+        .map((id) => byId.get(id))
+        .filter(
+          (c): c is MdComment & { decision: DecisionSpec } =>
+            !!c && isDecision(c) && isCopyable(c, liveDeckIdsRef.current),
+        );
+      if (decisions.length === 0) {
+        showToast("Couldn't copy: none of these decisions is ready to copy any more.", 'error');
+        return false;
+      }
+      const wordless = decisions.filter((c) => {
+        const v = decisionVerdict(c);
+        return !!v && verdictNeedsNote(v.verdict) && v.note.trim().length === 0;
+      }).length;
+      if (wordless > 0) {
+        showToast(
+          `Couldn't copy: ${wordless === 1 ? '1 answer needs' : `${wordless} answers need`} your words.`,
+          'error',
+        );
+        return false;
+      }
+      prompt = buildResumedDecisionsPrompt({ filePath, decisions });
+      n = decisions.length;
+      return true;
+    })();
+    const result = await writeTextWhenReady(() => prompt, ready);
+    // Not ready: dropped without a word, or its own toast already said why.
+    if (result === 'not-ready') return null;
+    if (result === 'failed') {
       showToast("Couldn't copy to clipboard. Needs https:// or localhost.", 'error');
       return null;
     }
-    const n = decisions.length;
     showToast(`Copied ${n} decision${n === 1 ? '' : 's'}. Paste them into your agent.`, 'success');
     return n;
   }, [shownDeck, ensureSaved, getSaveState, activeFilePathRef, rawMarkdownRef, showToast]);
@@ -5535,7 +5560,7 @@ export default function App() {
                 if (focusDeckOpen) {
                   focusNoteCommitRef.current?.();
                   exitFocusDeck();
-                } else if (activeSession) requestEnterFocusDeck(activeSession.id);
+                } else if (activeFileDeck) requestEnterFocusDeck(activeFileDeck.sessionId);
               },
             },
             // A resumed deck is never sent: this reaches a live deck only.
@@ -5549,7 +5574,7 @@ export default function App() {
                       // The deck on screen, else the one being opened (its ask may
                       // still be loading), else the active file's own.
                       const sessionId =
-                        shownLiveDeck?.sessionId ?? focusSessionId ?? activeSession?.id;
+                        shownLiveDeck?.sessionId ?? focusSessionId ?? activeFileDeck?.sessionId;
                       if (sessionId) requestReviewAndSend(sessionId);
                     },
                   },
@@ -5682,7 +5707,7 @@ export default function App() {
     focusDeckOpen,
     requestEnterFocusDeck,
     exitFocusDeck,
-    activeSession,
+    activeFileDeck,
     shownLiveDeck?.sessionId,
     shownDeck?.kind,
     activeDeckAvailable,
