@@ -1,5 +1,6 @@
 import { randomUUID } from 'crypto';
 import { buildAddressCommentsPrompt } from '../src/lib/agent-prompts';
+import type { CommentStatus } from '../src/types';
 
 /**
  * How long we keep a session alive without a heartbeat before assuming the
@@ -87,6 +88,18 @@ export interface AskQuestion {
    * ask ends without an answer. Absent when the marker had none.
    */
   prevSessionId?: string;
+  /**
+   * Set when the question reopened a resolved thread: the marker's `status`
+   * and `resolved` before that, put back when the ask ends with no reader
+   * reply after the question. A thread the reader answered stays open.
+   */
+  reopenedFrom?: ReopenedFrom;
+}
+
+/** A thread's resolution fields from before a question reopened it. */
+export interface ReopenedFrom {
+  status?: CommentStatus;
+  resolved?: boolean;
 }
 
 /**
@@ -170,7 +183,7 @@ export type AskResult =
  * What a deck send commits to, stored on the ask (and saved) before the file
  * is written, so a restart between the write and the settle replays exactly
  * this result. `sentCommentIds` and `sentReplyIds` are what the send marks as
- * sent for the carried comments (see markSent).
+ * sent for the carried comments (see recordSent).
  */
 export interface SendRecord {
   result: DecidedResult;
@@ -220,12 +233,6 @@ export interface AskReservation {
    * here until commit or release, so the deck cannot be torn down halfway.
    */
   beginWrite(): boolean;
-  /**
-   * Name the markers this reservation is about to write, so a concurrent
-   * post on the same file does not take them for an ended deck while their
-   * ask is not registered yet. Call before the write.
-   */
-  declareMarkers(commentIds: string[]): void;
   /** Turn the reservation into the pending ask, then run any deferred close. */
   commit(questions: AskQuestion[], kind: AskKind): { askId: string };
   /** Free the slot (idempotent), then run any deferred close. */
@@ -237,7 +244,6 @@ interface ReservationState {
   createdAt: string;
   ended: boolean;
   releaseHold: (() => void) | null;
-  markerIds: Set<string>;
 }
 
 interface InternalPendingAsk extends PendingAsk {
@@ -261,11 +267,16 @@ interface InternalPendingAsk extends PendingAsk {
 
 export type SessionOrigin = 'user' | 'agent';
 
-/** A question marker whose ask a restore closed as file_untrusted (#273). */
-export interface ClosedQuestion {
-  commentId: string;
-  filePath: string;
-}
+/**
+ * A question marker whose ask a restore closed as file_untrusted (#273). A
+ * question asked on an existing thread also keeps what its release needs to
+ * hand the thread back (see AskQuestion); records saved before these fields
+ * existed have none and are released as plain questions.
+ */
+export type ClosedQuestion = Pick<
+  AskQuestion,
+  'commentId' | 'filePath' | 'afterReplyId' | 'prevSessionId' | 'reopenedFrom'
+>;
 
 export interface ReviewSession {
   id: string;
@@ -656,11 +667,6 @@ export class ReviewSessionStore {
   getSession(id: string): ReviewSession | undefined {
     const s = this.sessions.get(id);
     return s ? this.toPublic(s) : undefined;
-  }
-
-  /** True when this store knows the session in any state, terminal included. */
-  knowsSession(id: string): boolean {
-    return this.sessions.has(id);
   }
 
   listOpenSessions(): ReviewSession[] {
@@ -1341,7 +1347,6 @@ export class ReviewSessionStore {
       createdAt: new Date().toISOString(),
       ended: false,
       releaseHold: null,
-      markerIds: new Set(),
     };
     this.reservations.set(sessionId, state);
     const live = () => !state.ended && this.reservations.get(sessionId) === state;
@@ -1362,9 +1367,6 @@ export class ReviewSessionStore {
         if (this.sessions.get(sessionId)?.status !== 'open') return false;
         if (!state.releaseHold) state.releaseHold = this.holdClose(sessionId);
         return state.releaseHold !== null;
-      },
-      declareMarkers: (ids) => {
-        if (live()) for (const id of ids) state.markerIds.add(id);
       },
       commit: (questions, kind) => {
         if (!live()) throw new Error('ask reservation is no longer held');
@@ -1456,14 +1458,9 @@ export class ReviewSessionStore {
     };
   }
 
-  /** The reason of the close waiting on a hold, if one was deferred. */
+  /** Test seam: the reason of the close waiting on a hold, if one was deferred. */
   getDeferredClose(sessionId: string): NonNullable<SessionTerminalReason> | null {
     return this.closeHolds.get(sessionId)?.queued?.reason ?? null;
-  }
-
-  /** True while a hold keeps this session's closes from running. */
-  isCloseHeld(sessionId: string): boolean {
-    return (this.closeHolds.get(sessionId)?.holds ?? 0) > 0;
   }
 
   /**
@@ -1493,23 +1490,6 @@ export class ReviewSessionStore {
     // replay and may be dropped, so a real close that follows it takes its place.
     if (!entry.queued || entry.queued.reason === 'agent_silent') entry.queued = { reason, run };
     return true;
-  }
-
-  /**
-   * Question ids that belong to a live ask or to a deck being written: every
-   * pending ask across all sessions plus the markers declared by reservations
-   * still in progress. A decision marker outside this set belongs to no live
-   * deck.
-   */
-  liveAskCommentIds(): Set<string> {
-    const ids = new Set<string>();
-    for (const ask of this.pendingAsks.values()) {
-      for (const q of ask.questions) ids.add(q.commentId);
-    }
-    for (const r of this.reservations.values()) {
-      for (const id of r.markerIds) ids.add(id);
-    }
-    return ids;
   }
 
   /**
@@ -1689,8 +1669,8 @@ export class ReviewSessionStore {
   }
 
   /**
-   * Record comments (and reader replies, by replyKey) as sent, so the
-   * ordinary Send stops offering what a deck already carried.
+   * Test seam: record comments (and reader replies, by replyKey) as sent, so
+   * a test can set up what an earlier Send carried.
    */
   markSent(sessionId: string, commentIds: string[], replyKeys: string[]): void {
     const s = this.sessions.get(sessionId);
@@ -1911,9 +1891,13 @@ export class ReviewSessionStore {
       if (s.status === 'open') {
         if (s.lastHeartbeatAt.getTime() < heartbeatCutoff) {
           if (
-            this.deferClose(id, 'browser_disconnected', () =>
-              this.abort(id, 'browser_disconnected'),
-            )
+            this.deferClose(id, 'browser_disconnected', () => {
+              // The tab may have come back while the close was held.
+              const current = this.sessions.get(id);
+              if (current && current.lastHeartbeatAt.getTime() >= Date.now() - HEARTBEAT_TIMEOUT_MS)
+                return;
+              this.abort(id, 'browser_disconnected');
+            })
           )
             continue;
           const aborted = this.abortAsks(id, 'browser_disconnected');
@@ -2292,7 +2276,13 @@ export class ReviewSessionStore {
       const session = this.sessions.get(ask.sessionId);
       for (const q of ask.questions) {
         if (session && !session.closedQuestions.some((c) => c.commentId === q.commentId)) {
-          session.closedQuestions.push({ commentId: q.commentId, filePath: q.filePath });
+          session.closedQuestions.push({
+            commentId: q.commentId,
+            filePath: q.filePath,
+            ...(q.afterReplyId !== undefined ? { afterReplyId: q.afterReplyId } : {}),
+            ...(q.prevSessionId !== undefined ? { prevSessionId: q.prevSessionId } : {}),
+            ...(q.reopenedFrom !== undefined ? { reopenedFrom: { ...q.reopenedFrom } } : {}),
+          });
         }
       }
       this.rememberSettledAsk(ask.askId, ask.sessionId, {

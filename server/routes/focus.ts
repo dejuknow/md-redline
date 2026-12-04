@@ -354,7 +354,6 @@ export function registerFocusRoutes(
           }
           // The last check before the write: a close that won until now wins,
           // and nothing is written. From here a close waits for the commit.
-          reservation.declareMarkers(inserted);
           if (!reservation.beginWrite()) {
             closedFirst = true;
             return null;

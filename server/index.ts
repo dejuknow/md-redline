@@ -625,42 +625,6 @@ export function createAppFull(options: CreateAppOptions = {}) {
     releaseMarkers(asks);
   });
 
-  /** Clear expectsReply on these question markers, keeping the markers.
-   * Best-effort per file: a failure, a refused path included, is logged. */
-  async function clearAskFlagsOnDisk(
-    questions: ReadonlyArray<{ filePath: string; commentId: string }>,
-  ): Promise<void> {
-    const byFile = new Map<string, string[]>();
-    for (const q of questions) {
-      const ids = byFile.get(q.filePath) ?? [];
-      ids.push(q.commentId);
-      byFile.set(q.filePath, ids);
-    }
-    await Promise.all(
-      Array.from(byFile, async ([filePath, commentIds]) => {
-        try {
-          const real = await checkSessionFile(filePath);
-          const targetIds = new Set(commentIds);
-          const result = await withFileLock(real, async () => {
-            const original = await fsPromises.readFile(real, 'utf8');
-            const updated = transformCommentMarkers(original, (c) => {
-              if (!c?.id || !targetIds.has(c.id)) return { type: 'keep' };
-              if (!c.expectsReply) return { type: 'keep' };
-              const next = { ...c };
-              delete next.expectsReply;
-              return { type: 'replace', comment: next };
-            });
-            if (updated !== original) await atomicWriteFile(real, updated);
-            return { original, updated };
-          });
-          if (result.updated !== result.original) notifyFileChanged(filePath);
-        } catch (err) {
-          console.warn(`[review-session] clear expectsReply failed for ${filePath}:`, err);
-        }
-      }),
-    );
-  }
-
   /**
    * Take the pending flags off the markers of the given asks, leaving the
    * markers (and any replies or verdicts on them) in place. Used by both
@@ -1158,6 +1122,10 @@ export function createAppFull(options: CreateAppOptions = {}) {
           knownContent: new Map([[resolved, body.content]]),
           requireComplete: true,
         });
+        // The hand-back can rewrite the file just saved. The answer keeps the
+        // mtime of this save on purpose: the editor's text lacks the
+        // hand-back, so a save queued behind this one must get a conflict,
+        // not overwrite it. The change broadcast brings the editor up to date.
         await releaseAskMarkers(
           { reviewSessions, transformFile, notifyFileChanged },
           delivered.map(endedQuestionsOf),
@@ -1975,11 +1943,12 @@ export function createAppFull(options: CreateAppOptions = {}) {
     // refused files are left alone.
     // Questions an earlier restore closed whose files are trusted again (#273)
     // get the same cleanup, so their flags go even if nobody opens the file.
-    // The closed asks themselves go through releaseAskMarkers, so a question
-    // asked on an existing thread also gives the thread back to its owner.
+    // Both go through releaseAskMarkers, so a question asked on an existing
+    // thread also gives the thread back to its owner.
+    const markerDeps = { reviewSessions, transformFile, notifyFileChanged };
     const markersCleared = Promise.all([
       releaseAskMarkers(
-        { reviewSessions, transformFile, notifyFileChanged },
+        markerDeps,
         untrustedAsks
           .map((ask) => ({
             ...ask,
@@ -1987,10 +1956,14 @@ export function createAppFull(options: CreateAppOptions = {}) {
           }))
           .filter((ask) => ask.questions.length > 0),
       ),
-      clearAskFlagsOnDisk(
+      releaseAskMarkers(
+        markerDeps,
         state.sessions
-          .flatMap((s) => s.closedQuestions ?? [])
-          .filter((q) => !refused.has(q.filePath)),
+          .map((s) => ({
+            sessionId: s.id,
+            questions: (s.closedQuestions ?? []).filter((q) => !refused.has(q.filePath)),
+          }))
+          .filter((closed) => closed.questions.length > 0),
       ),
     ]).then(() => undefined);
     return { markersCleared };

@@ -2044,15 +2044,6 @@ describe('ask reservations and close deferral', () => {
     expect(store.getSession(s.id)?.status).toBe('aborted');
   });
 
-  it('declared markers count as live until the reservation ends', () => {
-    const s = agentSession();
-    const r = store.reserveAsk(s.id)!;
-    r.declareMarkers(['m1']);
-    expect(store.liveAskCommentIds().has('m1')).toBe(true);
-    r.release();
-    expect(store.liveAskCommentIds().has('m1')).toBe(false);
-  });
-
   it('createdAt survives a persistence round trip, and an old ask gets the restore time', () => {
     const s = agentSession();
     store.addAsk(s.id, [q], 'focus');
@@ -2173,6 +2164,22 @@ describe('sending a deck', () => {
     await expect(waiter).resolves.toMatchObject({ status: 'decided' });
     expect(store.getSession(s.id)?.status).toBe('aborted');
     expect(store.getTerminalReason(s.id)).toBe('browser_disconnected');
+  });
+
+  it('a deferred heartbeat-expiry close is dropped when heartbeats resumed during the hold', async () => {
+    vi.useFakeTimers();
+    const { s, askId, waiter } = deck();
+    store.beginSend(s.id, askId);
+    vi.advanceTimersByTime(31 * 60_000);
+    store.startSweep(1000);
+    vi.advanceTimersByTime(1000);
+    expect(store.getDeferredClose(s.id)).toBe('browser_disconnected');
+    // The tab came back while the send held the close.
+    store.heartbeat(s.id);
+    store.recordSendResult(askId, record());
+    store.settleSend(askId);
+    await expect(waiter).resolves.toMatchObject({ status: 'decided' });
+    expect(store.getSession(s.id)?.status).toBe('open');
   });
 
   it('cancelSend returns the ask to pending, then runs a deferred close as no_reply', async () => {

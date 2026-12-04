@@ -5,6 +5,7 @@ import { isMarkdownExtension } from '../../src/lib/markdown-path';
 import type {
   AskQuestion,
   PendingAsk,
+  ReopenedFrom,
   ReviewSessionStore,
   SessionOrigin,
 } from '../review-sessions';
@@ -62,7 +63,10 @@ export interface DeliveredAsk {
 }
 
 /** The replies on a marker that can answer this question. */
-function answerReplies(marker: MdComment | undefined, q: AskQuestion): MdComment['replies'] {
+function answerReplies(
+  marker: MdComment | undefined,
+  q: Pick<AskQuestion, 'afterReplyId'>,
+): MdComment['replies'] {
   const replies = marker?.replies ?? [];
   if (q.afterReplyId === undefined) return replies;
   const at = replies.findIndex((r) => r.id === q.afterReplyId);
@@ -74,6 +78,12 @@ function answerReplies(marker: MdComment | undefined, q: AskQuestion): MdComment
 export function isFollowUp(q: AskQuestion): boolean {
   return q.afterReplyId !== undefined;
 }
+
+/** What releasing a question's marker reads from it. */
+export type ReleasableQuestion = Pick<
+  AskQuestion,
+  'commentId' | 'filePath' | 'afterReplyId' | 'prevSessionId' | 'reopenedFrom'
+>;
 
 /** The questions of a delivered ask whose markers still need closing. */
 export const endedQuestionsOf = (d: DeliveredAsk) => ({
@@ -93,13 +103,20 @@ export interface AskMarkerDeps {
  * question asked on an existing thread loses `expectsReply` and `sessionId`,
  * and only while the marker is still this ask's: its `sessionId` is the ask's
  * session, the question reply (the token) is still on it, and no live ask has
- * taken the thread since. Best-effort per file; failures are logged.
+ * taken the thread since. If that question reopened a resolved thread and no
+ * reader reply follows it, the thread is resolved again. Best-effort per
+ * file; failures are logged.
  */
 export async function releaseAskMarkers(
   deps: AskMarkerDeps,
-  asks: ReadonlyArray<{ sessionId: string; questions: readonly AskQuestion[] }>,
+  asks: ReadonlyArray<{ sessionId: string; questions: readonly ReleasableQuestion[] }>,
 ): Promise<void> {
-  type Target = { sessionId: string; afterReplyId?: string; prevSessionId?: string };
+  type Target = {
+    sessionId: string;
+    afterReplyId?: string;
+    prevSessionId?: string;
+    reopenedFrom?: ReopenedFrom;
+  };
   const byFile = new Map<string, Map<string, Target>>();
   for (const ask of asks) {
     for (const q of ask.questions) {
@@ -108,6 +125,7 @@ export async function releaseAskMarkers(
         sessionId: ask.sessionId,
         afterReplyId: q.afterReplyId,
         prevSessionId: q.prevSessionId,
+        reopenedFrom: q.reopenedFrom,
       });
       byFile.set(q.filePath, targets);
     }
@@ -133,6 +151,15 @@ export async function releaseAskMarkers(
           // Give the thread back to the session that owned it before the question.
           if (target.prevSessionId !== undefined) cleared.sessionId = target.prevSessionId;
           else delete cleared.sessionId;
+          // Unanswered, a thread the question reopened goes back to resolved.
+          const answered = (answerReplies(cm, target) ?? []).some((r) => r.text.trim().length > 0);
+          if (target.reopenedFrom && !answered) {
+            const { status, resolved } = target.reopenedFrom;
+            if (status !== undefined) cleared.status = status;
+            else delete cleared.status;
+            if (resolved !== undefined) cleared.resolved = resolved;
+            else delete cleared.resolved;
+          }
           return { type: 'replace', comment: cleared };
         }),
       );
@@ -331,7 +358,7 @@ export function registerReviewSessionRoutes(
    * as a record of "asked, no answer", but must stop reading as pending).
    */
   async function closeEndedQuestions(
-    asks: ReadonlyArray<{ sessionId: string; questions: readonly AskQuestion[] }>,
+    asks: ReadonlyArray<{ sessionId: string; questions: readonly ReleasableQuestion[] }>,
   ): Promise<void> {
     await releaseAskMarkers(markerDeps, asks);
   }
@@ -889,6 +916,8 @@ export function registerReviewSessionRoutes(
       anchor: string;
       /** The marker's own fields this write changes, for rollback. */
       prev: Pick<MdComment, 'expectsReply' | 'sessionId' | 'status' | 'resolved'> | null;
+      /** True when this write reopened a resolved thread. */
+      reopened: boolean;
     };
     const resolvedFollowUps: ResolvedFollowUp[] = [];
     for (let i = 0; i < commentsArr.length; i++) {
@@ -945,6 +974,7 @@ export function registerReviewSessionRoutes(
           replyId: `rep_${randomUUID()}`,
           anchor: '',
           prev: null,
+          reopened: false,
         });
         continue;
       }
@@ -1277,6 +1307,7 @@ export function registerReviewSessionRoutes(
               if (getEffectiveStatus(cm) === 'resolved') {
                 asked.status = 'open';
                 delete asked.resolved;
+                f.reopened = true;
               }
               return { type: 'replace', comment: asked };
             });
@@ -1304,9 +1335,18 @@ export function registerReviewSessionRoutes(
                 // Another session's question is still waiting on this thread:
                 // this agent's reply does not answer it, so the marker stays
                 // pending for that ask's waiting chip.
+                // Nor does it answer this session's question on the thread.
                 if (
-                  preSessionId.get(r.commentId) !== id &&
-                  reviewSessions.isThreadAsked(filePath, r.commentId)
+                  (preSessionId.get(r.commentId) !== id &&
+                    reviewSessions.isThreadAsked(filePath, r.commentId)) ||
+                  reviewSessions
+                    .getPendingAsks(id)
+                    .some((a) =>
+                      a.questions.some(
+                        (q) =>
+                          isFollowUp(q) && q.commentId === r.commentId && q.filePath === filePath,
+                      ),
+                    )
                 ) {
                   next = transformCommentMarkers(next, (cm) =>
                     cm?.id === r.commentId
@@ -1414,6 +1454,9 @@ export function registerReviewSessionRoutes(
         if (ask.kind === 'focus') continue;
         const matchingReplies: Array<{ commentId: string; text: string }> = [];
         for (const q of ask.questions) {
+          // Only the reader answers a question on an existing thread; this is
+          // the agent's own reply.
+          if (isFollowUp(q)) continue;
           const r = resolvedReplies.find((rr) => rr.commentId === q.commentId);
           if (r) matchingReplies.push({ commentId: q.commentId, text: r.text });
         }
@@ -1495,6 +1538,14 @@ export function registerReviewSessionRoutes(
           text: f.text,
           afterReplyId: f.replyId,
           ...(f.prev?.sessionId !== undefined ? { prevSessionId: f.prev.sessionId } : {}),
+          ...(f.reopened
+            ? {
+                reopenedFrom: {
+                  ...(f.prev?.status !== undefined ? { status: f.prev.status } : {}),
+                  ...(f.prev?.resolved !== undefined ? { resolved: f.prev.resolved } : {}),
+                },
+              }
+            : {}),
         },
       })),
     ]
@@ -1697,8 +1748,15 @@ export function registerReviewSessionRoutes(
         console.warn(`[review-session] reply marker cleanup failed for ${filePath}:`, err);
       }
     }
+    // A thread answered here stays open; the answer is not in the file, so
+    // the release would otherwise take it for unanswered and resolve it again.
     await closeEndedQuestions([
-      { sessionId, questions: pending.questions.filter((q) => isFollowUp(q)) },
+      {
+        sessionId,
+        questions: pending.questions
+          .filter((q) => isFollowUp(q))
+          .map((q) => (repliedIds.has(q.commentId) ? { ...q, reopenedFrom: undefined } : q)),
+      },
     ]);
 
     return c.json({ ok: true });

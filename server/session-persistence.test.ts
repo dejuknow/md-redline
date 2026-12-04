@@ -424,6 +424,89 @@ describe('loadPersistedState', () => {
     expect(result).toEqual({ state, savedAt: now.getTime() });
   });
 
+  it('accepts follow-up fields on closedQuestions and on pending ask questions', async () => {
+    const path = join(testDir, 'sessions-1.json');
+    const followUp = {
+      commentId: 'c',
+      filePath: '/a.md',
+      afterReplyId: 'rep_q',
+      prevSessionId: 'rev_prior',
+      reopenedFrom: { status: 'resolved' as const, resolved: true },
+    };
+    const state = {
+      sessions: [{ ...makeSession(), closedQuestions: [followUp] }],
+      pendingAsks: [
+        {
+          askId: 'ask_f',
+          sessionId: 'rev_abc',
+          kind: 'ask' as const,
+          questions: [{ ...followUp, anchor: 'x', text: 'q' }],
+          createdAt: '2026-11-20T09:00:00.000Z',
+        },
+      ],
+      settledAsks: [],
+    };
+    const now = new Date();
+    await writeRawFile(path, { version: 1, savedAt: now.getTime(), ...state });
+
+    const result = await loadPersistedState(path, now);
+    expect(result).toEqual({ state, savedAt: now.getTime() });
+  });
+
+  it.each([
+    [
+      'closedQuestions afterReplyId',
+      { closedQuestions: [{ commentId: 'c', filePath: '/a.md', afterReplyId: 1 }] },
+    ],
+    [
+      'closedQuestions prevSessionId',
+      { closedQuestions: [{ commentId: 'c', filePath: '/a.md', prevSessionId: 1 }] },
+    ],
+    [
+      'closedQuestions reopenedFrom',
+      {
+        closedQuestions: [{ commentId: 'c', filePath: '/a.md', reopenedFrom: { status: 'nope' } }],
+      },
+    ],
+  ])('rejects a session with a malformed %s', async (_n, extra) => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const path = join(testDir, 'sessions-1.json');
+    const badState = {
+      sessions: [{ ...makeSession(), ...extra }],
+      pendingAsks: [],
+      settledAsks: [],
+    };
+    await writeRawFile(path, { version: 1, savedAt: Date.now(), ...badState });
+    expect(await loadPersistedState(path, new Date())).toBeNull();
+  });
+
+  it('rejects a pending ask question with a malformed reopenedFrom', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const path = join(testDir, 'sessions-1.json');
+    await writeRawFile(path, {
+      version: 1,
+      savedAt: Date.now(),
+      sessions: [makeSession()],
+      pendingAsks: [
+        {
+          askId: 'ask_f',
+          sessionId: 'rev_abc',
+          questions: [
+            {
+              commentId: 'c',
+              filePath: '/a.md',
+              anchor: 'x',
+              text: 'q',
+              reopenedFrom: { resolved: 'yes' },
+            },
+          ],
+        },
+      ],
+      settledAsks: [],
+    });
+    expect(await loadPersistedState(path, new Date())).toBeNull();
+  });
+
   it('rejects a file whose closedQuestions are not { commentId, filePath }', async () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const path = join(testDir, 'sessions-1.json');

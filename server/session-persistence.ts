@@ -121,11 +121,33 @@ const STATUSES = new Set(['open', 'done', 'aborted']);
  * restoreState only assigns through without touching (like terminalResult's
  * inner union) get a lighter check.
  */
+/** A thread's status before a question reopened it (AskQuestion.reopenedFrom). */
+function isReopenedFrom(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    (value.status === undefined || value.status === 'open' || value.status === 'resolved') &&
+    (value.resolved === undefined || typeof value.resolved === 'boolean')
+  );
+}
+
+/** The optional fields a question asked on an existing thread carries. */
+function hasValidFollowUpFields(value: Record<string, unknown>): boolean {
+  return (
+    (value.afterReplyId === undefined || typeof value.afterReplyId === 'string') &&
+    (value.prevSessionId === undefined || typeof value.prevSessionId === 'string') &&
+    (value.reopenedFrom === undefined || isReopenedFrom(value.reopenedFrom))
+  );
+}
+
 function isClosedQuestions(value: unknown): boolean {
   return (
     Array.isArray(value) &&
     value.every(
-      (q) => isRecord(q) && typeof q.commentId === 'string' && typeof q.filePath === 'string',
+      (q) =>
+        isRecord(q) &&
+        typeof q.commentId === 'string' &&
+        typeof q.filePath === 'string' &&
+        hasValidFollowUpFields(q),
     )
   );
 }
@@ -180,8 +202,7 @@ function isAskQuestion(value: unknown): boolean {
     typeof value.text === 'string' &&
     (value.contextBefore === undefined || typeof value.contextBefore === 'string') &&
     (value.contextAfter === undefined || typeof value.contextAfter === 'string') &&
-    (value.afterReplyId === undefined || typeof value.afterReplyId === 'string') &&
-    (value.prevSessionId === undefined || typeof value.prevSessionId === 'string')
+    hasValidFollowUpFields(value)
   );
 }
 
