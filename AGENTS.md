@@ -48,7 +48,11 @@ Search open issues first. File with the labels on the create call
 tools skip the issue templates, so an issue filed without `--label` arrives
 with none.
 
-- **One type:** `bug`, `enhancement` or `documentation`.
+- **One type:** `bug`, `enhancement` or `documentation`. `bug` is a current
+  path (app, CLI, MCP or tests, flaky ones included) doing the wrong thing.
+  A limit the app keeps on purpose, such as refusing a selection it can't
+  place safely, is an `enhancement` even when a user runs into it, and so are
+  hardening, cleanup and missing tests for behavior that works.
 - **Exactly one audience:** `user-facing` when a user of the app, CLI or MCP
   tools can hit it (unreleased code on main counts), `internal` for code
   quality, tests and tooling with no user impact.
