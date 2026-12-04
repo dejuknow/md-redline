@@ -508,7 +508,8 @@ export function DocStrip({
               {/* Critique and Hand off sit tight together, apart from the
               comments button: they are the two ways to give the document to
               your agent. Critique is an icon with its count, so it costs the
-              tabs little. */}
+              tabs little, outlined in crimson so it reads as Hand off's
+              partner rather than one of the quiet view tools. */}
               <div className="ml-1 flex items-center gap-0.5">
                 {onCritique && (
                   <Tooltip text={critiqueTitle}>
@@ -518,7 +519,7 @@ export function DocStrip({
                       title={critiqueTitle}
                       aria-label={critiqueTitle}
                       onClick={onCritique}
-                      className="h-6 min-w-7 flex items-center justify-center gap-1 px-1.5 rounded-md text-[12px] text-content-muted transition-colors hover:text-content hover:bg-tint focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                      className="h-6 min-w-7 flex items-center justify-center gap-1 px-1.5 rounded-md border border-primary-border text-[12px] font-medium text-primary-text transition-colors hover:bg-primary-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                     >
                       <span className="block h-4 w-4 shrink-0">{critiqueIcon}</span>
                       {critiqueCount !== undefined && critiqueCount > 0 && (
