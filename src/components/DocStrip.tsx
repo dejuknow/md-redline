@@ -505,28 +505,32 @@ export function DocStrip({
               (4px to 8px) so the two groups still read apart. */}
               <span aria-hidden="true" />
               {comments}
-              {/* Beside Hand off: the two ways to give the document to your
-              agent. An icon with its count, so it costs the tabs little. */}
-              {onCritique && (
-                <Tooltip text={critiqueTitle}>
-                  <button
-                    type="button"
-                    data-triage-button
-                    title={critiqueTitle}
-                    aria-label={critiqueTitle}
-                    onClick={onCritique}
-                    className="h-6 min-w-7 flex items-center justify-center gap-1 px-1.5 rounded-md text-[12px] text-content-muted transition-colors hover:text-content hover:bg-tint focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-                  >
-                    <span className="block h-4 w-4 shrink-0">{critiqueIcon}</span>
-                    {critiqueCount !== undefined && critiqueCount > 0 && (
-                      <span data-triage-count className="tabular-nums">
-                        {critiqueCount}
-                      </span>
-                    )}
-                  </button>
-                </Tooltip>
-              )}
-              {handOff && <div className="ml-1 flex items-center">{handOff}</div>}
+              {/* Critique and Hand off sit tight together, apart from the
+              comments button: they are the two ways to give the document to
+              your agent. Critique is an icon with its count, so it costs the
+              tabs little. */}
+              <div className="ml-1 flex items-center gap-0.5">
+                {onCritique && (
+                  <Tooltip text={critiqueTitle}>
+                    <button
+                      type="button"
+                      data-triage-button
+                      title={critiqueTitle}
+                      aria-label={critiqueTitle}
+                      onClick={onCritique}
+                      className="h-6 min-w-7 flex items-center justify-center gap-1 px-1.5 rounded-md text-[12px] text-content-muted transition-colors hover:text-content hover:bg-tint focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                    >
+                      <span className="block h-4 w-4 shrink-0">{critiqueIcon}</span>
+                      {critiqueCount !== undefined && critiqueCount > 0 && (
+                        <span data-triage-count className="tabular-nums">
+                          {critiqueCount}
+                        </span>
+                      )}
+                    </button>
+                  </Tooltip>
+                )}
+                {handOff && <div className="flex items-center">{handOff}</div>}
+              </div>
             </div>
           )}
 
