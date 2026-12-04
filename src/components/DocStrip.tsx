@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Tooltip } from './Tooltip';
 import { useElementNarrowerThan } from '../hooks/useElementNarrowerThan';
 import { useDismiss } from '../hooks/useDismiss';
 import { getPrimaryModifierLabel, isApplePlatform } from '../lib/platform';
@@ -289,27 +288,25 @@ export function DocStrip({
   );
 
   const searchButton = (
-    <Tooltip text={searchLabel}>
-      <button
-        type="button"
-        className={iconButtonClass(searchActive)}
-        onClick={onSearch}
-        aria-label={searchLabel}
-        aria-pressed={searchActive}
-        title={searchLabel}
+    <button
+      type="button"
+      className={iconButtonClass(searchActive)}
+      onClick={onSearch}
+      aria-label={searchLabel}
+      aria-pressed={searchActive}
+      title={searchLabel}
+    >
+      <svg
+        className="w-4 h-4"
+        viewBox="0 0 16 16"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth={1.4}
       >
-        <svg
-          className="w-4 h-4"
-          viewBox="0 0 16 16"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth={1.4}
-        >
-          <circle cx="7" cy="7" r="4.5" />
-          <path d="M10.5 10.5L14 14" strokeLinecap="round" />
-        </svg>
-      </button>
-    </Tooltip>
+        <circle cx="7" cy="7" r="4.5" />
+        <path d="M10.5 10.5L14 14" strokeLinecap="round" />
+      </svg>
+    </button>
   );
 
   const viewMenu = (
@@ -514,25 +511,23 @@ export function DocStrip({
               a tinted half beside a faded one reads as a toggle, not a pair. */}
               <div className="ml-1 flex items-center">
                 {onCritique && (
-                  <Tooltip text={critiqueTitle}>
-                    <button
-                      type="button"
-                      data-triage-button
-                      title={critiqueTitle}
-                      onClick={onCritique}
-                      className={`h-6 flex items-center gap-1.5 pl-2 pr-2.5 border border-border text-[13px] font-medium whitespace-nowrap text-primary-text transition-colors hover:bg-tint focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
-                        handOff ? 'rounded-l-md border-r-0' : 'rounded-md'
-                      }`}
-                    >
-                      <span className="block h-3.5 w-3.5 shrink-0">{critiqueIcon}</span>
-                      <span>Critique</span>
-                      {critiqueCount !== undefined && critiqueCount > 0 && (
-                        <span data-triage-count className="tabular-nums opacity-70">
-                          {critiqueCount}
-                        </span>
-                      )}
-                    </button>
-                  </Tooltip>
+                  <button
+                    type="button"
+                    data-triage-button
+                    title={critiqueTitle}
+                    onClick={onCritique}
+                    className={`h-6 flex items-center gap-1.5 pl-2 pr-2.5 border border-border text-[13px] font-medium whitespace-nowrap text-primary-text transition-colors hover:bg-tint focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
+                      handOff ? 'rounded-l-md border-r-0' : 'rounded-md'
+                    }`}
+                  >
+                    <span className="block h-3.5 w-3.5 shrink-0">{critiqueIcon}</span>
+                    <span>Critique</span>
+                    {critiqueCount !== undefined && critiqueCount > 0 && (
+                      <span data-triage-count className="tabular-nums opacity-70">
+                        {critiqueCount}
+                      </span>
+                    )}
+                  </button>
                 )}
                 {handOff && <div className="flex items-center">{handOff}</div>}
               </div>
