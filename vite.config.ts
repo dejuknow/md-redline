@@ -50,8 +50,21 @@ export function mdrIdentityPlugin(): Plugin {
   };
 }
 
+/**
+ * Fonts always ship as files. Vite inlines any asset under 4 KB as a data:
+ * URI, which caught a small JetBrains Mono subset, and the server's
+ * Content-Security-Policy (`font-src 'self'`) blocks data: fonts, logging an
+ * error on every page load. Undefined leaves every other asset to the default.
+ */
+export function keepFontsAsFiles(filePath: string): false | undefined {
+  return /\.(woff2?|ttf|otf|eot)$/i.test(filePath) ? false : undefined;
+}
+
 export default defineConfig({
   plugins: [react(), tailwindcss(), ignoreMarkdownHotUpdatePlugin(), mdrIdentityPlugin()],
+  build: {
+    assetsInlineLimit: keepFontsAsFiles,
+  },
   test: {
     // Exclude nested checkouts so vitest doesn't pick up their e2e specs
     // (e.g. <worktree>/e2e/foo.spec.ts) and try to run them as unit tests.
