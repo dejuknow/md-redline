@@ -6505,6 +6505,8 @@ export default function App() {
                         activeFilePath={activeFilePath}
                         commentCounts={handoffCountsOutsideReviews}
                         onCopyAgentPrompt={handleHandoff}
+                        // Same condition as onCritique above: joined to it.
+                        joined={settings.enableFocus && !focusDeckOpen}
                       />
                     ) : null
                   }

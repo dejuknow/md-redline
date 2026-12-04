@@ -505,25 +505,27 @@ export function DocStrip({
               (4px to 8px) so the two groups still read apart. */}
               <span aria-hidden="true" />
               {comments}
-              {/* Critique and Hand off sit tight together, apart from the
-              comments button: they are the two ways to give the document to
-              your agent. Critique is an icon with its count, so it costs the
-              tabs little, outlined in crimson so it reads as Hand off's
-              partner rather than one of the quiet view tools. */}
-              <div className="ml-1 flex items-center gap-0.5">
+              {/* Critique and Hand off are one joined group, apart from the
+              comments button: the two ways to give the document to your
+              agent. Both carry their word. Critique is the tinted half and
+              Hand off the filled one, so Hand off leads once there are
+              comments to send, and Critique leads while Hand off is faded. */}
+              <div className="ml-1 flex items-center">
                 {onCritique && (
                   <Tooltip text={critiqueTitle}>
                     <button
                       type="button"
                       data-triage-button
                       title={critiqueTitle}
-                      aria-label={critiqueTitle}
                       onClick={onCritique}
-                      className="h-6 min-w-7 flex items-center justify-center gap-1 px-1.5 rounded-md border border-primary-border text-[12px] font-medium text-primary-text transition-colors hover:bg-primary-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                      className={`h-6 flex items-center gap-1.5 pl-2 pr-2.5 border border-primary-border bg-primary-bg text-[13px] font-medium whitespace-nowrap text-primary-text transition-colors hover:bg-primary-bg-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
+                        handOff ? 'rounded-l-md border-r-0' : 'rounded-md'
+                      }`}
                     >
-                      <span className="block h-4 w-4 shrink-0">{critiqueIcon}</span>
+                      <span className="block h-3.5 w-3.5 shrink-0">{critiqueIcon}</span>
+                      <span>Critique</span>
                       {critiqueCount !== undefined && critiqueCount > 0 && (
-                        <span data-triage-count className="tabular-nums">
+                        <span data-triage-count className="tabular-nums opacity-70">
                           {critiqueCount}
                         </span>
                       )}

@@ -233,14 +233,15 @@ describe('DocStrip', () => {
     expect(within(menu).getByTestId('copy-button')).toBeTruthy();
   });
 
-  it('puts Critique between the comments button and Hand off, as an icon that names itself and shows its count', () => {
+  it('puts Critique between the comments button and Hand off, labelled, with its count and its title', () => {
     renderStrip({
       onCritique: vi.fn(),
       critiqueTitle: 'Resume 3 decisions left for later',
       critiqueCount: 3,
       handOff: <button type="button" data-testid="handoff-slot" />,
     });
-    const critique = screen.getByRole('button', { name: 'Resume 3 decisions left for later' });
+    const critique = screen.getByRole('button', { name: /^Critique/ });
+    expect(critique.getAttribute('title')).toBe('Resume 3 decisions left for later');
     const comments = screen.getByTestId('comments-slot');
     const handOff = screen.getByTestId('handoff-slot');
     expect(
@@ -249,7 +250,7 @@ describe('DocStrip', () => {
     expect(
       critique.compareDocumentPosition(handOff) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    expect(critique.textContent).toBe('3');
+    expect(critique.textContent).toBe('Critique3');
   });
 
   it('focus mode: "Exit focus" sits at the end of the strip, with no file open too', () => {

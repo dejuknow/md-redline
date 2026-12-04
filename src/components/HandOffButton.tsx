@@ -36,6 +36,8 @@ interface Props {
   commentCounts: Map<string, number>;
   /** Resolves true when the handoff went out; the picker stays open otherwise. */
   onCopyAgentPrompt: (filePaths: string[]) => Promise<boolean> | void;
+  /** Joined to the Critique button on its left, so its left corners are square. */
+  joined?: boolean;
 }
 
 /**
@@ -57,7 +59,12 @@ interface Props {
  *   opt each one in — cross-project tabs are never assumed to belong to this
  *   review.
  */
-export function HandOffButton({ activeFilePath, commentCounts, onCopyAgentPrompt }: Props) {
+export function HandOffButton({
+  activeFilePath,
+  commentCounts,
+  onCopyAgentPrompt,
+  joined = false,
+}: Props) {
   const [open, setOpen] = useState(false);
   const [chevronHover, setChevronHover] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -109,7 +116,7 @@ export function HandOffButton({ activeFilePath, commentCounts, onCopyAgentPrompt
             disabled
             title="Add comments first to hand off to an agent"
             data-testid="handoff-button"
-            className="h-6 grid items-center rounded-md ring-1 ring-inset ring-border text-content-muted opacity-40 cursor-not-allowed"
+            className={`h-6 grid items-center ${joined ? 'rounded-r-md' : 'rounded-md'} ring-1 ring-inset ring-border text-content-muted opacity-40 cursor-not-allowed`}
           >
             {/* An invisible copy of the enabled button (a count of 1, plus the
                 chevron when another tab already has comments) sets the width,
@@ -156,7 +163,7 @@ export function HandOffButton({ activeFilePath, commentCounts, onCopyAgentPrompt
           title="Hand off to agent. Copies instructions for this file."
           data-testid="handoff-button"
           className={`${LABELED_CLASS} ${
-            hasOtherFiles ? 'rounded-l-md' : 'rounded-md'
+            hasOtherFiles ? (joined ? '' : 'rounded-l-md') : joined ? 'rounded-r-md' : 'rounded-md'
           } ${segmentClass}`}
         >
           <span className="block w-3.5 h-3.5 shrink-0">{handOffIcon}</span>
