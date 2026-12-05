@@ -645,6 +645,8 @@ describe('useTabs: a queued save and the file on disk', () => {
       releaseGet = resolve;
     });
     const gets: string[] = [];
+    // Other spellings of a path, which the server answers under the real one.
+    const aliases = new Map<string, string>();
     const json = (status: number, body: unknown) =>
       new Response(JSON.stringify(body), {
         status,
@@ -675,10 +677,13 @@ describe('useTabs: a queued save and the file on disk', () => {
           afterWrite?.(body.path);
           return json(200, { success: true, path: body.path, mtime });
         }
-        const path = decodeURIComponent(String(url).split('path=')[1] ?? '');
-        gets.push(path);
-        const file = { ...disk.get(path)! };
-        if (path === slowGetPath) await getGate;
+        const asked = decodeURIComponent(String(url).split('path=')[1] ?? '');
+        gets.push(asked);
+        const path = aliases.get(asked) ?? asked;
+        const found = disk.get(path);
+        if (!found) return json(404, { error: 'File not found', code: 'NOT_FOUND' });
+        const file = { ...found };
+        if (asked === slowGetPath) await getGate;
         return json(200, { path, content: file.content, mtime: file.mtime });
       }),
     );
@@ -686,6 +691,7 @@ describe('useTabs: a queued save and the file on disk', () => {
       disk,
       puts,
       gets,
+      aliases,
       release: () => release(),
       holdGet: (path: string) => {
         slowGetPath = path;
@@ -981,6 +987,263 @@ describe('useTabs: a queued save and the file on disk', () => {
     });
     expect(disk.get(A)!.content).toBe('# A\nfirst\nsecond\n');
     expect(onSaveError).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['in front', 'openTab'],
+    ['in the background', 'openTabInBackground'],
+  ] as const)(
+    'keeps a save that was in flight when the file was closed and opened again %s',
+    async (_where, open) => {
+      // The open's read used to go out at once and land before the save
+      // wrote, giving the new tab the old text with the old mtime. The save's
+      // answer then moved that mtime forward, so the next comment saved over
+      // the first one without a conflict.
+      const { disk, puts, release } = stubDisk(A);
+      const onSaveError = vi.fn();
+      const { result } = await openBoth(onSaveError);
+
+      await act(async () => {
+        result.current.updateTab(A, { rawMarkdown: '# A\nfirst\n', dirty: true });
+        result.current.saveFileAt(A, '# A\nfirst\n');
+      });
+      // The write has reached the server and is held there, unanswered.
+      expect(puts.map((p) => p.path)).toEqual([A]);
+      act(() => result.current.closeTab(A));
+      let opened: Promise<void> = Promise.resolve();
+      act(() => {
+        opened = result.current[open](A);
+      });
+      expect(result.current.getTabSnapshot(A)?.isLoading).toBe(true);
+      await act(async () => {
+        release();
+        await opened;
+      });
+      expect(result.current.getTabSnapshot(A)).toMatchObject({
+        rawMarkdown: '# A\nfirst\n',
+        isLoading: false,
+        mtime: 1100,
+      });
+
+      await act(async () => {
+        const shown = result.current.getTabSnapshot(A)!.rawMarkdown;
+        result.current.saveFileAt(A, `${shown}second\n`);
+        await result.current.whenSaved();
+      });
+      expect(disk.get(A)!.content).toBe('# A\nfirst\nsecond\n');
+      expect(onSaveError).not.toHaveBeenCalled();
+    },
+  );
+
+  it('opens a file again from disk when its save failed after the tab closed', async () => {
+    // The closed tab took its unsaved comment with it, so the new tab shows
+    // the file as it is rather than waiting on, or keeping, that failure.
+    const { disk, release, holdGet, releaseGet } = stubDisk(A);
+    const onSaveError = vi.fn();
+    const { result } = await openBoth(onSaveError);
+
+    act(() => {
+      result.current.updateTab(A, { rawMarkdown: '# A\nfirst\n', dirty: true });
+      result.current.saveFileAt(A, '# A\nfirst\n');
+    });
+    act(() => result.current.closeTab(A));
+    disk.set(A, { content: '# A rewritten by the agent\n', mtime: 1050 });
+    holdGet(A);
+    let opened: Promise<void> = Promise.resolve();
+    act(() => {
+      opened = result.current.openTab(A);
+    });
+    await act(async () => {
+      release();
+      await result.current.whenSaved();
+    });
+    // The refused write was the closed tab's, so the new one, still loading,
+    // shows no error for it.
+    expect(result.current.getTabSnapshot(A)).toMatchObject({ isLoading: true, error: null });
+    await act(async () => {
+      releaseGet();
+      await opened;
+    });
+
+    expect(onSaveError).toHaveBeenCalledTimes(1);
+    expect(result.current.getTabSnapshot(A)).toMatchObject({
+      rawMarkdown: '# A rewritten by the agent\n',
+      mtime: 1050,
+      isLoading: false,
+      error: null,
+    });
+  });
+
+  it('keeps a save that was in flight when the file was opened again under another path', async () => {
+    // The save is keyed by the real path and the open asks for a symlink to
+    // it, so nothing is pending under the path asked for. The read says which
+    // file it was, and is made again once that file's write lands.
+    const { disk, gets, aliases, release } = stubDisk(A);
+    const onSaveError = vi.fn();
+    const { result } = await openBoth(onSaveError);
+    const link = '/tmp/link-to-a.md';
+    aliases.set(link, A);
+
+    act(() => {
+      result.current.updateTab(A, { rawMarkdown: '# A\nfirst\n', dirty: true });
+      result.current.saveFileAt(A, '# A\nfirst\n');
+    });
+    act(() => result.current.closeTab(A));
+    gets.length = 0;
+    let opened: Promise<void> = Promise.resolve();
+    act(() => {
+      opened = result.current.openTab(link);
+    });
+    await act(async () => {
+      await vi.waitFor(() => expect(gets).toEqual([link]));
+      release();
+      await opened;
+    });
+    expect(gets).toEqual([link, link]);
+    expect(result.current.getTabSnapshot(A)).toMatchObject({
+      rawMarkdown: '# A\nfirst\n',
+      mtime: 1100,
+    });
+
+    await act(async () => {
+      const shown = result.current.getTabSnapshot(A)!.rawMarkdown;
+      result.current.saveFileAt(A, `${shown}second\n`);
+      await result.current.whenSaved();
+    });
+    expect(disk.get(A)!.content).toBe('# A\nfirst\nsecond\n');
+    expect(onSaveError).not.toHaveBeenCalled();
+  });
+
+  it('reads again under another path when the save landed before the answer was read', async () => {
+    // The server read the file before the write, but the write settled before
+    // the read's answer came back, so nothing is pending by then.
+    const { disk, gets, aliases, release, holdGet, releaseGet } = stubDisk(A);
+    const { result } = await openBoth();
+    const link = '/tmp/link-to-a.md';
+    aliases.set(link, A);
+
+    act(() => {
+      result.current.updateTab(A, { rawMarkdown: '# A\nfirst\n', dirty: true });
+      result.current.saveFileAt(A, '# A\nfirst\n');
+    });
+    act(() => result.current.closeTab(A));
+    holdGet(link);
+    gets.length = 0;
+    let opened: Promise<void> = Promise.resolve();
+    act(() => {
+      opened = result.current.openTab(link);
+    });
+    await act(async () => {
+      await vi.waitFor(() => expect(gets).toEqual([link]));
+      release();
+      await result.current.whenSaved();
+    });
+    expect(disk.get(A)!.content).toBe('# A\nfirst\n');
+    await act(async () => {
+      releaseGet();
+      await opened;
+    });
+
+    expect(gets).toEqual([link, link]);
+    expect(result.current.getTabSnapshot(A)).toMatchObject({
+      rawMarkdown: '# A\nfirst\n',
+      mtime: 1100,
+    });
+  });
+
+  it('opens a link to a file already open without waiting for its saves', async () => {
+    // The open keeps the tab already there and drops its own read, so there
+    // is nothing for the read to wait for.
+    const { gets, aliases, release } = stubDisk(A);
+    const { result } = await openBoth();
+    const link = '/tmp/link-to-a.md';
+    aliases.set(link, A);
+
+    act(() => {
+      result.current.updateTab(A, { rawMarkdown: '# A\nfirst\n', dirty: true });
+      result.current.saveFileAt(A, '# A\nfirst\n');
+    });
+    gets.length = 0;
+    await act(() => result.current.openTabInBackground(link));
+
+    expect(gets).toEqual([link]);
+    expect(result.current.getTabSnapshot(link)).toBeUndefined();
+    expect(result.current.tabs.map((t) => t.filePath)).toEqual([B, A]);
+    expect(result.current.getTabSnapshot(A)?.rawMarkdown).toBe('# A\nfirst\n');
+    await act(async () => {
+      release();
+      await result.current.whenSaved();
+    });
+  });
+
+  it('shows the load-error card when the open fails after waiting for a save', async () => {
+    // The save lands while the new tab loads. Its answer is the closed tab's,
+    // so the new tab keeps no lastSaved, which is what puts up the card.
+    const { disk, release } = stubDisk(A, (path) => disk.delete(path));
+    const { result } = await openBoth();
+
+    act(() => {
+      result.current.updateTab(A, { rawMarkdown: '# A\nfirst\n', dirty: true });
+      result.current.saveFileAt(A, '# A\nfirst\n');
+    });
+    act(() => result.current.closeTab(A));
+    let opened: Promise<void> = Promise.resolve();
+    act(() => {
+      opened = result.current.openTab(A);
+    });
+    await act(async () => {
+      release();
+      await opened;
+    });
+
+    expect(result.current.getTabSnapshot(A)).toMatchObject({
+      isLoading: false,
+      lastSaved: null,
+      error: 'File not found',
+    });
+  });
+
+  it("opens a file without waiting for another file's save", async () => {
+    const { release, gets } = stubDisk(B);
+    const { result } = await openBoth();
+
+    act(() => {
+      result.current.saveFileAt(B, '# B edited\n');
+    });
+    act(() => result.current.closeTab(A));
+    gets.length = 0;
+    await act(() => result.current.openTab(A));
+
+    expect(gets).toEqual([A]);
+    expect(result.current.getTabSnapshot(A)?.isLoading).toBe(false);
+    await act(async () => {
+      release();
+      await result.current.whenSaved();
+    });
+  });
+
+  it('drops an open that was closed while it waited for a save', async () => {
+    const { gets, release } = stubDisk(A);
+    const { result } = await openBoth();
+
+    act(() => {
+      result.current.updateTab(A, { rawMarkdown: '# A\nfirst\n', dirty: true });
+      result.current.saveFileAt(A, '# A\nfirst\n');
+    });
+    act(() => result.current.closeTab(A));
+    let opened: Promise<void> = Promise.resolve();
+    act(() => {
+      opened = result.current.openTab(A);
+    });
+    act(() => result.current.closeTab(A));
+    gets.length = 0;
+    await act(async () => {
+      release();
+      await opened;
+    });
+
+    expect(gets).toEqual([]);
+    expect(result.current.getTabSnapshot(A)).toBeUndefined();
   });
 
   it("never holds another file's save while a reload is out", async () => {
