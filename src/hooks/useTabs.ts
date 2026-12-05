@@ -295,20 +295,32 @@ export function useTabs(options?: {
   }, []);
 
   /**
-   * A first load's read of `path`, sent once its own writes have landed. A
-   * closed tab's save is still in the queue, and a read that reached the
+   * A first load's read of `path`, sent once the file's own writes have landed.
+   * A closed tab's save is still in the queue, and a read that reached the
    * server before it wrote gave the reopened tab the old text with the old
    * mtime. The save's answer then moved that mtime forward (noteOwnWrite), so
-   * the next comment saved over the first one without a conflict (#280). The
-   * tab is new and still loading, so nothing can queue another write for it
-   * meanwhile.
+   * the next comment saved over the first one without a conflict (#280).
+   *
+   * Writes are keyed by the path the server resolved, and a file can be opened
+   * again under another spelling (a symlink, /tmp for /private/tmp). The read
+   * says which file it was, so when writes to that one are out, it is made
+   * again once they land. The tab is new and still loading, so nothing queues
+   * another write for it meanwhile.
    */
-  const fetchForLoad = useCallback(
+  const readForLoad = useCallback(
     async (path: string, signal: AbortSignal) => {
+      const read = async () => {
+        if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+        const res = await fetch(`/api/file?path=${encodeURIComponent(path)}`, { signal });
+        return { res, data: await readJsonResponse<FileResponse>(res) };
+      };
       // Only when a write is out, so an ordinary open sends its read at once.
       if (pendingSavesRef.current.get(path)) await waitForOwnWrites(path);
-      if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
-      return fetch(`/api/file?path=${encodeURIComponent(path)}`, { signal });
+      const first = await read();
+      const resolved = first.data?.path;
+      if (!resolved || resolved === path || !pendingSavesRef.current.get(resolved)) return first;
+      await waitForOwnWrites(resolved);
+      return read();
     },
     [waitForOwnWrites],
   );
@@ -450,8 +462,7 @@ export function useTabs(options?: {
 
       // Fetch file content
       try {
-        const res = await fetchForLoad(path, controller.signal);
-        const data = await readJsonResponse<FileResponse>(res);
+        const { res, data } = await readForLoad(path, controller.signal);
         if (!res.ok || !data) {
           throw new Error(getApiErrorMessage(res, data, 'Failed to load file'));
         }
@@ -490,7 +501,7 @@ export function useTabs(options?: {
     },
     [
       applyLoadedResponse,
-      fetchForLoad,
+      readForLoad,
       finishLoadRequest,
       forgetClosedTab,
       isCurrentLoadRequest,
@@ -525,8 +536,7 @@ export function useTabs(options?: {
       abortControllersRef.current.set(path, controller);
 
       try {
-        const res = await fetchForLoad(path, controller.signal);
-        const data = await readJsonResponse<FileResponse>(res);
+        const { res, data } = await readForLoad(path, controller.signal);
         if (!res.ok || !data) {
           throw new Error(getApiErrorMessage(res, data, 'Failed to load file'));
         }
@@ -562,7 +572,7 @@ export function useTabs(options?: {
     },
     [
       applyLoadedResponse,
-      fetchForLoad,
+      readForLoad,
       finishLoadRequest,
       forgetClosedTab,
       isCurrentLoadRequest,
@@ -799,6 +809,16 @@ export function useTabs(options?: {
       saveSeqRef.current.set(path, (saveSeqRef.current.get(path) ?? 0) + 1);
       const countFailure = () =>
         saveFailuresRef.current.set(path, (saveFailuresRef.current.get(path) ?? 0) + 1);
+      // The answer goes to the tab this save came from. A tab that has never
+      // loaded is a newer one, opened after that tab closed: its first read
+      // waits for this save (readForLoad), so the answer reaches it while it
+      // loads. A lastSaved from here would hide its load-error card should
+      // that read fail, and an error from here is about text it never held.
+      const updateOwnTab = (updates: Partial<TabState>) => {
+        const key = findTabKey(tabDataRef.current, path);
+        if (key && !tabDataRef.current.get(key)!.lastSaved) return;
+        updateTab(path, updates);
+      };
       saveQueueRef.current = saveQueueRef.current.then(async () => {
         let currentMtime = baseMtime;
         const moves = ownWritesRef.current.get(path);
@@ -820,7 +840,7 @@ export function useTabs(options?: {
             const conflict = await readJsonResponse<ConflictResponse>(res);
             const msg = conflict?.error || 'File was modified externally. Reload to see changes.';
             countFailure();
-            updateTab(path, { error: msg });
+            updateOwnTab({ error: msg });
             onSaveError?.(msg);
             return;
           }
@@ -834,7 +854,7 @@ export function useTabs(options?: {
           // saved, since a failure only sets `error`.
           const newerWriteQueued = (pending.get(path) ?? 0) > 1;
           if (data.mtime != null) noteOwnWrite(path, currentMtime, data.mtime);
-          updateTab(path, {
+          updateOwnTab({
             lastSaved: new Date(),
             error: null,
             ...(newerWriteQueued ? {} : { dirty: false }),
@@ -842,7 +862,7 @@ export function useTabs(options?: {
         } catch (err) {
           const msg = err instanceof Error ? err.message : 'Failed to save file';
           countFailure();
-          updateTab(path, { error: msg });
+          updateOwnTab({ error: msg });
           onSaveError?.(msg);
         } finally {
           const left = (pending.get(path) ?? 1) - 1;
@@ -965,8 +985,7 @@ export function useTabs(options?: {
         keepError ? { isLoading: true } : { isLoading: true, error: null, errorKind: null },
       );
       try {
-        const res = await fetchForLoad(path, controller.signal);
-        const data = await readJsonResponse<FileResponse>(res);
+        const { res, data } = await readForLoad(path, controller.signal);
         if (!res.ok || !data) {
           throw new Error(getApiErrorMessage(res, data, 'Failed to load file'));
         }
@@ -994,7 +1013,7 @@ export function useTabs(options?: {
     },
     [
       applyLoadedResponse,
-      fetchForLoad,
+      readForLoad,
       finishLoadRequest,
       isCurrentLoadRequest,
       startLoadRequest,
