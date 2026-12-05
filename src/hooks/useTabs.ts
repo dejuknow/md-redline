@@ -283,6 +283,36 @@ export function useTabs(options?: {
   // own writes and not for every file's.
   const lastSaveRef = useRef(new Map<string, Promise<void>>());
 
+  /**
+   * Resolves once none of this tab's own writes to `path` are queued or in
+   * flight, failed or not. Waiting on the queue does not join it, so other
+   * files' saves never wait on the caller.
+   */
+  const waitForOwnWrites = useCallback(async (path: string) => {
+    while (pendingSavesRef.current.get(path)) {
+      await (lastSaveRef.current.get(path) ?? saveQueueRef.current);
+    }
+  }, []);
+
+  /**
+   * A first load's read of `path`, sent once its own writes have landed. A
+   * closed tab's save is still in the queue, and a read that reached the
+   * server before it wrote gave the reopened tab the old text with the old
+   * mtime. The save's answer then moved that mtime forward (noteOwnWrite), so
+   * the next comment saved over the first one without a conflict (#280). The
+   * tab is new and still loading, so nothing can queue another write for it
+   * meanwhile.
+   */
+  const fetchForLoad = useCallback(
+    async (path: string, signal: AbortSignal) => {
+      // Only when a write is out, so an ordinary open sends its read at once.
+      if (pendingSavesRef.current.get(path)) await waitForOwnWrites(path);
+      if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+      return fetch(`/api/file?path=${encodeURIComponent(path)}`, { signal });
+    },
+    [waitForOwnWrites],
+  );
+
   const setTabDataState = useCallback(
     (updater: Map<string, TabState> | ((prev: Map<string, TabState>) => Map<string, TabState>)) => {
       const next = typeof updater === 'function' ? updater(tabDataRef.current) : updater;
@@ -420,9 +450,7 @@ export function useTabs(options?: {
 
       // Fetch file content
       try {
-        const res = await fetch(`/api/file?path=${encodeURIComponent(path)}`, {
-          signal: controller.signal,
-        });
+        const res = await fetchForLoad(path, controller.signal);
         const data = await readJsonResponse<FileResponse>(res);
         if (!res.ok || !data) {
           throw new Error(getApiErrorMessage(res, data, 'Failed to load file'));
@@ -462,6 +490,7 @@ export function useTabs(options?: {
     },
     [
       applyLoadedResponse,
+      fetchForLoad,
       finishLoadRequest,
       forgetClosedTab,
       isCurrentLoadRequest,
@@ -496,9 +525,7 @@ export function useTabs(options?: {
       abortControllersRef.current.set(path, controller);
 
       try {
-        const res = await fetch(`/api/file?path=${encodeURIComponent(path)}`, {
-          signal: controller.signal,
-        });
+        const res = await fetchForLoad(path, controller.signal);
         const data = await readJsonResponse<FileResponse>(res);
         if (!res.ok || !data) {
           throw new Error(getApiErrorMessage(res, data, 'Failed to load file'));
@@ -535,6 +562,7 @@ export function useTabs(options?: {
     },
     [
       applyLoadedResponse,
+      fetchForLoad,
       finishLoadRequest,
       forgetClosedTab,
       isCurrentLoadRequest,
@@ -902,9 +930,7 @@ export function useTabs(options?: {
       // Bounded so a reader who keeps commenting cannot hold the read forever;
       // each pass waits for the writes that interrupted the one before.
       for (let pass = 0; pass < 5; pass++) {
-        while (pendingSavesRef.current.get(path)) {
-          await (lastSaveRef.current.get(path) ?? saveQueueRef.current);
-        }
+        if (pendingSavesRef.current.get(path)) await waitForOwnWrites(path);
         if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
         if ((saveFailuresRef.current.get(path) ?? 0) !== failuresAtStart) return null;
         const seq = saveSeqRef.current.get(path) ?? 0;
@@ -916,7 +942,7 @@ export function useTabs(options?: {
       }
       return null;
     },
-    [],
+    [waitForOwnWrites],
   );
 
   /**
@@ -939,9 +965,7 @@ export function useTabs(options?: {
         keepError ? { isLoading: true } : { isLoading: true, error: null, errorKind: null },
       );
       try {
-        const res = await fetch(`/api/file?path=${encodeURIComponent(path)}`, {
-          signal: controller.signal,
-        });
+        const res = await fetchForLoad(path, controller.signal);
         const data = await readJsonResponse<FileResponse>(res);
         if (!res.ok || !data) {
           throw new Error(getApiErrorMessage(res, data, 'Failed to load file'));
@@ -968,7 +992,14 @@ export function useTabs(options?: {
         }
       }
     },
-    [applyLoadedResponse, finishLoadRequest, isCurrentLoadRequest, startLoadRequest, updateTab],
+    [
+      applyLoadedResponse,
+      fetchForLoad,
+      finishLoadRequest,
+      isCurrentLoadRequest,
+      startLoadRequest,
+      updateTab,
+    ],
   );
 
   const reloadFile = useCallback(async () => {
