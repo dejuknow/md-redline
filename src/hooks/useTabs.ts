@@ -303,9 +303,11 @@ export function useTabs(options?: {
    *
    * Writes are keyed by the path the server resolved, and a file can be opened
    * again under another spelling (a symlink, /tmp for /private/tmp). The read
-   * says which file it was, so when writes to that one are out, it is made
-   * again once they land. The tab is new and still loading, so nothing queues
-   * another write for it meanwhile.
+   * says which file it was, so when writes to that one were out as it went,
+   * it is made again once they land. Not when that file is already open and
+   * loaded: the open then keeps that tab and drops this read (keptExisting).
+   * The tab is new and still loading, so nothing queues another write for it
+   * meanwhile.
    */
   const readForLoad = useCallback(
     async (path: string, signal: AbortSignal) => {
@@ -316,9 +318,14 @@ export function useTabs(options?: {
       };
       // Only when a write is out, so an ordinary open sends its read at once.
       if (pendingSavesRef.current.get(path)) await waitForOwnWrites(path);
+      // Taken as the read goes out: a write that settles before its answer is
+      // parsed could still have landed after the server read the file.
+      const pendingAtSend = new Set(pendingSavesRef.current.keys());
       const first = await read();
       const resolved = first.data?.path;
-      if (!resolved || resolved === path || !pendingSavesRef.current.get(resolved)) return first;
+      if (!resolved || resolved === path || !pendingAtSend.has(resolved)) return first;
+      const open = tabDataRef.current.get(resolved);
+      if (open && !open.isLoading && open.error === null) return first;
       await waitForOwnWrites(resolved);
       return read();
     },

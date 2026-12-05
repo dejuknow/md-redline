@@ -1114,6 +1114,68 @@ describe('useTabs: a queued save and the file on disk', () => {
     expect(onSaveError).not.toHaveBeenCalled();
   });
 
+  it('reads again under another path when the save landed before the answer was read', async () => {
+    // The server read the file before the write, but the write settled before
+    // the read's answer came back, so nothing is pending by then.
+    const { disk, gets, aliases, release, holdGet, releaseGet } = stubDisk(A);
+    const { result } = await openBoth();
+    const link = '/tmp/link-to-a.md';
+    aliases.set(link, A);
+
+    act(() => {
+      result.current.updateTab(A, { rawMarkdown: '# A\nfirst\n', dirty: true });
+      result.current.saveFileAt(A, '# A\nfirst\n');
+    });
+    act(() => result.current.closeTab(A));
+    holdGet(link);
+    gets.length = 0;
+    let opened: Promise<void> = Promise.resolve();
+    act(() => {
+      opened = result.current.openTab(link);
+    });
+    await act(async () => {
+      await vi.waitFor(() => expect(gets).toEqual([link]));
+      release();
+      await result.current.whenSaved();
+    });
+    expect(disk.get(A)!.content).toBe('# A\nfirst\n');
+    await act(async () => {
+      releaseGet();
+      await opened;
+    });
+
+    expect(gets).toEqual([link, link]);
+    expect(result.current.getTabSnapshot(A)).toMatchObject({
+      rawMarkdown: '# A\nfirst\n',
+      mtime: 1100,
+    });
+  });
+
+  it('opens a link to a file already open without waiting for its saves', async () => {
+    // The open keeps the tab already there and drops its own read, so there
+    // is nothing for the read to wait for.
+    const { gets, aliases, release } = stubDisk(A);
+    const { result } = await openBoth();
+    const link = '/tmp/link-to-a.md';
+    aliases.set(link, A);
+
+    act(() => {
+      result.current.updateTab(A, { rawMarkdown: '# A\nfirst\n', dirty: true });
+      result.current.saveFileAt(A, '# A\nfirst\n');
+    });
+    gets.length = 0;
+    await act(() => result.current.openTabInBackground(link));
+
+    expect(gets).toEqual([link]);
+    expect(result.current.getTabSnapshot(link)).toBeUndefined();
+    expect(result.current.tabs.map((t) => t.filePath)).toEqual([B, A]);
+    expect(result.current.getTabSnapshot(A)?.rawMarkdown).toBe('# A\nfirst\n');
+    await act(async () => {
+      release();
+      await result.current.whenSaved();
+    });
+  });
+
   it('shows the load-error card when the open fails after waiting for a save', async () => {
     // The save lands while the new tab loads. Its answer is the closed tab's,
     // so the new tab keeps no lastSaved, which is what puts up the card.
