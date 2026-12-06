@@ -3102,17 +3102,21 @@ popover for a resolved comment in Anchored density, where the rail draws no
 card. Hidden when there are no anchored comments, in raw view, or while the
 diff overlay is showing.
 
-While the rendered diff shows, a diff strip (`DiffStrip.tsx`, `data-diff-strip`)
-takes the same place: one mark (`data-diff-mark-index`) per change, at the
-change's proportional position and as tall as the change (at least 3px per
-part). Marks use the diff blocks' edge colors (`--color-diff-removed-text`,
-`--color-diff-added-text`), and a rewrite draws red over green in one mark, its
-halves in proportion to the removed and added blocks. The title reads `Added:`,
-`Removed:` or `Changed:` plus the first 60 characters of the change. Clicking a
-mark jumps to that change through `RenderedDiffViewHandle.goTo`, so the diff
-bar's previous/next carry on from it. Geometry comes from `useDiffMarks`
-(`src/hooks/useDiffMarks.ts`), which measures the `[data-chunk-index]` blocks.
-Not shown in the raw view's diff.
+While the diff shows, in either view, a diff strip (`DiffStrip.tsx`,
+`data-diff-strip`) takes the same place: one mark (`data-diff-mark-index`) per
+change, at the change's proportional position and as tall as the change (at
+least 3px per part). Marks use the diff blocks' edge colors
+(`--color-diff-removed-text`, `--color-diff-added-text`), and a rewrite draws
+red over green in one mark, its halves in proportion to the removed and added
+parts. The title reads `Added:`, `Removed:` or `Changed:` plus the first 60
+characters of the change. Clicking a mark jumps to that change
+(`RenderedDiffViewHandle.goTo`, `RawViewHandle.diffGoTo`), so the diff bar's
+previous/next carry on from it. Geometry comes from `useDiffMarks`
+(`src/hooks/useDiffMarks.ts`), which measures the elements both views tag with
+`data-diff-part` (`removed` / `added`) and `data-chunk-index`: the rendered
+diff's block wrappers and the raw view's changed rows, where a run of rows of
+one kind folds into one part. In the raw view the strip is passed in as
+`RawView`'s `overlay` prop, since that view has no wrapper of App's to pin it to.
 
 ### Section breadcrumb
 

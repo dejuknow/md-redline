@@ -354,7 +354,7 @@ export const RenderedDiffView = forwardRef<RenderedDiffViewHandle, Props>(functi
         const cls = seg.type === 'added' ? 'rendered-diff-added' : 'rendered-diff-removed';
         const idx = seg.chunkIndex ?? 0;
         parts.push(
-          `<div class="${cls}" data-chunk-index="${escapeHtmlAttr(String(idx))}">${inner}</div>`,
+          `<div class="${cls}" data-diff-part="${seg.type}" data-chunk-index="${escapeHtmlAttr(String(idx))}">${inner}</div>`,
         );
       }
     }
