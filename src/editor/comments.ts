@@ -218,9 +218,14 @@ function markerData(text: string, m: Span): Record<string, unknown> | null {
   }
 }
 
-/** Same escaping serializeComment applies, so the marker can never close itself. */
-function markerText(data: Record<string, unknown>): string {
-  const json = JSON.stringify(data).replace(/-->/g, '--\\u003e').replace(/--!>/g, '--!\\u003e');
+/** Same escaping serializeComment applies, so the marker can never close
+ *  itself. A pipe is escaped too: the context read from a table row holds
+ *  the row's pipes, and a bare one in a marker would split the cell. */
+export function markerText(data: Record<string, unknown>): string {
+  const json = JSON.stringify(data)
+    .replace(/-->/g, '--\\u003e')
+    .replace(/--!>/g, '--!\\u003e')
+    .replace(/\|/g, '\\u007c');
   return `${MARKER_HEAD}${json}${MARKER_TAIL}`;
 }
 
@@ -277,6 +282,31 @@ const anchorSync = EditorState.transactionFilter.of((tr) => {
   if (changes.length === 0) return tr;
   return [tr, { changes, sequential: true, annotations: anchorRewrite.of(true) }];
 });
+
+/**
+ * The comment anchors overlapping `from`..`to`, with the classes the editor
+ * paints them with: for a block it draws itself (a table's grid), which
+ * the decorations cannot reach.
+ */
+export function commentAnchorsIn(
+  state: EditorState,
+  from: number,
+  to: number,
+): Array<{ id: string; from: number; to: number; className: string }> {
+  const layer = state.field(layerField, false);
+  if (!layer) return [];
+  const active = state.facet(activeCommentFacet);
+  const sent = state.facet(sentCommentsFacet);
+  const out = [];
+  for (const [id, span] of layer.anchors) {
+    if (span.to <= from || span.from >= to) continue;
+    const cls = ['comment-highlight', 'cm-comment-anchor'];
+    if (id === active) cls.push('comment-highlight-active');
+    if (sent.has(id)) cls.push('comment-highlight-sent');
+    out.push({ id, from: span.from, to: span.to, className: cls.join(' ') });
+  }
+  return out;
+}
 
 export function commentLayer(): Extension {
   return [layerField, markerFilter, anchorSync];

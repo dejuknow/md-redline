@@ -67,7 +67,7 @@ import {
 } from './lib/answered-comments';
 import { CommentForm, type EditTools, type MarginSlotPosition } from './components/CommentForm';
 import { EMPTY_FORMAT_STATE, type BlockKind, type FormatCommand } from './editor/blockCommands';
-import { BlockPickerMenu, menuOrder } from './components/BlockPickerMenu';
+import { BlockPickerFrame, BlockPickerMenu, menuOrder } from './components/BlockPickerMenu';
 import { ReviewBand } from './components/ReviewBand';
 import { PageNotice } from './components/PageNotice';
 import { CommentsButton } from './components/CommentsButton';
@@ -7516,15 +7516,7 @@ export default function App() {
                 />
               )}
             {blockMenu && editMode && (
-              <div
-                data-preserve-selection
-                style={{
-                  position: 'fixed',
-                  left: blockMenu.rect.left,
-                  top: blockMenu.rect.bottom + 4,
-                  zIndex: 50,
-                }}
-              >
+              <BlockPickerFrame rect={blockMenu.rect}>
                 <BlockPickerMenu
                   current={blockMenu.current}
                   table={blockMenu.table}
@@ -7535,7 +7527,7 @@ export default function App() {
                     liveEditorRef.current?.focus();
                   }}
                 />
-              </div>
+              </BlockPickerFrame>
             )}
           </>
 

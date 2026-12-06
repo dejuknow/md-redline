@@ -3,6 +3,7 @@ import { type EditorView, keymap, ViewPlugin, type ViewUpdate } from '@codemirro
 import { undo, redo } from '@codemirror/commands';
 import { tableAt, tableCellRange, rewriteTableAt } from './tableCommands';
 import { searchConfig } from './search';
+import { activeCommentFacet, commentAnchorsIn, markerRanges, sentCommentsFacet } from './comments';
 
 /**
  * Editing a rendered table in place. The table stays a grid while editing:
@@ -12,12 +13,22 @@ import { searchConfig } from './search';
  * the diff overlay see an ordinary edit. The rest of the grid keeps its
  * rendered form and is redrawn from the source as it changes.
  *
- * A cell whose source holds HTML (a review comment marker among it) is not
- * edited here: a plain-text field would show the marker and let it be typed
- * over. A click there opens the table's source as before.
+ * Review comments work in the grid as they do in the text around it. A drag
+ * across cells selects their text for a comment (a plain click opens the
+ * cell instead), the grid paints each comment's highlight, and a cell
+ * holding a comment marker is edited like any other: the field shows the
+ * text without the marker, and each edit is written into the source around
+ * it, so the comment layer keeps the comment on its words. A cell whose
+ * source holds other HTML is not edited here; a click there opens the
+ * table's source as before.
  */
 
 const EDITING = 'data-cell-editing';
+/** On a painted cell: the rendered HTML before any highlight went in. */
+const RENDERED = 'renderedHtml';
+/** On a painted cell: what was painted, so an unchanged paint is skipped. */
+const PAINTED = 'painted';
+const GRID_MARK = 'data-grid-comment';
 
 /**
  * Opens the block picker (with its row, column and alignment commands) at a
@@ -28,28 +39,101 @@ export const tableMenu = Facet.define<(rect: DOMRect) => void, ((rect: DOMRect) 
   combine: (values) => values[0] ?? null,
 });
 
+/** A highlight in the grid was clicked: makes that comment the active one. */
+export const tableCommentClick = Facet.define<(id: string) => void, ((id: string) => void) | null>({
+  combine: (values) => values[0] ?? null,
+});
+
 interface TableCellsHandle {
   open: (row: number, col: number, caret: Caret) => boolean;
   /** After a redraw: the cell holding the editor's selection (a row or
    *  column command puts it in the new cell), else the cell at row, col. */
   reopen: (row: number, col: number) => void;
+  /** Bring the grid's comment highlights up to date with the source. */
+  paint: () => void;
 }
 const handles = new WeakMap<HTMLElement, TableCellsHandle>();
 
-/** A pipe inside a cell is written escaped, so it cannot split the row. */
-export function cellDisplayText(raw: string): string {
-  return raw.replace(/\\\|/g, '|');
+/**
+ * A cell's source as its field shows it, comment markers left out and
+ * escaped pipes plain, with the way back: `before[i]` and `after[i]` are
+ * the source offsets of the text's position `i`, before and after any
+ * markers sitting there.
+ */
+export interface CellText {
+  text: string;
+  before: number[];
+  after: number[];
 }
 
-export function cellSourceText(text: string): string {
-  return text
-    .replace(/\r?\n/g, ' ')
-    .trim()
-    .replace(/(?<!\\)\|/g, '\\|');
+export function cellText(raw: string): CellText {
+  const markers = markerRanges(raw);
+  let m = 0;
+  let r = 0;
+  let text = '';
+  const before: number[] = [];
+  const after: number[] = [];
+  const mark = () => {
+    before.push(r);
+    while (m < markers.length && markers[m].from <= r) r = Math.max(r, markers[m++].to);
+    after.push(r);
+  };
+  mark();
+  while (r < raw.length) {
+    // A pipe inside a cell is written escaped, so it cannot split the row.
+    if (raw[r] === '\\' && raw[r + 1] === '|') {
+      text += '|';
+      r += 2;
+    } else {
+      text += raw[r];
+      r += 1;
+    }
+    mark();
+  }
+  return { text, before, after };
+}
+
+export function cellDisplayText(raw: string): string {
+  return cellText(raw).text;
+}
+
+/** The position in a cell's text of source offset `pos` (largest i with
+ *  before[i] <= pos). */
+function textOffset(ct: CellText, pos: number): number {
+  let i = 0;
+  while (i + 1 < ct.before.length && ct.before[i + 1] <= pos) i++;
+  return i;
+}
+
+/**
+ * The source change that turns a cell's text into `typed`, as offsets in
+ * the cell's source, or null when nothing changed. Only the changed stretch
+ * is written, around any comment markers: text typed where a marker sits
+ * goes in before it (outside the comment), and a deletion keeps the
+ * markers at its edges. Line breaks become spaces, edge spaces are left to
+ * the cell's padding, and a typed pipe is escaped.
+ */
+export function cellEdit(
+  raw: string,
+  typed: string,
+): { from: number; to: number; insert: string } | null {
+  const ct = cellText(raw);
+  const old = ct.text;
+  const next = typed.replace(/\r?\n/g, ' ').trim();
+  if (next === old) return null;
+  const max = Math.min(old.length, next.length);
+  let p = 0;
+  while (p < max && old[p] === next[p]) p++;
+  let s = 0;
+  while (s < max - p && old[old.length - 1 - s] === next[next.length - 1 - s]) s++;
+  const oldEnd = old.length - s;
+  const insert = next.slice(p, next.length - s).replace(/(?<!\\)\|/g, '\\|');
+  if (oldEnd === p) return { from: ct.before[p], to: ct.before[p], insert };
+  return { from: ct.after[p], to: ct.before[oldEnd], insert };
 }
 
 export function cellEditableInPlace(raw: string): boolean {
-  return !raw.includes('<');
+  return !cellText(raw).text.includes('<');
 }
 
 /** Rows of cell text from a table's source, header first, delimiter row
@@ -108,11 +192,100 @@ function caretOffset(el: HTMLElement): number | null {
   return before.toString().length;
 }
 
+/** Start and end of the selection as offsets in `el`'s text, or null when
+ *  the selection is not inside it. */
+function selectionOffsets(el: HTMLElement): [number, number] | null {
+  const sel = el.ownerDocument.getSelection();
+  if (!sel || sel.rangeCount === 0) return null;
+  const range = sel.getRangeAt(0);
+  if (!el.contains(range.startContainer) || !el.contains(range.endContainer)) return null;
+  const at = (node: Node, offset: number) => {
+    const r = el.ownerDocument.createRange();
+    r.selectNodeContents(el);
+    r.setEnd(node, offset);
+    return r.toString().length;
+  };
+  return [at(range.startContainer, range.startOffset), at(range.endContainer, range.endOffset)];
+}
+
+/** The text node and offset at position `offset` of `el`'s text. */
+function pointAt(el: HTMLElement, offset: number): [Node, number] {
+  const walker = el.ownerDocument.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  let left = offset;
+  let last: Text | null = null;
+  for (let n = walker.nextNode() as Text | null; n; n = walker.nextNode() as Text | null) {
+    if (left <= n.data.length) return [n, left];
+    left -= n.data.length;
+    last = n;
+  }
+  return last ? [last, last.data.length] : [el, el.childNodes.length];
+}
+
+function selectOffsets(el: HTMLElement, start: number, end: number) {
+  const sel = el.ownerDocument.getSelection();
+  if (!sel) return;
+  const range = el.ownerDocument.createRange();
+  range.setStart(...pointAt(el, start));
+  range.setEnd(...pointAt(el, end));
+  sel.removeAllRanges();
+  sel.addRange(range);
+}
+
+/** Wrap `el`'s text from `start` to `end` in highlight marks, one per text
+ *  node it crosses. */
+function wrapOffsets(el: HTMLElement, start: number, end: number, id: string, className: string) {
+  const walker = el.ownerDocument.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  const nodes: Text[] = [];
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) nodes.push(n as Text);
+  let pos = 0;
+  for (const node of nodes) {
+    const len = node.data.length;
+    const a = Math.max(start, pos) - pos;
+    const b = Math.min(end, pos + len) - pos;
+    pos += len;
+    if (b <= a) continue;
+    let target = node;
+    if (a > 0) target = target.splitText(a);
+    if (b - a < target.data.length) target.splitText(b - a);
+    const mark = el.ownerDocument.createElement('mark');
+    mark.className = className;
+    mark.dataset.commentIds = id;
+    mark.setAttribute(GRID_MARK, '');
+    target.replaceWith(mark);
+    mark.appendChild(target);
+  }
+}
+
+/** The occurrence of `words` in `text` starting nearest `hint`, as offsets. */
+function nearest(text: string, words: string, hint: number): [number, number] | null {
+  if (!words) return null;
+  let best = -1;
+  for (let i = text.indexOf(words); i !== -1; i = text.indexOf(words, i + 1)) {
+    if (best === -1 || Math.abs(i - hint) < Math.abs(best - hint)) best = i;
+  }
+  return best === -1 ? null : [best, best + words.length];
+}
+
+/** The text position under a point, across browsers. */
+function caretFromPoint(x: number, y: number): [Node, number] | null {
+  const doc = document as Document & {
+    caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
+  };
+  if (doc.caretPositionFromPoint) {
+    const p = doc.caretPositionFromPoint(x, y);
+    return p ? [p.offsetNode, p.offset] : null;
+  }
+  const r = document.caretRangeFromPoint?.(x, y);
+  return r ? [r.startContainer, r.startOffset] : null;
+}
+
 function beginEditing(cell: HTMLElement, text: string, caret: Caret) {
   if (!cell.isConnected) return;
   cell.setAttribute(EDITING, '');
   cell.contentEditable = 'plaintext-only';
   cell.spellcheck = false;
+  delete cell.dataset[RENDERED];
+  delete cell.dataset[PAINTED];
   cell.textContent = text;
   cell.focus({ preventScroll: true });
   placeCaret(cell, caret);
@@ -192,8 +365,15 @@ export function syncTableCells(dom: HTMLElement, html: string, source: string): 
     Array.from(tr.children).forEach((fresh, c) => {
       const old = oldRows[r].children[c] as HTMLElement;
       // The cell being edited keeps its text and caret, but takes the
-      // column's alignment like the rest.
-      if (old !== editing && old.innerHTML !== fresh.innerHTML) old.innerHTML = fresh.innerHTML;
+      // column's alignment like the rest. A painted cell is compared by
+      // what it rendered, so its highlights (and a selection made over
+      // them) survive a redraw that changed nothing there.
+      const was = old.dataset[RENDERED] ?? old.innerHTML;
+      if (old !== editing && was !== fresh.innerHTML) {
+        old.innerHTML = fresh.innerHTML;
+        delete old.dataset[RENDERED];
+        delete old.dataset[PAINTED];
+      }
       for (const attr of ['style', 'align', 'class']) {
         const v = fresh.getAttribute(attr);
         if (v === null) old.removeAttribute(attr);
@@ -218,7 +398,7 @@ export function installTableCells(
   dom: HTMLElement,
   view: EditorView,
   render: (source: string) => string,
-): { editCell: (cell: HTMLElement) => boolean } {
+): { press: (cell: HTMLElement, e: MouseEvent) => boolean } {
   tagCells(dom);
   // posAtDOM is resolved live: CodeMirror reuses this DOM across edits.
   const tablePos = () => view.posAtDOM(dom);
@@ -275,6 +455,82 @@ export function installTableCells(
     if (!t) return;
     const source = view.state.sliceDoc(t.from, t.to);
     syncTableCells(dom, render(source), source);
+    paint();
+  };
+
+  let composing = false;
+  dom.addEventListener('compositionstart', () => (composing = true));
+  dom.addEventListener('compositionend', () => (composing = false));
+
+  /**
+   * Paint each comment anchored in the table onto its cells. The open cell
+   * shows the cell's own text, so a highlight lands there by offset; a
+   * rendered cell is matched by the anchored words (without markdown
+   * punctuation when the rendered text has none), nearest where the offset
+   * says. A cell is only touched when what it should show has changed.
+   */
+  const paint = () => {
+    if (!dom.isConnected) return;
+    const state = view.state;
+    let pos: number;
+    try {
+      pos = tablePos();
+    } catch {
+      return;
+    }
+    const t = tableAt(state, pos);
+    if (!t) return;
+    const anchors = commentAnchorsIn(state, t.from, t.to);
+    t.rows.forEach((cells, r) => {
+      cells.forEach((_, c) => {
+        const el = cellAt(dom, r, c);
+        const range = tableCellRange(state, t.from, r, c);
+        if (!el || !range) return;
+        const ct = cellText(state.sliceDoc(range.from, range.to));
+        const here: Array<{ id: string; a: number; b: number; className: string }> = [];
+        for (const an of anchors) {
+          const from = Math.max(an.from, range.from) - range.from;
+          const to = Math.min(an.to, range.to) - range.from;
+          if (to <= from) continue;
+          const a = textOffset(ct, from);
+          const b = textOffset(ct, to);
+          if (b > a) here.push({ id: an.id, a, b, className: an.className });
+        }
+        const editing = el.hasAttribute(EDITING);
+        const key = here.map((h) => `${h.id}:${h.a}:${h.b}:${h.className}`).join('|');
+        if (editing) {
+          if (composing) return;
+          const text = el.textContent ?? '';
+          const marked = el.querySelector(`mark[${GRID_MARK}]`) !== null;
+          if (here.length === 0 && !marked) return;
+          if (el.dataset[PAINTED] === `${key}#${text}` && marked === here.length > 0) return;
+          // The field's own text is kept (typing can run ahead of the
+          // source by a padding space); the marks are laid over it again.
+          const sel = selectionOffsets(el);
+          el.textContent = text;
+          for (const h of here) wrapOffsets(el, h.a, h.b, h.id, h.className);
+          el.dataset[PAINTED] = `${key}#${text}`;
+          if (sel) selectOffsets(el, sel[0], sel[1]);
+          return;
+        }
+        if ((el.dataset[PAINTED] ?? '') === key) return;
+        const html = el.dataset[RENDERED] ?? el.innerHTML;
+        el.innerHTML = html;
+        delete el.dataset[RENDERED];
+        delete el.dataset[PAINTED];
+        if (here.length === 0) return;
+        el.dataset[RENDERED] = html;
+        el.dataset[PAINTED] = key;
+        const shown = el.textContent ?? '';
+        for (const h of here) {
+          const words = ct.text.slice(h.a, h.b);
+          const hint = ct.text.length ? (h.a / ct.text.length) * shown.length : 0;
+          const found =
+            nearest(shown, words, hint) ?? nearest(shown, words.replace(/[`*_~]/g, ''), hint);
+          if (found) wrapOffsets(el, found[0], found[1], h.id, h.className);
+        }
+      });
+    });
   };
 
   const open = (row: number, col: number, caret: Caret): boolean => {
@@ -291,6 +547,7 @@ export function installTableCells(
     const range = tableCellRange(view.state, tablePos(), row, col);
     if (range) view.dispatch({ selection: { anchor: range.to } });
     placeGrip();
+    paint();
     return true;
   };
 
@@ -337,14 +594,27 @@ export function installTableCells(
     const { row, col } = position(cell);
     const range = tableCellRange(view.state, tablePos(), row, col);
     if (!range) return;
-    const insert = cellSourceText(cell.textContent ?? '');
-    if (view.state.sliceDoc(range.from, range.to) === insert) return;
+    const typed = cell.textContent ?? '';
+    const edit = cellEdit(view.state.sliceDoc(range.from, range.to), typed);
+    if (!edit) return;
     dom.dataset.cellDirty = '';
+    const from = range.from + edit.from;
     view.dispatch({
-      changes: { from: range.from, to: range.to, insert },
-      selection: { anchor: range.from + insert.length },
+      changes: { from, to: range.from + edit.to, insert: edit.insert },
+      selection: { anchor: from + edit.insert.length },
       userEvent: 'input.type',
     });
+    // An edit the comment layer refused (it would have cut into a marker)
+    // leaves the source as it was; the field goes back to match it.
+    const now = tableCellRange(view.state, tablePos(), row, col);
+    const shown = now ? cellText(view.state.sliceDoc(now.from, now.to)).text : null;
+    if (shown !== null && shown !== typed.replace(/\r?\n/g, ' ').trim()) {
+      const at = selectionOffsets(cell)?.[0] ?? shown.length;
+      cell.textContent = shown;
+      delete cell.dataset[PAINTED];
+      selectOffsets(cell, Math.min(at, shown.length), Math.min(at, shown.length));
+      paint();
+    }
     placeGrip();
   });
 
@@ -381,7 +651,9 @@ export function installTableCells(
     if (at && open(at.row, at.col, 'end')) return;
     open(row, col, 'end');
   };
-  handles.set(dom, { open, reopen });
+  handles.set(dom, { open, reopen, paint });
+  // Painted once the widget is in the document and its position is known.
+  queueMicrotask(paint);
 
   dom.addEventListener('keydown', (e) => {
     const cell = (e.target as HTMLElement).closest<HTMLElement>(`[${EDITING}]`);
@@ -482,12 +754,50 @@ export function installTableCells(
     }
   });
 
-  return {
-    editCell: (cell) => {
-      const { row, col } = position(cell);
-      return open(row, col, 'end');
-    },
+  /**
+   * A press on a cell that is not open. A click opens it (and, on a
+   * highlight, makes that comment the active one); a drag selects text
+   * across the grid for a comment, the way it does in the rendered view.
+   * The browser's own selection is held off (it would move the editor's
+   * caret into the table), so the drag's range is set by hand.
+   */
+  const press = (cell: HTMLElement, e: MouseEvent): boolean => {
+    const { row, col } = position(cell);
+    const raw = rawCell(row, col);
+    if (raw === null || !cellEditableInPlace(raw)) return false;
+    const markId = (e.target as HTMLElement | null)
+      ?.closest?.<HTMLElement>('mark[data-comment-ids]')
+      ?.dataset.commentIds?.split(',')[0];
+    const start = caretFromPoint(e.clientX, e.clientY);
+    const x0 = e.clientX;
+    const y0 = e.clientY;
+    let dragging = false;
+    const move = (ev: MouseEvent) => {
+      if (!dragging) {
+        if (Math.hypot(ev.clientX - x0, ev.clientY - y0) < 4) return;
+        dragging = true;
+        // A field open elsewhere in the grid closes, as any click away does.
+        const current = dom.querySelector<HTMLElement>(`[${EDITING}]`);
+        if (current && current.ownerDocument.activeElement === current) current.blur();
+      }
+      const end = caretFromPoint(ev.clientX, ev.clientY);
+      if (!start || !end) return;
+      ev.preventDefault();
+      dom.ownerDocument.getSelection()?.setBaseAndExtent(start[0], start[1], end[0], end[1]);
+    };
+    const up = () => {
+      window.removeEventListener('mousemove', move, true);
+      window.removeEventListener('mouseup', up, true);
+      if (dragging || !cell.isConnected) return;
+      open(row, col, 'end');
+      if (markId) view.state.facet(tableCommentClick)?.(markId);
+    };
+    window.addEventListener('mousemove', move, true);
+    window.addEventListener('mouseup', up, true);
+    return true;
   };
+
+  return { press };
 }
 
 /**
@@ -526,6 +836,29 @@ export const tableCellRedirect = ViewPlugin.fromClass(
       const view = u.view;
       const lineStart = u.state.doc.lineAt(at.from).from;
       queueMicrotask(() => gridAt(view, lineStart)?.open(at.row, at.col, 'end'));
+    }
+  },
+);
+
+/**
+ * Keeps the grids' comment highlights current: after an edit, and when the
+ * active or sent comment changes (which the editor's own decorations
+ * follow, but a widget's DOM does not). Run once the update has reached
+ * the DOM.
+ */
+export const tableHighlights = ViewPlugin.fromClass(
+  class {
+    update(u: ViewUpdate) {
+      const facets =
+        u.startState.facet(activeCommentFacet) !== u.state.facet(activeCommentFacet) ||
+        u.startState.facet(sentCommentsFacet) !== u.state.facet(sentCommentsFacet);
+      if (!u.docChanged && !facets && !u.viewportChanged) return;
+      const view = u.view;
+      queueMicrotask(() => {
+        for (const d of view.contentDOM.querySelectorAll<HTMLElement>('.cm-md-block-table')) {
+          handles.get(d)?.paint();
+        }
+      });
     }
   },
 );

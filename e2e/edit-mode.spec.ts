@@ -426,6 +426,93 @@ test('aligning a column writes the delimiter row and shows in both views', async
   expect(await align(read)).toBe('right');
 });
 
+/** Drag across `words` inside `cell` with the mouse, start to end. */
+async function dragAcross(page: Page, cell: ReturnType<Page['locator']>, words: string) {
+  const box = await cell.evaluate((el, words) => {
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode() as Text | null; n; n = walker.nextNode() as Text | null) {
+      const i = n.data.indexOf(words);
+      if (i < 0) continue;
+      const r = document.createRange();
+      r.setStart(n, i);
+      r.setEnd(n, i + words.length);
+      const b = r.getBoundingClientRect();
+      return { x: b.left, y: b.top + b.height / 2, w: b.width };
+    }
+    return null;
+  }, words);
+  expect(box).not.toBeNull();
+  await page.mouse.move(box!.x + 1, box!.y);
+  await page.mouse.down();
+  await page.mouse.move(box!.x + box!.w / 2, box!.y, { steps: 4 });
+  await page.mouse.move(box!.x + box!.w - 1, box!.y, { steps: 4 });
+  await page.mouse.up();
+}
+
+async function commentOnTableWords(page: Page, words: string, text: string) {
+  await jumpToHeading(page, 'Database Schema');
+  const table = page.locator('[data-live-editor] .cm-md-block-table').first();
+  await dragAcross(page, table.locator('td', { hasText: words }), words);
+  // A drag selects for a comment; it does not open the cell.
+  await expect(table.locator('[data-cell-editing]')).toHaveCount(0);
+  await page.getByTestId('pending-selection-commit').click();
+  await page.getByPlaceholder('Add your comment...').fill(text);
+  await page.locator('[data-comment-form]').getByRole('button', { name: 'Comment' }).click();
+  await expect(page.getByPlaceholder('Add your comment...')).not.toBeVisible();
+  return table;
+}
+
+test('a drag across a table cell comments on it, with the highlight beside its card', async ({
+  page,
+}) => {
+  await openFixture(page);
+  await pencil(page).click();
+  const table = await commentOnTableWords(page, 'hashed password', 'Which algorithm?');
+  await expect
+    .poll(() => schemaTableLines().find((l) => l.includes('Which algorithm?')) ?? '')
+    .toMatch(/^\| `users` .*-->hashed password \|$/);
+  // The table stays a grid, with the comment drawn in its cell.
+  await expect(page.locator('[data-live-editor] .cm-md-source')).toHaveCount(0);
+  const mark = table.locator('mark[data-comment-ids]', { hasText: 'hashed password' });
+  await expect(mark).toBeVisible();
+  const card = page.locator('.group.rounded-lg', { hasText: 'Which algorithm?' });
+  await expect
+    .poll(async () => Math.abs((await mark.boundingBox())!.y - (await card.boundingBox())!.y))
+    .toBeLessThan(24);
+});
+
+test('a cell holding a comment edits in place and the comment stays on its words', async ({
+  page,
+}) => {
+  await openFixture(page);
+  await pencil(page).click();
+  const table = await commentOnTableWords(page, 'hashed password', 'Which algorithm?');
+  await table.locator('mark[data-comment-ids]', { hasText: 'hashed password' }).click();
+  const open = table.locator('[data-cell-editing]');
+  await expect(open).toBeFocused();
+  // The field shows the cell's text, not the marker, with the highlight.
+  await expect(open).toHaveText('Core user records with email and hashed password');
+  await expect(open.locator('mark[data-comment-ids]')).toHaveText('hashed password');
+  // Typed inside the anchored words, so the comment's marker is rewritten
+  // with its new anchor and context (which reads the row's pipes).
+  await page.keyboard.press('End');
+  for (let i = 0; i < 'password'.length; i++) await page.keyboard.press('ArrowLeft');
+  await page.keyboard.type('salted ');
+  await expect(open.locator('mark[data-comment-ids]')).toHaveText('hashed salted password');
+  await page.keyboard.press('Escape');
+  await expect
+    .poll(() => schemaTableLines().find((l) => l.includes('Which algorithm?')) ?? '')
+    .toMatch(/"anchor":"hashed salted password".*-->hashed salted password +\|$/);
+  // The table keeps its shape: the marker holds no bare pipe.
+  expect(schemaTableLines().every((l) => (l.match(/(?<!\\)\|/g) ?? []).length === 3)).toBe(true);
+  await pencil(page).click();
+  await expect(
+    page.locator('[data-prose-column] table mark[data-comment-ids]', {
+      hasText: 'hashed salted password',
+    }),
+  ).toBeVisible();
+});
+
 test('a right-click on a bare word opens the app menu in both views', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   await openFixture(page);

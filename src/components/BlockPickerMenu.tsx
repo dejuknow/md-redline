@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { BlockKind, FormatCommand } from '../editor/blockCommands';
 import type { TableCommand } from '../editor/tableCommands';
 import { getPrimaryModifierLabel } from '../lib/platform';
@@ -158,6 +159,54 @@ export function BlockPickerMenu({
           })}
         </div>
       ))}
+    </div>
+  );
+}
+
+const EDGE = 8;
+
+/**
+ * Where the picker goes for an anchor rect: just below it, or above it when
+ * it would run past the bottom of the window (a cell low on the screen, a
+ * line handle near the edge), and inside the window either way.
+ */
+export function placeMenu(
+  rect: { left: number; top: number; bottom: number },
+  size: { width: number; height: number },
+  view: { width: number; height: number },
+): { left: number; top: number } {
+  let top = rect.bottom + 4;
+  if (top + size.height > view.height - EDGE && rect.top - 4 - size.height >= EDGE) {
+    top = rect.top - 4 - size.height;
+  }
+  top = Math.max(EDGE, Math.min(top, view.height - size.height - EDGE));
+  const left = Math.max(EDGE, Math.min(rect.left, view.width - size.width - EDGE));
+  return { left, top };
+}
+
+/** The picker's fixed-position frame, kept inside the window. */
+export function BlockPickerFrame({ rect, children }: { rect: DOMRect; children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState({ left: rect.left, top: rect.bottom + 4 });
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const box = el.getBoundingClientRect();
+    setPos(
+      placeMenu(
+        rect,
+        { width: box.width, height: box.height },
+        { width: window.innerWidth, height: window.innerHeight },
+      ),
+    );
+  }, [rect]);
+  return (
+    <div
+      ref={ref}
+      data-preserve-selection
+      style={{ position: 'fixed', left: pos.left, top: pos.top, zIndex: 50 }}
+    >
+      {children}
     </div>
   );
 }

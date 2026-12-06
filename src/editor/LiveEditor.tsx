@@ -40,7 +40,13 @@ import {
 } from './blockCommands';
 import { blockWidgets, blockWidgetsField, richContext, type RichContext } from './blockWidgets';
 import { flushTableFormat, tableAutoFormat, tableKeymap } from './tableCommands';
-import { tableCellRedirect, tableGridKeymap, tableMenu } from './tableCells';
+import {
+  tableCellRedirect,
+  tableCommentClick,
+  tableGridKeymap,
+  tableHighlights,
+  tableMenu,
+} from './tableCells';
 import {
   commentLayer,
   activeCommentFacet,
@@ -366,6 +372,15 @@ function installLineHandle(
  */
 const anchorTextOffsets = new WeakMap<EditorView, Map<string, number>>();
 
+/** The top of an anchor painted inside a table's grid, which the editor
+ *  itself can only place at the top of the table. */
+function gridAnchorTop(view: EditorView, id: string): number | null {
+  for (const mark of view.contentDOM.querySelectorAll<HTMLElement>('mark[data-grid-comment]')) {
+    if (mark.dataset.commentIds === id) return mark.getBoundingClientRect().top;
+  }
+  return null;
+}
+
 function recordAnchorOffsets(view: EditorView, anchors: Map<string, Span>): Map<string, number> {
   let offsets = anchorTextOffsets.get(view);
   if (!offsets) {
@@ -373,8 +388,8 @@ function recordAnchorOffsets(view: EditorView, anchors: Map<string, Span>): Map<
     anchorTextOffsets.set(view, offsets);
   }
   for (const [id, { from }] of anchors) {
-    const coords = view.coordsAtPos(from);
-    if (coords) offsets.set(id, coords.top - (view.documentTop + view.lineBlockAt(from).top));
+    const top = gridAnchorTop(view, id) ?? view.coordsAtPos(from)?.top;
+    if (top != null) offsets.set(id, top - (view.documentTop + view.lineBlockAt(from).top));
   }
   return offsets;
 }
@@ -723,6 +738,8 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
           tableCellRedirect,
           tableGridKeymap(),
           tableMenu.of((rect) => onBlockMenuRef.current?.(rect)),
+          tableHighlights,
+          tableCommentClick.of((id) => clickRef.current?.(id)),
           commentLayer(),
           paintedSelectionField,
           searchExtension(),
@@ -1044,10 +1061,10 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
         // coordsAtPos is exact for rendered text (a wrapped line's second
         // row measures its own row); lineBlockAt plus the offset recorded
         // the last time the anchor was drawn covers the unrendered rest.
-        const coords = view.coordsAtPos(from);
-        const top = coords
-          ? coords.top
-          : view.documentTop + view.lineBlockAt(from).top + (offsets.get(id) ?? 0);
+        const top =
+          gridAnchorTop(view, id) ??
+          view.coordsAtPos(from)?.top ??
+          view.documentTop + view.lineBlockAt(from).top + (offsets.get(id) ?? 0);
         out.set(id, top - pageTop);
       }
       return out;

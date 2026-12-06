@@ -51,8 +51,8 @@ function shouldReveal(state: EditorState, from: number, to: number): boolean {
 /**
  * A table is edited in its rendered grid (tableCells.ts), so a caret in a
  * cell that can be edited there leaves it rendered. It still opens to
- * source for a selection reaching into it, a cell holding HTML (a comment
- * marker among it), or an active search hit.
+ * source for a selection reaching into it, a cell holding HTML, or an
+ * active search hit.
  */
 function shouldRevealTable(state: EditorState, from: number, to: number): boolean {
   if (!shouldReveal(state, from, to)) return false;
@@ -111,14 +111,14 @@ class HtmlBlockWidget extends WidgetType {
       // A click inside the cell being edited places the caret there.
       if (cell?.hasAttribute('data-cell-editing')) return;
       e.preventDefault();
-      if (cell && cells?.editCell(cell)) return;
+      if (cell && cells?.press(cell, e)) return;
       // CodeMirror reuses this DOM node (and this closure) across edits when
       // eq() says the widget is unchanged, so the block's position must be
       // resolved fresh from the DOM rather than captured at construction.
       const pos = view.posAtDOM(d);
-      // A cell that cannot be edited in place (it holds HTML, a comment
-      // marker among it) opens the table's source, with the caret at the
-      // end of that cell's text, where the reader is looking.
+      // A cell that cannot be edited in place (it holds HTML) opens the
+      // table's source, with the caret at the end of that cell's text,
+      // where the reader is looking.
       const tr = cell?.closest('tr');
       if (cell && tr && this.kind === 'table') {
         const col = Array.from(tr.children).indexOf(cell);
