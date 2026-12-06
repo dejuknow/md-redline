@@ -23,4 +23,10 @@ describe('extractHeadings', () => {
     const h = extractHeadings(state('## **Bold** and `code` ##'));
     expect(h[0].text).toBe('Bold and code');
   });
+  it('leaves comment markers out of the text, as the rendered view does', () => {
+    const marker = '<!-- @comment{"id":"c1","anchor":"Title","text":"x"} -->';
+    const h = extractHeadings(state(`# ${marker}Title\n\n## Sub ${marker}two\n`));
+    expect(h.map((x) => x.text)).toEqual(['Title', 'Sub two']);
+    expect(h[0].id).toBe(uniqueSlugs(['Title'])[0]);
+  });
 });

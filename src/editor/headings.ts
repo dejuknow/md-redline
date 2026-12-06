@@ -10,9 +10,11 @@ export interface EditorHeading extends TocHeading {
 }
 
 const HEADING = /^(?:ATXHeading|SetextHeading)(\d)$/;
-// Nodes whose source text is syntax, not heading text.
+// Nodes whose source text is syntax, not heading text. An HTML comment,
+// review comment markers among them, never shows in the rendered heading.
 const MARKS = new Set([
   'HeaderMark',
+  'Comment',
   'EmphasisMark',
   'CodeMark',
   'StrikethroughMark',
