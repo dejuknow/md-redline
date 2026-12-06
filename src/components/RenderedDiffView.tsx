@@ -275,6 +275,8 @@ export function segmentDiffFenceAware(
 export interface RenderedDiffViewHandle {
   next: () => void;
   prev: () => void;
+  /** Jump to one change, so prev/next carry on from there. */
+  goTo: (index: number) => void;
 }
 
 interface Props {
@@ -428,7 +430,16 @@ export const RenderedDiffView = forwardRef<RenderedDiffViewHandle, Props>(functi
     scrollToChunk(n);
   }, [activeChunk, chunkCount, scrollToChunk]);
 
-  useImperativeHandle(ref, () => ({ next, prev }), [next, prev]);
+  const goTo = useCallback(
+    (index: number) => {
+      if (index < 0 || index >= chunkCount) return;
+      setActiveChunk(index);
+      scrollToChunk(index);
+    },
+    [chunkCount, scrollToChunk],
+  );
+
+  useImperativeHandle(ref, () => ({ next, prev, goTo }), [next, prev, goTo]);
 
   // The two branches carry different keys so React replaces the element
   // rather than reusing it. The diff's element holds HTML written outside
