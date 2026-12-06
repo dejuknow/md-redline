@@ -1,6 +1,4 @@
 import { useEffect, useRef, useState } from 'react';
-import { IconButton } from './IconButton';
-import { Tooltip } from './Tooltip';
 import { getPathBasename } from '../lib/path-utils';
 
 const handOffIcon = (
@@ -27,10 +25,18 @@ const chevronIcon = (
   </svg>
 );
 
+// Shared by the buttons and the invisible copy that reserves their width.
+const LABELED_CLASS =
+  'h-6 flex items-center gap-1.5 pl-2 pr-2.5 text-[13px] font-medium whitespace-nowrap';
+const CHEVRON_CLASS = 'ml-px px-1.5 self-stretch flex items-center';
+
 interface Props {
   activeFilePath: string;
   commentCounts: Map<string, number>;
-  onCopyAgentPrompt: (filePaths: string[]) => void;
+  /** Resolves true when the handoff went out; the picker stays open otherwise. */
+  onCopyAgentPrompt: (filePaths: string[]) => Promise<boolean> | void;
+  /** Joined to the Critique button on its left, so its left corners are square. */
+  joined?: boolean;
 }
 
 /**
@@ -52,7 +58,12 @@ interface Props {
  *   opt each one in — cross-project tabs are never assumed to belong to this
  *   review.
  */
-export function HandOffButton({ activeFilePath, commentCounts, onCopyAgentPrompt }: Props) {
+export function HandOffButton({
+  activeFilePath,
+  commentCounts,
+  onCopyAgentPrompt,
+  joined = false,
+}: Props) {
   const [open, setOpen] = useState(false);
   const [chevronHover, setChevronHover] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -61,6 +72,10 @@ export function HandOffButton({ activeFilePath, commentCounts, onCopyAgentPrompt
   const filesWithComments = Array.from(commentCounts.entries())
     .filter(([, count]) => count > 0)
     .map(([path, count]) => ({ path, count }));
+
+  // A file whose last comment went away while the picker was open (an agent
+  // resolved it, say) drops off the list, so it drops out of the handoff too.
+  const selectedPaths = filesWithComments.filter((f) => selected.has(f.path)).map((f) => f.path);
 
   const activeCount = commentCounts.get(activeFilePath) ?? 0;
   const disabled = activeCount === 0;
@@ -87,51 +102,78 @@ export function HandOffButton({ activeFilePath, commentCounts, onCopyAgentPrompt
     });
   };
 
-  // Disabled rendering: quiet icon-only variant, no dropdown, no click.
-  // Tooltip explains how to enable.
+  // Disabled rendering: the labeled button, outlined like the comments button
+  // beside it and faded to the 40% every disabled control uses (IconButton),
+  // with no dropdown and no click. It fills in crimson once there is something
+  // to hand off. Its title explains how; the group carries it too, for
+  // browsers that show no tooltip over a disabled button.
   if (disabled) {
     return (
-      <div className="relative flex items-center" data-testid="handoff-group">
-        <Tooltip text="Add comments first to hand off to an agent">
-          <IconButton
-            variant="neutral"
-            disabled
-            title="Add comments first to hand off to an agent"
-            data-testid="handoff-button"
+      <div
+        className="relative flex items-center"
+        data-testid="handoff-group"
+        title="Add comments first to hand off to an agent"
+      >
+        <button
+          type="button"
+          disabled
+          title="Add comments first to hand off to an agent"
+          data-testid="handoff-button"
+          // Joined to Critique, only the label fades: the outline stays whole so
+          // the pair still reads as one control, not a half-lit one.
+          className={`h-6 grid items-center ring-1 ring-inset ring-border text-content-muted cursor-not-allowed ${
+            joined ? 'rounded-r-md' : 'rounded-md opacity-40'
+          }`}
+        >
+          {/* An invisible copy of the enabled button (a count of 1, plus the
+                chevron when another tab already has comments) sets the width,
+                so the slot keeps it when the first comment lands and the tabs
+                beside it do not shrink. The visible label sits centered over
+                it in the same grid cell. */}
+          <span aria-hidden="true" className="invisible col-start-1 row-start-1 flex items-center">
+            <span className={LABELED_CLASS}>
+              <span className="block w-3.5 h-3.5 shrink-0" />
+              <span data-agent-label>Hand off</span>
+              <span className="tabular-nums">1</span>
+            </span>
+            {hasOtherFiles && <span className={CHEVRON_CLASS}>{chevronIcon}</span>}
+          </span>
+          <span
+            className={`col-start-1 row-start-1 justify-self-center flex items-center gap-1.5 text-[13px] font-medium whitespace-nowrap ${joined ? 'opacity-40' : ''}`}
           >
-            {handOffIcon}
-          </IconButton>
-        </Tooltip>
+            <span className="block w-3.5 h-3.5 shrink-0">{handOffIcon}</span>
+            <span data-agent-label>Hand off</span>
+          </span>
+        </button>
       </div>
     );
   }
 
-  // Enabled rendering: labeled accent-tinted CTA. When other tabs also have
-  // comments, a chevron segment opens the multi-file picker. Both segments
-  // go strong together while the picker is open or the chevron is hovered,
-  // so the split still reads as one control.
+  // Enabled rendering: the header's filled crimson primary, like a review's
+  // Send N comments. When other tabs also have comments, a chevron segment
+  // opens the multi-file picker. Both segments darken together while the
+  // picker is open or the chevron is hovered, so the split still reads as
+  // one control.
   const pressed = open || chevronHover;
-  const segmentClass = `text-primary-text transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
-    pressed ? 'bg-primary-bg-strong' : 'bg-primary-bg hover:bg-primary-bg-strong'
+  const segmentClass = `text-on-primary transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
+    pressed ? 'bg-primary-hover' : 'bg-primary hover:bg-primary-hover'
   }`;
 
   return (
     <div className="relative flex items-center" data-testid="handoff-group" ref={ref}>
-      <Tooltip text="Hand off to agent. Copies instructions for this file.">
-        <button
-          type="button"
-          onClick={() => onCopyAgentPrompt([activeFilePath])}
-          title="Hand off to agent. Copies instructions for this file."
-          data-testid="handoff-button"
-          className={`flex items-center gap-1.5 pl-1.5 pr-2 py-1 text-xs font-medium whitespace-nowrap ${
-            hasOtherFiles ? 'rounded-l' : 'rounded'
-          } ${segmentClass}`}
-        >
-          <span className="block w-3.5 h-3.5 shrink-0">{handOffIcon}</span>
-          <span>Hand off</span>
-          <span className="tabular-nums opacity-70">{activeCount}</span>
-        </button>
-      </Tooltip>
+      <button
+        type="button"
+        onClick={() => onCopyAgentPrompt([activeFilePath])}
+        title="Hand off to agent. Copies instructions for this file."
+        data-testid="handoff-button"
+        className={`${LABELED_CLASS} ${
+          hasOtherFiles ? (joined ? '' : 'rounded-l-md') : joined ? 'rounded-r-md' : 'rounded-md'
+        } ${segmentClass}`}
+      >
+        <span className="block w-3.5 h-3.5 shrink-0">{handOffIcon}</span>
+        <span data-agent-label>Hand off</span>
+        <span className="tabular-nums opacity-70">{activeCount}</span>
+      </button>
 
       {hasOtherFiles && (
         <button
@@ -150,7 +192,7 @@ export function HandOffButton({ activeFilePath, commentCounts, onCopyAgentPrompt
           aria-haspopup="true"
           aria-expanded={open}
           data-testid="handoff-chevron"
-          className={`ml-px px-1 self-stretch flex items-center rounded-r ${segmentClass}`}
+          className={`${CHEVRON_CLASS} rounded-r-md ${segmentClass}`}
         >
           {chevronIcon}
         </button>
@@ -199,22 +241,22 @@ export function HandOffButton({ activeFilePath, commentCounts, onCopyAgentPrompt
           {/* Action button */}
           <div className="border-t border-border-subtle mt-1.5 pt-1.5 px-3 pb-1">
             <button
-              onClick={() => {
-                const paths = Array.from(selected);
-                if (paths.length === 0) return;
-                onCopyAgentPrompt(paths);
-                setOpen(false);
+              onClick={async () => {
+                if (selectedPaths.length === 0) return;
+                // A refused handoff (a file that failed to save) keeps the
+                // picker and its selection, so the reviewer need not pick again.
+                if ((await onCopyAgentPrompt(selectedPaths)) !== false) setOpen(false);
               }}
-              disabled={selected.size === 0}
+              disabled={selectedPaths.length === 0}
               className={`w-full text-xs px-2 py-1.5 rounded-md font-medium transition-opacity ${
-                selected.size > 0
+                selectedPaths.length > 0
                   ? 'bg-primary-bg-strong text-primary-text hover:opacity-90'
                   : 'bg-surface-inset text-content-muted cursor-not-allowed'
               }`}
             >
-              {selected.size === 0
+              {selectedPaths.length === 0
                 ? 'Select files to hand off'
-                : `Copy handoff for ${selected.size} file${selected.size !== 1 ? 's' : ''}`}
+                : `Copy handoff for ${selectedPaths.length} file${selectedPaths.length !== 1 ? 's' : ''}`}
             </button>
           </div>
         </div>

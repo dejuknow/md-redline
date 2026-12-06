@@ -1,0 +1,163 @@
+// @vitest-environment jsdom
+import { act, renderHook } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const save = vi.fn<(patch: unknown) => Promise<boolean>>(() => Promise.resolve(true));
+// What the preferences read resolves to. Each test sets it before mounting.
+let readPrefs: () => Promise<{ recentFiles?: unknown }> = () => Promise.resolve({});
+vi.mock('../lib/preferences-client', () => ({
+  fetchPreferences: () => readPrefs(),
+  savePreferencesToDisk: (patch: unknown) => save(patch),
+}));
+
+import { useRecentFiles } from './useRecentFiles';
+
+describe('useRecentFiles', () => {
+  beforeEach(() => {
+    save.mockReset();
+    save.mockImplementation(() => Promise.resolve(true));
+    readPrefs = () => Promise.resolve({});
+  });
+
+  /** Lets the read land and each finished save hand over to the next. */
+  const settle = () => act(async () => {});
+
+  /** Mounts the hook with the saved list already read. */
+  async function mount() {
+    const hook = renderHook(() => useRecentFiles());
+    await settle();
+    return hook;
+  }
+
+  it('adds a batch in one update and one save, the first one newest', async () => {
+    const { result } = await mount();
+    act(() => result.current.addRecentFile('/docs/c.md'));
+    await settle();
+    save.mockClear();
+    act(() => result.current.addRecentFiles(['/docs/a.md', '/docs/b.md', '/docs/c.md']));
+    expect(result.current.recentFiles.map((f) => f.path)).toEqual([
+      '/docs/a.md',
+      '/docs/b.md',
+      '/docs/c.md',
+    ]);
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(save).toHaveBeenCalledWith({ recentFiles: result.current.recentFiles });
+  });
+
+  it('ignores an empty batch', async () => {
+    const { result } = await mount();
+    act(() => result.current.addRecentFiles([]));
+    expect(result.current.recentFiles).toEqual([]);
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it('removes one file and saves the rest', async () => {
+    const { result } = await mount();
+    act(() => result.current.addRecentFiles(['/docs/a.md', '/docs/b.md', '/docs/c.md']));
+    await settle();
+    save.mockClear();
+    act(() => result.current.removeRecentFile('/docs/b.md'));
+    expect(result.current.recentFiles.map((f) => f.path)).toEqual(['/docs/a.md', '/docs/c.md']);
+    expect(save).toHaveBeenCalledWith({ recentFiles: result.current.recentFiles });
+  });
+
+  it('ignores removing a file that is not in the list', async () => {
+    const { result } = await mount();
+    act(() => result.current.addRecentFile('/docs/a.md'));
+    save.mockClear();
+    act(() => result.current.removeRecentFile('/docs/zzz.md'));
+    expect(result.current.recentFiles.map((f) => f.path)).toEqual(['/docs/a.md']);
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it('clear hands back what it removed, and restore puts it back', async () => {
+    const { result } = await mount();
+    act(() => result.current.addRecentFiles(['/docs/a.md', '/docs/b.md']));
+    await settle();
+    const before = result.current.recentFiles;
+    let removed: typeof before = [];
+    act(() => {
+      removed = result.current.clearRecentFiles();
+    });
+    expect(removed).toEqual(before);
+    expect(result.current.recentFiles).toEqual([]);
+    await settle();
+    expect(save).toHaveBeenLastCalledWith({ recentFiles: [] });
+
+    act(() => result.current.restoreRecentFiles(removed));
+    await settle();
+    expect(result.current.recentFiles).toEqual(before);
+    expect(save).toHaveBeenLastCalledWith({ recentFiles: before });
+  });
+
+  it('restore keeps files opened since the clear, newest first', async () => {
+    const { result } = await mount();
+    act(() => result.current.addRecentFiles(['/docs/a.md', '/docs/b.md']));
+    let removed: ReturnType<typeof result.current.clearRecentFiles> = [];
+    act(() => {
+      removed = result.current.clearRecentFiles();
+    });
+    act(() => result.current.addRecentFile('/docs/b.md'));
+    act(() => result.current.restoreRecentFiles(removed));
+    expect(result.current.recentFiles.map((f) => f.path)).toEqual(['/docs/b.md', '/docs/a.md']);
+  });
+
+  it('a clear in the same tick as an add hands Undo the added file too', async () => {
+    const { result } = await mount();
+    let removed: ReturnType<typeof result.current.clearRecentFiles> = [];
+    act(() => {
+      result.current.addRecentFile('/docs/a.md');
+      removed = result.current.clearRecentFiles();
+    });
+    expect(removed.map((f) => f.path)).toEqual(['/docs/a.md']);
+  });
+
+  it('sends one save at a time, and the newest list last', async () => {
+    let finishFirst: (ok: boolean) => void = () => {};
+    save.mockImplementationOnce(() => new Promise((r) => (finishFirst = r)));
+    const { result } = await mount();
+    act(() => result.current.addRecentFiles(['/docs/a.md', '/docs/b.md']));
+    act(() => result.current.removeRecentFile('/docs/a.md'));
+    act(() => result.current.removeRecentFile('/docs/b.md'));
+    // The first save is still open, so nothing else went out yet.
+    expect(save).toHaveBeenCalledTimes(1);
+    await act(async () => finishFirst(true));
+    // Only the newest waiting list follows; the one in between is skipped.
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(save).toHaveBeenLastCalledWith({ recentFiles: [] });
+  });
+
+  it('replays a file opened before the saved list loads over that list', async () => {
+    let finishRead: (prefs: { recentFiles?: unknown }) => void = () => {};
+    readPrefs = () => new Promise((r) => (finishRead = r));
+    const { result } = renderHook(() => useRecentFiles());
+    act(() => result.current.addRecentFile('/docs/c.md'));
+    // Shown at once, but nothing is saved over the list on disk yet.
+    expect(result.current.recentFiles.map((f) => f.path)).toEqual(['/docs/c.md']);
+    expect(save).not.toHaveBeenCalled();
+
+    const saved = ['/docs/a.md', '/docs/b.md'].map((path) => ({
+      path,
+      name: path.slice(6),
+      openedAt: '2026-11-01T00:00:00.000Z',
+    }));
+    await act(async () => finishRead({ recentFiles: saved }));
+    expect(result.current.recentFiles.map((f) => f.path)).toEqual([
+      '/docs/c.md',
+      '/docs/a.md',
+      '/docs/b.md',
+    ]);
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(save).toHaveBeenCalledWith({ recentFiles: result.current.recentFiles });
+  });
+
+  it('saves nothing when the list loads with no changes made before it', async () => {
+    readPrefs = () =>
+      Promise.resolve({
+        recentFiles: [{ path: '/docs/a.md', name: 'a.md', openedAt: '2026-11-01T00:00:00.000Z' }],
+      });
+    const { result } = await mount();
+    expect(result.current.recentFiles.map((f) => f.path)).toEqual(['/docs/a.md']);
+    expect(save).not.toHaveBeenCalled();
+  });
+});

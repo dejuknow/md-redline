@@ -30,6 +30,22 @@ export interface CommentExpectation {
    * pre-existing fixture means.
    */
   expectedMarker?: MarkerDisposition;
+  /**
+   * For a `skip` comment: its marker has to come through untouched, still in
+   * the file with the status and replies it had. A skipped comment is not
+   * scored otherwise, so an agent that deleted or replied to a resolved thread
+   * it was meant to leave alone went unseen (#167). Opt-in, because some cases
+   * accept either outcome (11 lets a resolved marker be removed).
+   */
+  leaveUntouched?: boolean;
+  /**
+   * With `leaveUntouched`: the marker's JSON must also come through equal to
+   * the input's, compared parsed so whitespace and key order do not matter.
+   * `leaveUntouched` alone only watches status and reply count, which cannot
+   * see an agent rewrite a decision's verdict, label or note, or strip its
+   * `decision` or `decided` object.
+   */
+  markerUnchanged?: boolean;
   /** Content assertions near the anchor after the agent acts */
   contentHints?: {
     shouldContain?: string[];

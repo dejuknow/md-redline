@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { writeFileSync } from 'fs';
+import { mkdirSync, rmSync, writeFileSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { TEST_DOC_BASELINE } from './helpers/fixture-baselines';
@@ -142,8 +142,8 @@ test.describe('File explorer', () => {
     if (dirCount > 0) {
       await dirButtons.first().click();
 
-      // After navigating, the "Go up" button should appear
-      await expect(page.locator('button[title="Go up"]')).toBeVisible();
+      // After navigating, the "Go up" row should appear
+      await expect(page.locator('button[title^="Go up to "]')).toBeVisible();
     }
   });
 
@@ -163,8 +163,225 @@ test.describe('File explorer', () => {
     });
 
     // Click Go up — should navigate back to e2e/
-    await page.locator('button[title="Go up"]').click();
+    await page.locator('button[title^="Go up to "]').click();
     await expect(page.locator('button', { hasText: 'fixtures' })).toBeVisible({ timeout: 5000 });
+  });
+
+  // The explorer unmounts whenever it is hidden; it should come back where the
+  // reader left it, not at the folder it started in.
+  async function browseIntoLocalLinks(page: Page) {
+    await openFixture(page);
+    await ensureExplorerVisible(page);
+    await page.locator('[data-sidebar-panel] button', { hasText: 'local-links' }).click();
+    await expect(page.locator('button.w-full[title$="/local-links/sibling.md"]')).toBeVisible({
+      timeout: 5_000,
+    });
+  }
+
+  test('the explorer keeps its folder across a switch to the Outline and back', async ({
+    page,
+  }) => {
+    await browseIntoLocalLinks(page);
+
+    await page.locator('button[title="Document outline"]').click();
+    await expect(page.locator('[data-toc-panel]')).toBeVisible();
+    await page.locator('button[title="File explorer"]').click();
+
+    await expect(page.locator('button.w-full[title$="/local-links/sibling.md"]')).toBeVisible({
+      timeout: 5_000,
+    });
+    await expect(page.locator('[data-explorer-path] [aria-current]')).toHaveText('local-links');
+  });
+
+  test('the explorer keeps its folder when the panel is closed and reopened', async ({ page }) => {
+    await browseIntoLocalLinks(page);
+
+    await toggleExplorer(page);
+    expect(await isExplorerOpen(page)).toBe(false);
+    await toggleExplorer(page);
+
+    await expect(page.locator('button.w-full[title$="/local-links/sibling.md"]')).toBeVisible({
+      timeout: 5_000,
+    });
+  });
+
+  test('a remembered folder deleted while the panel was hidden falls back to where it started', async ({
+    page,
+  }) => {
+    const gone = resolve(__dirname, 'fixtures/explorer-gone');
+    rmSync(gone, { recursive: true, force: true });
+    mkdirSync(gone);
+    writeFileSync(resolve(gone, 'gone.md'), '# Gone\n');
+    try {
+      await openFixture(page);
+      await ensureExplorerVisible(page);
+      await page.locator('[data-sidebar-panel] button', { hasText: 'explorer-gone' }).click();
+      await expect(page.locator('[data-explorer-path] [aria-current]')).toHaveText('explorer-gone');
+
+      await page.locator('button[title="Document outline"]').click();
+      rmSync(gone, { recursive: true, force: true });
+      await page.locator('button[title="File explorer"]').click();
+
+      await expect(page.locator('[data-explorer-path] [aria-current]')).toHaveText('fixtures');
+      await expect(page.locator(`button.w-full.text-left[title="${FIXTURE}"]`)).toBeVisible();
+    } finally {
+      rmSync(gone, { recursive: true, force: true });
+    }
+  });
+
+  test('files opened from outside while the panel is hidden move it, even back to where it started', async ({
+    page,
+  }) => {
+    await openFixture(page);
+    await ensureExplorerVisible(page);
+    await page.locator('[data-sidebar-panel] button', { hasText: 'baselines' }).click();
+    await expect(page.locator('[data-explorer-path] [aria-current]')).toHaveText('baselines');
+    await toggleExplorer(page);
+
+    // Into another folder, then back into the one the panel started in.
+    const elsewhere = resolve(__dirname, 'fixtures/local-links/note.md');
+    await page.evaluate((file) => window.__mdrOpenTarget?.({ file }), elsewhere);
+    await expect(page.locator('[data-doc-strip] button', { hasText: 'note.md' })).toBeVisible();
+    await page.evaluate((file) => window.__mdrOpenTarget?.({ file }), FIXTURE);
+    await expect(page.locator('.prose h1', { hasText: 'Test Document' })).toBeVisible();
+
+    await toggleExplorer(page);
+    await expect(page.locator('[data-explorer-path] [aria-current]')).toHaveText('fixtures');
+  });
+
+  test('a reveal while the panel is hidden wins over where it was left', async ({ page }) => {
+    await browseIntoLocalLinks(page);
+    await toggleExplorer(page);
+
+    const tab = page.locator('[data-doc-strip] button', { hasText: 'test-doc.md' }).first();
+    await tab.click({ button: 'right' });
+    await page.locator('.context-menu-enter').getByText('Reveal in Explorer Sidebar').click();
+
+    await expect(page.locator(`button.w-full.text-left[title="${FIXTURE}"]`)).toBeVisible({
+      timeout: 5_000,
+    });
+  });
+
+  test('each folder in the path above the one on screen goes there in one click', async ({
+    page,
+  }) => {
+    // Wide enough that no folder folds into the "…" menu.
+    await page.addInitScript(() => {
+      localStorage.setItem(
+        'md-redline-panel-widths',
+        JSON.stringify({ explorer: 480, sidebar: 320, mermaidPanel: 320 }),
+      );
+    });
+    await browseIntoLocalLinks(page);
+    await expect(page.getByRole('button', { name: 'More folders' })).toHaveCount(0);
+
+    const path = page.locator('[data-explorer-path]');
+    await expect(path.locator('[aria-current]')).toHaveText('local-links');
+    await expect(path.getByRole('button', { name: 'fixtures', exact: true })).toBeVisible();
+
+    // Two levels up at once.
+    await path.getByRole('button', { name: 'e2e', exact: true }).click();
+    await expect(path.locator('[aria-current]')).toHaveText('e2e');
+    await expect(
+      page.locator('[data-sidebar-panel] button.w-full', { hasText: 'fixtures' }),
+    ).toBeVisible();
+  });
+
+  test('folders that do not fit fold into a menu, and the folder on screen always shows', async ({
+    page,
+  }) => {
+    // The narrowest panel, so the path to e2e/fixtures/local-links overflows.
+    await page.addInitScript(() => {
+      localStorage.setItem(
+        'md-redline-panel-widths',
+        JSON.stringify({ explorer: 160, sidebar: 320, mermaidPanel: 320 }),
+      );
+    });
+    await browseIntoLocalLinks(page);
+
+    const path = page.locator('[data-explorer-path]');
+    await expect(path.locator('[aria-current]')).toHaveText('local-links');
+    const more = path.getByRole('button', { name: 'More folders' });
+    await expect(more).toBeVisible();
+    // The path stays on one line, inside the panel.
+    const box = (await path.boundingBox())!;
+    const panel = (await page.locator('[data-sidebar-panel]').boundingBox())!;
+    expect(box.x + box.width).toBeLessThanOrEqual(panel.x + panel.width);
+
+    await more.click();
+    const menu = page.getByRole('menu', { name: 'More folders' });
+    await expect(menu).toBeVisible();
+    // The repo root is the outermost folder the test server allows.
+    const first = menu.getByRole('menuitem').first();
+    const target = await first.getAttribute('title');
+    await first.click();
+    await expect(menu).toBeHidden();
+    await expect(path.locator('[aria-current]')).toHaveAttribute('title', target!);
+
+    // Escape closes the menu without going anywhere.
+    await page.locator('[data-sidebar-panel] button', { hasText: 'e2e' }).first().click();
+    await page.locator('[data-sidebar-panel] button', { hasText: 'fixtures' }).first().click();
+    await page.locator('[data-sidebar-panel] button', { hasText: 'local-links' }).first().click();
+    await expect(path.locator('[aria-current]')).toHaveText('local-links');
+    await more.click();
+    await expect(menu).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(menu).toBeHidden();
+    await expect(path.locator('[aria-current]')).toHaveText('local-links');
+  });
+
+  test('the arrow after a folder lists the folders in it, to go to a sibling', async ({ page }) => {
+    await browseIntoLocalLinks(page);
+    const path = page.locator('[data-explorer-path]');
+
+    await path.getByRole('button', { name: 'Folders in fixtures' }).click();
+    const menu = page.getByRole('menu', { name: 'Folders in fixtures' });
+    await expect(menu).toBeVisible();
+    // The folder on the path is marked; its siblings are there to pick.
+    await expect(menu.getByRole('menuitemradio', { name: 'local-links' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+    await expect(menu.getByRole('menuitemradio', { name: 'baselines' })).toHaveAttribute(
+      'aria-checked',
+      'false',
+    );
+
+    // Another arrow switches the menu.
+    await path.getByRole('button', { name: 'Folders in e2e' }).click();
+    await expect(menu).toBeHidden();
+    await expect(page.getByRole('menu', { name: 'Folders in e2e' })).toBeVisible();
+    await path.getByRole('button', { name: 'Folders in fixtures' }).click();
+
+    await menu.getByRole('menuitemradio', { name: 'baselines' }).click();
+    await expect(menu).toBeHidden();
+    await expect(path.locator('[aria-current]')).toHaveText('baselines');
+  });
+
+  test('the path menus work from the keyboard', async ({ page }) => {
+    await browseIntoLocalLinks(page);
+    const arrow = page.getByRole('button', { name: 'Folders in fixtures' });
+    await arrow.focus();
+    await page.keyboard.press('Enter');
+
+    // Focus lands on the folder on the path, and the arrow keys move it.
+    const menu = page.getByRole('menu', { name: 'Folders in fixtures' });
+    await expect(menu.getByRole('menuitemradio', { name: 'local-links' })).toBeFocused();
+    await page.keyboard.press('Home');
+    await expect(menu.getByRole('menuitemradio').first()).toBeFocused();
+
+    // Escape hands the focus back to the arrow.
+    await page.keyboard.press('Escape');
+    await expect(menu).toBeHidden();
+    await expect(arrow).toBeFocused();
+  });
+
+  test('the first row of the list goes up a folder', async ({ page }) => {
+    await browseIntoLocalLinks(page);
+    const up = page.locator('[data-sidebar-panel] button[title="Go up to fixtures"]');
+    await expect(up).toHaveText('..');
+    await up.click();
+    await expect(page.locator('[data-explorer-path] [aria-current]')).toHaveText('fixtures');
   });
 
   test('close button hides the explorer', async ({ page }) => {
@@ -176,5 +393,127 @@ test.describe('File explorer', () => {
     await page.locator('button[title="Close panel"]').click();
     // The toolbar toggle button should lose its active state
     expect(await isExplorerOpen(page)).toBe(false);
+  });
+});
+
+test.describe('Other files', () => {
+  const OTHER_DIR = resolve(__dirname, 'fixtures/other-files');
+  const OTHER_SPEC = resolve(OTHER_DIR, 'spec.md');
+  const MOCK_PNG = resolve(OTHER_DIR, 'mock.png');
+
+  test.beforeEach(async () => {
+    rmSync(OTHER_DIR, { recursive: true, force: true });
+    mkdirSync(OTHER_DIR, { recursive: true });
+    writeFileSync(OTHER_SPEC, '# Other files spec\n');
+    writeFileSync(MOCK_PNG, 'png');
+    writeFileSync(resolve(OTHER_DIR, 'data.csv'), 'a,b\n');
+    writeFileSync(resolve(OTHER_DIR, '.hidden'), 'secret');
+  });
+
+  test.afterAll(() => {
+    rmSync(OTHER_DIR, { recursive: true, force: true });
+  });
+
+  /** Intercepts every reveal so nothing ever opens on the machine running the tests. */
+  async function stubReveal(page: Page, status: 200 | 404 = 200) {
+    const bodies: unknown[] = [];
+    await page.route('**/api/reveal', async (route) => {
+      bodies.push(route.request().postDataJSON());
+      await route.fulfill({
+        status,
+        contentType: 'application/json',
+        body: JSON.stringify(status === 200 ? { success: true } : { error: 'Not found' }),
+      });
+    });
+    return bodies;
+  }
+
+  async function openOtherFolder(page: Page) {
+    await page.goto(`/?file=${OTHER_SPEC}`);
+    await page.locator('.prose').waitFor({ timeout: 10_000 });
+    await ensureExplorerVisible(page);
+    await expect(page.getByRole('button', { name: /other files?$/ })).toBeVisible({
+      timeout: 5_000,
+    });
+  }
+
+  const rowFor = (page: Page, name: string) =>
+    page.locator('[data-sidebar-panel] button.w-full', { hasText: name });
+
+  test('other files sit behind a collapsed line under the markdown files', async ({ page }) => {
+    await resetTestAppState(page);
+    await openOtherFolder(page);
+
+    const header = page.getByRole('button', { name: /other files?$/ });
+    await expect(header).toHaveText('2 other files');
+    await expect(header).toHaveAttribute('aria-expanded', 'false');
+    await expect(rowFor(page, 'mock.png')).toHaveCount(0);
+    await expect(rowFor(page, 'data.csv')).toHaveCount(0);
+
+    await header.click();
+    await expect(rowFor(page, 'mock.png')).toBeVisible();
+    await expect(rowFor(page, 'data.csv')).toBeVisible();
+    await expect(rowFor(page, '.hidden')).toHaveCount(0);
+  });
+
+  test('a .markdown file is listed with the markdown files and opens a tab', async ({ page }) => {
+    await resetTestAppState(page);
+    const notes = resolve(OTHER_DIR, 'notes.markdown');
+    writeFileSync(notes, '# Markdown extension notes\n');
+    await openOtherFolder(page);
+
+    // Still two other files: the .markdown file is not one of them.
+    await expect(page.getByRole('button', { name: /other files?$/ })).toHaveText('2 other files');
+    await rowFor(page, 'notes.markdown').click();
+
+    await expect(page.locator('.prose h1', { hasText: 'Markdown extension notes' })).toBeVisible();
+    await expect(page.locator(`[data-doc-strip] button.group[title="${notes}"]`)).toBeVisible();
+  });
+
+  test('clicking an other file asks to reveal it and opens no tab', async ({ page }) => {
+    await resetTestAppState(page);
+    const bodies = await stubReveal(page);
+    await openOtherFolder(page);
+
+    const tabs = page.locator('[data-doc-strip] button');
+    const before = await tabs.count();
+
+    await page.getByRole('button', { name: /other files?$/ }).click();
+    await rowFor(page, 'mock.png').click();
+
+    await expect.poll(() => bodies).toEqual([{ path: MOCK_PNG }]);
+    await expect(page.getByRole('status').filter({ hasText: /Could not/ })).toHaveCount(0);
+    expect(await tabs.count()).toBe(before);
+  });
+
+  test('the group stays open across a panel toggle', async ({ page }) => {
+    await resetTestAppState(page);
+    await openOtherFolder(page);
+
+    await page.getByRole('button', { name: /other files?$/ }).click();
+    await expect(rowFor(page, 'mock.png')).toBeVisible();
+
+    await toggleExplorer(page);
+    await toggleExplorer(page);
+
+    await expect(page.getByRole('button', { name: /other files?$/ })).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    );
+    await expect(rowFor(page, 'mock.png')).toBeVisible();
+  });
+
+  test('a file deleted after listing says it cannot be found', async ({ page }) => {
+    await resetTestAppState(page);
+    const bodies = await stubReveal(page, 404);
+    await openOtherFolder(page);
+
+    await page.getByRole('button', { name: /other files?$/ }).click();
+    await rowFor(page, 'data.csv').click();
+
+    await expect(
+      page.getByRole('status').filter({ hasText: 'Could not find data.csv' }),
+    ).toBeVisible();
+    expect(bodies).toEqual([{ path: resolve(OTHER_DIR, 'data.csv') }]);
   });
 });

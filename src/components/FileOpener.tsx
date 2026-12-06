@@ -9,11 +9,15 @@ interface Props {
   onOpenFile: (path: string) => void;
   recentFiles: RecentFile[];
   activeFilePath: string | null;
+  onRemoveRecent: (path: string) => void;
   onClearRecent: () => void;
+  /** Called after the opener closes when the system picker's pick is refused or fails. */
+  onError?: (message: string) => void;
 }
 
 type PickFileResponse = {
   path?: string;
+  cancelled?: boolean;
 } & ApiErrorPayload;
 
 function looksLikeDirectPath(value: string): boolean {
@@ -30,13 +34,38 @@ function looksLikeDirectPath(value: string): boolean {
   );
 }
 
+function filterRecent(recentFiles: RecentFile[], query: string): RecentFile[] {
+  if (!query) return recentFiles;
+  const q = query.toLowerCase();
+  return recentFiles.filter(
+    (f) => f.name.toLowerCase().includes(q) || f.path.toLowerCase().includes(q),
+  );
+}
+
+// Items: "System file picker..." at 0, then the filtered recent files.
+const SYSTEM_INDEX = 0;
+
+/**
+ * Where selection lands after the query changes. A name query that matches
+ * recent files selects the first match (the most recent one), so Enter opens
+ * it. An empty query, a query with no match, or a typed path keeps the system
+ * picker row selected; a typed path opens directly on Enter anyway.
+ */
+function initialIndexFor(recentFiles: RecentFile[], query: string): number {
+  const trimmed = query.trim();
+  if (!trimmed || looksLikeDirectPath(trimmed)) return SYSTEM_INDEX;
+  return filterRecent(recentFiles, query).length > 0 ? SYSTEM_INDEX + 1 : SYSTEM_INDEX;
+}
+
 export function FileOpener({
   open,
   onClose,
   onOpenFile,
   recentFiles,
   activeFilePath,
+  onRemoveRecent,
   onClearRecent,
+  onError,
 }: Props) {
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -44,16 +73,7 @@ export function FileOpener({
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
-  const filtered = query
-    ? recentFiles.filter(
-        (f) =>
-          f.name.toLowerCase().includes(query.toLowerCase()) ||
-          f.path.toLowerCase().includes(query.toLowerCase()),
-      )
-    : recentFiles;
-
-  // Items: "System file picker..." + recent files
-  const SYSTEM_INDEX = 0;
+  const filtered = filterRecent(recentFiles, query);
   const itemCount = filtered.length + 1;
 
   useEffect(() => {
@@ -85,6 +105,12 @@ export function FileOpener({
   );
 
   const handleSystemPicker = useCallback(async () => {
+    const fallback = 'Failed to open system file picker';
+    // Close first: this overlay sits above the toast layer and would cover the error.
+    const fail = (message: string) => {
+      onClose();
+      onError?.(message);
+    };
     try {
       // POST, not GET: see the note on the pick-folder call in App.tsx.
       const res = await fetch('/api/pick-file', {
@@ -93,15 +119,17 @@ export function FileOpener({
       });
       const data = await readJsonResponse<PickFileResponse>(res);
       if (!res.ok || !data) {
-        throw new Error(getApiErrorMessage(res, data, 'Failed to open system file picker'));
+        fail(getApiErrorMessage(res, data, fallback));
+        return;
       }
+      // A cancelled pick (the user closed the picker) is silent.
       if (data.path) {
         handleOpen(data.path);
       }
     } catch {
-      // Cancelled or failed
+      fail(fallback);
     }
-  }, [handleOpen]);
+  }, [handleOpen, onClose, onError]);
 
   const handleSelect = useCallback(
     (index: number) => {
@@ -111,7 +139,7 @@ export function FileOpener({
         handleOpen(filtered[index - 1].path);
       }
     },
-    [filtered, SYSTEM_INDEX, handleOpen, handleSystemPicker],
+    [filtered, handleOpen, handleSystemPicker],
   );
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -169,8 +197,10 @@ export function FileOpener({
             ref={inputRef}
             value={query}
             onChange={(e) => {
+              // Every edit re-selects the best match, even after the arrow
+              // keys or the mouse moved selection somewhere else.
               setQuery(e.target.value);
-              setSelectedIndex(0);
+              setSelectedIndex(initialIndexFor(recentFiles, e.target.value));
             }}
             onKeyDown={handleKeyDown}
             placeholder="File path or name..."
@@ -213,64 +243,103 @@ export function FileOpener({
                 <span className="text-[10px] font-semibold text-content-muted uppercase tracking-wider">
                   Recent
                 </span>
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onClearRecent();
-                  }}
-                  className="text-[10px] text-content-muted hover:text-danger transition-colors"
-                >
-                  Clear
-                </button>
+                {/* Clear empties the whole list, so it hides while a query
+                    shows only some of it. */}
+                {!query && (
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onClearRecent();
+                    }}
+                    className="text-[10px] text-content-muted hover:text-danger transition-colors"
+                  >
+                    Clear
+                  </button>
+                )}
               </div>
               {filtered.map((file, i) => {
                 const itemIndex = i + 1;
                 const isSelected = itemIndex === selectedIndex;
                 const isActive = file.path === activeFilePath;
                 return (
-                  <button
-                    key={file.path}
-                    data-selected={isSelected}
-                    onClick={() => handleOpen(file.path)}
-                    onMouseMove={() => {
-                      if (isKeyboardNav) setIsKeyboardNav(false);
-                      else setSelectedIndex(itemIndex);
-                    }}
-                    className={`w-full text-left px-4 py-2 flex items-center gap-3 transition-colors ${
-                      isSelected ? 'bg-primary-bg text-primary-text' : 'text-content hover:bg-tint'
-                    }`}
-                  >
-                    <svg
-                      className={`w-4 h-4 shrink-0 ${isSelected ? 'text-primary-text' : 'text-content-muted'}`}
-                      fill="none"
-                      viewBox="0 0 24 24"
-                      stroke="currentColor"
-                      strokeWidth={2}
+                  <div key={file.path} className="group relative">
+                    <button
+                      data-selected={isSelected}
+                      onClick={() => handleOpen(file.path)}
+                      onMouseMove={() => {
+                        if (isKeyboardNav) setIsKeyboardNav(false);
+                        else setSelectedIndex(itemIndex);
+                      }}
+                      className={`w-full text-left pl-4 pr-11 py-2 flex items-center gap-3 transition-colors ${
+                        isSelected
+                          ? 'bg-primary-bg text-primary-text'
+                          : 'text-content hover:bg-tint'
+                      }`}
                     >
-                      <path
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        d="M19.5 14.25v-2.625a3.375 3.375 0 00-3.375-3.375h-1.5A1.125 1.125 0 0113.5 7.125v-1.5a3.375 3.375 0 00-3.375-3.375H8.25m2.25 0H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 00-9-9z"
-                      />
-                    </svg>
-                    <div className="flex-1 min-w-0">
-                      <div className="text-sm font-medium truncate">
-                        {file.name}
-                        {isActive && (
-                          <span
-                            className={`ml-2 text-[10px] font-normal ${isSelected ? 'text-primary-text/70' : 'text-content-muted'}`}
-                          >
-                            active
-                          </span>
-                        )}
-                      </div>
-                      <div
-                        className={`text-xs truncate ${isSelected ? 'text-primary-text/60' : 'text-content-muted'}`}
+                      <svg
+                        className={`w-4 h-4 shrink-0 ${isSelected ? 'text-primary-text' : 'text-content-muted'}`}
+                        fill="none"
+                        viewBox="0 0 24 24"
+                        stroke="currentColor"
+                        strokeWidth={2}
                       >
-                        {file.path}
+                        <path
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          d="M19.5 14.25v-2.625a3.375 3.375 0 00-3.375-3.375h-1.5A1.125 1.125 0 0113.5 7.125v-1.5a3.375 3.375 0 00-3.375-3.375H8.25m2.25 0H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 00-9-9z"
+                        />
+                      </svg>
+                      <div className="flex-1 min-w-0">
+                        <div className="text-sm font-medium truncate">
+                          {file.name}
+                          {isActive && (
+                            <span
+                              className={`ml-2 text-[10px] font-normal ${isSelected ? 'text-primary-text/70' : 'text-content-muted'}`}
+                            >
+                              active
+                            </span>
+                          )}
+                        </div>
+                        <div
+                          className={`text-xs truncate ${isSelected ? 'text-primary-text/60' : 'text-content-muted'}`}
+                        >
+                          {file.path}
+                        </div>
                       </div>
-                    </div>
-                  </button>
+                    </button>
+                    {/* Keeps focus in the input, so the keys go on working. */}
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        // Rows below move up one, so a selection below this
+                        // one follows its file rather than landing on the next.
+                        if (itemIndex < selectedIndex) setSelectedIndex((n) => n - 1);
+                        onRemoveRecent(file.path);
+                      }}
+                      aria-label={`Remove ${file.name} from Recent`}
+                      title="Remove from Recent"
+                      className={`absolute right-3 top-1/2 -translate-y-1/2 w-6 h-6 inline-flex items-center justify-center rounded transition-opacity hover:bg-tint ${
+                        isSelected
+                          ? 'opacity-100 text-primary-text/70 hover:text-primary-text'
+                          : 'opacity-0 group-hover:opacity-100 text-content-muted hover:text-content'
+                      }`}
+                    >
+                      <svg
+                        className="w-3 h-3"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth={2.25}
+                        strokeLinecap="round"
+                        aria-hidden="true"
+                      >
+                        <path d="M6 6l12 12M18 6L6 18" />
+                      </svg>
+                    </button>
+                  </div>
                 );
               })}
             </>

@@ -44,6 +44,12 @@ eval/results/
 !public/**/*.png
 !e2e/fixtures/**/*.png
 !demo/assets/**/*.png
+!src-tauri/icons/**/*.png
+
+# Tauri desktop shell
+src-tauri/target/
+src-tauri/target-*/
+src-tauri/gen/
 
 # Claude Code
 .claude/
@@ -65,3 +71,6 @@ demo/fixtures/myapp/auth-spec.md
 demo/fixtures/myapp/prd.md
 demo/review-frames/
 test-large-mermaid.md
+
+# Desktop app release output (src-tauri/scripts/release-app.sh)
+dist-app/

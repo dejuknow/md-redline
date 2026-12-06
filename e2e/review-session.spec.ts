@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { writeFileSync, unlinkSync, existsSync } from 'fs';
+import { existsSync, mkdirSync, rmSync, unlinkSync, writeFileSync } from 'fs';
 import { resolve, dirname, basename } from 'path';
 import { fileURLToPath } from 'url';
 
@@ -187,6 +187,84 @@ test.describe('Review session banner', () => {
   });
 });
 
+test.describe('Reloading a review', () => {
+  const SECOND_PATH = resolve(__dirname, 'fixtures/review-session-second.md');
+  const tabFor = (page: import('@playwright/test').Page, path: string) =>
+    page.locator(`[data-doc-strip] button.group[title="${path}"]`);
+
+  test.beforeEach(async ({ request, baseURL }) => {
+    await abortAllSessions(baseURL!, request);
+    writeFileSync(SECOND_PATH, '# Second Review File\n\nThe second file in the session.\n');
+  });
+
+  test.afterEach(() => {
+    if (existsSync(SECOND_PATH)) unlinkSync(SECOND_PATH);
+  });
+
+  test('returns to the document that was active, not the first one', async ({
+    page,
+    request,
+    baseURL,
+  }) => {
+    const res = await request.post(`${baseURL}/api/review-sessions`, {
+      data: { filePaths: [FIXTURE_PATH, SECOND_PATH], enableResolve: false },
+    });
+    expect(res.status()).toBe(201);
+    const { sessionId } = (await res.json()) as { sessionId: string };
+
+    await page.goto(`/?review=${encodeURIComponent(sessionId)}`);
+    await expect(page.getByRole('heading', { name: 'Review Session Fixture' })).toBeVisible({
+      timeout: 12_000,
+    });
+    await tabFor(page, SECOND_PATH).click();
+    await expect(page.getByRole('heading', { name: 'Second Review File' })).toBeVisible();
+
+    await page.reload();
+    await expect(page.getByRole('heading', { name: 'Second Review File' })).toBeVisible({
+      timeout: 12_000,
+    });
+    await expect(page.getByRole('heading', { name: 'Review Session Fixture' })).toHaveCount(0);
+  });
+
+  test('opens the explorer beside the document that was active', async ({
+    page,
+    request,
+    baseURL,
+  }) => {
+    // The two files live in different folders, so the folder the explorer
+    // lists says which of them start-up placed it beside.
+    const nestedDir = resolve(__dirname, 'fixtures', `review-reload-nested-${process.pid}`);
+    const nestedPath = resolve(nestedDir, 'nested.md');
+    mkdirSync(nestedDir, { recursive: true });
+    writeFileSync(nestedPath, '# Nested Review File\n\nIn a folder of its own.\n');
+    try {
+      const res = await request.post(`${baseURL}/api/review-sessions`, {
+        data: { filePaths: [FIXTURE_PATH, nestedPath], enableResolve: false },
+      });
+      expect(res.status()).toBe(201);
+      const { sessionId } = (await res.json()) as { sessionId: string };
+
+      await page.goto(`/?review=${encodeURIComponent(sessionId)}`);
+      await expect(page.getByRole('heading', { name: 'Review Session Fixture' })).toBeVisible({
+        timeout: 12_000,
+      });
+      await tabFor(page, nestedPath).click();
+      await expect(page.getByRole('heading', { name: 'Nested Review File' })).toBeVisible();
+
+      await page.reload();
+      await expect(page.getByRole('heading', { name: 'Nested Review File' })).toBeVisible({
+        timeout: 12_000,
+      });
+      const explorerRow = (path: string) =>
+        page.locator(`button.w-full.text-left[title="${path}"]`);
+      await expect(explorerRow(nestedPath)).toBeVisible({ timeout: 5_000 });
+      await expect(explorerRow(FIXTURE_PATH)).toHaveCount(0);
+    } finally {
+      rmSync(nestedDir, { recursive: true, force: true });
+    }
+  });
+});
+
 // ---------------------------------------------------------------------------
 // #117: an agent adds a file to a review this tab is showing
 // ---------------------------------------------------------------------------
@@ -197,7 +275,7 @@ test.describe('Adding a file to an open review', () => {
   // The tab bar's own element: Explorer rows carry the same title but not
   // this class, and the Explorer lists the file whether or not a tab opened.
   const tabFor = (page: import('@playwright/test').Page, path: string) =>
-    page.locator(`[title="${path}"].rounded-t-md`);
+    page.locator(`[data-doc-strip] button.group[title="${path}"]`);
 
   test.beforeEach(async ({ request, baseURL }) => {
     await abortAllSessions(baseURL!, request);

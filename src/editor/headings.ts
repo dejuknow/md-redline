@@ -11,9 +11,19 @@ export interface EditorHeading extends TocHeading {
 
 const HEADING = /^(?:ATXHeading|SetextHeading)(\d)$/;
 // Nodes whose source text is syntax, not heading text.
-const MARKS = new Set(['HeaderMark', 'EmphasisMark', 'CodeMark', 'StrikethroughMark', 'LinkMark', 'URL']);
+const MARKS = new Set([
+  'HeaderMark',
+  'EmphasisMark',
+  'CodeMark',
+  'StrikethroughMark',
+  'LinkMark',
+  'URL',
+]);
 
-function headingText(state: EditorState, node: { from: number; to: number; node: import('@lezer/common').SyntaxNode }): string {
+function headingText(
+  state: EditorState,
+  node: { from: number; to: number; node: import('@lezer/common').SyntaxNode },
+): string {
   let out = '';
   let cursor = node.from;
   node.node.cursor().iterate((n) => {

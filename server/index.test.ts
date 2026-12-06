@@ -1,17 +1,30 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from 'vitest';
 import {
   mkdtemp,
   mkdir,
   readdir,
   readFile,
   realpath,
+  rename,
   rm,
+  stat,
   symlink,
   utimes,
   writeFile,
 } from 'fs/promises';
-import { join } from 'path';
+import { dirname, join } from 'path';
 import { tmpdir } from 'os';
+import { readdirSync, rmSync, writeFileSync } from 'fs';
 import {
   createApp,
   createAppFull,
@@ -21,7 +34,7 @@ import {
   writePortFile,
   type CreateAppOptions,
 } from './index';
-import { addReply, insertComment, parseComments } from '../src/lib/comment-parser';
+import { addReply, insertComment, parseComments, setVerdict } from '../src/lib/comment-parser';
 import { DEFAULT_ENABLE_RESOLVE } from '../src/lib/settings';
 import { handleReviewToolCall } from './mcp-stdio/handler';
 
@@ -35,6 +48,13 @@ vi.mock('fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('fs')>();
   return {
     ...actual,
+    // Drops a file's watch events while readRaceGate mutes it, the way some
+    // mounts never report a write.
+    watch: (path: string, listener: (eventType: string) => void) =>
+      actual.watch(path, (eventType) => {
+        if (readRaceGate.muted !== null && String(path) === readRaceGate.muted) return;
+        listener(eventType);
+      }),
     readFileSync: (path: string, encoding: BufferEncoding) => {
       if (syncReadFault.failuresLeft > 0 && String(path).endsWith('.md-redline.json')) {
         syncReadFault.failuresLeft -= 1;
@@ -63,11 +83,140 @@ const saveFault = vi.hoisted(() => ({
   target: null as string | null,
 }));
 
+// Lets a test land a second save between a save's write and the stat that
+// reports its mtime. Armed with the file's path, the first stat of that file
+// after a save lands on it waits (up to `waitMs`) for `renamesBeforeStat`
+// saves to have landed,
+// and every rename onto it after the first pushes its mtime 5s ahead, so the
+// two writes can never share an mtime. Off by default.
+const saveStatGate = vi.hoisted(() => ({
+  target: null as string | null,
+  renames: 0,
+  renamesBeforeStat: 0,
+  waitMs: 0,
+}));
+
+// Lets a test land new versions of a file, each with a chosen mtime, in the
+// middle of the server's reads of it, which is where a reader can pair one
+// version's text with another's mtime (#267). Each queued version lands once;
+// the gate disarms when the queue is empty. Off by default.
+// - 'replace-after-read': an atomic replace the moment the content has been
+//   read. It waits for the read's file handle to close when it can't happen
+//   while the handle is open (Windows refuses to replace an open file).
+// - 'write-in-place-after-stat': an in-place write between a descriptor's
+//   first fstat and its read, one queued version per descriptor.
+const readRaceGate = vi.hoisted(() => ({
+  target: null as string | null,
+  mode: 'replace-after-read' as 'replace-after-read' | 'write-in-place-after-stat',
+  versions: [] as { content: string; mtimeMs: number }[],
+  // Mute the file's watch events once the last version has landed.
+  muteAfter: false,
+  muted: null as string | null,
+}));
+
 vi.mock('fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('fs/promises')>();
+  const armed = (path: unknown, mode: typeof readRaceGate.mode) =>
+    readRaceGate.target !== null &&
+    String(path) === readRaceGate.target &&
+    readRaceGate.mode === mode &&
+    readRaceGate.versions.length > 0;
+  let inPlaceWrites: Promise<void> = Promise.resolve();
+  const landed = () => {
+    readRaceGate.versions.shift();
+    if (readRaceGate.versions.length > 0) return;
+    if (readRaceGate.muteAfter) readRaceGate.muted = readRaceGate.target;
+    readRaceGate.target = null;
+  };
+  // Returns false when the replace has to wait for an open handle to close.
+  const replaceAfterRead = async (path: unknown, handleOpen: boolean): Promise<boolean> => {
+    if (!armed(path, 'replace-after-read')) return true;
+    const target = readRaceGate.target!;
+    const { content, mtimeMs } = readRaceGate.versions[0];
+    const staged = `${target}.gate`;
+    await actual.writeFile(staged, content);
+    await actual.utimes(staged, new Date(mtimeMs), new Date(mtimeMs));
+    try {
+      await actual.rename(staged, target);
+    } catch (err) {
+      if (!handleOpen) throw err;
+      return false;
+    }
+    landed();
+    return true;
+  };
   return {
     ...actual,
+    readFile: async (...args: Parameters<typeof actual.readFile>) => {
+      const out = await actual.readFile(...args);
+      await replaceAfterRead(args[0], false);
+      return out;
+    },
+    open: async (...args: Parameters<typeof actual.open>) => {
+      const handle = await actual.open(...args);
+      const path = args[0];
+      if (armed(path, 'write-in-place-after-stat')) {
+        const fstat = handle.stat.bind(handle);
+        let first = true;
+        handle.stat = (async (...a: Parameters<typeof handle.stat>) => {
+          const out = await fstat(...a);
+          if (first && armed(path, 'write-in-place-after-stat')) {
+            const { content, mtimeMs } = readRaceGate.versions[0];
+            landed();
+            // Two reads can be in flight at once; their writes land in queue
+            // order, or a later version could be overwritten by an earlier one.
+            inPlaceWrites = inPlaceWrites.then(async () => {
+              await actual.writeFile(String(path), content);
+              await actual.utimes(String(path), new Date(mtimeMs), new Date(mtimeMs));
+            });
+            await inPlaceWrites;
+          }
+          first = false;
+          return out;
+        }) as typeof handle.stat;
+        return handle;
+      }
+      if (!armed(path, 'replace-after-read')) return handle;
+      const read = handle.readFile.bind(handle);
+      const close = handle.close.bind(handle);
+      let deferred = false;
+      handle.readFile = (async (...a: Parameters<typeof handle.readFile>) => {
+        const out = await read(...a);
+        deferred = !(await replaceAfterRead(path, true));
+        return out;
+      }) as typeof handle.readFile;
+      handle.close = async () => {
+        await close();
+        if (deferred) await replaceAfterRead(path, false);
+      };
+      return handle;
+    },
+    stat: async (...args: Parameters<typeof actual.stat>) => {
+      const gate = saveStatGate;
+      if (
+        gate.target !== null &&
+        String(args[0]) === gate.target &&
+        gate.waitMs > 0 &&
+        gate.renames > 0
+      ) {
+        const deadline = Date.now() + gate.waitMs;
+        gate.waitMs = 0;
+        while (gate.renames < gate.renamesBeforeStat && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 5));
+        }
+      }
+      return actual.stat(...args);
+    },
     rename: async (from: string, to: string) => {
+      if (saveStatGate.target !== null && String(to) === saveStatGate.target) {
+        await actual.rename(from, to);
+        saveStatGate.renames += 1;
+        if (saveStatGate.renames > 1) {
+          const later = new Date(Date.now() + 5000);
+          await actual.utimes(to, later, later);
+        }
+        return;
+      }
       if (!String(from).endsWith('.tmp')) return actual.rename(from, to);
       if (saveFault.target !== null && !String(to).endsWith(saveFault.target)) {
         return actual.rename(from, to);
@@ -110,14 +259,39 @@ let writtenFile: string;
 let initialSiblingFile: string;
 let imageFile: string;
 
-function createExecFileStub(stdout: string) {
-  const calls: Array<{ file: string; args: string[] }> = [];
-  const execFileImpl = ((
-    file: string,
-    args: readonly string[],
-    callback: (error: Error | null, stdout: string, stderr: string) => void,
-  ) => {
-    calls.push({ file, args: [...args] });
+function createExecFileStub(
+  stdout: string,
+  opts: {
+    failFor?: string[];
+    beforeFail?: (file: string) => void;
+    failWith?: Record<string, { code?: number | string; message?: string; stderr?: string }>;
+  } = {},
+) {
+  const calls: Array<{ file: string; args: string[]; options?: { timeout?: number } }> = [];
+  const execFileImpl = ((file: string, args: readonly string[], ...rest: unknown[]) => {
+    const callback = rest[rest.length - 1] as (
+      error: Error | null,
+      stdout: string,
+      stderr: string,
+    ) => void;
+    const options = rest.length > 1 ? (rest[0] as { timeout?: number }) : undefined;
+    calls.push(
+      options === undefined ? { file, args: [...args] } : { file, args: [...args], options },
+    );
+    const failure = opts.failWith?.[file];
+    if (failure) {
+      opts.beforeFail?.(file);
+      const error = Object.assign(new Error(failure.message ?? `${file} failed`), {
+        code: failure.code,
+      });
+      callback(error, '', failure.stderr ?? '');
+      return;
+    }
+    if (opts.failFor?.includes(file)) {
+      opts.beforeFail?.(file);
+      callback(new Error(`${file} failed`), '', '');
+      return;
+    }
     callback(null, stdout, '');
   }) as unknown as CreateAppOptions['execFileImpl'];
 
@@ -164,6 +338,14 @@ async function waitForPrefs(
     await new Promise((r) => setTimeout(r, 20));
   }
   return JSON.parse(await readFile(prefsPath, 'utf-8'));
+}
+
+// The pick-file handler persists the picked directory fire-and-forget, so a test
+// that never reads the result still has to wait for the write before removing
+// its temp home, or the write can land mid-removal (ENOTEMPTY on Windows).
+async function waitForTrustedRoot(realHome: string, root: string): Promise<void> {
+  const parsed = await waitForPrefs(realHome, (p) => p.trustedRoots?.includes(root));
+  expect(parsed.trustedRoots).toContain(root);
 }
 
 beforeAll(async () => {
@@ -318,6 +500,177 @@ describe('/api/shutdown', () => {
   });
 });
 
+describe('/api/comment-drafts', () => {
+  function storedDraft(file: string, over: Record<string, unknown> = {}) {
+    return {
+      id: 'draft:route-1',
+      commentId: 'c-1',
+      file,
+      author: 'Dennis',
+      text: 'hello',
+      prefillPristine: false,
+      failed: false,
+      selection: { text: 'Root', contextBefore: '# ', contextAfter: '\n', offset: 2 },
+      underDiff: false,
+      docHash: 'h1',
+      rev: 1,
+      createdAt: 1,
+      updatedAt: 1,
+      ...over,
+    };
+  }
+  const putInit = (body: unknown, type = 'application/json'): RequestInit => ({
+    method: 'PUT',
+    headers: { 'content-type': type },
+    body: typeof body === 'string' ? body : JSON.stringify(body),
+  });
+  const postInit = (body: unknown): RequestInit => ({
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const q = (p: string) => `/api/comment-drafts?path=${encodeURIComponent(p)}`;
+
+  beforeEach(async () => {
+    await rm(join(fakeHome, '.md-redline', 'drafts.json'), { force: true });
+  });
+
+  it('round-trips a draft under an allowed file', async () => {
+    const put = await requestJson(
+      app,
+      '/api/comment-drafts/draft:route-1',
+      putInit(storedDraft(rootFile)),
+    );
+    expect(put.response.status).toBe(200);
+    expect(put.body.applied).toBe(true);
+    const got = await requestJson(app, q(rootFile));
+    expect((got.body.drafts as Array<{ id: string }>).map((d) => d.id)).toEqual(['draft:route-1']);
+  });
+
+  it('stores and lists a symlinked path under the real path', async () => {
+    await requestJson(
+      app,
+      '/api/comment-drafts/draft:route-2',
+      putInit(storedDraft(allowedSymlinkFile, { id: 'draft:route-2' })),
+    );
+    const got = await requestJson(app, q(rootFile));
+    const drafts = got.body.drafts as Array<{ id: string; file: string }>;
+    const found = drafts.find((d) => d.id === 'draft:route-2');
+    expect(found?.file).toBe(rootFile);
+  });
+
+  it('rejects a path outside the allowed roots with 403', async () => {
+    const get = await requestJson(app, q(externalFile));
+    expect(get.response.status).toBe(200);
+    expect(get.body).toEqual({ drafts: [], skipped: [externalFile] });
+    const put = await requestJson(
+      app,
+      '/api/comment-drafts/draft:route-3',
+      putInit(storedDraft(externalFile, { id: 'draft:route-3' })),
+    );
+    expect(put.response.status).toBe(403);
+    const del = await requestJson(
+      app,
+      '/api/comment-drafts/draft:route-3/delete',
+      postInit({ file: externalFile, rev: 2 }),
+    );
+    expect(del.response.status).toBe(403);
+  });
+
+  it('a GET with one untrusted path still returns the other files drafts', async () => {
+    await requestJson(
+      app,
+      '/api/comment-drafts/draft:route-7',
+      putInit(storedDraft(rootFile, { id: 'draft:route-7' })),
+    );
+    const got = await requestJson(
+      app,
+      `/api/comment-drafts?path=${encodeURIComponent(externalFile)}&path=${encodeURIComponent(rootFile)}`,
+    );
+    expect(got.response.status).toBe(200);
+    expect((got.body.drafts as Array<{ id: string }>).map((d) => d.id)).toEqual(['draft:route-7']);
+    expect(got.body.skipped).toEqual([externalFile]);
+  });
+
+  it('rejects a text/plain PUT with 415', async () => {
+    const put = await requestJson(
+      app,
+      '/api/comment-drafts/draft:route-1',
+      putInit(JSON.stringify(storedDraft(rootFile)), 'text/plain'),
+    );
+    expect(put.response.status).toBe(415);
+  });
+
+  it('rejects a malformed body with 400', async () => {
+    const put = await requestJson(
+      app,
+      '/api/comment-drafts/draft:route-1',
+      putInit({ id: 'draft:route-1' }),
+    );
+    expect(put.response.status).toBe(400);
+  });
+
+  it('delete is idempotent and a stale write cannot revive the draft', async () => {
+    const id = 'draft:route-4';
+    await requestJson(app, `/api/comment-drafts/${id}`, putInit(storedDraft(rootFile, { id })));
+    for (let i = 0; i < 2; i++) {
+      const del = await requestJson(
+        app,
+        `/api/comment-drafts/${id}/delete`,
+        postInit({ file: rootFile, rev: 2 }),
+      );
+      expect(del.body.ok).toBe(true);
+    }
+    const late = await requestJson(
+      app,
+      `/api/comment-drafts/${id}`,
+      putInit(storedDraft(rootFile, { id })),
+    );
+    expect(late.body.applied).toBe(false);
+  });
+
+  it('rejects an id without the draft: prefix with 400', async () => {
+    const put = await requestJson(
+      app,
+      '/api/comment-drafts/not-a-draft',
+      putInit(storedDraft(rootFile, { id: 'not-a-draft' })),
+    );
+    expect(put.response.status).toBe(400);
+    const del = await requestJson(
+      app,
+      '/api/comment-drafts/not-a-draft/delete',
+      postInit({ file: rootFile, rev: 2 }),
+    );
+    expect(del.response.status).toBe(400);
+  });
+
+  it('delete answers with the tombstone rev', async () => {
+    const id = 'draft:route-6';
+    await requestJson(
+      app,
+      `/api/comment-drafts/${id}`,
+      putInit(storedDraft(rootFile, { id, rev: 7 })),
+    );
+    const del = await requestJson(
+      app,
+      `/api/comment-drafts/${id}/delete`,
+      postInit({ file: rootFile, rev: 2 }),
+    );
+    expect(del.body).toEqual({ ok: true, rev: 7 });
+  });
+
+  it('refuses to move a draft to another file with 409', async () => {
+    const id = 'draft:route-5';
+    await requestJson(app, `/api/comment-drafts/${id}`, putInit(storedDraft(rootFile, { id })));
+    const moved = await requestJson(
+      app,
+      `/api/comment-drafts/${id}`,
+      putInit(storedDraft(docsFile, { id, rev: 2 })),
+    );
+    expect(moved.response.status).toBe(409);
+  });
+});
+
 describe('/api/preferences', () => {
   it('returns {} when no dotfile exists', async () => {
     const { response, body } = await requestJson(app, '/api/preferences');
@@ -435,8 +788,14 @@ describe('isPathInsideRoot', () => {
   });
 
   it('handles Windows separators and case-insensitive matching', () => {
-    expect(isPathInsideRoot('C:\\Work\\Docs\\Spec.md', 'c:\\work', true)).toBe(true);
-    expect(isPathInsideRoot('D:\\Work\\Docs\\Spec.md', 'c:\\work', true)).toBe(false);
+    expect(isPathInsideRoot('C:\\Work\\Docs\\Spec.md', 'c:\\work', true, true)).toBe(true);
+    expect(isPathInsideRoot('D:\\Work\\Docs\\Spec.md', 'c:\\work', true, true)).toBe(false);
+  });
+
+  it('on POSIX, a backslash is part of a name, not a separator', () => {
+    // `docs\archive` is a sibling folder of `docs` there, not inside it.
+    expect(isPathInsideRoot('/work/docs\\archive/spec.md', '/work/docs', false, false)).toBe(false);
+    expect(isPathInsideRoot('/work/docs/archive/spec.md', '/work/docs', false, false)).toBe(true);
   });
 
   it('accepts all paths when root is /', () => {
@@ -464,6 +823,87 @@ describe('/api/file', () => {
       path: docsFile,
       content: '# Alpha\n\nHello world\n',
     });
+  });
+
+  it('reports a file whose folder is gone, under an allowed root, as not found', async () => {
+    // A tab left on a deleted worktree: refusing it as outside the roots sent
+    // the reader to an Allow card no grant could satisfy.
+    const gone = join(cwdRoot, 'deleted-worktree', 'docs', 'guide.md');
+    const { response, body } = await requestJson(app, `/api/file?path=${encodeURIComponent(gone)}`);
+
+    expect(response.status).toBe(404);
+    expect(body).toEqual({ error: 'File not found or not readable' });
+  });
+
+  it('a gone folder reached through an alias of an allowed root is not found too', async () => {
+    // The roots are canonical (/private/tmp/...); a tab may hold another
+    // spelling (/tmp/...) or a symlink to the root.
+    const alias = join(dirname(cwdRoot), `alias-${Date.now()}`);
+    await symlink(cwdRoot, alias);
+    try {
+      const gone = join(alias, 'deleted-worktree', 'docs', 'guide.md');
+      const { response } = await requestJson(app, `/api/file?path=${encodeURIComponent(gone)}`);
+      expect(response.status).toBe(404);
+    } finally {
+      await rm(alias, { force: true });
+    }
+  });
+
+  it('a gone folder behind a symlink that leads outside the roots stays refused', async () => {
+    const gone = join(outsideSymlinkDir, 'deleted', 'deeper', 'guide.md');
+    const { response, body } = await requestJson(app, `/api/file?path=${encodeURIComponent(gone)}`);
+    expect(response.status).toBe(403);
+    expect(body).toEqual({ error: 'Access denied: cannot resolve path' });
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'a gone sibling folder whose name only starts like a root, with a backslash, stays refused',
+    async () => {
+      // On POSIX `<root>\\x` is a folder beside the root, not inside it.
+      const gone = `${cwdRoot}\\archive/docs/guide.md`;
+      const { response, body } = await requestJson(
+        app,
+        `/api/file?path=${encodeURIComponent(gone)}`,
+      );
+      expect(response.status).toBe(403);
+      expect(body).toEqual({ error: 'Access denied: cannot resolve path' });
+    },
+  );
+
+  it('a path through a dangling symlink stays refused: it points who knows where', async () => {
+    const dangling = join(cwdRoot, `dangling-${Date.now()}`);
+    await symlink(join(dirname(cwdRoot), `nowhere-${Date.now()}`), dangling);
+    try {
+      const gone = join(dangling, 'a', 'guide.md');
+      const { response, body } = await requestJson(
+        app,
+        `/api/file?path=${encodeURIComponent(gone)}`,
+      );
+      expect(response.status).toBe(403);
+      expect(body).toEqual({ error: 'Access denied: cannot resolve path' });
+    } finally {
+      await rm(dangling, { force: true });
+    }
+  });
+
+  it('a save into a folder that is gone is not found, not a server failure', async () => {
+    const gone = join(cwdRoot, 'deleted-worktree', 'docs', 'guide.md');
+    const { response, body } = await requestJson(app, '/api/file', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: gone, content: '# Guide\n' }),
+    });
+
+    expect(response.status).toBe(404);
+    expect(body).toEqual({ error: 'Folder not found' });
+  });
+
+  it('still refuses a missing folder outside the allowed roots, telling nothing of it', async () => {
+    const gone = join(dirname(cwdRoot), 'not-a-root-folder', 'docs', 'guide.md');
+    const { response, body } = await requestJson(app, `/api/file?path=${encodeURIComponent(gone)}`);
+
+    expect(response.status).toBe(403);
+    expect(body).toEqual({ error: 'Access denied: cannot resolve path' });
   });
 
   it('rejects tilde paths when home directory is outside allowed roots', async () => {
@@ -501,7 +941,7 @@ describe('/api/file', () => {
     );
 
     expect(response.status).toBe(400);
-    expect(body).toEqual({ error: 'Only .md files are supported' });
+    expect(body).toEqual({ error: 'Only markdown files (.md, .markdown) are supported' });
   });
 
   it('rejects files outside the allowed roots', async () => {
@@ -876,6 +1316,7 @@ describe('/api/browse', () => {
     expect(body).toEqual({
       dir: docsDir,
       parent: cwdRoot,
+      ancestors: [cwdRoot],
       directories: [{ name: 'nested', path: join(docsDir, 'nested') }],
       files: [
         { name: 'alpha.md', path: join(docsDir, 'alpha.md') },
@@ -883,7 +1324,38 @@ describe('/api/browse', () => {
         { name: 'written.md', path: writtenFile },
         { name: 'zeta.md', path: join(docsDir, 'zeta.md') },
       ],
+      otherFiles: [
+        { name: 'notes.txt', path: textFile },
+        { name: 'pixel.png', path: imageFile },
+      ],
     });
+  });
+
+  it('lists non-markdown files apart from markdown, without dotfiles', async () => {
+    const dir = join(docsDir, 'mixed');
+    await mkdir(join(dir, 'sub'), { recursive: true });
+    await writeFile(join(dir, 'b.png'), 'x');
+    await writeFile(join(dir, 'a.csv'), 'x');
+    await writeFile(join(dir, 'spec.md'), '# Spec\n');
+    await writeFile(join(dir, '.env'), 'x');
+    await writeFile(join(dir, 'Desktop.ini'), 'x');
+    await writeFile(join(dir, 'THUMBS.DB'), 'x');
+    try {
+      const { response, body } = await requestJson(
+        app,
+        `/api/browse?dir=${encodeURIComponent(dir)}`,
+      );
+      expect(response.status).toBe(200);
+      const result = body as {
+        files: { name: string }[];
+        otherFiles: { name: string; path: string }[];
+      };
+      expect(result.otherFiles.map((f) => f.name)).toEqual(['a.csv', 'b.png']);
+      expect(result.otherFiles[0].path).toBe(join(dir, 'a.csv'));
+      expect(result.files.map((f) => f.name)).toEqual(['spec.md']);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it('returns 400 when the path points to a file instead of a directory', async () => {
@@ -906,8 +1378,10 @@ describe('/api/browse', () => {
     expect(body).toEqual({
       dir: nestedDir,
       parent: docsDir,
+      ancestors: [cwdRoot, docsDir],
       directories: [],
       files: [{ name: 'nested.md', path: join(nestedDir, 'nested.md') }],
+      otherFiles: [],
     });
   });
 
@@ -931,11 +1405,13 @@ describe('/api/browse', () => {
     expect(body).toEqual({
       dir: initialDir,
       parent: null,
+      ancestors: [],
       directories: [],
       files: [
         { name: 'follow-up.md', path: initialSiblingFile },
         { name: 'initial.md', path: join(initialDir, 'initial.md') },
       ],
+      otherFiles: [],
     });
   });
 });
@@ -993,7 +1469,7 @@ describe('/api/watch', () => {
     );
 
     expect(response.status).toBe(400);
-    expect(body).toEqual({ error: 'Only .md files are supported' });
+    expect(body).toEqual({ error: 'Only markdown files (.md, .markdown) are supported' });
   });
 
   it('returns 403 for a single file outside allowed roots', async () => {
@@ -1054,6 +1530,164 @@ describe('/api/watch', () => {
     expect(connectedPaths).toEqual([docsFile]);
   });
 
+  /** Follow a watch stream's `change` frames as they arrive. */
+  function followChanges(response: Response) {
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+    let buffered = '';
+    // One read stays pending across polls: a read dropped on timeout would
+    // swallow the chunk it later resolves with.
+    let pending: ReturnType<typeof reader.read> | null = null;
+    const changes = (): { content: string; mtime: number }[] =>
+      parseSseEvents(buffered)
+        .filter((e) => e.event === 'change')
+        .map((e) => JSON.parse(e.data));
+    // Waits until `done` holds for the frames so far, reading as they arrive.
+    const waitFor = async (done: (cs: ReturnType<typeof changes>) => boolean, what: string) => {
+      const deadline = Date.now() + 4000;
+      while (Date.now() < deadline) {
+        if (done(changes())) return;
+        pending ??= reader.read();
+        const result = await Promise.race([
+          pending,
+          new Promise<null>((r) => setTimeout(() => r(null), 100)),
+        ]);
+        if (!result) continue;
+        pending = null;
+        if (result.done) break;
+        if (result.value) buffered += decoder.decode(result.value, { stream: true });
+      }
+      throw new Error(`no change frames ${what}; got ${buffered}`);
+    };
+    // Waits for a `change` frame carrying `content`.
+    const nextChange = (content: string) =>
+      waitFor((cs) => cs.some((c) => c.content === content), `with ${JSON.stringify(content)}`);
+    return { changes, waitFor, nextChange, cancel: () => reader.cancel().catch(() => {}) };
+  }
+
+  // #267: a change event's text and mtime must come from one version of the
+  // file, whichever way other versions land while the watcher reads, and the
+  // last frame must carry the last version with its own mtime. Whether a read
+  // that an atomic replace overtook still goes out differs by platform (the
+  // replaced inode's ctime moves on some), so that case pins only the pairing.
+  it.each([
+    {
+      what: 'replaced atomically just after the read',
+      mode: 'replace-after-read' as const,
+      landing: ['v2\n'],
+    },
+    {
+      what: 'written in place between the fstat and the read',
+      mode: 'write-in-place-after-stat' as const,
+      landing: ['v2\n'],
+      // The read is dropped, and v2's own event sends it with its mtime.
+      only: true,
+    },
+    {
+      what: 'written in place during several reads in a row',
+      mode: 'write-in-place-after-stat' as const,
+      landing: ['v2\n', 'v3\n', 'v4\n'],
+      // Every read is overtaken and dropped until the writes stop.
+      only: true,
+    },
+    {
+      what: 'written in place during a read, on a mount that reports no event for it',
+      mode: 'write-in-place-after-stat' as const,
+      landing: ['v2\n'],
+      // The dropped read schedules its own re-read, which sends v2. v1 is
+      // written in place too: after a rename the watcher reattaches and reads
+      // again by itself, which would hide a missing re-read.
+      only: true,
+      muteAfter: true,
+      v1InPlace: true,
+    },
+  ])("pairs a change's text with that version's mtime when the file is $what", async (t) => {
+    const file = join(docsDir, `watched-race-${t.what.replace(/\W+/g, '-')}.md`);
+    await writeFile(file, 'v0\n');
+    const response = await app.request(
+      `http://localhost/api/watch?path=${encodeURIComponent(file)}`,
+    );
+    const stream = followChanges(response);
+    // Whole seconds apart and in the past, so every filesystem stores them
+    // exactly and no two versions share one.
+    const base = Math.floor(Date.now() / 1000) * 1000;
+    const mtimeOf = (content: string) => base - 60_000 + Number(content[1]) * 10_000;
+    onTestFinished(() => {
+      readRaceGate.target = null;
+      readRaceGate.versions = [];
+      readRaceGate.muteAfter = false;
+      readRaceGate.muted = null;
+    });
+
+    try {
+      readRaceGate.mode = t.mode;
+      readRaceGate.muteAfter = t.muteAfter ?? false;
+      readRaceGate.versions = t.landing.map((content) => ({ content, mtimeMs: mtimeOf(content) }));
+      readRaceGate.target = file;
+      const v1 = t.v1InPlace ? file : `${file}.tmp`;
+      await writeFile(v1, 'v1\n');
+      await utimes(v1, new Date(mtimeOf('v1\n')), new Date(mtimeOf('v1\n')));
+      if (v1 !== file) await rename(v1, file);
+
+      const final = t.landing[t.landing.length - 1];
+      const frames = () =>
+        stream.changes().map((c) => ({ content: c.content, mtime: Math.round(c.mtime) }));
+      await stream
+        .waitFor(
+          (cs) => {
+            const last = cs[cs.length - 1];
+            return last?.content === final && Math.round(last.mtime) === mtimeOf(final);
+          },
+          `ending with ${JSON.stringify(final)} at its own mtime`,
+        )
+        .catch((err) => {
+          throw new Error(`${err.message}; frames ${JSON.stringify(frames())}`);
+        });
+      expect(readRaceGate.versions).toEqual([]);
+      for (const frame of frames()) {
+        expect(frame.mtime, JSON.stringify(frame)).toBe(mtimeOf(frame.content));
+      }
+      if (t.only) expect(frames()).toEqual([{ content: final, mtime: mtimeOf(final) }]);
+    } finally {
+      stream.cancel();
+    }
+  });
+
+  it('keeps delivering changes after an atomic replace, and reports itself in diagnostics', async () => {
+    const file = join(docsDir, 'watched-swap.md');
+    await writeFile(file, 'v0\n');
+    const response = await app.request(
+      `http://localhost/api/watch?path=${encodeURIComponent(file)}`,
+    );
+    const { nextChange, cancel } = followChanges(response);
+
+    try {
+      // An editor's atomic save replaces the file (a new inode on macOS)...
+      await writeFile(`${file}.tmp`, 'v1 replaced\n');
+      await rename(`${file}.tmp`, file);
+      await nextChange('v1 replaced\n');
+      // ...and the next write in place still reaches the tab.
+      await new Promise((r) => setTimeout(r, 300));
+      await writeFile(file, 'v2 in place\n');
+      await nextChange('v2 in place\n');
+
+      const { body: raw } = await requestJson(app, '/api/diagnostics/watch');
+      const body = raw as unknown as {
+        watchers: { path: string; clients: number; watchedInode: number; diskInode: number }[];
+        log: { path: string; kind: string }[];
+      };
+      const watcher = body.watchers.find((w) => w.path === file);
+      expect(watcher).toMatchObject({ clients: 1 });
+      expect(watcher!.watchedInode).toBe(watcher!.diskInode);
+      const kinds = body.log.filter((e) => e.path === file).map((e) => e.kind);
+      expect(kinds).toContain('subscribe');
+      expect(kinds.filter((k) => k === 'broadcast')).toHaveLength(2);
+      expect(JSON.stringify(body.log)).not.toContain('v2 in place');
+    } finally {
+      cancel();
+    }
+  });
+
   it('returns 400 when all paths in a multi-path request are invalid', async () => {
     const bad1 = join(externalDir, 'outside.md');
     const bad2 = join(externalDir, 'also-outside.md');
@@ -1063,7 +1697,7 @@ describe('/api/watch', () => {
     );
 
     expect(response.status).toBe(400);
-    expect(body).toEqual({ error: 'No valid .md files to watch' });
+    expect(body).toEqual({ error: 'No valid markdown files to watch' });
   });
 });
 
@@ -1094,6 +1728,21 @@ describe('/api/pick-file', () => {
     expect(calls[0].file).toBe('powershell');
     expect(calls[0].args).toContain('-STA');
     expect(calls[0].args.join(' ')).toContain('OpenFileDialog');
+  });
+
+  it('treats an empty Windows pick (PowerShell prints nothing on Cancel) as a cancel', async () => {
+    const { execFileImpl } = createExecFileStub('');
+    const windowsApp = createApp({
+      cwd: cwdRoot,
+      homeDir: fakeHome,
+      platformName: 'win32',
+      execFileImpl,
+    });
+
+    const { response, body } = await requestJson(windowsApp, '/api/pick-file', PICK);
+
+    expect(response.status).toBe(200);
+    expect(body).toEqual({ cancelled: true });
   });
 
   it('persists the picked file directory to trustedRoots in preferences', async () => {
@@ -1142,8 +1791,7 @@ describe('/api/pick-file', () => {
     const argsJoined = calls[0].args.join(' ');
     expect(argsJoined).toContain(`default location POSIX file "${targetPath}"`);
 
-    // Allow fire-and-forget addTrustedRoot to flush before removing the temp dir.
-    await new Promise((r) => setTimeout(r, 50));
+    await waitForTrustedRoot(realHome, externalDir);
     await rm(realHome, { recursive: true, force: true });
   });
 
@@ -1169,8 +1817,7 @@ describe('/api/pick-file', () => {
     // Quotes should be backslash-escaped, backslashes doubled.
     expect(argsJoined).toContain('/tmp/has \\"quote\\" and \\\\back/file.md');
 
-    // Allow fire-and-forget addTrustedRoot to flush before removing the temp dir.
-    await new Promise((r) => setTimeout(r, 50));
+    await waitForTrustedRoot(realHome, externalDir);
     await rm(realHome, { recursive: true, force: true });
   });
 
@@ -1190,11 +1837,16 @@ describe('/api/pick-file', () => {
     const argsJoined = calls[0].args.join(' ');
     expect(argsJoined).not.toContain('default location');
 
-    // Allow fire-and-forget addTrustedRoot to flush before removing the temp dir.
-    await new Promise((r) => setTimeout(r, 50));
+    await waitForTrustedRoot(realHome, externalDir);
     await rm(realHome, { recursive: true, force: true });
   });
 });
+
+// These tests run the macOS branch on every CI runner, so on Windows the real
+// temp folders carry backslashes that the AppleScript literal escapes.
+function appleScriptEscape(path: string) {
+  return path.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
 
 describe('/api/pick-folder', () => {
   it('persists the picked folder to trustedRoots', async () => {
@@ -1235,7 +1887,7 @@ describe('/api/pick-folder', () => {
       execFileImpl,
     });
 
-    const targetPath = '/Users/example/notes';
+    const targetPath = pickedRoot;
     const { response } = await requestJson(
       pickApp,
       `/api/pick-folder?defaultPath=${encodeURIComponent(targetPath)}`,
@@ -1245,7 +1897,40 @@ describe('/api/pick-folder', () => {
     expect(calls).toHaveLength(1);
     const argsJoined = calls[0].args.join(' ');
     expect(argsJoined).toContain('choose folder');
-    expect(argsJoined).toContain(`default location POSIX file "${targetPath}"`);
+    expect(argsJoined).toContain(`default location POSIX file "${appleScriptEscape(targetPath)}"`);
+
+    await new Promise((r) => setTimeout(r, 50));
+    await rm(realHome, { recursive: true, force: true });
+    await rm(pickedRoot, { recursive: true, force: true });
+  });
+
+  // osascript fails with -1700 before showing anything when the default
+  // location is missing, so a refused folder that was since deleted left the
+  // Allow button doing nothing.
+  it('opens at the nearest existing folder when defaultPath was deleted', async () => {
+    const localHome = await mkdtemp(join(tmpdir(), 'md-redline-pickfolder-gone-'));
+    const realHome = await realpath(localHome);
+    const pickedRoot = await mkdtemp(join(tmpdir(), 'md-redline-pickfolder-target-'));
+    const realPicked = await realpath(pickedRoot);
+    const { calls, execFileImpl } = createExecFileStub(realPicked + '\n');
+    const pickApp = createApp({
+      cwd: cwdRoot,
+      homeDir: realHome,
+      platformName: 'darwin',
+      execFileImpl,
+    });
+
+    const goneDir = join(pickedRoot, 'deleted', 'nested');
+    const { response } = await requestJson(
+      pickApp,
+      `/api/pick-folder?defaultPath=${encodeURIComponent(goneDir)}`,
+      PICK,
+    );
+    expect(response.status).toBe(200);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].args.join(' ')).toContain(
+      `default location POSIX file "${appleScriptEscape(pickedRoot)}"`,
+    );
 
     await new Promise((r) => setTimeout(r, 50));
     await rm(realHome, { recursive: true, force: true });
@@ -1747,6 +2432,293 @@ describe('/api/reveal', () => {
       args: ['/select,', docsFile],
     });
   });
+
+  describe('Windows exit codes', () => {
+    const revealOnWindows = (stub: ReturnType<typeof createExecFileStub>) =>
+      requestJson(
+        createApp({
+          cwd: cwdRoot,
+          homeDir: fakeHome,
+          platformName: 'win32',
+          execFileImpl: stub.execFileImpl,
+        }),
+        '/api/reveal',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: docsFile }),
+        },
+      );
+
+    it('treats an explorer exit code of 1 as a successful reveal', async () => {
+      const stub = createExecFileStub('', { failWith: { explorer: { code: 1 } } });
+      const { response } = await revealOnWindows(stub);
+      expect(response.status).toBe(200);
+    });
+
+    it('fails on any exit code other than 1', async () => {
+      const stub = createExecFileStub('', { failWith: { explorer: { code: 2 } } });
+      const { response } = await revealOnWindows(stub);
+      expect(response.status).toBe(500);
+    });
+
+    it('fails when explorer could not be spawned', async () => {
+      const stub = createExecFileStub('', { failWith: { explorer: { code: 'ENOENT' } } });
+      const { response } = await revealOnWindows(stub);
+      expect(response.status).toBe(500);
+    });
+  });
+
+  describe('contract and Linux reveal', () => {
+    const toFileUriExpected = (p: string) =>
+      'file://' + p.split('/').map(encodeURIComponent).join('/');
+    const dbusArgs = (uri: string) => [
+      '--session',
+      '--print-reply',
+      '--reply-timeout=5000',
+      '--dest=org.freedesktop.FileManager1',
+      '--type=method_call',
+      '/org/freedesktop/FileManager1',
+      'org.freedesktop.FileManager1.ShowItems',
+      'array:string:' + uri,
+      'string:',
+    ];
+    const serviceUnknown = {
+      message: 'dbus-send failed',
+      stderr: 'Error org.freedesktop.DBus.Error.ServiceUnknown: not provided',
+    };
+
+    const reveal = (
+      platformName: 'darwin' | 'linux',
+      stub: ReturnType<typeof createExecFileStub>,
+      path: string,
+    ) =>
+      requestJson(
+        createApp({
+          cwd: cwdRoot,
+          homeDir: fakeHome,
+          platformName,
+          execFileImpl: stub.execFileImpl,
+        }),
+        '/api/reveal',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path }),
+        },
+      );
+
+    it('answers 404 and runs nothing for a path that does not exist', async () => {
+      const stub = createExecFileStub('');
+      const { response, body } = await reveal('darwin', stub, join(docsDir, 'gone.png'));
+      expect(response.status).toBe(404);
+      expect(body).toEqual({ error: 'Not found' });
+      expect(stub.calls).toEqual([]);
+    });
+
+    it('answers 404 for a path whose folder is gone', async () => {
+      const stub = createExecFileStub('');
+      const { response, body } = await reveal('darwin', stub, join(docsDir, 'gone-dir', 'x.png'));
+      expect(response.status).toBe(404);
+      expect(body).toEqual({ error: 'Not found' });
+      expect(stub.calls).toEqual([]);
+    });
+
+    it('answers 404 for a path beneath a regular file', async () => {
+      const stub = createExecFileStub('');
+      const { response } = await reveal('darwin', stub, join(docsFile, 'inside.png'));
+      expect(response.status).toBe(404);
+      expect(stub.calls).toEqual([]);
+    });
+
+    it('refuses an outside-root symlink without running anything', async () => {
+      const stub = createExecFileStub('');
+      const { response } = await reveal('darwin', stub, outsideSymlinkFile);
+      expect(response.status).toBe(403);
+      expect(stub.calls).toEqual([]);
+    });
+
+    it('refuses a dangling symlink without running anything', async () => {
+      const link = join(docsDir, 'dangling-link.png');
+      await symlink(join(docsDir, 'deleted-target.png'), link);
+      try {
+        const stub = createExecFileStub('');
+        const { response } = await reveal('darwin', stub, link);
+        expect([403, 404]).toContain(response.status);
+        expect(stub.calls).toEqual([]);
+      } finally {
+        await rm(link, { force: true });
+      }
+    });
+
+    it('refuses the fallback when the folder became a file during the wait', async () => {
+      const folder = join(docsDir, 'swap-me');
+      await mkdir(folder);
+      try {
+        const swapping = createExecFileStub('', {
+          failWith: { 'dbus-send': serviceUnknown },
+          beforeFail: () => {
+            rmSync(folder, { recursive: true });
+            writeFileSync(folder, 'now a file');
+          },
+        });
+        const { response } = await reveal('linux', swapping, folder);
+        expect(response.status).toBe(500);
+        expect(swapping.calls.map((call) => call.file)).not.toContain('xdg-open');
+      } finally {
+        await rm(folder, { recursive: true, force: true });
+      }
+    });
+
+    it.skipIf(process.platform === 'win32')(
+      'asks the Linux file manager to select a file',
+      async () => {
+        const stub = createExecFileStub('');
+        const { response } = await reveal('linux', stub, docsFile);
+        expect(response.status).toBe(200);
+        expect(stub.calls).toHaveLength(1);
+        expect(stub.calls[0].file).toBe('dbus-send');
+        expect(stub.calls[0].args).toEqual(dbusArgs(toFileUriExpected(docsFile)));
+        expect(stub.calls[0].options?.timeout).toBe(7000);
+      },
+    );
+
+    it.skipIf(process.platform === 'win32')('selects a folder in its parent on Linux', async () => {
+      const stub = createExecFileStub('');
+      const { response } = await reveal('linux', stub, docsDir);
+      expect(response.status).toBe(200);
+      expect(stub.calls).toHaveLength(1);
+      expect(stub.calls[0].file).toBe('dbus-send');
+      expect(stub.calls[0].args).toEqual(dbusArgs(toFileUriExpected(docsDir)));
+    });
+
+    it.skipIf(process.platform === 'win32')(
+      'keeps one awkward filename as one ShowItems entry',
+      async () => {
+        const awkward = join(docsDir, 'a, b#1 %é.png');
+        await writeFile(awkward, 'x');
+        try {
+          const stub = createExecFileStub('');
+          const { response } = await reveal('linux', stub, awkward);
+          expect(response.status).toBe(200);
+          const arrayArg = stub.calls[0].args.find((a) => a.startsWith('array:string:'))!;
+          expect(arrayArg).toContain('a%2C%20b%231%20%25%C3%A9.png');
+          expect(arrayArg).not.toContain(',');
+        } finally {
+          await rm(awkward, { force: true });
+        }
+      },
+    );
+
+    it('falls back to opening the containing folder when no file manager is on D-Bus', async () => {
+      const stub = createExecFileStub('', { failWith: { 'dbus-send': serviceUnknown } });
+      const { response } = await reveal('linux', stub, docsFile);
+      expect(response.status).toBe(200);
+      expect(stub.calls).toHaveLength(2);
+      expect(stub.calls[0].file).toBe('dbus-send');
+      expect(stub.calls[1].file).toBe('xdg-open');
+      expect(stub.calls[1].options?.timeout).toBe(5000);
+      expect(stub.calls[1].args).toEqual([docsDir + '/.']);
+    });
+
+    it('falls back to opening the folder itself when D-Bus has no owner for a folder', async () => {
+      const stub = createExecFileStub('', {
+        failWith: {
+          'dbus-send': { stderr: 'org.freedesktop.DBus.Error.NameHasNoOwner' },
+        },
+      });
+      const { response } = await reveal('linux', stub, docsDir);
+      expect(response.status).toBe(200);
+      expect(stub.calls[0].file).toBe('dbus-send');
+      expect(stub.calls[1].file).toBe('xdg-open');
+      expect(stub.calls[1].args).toEqual([docsDir + '/.']);
+    });
+
+    it('falls back when dbus-send is not installed', async () => {
+      const stub = createExecFileStub('', { failWith: { 'dbus-send': { code: 'ENOENT' } } });
+      const { response } = await reveal('linux', stub, docsFile);
+      expect(response.status).toBe(200);
+      expect(stub.calls[1].file).toBe('xdg-open');
+    });
+
+    it('falls back when there is no D-Bus session bus', async () => {
+      const stub = createExecFileStub('', {
+        failWith: {
+          'dbus-send': {
+            code: 1,
+            stderr: 'Failed to open connection to "session" message bus: no address',
+          },
+        },
+      });
+      const { response } = await reveal('linux', stub, docsFile);
+      expect(response.status).toBe(200);
+      expect(stub.calls[0].file).toBe('dbus-send');
+      expect(stub.calls[1].file).toBe('xdg-open');
+    });
+
+    it('falls back to the folder when D-Bus does not reply in time', async () => {
+      const stub = createExecFileStub('', {
+        failWith: {
+          'dbus-send': {
+            code: 1,
+            stderr: 'Error org.freedesktop.DBus.Error.NoReply: Did not receive a reply',
+          },
+        },
+      });
+      const { response } = await reveal('linux', stub, docsFile);
+      expect(response.status).toBe(200);
+      expect(stub.calls.map((call) => call.file)).toEqual(['dbus-send', 'xdg-open']);
+    });
+
+    it.skipIf(process.platform === 'win32')(
+      'ignores error text in a filename when handling a D-Bus failure',
+      async () => {
+        const named = join(docsDir, 'org.freedesktop.DBus.Error.NoReply.png');
+        await writeFile(named, 'x');
+        try {
+          const stub = createExecFileStub('', {
+            failWith: { 'dbus-send': { code: 1, message: `dbus-send failed: ${named}` } },
+          });
+          const { response } = await reveal('linux', stub, named);
+          expect(response.status).toBe(200);
+          expect(stub.calls.map((call) => call.file)).toEqual(['dbus-send', 'xdg-open']);
+        } finally {
+          await rm(named, { force: true });
+        }
+      },
+    );
+
+    it.skipIf(process.platform === 'win32')(
+      'keeps the first character of a missing root-level name',
+      async () => {
+        const existing = readdirSync('/', { withFileTypes: true }).find((e) => e.isDirectory());
+        const stub = createExecFileStub('');
+        const rootApp = createApp({
+          cwd: '/',
+          homeDir: fakeHome,
+          platformName: 'darwin',
+          execFileImpl: stub.execFileImpl,
+        });
+        // 'x' + an existing top-level folder name is missing, but the old
+        // rebuild dropped the first character and landed on the real folder.
+        const { response } = await requestJson(rootApp, '/api/reveal', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: `/x${existing!.name}` }),
+        });
+        expect(response.status).toBe(404);
+        expect(stub.calls).toEqual([]);
+      },
+    );
+
+    it('reports failure when both D-Bus and xdg-open fail', async () => {
+      const stub = createExecFileStub('', {
+        failWith: { 'dbus-send': serviceUnknown, 'xdg-open': {} },
+      });
+      const { response } = await reveal('linux', stub, docsFile);
+      expect(response.status).toBe(500);
+    });
+  });
 });
 
 describe('/api/grant-access', () => {
@@ -2217,6 +3189,80 @@ describe('review sessions API', () => {
     expect(batch.response.status).toBe(400);
   });
 
+  // A clientId of its own keeps these off the session the other tests share
+  // for docsFile, whose sent ids would otherwise leak into the assertions.
+  async function createIsolatedSession(clientId: string): Promise<string> {
+    const create = await requestJson(app, '/api/review-sessions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ filePaths: [docsFile], enableResolve: false, clientId }),
+    });
+    return (create.body as { sessionId: string }).sessionId;
+  }
+
+  it('POST .../batch records replyIds on the session, apart from commentIds', async () => {
+    const sessionId = await createIsolatedSession('reply-ids-batch');
+
+    const batch = await requestJson(app, `/api/review-sessions/${sessionId}/batch`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ prompt: 'Address these', commentIds: ['c1'], replyIds: ['r1', 'r1'] }),
+    });
+    expect(batch.response.status).toBe(200);
+
+    const after = await requestJson(app, `/api/review-sessions/${sessionId}`);
+    expect(after.body).toMatchObject({ sentCommentIds: ['c1'], sentReplyIds: ['r1'] });
+  });
+
+  it.each([
+    ['a string', 'r1'],
+    ['an object', { r1: true }],
+    ['an array with a non-string', ['r1', 2]],
+  ])('POST .../batch rejects replyIds that is %s with 400', async (_label, replyIds) => {
+    const sessionId = await createIsolatedSession('reply-ids-bad-batch');
+
+    const batch = await requestJson(app, `/api/review-sessions/${sessionId}/batch`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ prompt: 'x', commentIds: ['c1'], replyIds }),
+    });
+    expect(batch.response.status).toBe(400);
+    expect(batch.body).toMatchObject({ error: 'replyIds must be an array of strings' });
+
+    // Nothing was recorded for the rejected request.
+    const after = await requestJson(app, `/api/review-sessions/${sessionId}`);
+    expect(after.body).toMatchObject({ sentCommentIds: [], sentReplyIds: [] });
+  });
+
+  it('POST .../finish records replyIds on the session', async () => {
+    const sessionId = await createIsolatedSession('reply-ids-finish');
+
+    const finish = await requestJson(app, `/api/review-sessions/${sessionId}/finish`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ prompt: 'final', commentIds: ['c1'], replyIds: ['r1'] }),
+    });
+    expect(finish.response.status).toBe(200);
+
+    const after = await requestJson(app, `/api/review-sessions/${sessionId}`);
+    expect(after.body).toMatchObject({ status: 'done', sentReplyIds: ['r1'] });
+  });
+
+  it('POST .../finish rejects replyIds that is not an array of strings with 400', async () => {
+    const sessionId = await createIsolatedSession('reply-ids-bad-finish');
+
+    const finish = await requestJson(app, `/api/review-sessions/${sessionId}/finish`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ prompt: 'final', commentIds: ['c1'], replyIds: [7] }),
+    });
+    expect(finish.response.status).toBe(400);
+
+    // The session stays open: a rejected finish must not close it.
+    const after = await requestJson(app, `/api/review-sessions/${sessionId}`);
+    expect(after.body).toMatchObject({ status: 'open', sentCommentIds: [], sentReplyIds: [] });
+  });
+
   it('POST .../batch while waitingForAgent returns 200 with queued:true instead of 409', async () => {
     const create = await requestJson(app, '/api/review-sessions', {
       method: 'POST',
@@ -2281,6 +3327,59 @@ describe('review sessions API', () => {
     const result2 = await requestJson(app, `/api/review-sessions/${sessionId}/wait`);
     expect(result2.body).toMatchObject({ status: 'batch', commentIds: ['c2'] });
     expect((result2.body as { prompt: string }).prompt).toMatch(/`c2`/);
+  });
+
+  it('POST .../finish delivers a queued batch to the agent, merging commentCounts from the body', async () => {
+    const create = await requestJson(app, '/api/review-sessions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ filePaths: [docsFile, writtenFile], enableResolve: false }),
+    });
+    expect(create.response.status).toBe(201);
+    const sessionId = (create.body as { sessionId: string }).sessionId;
+
+    // c1 goes straight to a parked poll, which leaves the agent busy.
+    const waitPromise1 = requestJson(app, `/api/review-sessions/${sessionId}/wait`);
+    await requestJson(app, `/api/review-sessions/${sessionId}/batch`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ prompt: 'batch1', commentIds: ['c1'] }),
+    });
+    await waitPromise1;
+
+    // c2 is queued behind it.
+    const queued = await requestJson(app, `/api/review-sessions/${sessionId}/batch`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        prompt: 'queued batch',
+        commentIds: ['c2'],
+        commentCounts: { [docsFile]: 2, [writtenFile]: 5 },
+      }),
+    });
+    expect(queued.body).toMatchObject({ ok: true, queued: true });
+
+    // Send & finish adds c3. commentCounts is parsed like /batch: a path
+    // outside the session is dropped, and the browser's count per file wins
+    // over the one recorded when c2 was queued.
+    const finish = await requestJson(app, `/api/review-sessions/${sessionId}/finish`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        prompt: 'client prompt',
+        commentIds: ['c3'],
+        commentCounts: { [docsFile]: 4, [writtenFile]: 1, '/etc/not-in-session.md': 9 },
+      }),
+    });
+    expect(finish.response.status).toBe(200);
+
+    const result = await requestJson(app, `/api/review-sessions/${sessionId}/wait`);
+    expect(result.body).toMatchObject({ status: 'done' });
+    const prompt = (result.body as { prompt: string }).prompt;
+    expect(prompt).toMatch(/`c2`, `c3`/);
+    expect(prompt).toContain(`${docsFile} (4 comments)`);
+    expect(prompt).toContain(`${writtenFile} (1 comment)`);
+    expect(prompt).not.toContain('not-in-session');
   });
 
   it('POST .../finish with prompt marks session done', async () => {
@@ -2862,6 +3961,32 @@ describe('POST /api/review-sessions/:id/agent-comments', () => {
     expect(after).not.toMatch(/agentInitiated/);
   });
 
+  it('places both rendered-text and encoded anchors over an entity in the source', async () => {
+    for (const anchor of ['Tom & Jerry', 'Tom &amp; Jerry']) {
+      const tmp = await realpath(await mkdtemp(join(tmpdir(), 'mdr-ask-')));
+      const filePath = join(tmp, 'spec.md');
+      await writeFile(filePath, '# T\n\nShip it once Tom &amp; Jerry sign off.\n', 'utf8');
+      const { app: testApp } = await buildTestApp({ allowedRoots: [tmp] });
+      const create = await testApp.request('/api/review-sessions', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ filePaths: [filePath], origin: 'agent' }),
+      });
+      const { sessionId } = (await create.json()) as { sessionId: string };
+
+      const res = await testApp.request(`/api/review-sessions/${sessionId}/agent-comments`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ questions: [{ filePath, anchor, text: 'q?' }] }),
+      });
+      expect(res.status).toBeGreaterThanOrEqual(200);
+      expect(res.status).toBeLessThan(300);
+
+      const after = await readFile(filePath, 'utf8');
+      expect(after).toMatch(/Ship it once <!-- @comment\{.*\} -->Tom &amp; Jerry sign off\./);
+    }
+  });
+
   it('rejects when a previous ask is still pending', async () => {
     const tmp = await realpath(await mkdtemp(join(tmpdir(), 'mdr-ask-')));
     const filePath = join(tmp, 'spec.md');
@@ -2916,6 +4041,143 @@ describe('POST /api/review-sessions/:id/agent-comments', () => {
 
     const pending = reviewSessions.getPendingAsks(sessionId);
     expect(pending[0].questions[0].filePath).toBe(filePath); // canonical path stored
+  });
+
+  it('does not deliver a focus deck through the inline-reply sweep', async () => {
+    const tmp = await realpath(await mkdtemp(join(tmpdir(), 'mdr-focus-')));
+    const filePath = join(tmp, 'spec.md');
+    await writeFile(filePath, '# Title\n\nThe cap is 3 seats.\n', 'utf8');
+    const { app: testApp, reviewSessions } = await buildTestApp({ allowedRoots: [tmp] });
+    const create = await testApp.request('/api/review-sessions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ filePaths: [filePath], origin: 'agent' }),
+    });
+    const { sessionId } = (await create.json()) as { sessionId: string };
+    // A focus ask registered by hand: the route lands in Task 3.
+    reviewSessions.recordAgentComments(sessionId, 1);
+    const { askId } = reviewSessions.addAsk(
+      sessionId,
+      [{ commentId: 'd1', filePath, anchor: 'cap is 3', text: 'Cap?' }],
+      'focus',
+    );
+    await writeFile(
+      filePath,
+      '# Title\n\n<!-- @comment{"id":"d1","anchor":"cap is 3","text":"Cap?","author":"Claude","timestamp":"t","agentInitiated":true,"expectsReply":true,"sessionId":"' +
+        sessionId +
+        '","decision":{"why":"w","stakes":"blocks","options":[{"label":"a"},{"label":"b"}]},"replies":[{"id":"r1","text":"go to 5","author":"U","timestamp":"t","verdict":{"option":0}}]} -->The cap is 3 seats.\n',
+      'utf8',
+    );
+    const save = await testApp.request('/api/file', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ path: filePath, content: await readFile(filePath, 'utf8') }),
+    });
+    expect(save.status).toBe(200);
+    expect(reviewSessions.getPendingAsks(sessionId).map((a) => a.askId)).toEqual([askId]);
+    const asks = await testApp.request(`/api/review-sessions/${sessionId}/asks`);
+    expect(await asks.json()).toEqual({
+      asks: [{ askId, kind: 'focus', commentIds: ['d1'], filePath, createdAt: expect.any(String) }],
+    });
+  });
+
+  it('keeps a deck and its verdicts when the session is aborted, and still drops a plain ask', async () => {
+    // A deck's markers are the user's own work: the agent's decision spec
+    // plus whatever verdicts the user has recorded. An abort (tab closed,
+    // heartbeat sweep, Cancel) must not take those out of the file the way
+    // it takes out a plain ask's throwaway question.
+    const tmp = await realpath(await mkdtemp(join(tmpdir(), 'mdr-focus-abort-')));
+    // Decks are gated behind the beta setting; this test posts one.
+    const prefsPath = join(fakeHome, '.md-redline.json');
+    await writeFile(prefsPath, JSON.stringify({ settings: { enableFocus: true } }), 'utf8');
+    onTestFinished(() => rm(prefsPath, { force: true }));
+    const deckFile = join(tmp, 'deck.md');
+    const askFile = join(tmp, 'ask.md');
+    await writeFile(deckFile, '# Title\n\nThe cap is 3 seats.\n', 'utf8');
+    await writeFile(askFile, '# Title\n\nAn anchor sentence.\n', 'utf8');
+    const { app: testApp } = await buildTestApp({ allowedRoots: [tmp] });
+    const newSession = async (filePath: string) => {
+      const create = await testApp.request('/api/review-sessions', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ filePaths: [filePath], origin: 'agent' }),
+      });
+      expect(create.status).toBe(201);
+      return ((await create.json()) as { sessionId: string }).sessionId;
+    };
+
+    const deckSession = await newSession(deckFile);
+    const focus = await testApp.request(`/api/review-sessions/${deckSession}/focus`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        filePath: deckFile,
+        author: 'Claude',
+        decisions: [
+          {
+            anchor: 'cap is 3 seats',
+            question: 'Cap at 3?',
+            why: 'Only conversion lever.',
+            stakes: 'blocks',
+            options: [{ label: 'Keep' }, { label: 'Raise' }],
+          },
+        ],
+      }),
+    });
+    expect(focus.status).toBe(201);
+    const { commentIds } = (await focus.json()) as { commentIds: string[] };
+    // The user answers one decision, the way the deck does on disk.
+    await writeFile(
+      deckFile,
+      setVerdict(
+        await readFile(deckFile, 'utf8'),
+        commentIds[0],
+        { option: 1, label: 'Raise' },
+        'go to 5',
+        'Dennis',
+      ),
+      'utf8',
+    );
+
+    // A plain ask, in its own session: one session holds one pending ask.
+    const askSession = await newSession(askFile);
+    const plain = await testApp.request(`/api/review-sessions/${askSession}/agent-comments`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ questions: [{ filePath: askFile, anchor: 'An anchor', text: 'q?' }] }),
+    });
+    expect(plain.status).toBe(201);
+
+    for (const id of [deckSession, askSession]) {
+      const abort = await testApp.request(`/api/review-sessions/${id}/abort`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+      });
+      expect(abort.status).toBe(200);
+    }
+
+    // Both ask-closing paths are fire-and-forget, so poll for the settled state.
+    let deckAfter = '';
+    let askAfter = '';
+    for (let attempt = 0; attempt < 40; attempt++) {
+      deckAfter = await readFile(deckFile, 'utf8');
+      askAfter = await readFile(askFile, 'utf8');
+      if (!deckAfter.includes('"expectsReply":true') && !askAfter.includes('@comment')) break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    expect(deckAfter).toMatch(/@comment/);
+    expect(deckAfter).toContain('"decision"');
+    expect(deckAfter).toContain('"verdict":{"option":1,"label":"Raise"}');
+    expect(deckAfter).not.toMatch(/"expectsReply":true/);
+    const marker = parseComments(deckAfter).comments.find((c) => c.id === commentIds[0]);
+    expect(marker?.decision?.options).toHaveLength(2);
+    expect(marker?.replies?.[0].verdict).toEqual({ option: 1, label: 'Raise' });
+    // Ended, not sent: no sentAt, which is how the rail tells the two apart.
+    expect(marker?.decision?.sentAt).toBeUndefined();
+    // A plain ask keeps today's behaviour: the marker comes back out.
+    expect(askAfter).not.toMatch(/@comment/);
+
+    await rm(tmp, { recursive: true, force: true });
   });
 });
 
@@ -3495,6 +4757,20 @@ describe('POST /api/review-sessions/:id/files (#117)', () => {
       sessionId,
       filePaths: [join(tmp, 'a.md'), join(tmp, 'b.md')],
       added: [join(tmp, 'b.md')],
+    });
+  });
+
+  it('adds a .markdown file to the open session and refuses .mdx', async () => {
+    const { tmp, add } = await openReview();
+    await writeFile(join(tmp, 'c.markdown'), '# c\n', 'utf8');
+    await writeFile(join(tmp, 'd.mdx'), 'x\n', 'utf8');
+    const ok = await add([join(tmp, 'c.markdown')]);
+    expect(ok.status).toBe(200);
+    expect(((await ok.json()) as { added: string[] }).added).toEqual([join(tmp, 'c.markdown')]);
+    const bad = await add([join(tmp, 'd.mdx')]);
+    expect(bad.status).toBe(400);
+    expect(await bad.json()).toEqual({
+      error: `Not a markdown file (.md, .markdown): ${join(tmp, 'd.mdx')}`,
     });
   });
 
@@ -4997,6 +6273,32 @@ describe('save path under filesystem faults', () => {
 
     await rm(dir, { recursive: true, force: true });
   });
+
+  it('reports the mtime of its own write when another save lands right after it', async () => {
+    // The editor checks its next queued save against this mtime (#263). Read
+    // after the file lock is released, it can belong to whatever wrote next,
+    // and a save checked against that write's mtime would overwrite it
+    // without a conflict.
+    saveStatGate.target = await realpath(faultFile);
+    saveStatGate.renames = 0;
+    saveStatGate.renamesBeforeStat = 2;
+    saveStatGate.waitMs = 300;
+    try {
+      const [first, second] = await Promise.all([
+        save(faultFile, '# First\n'),
+        save(faultFile, '# Second\n'),
+      ]);
+      expect(first.response.status).toBe(200);
+      expect(second.response.status).toBe(200);
+      // The second write's mtime is 5s ahead, so the two can only match if
+      // the first save reported the second one's.
+      const mtimeOf = (res: { body: unknown }) => (res.body as { mtime: number }).mtime;
+      expect(Math.abs(mtimeOf(second) - mtimeOf(first))).toBeGreaterThan(1000);
+    } finally {
+      saveStatGate.target = null;
+      saveStatGate.waitMs = 0;
+    }
+  });
 });
 
 describe('writePortFile', () => {
@@ -5202,10 +6504,10 @@ describe('baselines API', () => {
     expect(response.status).toBe(400);
   });
 
-  it('POST is 403 when the parent directory does not exist', async () => {
+  it('POST is 404 when the parent directory does not exist', async () => {
     const missing = join(cwdRoot, 'no-such-dir', 'x.md');
     const { response, body } = await post({ filePaths: [missing] });
-    expect(response.status).toBe(403);
+    expect(response.status).toBe(404);
     expect(String(body.error)).toContain(missing);
   });
 
@@ -5349,5 +6651,527 @@ describe('review session author (#113)', () => {
     });
 
     expect(await author()).toBe('Claude');
+  });
+});
+
+describe('review sessions restored after the trusted folders shrank (#255)', () => {
+  // Server A trusts a parent folder holding both files; server B, the one
+  // after the restart, trusts only `trusted/`. The session and its ask were
+  // created legitimately on A and are carried to B through the same saved
+  // state a real restart uses.
+  async function shrunkRestart(opts: { origin: 'agent' | 'user'; answerOutside: boolean }) {
+    const parent = await realpath(await mkdtemp(join(tmpdir(), 'mdr-shrink-')));
+    const home = await realpath(await mkdtemp(join(tmpdir(), 'mdr-shrink-home-')));
+    const trustedDir = join(parent, 'trusted');
+    const elsewhereDir = join(parent, 'elsewhere');
+    await mkdir(trustedDir);
+    await mkdir(elsewhereDir);
+    const inside = join(trustedDir, 'a.md');
+    const outside = join(elsewhereDir, 'b.md');
+    await writeFile(inside, '# A\n\nInside text here.\n', 'utf8');
+    await writeFile(outside, '# B\n\nOutside text here.\n', 'utf8');
+
+    const before = createAppFull({ cwd: parent, homeDir: home, platformName: 'linux' });
+    const create = await before.app.request('/api/review-sessions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ filePaths: [inside, outside], origin: opts.origin }),
+    });
+    expect(create.status).toBe(201);
+    const { sessionId } = (await create.json()) as { sessionId: string };
+    const ask = await before.app.request(`/api/review-sessions/${sessionId}/agent-comments`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        questions: [
+          { filePath: inside, anchor: 'Inside text', text: 'inside?' },
+          { filePath: outside, anchor: 'Outside text', text: 'outside?' },
+        ],
+      }),
+    });
+    expect(ask.status).toBe(201);
+    const { askId } = (await ask.json()) as { askId: string };
+    const state = JSON.parse(JSON.stringify(before.reviewSessions.exportState()));
+    const savedAt = Date.now();
+    before.reviewSessions.dispose();
+
+    // Answered: the user replied in the file while the server was down, so a
+    // read of it would have a reply to deliver. Unanswered: the marker still
+    // carries expectsReply, so any cleanup would have a flag to clear.
+    if (opts.answerOutside) {
+      const outsideComment = parseComments(await readFile(outside, 'utf8')).comments[0];
+      await writeFile(
+        outside,
+        addReply(await readFile(outside, 'utf8'), outsideComment.id, 'secret answer'),
+        'utf8',
+      );
+    }
+    const outsideBefore = await readFile(outside, 'utf8');
+
+    const after = createAppFull({ cwd: trustedDir, homeDir: home, platformName: 'linux' });
+    return { after, state, savedAt, sessionId, askId, inside, outside, outsideBefore };
+  }
+
+  const post = (app: { request: typeof fetch | ((...a: never[]) => unknown) }, path: string) =>
+    (app as { request: (p: string, init: RequestInit) => Promise<Response> }).request(path, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+    });
+
+  // Cleanup after Done and abort runs fire-and-forget; give it time to land.
+  const settle = () => new Promise((r) => setTimeout(r, 100));
+
+  it('restoring drops the untrusted file and answers the ask, never touching the file', async () => {
+    const { after, state, savedAt, sessionId, askId, inside, outside, outsideBefore } =
+      await shrunkRestart({ origin: 'agent', answerOutside: false });
+    const { markersCleared } = await after.restoreReviewSessions(state, {
+      now: new Date(),
+      savedAt,
+    });
+    await markersCleared;
+
+    const got = await after.app.request(`/api/review-sessions/${sessionId}`);
+    expect(((await got.json()) as { filePaths: string[] }).filePaths).toEqual([inside]);
+    const wait = await after.app.request(`/api/review-sessions/${sessionId}/asks/${askId}/wait`);
+    expect(await wait.json()).toEqual({ status: 'no_reply', reason: 'file_untrusted' });
+    // The ask is closed, so its question in the trusted file stops reading as
+    // pending; the one in the untrusted file is left as it was.
+    const insideMarker = parseComments(await readFile(inside, 'utf8')).comments[0];
+    expect(insideMarker.expectsReply).toBeUndefined();
+    expect(await readFile(outside, 'utf8')).toBe(outsideBefore);
+
+    expect((await post(after.app, `/api/review-sessions/${sessionId}/agent-done`)).status).toBe(
+      200,
+    );
+    await settle();
+    expect(await readFile(outside, 'utf8')).toBe(outsideBefore);
+    after.reviewSessions.dispose();
+  });
+
+  it('keeps a file it cannot resolve right now, since that is not a trust change', async () => {
+    const { after, state, savedAt, sessionId, askId, inside } = await shrunkRestart({
+      origin: 'agent',
+      answerOutside: false,
+    });
+    // The trusted file's folder is gone at boot (renamed, or a volume not
+    // mounted yet). The server still trusts where it was.
+    const trustedDir = join(inside, '..');
+    await rename(trustedDir, `${trustedDir}-away`);
+    await after.restoreReviewSessions(state, { now: new Date(), savedAt });
+    await rename(`${trustedDir}-away`, trustedDir);
+
+    const got = await after.app.request(`/api/review-sessions/${sessionId}`);
+    expect(((await got.json()) as { filePaths: string[] }).filePaths).toEqual([inside]);
+    // The ask is still settled, for its question in the untrusted file.
+    expect(after.reviewSessions.getSettledAsk(sessionId, askId)).toEqual({
+      status: 'no_reply',
+      reason: 'file_untrusted',
+    });
+    after.reviewSessions.dispose();
+  });
+
+  it('refuses a file it cannot resolve when it was outside the trusted folders anyway', async () => {
+    const { after, state, savedAt, sessionId, askId, inside, outside } = await shrunkRestart({
+      origin: 'agent',
+      answerOutside: false,
+    });
+    // The untrusted folder is also unavailable at boot (an unmounted volume).
+    const elsewhereDir = join(outside, '..');
+    await rename(elsewhereDir, `${elsewhereDir}-away`);
+    await after.restoreReviewSessions(state, { now: new Date(), savedAt });
+    await rename(`${elsewhereDir}-away`, elsewhereDir);
+
+    const got = await after.app.request(`/api/review-sessions/${sessionId}`);
+    expect(((await got.json()) as { filePaths: string[] }).filePaths).toEqual([inside]);
+    expect(after.reviewSessions.getSettledAsk(sessionId, askId)).toEqual({
+      status: 'no_reply',
+      reason: 'file_untrusted',
+    });
+    after.reviewSessions.dispose();
+  });
+
+  describe('a question restore closed, once its folder is trusted again (#273)', () => {
+    // Restart 1 trusts only `trusted/` and closes the ask; restart 2 trusts
+    // the parent folder again.
+    async function retrusted() {
+      const ctx = await shrunkRestart({ origin: 'agent', answerOutside: false });
+      await (
+        await ctx.after.restoreReviewSessions(ctx.state, { now: new Date(), savedAt: ctx.savedAt })
+      ).markersCleared;
+      expect(await readFile(ctx.outside, 'utf8')).toContain('"expectsReply":true');
+      const saved = JSON.parse(JSON.stringify(ctx.after.reviewSessions.exportState()));
+      ctx.after.reviewSessions.dispose();
+      const home = await realpath(await mkdtemp(join(tmpdir(), 'mdr-retrust-home-')));
+      const again = createAppFull({
+        cwd: join(ctx.outside, '..', '..'),
+        homeDir: home,
+        platformName: 'linux',
+      });
+      return { ...ctx, saved, again };
+    }
+
+    it('the next restore clears it on disk, with nobody opening the file', async () => {
+      const { saved, again, outside } = await retrusted();
+      await (
+        await again.restoreReviewSessions(saved, { now: new Date(), savedAt: Date.now() })
+      ).markersCleared;
+      const markers = parseComments(await readFile(outside, 'utf8')).comments;
+      expect(markers.map((c) => c.expectsReply)).toEqual([undefined]);
+      again.reviewSessions.dispose();
+    });
+
+    it('reading the file clears it and answers with the cleared content', async () => {
+      const { saved, again, sessionId, outside } = await retrusted();
+      // Restored without the boot cleanup (as if it failed), so the read
+      // is what has to clear it.
+      again.reviewSessions.restoreState(saved, { now: new Date(), savedAt: Date.now() });
+
+      // The file joins the review again, and a question asked in it now is
+      // genuinely pending: the sweep must clear only the closed one.
+      const add = await again.app.request(`/api/review-sessions/${sessionId}/files`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ filePaths: [outside] }),
+      });
+      expect(add.status).toBe(200);
+      const ask = await again.app.request(`/api/review-sessions/${sessionId}/agent-comments`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ questions: [{ filePath: outside, anchor: 'here', text: 'new?' }] }),
+      });
+      expect(ask.status).toBe(201);
+
+      const read = async (path: string) => {
+        const res = await again.app.request(`/api/file?path=${encodeURIComponent(path)}`);
+        expect(res.status).toBe(200);
+        return (await res.json()) as { content: string; mtime: number };
+      };
+      // The response itself carries the cleared content and its mtime: the
+      // page opens its watch only after this read, so it would miss a
+      // broadcast of the rewrite.
+      // Two reads at once: whichever clears the flag, both answer with the
+      // cleared version rather than the one they read before the lock.
+      const [first, second] = await Promise.all([read(outside), read(outside)]);
+      for (const answer of [first, second]) {
+        const pending = parseComments(answer.content).comments.filter(
+          (c) => c.expectsReply === true,
+        );
+        expect(pending.map((c) => c.text)).toEqual(['new?']);
+        expect(answer.content).toBe(await readFile(outside, 'utf8'));
+        expect(answer.mtime).toBe((await stat(outside)).mtimeMs);
+      }
+      again.reviewSessions.dispose();
+    });
+
+    it('reading the file keeps the flag of a new question asked on the closed thread', async () => {
+      const { saved, again, sessionId, outside } = await retrusted();
+      again.reviewSessions.restoreState(saved, { now: new Date(), savedAt: Date.now() });
+      const add = await again.app.request(`/api/review-sessions/${sessionId}/files`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ filePaths: [outside] }),
+      });
+      expect(add.status).toBe(200);
+      const closed = parseComments(await readFile(outside, 'utf8')).comments.find(
+        (c) => c.expectsReply === true,
+      )!;
+      // The agent asks again on that very thread.
+      const ask = await again.app.request(`/api/review-sessions/${sessionId}/agent-comments`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          questions: [{ filePath: outside, commentId: closed.id, text: 'again?' }],
+        }),
+      });
+      expect(ask.status).toBe(201);
+      const res = await again.app.request(`/api/file?path=${encodeURIComponent(outside)}`);
+      expect(res.status).toBe(200);
+      const { content } = (await res.json()) as { content: string };
+      const marker = parseComments(content).comments.find((c) => c.id === closed.id)!;
+      expect(marker.expectsReply).toBe(true);
+      expect(
+        parseComments(await readFile(outside, 'utf8')).comments.find((c) => c.id === closed.id)!
+          .expectsReply,
+      ).toBe(true);
+      again.reviewSessions.dispose();
+    });
+  });
+
+  describe('a session that still names an untrusted file never reads or writes it', () => {
+    // Restored without the filter, as if a path slipped past it: the cleanup
+    // reads and writes must refuse the file on their own.
+    async function unfiltered(origin: 'agent' | 'user', answerOutside = false) {
+      const ctx = await shrunkRestart({ origin, answerOutside });
+      ctx.after.reviewSessions.restoreState(ctx.state, { now: new Date(), savedAt: ctx.savedAt });
+      return ctx;
+    }
+
+    it.each([
+      ['End review', 'agent', 'agent-done'],
+      ['Finish review', 'user', 'finish'],
+    ] as const)('%s', async (_name, origin, route) => {
+      const { after, sessionId, outside, outsideBefore } = await unfiltered(origin);
+      const res = await post(after.app, `/api/review-sessions/${sessionId}/${route}`);
+      expect(res.status).toBe(200);
+      await settle();
+      expect(await readFile(outside, 'utf8')).toBe(outsideBefore);
+      after.reviewSessions.dispose();
+    });
+
+    it.each([
+      ['End review', 'agent', 'agent-done'],
+      ['Finish review', 'user', 'finish'],
+    ] as const)('%s delivers no reply read from the untrusted file', async (_n, origin, route) => {
+      const { after, sessionId, askId } = await unfiltered(origin, true);
+      const res = await post(after.app, `/api/review-sessions/${sessionId}/${route}`);
+      expect(res.status).toBe(200);
+      await settle();
+      const result = after.reviewSessions.getSettledAsk(sessionId, askId);
+      expect(JSON.stringify(result)).not.toContain('secret answer');
+      after.reviewSessions.dispose();
+    });
+
+    it('cancelling the review', async () => {
+      const { after, sessionId, outside, outsideBefore } = await unfiltered('agent');
+      const res = await post(after.app, `/api/review-sessions/${sessionId}/abort`);
+      expect(res.status).toBe(200);
+      await settle();
+      expect(await readFile(outside, 'utf8')).toBe(outsideBefore);
+      after.reviewSessions.dispose();
+    });
+
+    it('releasing the ask', async () => {
+      const { after, sessionId, askId, outside, outsideBefore } = await unfiltered('agent');
+      const res = await post(after.app, `/api/review-sessions/${sessionId}/asks/${askId}/release`);
+      expect(res.status).toBe(200);
+      await settle();
+      expect(await readFile(outside, 'utf8')).toBe(outsideBefore);
+      after.reviewSessions.dispose();
+    });
+
+    it('a structured reply to the ask', async () => {
+      const { after, sessionId, askId, outside, outsideBefore } = await unfiltered('agent');
+      const res = await after.app.request(`/api/review-sessions/${sessionId}/asks/${askId}/reply`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ replies: [] }),
+      });
+      expect(res.status).toBe(200);
+      await settle();
+      expect(await readFile(outside, 'utf8')).toBe(outsideBefore);
+      after.reviewSessions.dispose();
+    });
+
+    it('saving the trusted file does not read the untrusted one to deliver its reply', async () => {
+      const { after, sessionId, askId, inside } = await unfiltered('agent', true);
+      const insideComment = parseComments(await readFile(inside, 'utf8')).comments[0];
+      const res = await after.app.request('/api/file', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          path: inside,
+          content: addReply(await readFile(inside, 'utf8'), insideComment.id, 'inside answer'),
+        }),
+      });
+      expect(res.status).toBe(200);
+      // Every question has a reply on disk, but one of them sits in a file
+      // the server may not read, so the ask is not delivered from it.
+      expect(after.reviewSessions.getSettledAsk(sessionId, askId)).toBeUndefined();
+      after.reviewSessions.dispose();
+    });
+  });
+});
+
+describe('.markdown extension support', () => {
+  let dir: string;
+  let mdFile: string;
+  let upperFile: string;
+
+  beforeAll(async () => {
+    dir = join(cwdRoot, 'markdown-ext');
+    await mkdir(join(dir, 'folder.markdown'), { recursive: true });
+    mdFile = join(dir, 'notes.markdown');
+    upperFile = join(dir, 'UPPER.MARKDOWN');
+    await writeFile(mdFile, '# Notes\n');
+    await writeFile(upperFile, '# Upper\n');
+    await writeFile(join(dir, 'page.mdx'), 'x');
+    await writeFile(join(dir, 'a.markdown.txt'), 'x');
+  });
+
+  afterAll(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const json = (method: string, url: string, payload: unknown) =>
+    requestJson(app, url, {
+      method,
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+
+  it('GET /api/file reads a .markdown file', async () => {
+    const { response, body } = await requestJson(
+      app,
+      `/api/file?path=${encodeURIComponent(mdFile)}`,
+    );
+    expect(response.status).toBe(200);
+    expect(body).toMatchObject({ content: '# Notes\n' });
+  });
+
+  it('PUT /api/file writes a .markdown file', async () => {
+    const { response } = await json('PUT', '/api/file', { path: mdFile, content: '# Saved\n' });
+    expect(response.status).toBe(200);
+    expect(await readFile(mdFile, 'utf-8')).toBe('# Saved\n');
+    await writeFile(mdFile, '# Notes\n');
+  });
+
+  it('rejects .mdx and .markdown.txt with the new wording', async () => {
+    for (const name of ['page.mdx', 'a.markdown.txt']) {
+      const { response, body } = await requestJson(
+        app,
+        `/api/file?path=${encodeURIComponent(join(dir, name))}`,
+      );
+      expect(response.status).toBe(400);
+      expect(body).toEqual({ error: 'Only markdown files (.md, .markdown) are supported' });
+    }
+  });
+
+  it('/api/files lists .markdown files', async () => {
+    const { body } = await requestJson(app, `/api/files?dir=${encodeURIComponent(dir)}`);
+    expect(body.files).toEqual([upperFile, mdFile].sort((a, b) => a.localeCompare(b)));
+  });
+
+  it('/api/browse lists .markdown as files and keeps a .markdown folder a directory', async () => {
+    const { body } = await requestJson(app, `/api/browse?dir=${encodeURIComponent(dir)}`);
+    const result = body as {
+      files: { name: string }[];
+      otherFiles: { name: string }[];
+      directories: { name: string }[];
+    };
+    expect(result.files.map((f) => f.name).sort()).toEqual(['UPPER.MARKDOWN', 'notes.markdown']);
+    expect(result.otherFiles.map((f) => f.name)).toEqual(['a.markdown.txt', 'page.mdx']);
+    expect(result.directories.map((d) => d.name)).toContain('folder.markdown');
+    expect(result.files.map((f) => f.name)).not.toContain('folder.markdown');
+  });
+
+  it('/api/watch accepts a .markdown file', async () => {
+    const response = await app.request(
+      `http://localhost/api/watch?path=${encodeURIComponent(mdFile)}`,
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Content-Type')).toBe('text/event-stream');
+    await response.body?.cancel();
+  });
+
+  it('/api/pick-file passes a mixed-case-safe zenity filter on Linux', async () => {
+    const { calls, execFileImpl } = createExecFileStub('');
+    const linuxApp = createApp({
+      cwd: cwdRoot,
+      homeDir: fakeHome,
+      platformName: 'linux',
+      execFileImpl,
+    });
+    await requestJson(linuxApp, '/api/pick-file', PICK);
+    expect(calls[0].file).toBe('zenity');
+    expect(calls[0].args).toContain(
+      '--file-filter=Markdown files | *.[mM][dD] *.[mM][aA][rR][kK][dD][oO][wW][nN]',
+    );
+  });
+
+  it('/api/pick-file treats a native cancel (non-zero exit) as cancelled', async () => {
+    const { execFileImpl } = createExecFileStub('', { failWith: { zenity: { code: 1 } } });
+    const linuxApp = createApp({
+      cwd: cwdRoot,
+      homeDir: fakeHome,
+      platformName: 'linux',
+      execFileImpl,
+    });
+    const { response, body } = await requestJson(linuxApp, '/api/pick-file', PICK);
+    expect(response.status).toBe(200);
+    expect(body).toEqual({ cancelled: true });
+  });
+
+  it.each(['ENOENT', 'EACCES'])('/api/pick-file reports a %s launch failure', async (code) => {
+    const { execFileImpl } = createExecFileStub('', { failWith: { zenity: { code } } });
+    const linuxApp = createApp({
+      cwd: cwdRoot,
+      homeDir: fakeHome,
+      platformName: 'linux',
+      execFileImpl,
+    });
+    const { response, body } = await requestJson(linuxApp, '/api/pick-file', PICK);
+    expect(response.status).toBe(500);
+    expect(body).toEqual({ error: 'Could not open the system file picker' });
+  });
+
+  it('/api/pick-file reports an unsupported platform instead of a silent cancel', async () => {
+    const { execFileImpl } = createExecFileStub('');
+    const oddApp = createApp({
+      cwd: cwdRoot,
+      homeDir: fakeHome,
+      platformName: 'freebsd' as NodeJS.Platform,
+      execFileImpl,
+    });
+    const { response, body } = await requestJson(oddApp, '/api/pick-file', PICK);
+    expect(response.status).toBe(500);
+    expect(body).toEqual({ error: 'Could not open the system file picker' });
+  });
+
+  it('/api/pick-file rejects a picked .txt', async () => {
+    const { execFileImpl } = createExecFileStub(join(externalDir, 'a.txt') + '\n');
+    const pickApp = createApp({
+      cwd: cwdRoot,
+      homeDir: fakeHome,
+      platformName: 'darwin',
+      execFileImpl,
+    });
+    const { response, body } = await requestJson(pickApp, '/api/pick-file', PICK);
+    expect(response.status).toBe(400);
+    expect(body).toEqual({ error: 'Only markdown files (.md, .markdown) are supported' });
+  });
+
+  it('/api/pick-file returns a picked .markdown path', async () => {
+    const localHome = await mkdtemp(join(tmpdir(), 'md-redline-pick-markdown-'));
+    const realHome = await realpath(localHome);
+    const picked = join(externalDir, 'a.markdown');
+    const { execFileImpl } = createExecFileStub(picked + '\n');
+    const pickApp = createApp({
+      cwd: cwdRoot,
+      homeDir: realHome,
+      platformName: 'darwin',
+      execFileImpl,
+    });
+    const { response, body } = await requestJson(pickApp, '/api/pick-file', PICK);
+    expect(response.status).toBe(200);
+    expect(body.path).toBe(picked);
+    await waitForTrustedRoot(realHome, externalDir);
+    await rm(realHome, { recursive: true, force: true });
+  });
+
+  it('review sessions accept .markdown and reject .mdx with the new wording', async () => {
+    const ok = await json('POST', '/api/review-sessions', {
+      filePaths: [mdFile],
+      enableResolve: false,
+    });
+    expect(ok.response.status).toBe(201);
+
+    const bad = join(dir, 'page.mdx');
+    const rejected = await json('POST', '/api/review-sessions', {
+      filePaths: [bad],
+      enableResolve: false,
+    });
+    expect(rejected.response.status).toBe(400);
+    expect(rejected.body).toEqual({ error: `Not a markdown file (.md, .markdown): ${bad}` });
+  });
+
+  it('baselines accept .markdown and reject .mdx with the new wording', async () => {
+    const ok = await json('POST', '/api/baselines', { filePaths: [mdFile] });
+    expect(ok.response.status).toBe(201);
+
+    const bad = join(dir, 'page.mdx');
+    const rejected = await json('POST', '/api/baselines', { filePaths: [bad] });
+    expect(rejected.response.status).toBe(400);
+    expect(rejected.body).toEqual({ error: `Not a markdown file (.md, .markdown): ${bad}` });
   });
 });

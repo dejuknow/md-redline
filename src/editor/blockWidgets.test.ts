@@ -58,7 +58,9 @@ describe('blockWidgets', () => {
   // Control for the next test: same doc and selection, no search config and
   // no focus effect, is exactly the "unfocused" case just above.
   it('reveals the table when a search is active and the selection is inside it, with no focus effect', () => {
-    const v = make(`intro\n\n${TABLE}\n\nafter`, {}, [searchConfig.of({ query: 'a', activeIndex: 0 })]);
+    const v = make(`intro\n\n${TABLE}\n\nafter`, {}, [
+      searchConfig.of({ query: 'a', activeIndex: 0 }),
+    ]);
     v.dispatch({ selection: { anchor: 10 } });
     expect(replacedSpans(v)).toHaveLength(0);
     v.destroy();
@@ -78,7 +80,8 @@ describe('blockWidgets', () => {
     v.destroy();
   });
   it('does not emit overlapping replaces for a table that contains a marker', () => {
-    const marker = '<!-- @comment{"id":"c","anchor":"1","text":"t","author":"A","timestamp":"2026-01-01T00:00:00.000Z"} -->';
+    const marker =
+      '<!-- @comment{"id":"c","anchor":"1","text":"t","author":"A","timestamp":"2026-01-01T00:00:00.000Z"} -->';
     const v = make(`| a | b |\n|---|---|\n| ${marker}1 | 2 |`);
     // Rendering must not throw (CodeMirror raises on nested block replaces).
     expect(() => v.requestMeasure()).not.toThrow();

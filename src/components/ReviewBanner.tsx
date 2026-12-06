@@ -1,27 +1,97 @@
-import { useCallback, useState, useEffect } from 'react';
+import { useCallback, useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { getPathBasename } from '../lib/path-utils';
 import { buildAddressCommentsPrompt } from '../lib/agent-prompts';
+import { isCommentSent } from '../lib/answered-comments';
+import { pickHeaderSessions } from '../lib/header-session';
 import type { ReviewSession } from '../hooks/useReviewSession';
 import type { ShowToast } from '../hooks/useToast';
+import { OtherReviews } from './ReviewHeaderMenus';
+import { AgentSessionRow, PendingAskChip, SessionRow } from './ReviewRow';
+
+/**
+ * What this tab has just sent, before a session refresh reports it: comment
+ * ids, and reply keys (`replyKey` in answered-comments.ts). Owned by the
+ * parent, which also passes both to `onBatchSent`.
+ */
+export interface OptimisticSent {
+  commentIds: ReadonlySet<string>;
+  replyKeys: ReadonlySet<string>;
+}
 
 interface ReviewBannerProps {
   sessions: ReviewSession[];
   commentCounts: Map<string, number>;
   agentCommentCounts?: Map<string, number>;
-  /** Called after a successful handoff so the parent can capture diff snapshots for the session's files. */
-  onHandoffSuccess: (session: ReviewSession) => void;
+  /** Called after a send that handed comments to the agent. */
+  onHandoffSuccess?: (session: ReviewSession) => void;
+  /**
+   * Run at the click, before anything is posted. Reads the files' text as it
+   * is now, waits for any write still out on them, and resolves to a commit
+   * that records that text as the diff reference once the send succeeds, or
+   * to null (after telling the reviewer why) if a write failed. The agent
+   * reads the files on disk, so a send then would miss the latest comments.
+   */
+  prepareSend?: (filePaths: string[]) => Promise<(() => void) | null>;
   onResolved: () => void;
-  /** Called after a successful batch POST with the IDs that were sent. Parent uses this for optimistic UI update. */
-  onBatchSent?: (sentIds: string[]) => void;
+  /**
+   * Called after a successful send (batch or send & finish) with the comment
+   * IDs and reply keys that went out. The parent records them and hands them
+   * back as `optimisticSent`, so what just went out reads as sent before the
+   * next session refresh reports it.
+   */
+  onBatchSent?: (sentIds: string[], sentReplyKeys: string[]) => void;
+  /** Sent ids and reply keys the parent has recorded ahead of the session. */
+  optimisticSent?: OptimisticSent;
   /** Optional toast callback for brief confirmation and error messages. */
   showToast?: ShowToast;
   /** Comment IDs grouped by file path. */
   commentIdsByFile: Map<string, string[]>;
+  /**
+   * Open comments whose last reply is the reviewer's, mapped to that reply's
+   * key. A sent comment is pending again for a reply not yet recorded as sent.
+   */
+  userRepliedLast?: ReadonlyMap<string, string>;
   /** Count of agent questions awaiting a reply, per session id. */
   pendingAskCountsBySession?: Map<string, number>;
   /** Scroll/focus the session's first pending agent question. */
   onJumpToAsk?: (sessionId: string) => void;
+  /** Total and answered decision-marker counts per session, for a pending focus deck. */
+  decisionCountsBySession?: Map<string, { total: number; answered: number }>;
+  /** Enter Focus on the session's deck. */
+  onOpenFocus?: (sessionId: string) => void;
+  /** Open Focus on the session's deck, on its summary: the one place a deck is sent from. */
+  onReviewAndSend?: (sessionId: string) => void;
+  /** The session whose deck is open in Focus right now, if any. */
+  openDeckSessionId?: string | null;
+  /**
+   * `'banner'` (the default) is a bar of its own with one row per review.
+   * `'header'` sits inside the app header: no bar styling, one row for the
+   * review that needs the reviewer most (`pickHeaderSessions`), and a "+N"
+   * button that lists the others in a popover with their full actions.
+   */
+  layout?: 'banner' | 'header';
+  /**
+   * Moves each row's quiet and secondary actions into a "More review
+   * actions" menu. The primary action and the pending-question jump stay out.
+   */
+  compact?: boolean;
+  /**
+   * Header layout only: told which review the row shows, and whether it needs
+   * the reader now (an agent question, or a review waiting on their comments)
+   * rather than waiting on the agent. Null once no review is shown.
+   */
+  onShownChange?: (shown: ShownReview | null) => void;
 }
+
+/** The review the header row shows (see `onShownChange`). */
+export interface ShownReview {
+  filePaths: string[];
+  needsReader: boolean;
+}
+
+const NO_REPLIES: ReadonlyMap<string, string> = new Map();
+const NO_OPTIMISTIC: OptimisticSent = { commentIds: new Set(), replyKeys: new Set() };
+const NO_ASKS: Map<string, number> = new Map();
 
 // A session is ready to send only when we have an authoritative comment count
 // for every file it references. Tabs load asynchronously after `?review=<id>`
@@ -30,6 +100,50 @@ interface ReviewBannerProps {
 // proceed" prompt using a zero count that is actually "not yet known."
 function sessionIsReady(s: ReviewSession, commentCounts: Map<string, number>): boolean {
   return s.filePaths.every((p) => commentCounts.has(p));
+}
+
+// The session's comments that still need to go out. A comment is unsent until
+// it is sent; a sent one counts as unsent again only when the reviewer's last
+// reply on it is one that has not gone out yet. Sent means the session reports
+// it or this tab has just sent it: the session lags the click by a refresh,
+// and in that gap the same batch would otherwise be offered again.
+// Judging by the reply rather than by "the agent has not answered yet" keeps a
+// reply from being offered again while the agent is still working on it.
+function unsentCommentIds(
+  s: ReviewSession,
+  commentIdsByFile: Map<string, string[]>,
+  userRepliedLast: ReadonlyMap<string, string>,
+  optimistic: OptimisticSent,
+): string[] {
+  const sentIds = new Set([...s.sentCommentIds, ...optimistic.commentIds]);
+  const sentKeys = new Set([...(s.sentReplyIds ?? []), ...optimistic.replyKeys]);
+  return s.filePaths
+    .flatMap((p) => commentIdsByFile.get(p) ?? [])
+    .filter((id) => !isCommentSent(id, sentIds, sentKeys, userRepliedLast));
+}
+
+// The reply keys a batch carries: the last reply of each thread being sent
+// that has one. The server records them (as `replyIds`) so the thread is not
+// offered again for the same reply text.
+const NO_COMMIT = () => {};
+
+function replyKeysFor(ids: string[], userRepliedLast: ReadonlyMap<string, string>): string[] {
+  return ids.flatMap((id) => userRepliedLast.get(id) ?? []);
+}
+
+// Per-file comment counts for a session's files, in the shape /batch and
+// /finish accept. The server uses them to rebuild an accurate prompt when a
+// queued batch is delivered (merged with other queued batches, or with the
+// finishing send).
+function commentCountsRecord(
+  s: ReviewSession,
+  commentCounts: Map<string, number>,
+): Record<string, number> {
+  const record: Record<string, number> = {};
+  for (const p of s.filePaths) {
+    record[p] = commentCounts.get(p) ?? 0;
+  }
+  return record;
 }
 
 async function readErrorMessage(res: Response): Promise<string> {
@@ -49,17 +163,100 @@ export function ReviewBanner({
   commentCounts,
   agentCommentCounts,
   onHandoffSuccess,
+  prepareSend,
   onResolved,
   onBatchSent,
+  optimisticSent = NO_OPTIMISTIC,
   showToast,
   commentIdsByFile,
+  userRepliedLast = NO_REPLIES,
   pendingAskCountsBySession,
   onJumpToAsk,
+  decisionCountsBySession,
+  onOpenFocus,
+  onReviewAndSend,
+  openDeckSessionId,
+  layout = 'banner',
+  compact = false,
+  onShownChange,
 }: ReviewBannerProps) {
   const [busyId, setBusyId] = useState<string | null>(null);
+  // The review the header shows in its row. While the row is held (see
+  // `pickHeaderSessions`) it stays there, so a click never lands on another
+  // review's button that took its place.
+  const [shownId, setShownId] = useState<string | null>(null);
+  // While the pointer is over the header's row, the row holds still.
+  const [rowHovered, setRowHovered] = useState(false);
+  // The held review ended under the pointer, so the row now shows another
+  // review whose actions take no clicks until the pointer leaves.
+  const [rowInert, setRowInert] = useState(false);
+  // The row also holds while the Other reviews popover or the More review
+  // actions menu is open, or keyboard focus is inside it: a re-rank would
+  // unmount the open menu or the focused button.
+  const [othersOpen, setOthersOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [rowFocused, setRowFocused] = useState(false);
+  const headerRowRef = useRef<HTMLDivElement>(null);
+  // Set between a press in the row and its release: focus that arrives then
+  // came from the mouse, which the pointer hold already covers. Holding for
+  // it too would keep a clicked button's row from ever re-ranking.
+  const pressingRef = useRef(false);
+  // A focused button removed from the page takes focus with it without a
+  // blur, so check after each render that focus is still in the row.
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- runs every render by design; the guarded set ends the chain
+  useEffect(() => {
+    if (rowFocused && !headerRowRef.current?.contains(document.activeElement)) {
+      setRowFocused(false);
+    }
+  });
+  // What the header row shows, set while rendering it and reported once it
+  // changes, before paint so the dock and the tab marks never lag a frame.
+  const shownReviewRef = useRef<ShownReview | null>(null);
+  const reportedShownRef = useRef<string | undefined>(undefined);
+  // Clear the report on unmount, and forget it, so a remount (StrictMode
+  // replays mounts in development) reports afresh. Declared before the report
+  // so a mount runs this no-op first.
+  useLayoutEffect(
+    () => () => {
+      reportedShownRef.current = undefined;
+      onShownChange?.(null);
+    },
+    [onShownChange],
+  );
+  useLayoutEffect(() => {
+    if (!onShownChange) return;
+    const shown = shownReviewRef.current;
+    const key = shown ? `${shown.needsReader}|${shown.filePaths.join('\n')}` : '';
+    if (key === reportedShownRef.current) return;
+    reportedShownRef.current = key;
+    onShownChange(shown);
+  });
+  // Sessions with a send in flight, claimed synchronously at the click,
+  // before any await: a second click landing while the first waits on a save
+  // must not post the same batch. Keyed by session, so another review's
+  // buttons keep working meanwhile.
+  const sendingRef = useRef(new Set<string>());
+  // Sessions whose Send the server queued, mapped to how many sent ids the
+  // session reported then. A finish right after must still wait on saves, and
+  // the poll only reports `hasQueuedBatch` a few seconds later. Once a poll
+  // shows more sent ids, its own flag is current and the entry goes.
+  const [queuedHere, setQueuedHere] = useState<ReadonlyMap<string, number>>(new Map());
+  useEffect(() => {
+    setQueuedHere((prev) => {
+      if (prev.size === 0) return prev;
+      const next = new Map(prev);
+      for (const [id, sentAtQueue] of prev) {
+        const live = sessions.find((x) => x.id === id);
+        if (!live || live.sentCommentIds.length > sentAtQueue) next.delete(id);
+      }
+      return next.size === prev.size ? prev : next;
+    });
+  }, [sessions]);
 
+  // `stayingOpen` is false for Send & finish: the session closes with that
+  // send, so the prompt must not offer mdr_ask on it.
   const buildPromptForSession = useCallback(
-    (s: ReviewSession, ids?: string[]): string => {
+    (s: ReviewSession, ids: string[] | undefined, stayingOpen: boolean): string => {
       const totalComments = s.filePaths.reduce((sum, p) => sum + (commentCounts.get(p) ?? 0), 0);
       if (totalComments === 0 && (!ids || ids.length === 0)) {
         const list = s.filePaths.map((p) => `\`${p}\``).join(', ');
@@ -70,6 +267,7 @@ export function ReviewBanner({
         commentCounts,
         enableResolve: s.enableResolve,
         commentIds: ids,
+        askSessionId: stayingOpen ? s.id : undefined,
       });
     },
     [commentCounts],
@@ -77,19 +275,19 @@ export function ReviewBanner({
 
   const handleSendBatch = useCallback(
     async (s: ReviewSession) => {
-      const sessionIds = s.filePaths.flatMap((p) => commentIdsByFile.get(p) ?? []);
-      const unsentIds = sessionIds.filter((id) => !s.sentCommentIds.includes(id));
-      if (unsentIds.length === 0) return;
+      const unsentIds = unsentCommentIds(s, commentIdsByFile, userRepliedLast, optimisticSent);
+      if (unsentIds.length === 0 || sendingRef.current.has(s.id)) return;
+      sendingRef.current.add(s.id);
+      const replyKeys = replyKeysFor(unsentIds, userRepliedLast);
       setBusyId(s.id);
       try {
-        const prompt = buildPromptForSession(s, unsentIds);
+        const commit = prepareSend ? await prepareSend(s.filePaths) : NO_COMMIT;
+        if (!commit) return;
+        const prompt = buildPromptForSession(s, unsentIds, true);
         // Pass per-file commentCounts so the server can rebuild an accurate
         // prompt if this batch ends up merged into an existing queued one
         // (waitingForAgent path).
-        const commentCountsForSession: Record<string, number> = {};
-        for (const p of s.filePaths) {
-          commentCountsForSession[p] = commentCounts.get(p) ?? 0;
-        }
+        const commentCountsForSession = commentCountsRecord(s, commentCounts);
         let res: Response;
         try {
           res = await fetch(`/api/review-sessions/${s.id}/batch`, {
@@ -98,6 +296,7 @@ export function ReviewBanner({
             body: JSON.stringify({
               prompt,
               commentIds: unsentIds,
+              replyIds: replyKeys,
               commentCounts: commentCountsForSession,
             }),
           });
@@ -112,9 +311,11 @@ export function ReviewBanner({
           return;
         }
         const data = (await res.json()) as { ok: boolean; queued?: boolean };
-        onHandoffSuccess(s);
-        onBatchSent?.(unsentIds);
+        commit();
+        onHandoffSuccess?.(s);
+        onBatchSent?.(unsentIds, replyKeys);
         if (data.queued) {
+          setQueuedHere((prev) => new Map(prev).set(s.id, s.sentCommentIds.length));
           showToast?.(
             `Queued ${unsentIds.length} comment${unsentIds.length === 1 ? '' : 's'}: will send after your reply`,
             'success',
@@ -126,12 +327,16 @@ export function ReviewBanner({
           );
         }
       } finally {
+        sendingRef.current.delete(s.id);
         setBusyId(null);
       }
     },
     [
       buildPromptForSession,
+      prepareSend,
       commentIdsByFile,
+      userRepliedLast,
+      optimisticSent,
       commentCounts,
       onHandoffSuccess,
       onBatchSent,
@@ -141,25 +346,38 @@ export function ReviewBanner({
 
   const handleSendAndFinish = useCallback(
     async (s: ReviewSession) => {
+      const unsentIds = unsentCommentIds(s, commentIdsByFile, userRepliedLast, optimisticSent);
+      // The agent reads the files when this finish carries comments: ours, or
+      // a batch the server queued while the agent was busy (it folds that in).
+      const carriesComments =
+        unsentIds.length > 0 || s.hasQueuedBatch === true || queuedHere.has(s.id);
+      if (sendingRef.current.has(s.id)) return;
+      sendingRef.current.add(s.id);
       setBusyId(s.id);
       try {
-        const sessionIds = s.filePaths.flatMap((p) => commentIdsByFile.get(p) ?? []);
-        const unsentIds = sessionIds.filter((id) => !s.sentCommentIds.includes(id));
+        const commit = carriesComments && prepareSend ? await prepareSend(s.filePaths) : NO_COMMIT;
+        if (!commit) return;
+        const replyKeys = replyKeysFor(unsentIds, userRepliedLast);
+        // A batch queued behind a busy agent is delivered with the finish, so
+        // the server needs the counts to rebuild the prompt even when there
+        // are no unsent ids of our own.
+        const commentCountsForSession = commentCountsRecord(s, commentCounts);
+        const body =
+          unsentIds.length > 0
+            ? {
+                prompt: buildPromptForSession(s, unsentIds, false),
+                commentIds: unsentIds,
+                replyIds: replyKeys,
+                commentCounts: commentCountsForSession,
+              }
+            : { commentCounts: commentCountsForSession };
         let res: Response;
         try {
-          if (unsentIds.length > 0) {
-            const prompt = buildPromptForSession(s, unsentIds);
-            res = await fetch(`/api/review-sessions/${s.id}/finish`, {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({ prompt, commentIds: unsentIds }),
-            });
-          } else {
-            res = await fetch(`/api/review-sessions/${s.id}/finish`, {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-            });
-          }
+          res = await fetch(`/api/review-sessions/${s.id}/finish`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(body),
+          });
         } catch (err) {
           const message = err instanceof Error ? err.message : 'network error';
           showToast?.(`Finish failed: ${message}`, 'error');
@@ -170,14 +388,34 @@ export function ReviewBanner({
           showToast?.(`Finish failed: ${detail}`, 'error');
           return;
         }
-        onHandoffSuccess(s);
+        // A finish with nothing new hands nothing off, so the diff keeps
+        // showing the agent's last round instead of resetting to now.
+        // A queued batch's files were recorded when it was sent.
+        if (unsentIds.length > 0) {
+          commit();
+          onHandoffSuccess?.(s);
+          onBatchSent?.(unsentIds, replyKeys);
+        }
         showToast?.('Review finished and sent to agent', 'success');
         onResolved();
       } finally {
+        sendingRef.current.delete(s.id);
         setBusyId(null);
       }
     },
-    [buildPromptForSession, commentIdsByFile, onHandoffSuccess, onResolved, showToast],
+    [
+      buildPromptForSession,
+      prepareSend,
+      queuedHere,
+      commentIdsByFile,
+      commentCounts,
+      userRepliedLast,
+      optimisticSent,
+      onHandoffSuccess,
+      onBatchSent,
+      onResolved,
+      showToast,
+    ],
   );
 
   const handleDone = useCallback(
@@ -239,254 +477,229 @@ export function ReviewBanner({
     [onResolved, showToast],
   );
 
-  if (sessions.length === 0) return null;
+  if (sessions.length === 0) {
+    // The row unmounts without a pointerleave, so the next review's row must
+    // not start out held.
+    if (rowHovered) setRowHovered(false);
+    if (rowInert) setRowInert(false);
+    if (othersOpen) setOthersOpen(false);
+    return null;
+  }
+
+  // One review's row. `inline` is the header's single line, whose status
+  // truncates; elsewhere (the standalone banner, the Other reviews popover)
+  // a row may wrap.
+  const renderRow = (
+    s: ReviewSession,
+    opts: {
+      compact: boolean;
+      inline: boolean;
+      leading?: React.ReactNode;
+      actionsInert?: boolean;
+      onMenuOpenChange?: (open: boolean) => void;
+      /** Runs before a row action that takes the reader elsewhere (opening a
+       *  deck, its summary, or a question): the Other reviews popover closes. */
+      onLeave?: () => void;
+    },
+  ) => {
+    const leaving =
+      <A extends unknown[]>(fn: ((...args: A) => void) | undefined) =>
+      (...args: A) => {
+        opts.onLeave?.();
+        fn?.(...args);
+      };
+    // Unified agent-reviewing row: covers both wait-mode (pending ask) and
+    // fire-and-forget. Shape is always the same; only the status differs.
+    if (s.origin === 'agent') {
+      // Stored on the session by the server (#113), so it does not depend
+      // on which files are open or whether the agent only replied.
+      const agentName = s.author ?? 'Agent';
+      const agentCommentCount = s.filePaths.reduce(
+        (sum, p) => sum + (agentCommentCounts?.get(p) ?? 0),
+        0,
+      );
+      return (
+        <AgentSessionRow
+          key={s.id}
+          session={s}
+          agentName={agentName}
+          agentCommentCount={agentCommentCount}
+          pendingAskCount={pendingAskCountsBySession?.get(s.id) ?? 0}
+          decisions={decisionCountsBySession?.get(s.id)}
+          busy={busyId === s.id}
+          onDone={handleDone}
+          onJumpToAsk={onJumpToAsk && leaving(onJumpToAsk)}
+          onOpenFocus={onOpenFocus && leaving(onOpenFocus)}
+          onReviewAndSend={onReviewAndSend && leaving(onReviewAndSend)}
+          deckOpen={openDeckSessionId === s.id}
+          compact={opts.compact}
+          inline={opts.inline}
+          leading={opts.leading}
+          actionsInert={opts.actionsInert}
+          onMenuOpenChange={opts.onMenuOpenChange}
+        />
+      );
+    }
+
+    const ready = sessionIsReady(s, commentCounts);
+    const unsentIds = unsentCommentIds(s, commentIdsByFile, userRepliedLast, optimisticSent);
+    const disabled = busyId === s.id || !ready;
+    const userSessionAskCount = pendingAskCountsBySession?.get(s.id) ?? 0;
+    return (
+      <SessionRow
+        key={s.id}
+        compact={opts.compact}
+        inline={opts.inline}
+        leading={opts.leading}
+        actionsInert={opts.actionsInert}
+        onMenuOpenChange={opts.onMenuOpenChange}
+        indicator={<span className="inline-block h-2 w-2 rounded-full bg-warning" aria-hidden />}
+        status={
+          <>
+            <strong>Agent is waiting on your review</strong> of{' '}
+            {s.filePaths.map((p, i) => (
+              <span key={p}>
+                {i > 0 && ', '}
+                <code className="rounded bg-current/10 px-1">{getPathBasename(p)}</code>
+              </span>
+            ))}
+            .
+          </>
+        }
+        chip={
+          userSessionAskCount > 0 && (
+            <PendingAskChip
+              count={userSessionAskCount}
+              onJump={onJumpToAsk ? () => onJumpToAsk(s.id) : undefined}
+            />
+          )
+        }
+        quiet={{
+          label: 'Cancel review',
+          onClick: () => void handleCancel(s),
+          disabled: busyId === s.id,
+        }}
+        secondary={{
+          label: !ready
+            ? 'Loading\u2026'
+            : unsentIds.length > 0
+              ? `Send ${unsentIds.length} & finish`
+              : 'Finish review',
+          onClick: () => void handleSendAndFinish(s),
+          disabled: busyId === s.id || !ready,
+        }}
+        primary={{
+          label: s.waitingForAgent
+            ? 'Waiting for agent\u2026'
+            : !ready
+              ? 'Loading\u2026'
+              : `Send ${unsentIds.length} comment${unsentIds.length === 1 ? '' : 's'}`,
+          onClick: () => void handleSendBatch(s),
+          disabled: disabled || s.waitingForAgent || unsentIds.length === 0,
+          title: s.waitingForAgent
+            ? 'Agent is processing previous batch'
+            : !ready
+              ? 'Loading file contents\u2026'
+              : unsentIds.length === 0
+                ? 'No new comments to send'
+                : undefined,
+        }}
+      />
+    );
+  };
+
+  if (layout === 'header') {
+    const asks = pendingAskCountsBySession ?? NO_ASKS;
+    // A live critique deck waits on the reader like a question does, so its
+    // review takes the row ahead of one that has only finished or sent.
+    const waiting = new Map(asks);
+    for (const [id, deck] of decisionCountsBySession ?? []) {
+      // Fully answered still waits: it needs its Send.
+      if (deck.total > 0) waiting.set(id, Math.max(waiting.get(id) ?? 0, 1));
+    }
+    const { primary, others, heldEnded } = pickHeaderSessions(
+      sessions,
+      waiting,
+      (s) =>
+        sessionIsReady(s, commentCounts) &&
+        !s.waitingForAgent &&
+        unsentCommentIds(s, commentIdsByFile, userRepliedLast, optimisticSent).length > 0,
+      {
+        id: shownId,
+        hold:
+          rowHovered ||
+          othersOpen ||
+          menuOpen ||
+          rowFocused ||
+          (busyId !== null && busyId === shownId),
+      },
+    );
+    const primaryId = primary?.id ?? null;
+    shownReviewRef.current = primary
+      ? {
+          filePaths: primary.filePaths,
+          needsReader:
+            (asks.get(primary.id) ?? 0) > 0 ||
+            (decisionCountsBySession?.get(primary.id)?.total ?? 0) > 0 ||
+            (primary.origin !== 'agent' && !primary.waitingForAgent),
+        }
+      : null;
+    // Remember what the row shows, so the next render can hold it.
+    if (primaryId !== shownId) setShownId(primaryId);
+    // The held review ended with the pointer on its row: whatever took its
+    // place must not take the click meant for it.
+    if (heldEnded && rowHovered && !rowInert) setRowInert(true);
+    const othersWithQuestions = others.filter((s) => (waiting.get(s.id) ?? 0) > 0).length;
+    // The popover went with the last other review.
+    if (others.length === 0 && othersOpen) setOthersOpen(false);
+    const othersButton = others.length > 0 && (
+      <OtherReviews
+        count={others.length}
+        withQuestions={othersWithQuestions}
+        open={othersOpen}
+        onOpenChange={setOthersOpen}
+      >
+        {others.map((s) =>
+          renderRow(s, { compact: false, inline: false, onLeave: () => setOthersOpen(false) }),
+        )}
+      </OtherReviews>
+    );
+    return (
+      <div
+        ref={headerRowRef}
+        data-testid="review-banner"
+        className="relative min-w-0 flex-1 flex items-center text-content"
+        onPointerEnter={() => setRowHovered(true)}
+        onPointerLeave={() => {
+          setRowHovered(false);
+          setRowInert(false);
+          pressingRef.current = false;
+        }}
+        onPointerDownCapture={() => (pressingRef.current = true)}
+        onPointerUpCapture={() => (pressingRef.current = false)}
+        onFocus={() => setRowFocused(!pressingRef.current)}
+        onBlur={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setRowFocused(false);
+        }}
+      >
+        {primary &&
+          renderRow(primary, {
+            compact,
+            inline: true,
+            leading: othersButton,
+            actionsInert: rowInert || (heldEnded && rowHovered),
+            onMenuOpenChange: setMenuOpen,
+          })}
+      </div>
+    );
+  }
 
   return (
     <div
       className="sticky top-0 z-40 border-b border-border bg-surface-secondary px-4 py-2 text-content"
       data-testid="review-banner"
     >
-      {sessions.map((s) => {
-        // Unified agent-reviewing banner: covers both wait-mode (pending ask) and
-        // fire-and-forget. Shape is always the same; only the button label differs.
-        if (s.origin === 'agent') {
-          // Stored on the session by the server (#113), so it does not depend
-          // on which files are open or whether the agent only replied.
-          const agentName = s.author ?? 'Agent';
-          const agentCommentCount = s.filePaths.reduce(
-            (sum, p) => sum + (agentCommentCounts?.get(p) ?? 0),
-            0,
-          );
-          return (
-            <AgentSessionRow
-              key={s.id}
-              session={s}
-              agentName={agentName}
-              agentCommentCount={agentCommentCount}
-              pendingAskCount={pendingAskCountsBySession?.get(s.id) ?? 0}
-              busy={busyId === s.id}
-              onDone={handleDone}
-              onJumpToAsk={onJumpToAsk}
-            />
-          );
-        }
-
-        const ready = sessionIsReady(s, commentCounts);
-        const sessionIds = s.filePaths.flatMap((p) => commentIdsByFile.get(p) ?? []);
-        const unsentIds = sessionIds.filter((id) => !s.sentCommentIds.includes(id));
-        const disabled = busyId === s.id || !ready;
-        const userSessionAskCount = pendingAskCountsBySession?.get(s.id) ?? 0;
-        return (
-          <div key={s.id} className="flex flex-wrap items-center justify-between gap-2 py-1">
-            <span className="text-sm">
-              <span
-                className="mr-2 inline-block h-2 w-2 rounded-full bg-success align-middle"
-                aria-hidden
-              />
-              <strong>Agent is waiting on your review</strong> of{' '}
-              {s.filePaths.map((p, i) => (
-                <span key={p}>
-                  {i > 0 && ', '}
-                  <code className="rounded bg-current/10 px-1">{getPathBasename(p)}</code>
-                </span>
-              ))}
-              .
-              {userSessionAskCount > 0 && (
-                <PendingAskChip
-                  count={userSessionAskCount}
-                  onJump={onJumpToAsk ? () => onJumpToAsk(s.id) : undefined}
-                />
-              )}
-            </span>
-            <span className="flex gap-2">
-              <button
-                type="button"
-                className="rounded bg-primary text-on-primary px-3 py-1 text-sm font-medium hover:bg-primary-hover transition-colors disabled:opacity-40"
-                onClick={() => void handleSendBatch(s)}
-                disabled={disabled || s.waitingForAgent || unsentIds.length === 0}
-                title={
-                  s.waitingForAgent
-                    ? 'Agent is processing previous batch'
-                    : !ready
-                      ? 'Loading file contents\u2026'
-                      : unsentIds.length === 0
-                        ? 'No new comments to send'
-                        : undefined
-                }
-              >
-                {s.waitingForAgent
-                  ? 'Waiting for agent\u2026'
-                  : !ready
-                    ? 'Loading\u2026'
-                    : `Send ${unsentIds.length} comment${unsentIds.length === 1 ? '' : 's'}`}
-              </button>
-              <button
-                type="button"
-                className="rounded border border-border bg-surface text-content-secondary px-3 py-1 text-sm font-medium hover:bg-tint hover:text-content transition-colors disabled:opacity-40"
-                onClick={() => void handleSendAndFinish(s)}
-                disabled={busyId === s.id || !ready}
-              >
-                {!ready
-                  ? 'Loading\u2026'
-                  : unsentIds.length > 0
-                    ? `Send ${unsentIds.length} & finish`
-                    : 'Finish review'}
-              </button>
-              <button
-                type="button"
-                className="rounded px-2 py-1 text-sm text-content-secondary hover:text-content hover:bg-tint transition-colors disabled:opacity-50"
-                onClick={() => void handleCancel(s)}
-                disabled={busyId === s.id}
-              >
-                Cancel review
-              </button>
-            </span>
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
-interface AgentSessionRowProps {
-  session: ReviewSession;
-  agentName: string;
-  agentCommentCount: number;
-  pendingAskCount: number;
-  busy: boolean;
-  onDone: (s: ReviewSession) => void;
-  onJumpToAsk?: (sessionId: string) => void;
-}
-
-const AGENT_ACTIVE_WINDOW_MS = 30_000;
-const AGENT_TICK_MS = 5_000;
-
-/**
- * Warning-palette chip surfacing "the agent is blocked on your answer."
- * Rendered in both banner row variants; this is the persistent cue that
- * outlives the toast.
- */
-function PendingAskChip({ count, onJump }: { count: number; onJump?: () => void }) {
-  const label = `${count} question${count === 1 ? '' : 's'} awaiting your reply`;
-  if (!onJump) {
-    return (
-      <span className="ml-2 rounded bg-warning-bg px-2 py-0.5 text-xs font-semibold text-warning-text">
-        {label}
-      </span>
-    );
-  }
-  return (
-    <button
-      type="button"
-      className="ml-2 rounded bg-warning-bg px-2 py-0.5 text-xs font-semibold text-warning-text hover:underline"
-      onClick={onJump}
-      aria-label={`${label}. Jump to the first question.`}
-    >
-      {label} &rarr;
-    </button>
-  );
-}
-
-/**
- * Agent-origin banner row. Owns its own 5s ticking timer so the spinner-vs-dot
- * transition stays correct without forcing a re-render of every other banner.
- * Mounting this component is the gate that creates the timer — when no
- * agent-origin sessions are open, no timer runs.
- */
-function AgentSessionRow({
-  session,
-  agentName,
-  agentCommentCount,
-  pendingAskCount,
-  busy,
-  onDone,
-  onJumpToAsk,
-}: AgentSessionRowProps) {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const id = setInterval(() => setNow(Date.now()), AGENT_TICK_MS);
-    return () => clearInterval(id);
-  }, []);
-
-  // A session with no agent activity yet is one the agent just opened and is
-  // about to post into — show the spinner, not the idle dot. The idle dot
-  // means "the agent posted a while ago and has gone quiet."
-  const isAgentActive = session.lastAgentActivityAt
-    ? now - new Date(session.lastAgentActivityAt).getTime() < AGENT_ACTIVE_WINDOW_MS
-    : true;
-  const awaitingReply = pendingAskCount > 0;
-
-  const handleEndReview = () => {
-    if (awaitingReply) {
-      const confirmed = window.confirm(
-        `${agentName} has ${pendingAskCount} unanswered question${pendingAskCount === 1 ? '' : 's'}. ` +
-          'End the review anyway? Unanswered questions will be reported back as unanswered.',
-      );
-      if (!confirmed) return;
-    }
-    onDone(session);
-  };
-
-  const fileList = (
-    <>
-      {session.filePaths.map((p, i) => (
-        <span key={p}>
-          {i > 0 && ', '}
-          <code className="rounded bg-current/10 px-1">{getPathBasename(p)}</code>
-        </span>
-      ))}
-    </>
-  );
-
-  return (
-    <div className="flex flex-wrap items-center justify-between gap-2 py-1">
-      <span className="text-sm flex items-center">
-        {awaitingReply ? (
-          <span
-            className="mr-2 inline-block h-2 w-2 animate-pulse rounded-full bg-warning align-middle"
-            aria-hidden
-          />
-        ) : isAgentActive ? (
-          <span
-            role="status"
-            className="mr-2 inline-block h-4 w-4 animate-spin rounded-full border-2 border-primary border-t-transparent align-middle"
-            aria-label="Agent is active"
-          />
-        ) : (
-          <span
-            className="mr-2 inline-block h-2 w-2 rounded-full bg-primary align-middle"
-            aria-hidden
-          />
-        )}
-        {awaitingReply ? (
-          <strong>{agentName} is waiting on your reply.</strong>
-        ) : (
-          <strong>
-            {agentName} is reviewing {fileList}.
-          </strong>
-        )}
-        {awaitingReply ? (
-          <PendingAskChip
-            count={pendingAskCount}
-            onJump={onJumpToAsk ? () => onJumpToAsk(session.id) : undefined}
-          />
-        ) : (
-          agentCommentCount > 0 && (
-            <span className="ml-2 text-content-secondary">
-              ({agentCommentCount} comment{agentCommentCount === 1 ? '' : 's'})
-            </span>
-          )
-        )}
-      </span>
-      <button
-        type="button"
-        className="rounded bg-primary text-on-primary px-3 py-1 text-sm font-medium hover:bg-primary-hover transition-colors disabled:opacity-40"
-        onClick={handleEndReview}
-        disabled={busy}
-        aria-label={`End review with ${agentName}`}
-      >
-        End review
-      </button>
+      {sessions.map((s) => renderRow(s, { compact, inline: false }))}
     </div>
   );
 }

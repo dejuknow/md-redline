@@ -4,8 +4,9 @@ import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { TEST_DOC_BASELINE } from './helpers/fixture-baselines';
 import { resetTestAppState } from './helpers/test-state';
-import { addComment } from './helpers/comments';
+import { addComment, clickCardAction, getCard } from './helpers/comments';
 import { withMod } from './helpers/shortcuts';
+import { setRailDensity, switchView } from './helpers/strip';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const TEMP_FIXTURE_DIR = resolve(__dirname, '..', 'node_modules', '.md-redline-e2e');
@@ -52,16 +53,6 @@ function popover(page: Page) {
   return page.locator('[data-comment-popover]');
 }
 
-function getCard(page: Page, commentText: string) {
-  return page.locator('.group.rounded-lg', { hasText: commentText });
-}
-
-async function clickCardAction(page: Page, commentText: string, actionName: string) {
-  const card = getCard(page, commentText);
-  await card.hover();
-  await card.getByRole('button', { name: actionName, exact: true }).click({ force: true });
-}
-
 /** Enable a boolean setting via the Settings panel toggle */
 async function toggleSetting(page: Page, settingName: string) {
   await page.locator('button[title*="Settings"]').click();
@@ -74,11 +65,11 @@ async function toggleSetting(page: Page, settingName: string) {
 }
 
 async function switchToListDensity(page: Page) {
-  await page.locator('[data-rail-header] button', { hasText: 'List' }).click();
+  await setRailDensity(page, 'list');
 }
 
 async function switchToAnchoredDensity(page: Page) {
-  await page.locator('[data-rail-header] button', { hasText: 'Anchored' }).click();
+  await setRailDensity(page, 'anchored');
 }
 
 /**
@@ -128,7 +119,7 @@ test.describe('Highlight popover (rail-hidden contexts)', () => {
     const pop = popover(page);
     await expect(pop).toBeVisible();
 
-    await pop.getByRole('button', { name: 'Reply' }).click();
+    await pop.getByRole('button', { name: 'Write a reply...' }).click();
     await pop.locator('textarea').fill('Reply from the popover');
     await page.keyboard.press(withMod('Enter'));
 
@@ -186,7 +177,7 @@ test.describe('Filter auto-widen', () => {
 
     const openCard = getCard(page, 'Auto-widen open comment');
     await expect(openCard).toBeVisible();
-    await expect(openCard).toHaveClass(/border-primary-border/);
+    await expect(openCard).toHaveClass(/border-comment-border/);
   });
 });
 
@@ -352,7 +343,7 @@ test.describe('Resolved anchor traces (Anchored density)', () => {
 
     // Coming back can use the button: the popover is unmounted in raw view,
     // so its outside-click listener is gone and cannot mask anything.
-    await page.locator('button[title="Switch to rendered view"]').click();
+    await switchView(page, 'rendered');
     await expect(page.locator('mark.comment-highlight-resolved')).toHaveCount(1);
     await expect(pop).not.toBeVisible();
 

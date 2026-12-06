@@ -20,6 +20,7 @@ import {
   MDR_MARKER_PREFIX,
 } from '../lib/comment-parser';
 import { uniqueSlugs } from '../lib/heading-slugs';
+import { smoothScrollTo } from '../lib/smooth-scroll';
 import { type DiffLine } from '../lib/diff';
 
 // Markdown syntax highlighting patterns (order matters — first match wins per region)
@@ -660,7 +661,7 @@ export const RawView = forwardRef<RawViewHandle, Props>(function RawView(
   }, [activeCommentId, displayRows]);
 
   /** The inner scroll container (sibling of the toolbar in pinned-toolbar layout). */
-  const getScrollParent = useCallback((): Element | null => scrollRef.current, [scrollRef]);
+  const getScrollParent = useCallback((): HTMLElement | null => scrollRef.current, [scrollRef]);
 
   const scrollToComment = useCallback(
     (commentId: string) => {
@@ -679,7 +680,7 @@ export const RawView = forwardRef<RawViewHandle, Props>(function RawView(
           const markerRect = marker.getBoundingClientRect();
           const parentRect = scrollParent.getBoundingClientRect();
           const offset = markerRect.top - parentRect.top - parentRect.height / 3;
-          scrollParent.scrollTop += offset;
+          smoothScrollTo(scrollParent, scrollParent.scrollTop + offset);
         }
 
         // Clear previous flash animation
@@ -711,10 +712,7 @@ export const RawView = forwardRef<RawViewHandle, Props>(function RawView(
       if (scrollParent) {
         const lineRect = headingLine.getBoundingClientRect();
         const parentRect = scrollParent.getBoundingClientRect();
-        scrollParent.scrollTo({
-          top: scrollParent.scrollTop + lineRect.top - parentRect.top,
-          behavior: 'smooth',
-        });
+        smoothScrollTo(scrollParent, scrollParent.scrollTop + lineRect.top - parentRect.top);
         return;
       }
 

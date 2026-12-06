@@ -1,5 +1,5 @@
 import type { MdComment } from '../types';
-import { ThreadCard } from './ThreadCard';
+import { ThreadOrDecisionCard } from './ThreadCard';
 
 export interface MermaidThreadPanelProps {
   threads: MdComment[];
@@ -12,6 +12,7 @@ export interface MermaidThreadPanelProps {
   onEdit: (commentId: string, newText: string) => void;
   onEditReply: (commentId: string, replyId: string, newText: string) => void;
   onDeleteReply: (commentId: string, replyId: string) => void;
+  onOpenFocus?: (commentId: string) => void;
 }
 
 /**
@@ -57,7 +58,7 @@ export function MermaidThreadPanel(props: MermaidThreadPanelProps) {
         )}
 
         {props.threads.map((thread) => (
-          <ThreadCard
+          <ThreadOrDecisionCard
             key={thread.id}
             thread={thread}
             active={thread.id === props.activeCommentId}
@@ -69,6 +70,7 @@ export function MermaidThreadPanel(props: MermaidThreadPanelProps) {
             onEdit={props.onEdit}
             onEditReply={props.onEditReply}
             onDeleteReply={props.onDeleteReply}
+            onOpenFocus={props.onOpenFocus}
           />
         ))}
       </div>

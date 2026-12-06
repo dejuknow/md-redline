@@ -64,7 +64,8 @@ export function useDiffLines(rawMarkdown: string, diffSnapshot: string | null): 
         newCleanToRawLine: [],
       };
     }
-    const { cleanMarkdown: oldClean, cleanToRawOffset: oldCleanToRaw } = parseComments(diffSnapshot);
+    const { cleanMarkdown: oldClean, cleanToRawOffset: oldCleanToRaw } =
+      parseComments(diffSnapshot);
     const { cleanMarkdown: newClean, cleanToRawOffset: newCleanToRaw } = parseComments(rawMarkdown);
     const diffLines = computeDiff(oldClean, newClean);
     let chunks = 0;

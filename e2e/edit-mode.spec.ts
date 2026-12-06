@@ -80,7 +80,7 @@ test('the diff overlay draws on the editor lines and follows the typing', async 
   await expect(pencil(page)).toBeEnabled();
   await expect(line).toHaveClass(/cm-diff-modified/);
   await expect(line).toHaveAttribute('title', 'Was: ## Overview');
-  await expect(page.getByTestId('diff-toggle')).toContainText('1');
+  await expect(page.locator('[data-diff-count]')).toContainText('1');
 
   // A new line is an added row; deleting one leaves a removed block. (The
   // toggle took focus, so the editor is clicked back into first.)
@@ -232,7 +232,7 @@ test('edit mode is per tab', async ({ page }) => {
   });
   await expect(editor(page)).not.toBeVisible();
 
-  await page.locator('.h-11 button', { hasText: 'edit-mode-doc.md' }).click();
+  await page.locator('[data-doc-strip] button', { hasText: 'edit-mode-doc.md' }).first().click();
   await expect(editor(page)).toBeVisible();
 });
 
@@ -266,7 +266,7 @@ test('the line handle opens the block picker for the caret line', async ({ page 
   await page.getByRole('menuitemradio', { name: /Heading 3/ }).click();
   await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toContain('### Overview');
   await expect(editor(page)).toBeFocused();
-  await expect(page.getByTestId('editing-status')).toContainText('Editing');
+  await expect(page.getByTestId('live-edit-toggle')).toHaveAttribute('aria-pressed', 'true');
 });
 
 test('a table edits as a table: Tab walks cells and the picker adds rows', async ({ page }) => {

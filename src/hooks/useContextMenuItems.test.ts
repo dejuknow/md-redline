@@ -1,18 +1,24 @@
 // @vitest-environment jsdom
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
 import { useContextMenuItems, type UseContextMenuItemsParams } from './useContextMenuItems';
-import type { SelectionInfo } from '../types';
+import type { MdComment, SelectionInfo } from '../types';
 
 function menu() {
   return { isOpen: false, x: 0, y: 0, open: vi.fn(), close: vi.fn() };
 }
 
-function setup(committed: SelectionInfo, live: SelectionInfo | null = null) {
+function setup(
+  committed: SelectionInfo,
+  selectionAsMarkdown = vi.fn(() => null as string | null),
+  comments: MdComment[] = [],
+  canPlaceSelection: (sel: SelectionInfo) => boolean = () => true,
+  overrides: Partial<UseContextMenuItemsParams> = {},
+) {
   const viewerCtxMenu = menu();
   const adoptSelection = vi.fn();
   const params = {
-    comments: [],
+    comments,
     enableResolve: false,
     handleResolve: vi.fn(),
     handleUnresolve: vi.fn(),
@@ -21,8 +27,9 @@ function setup(committed: SelectionInfo, live: SelectionInfo | null = null) {
     ensureCommentSurface: vi.fn(),
     selectionRef: { current: committed },
     adoptSelection,
-    resolveLiveSelection: () => live,
-    copySelectionAsMarkdown: vi.fn(),
+    resolveLiveSelection: () => null,
+    canPlaceSelection,
+    selectionAsMarkdown,
     setAutoExpandForm: vi.fn(),
     triggerEdit: vi.fn(),
     triggerReply: vi.fn(),
@@ -32,19 +39,24 @@ function setup(committed: SelectionInfo, live: SelectionInfo | null = null) {
     addRecentFile: vi.fn(),
     revealInFinder: vi.fn(),
     revealLabel: 'Reveal',
+    pageIsLocal: true,
+    onCopyFailed: vi.fn(),
     revealDirInExplorer: vi.fn(),
     tabs: [],
     closeTab: vi.fn(),
     closeOtherTabs: vi.fn(),
     closeAllTabs: vi.fn(),
     closeTabsToRight: vi.fn(),
+    reopenClosedTab: vi.fn(),
+    canReopenClosedTab: false,
     viewerCtxMenu,
     explorerCtxMenu: menu(),
     tabCtxMenu: menu(),
     sidebarCtxMenu: menu(),
+    ...overrides,
   } as unknown as UseContextMenuItemsParams;
   const { result } = renderHook(() => useContextMenuItems(params));
-  return { result, viewerCtxMenu, adoptSelection };
+  return { result, viewerCtxMenu, params, adoptSelection };
 }
 
 describe('the selection menu over a live range (#87)', () => {
@@ -83,7 +95,9 @@ describe('the selection menu over a live range (#87)', () => {
 
   it('binds to the copy the reader pointed at, never the first one', () => {
     const second = { ...committed, offset: 480 } as SelectionInfo;
-    const { result, viewerCtxMenu, adoptSelection } = setup(committed, second);
+    const { result, viewerCtxMenu, adoptSelection } = setup(committed, undefined, [], undefined, {
+      resolveLiveSelection: () => second,
+    });
     let opened = false;
     act(() => {
       opened = result.current.handleViewerContextMenu({
@@ -101,5 +115,330 @@ describe('the selection menu over a live range (#87)', () => {
     );
     act(() => (comment as { onClick: () => void }).onClick());
     expect(adoptSelection).toHaveBeenCalledWith(second);
+  });
+});
+
+describe('Comment in the selection menu on text the file cannot place', () => {
+  const committed = {
+    text: 'Tom & Jerry',
+    offset: 0,
+    contextBefore: '',
+    contextAfter: '',
+  } as unknown as SelectionInfo;
+
+  function commentItem(canPlace: boolean) {
+    const canPlaceSelection = vi.fn(() => canPlace);
+    const { result } = setup(committed, undefined, [], canPlaceSelection);
+    act(() => {
+      result.current.handleViewerContextMenu({ type: 'selection', x: 0, y: 0 });
+    });
+    expect(canPlaceSelection).toHaveBeenCalledWith(committed);
+    return result.current.ctxMenuItems.find(
+      (item) => (item as { label?: string }).label === 'Comment',
+    ) as { disabled?: boolean } | undefined;
+  }
+
+  it('disables Comment when the selection cannot be placed', () => {
+    expect(commentItem(false)?.disabled).toBe(true);
+  });
+
+  it('keeps Comment enabled when the selection can be placed', () => {
+    expect(commentItem(true)?.disabled).toBeFalsy();
+  });
+});
+
+describe('Copy as Markdown in the selection menu (#101)', () => {
+  const committed = {
+    text: 'phrase repeated twice',
+    offset: 12,
+    contextBefore: '',
+    contextAfter: '',
+  } as unknown as SelectionInfo;
+
+  type Hook = { current: ReturnType<typeof useContextMenuItems> };
+
+  function copyItem(result: Hook) {
+    act(() => {
+      result.current.handleViewerContextMenu({ type: 'selection', x: 0, y: 0 });
+    });
+    return result.current.ctxMenuItems.find(
+      (item) => (item as { label?: string }).label === 'Copy as Markdown',
+    ) as { onClick: () => void } | undefined;
+  }
+
+  it('copies the markdown resolved when the menu opened, even once the selection is gone', () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    const selectionAsMarkdown = vi.fn(() => '- the **list**' as string | null);
+    const { result } = setup(committed, selectionAsMarkdown);
+    const item = copyItem(result);
+
+    // A repaint or the tap itself has taken the live range by the click.
+    selectionAsMarkdown.mockReturnValue(null);
+    item!.onClick();
+    expect(writeText).toHaveBeenCalledWith('- the **list**');
+  });
+
+  it('leaves the item out when there is nothing to copy', () => {
+    const { result } = setup(committed);
+    expect(copyItem(result)).toBeUndefined();
+  });
+});
+
+describe('the highlight menu on a comment the agent wrote (#174)', () => {
+  const comment = (agentInitiated: boolean): MdComment => ({
+    id: 'c1',
+    anchor: 'cached per tenant',
+    text: 'Should this be per tenant or global?',
+    author: agentInitiated ? 'Claude' : 'Alice',
+    timestamp: new Date().toISOString(),
+    agentInitiated,
+  });
+
+  function labels(comments: MdComment[]) {
+    const { result } = setup({} as SelectionInfo, undefined, comments);
+    act(() => {
+      result.current.handleViewerContextMenu({ type: 'highlight', commentIds: ['c1'], x: 0, y: 0 });
+    });
+    return result.current.ctxMenuItems.map((item) => (item as { label?: string }).label);
+  }
+
+  it('offers no Edit, but keeps Reply and Delete', () => {
+    const items = labels([comment(true)]);
+    expect(items).not.toContain('Edit');
+    expect(items).toContain('Reply');
+    expect(items).toContain('Delete');
+  });
+
+  it('keeps Edit on the reader’s own comment', () => {
+    expect(labels([comment(false)])).toContain('Edit');
+  });
+});
+
+describe('Reopen with the resolve workflow off (#159)', () => {
+  // setup() runs with enableResolve off. A resolved marker is finished in
+  // either mode, so its menus offer Reopen; Resolve stays a resolve-mode action.
+  const comment = (status: 'open' | 'resolved'): MdComment => ({
+    id: 'c1',
+    anchor: 'cached per tenant',
+    text: 'Should this be per tenant or global?',
+    author: 'Alice',
+    timestamp: new Date().toISOString(),
+    status,
+  });
+
+  function highlightLabels(c: MdComment) {
+    const { result } = setup({} as SelectionInfo, undefined, [c]);
+    act(() => {
+      result.current.handleViewerContextMenu({ type: 'highlight', commentIds: ['c1'], x: 0, y: 0 });
+    });
+    return result.current.ctxMenuItems.map((item) => (item as { label?: string }).label);
+  }
+
+  function cardLabels(c: MdComment) {
+    const { result } = setup({} as SelectionInfo, undefined, [c]);
+    act(() => {
+      result.current.handleSidebarContextMenu({ commentId: 'c1', x: 0, y: 0 });
+    });
+    return result.current.sidebarCtxMenuItems.map((item) => (item as { label?: string }).label);
+  }
+
+  it('offers Reopen, not Edit or Reply, on a resolved highlight', () => {
+    const items = highlightLabels(comment('resolved'));
+    expect(items).toContain('Reopen');
+    expect(items).not.toContain('Edit');
+    expect(items).not.toContain('Reply');
+    expect(items[0]).toBe('Reopen');
+  });
+
+  it('offers neither Resolve nor Reopen on an open highlight', () => {
+    const items = highlightLabels(comment('open'));
+    expect(items).not.toContain('Resolve');
+    expect(items).not.toContain('Reopen');
+  });
+
+  it('offers Reopen on a resolved card and no Resolve on an open one', () => {
+    expect(cardLabels(comment('resolved'))).toContain('Reopen');
+    expect(cardLabels(comment('open'))).not.toContain('Resolve');
+  });
+});
+
+describe('Reopen Closed Tab in the tab menu', () => {
+  function tabMenu(canReopenClosedTab: boolean) {
+    const reopenClosedTab = vi.fn();
+    const { result } = setup({} as SelectionInfo, undefined, [], undefined, {
+      tabs: [{ filePath: '/docs/a.md' }],
+      reopenClosedTab,
+      canReopenClosedTab,
+    });
+    act(() => {
+      result.current.handleTabContextMenu({ filePath: '/docs/a.md', x: 0, y: 0 });
+    });
+    const item = result.current.tabCtxMenuItems.find(
+      (entry) => (entry as { label?: string }).label === 'Reopen Closed Tab',
+    ) as { onClick: () => void; disabled?: boolean } | undefined;
+    return { item, reopenClosedTab };
+  }
+
+  it('reopens the most recent closed tab', () => {
+    const { item, reopenClosedTab } = tabMenu(true);
+    expect(item?.disabled).toBe(false);
+    item!.onClick();
+    expect(reopenClosedTab).toHaveBeenCalledTimes(1);
+  });
+
+  it('is disabled when no tab has closed', () => {
+    const { item } = tabMenu(false);
+    expect(item?.disabled).toBe(true);
+  });
+});
+
+describe('explorer Copy items when the copy fails', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    delete (document as unknown as { execCommand?: unknown }).execCommand;
+  });
+
+  it('reports it once through onCopyFailed', async () => {
+    vi.stubGlobal('navigator', { clipboard: { writeText: () => Promise.reject(new Error('no')) } });
+    Object.defineProperty(document, 'execCommand', { value: () => false, configurable: true });
+    const onCopyFailed = vi.fn();
+    const { result } = setup({ text: '' } as SelectionInfo, undefined, [], undefined, {
+      onCopyFailed,
+    });
+    act(() => {
+      result.current.handleExplorerContextMenu({
+        type: 'file',
+        path: '/docs/a.md',
+        name: 'a.md',
+        x: 0,
+        y: 0,
+      } as never);
+    });
+    const item = result.current.explorerCtxMenuItems.find(
+      (entry) => (entry as { label?: string }).label === 'Copy Path',
+    ) as { onClick: () => void };
+    item.onClick();
+    await vi.waitFor(() => expect(onCopyFailed).toHaveBeenCalledTimes(1));
+  });
+});
+
+describe('other files in the explorer', () => {
+  const info = { type: 'other', path: '/docs/a.png', name: 'a.png', x: 10, y: 20 } as const;
+  const labels = (items: unknown[]) =>
+    items.map((entry) =>
+      (entry as { type?: string }).type === 'divider' ? '-' : (entry as { label: string }).label,
+    );
+  const setupOther = (overrides: Partial<UseContextMenuItemsParams>) =>
+    setup({ text: '' } as SelectionInfo, undefined, [], undefined, overrides);
+
+  it('a local page reveals an other file on activation', () => {
+    const revealInFinder = vi.fn();
+    const explorerCtxMenu = menu();
+    const { result } = setupOther({ pageIsLocal: true, revealInFinder, explorerCtxMenu });
+    act(() => result.current.handleOtherFileActivate(info, false));
+    expect(revealInFinder).toHaveBeenCalledWith('/docs/a.png');
+    expect(explorerCtxMenu.open).not.toHaveBeenCalled();
+  });
+
+  it('a remote page opens the menu on activation, focused when from the keyboard', () => {
+    const revealInFinder = vi.fn();
+    const explorerCtxMenu = menu();
+    const { result } = setupOther({ pageIsLocal: false, revealInFinder, explorerCtxMenu });
+    act(() => result.current.handleOtherFileActivate(info, true));
+    expect(revealInFinder).not.toHaveBeenCalled();
+    expect(explorerCtxMenu.open).toHaveBeenCalledWith(10, 20, { focusFirst: true });
+  });
+
+  it('other-file menu order on a local page', () => {
+    const { result } = setupOther({ pageIsLocal: true, revealLabel: 'Show in Finder' });
+    act(() => result.current.handleExplorerContextMenu(info));
+    expect(labels(result.current.explorerCtxMenuItems)).toEqual([
+      'Show in Finder',
+      'Copy Path',
+      'Copy File Name',
+    ]);
+  });
+
+  it('other-file menu order on a remote page', () => {
+    const { result } = setupOther({ pageIsLocal: false, revealLabel: 'Show in Finder' });
+    act(() => result.current.handleExplorerContextMenu(info));
+    expect(labels(result.current.explorerCtxMenuItems)).toEqual([
+      'Copy Path',
+      'Copy File Name',
+      '-',
+      'Show in Finder on Host',
+    ]);
+  });
+
+  it('other-file menus never offer Open', () => {
+    for (const pageIsLocal of [true, false]) {
+      const { result } = setupOther({ pageIsLocal });
+      act(() => result.current.handleExplorerContextMenu(info));
+      expect(labels(result.current.explorerCtxMenuItems).some((l) => /^Open/.test(l))).toBe(false);
+    }
+  });
+
+  describe('item actions', () => {
+    type Item = { label: string; onClick: () => void };
+    const itemsOf = (result: { current: { explorerCtxMenuItems: unknown[] } }) =>
+      result.current.explorerCtxMenuItems.filter(
+        (entry) => (entry as { type?: string }).type !== 'divider',
+      ) as Item[];
+    const click = (items: Item[], label: string) => items.find((i) => i.label === label)!.onClick();
+    const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    afterEach(() => {
+      if (originalClipboard) Object.defineProperty(navigator, 'clipboard', originalClipboard);
+      else delete (navigator as unknown as Record<string, unknown>).clipboard;
+    });
+
+    it('local Reveal reveals the path', () => {
+      const revealInFinder = vi.fn();
+      const { result } = setupOther({
+        pageIsLocal: true,
+        revealInFinder,
+        revealLabel: 'Show in Finder',
+      });
+      act(() => result.current.handleExplorerContextMenu(info));
+      click(itemsOf(result), 'Show in Finder');
+      expect(revealInFinder).toHaveBeenCalledWith('/docs/a.png');
+    });
+
+    it('remote Reveal on Host reveals the path', () => {
+      const revealInFinder = vi.fn();
+      const { result } = setupOther({
+        pageIsLocal: false,
+        revealInFinder,
+        revealLabel: 'Show in Finder',
+      });
+      act(() => result.current.handleExplorerContextMenu(info));
+      click(itemsOf(result), 'Show in Finder on Host');
+      expect(revealInFinder).toHaveBeenCalledWith('/docs/a.png');
+    });
+
+    it('Copy Path and Copy File Name write the path and the name', () => {
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+      const { result } = setupOther({ pageIsLocal: true });
+      act(() => result.current.handleExplorerContextMenu(info));
+      click(itemsOf(result), 'Copy Path');
+      click(itemsOf(result), 'Copy File Name');
+      expect(writeText).toHaveBeenNthCalledWith(1, '/docs/a.png');
+      expect(writeText).toHaveBeenNthCalledWith(2, 'a.png');
+    });
+
+    it('remote activation closes the viewer, tab and sidebar menus', () => {
+      const tabCtxMenu = menu();
+      const sidebarCtxMenu = menu();
+      const { result, viewerCtxMenu } = setupOther({
+        pageIsLocal: false,
+        tabCtxMenu,
+        sidebarCtxMenu,
+      });
+      act(() => result.current.handleOtherFileActivate(info, false));
+      expect(viewerCtxMenu.close).toHaveBeenCalled();
+      expect(tabCtxMenu.close).toHaveBeenCalled();
+      expect(sidebarCtxMenu.close).toHaveBeenCalled();
+    });
   });
 });

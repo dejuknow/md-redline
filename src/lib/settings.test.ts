@@ -104,6 +104,7 @@ describe('parseSettings', () => {
       commentMaxLength: 750,
       showTemplatesByDefault: true,
       enableResolve: true,
+      enableFocus: true,
       quickComment: true,
       mermaidFullscreenPanelCollapsed: false,
       proseFont: 'serif',
@@ -112,6 +113,7 @@ describe('parseSettings', () => {
       keepLineBreaks: true,
       renderHtmlComments: false,
       hiddenComments: { shownTools: ['vale'], custom: ['TODO'], customEnabled: false },
+      agentNotifications: true,
     };
     expect(parseSettings(full)).toEqual(full);
   });
@@ -391,9 +393,9 @@ describe('parseSettings legacy template migration', () => {
 });
 
 describe('parseSettings proseFont', () => {
-  it('defaults to serif when absent', () => {
-    expect(parseSettings({}).proseFont).toBe('serif');
-    expect(DEFAULT_SETTINGS.proseFont).toBe('serif');
+  it('defaults to sans when absent', () => {
+    expect(parseSettings({}).proseFont).toBe('sans');
+    expect(DEFAULT_SETTINGS.proseFont).toBe('sans');
   });
 
   it('accepts sans and serif', () => {
@@ -401,9 +403,9 @@ describe('parseSettings proseFont', () => {
     expect(parseSettings({ proseFont: 'serif' }).proseFont).toBe('serif');
   });
 
-  it('falls back to serif on invalid values', () => {
-    expect(parseSettings({ proseFont: 'comic-sans' }).proseFont).toBe('serif');
-    expect(parseSettings({ proseFont: 42 }).proseFont).toBe('serif');
+  it('falls back to sans on invalid values', () => {
+    expect(parseSettings({ proseFont: 'comic-sans' }).proseFont).toBe('sans');
+    expect(parseSettings({ proseFont: 42 }).proseFont).toBe('sans');
   });
 });
 
@@ -430,5 +432,14 @@ describe('enableResolve default', () => {
 
   it('still honours an explicit false', () => {
     expect(parseSettings({ enableResolve: false }).enableResolve).toBe(false);
+  });
+});
+
+describe('parseSettings agentNotifications', () => {
+  it('is off by default and only a real boolean turns it on', () => {
+    expect(DEFAULT_SETTINGS.agentNotifications).toBe(false);
+    expect(parseSettings({}).agentNotifications).toBe(false);
+    expect(parseSettings({ agentNotifications: true }).agentNotifications).toBe(true);
+    expect(parseSettings({ agentNotifications: 'yes' }).agentNotifications).toBe(false);
   });
 });

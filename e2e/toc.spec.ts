@@ -5,6 +5,7 @@ import { fileURLToPath } from 'url';
 import { TOC_DOC_BASELINE } from './helpers/fixture-baselines';
 import { MOD_LABEL, withMod } from './helpers/shortcuts';
 import { resetTestAppState } from './helpers/test-state';
+import { switchView } from './helpers/strip';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const FIXTURE = resolve(__dirname, 'fixtures/toc-doc.md');
@@ -30,7 +31,7 @@ async function switchToOutline(page: Page) {
 }
 
 async function switchToRaw(page: Page) {
-  await page.locator('button[title="View raw markdown"]').click();
+  await switchView(page, 'raw');
   await expect(page.locator('.raw-view-table')).toBeVisible();
 }
 
@@ -92,6 +93,39 @@ test.describe('Table of Contents', () => {
       return scrollEl ? scrollEl.scrollTop : 0;
     });
     expect(scrollAfter).toBeGreaterThan(scrollBefore);
+  });
+
+  test('a heading jump lands the heading just below the section breadcrumb', async ({ page }) => {
+    // Short enough that the jump is not cut short by the end of the document.
+    await page.setViewportSize({ width: 1280, height: 420 });
+    await openFixture(page);
+    await ensureLeftPanelOpen(page);
+    await switchToOutline(page);
+
+    await tocHeading(page, 'Implementation').click();
+    const heading = page.locator('.prose h2', { hasText: 'Implementation' });
+    const pill = page.locator('[data-section-breadcrumb]');
+    await expect(pill).toBeVisible();
+    // Smooth scroll: wait for the heading to stop moving.
+    let last = Number.NaN;
+    await expect
+      .poll(async () => {
+        const top = (await heading.boundingBox())!.y;
+        const settled = Math.abs(top - last) < 0.5;
+        last = top;
+        return settled;
+      })
+      .toBe(true);
+
+    const headingBox = (await heading.boundingBox())!;
+    const pillBox = (await pill.boundingBox())!;
+    const containerTop = await page.evaluate(
+      () =>
+        document.querySelector('.prose')!.closest('.overflow-y-auto')!.getBoundingClientRect().top,
+    );
+    // Below the pill, not under it, and not far below either: the jump put it there.
+    expect(headingBox.y).toBeGreaterThanOrEqual(pillBox.y + pillBox.height);
+    expect(headingBox.y - containerTop).toBeLessThanOrEqual(70);
   });
 
   test('clicking a heading scrolls raw view to that section', async ({ page }) => {
@@ -278,6 +312,49 @@ test.describe('Table of Contents', () => {
     await page.waitForTimeout(200);
 
     // The first heading should now be active (spy is tracking scroll position again)
+    await expect(tocHeading(page, 'Project Specification')).toHaveClass(/bg-primary-bg/);
+    await expect(tocHeading(page, 'Conclusion')).not.toHaveClass(/bg-primary-bg/);
+  });
+
+  test('Back and Forward after a heading click move the highlight with the document', async ({
+    page,
+  }) => {
+    await openFixture(page);
+    await ensureLeftPanelOpen(page);
+    await switchToOutline(page);
+
+    // A heading the document can scroll to the top: at the very end the spy
+    // reads the heading above the last one, as it does without a click.
+    await tocHeading(page, 'Requirements').click();
+    await page.waitForTimeout(800); // wait for smooth scroll
+    await expect(tocHeading(page, 'Requirements')).toHaveClass(/bg-primary-bg/);
+
+    // The browser's own Back (a swipe, the desktop Go menu): no input on the
+    // page to end the click's hold, so the move itself has to.
+    await page.goBack();
+    await expect(tocHeading(page, 'Project Specification')).toHaveClass(/bg-primary-bg/);
+    await expect(tocHeading(page, 'Requirements')).not.toHaveClass(/bg-primary-bg/);
+
+    await page.goForward();
+    await expect(tocHeading(page, 'Requirements')).toHaveClass(/bg-primary-bg/);
+    await expect(tocHeading(page, 'Project Specification')).not.toHaveClass(/bg-primary-bg/);
+  });
+
+  test('a key press re-enables the spy after a heading click', async ({ page }) => {
+    await openFixture(page);
+    await ensureLeftPanelOpen(page);
+    await switchToOutline(page);
+
+    await tocHeading(page, 'Conclusion').click();
+    await page.waitForTimeout(800); // wait for smooth scroll
+    await expect(tocHeading(page, 'Conclusion')).toHaveClass(/bg-primary-bg/);
+
+    // Page Up and the like scroll with no wheel event.
+    await page.keyboard.press('Shift');
+    await page.evaluate(() => {
+      const scrollEl = document.querySelector('.prose')?.closest('.overflow-y-auto');
+      if (scrollEl) (scrollEl as HTMLElement).scrollTop = 0;
+    });
     await expect(tocHeading(page, 'Project Specification')).toHaveClass(/bg-primary-bg/);
     await expect(tocHeading(page, 'Conclusion')).not.toHaveClass(/bg-primary-bg/);
   });

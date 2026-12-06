@@ -166,6 +166,86 @@ describe('classifyUrl', () => {
     });
   });
 
+  it('reads an editor-style line suffix off a .md path', () => {
+    expect(classifyUrl('/Users/me/bank.md:1700')).toEqual({
+      kind: 'absolute',
+      path: '/Users/me/bank.md',
+      fragment: undefined,
+      line: 1700,
+    });
+  });
+
+  it('ignores the column in a .md:line:column suffix', () => {
+    expect(classifyUrl('./bank.md:12:5')).toMatchObject({ kind: 'relative', line: 12 });
+  });
+
+  it('classifies a bare relative .md:N path as local, not a URL scheme', () => {
+    expect(classifyUrl('bank.md:12')).toEqual({
+      kind: 'relative',
+      path: 'bank.md',
+      fragment: undefined,
+      line: 12,
+    });
+  });
+
+  it('reads a line suffix off .markdown paths, any case, with or without a column', () => {
+    expect(classifyUrl('spec.markdown:12')).toEqual({
+      kind: 'relative',
+      path: 'spec.markdown',
+      fragment: undefined,
+      line: 12,
+    });
+    expect(classifyUrl('./SPEC.MARKDOWN:12:3')).toMatchObject({ kind: 'relative', line: 12 });
+  });
+
+  it('keeps a literal ? and # that survive decoding in a .markdown name', () => {
+    expect(classifyUrl('./a%3F.markdown:4')).toMatchObject({
+      path: './a?.markdown',
+      line: 4,
+    });
+    expect(classifyUrl('./a%23b.markdown')).toMatchObject({ path: './a#b.markdown' });
+  });
+
+  it('does not read a line suffix off a non-markdown path', () => {
+    expect(classifyUrl('./a.mdx:12')).not.toHaveProperty('line');
+    expect(classifyUrl('./.md:12')).not.toHaveProperty('line');
+  });
+
+  it('keeps the fragment after a line suffix', () => {
+    expect(classifyUrl('/a/bank.md:12#intro')).toMatchObject({ line: 12, fragment: 'intro' });
+  });
+
+  it('reads a #L line fragment, ranges and columns included', () => {
+    expect(classifyUrl('/a/bank.md#L40')).toMatchObject({ line: 40, fragment: undefined });
+    expect(classifyUrl('/a/bank.md#L40-L52')).toMatchObject({ line: 40 });
+    expect(classifyUrl('/a/bank.md#L40C3')).toMatchObject({ line: 40 });
+  });
+
+  it('leaves a heading fragment that only looks like a line alone', () => {
+    expect(classifyUrl('/a/bank.md#l40')).toMatchObject({ fragment: 'l40' });
+    expect(classifyUrl('/a/bank.md#l40')).not.toHaveProperty('line');
+  });
+
+  it('ignores line 0 and keeps no line', () => {
+    expect(classifyUrl('/a/bank.md:0')).not.toHaveProperty('line');
+  });
+
+  it('does not read a line suffix off a non-.md path', () => {
+    expect(classifyUrl('/a/script.ts:12')).toMatchObject({ path: '/a/script.ts:12' });
+  });
+
+  it('keeps an https URL with a .md:N tail external', () => {
+    expect(classifyUrl('https://github.com/x/README.md:12')).toEqual({ kind: 'external' });
+  });
+
+  it('reads the line off a file:// .md URL', () => {
+    expect(classifyUrl('file:///a/bank.md:9')).toMatchObject({
+      kind: 'absolute',
+      path: '/a/bank.md',
+      line: 9,
+    });
+  });
+
   it('classifies an empty string as external (leave alone)', () => {
     expect(classifyUrl('')).toEqual({ kind: 'external' });
   });
@@ -277,10 +357,118 @@ describe('rewriteLocalUrls plugin', () => {
     expect(out).toContain('data-mdr-local-md="/Users/me/notes/OTHER.MD"');
   });
 
-  it('leaves a non-.md local anchor alone', () => {
+  it('marks a non-.md local anchor so a click cannot navigate the app', () => {
     const out = runPlugin('<a href="./script.sh">x</a>', FILE);
-    expect(out).toContain('href="./script.sh"');
+    expect(out).toContain('href="#"');
+    expect(out).toContain('data-mdr-local-other="/Users/me/notes/script.sh"');
     expect(out).not.toContain('data-mdr-local-md');
+  });
+
+  it('marks a local folder link as one md-redline cannot open', () => {
+    const out = runPlugin('<a href="/abs/docs/">x</a>', FILE);
+    expect(out).toContain('href="#"');
+    expect(out).toContain('data-mdr-local-other="/abs/docs/"');
+  });
+
+  it('gives a local link its destination as written, for screen readers', () => {
+    expect(runPlugin('<a href="./other.md:12">x</a>', FILE)).toContain(
+      'aria-description="./other.md:12"',
+    );
+    expect(runPlugin('<a href="./script.sh">x</a>', FILE)).toContain(
+      'aria-description="./script.sh"',
+    );
+    expect(runPlugin('<a href="https://example.com">x</a>', FILE)).not.toContain(
+      'aria-description',
+    );
+  });
+
+  it('drops an aria-description the document wrote, which could name another destination', () => {
+    const local = runPlugin('<a href="./run.sh" aria-description="./readme.md">x</a>', FILE);
+    expect(local).toContain('aria-description="./run.sh"');
+    expect(local).not.toContain('readme.md');
+    const web = runPlugin(
+      '<a href="https://example.com" aria-description="https://bank.example">x</a>',
+      FILE,
+    );
+    expect(web).not.toContain('aria-description');
+  });
+
+  it('drops rewriter attributes that raw HTML wrote itself', () => {
+    const out = runPlugin(
+      '<a href="https://example.com" data-mdr-local-other="/etc/x" data-mdr-local-md="/a.md" data-mdr-line="3">x</a>',
+      FILE,
+    );
+    expect(out).toContain('target="_blank"');
+    expect(out).not.toContain('data-mdr-');
+  });
+
+  it('classifies an href the way the browser trims it', () => {
+    const out = runPlugin('<a href=" //example.com/file.txt">x</a>', FILE);
+    expect(out).toContain('target="_blank"');
+    expect(out).not.toContain('data-mdr-local-other');
+  });
+
+  it('leaves a query-only link and an app-root link as written', () => {
+    expect(runPlugin('<a href="?tab=2">x</a>', FILE)).toContain('href="?tab=2"');
+    const appRoot = runPlugin('<a href="/?file=/abs/a.md">x</a>', FILE);
+    expect(appRoot).toContain('href="/?file=/abs/a.md"');
+    expect(appRoot).not.toContain('data-mdr-local');
+  });
+
+  it('carries the line of an editor-style .md:N link', () => {
+    const out = runPlugin('<a href="/abs/bank.md:1700">x</a>', FILE);
+    expect(out).toContain('href="#"');
+    expect(out).toContain('data-mdr-local-md="/abs/bank.md"');
+    expect(out).toContain('data-mdr-line="1700"');
+  });
+
+  it('carries the line of a relative .md:N link', () => {
+    const out = runPlugin('<a href="other.md:12">x</a>', FILE);
+    expect(out).toContain('data-mdr-local-md="/Users/me/notes/other.md"');
+    expect(out).toContain('data-mdr-line="12"');
+  });
+
+  it.each(['./spec.markdown', './SPEC.MARKDOWN', 'spec.markdown:12', 'spec.markdown:12:3'])(
+    'treats %s as a local markdown link',
+    (href) => {
+      const out = runPlugin(`<a href="${href}">x</a>`, FILE);
+      expect(out).toContain('href="#"');
+      expect(out).toContain('data-mdr-local-md="/Users/me/notes/');
+      expect(out).not.toContain('data-mdr-local-other');
+      if (href.includes(':12')) expect(out).toContain('data-mdr-line="12"');
+    },
+  );
+
+  it('carries the fragment of a .markdown link', () => {
+    const out = runPlugin('<a href="spec.markdown#goal">x</a>', FILE);
+    expect(out).toContain('data-mdr-local-md="/Users/me/notes/spec.markdown"');
+    expect(out).toContain('data-mdr-fragment="goal"');
+  });
+
+  it('classifies by URL path: an encoded backslash is part of the name', () => {
+    const out = runPlugin('<a href="./report%5C.md">x</a>', FILE);
+    expect(out).toContain('data-mdr-local-md="/Users/me/notes/report\\.md"');
+    expect(out).not.toContain('data-mdr-local-other');
+  });
+
+  it('reads a line suffix off an encoded .markdown name', () => {
+    const out = runPlugin('<a href="./spec%2Emarkdown:12">x</a>', FILE);
+    expect(out).toContain('data-mdr-local-md="/Users/me/notes/spec.markdown"');
+    expect(out).toContain('data-mdr-line="12"');
+  });
+
+  it('treats .mdx and a trailing-slash .markdown folder link as other', () => {
+    for (const href of ['./a.mdx', './notes.markdown/']) {
+      const out = runPlugin(`<a href="${href}">x</a>`, FILE);
+      expect(out).toContain('data-mdr-local-other');
+      expect(out).not.toContain('data-mdr-local-md');
+    }
+  });
+
+  it('carries the line of a #L12 link and drops it as a fragment', () => {
+    const out = runPlugin('<a href="./other.md#L12">x</a>', FILE);
+    expect(out).toContain('data-mdr-line="12"');
+    expect(out).not.toContain('data-mdr-fragment');
   });
 
   it('opens an https anchor in a new tab with safe rel', () => {

@@ -8,7 +8,10 @@ describe('useHeadingTracking', () => {
     const el = document.createElement('div');
     document.body.appendChild(el);
     const source = {
-      getHeadings: () => [{ id: 'a', text: 'A', level: 1 }, { id: 'b', text: 'B', level: 2 }],
+      getHeadings: () => [
+        { id: 'a', text: 'A', level: 1 },
+        { id: 'b', text: 'B', level: 2 },
+      ],
       activeHeadingId: () => 'b',
     };
     const { result } = renderHook(() =>
@@ -44,7 +47,10 @@ describe('useHeadingTracking', () => {
     expect(result.current.tocHeadings).toEqual([]);
 
     source = {
-      getHeadings: () => [{ id: 'a', text: 'A', level: 1 }, { id: 'b', text: 'B', level: 2 }],
+      getHeadings: () => [
+        { id: 'a', text: 'A', level: 1 },
+        { id: 'b', text: 'B', level: 2 },
+      ],
       // Not under test here; jsdom has no CSS.escape, which the DOM-query
       // fallback (taken when this is absent) needs.
       activeHeadingId: () => null,

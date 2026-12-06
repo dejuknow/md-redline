@@ -1,10 +1,18 @@
-import { test, expect, type Locator, type Page } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
+import { clickCardAction, clickReplyAction, getCard } from './helpers/comments';
 import { TEST_DOC_BASELINE } from './helpers/fixture-baselines';
 import { resetTestAppState } from './helpers/test-state';
 import { withMod } from './helpers/shortcuts';
+import { openCommentOptions, setRailDensity, switchView } from './helpers/strip';
+
+/** A click on the bare window frame under the page: outside the prose and any form. */
+async function clickFrame(page: Page) {
+  const { width, height } = page.viewportSize()!;
+  await page.mouse.click(width / 2, height - 3);
+}
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const TEMP_FIXTURE_DIR = resolve(__dirname, '..', 'node_modules', '.md-redline-e2e');
@@ -121,37 +129,11 @@ async function clickVisibleProsePointOutsideCommentForm(page: Page) {
 }
 
 /**
- * Get the comment card container that holds a comment with the given text.
- * Uses the data structure: card > div.px-3.py-2 > p (comment text)
- */
-function getCard(page: Page, commentText: string) {
-  return page.locator('.group.rounded-lg', { hasText: commentText });
-}
-
-/**
- * Hover on a card and click an action button.
- * Action buttons have opacity-0 until hover, so we must force-click.
- * For actions inside the overflow menu (e.g. Delete), opens the ··· menu first.
- */
-async function clickCardAction(page: Page, commentText: string, actionName: string) {
-  const card = getCard(page, commentText);
-  await card.hover();
-  // Force click since the button may be opacity-0 until CSS hover fully applies
-  await card.getByRole('button', { name: actionName, exact: true }).click({ force: true });
-}
-
-async function clickReplyAction(reply: Locator, actionName: string) {
-  await expect(reply).toBeVisible();
-  await reply.hover();
-  await reply.getByRole('button', { name: actionName, exact: true }).click({ force: true });
-}
-
-/**
  * Bulk actions (Delete All) and search live on the List surface only; the
  * default Anchored density renders margin cards without that chrome.
  */
 async function switchToListDensity(page: Page) {
-  await page.locator('[data-rail-header] button', { hasText: 'List' }).click();
+  await setRailDensity(page, 'list');
 }
 
 // ---------------------------------------------------------------------------
@@ -162,7 +144,9 @@ test.describe('File opening', () => {
   test('opens a file via URL query param', async ({ page }) => {
     await openFixture(page);
     // Tab shows filename
-    await expect(page.locator('.h-11 button', { hasText: 'test-doc.md' }).first()).toBeVisible();
+    await expect(
+      page.locator('[data-doc-strip] button', { hasText: 'test-doc.md' }).first(),
+    ).toBeVisible();
     // Rendered content visible
     await expect(page.getByRole('heading', { name: 'Section One' })).toBeVisible();
   });
@@ -219,6 +203,138 @@ test.describe('Comment lifecycle', () => {
     await expect(page.getByText('Mention cost factor')).not.toBeVisible();
   });
 
+  test('undo in the toast brings back a deleted comment', async ({ page }) => {
+    await openFixture(page);
+    await addComment(page, 'hashed with bcrypt', 'Mention cost factor');
+    const highlight = page.locator('mark.comment-highlight', { hasText: 'hashed with bcrypt' });
+    await expect(highlight).toBeVisible();
+
+    await clickCardAction(page, 'Mention cost factor', 'Delete');
+
+    await expect(page.getByText('Mention cost factor')).not.toBeVisible();
+    await expect(highlight).toHaveCount(0);
+    await expect
+      .poll(() => readFileSync(fixturePath, 'utf-8'), { timeout: 10_000 })
+      .not.toContain('Mention cost factor');
+    const toast = page.getByRole('status').filter({ hasText: 'Comment deleted.' });
+    await expect(toast).toBeVisible();
+
+    await toast.getByRole('button', { name: 'Undo' }).click();
+
+    await expect(getCard(page, 'Mention cost factor')).toBeVisible();
+    await expect(highlight).toBeVisible();
+    // The restore is written back to disk, not just to the page.
+    await expect
+      .poll(() => readFileSync(fixturePath, 'utf-8'), { timeout: 10_000 })
+      .toContain('Mention cost factor');
+  });
+
+  test('Cmd+Z brings back a deleted comment after its toast has closed', async ({ page }) => {
+    await openFixture(page);
+    await addComment(page, 'hashed with bcrypt', 'Mention cost factor');
+    const highlight = page.locator('mark.comment-highlight', { hasText: 'hashed with bcrypt' });
+    await expect(highlight).toBeVisible();
+
+    await clickCardAction(page, 'Mention cost factor', 'Delete');
+    const toast = page.getByRole('status').filter({ hasText: 'Comment deleted.' });
+    await expect(toast).toBeVisible();
+    await toast.getByRole('button', { name: 'Dismiss notification' }).click();
+    await expect(toast).toHaveCount(0);
+    await expect
+      .poll(() => readFileSync(fixturePath, 'utf-8'), { timeout: 10_000 })
+      .not.toContain('Mention cost factor');
+
+    await page.keyboard.press(withMod('z'));
+
+    await expect(getCard(page, 'Mention cost factor')).toBeVisible();
+    await expect(highlight).toBeVisible();
+    await expect(page.getByRole('status').filter({ hasText: 'Comment restored.' })).toBeVisible();
+    await expect
+      .poll(() => readFileSync(fixturePath, 'utf-8'), { timeout: 10_000 })
+      .toContain('Mention cost factor');
+  });
+
+  test('Cmd+Z in the reply field leaves a deleted comment deleted', async ({ page }) => {
+    await openFixture(page);
+    await addComment(page, 'hashed with bcrypt', 'Mention cost factor');
+    await addComment(page, 'brute force attacks', 'Clarify the rate limit window.');
+
+    await clickCardAction(page, 'Mention cost factor', 'Delete');
+    await expect(getCard(page, 'Mention cost factor')).toHaveCount(0);
+    await expect
+      .poll(() => readFileSync(fixturePath, 'utf-8'), { timeout: 10_000 })
+      .not.toContain('Mention cost factor');
+
+    const other = getCard(page, 'Clarify the rate limit window.');
+    await other.getByText('Clarify the rate limit window.').click();
+    await other.getByRole('button', { name: 'Write a reply...' }).click();
+    const field = other.getByPlaceholder('Write a reply...');
+    await field.fill('more context');
+    await field.press(withMod('z'));
+
+    // The field keeps its own undo; the delete stays. A restore would land
+    // within a frame and a save soon after, so give it time to show up.
+    await page.waitForTimeout(500);
+    await expect(getCard(page, 'Mention cost factor')).toHaveCount(0);
+    expect(readFileSync(fixturePath, 'utf-8')).not.toContain('Mention cost factor');
+    await expect(page.getByRole('status').filter({ hasText: 'Comment restored.' })).toHaveCount(0);
+  });
+
+  test('Cmd+Z waits while a confirm dialog is open', async ({ page }) => {
+    await openFixture(page);
+    await addComment(page, 'hashed with bcrypt', 'Mention cost factor');
+    await addComment(page, 'brute force attacks', 'Clarify the rate limit window.');
+    await clickCardAction(page, 'Mention cost factor', 'Delete');
+    await expect(getCard(page, 'Mention cost factor')).toHaveCount(0);
+    await expect
+      .poll(() => readFileSync(fixturePath, 'utf-8'), { timeout: 10_000 })
+      .not.toContain('Mention cost factor');
+
+    await page.keyboard.press(withMod('k'));
+    await page.getByPlaceholder('Type a command...').fill('delete all comments');
+    await page.locator('button[data-selected]', { hasText: 'Delete all comments' }).click();
+    const dialog = page.getByRole('alertdialog');
+    await expect(dialog).toBeVisible();
+
+    // The comment would come back behind the dialog, which counts without it.
+    await page.keyboard.press(withMod('z'));
+    await page.waitForTimeout(500);
+    await expect(getCard(page, 'Mention cost factor')).toHaveCount(0);
+    expect(readFileSync(fixturePath, 'utf-8')).not.toContain('Mention cost factor');
+
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await page.keyboard.press(withMod('z'));
+    await expect(getCard(page, 'Mention cost factor')).toBeVisible();
+  });
+
+  test('the command palette offers Undo delete after a delete', async ({ page }) => {
+    await openFixture(page);
+    await addComment(page, 'hashed with bcrypt', 'Mention cost factor');
+
+    await page.keyboard.press(withMod('k'));
+    const input = page.getByPlaceholder('Type a command...');
+    await input.fill('undo');
+    await expect(page.locator('button[data-selected]', { hasText: 'Undo delete' })).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(input).not.toBeVisible();
+
+    await clickCardAction(page, 'Mention cost factor', 'Delete');
+    await expect(getCard(page, 'Mention cost factor')).toHaveCount(0);
+    await expect
+      .poll(() => readFileSync(fixturePath, 'utf-8'), { timeout: 10_000 })
+      .not.toContain('Mention cost factor');
+
+    await page.keyboard.press(withMod('k'));
+    await input.fill('undo');
+    await page.locator('button[data-selected]', { hasText: 'Undo delete' }).click();
+
+    await expect(getCard(page, 'Mention cost factor')).toBeVisible();
+    await expect
+      .poll(() => readFileSync(fixturePath, 'utf-8'), { timeout: 10_000 })
+      .toContain('Mention cost factor');
+  });
+
   test('delete all shows confirm dialog and cancelling keeps comments', async ({ page }) => {
     await openFixture(page);
     await addComment(page, 'valid credentials', 'First comment');
@@ -270,7 +386,7 @@ test.describe('Comment lifecycle', () => {
 });
 
 test.describe('Bulk actions outside List density', () => {
-  test('the rail kebab deletes every comment while Anchored density is active', async ({
+  test('the comments menu deletes every comment while Anchored density is active', async ({
     page,
   }) => {
     await openFixture(page);
@@ -279,23 +395,27 @@ test.describe('Bulk actions outside List density', () => {
 
     // No density switch: the point is that this works from Anchored, where
     // the List footer's Delete All button doesn't exist.
-    await expect(
-      page.locator('[data-rail-header] button', { hasText: 'Anchored' }),
-    ).toHaveAttribute('aria-pressed', 'true');
-    await page.locator('[data-rail-actions]').click();
-    await page.getByText('Delete all comments…').click();
+    const menu = await openCommentOptions(page);
+    await expect(menu.locator('[data-rail-density="anchored"]')).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+    await menu.getByText('Delete all comments…').click();
     await page.locator('.fixed.inset-0').getByRole('button', { name: 'Delete All' }).click();
 
     await expect(page.getByText('Kebab comment A')).not.toBeVisible();
     await expect(page.getByText('Kebab comment B')).not.toBeVisible();
   });
 
-  test('the rail kebab disappears once there are no comments left', async ({ page }) => {
+  test('the comments menu offers no bulk actions until there are comments', async ({ page }) => {
     await openFixture(page);
-    await expect(page.locator('[data-rail-actions]')).toHaveCount(0);
+    let menu = await openCommentOptions(page);
+    await expect(menu.getByText('Delete all comments…')).toHaveCount(0);
+    await page.keyboard.press('Escape');
 
     await addComment(page, 'valid credentials', 'Only comment');
-    await expect(page.locator('[data-rail-actions]')).toBeVisible();
+    menu = await openCommentOptions(page);
+    await expect(menu.getByText('Delete all comments…')).toBeVisible();
   });
 
   test('the palette delete-all confirms first, and cancelling keeps the comments', async ({
@@ -344,17 +464,46 @@ test.describe('Comment editing and replies', () => {
     // compact (inactive) card collapses its reply thread to a count instead
     // of rendering replies inline.
     await card.getByText('Is this still best practice?').click();
-    // Click the "Reply" text button at the bottom of the card
-    await card.getByRole('button', { name: 'Reply' }).click();
+    // Open the composer from the reply field at the bottom of the card
+    await card.getByRole('button', { name: 'Write a reply...' }).click();
 
     const replyArea = card.getByPlaceholder('Write a reply...');
     await expect(replyArea).toBeVisible();
     await replyArea.fill('Yes, still recommended per OWASP.');
 
-    // Click the Reply submit button (the one inside the reply form, not the trigger)
+    // Click the Reply submit button (the one inside the reply form, not the field)
     await card.locator('textarea + div').getByRole('button', { name: 'Reply' }).click();
 
     await expect(page.getByText('Yes, still recommended per OWASP.')).toBeVisible();
+  });
+
+  test('every reply goes through the field, and no footer Reply exists', async ({ page }) => {
+    await openFixture(page);
+    await addComment(page, 'double-submit cookie pattern', 'Thread reply field');
+
+    const card = getCard(page, 'Thread reply field');
+    await card.getByText('Thread reply field').click();
+    // A selected open card offers the field whatever its reply count, and never
+    // a footer Reply button.
+    await expect(card.getByRole('button', { name: 'Reply', exact: true })).toHaveCount(0);
+    // The thread bar's trash deletes the whole thread, and says so once there
+    // is more than the comment in it.
+    const threadBar = card.locator('[data-thread-bar]');
+    await expect(threadBar.getByRole('button', { name: 'Delete', exact: true })).toBeVisible();
+    await card.getByRole('button', { name: 'Write a reply...' }).click();
+    await card.getByPlaceholder('Write a reply...').fill('First reply');
+    await card.locator('textarea + div').getByRole('button', { name: 'Reply' }).click();
+    await expect(card.locator('[data-reply-id]')).toHaveCount(1);
+    await expect(threadBar.getByRole('button', { name: 'Delete thread' })).toBeVisible();
+
+    // With a reply in the thread the field sits under it.
+    await expect(card.getByRole('button', { name: 'Reply', exact: true })).toHaveCount(0);
+    await card.getByRole('button', { name: 'Write a reply...' }).click();
+    await card.getByPlaceholder('Write a reply...').fill('Second reply');
+    await card.locator('textarea + div').getByRole('button', { name: 'Reply' }).click();
+
+    await expect(card.locator('[data-reply-id]')).toHaveCount(2);
+    await expect(card.locator('[data-reply-id]').last()).toContainText('Second reply');
   });
 
   test('edit and delete a reply', async ({ page }) => {
@@ -366,7 +515,7 @@ test.describe('Comment editing and replies', () => {
     // compact (inactive) card collapses its reply thread to a count instead
     // of rendering replies inline (needed below for the [data-reply-id] node).
     await card.getByText('Reply lifecycle').click();
-    await card.getByRole('button', { name: 'Reply' }).click();
+    await card.getByRole('button', { name: 'Write a reply...' }).click();
 
     const replyArea = card.getByPlaceholder('Write a reply...');
     await expect(replyArea).toBeVisible();
@@ -385,7 +534,7 @@ test.describe('Comment editing and replies', () => {
     await expect(reply).toContainText('Updated reply text');
     await expect(reply).not.toContainText('Initial reply text');
 
-    await clickReplyAction(reply, 'Delete');
+    await clickReplyAction(reply, 'Delete reply');
     await expect(card.locator('[data-reply-id]')).toHaveCount(0);
   });
 
@@ -399,7 +548,7 @@ test.describe('Comment editing and replies', () => {
     // compact (inactive) card collapses its reply thread to a count instead
     // of rendering replies inline (needed below for the [data-reply-id] node).
     await secondCard.getByText('Second comment').click();
-    await secondCard.getByRole('button', { name: 'Reply' }).click();
+    await secondCard.getByRole('button', { name: 'Write a reply...' }).click();
     await secondCard.getByPlaceholder('Write a reply...').fill('Second reply');
     await secondCard.locator('textarea + div').getByRole('button', { name: 'Reply' }).click();
 
@@ -407,6 +556,9 @@ test.describe('Comment editing and replies', () => {
     await clickCardAction(page, 'First comment', 'Edit');
     await expect(firstCard.locator('textarea')).toHaveCount(1);
 
+    // Selecting the first card collapsed the second one's thread; select it
+    // again so its reply row, and that row's Edit, are on screen.
+    await secondCard.getByText('Second comment').click();
     const secondReply = secondCard.locator('[data-reply-id]').first();
     await expect(secondCard.locator('[data-reply-id]')).toHaveCount(1);
     await clickReplyAction(secondReply, 'Edit');
@@ -442,10 +594,10 @@ test.describe('View modes', () => {
   test('toggle raw markdown view', async ({ page }) => {
     await openFixture(page);
 
-    await page.locator('button[title="View raw markdown"]').click();
+    await switchView(page, 'raw');
     await expect(page.locator('.raw-view-table', { hasText: '# Test Document' })).toBeVisible();
 
-    await page.locator('button[title="Switch to rendered view"]').click();
+    await switchView(page, 'rendered');
     await expect(page.locator('h1', { hasText: 'Test Document' })).toBeVisible();
   });
 });
@@ -488,8 +640,8 @@ test.describe('Comment form click-outside dismiss', () => {
     const textarea = page.getByPlaceholder('Add your comment...');
     await expect(textarea).toBeVisible();
 
-    // Click outside the form on the toolbar logo (not prose, not form)
-    await page.locator('span[title="md-redline"]').click({ force: true });
+    // Click outside the form on the window frame (not prose, not form)
+    await clickFrame(page);
 
     // Form should be dismissed
     await expect(textarea).not.toBeVisible();
@@ -525,8 +677,8 @@ test.describe('Comment form click-outside dismiss', () => {
     await expect(textarea).toBeVisible();
     await textarea.fill('Some draft text');
 
-    // Click outside the form on the toolbar logo
-    await page.locator('span[title="md-redline"]').click({ force: true });
+    // Click outside the form on the window frame
+    await clickFrame(page);
 
     // Form should still be visible because it has text
     await expect(textarea).toBeVisible();
@@ -550,7 +702,39 @@ test.describe('Comment form placement', () => {
 
     await expect(form).toBeInViewport({ ratio: 1 });
     await expect(form.getByRole('button', { name: 'Comment' })).toBeInViewport({ ratio: 1 });
-    await expect(form.getByRole('button', { name: 'Cancel' })).toBeInViewport({ ratio: 1 });
+    // Typed text makes it a draft, so Discard stands where Cancel was. Every
+    // button still sits inside the form, not clipped by its edge.
+    await expect(form.getByRole('button', { name: 'Discard draft' })).toBeInViewport({ ratio: 1 });
+    await expect(form.getByRole('button', { name: 'Cancel' })).toHaveCount(0);
+    const formBox = (await form.boundingBox())!;
+    const commentBox = (await form.getByRole('button', { name: 'Comment' }).boundingBox())!;
+    expect(commentBox.x + commentBox.width).toBeLessThanOrEqual(formBox.x + formBox.width);
+  });
+
+  test('the comment box grows for text that wraps without an input event', async ({ page }) => {
+    await openFixture(page);
+    // The box floats outside Anchored density. In the margin it is four lines
+    // tall and scrolls, so it never grows there.
+    await switchToListDensity(page);
+    await selectText(page, 'This is a test document');
+    await page.locator('[data-comment-form] button', { hasText: 'Comment' }).click();
+    const textarea = page.getByPlaceholder('Add your comment...');
+    await expect(textarea).toBeFocused();
+    await page.keyboard.insertText('which of these activity sources are');
+
+    // macOS inline predictions in WebKit draw the rest of a word after the
+    // caret, wrapping it onto a second line, and fire no input event. Setting
+    // the value directly is the nearest Chromium gets: the text wraps while
+    // React's value stays the same, so nothing that waits on it re-measures.
+    // The box used to stay one line tall with the second line clipped.
+    const clipped = await textarea.evaluate(async (el: HTMLTextAreaElement) => {
+      const oneLine = el.clientHeight;
+      el.value = `${el.value} reliable enough to act on, and which ones are hours old`;
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      return { oneLine, now: el.clientHeight, content: el.scrollHeight };
+    });
+    expect(clipped.now).toBeGreaterThan(clipped.oneLine);
+    expect(clipped.content).toBeLessThanOrEqual(clipped.now);
   });
 });
 
@@ -559,26 +743,26 @@ test.describe('Sidebar toggle', () => {
 
   test('sidebar toggle button hides and shows the rail', async ({ page }) => {
     await openFixture(page);
+    // A card for the rail to show: on a comment-free file the toggle reads
+    // off until it brings up the rail's empty note.
+    await addComment(page, 'valid credentials', 'Rail note');
 
     const toggleBtn = page.locator('button[title*="Toggle comments rail"]');
     const rail = page.locator('[data-comments-rail]');
 
     // Rail is shown by default at a viewport wide enough to fit it.
     await expect(rail).toBeVisible();
-    let cls = (await toggleBtn.getAttribute('class')) ?? '';
-    expect(cls).toContain('bg-primary-bg');
+    await expect(toggleBtn).toHaveAttribute('aria-pressed', 'true');
 
     // Toggle off
     await toggleBtn.click();
     await expect(rail).not.toBeVisible();
-    cls = (await toggleBtn.getAttribute('class')) ?? '';
-    expect(cls).not.toContain('bg-primary-bg');
+    await expect(toggleBtn).toHaveAttribute('aria-pressed', 'false');
 
     // Toggle on
     await toggleBtn.click();
     await expect(rail).toBeVisible();
-    cls = (await toggleBtn.getAttribute('class')) ?? '';
-    expect(cls).toContain('bg-primary-bg');
+    await expect(toggleBtn).toHaveAttribute('aria-pressed', 'true');
   });
 });
 
@@ -609,15 +793,17 @@ test.describe('List density scroll isolation', () => {
 
     await switchToListDensity(page);
 
-    const railHeader = page.locator('[data-rail-header]');
+    const railHeader = page.locator('[data-comments-rail] > .sticky');
     const before = await railHeader.boundingBox();
 
-    // Scroll the document deep; the pinned rail must not move.
+    // Scroll the document deep; the pinned rail must not scroll away. It
+    // starts below the scroller's 12px top padding and pins at its top, so it
+    // may rise by that much and no more.
     await page.locator('[data-doc-page]').hover();
     await page.mouse.wheel(0, 2000);
     await page.waitForTimeout(200);
     const after = await railHeader.boundingBox();
-    expect(Math.abs(after!.y - before!.y)).toBeLessThan(4);
+    expect(Math.abs(after!.y - before!.y)).toBeLessThanOrEqual(13);
 
     // The list scrolls on its own without moving the document.
     const scrollTopBefore = await page

@@ -28,6 +28,37 @@ export default defineConfig({
       name: 'chromium',
       use: { browserName: 'chromium' },
     },
+    // Selection, copy and context menus are where WebKit (Safari) and
+    // Chromium differ, and where Chromium-only runs missed two WebKit bugs
+    // (#228, #229). Only those specs run here, to keep CI time down. CI runs
+    // this project on macOS: the #229 behaviour is macOS WebKit's, and Linux
+    // WebKit does not reproduce it.
+    {
+      name: 'webkit',
+      use: { browserName: 'webkit' },
+      testMatch: [
+        'native-selection.spec.ts',
+        'selection-pill.spec.ts',
+        'context-menu.spec.ts',
+        'copy-selection.spec.ts',
+        'copy-as-markdown.spec.ts',
+        'highlight-seam.spec.ts',
+        'handoff-clipboard.spec.ts',
+        // The code block copy button: a clipboard write beside a live selection.
+        'code-copy.spec.ts',
+        // Tab dragging: the desktop app draws its strip in WebKit.
+        'tab-reorder.spec.ts',
+        // Comment drafts: set aside on a new selection, kept across reloads.
+        // The desktop app is where drafts are mostly written.
+        'multi-drafts.spec.ts',
+        'comment-draft.spec.ts',
+        // The comment box in the margin: placement, focus and the fallback.
+        'margin-composer.spec.ts',
+        // The catch-up on focus: the desktop app keeps its watchers open
+        // while hidden, so coming back to the window is when it checks.
+        'file-watcher-catch-up.spec.ts',
+      ],
+    },
   ],
   webServer: {
     command: 'npm run dev',

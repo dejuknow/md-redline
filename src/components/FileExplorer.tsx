@@ -1,19 +1,56 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { getApiErrorMessage, readJsonResponse, type ApiErrorPayload } from '../lib/http';
 import { getParentDir, getPathBasename } from '../lib/path-utils';
+import { isBackgroundOpenClick } from '../lib/platform';
 import { AccessRequest } from './AccessRequest';
+import { ExplorerPath } from './ExplorerPath';
 
 interface BrowseResult {
   dir: string;
   parent: string | null;
+  /** The folders above `dir` the explorer may go to, outermost first. */
+  ancestors?: string[];
   directories: { name: string; path: string }[];
   files: { name: string; path: string }[];
+  /** Files that are not markdown. Absent from an older server. */
+  otherFiles?: { name: string; path: string }[];
 }
 
 type BrowseResponse = BrowseResult & ApiErrorPayload;
 
+const LOADING_INDICATOR_DELAY_MS = 300;
+
+const OTHER_FILES_OPEN_KEY = 'md-redline-explorer-other-files-open';
+
+function readOtherFilesOpen(): boolean {
+  try {
+    return localStorage.getItem(OTHER_FILES_OPEN_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeOtherFilesOpen(open: boolean): void {
+  try {
+    localStorage.setItem(OTHER_FILES_OPEN_KEY, open ? '1' : '0');
+  } catch {
+    // Storage can be blocked; the group still toggles for this mount.
+  }
+}
+
+/**
+ * Where the reader left the panel, and what had last moved it there (the
+ * folder the app pointed it at and the reveal count). The panel unmounts when
+ * hidden; on its return it opens here again unless the app has moved it since.
+ */
+export interface ExplorerMemory {
+  dir: string;
+  placement: number;
+  revealNonce: number;
+}
+
 export interface ExplorerContextMenuInfo {
-  type: 'file' | 'directory' | 'blank';
+  type: 'file' | 'directory' | 'blank' | 'other';
   path: string;
   name: string;
   x: number;
@@ -22,6 +59,9 @@ export interface ExplorerContextMenuInfo {
 
 interface Props {
   initialDir?: string;
+  /** Counts every time the app points the panel at a folder, the same one
+   *  again included: each one re-browses `initialDir`. */
+  placement?: number;
   /**
    * Bumped by the app on an explicit reveal. Forces a re-browse of `initialDir`
    * even when it did not change, since the user may have navigated the panel
@@ -43,8 +83,19 @@ interface Props {
   /** User's home directory; used to tilde-shorten the path in the trust prompt. */
   homeDir?: string;
   onOpenFile: (path: string) => void;
+  /** A file opened in a tab behind the one on screen: a middle click or
+   *  Cmd/Ctrl-click. Without it, Cmd/Ctrl-click opens the file as a plain
+   *  click does, and a middle click does nothing. */
+  onOpenFileInBackground?: (path: string) => void;
   onClose: () => void;
   onContextMenu?: (info: ExplorerContextMenuInfo) => void;
+  /** A click or Enter on a non-markdown file. Never opens a tab; the app
+   *  decides what the file offers (a menu at the row, for now). */
+  onActivateOtherFile?: (info: ExplorerContextMenuInfo, viaKeyboard: boolean) => void;
+  /** What a click on a non-markdown file does ("Show in Finder"), read out
+   *  with the file's name. Left out where a click opens a menu instead. (No
+   *  aria-haspopup then: the app's menus carry no menu roles yet.) */
+  otherFileHint?: string;
   hideHeader?: boolean;
   /** Resolves true only when a folder was actually granted. */
   onTrustFolder?: (deniedDir: string) => Promise<boolean>;
@@ -63,10 +114,17 @@ interface Props {
    * that is already trusted.
    */
   grantNonce?: number;
+  /** The folder the latest grant trusted, reported alongside grantNonce. */
+  grantedDir?: string | null;
+  /** Where the panel was left, kept above it since it unmounts when hidden. */
+  memory?: () => ExplorerMemory | null;
+  /** Reports each folder the panel lists. */
+  onRemember?: (memory: ExplorerMemory) => void;
 }
 
 export function FileExplorer({
   initialDir,
+  placement = 0,
   revealNonce = 0,
   revealPath,
   revealConsumedNonce = null,
@@ -74,12 +132,18 @@ export function FileExplorer({
   activeFilePath,
   homeDir = '',
   onOpenFile,
+  onOpenFileInBackground,
   onClose,
   onContextMenu: onCtxMenu,
+  onActivateOtherFile,
+  otherFileHint,
   hideHeader,
   onTrustFolder,
   trustPending,
   grantNonce = 0,
+  grantedDir = null,
+  memory,
+  onRemember,
 }: Props) {
   const [data, setData] = useState<BrowseResult | null>(null);
   const [loading, setLoading] = useState(false);
@@ -87,6 +151,29 @@ export function FileExplorer({
   const [errorKind, setErrorKind] = useState<'access-denied' | 'generic' | null>(null);
   const [accessDeniedDir, setAccessDeniedDir] = useState<string | null>(null);
   const [flashPath, setFlashPath] = useState<string | null>(null);
+  const [otherOpen, setOtherOpen] = useState(readOtherFilesOpen);
+  // Set when the reader turns the other files on, so the first of them is
+  // scrolled into view once it renders; in a long folder they start below
+  // the fold and the toggle would otherwise look like it did nothing.
+  const scrollToOtherRef = useRef(false);
+  const firstOtherRef = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    if (!otherOpen || !scrollToOtherRef.current) return;
+    scrollToOtherRef.current = false;
+    firstOtherRef.current?.scrollIntoView({ block: 'nearest' });
+  }, [otherOpen]);
+  // A local listing usually answers in a few milliseconds, and "Loading..."
+  // shown for that long reads as a flicker. It appears only once the first
+  // listing has taken longer than LOADING_INDICATOR_DELAY_MS.
+  const [loadingIsSlow, setLoadingIsSlow] = useState(false);
+  useEffect(() => {
+    if (!loading) {
+      setLoadingIsSlow(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setLoadingIsSlow(true), LOADING_INDICATOR_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [loading]);
 
   const abortRef = useRef<AbortController | null>(null);
   const activeFileRef = useRef<HTMLButtonElement | null>(null);
@@ -102,31 +189,61 @@ export function FileExplorer({
   // refresh is about to add.
   const dataRevealNonceRef = useRef<number | null>(null);
 
-  const browse = useCallback(async (dir?: string, forRevealNonce?: number) => {
+  // Whether the refusal on screen is for the server's start folder, which the
+  // user never chose. A grant then lists the folder they allowed rather than
+  // retrying the start folder, which stays refused when they picked another.
+  const startFolderRefusedRef = useRef(false);
+
+  const memoryRef = useRef(memory);
+  memoryRef.current = memory;
+  const rememberRef = useRef(onRemember);
+  rememberRef.current = onRemember;
+  const placedRef = useRef({ placement, revealNonce });
+  placedRef.current = { placement, revealNonce };
+
+  // `onFail` takes over a failed listing before it shows (a remembered folder
+  // gone since, or no longer trusted).
+  const browse = useCallback(async (dir?: string, forRevealNonce?: number, onFail?: () => void) => {
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
+    // What placed the panel when this listing was asked for: a listing that
+    // lands after the app has moved the panel on is not where it was left.
+    const placed = placedRef.current;
 
     setLoading(true);
     setError(null);
     setErrorKind(null);
     setAccessDeniedDir(null);
+    startFolderRefusedRef.current = false;
+    // With no folder asked for, the server browses the folder it started in,
+    // and a refusal names that folder so the card below can offer to trust it.
+    let refusedDir = dir ?? '';
     try {
       const params = dir ? `?dir=${encodeURIComponent(dir)}` : '';
       const res = await fetch(`/api/browse${params}`, { signal: controller.signal });
       const result = await readJsonResponse<BrowseResponse>(res);
       if (!res.ok || !result) {
+        if (!dir && typeof result?.dir === 'string') {
+          refusedDir = result.dir;
+          startFolderRefusedRef.current = true;
+        }
         throw new Error(getApiErrorMessage(res, result, 'Failed to browse'));
       }
       setData(result);
       dataRevealNonceRef.current = forRevealNonce ?? null;
+      rememberRef.current?.({ dir: result.dir, ...placed });
     } catch (err) {
       if (controller.signal.aborted) return;
+      if (onFail) {
+        onFail();
+        return;
+      }
       const msg = err instanceof Error ? err.message : 'Failed to browse';
       setError(msg);
       if (err instanceof Error && err.message.startsWith('Access denied')) {
         setErrorKind('access-denied');
-        setAccessDeniedDir(dir ?? '');
+        setAccessDeniedDir(refusedDir);
       } else {
         setErrorKind('generic');
       }
@@ -136,22 +253,38 @@ export function FileExplorer({
   }, []);
 
   useEffect(() => {
-    browse(initialDir, revealNonce);
+    // Back where the reader left the panel, unless the app moved it since
+    // (a reveal, a file opened from outside).
+    const left = memoryRef.current?.();
+    const resume =
+      left && left.placement === placement && left.revealNonce === revealNonce
+        ? left.dir
+        : undefined;
+    if (resume !== undefined) {
+      // A folder gone or refused since falls back to the one the app placed.
+      browse(resume, revealNonce, () => browse(initialDir, revealNonce));
+    } else {
+      browse(initialDir, revealNonce);
+    }
     return () => {
       abortRef.current?.abort();
     };
-  }, [browse, initialDir, revealNonce]);
+  }, [browse, initialDir, placement, revealNonce]);
 
   // Retry a refused browse when a grant lands anywhere in the app, which covers
   // the grant made from the document area's card. Gated on this panel actually
   // being refused so an unrelated grant does not re-fetch a healthy listing.
   const deniedDirRef = useRef<string | null>(null);
   deniedDirRef.current = errorKind === 'access-denied' ? accessDeniedDir : null;
+  const grantedDirRef = useRef(grantedDir);
+  grantedDirRef.current = grantedDir;
   const firstGrantNonceRef = useRef(grantNonce);
   useEffect(() => {
     if (grantNonce === firstGrantNonceRef.current) return;
     const denied = deniedDirRef.current;
-    if (denied !== null) browse(denied);
+    if (denied === null) return;
+    const granted = grantedDirRef.current;
+    browse(startFolderRefusedRef.current && granted ? granted : denied);
   }, [grantNonce, browse]);
 
   // Keep the open file visible when the listing changes or a reveal lands, so
@@ -206,7 +339,28 @@ export function FileExplorer({
     error && !data && errorKind === 'access-denied' && onTrustFolder && accessDeniedDir,
   );
 
-  const dirName = getPathBasename(data?.dir || '') || data?.dir || 'Files';
+  const otherCount = data?.otherFiles?.length ?? 0;
+
+  // The folders in a folder on the path, for the menu under its arrow.
+  const listFolders = useCallback(async (dir: string) => {
+    const res = await fetch(`/api/browse?dir=${encodeURIComponent(dir)}`);
+    const result = await readJsonResponse<BrowseResponse>(res);
+    if (!res.ok || !result) throw new Error(getApiErrorMessage(res, result, 'Failed to browse'));
+    return result.directories;
+  }, []);
+
+  // The path to the folder on screen, each folder above it one click away.
+  const crumbs = useMemo(
+    () => (data ? [...(data.ancestors ?? (data.parent ? [data.parent] : [])), data.dir] : []),
+    [data],
+  );
+  const crumbLabel = useCallback(
+    (path: string) => {
+      const home = homeDir.replace(/[\\/]+$/, '');
+      return home && path === home ? '~' : getPathBasename(path) || path;
+    },
+    [homeDir],
+  );
 
   return (
     <div className="flex-1 min-h-0 flex flex-col">
@@ -235,34 +389,20 @@ export function FileExplorer({
         </div>
       )}
 
-      {/* Breadcrumb navigation */}
+      {/* The folder path */}
       {data && (
-        <div className="px-1.5 py-1 border-b border-border-subtle flex items-center gap-0.5">
-          {data.parent && (
-            <button
-              onClick={() => browse(data.parent!)}
-              className="p-1 rounded text-content-muted hover:text-content-secondary hover:bg-tint transition-colors shrink-0"
-              title="Go up"
-            >
-              <svg
-                className="w-3.5 h-3.5"
-                fill="none"
-                viewBox="0 0 24 24"
-                stroke="currentColor"
-                strokeWidth={2}
-              >
-                <path strokeLinecap="round" strokeLinejoin="round" d="M15 19l-7-7 7-7" />
-              </svg>
-            </button>
-          )}
-          <span className="text-xs text-content-secondary truncate px-1" title={data.dir}>
-            {dirName}
-          </span>
+        <div className="px-1.5 py-1 border-b border-border-subtle flex items-center">
+          <ExplorerPath
+            crumbs={crumbs}
+            label={crumbLabel}
+            onGo={(path) => browse(path)}
+            listFolders={listFolders}
+          />
         </div>
       )}
 
       {/* Loading */}
-      {loading && !data && (
+      {loading && loadingIsSlow && !data && (
         <div className="flex-1 flex items-center justify-center text-xs text-content-muted">
           Loading...
         </div>
@@ -280,7 +420,12 @@ export function FileExplorer({
             // Only re-browse on an actual grant. A cancelled dialog leaves the
             // folder exactly as refused as it was, so refetching costs a round
             // trip and a card flash that reads like the grant failed.
-            if (await onTrustFolder!(accessDeniedDir!)) browse(accessDeniedDir!);
+            // A refused start folder is left to the grant effect above, which
+            // lists the folder actually allowed.
+            const startFolder = startFolderRefusedRef.current;
+            if ((await onTrustFolder!(accessDeniedDir!)) && !startFolder) {
+              browse(accessDeniedDir!);
+            }
           }}
         />
       )}
@@ -309,6 +454,34 @@ export function FileExplorer({
             });
           }}
         >
+          {/* Up to the folder above, first in the list */}
+          {data.parent && (
+            <button
+              onClick={() => browse(data.parent!)}
+              // No app menu for it; keep the browser's own from showing.
+              onContextMenu={(e) => e.preventDefault()}
+              title={`Go up to ${crumbLabel(data.parent)}`}
+              aria-label={`Go up to ${crumbLabel(data.parent)}`}
+              className="w-full text-left px-3 py-1.5 text-xs flex items-center gap-2 text-content-muted hover:text-content-secondary hover:bg-tint transition-colors"
+            >
+              <svg
+                className="w-3.5 h-3.5 shrink-0"
+                fill="none"
+                viewBox="0 0 24 24"
+                stroke="currentColor"
+                strokeWidth={2}
+                aria-hidden
+              >
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  d="M9 14L4 9l5-5M4 9h10a6 6 0 016 6v5"
+                />
+              </svg>
+              <span>..</span>
+            </button>
+          )}
+
           {/* Directories */}
           {data.directories.map((dir) => (
             <button
@@ -358,7 +531,22 @@ export function FileExplorer({
                   if (file.path === revealPath) revealFileRef.current = el;
                   if (isActive) activeFileRef.current = el;
                 }}
-                onClick={() => onOpenFile(file.path)}
+                onClick={(e) => {
+                  if (onOpenFileInBackground && isBackgroundOpenClick(e)) {
+                    onOpenFileInBackground(file.path);
+                  } else {
+                    onOpenFile(file.path);
+                  }
+                }}
+                // A middle press would start autoscroll on Windows and Linux.
+                onMouseDown={(e) => {
+                  if (e.button === 1 && onOpenFileInBackground) e.preventDefault();
+                }}
+                onAuxClick={(e) => {
+                  if (e.button !== 1 || !onOpenFileInBackground) return;
+                  e.preventDefault();
+                  onOpenFileInBackground(file.path);
+                }}
                 onContextMenu={(e) => {
                   if (!onCtxMenu) return;
                   e.preventDefault();
@@ -403,8 +591,117 @@ export function FileExplorer({
               No markdown files
             </div>
           )}
+
+          {/* The other files, below the markdown so showing them never moves
+              a review file, and opened from the line they appear under. */}
+          {otherCount > 0 && (
+            <>
+              <button
+                type="button"
+                aria-expanded={otherOpen}
+                onClick={() => {
+                  const next = !otherOpen;
+                  scrollToOtherRef.current = next;
+                  setOtherOpen(next);
+                  writeOtherFilesOpen(next);
+                }}
+                className="w-full text-left mt-1 px-3 py-1.5 text-[11px] flex items-center gap-2 text-content-muted hover:text-content-secondary hover:bg-tint transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40"
+              >
+                <svg
+                  className={`w-3.5 h-3.5 shrink-0 transition-transform ${otherOpen ? 'rotate-90' : ''}`}
+                  fill="none"
+                  viewBox="0 0 24 24"
+                  stroke="currentColor"
+                  strokeWidth={2}
+                  aria-hidden
+                >
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
+                </svg>
+                {otherCount} other {otherCount === 1 ? 'file' : 'files'}
+              </button>
+              {otherOpen && data.otherFiles!.map((f, i) => renderOtherRow(f, i === 0))}
+            </>
+          )}
         </div>
       )}
     </div>
   );
+
+  function renderOtherRow(file: { name: string; path: string }, first: boolean) {
+    return (
+      <button
+        key={file.path}
+        ref={first ? firstOtherRef : undefined}
+        type="button"
+        onClick={(e) => {
+          if (isBackgroundOpenClick(e)) return;
+          // Enter on a button fires a click with detail 0: anchor
+          // the menu to the row instead of the (absent) pointer.
+          const viaKeyboard = e.detail === 0;
+          const rect = e.currentTarget.getBoundingClientRect();
+          onActivateOtherFile?.(
+            {
+              type: 'other',
+              path: file.path,
+              name: file.name,
+              x: viaKeyboard ? rect.left : e.clientX,
+              y: viaKeyboard ? rect.bottom : e.clientY,
+            },
+            viaKeyboard,
+          );
+        }}
+        // A middle press would start autoscroll on Windows and Linux.
+        onMouseDown={(e) => {
+          if (e.button === 1) e.preventDefault();
+        }}
+        onAuxClick={(e) => {
+          if (e.button === 1) e.preventDefault();
+        }}
+        onContextMenu={(e) => {
+          if (!onCtxMenu) return;
+          e.preventDefault();
+          onCtxMenu({
+            type: 'other',
+            path: file.path,
+            name: file.name,
+            x: e.clientX,
+            y: e.clientY,
+          });
+        }}
+        className="w-full text-left px-3 py-1.5 text-xs flex items-center gap-2 text-content-muted hover:bg-tint hover:text-content-secondary focus-visible:bg-tint focus-visible:text-content-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40 transition-colors"
+        title={file.path}
+        aria-label={otherFileHint ? `${file.name}, ${otherFileHint}` : file.name}
+      >
+        <svg
+          className="w-3.5 h-3.5 shrink-0"
+          fill="none"
+          viewBox="0 0 24 24"
+          stroke="currentColor"
+          strokeWidth={1.75}
+        >
+          <path strokeLinecap="round" strokeLinejoin="round" d={otherFileIcon(file.name)} />
+        </svg>
+        <span className="truncate">{file.name}</span>
+      </button>
+    );
+  }
+}
+
+const IMAGE_EXT = /\.(png|jpe?g|gif|webp|svg|bmp|tiff?|heic|avif|ico)$/i;
+const TABLE_EXT = /\.(csv|tsv|xlsx?|numbers|ods)$/i;
+const CODE_EXT =
+  /\.(json|ya?ml|toml|xml|html?|css|js|jsx|ts|tsx|mjs|cjs|py|rb|go|rs|java|kt|swift|sh|zsh|sql|ini|env)$/i;
+const TEXT_EXT = /\.(txt|log|rtf|docx?|pages|pdf)$/i;
+
+/** A line icon for a non-markdown file's kind: image, table, code, text, or a plain page. */
+function otherFileIcon(name: string): string {
+  if (IMAGE_EXT.test(name))
+    return 'M3.75 5.25h16.5v13.5H3.75zM3.75 15.75l4.5-4.5 3.75 3.75 2.25-2.25 6 6M15 9.375a1.125 1.125 0 11-2.25 0 1.125 1.125 0 012.25 0z';
+  if (TABLE_EXT.test(name))
+    return 'M3.75 5.25h16.5v13.5H3.75zM3.75 9.75h16.5M3.75 14.25h16.5M9.75 9.75v9';
+  if (CODE_EXT.test(name))
+    return 'M8.25 8.25L4.5 12l3.75 3.75M15.75 8.25L19.5 12l-3.75 3.75M13.5 6l-3 12';
+  if (TEXT_EXT.test(name))
+    return 'M6.75 3.75h6.75l4.5 4.5v12H6.75zM13.5 3.75v4.5h4.5M9.75 12h4.5M9.75 15h4.5M9.75 18h2.25';
+  return 'M6.75 3.75h6.75l4.5 4.5v12H6.75zM13.5 3.75v4.5h4.5';
 }

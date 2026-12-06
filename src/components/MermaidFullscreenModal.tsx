@@ -72,13 +72,22 @@ export interface MermaidFullscreenModalProps {
   comments: MdComment[];
   activeCommentId: string | null;
   onClose: () => void;
+  /** Whether the file can place a comment on this selection. Applies the same
+   * hint adjustment as submission so the two cannot disagree. */
+  canPlace: (
+    anchor: string,
+    contextBefore: string,
+    contextAfter: string,
+    hintOffset: number,
+  ) => boolean;
+  /** Returns false when the comment could not be placed in the file. */
   onAddComment: (
     anchor: string,
     text: string,
     contextBefore: string,
     contextAfter: string,
     hintOffset: number,
-  ) => void;
+  ) => boolean | void;
   onReply: (commentId: string, text: string) => void;
   onResolve?: (commentId: string) => void;
   onUnresolve?: (commentId: string) => void;
@@ -86,6 +95,8 @@ export interface MermaidFullscreenModalProps {
   onEdit: (commentId: string, newText: string) => void;
   onEditReply: (commentId: string, replyId: string, newText: string) => void;
   onDeleteReply: (commentId: string, replyId: string) => void;
+  /** Opens the focus deck a pending decision belongs to. */
+  onOpenFocus?: (commentId: string) => void;
   onActivateComment: (commentId: string) => void;
   /** Pixel width of the comment panel — wired through `useResizablePanel` so
    * the user can drag to resize, matching the main app's sidebar. */
@@ -106,6 +117,7 @@ export function MermaidFullscreenModal({
   comments,
   activeCommentId,
   onClose,
+  canPlace,
   onAddComment,
   onReply,
   onResolve,
@@ -114,6 +126,7 @@ export function MermaidFullscreenModal({
   onEdit,
   onEditReply,
   onDeleteReply,
+  onOpenFocus,
   onActivateComment,
   panelWidth,
   onPanelResizeStart,
@@ -141,8 +154,20 @@ export function MermaidFullscreenModal({
       (root?.querySelector('.mermaid-fullscreen-canvas-inner') as HTMLElement | null) ?? null;
   }, [open, svgHtml]);
 
-  const { commentSelection, isPending, clearSelection, lockSelection } =
+  const { commentSelection, isPending, clearSelection, lockSelection, unlockSelection } =
     useSelection(canvasInnerRef);
+  // Checked once per selection and file version, not on every render.
+  const selectionPlaceable = useMemo(
+    () =>
+      !commentSelection ||
+      canPlace(
+        commentSelection.text,
+        commentSelection.contextBefore,
+        commentSelection.contextAfter,
+        commentSelection.offset,
+      ),
+    [commentSelection, canPlace],
+  );
 
   // Modal stays mounted (returns null) when closed, which means useSelection
   // state survives across opens. Without this, closing while a CommentForm is
@@ -513,6 +538,7 @@ export function MermaidFullscreenModal({
               onEdit={onEdit}
               onEditReply={onEditReply}
               onDeleteReply={onDeleteReply}
+              onOpenFocus={onOpenFocus}
             />
           </div>
         </div>
@@ -522,12 +548,15 @@ export function MermaidFullscreenModal({
         <CommentForm
           selection={commentSelection}
           isPending={isPending}
+          placeable={selectionPlaceable}
           onSubmit={(anchor, text, ctxBefore, ctxAfter, hintOffset) => {
-            onAddComment(anchor, text, ctxBefore, ctxAfter, hintOffset);
+            // A comment the file could not place keeps the form and its draft.
+            if (onAddComment(anchor, text, ctxBefore, ctxAfter, hintOffset) === false) return false;
             clearSelection();
           }}
           onCancel={clearSelection}
           onLock={lockSelection}
+          onUnlock={unlockSelection}
         />
       )}
     </div>

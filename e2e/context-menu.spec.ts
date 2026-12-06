@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { grantClipboard } from './helpers/clipboard';
 import { writeFileSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
@@ -291,8 +292,9 @@ test.describe('Context menu on a text selection', () => {
   test('the pill hides while the menu is open, and comes back when it closes', async ({
     page,
     context,
+    browserName,
   }) => {
-    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await grantClipboard(context, browserName);
     await openFixture(page);
     await selectText(page, 'valid credentials');
     await expect(page.locator('[data-comment-form]')).toBeVisible({ timeout: 5000 });
@@ -314,8 +316,9 @@ test.describe('Context menu on a text selection', () => {
   test('an expanded composer hides too, and comes back with its draft', async ({
     page,
     context,
+    browserName,
   }) => {
-    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await grantClipboard(context, browserName);
     await page.request.put('/api/preferences', { data: { settings: { quickComment: true } } });
     await openFixture(page);
     await selectText(page, 'valid credentials');
@@ -398,8 +401,9 @@ test.describe('Context menu on a text selection', () => {
   test('a multi-line draft keeps its size and caret through the menu', async ({
     page,
     context,
+    browserName,
   }) => {
-    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await grantClipboard(context, browserName);
     await page.request.put('/api/preferences', { data: { settings: { quickComment: true } } });
     await openFixture(page);
     await selectText(page, 'valid credentials');
@@ -448,16 +452,20 @@ test.describe('Context menu on a text selection', () => {
   test('a live range that is not the committed selection gets a menu for the live text', async ({
     page,
     context,
+    browserName,
   }) => {
-    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await grantClipboard(context, browserName);
     await openFixture(page);
     await selectText(page, 'valid credentials');
     await expect(page.locator('mark.selection-highlight').first()).toBeVisible({ timeout: 5000 });
     await page.keyboard.press(withMod('Shift+m')); // lock it
     await page.waitForTimeout(200);
 
-    // Drag out a real selection elsewhere. handleMouseUp bails while locked, so
-    // the native range is now different text from the committed selection.
+    // Put a live range on other text without the release that would commit
+    // it. A drag cannot make this any more: a new selection over a locked one
+    // replaces it (the locked one's typed text, if any, is kept as a draft).
+    // Something that moves the range without a release (assistive tech, an
+    // extension, a script) still can, so the menu has to tell them apart.
     const box = await page.evaluate(() => {
       const walker = document.createTreeWalker(
         document.querySelector('.prose') as Node,
@@ -470,6 +478,9 @@ test.describe('Context menu on a text selection', () => {
           const range = document.createRange();
           range.setStart(node, idx);
           range.setEnd(node, idx + 'Rate limiting'.length);
+          const sel = window.getSelection()!;
+          sel.removeAllRanges();
+          sel.addRange(range);
           const r = range.getBoundingClientRect();
           return { x: r.left, y: r.top + r.height / 2, w: r.width };
         }
@@ -477,15 +488,11 @@ test.describe('Context menu on a text selection', () => {
       return null;
     });
     if (!box) throw new Error('target text not found');
-    await page.mouse.move(box.x + 1, box.y);
-    await page.mouse.down();
-    await page.mouse.move(box.x + box.w - 1, box.y, { steps: 10 });
-    await page.mouse.up();
     await page.waitForTimeout(200);
     expect(await page.evaluate(() => window.getSelection()?.toString())).toContain('Rate limiting');
-    // The precondition this test exists for: the drag was ignored, so the
-    // committed selection is still the first passage. Without asserting it, a
-    // lock that had not landed yet would make this test pass for no reason.
+    // The precondition this test exists for: the committed selection is still
+    // the first passage. Without asserting it, a range that had been committed
+    // would make this test pass for no reason.
     expect(await page.locator('mark.selection-highlight').first().textContent()).toContain(
       'valid credentials',
     );
@@ -493,12 +500,16 @@ test.describe('Context menu on a text selection', () => {
     await page.mouse.click(box.x + box.w / 2, box.y, { button: 'right' });
     await page.waitForTimeout(300);
 
-    // The menu acts on the passage under the pointer, not on the older
-    // committed one: Comment takes the live text as its anchor.
+    // The menu acts on the passage under the pointer, never on the older
+    // committed one. The press closes the empty composer first (a press away
+    // from its selection dismisses it), which drops the scripted range, so the
+    // right-click selects the word under the pointer and Comment anchors there.
     await expect(page.locator('.context-menu-enter')).toHaveCount(1);
     await page.getByText('Comment', { exact: true }).click();
     await expect(page.getByPlaceholder('Add your comment...')).toBeVisible();
-    await expect(page.locator('mark.selection-highlight').first()).toContainText('Rate limiting');
+    const mark = page.locator('mark.selection-highlight').first();
+    await expect(mark).toContainText('limiting');
+    await expect(mark).not.toContainText('valid credentials');
   });
 
   test('a drag released in the empty area below the text still commits', async ({ page }) => {
@@ -549,8 +560,9 @@ test.describe('Context menu on a text selection', () => {
   test('Copy as Markdown hands back the document source for a whole block', async ({
     page,
     context,
+    browserName,
   }) => {
-    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await grantClipboard(context, browserName);
     await openFixture(page);
     // A whole paragraph: the boundaries line up with a block, so this is the
     // file's own bytes rather than a reconstruction.
@@ -579,8 +591,9 @@ test.describe('Context menu on a text selection', () => {
   test('Copy in the selection menu puts the selected text on the clipboard', async ({
     page,
     context,
+    browserName,
   }) => {
-    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await grantClipboard(context, browserName);
     await openFixture(page);
     const menu = await openSelectionMenu(page, 'valid credentials');
     await menu.getByText('Copy', { exact: true }).click();
@@ -601,7 +614,7 @@ test.describe('Context menu on tab', () => {
     }
     await page.waitForTimeout(300);
 
-    const tab = page.locator('.h-11 button', { hasText: 'test-doc.md' }).first();
+    const tab = page.locator('[data-doc-strip] button', { hasText: 'test-doc.md' }).first();
     await expect(tab).toBeVisible();
     await tab.click({ button: 'right' });
 
@@ -623,7 +636,7 @@ test.describe('Context menu on tab', () => {
     }
     await page.waitForTimeout(300);
 
-    const tab = page.locator('.h-11 button', { hasText: 'test-doc.md' }).first();
+    const tab = page.locator('[data-doc-strip] button', { hasText: 'test-doc.md' }).first();
     await tab.click({ button: 'right' });
 
     const menu = page.locator('.context-menu-enter');
@@ -649,15 +662,19 @@ test.describe('Context menu on tab', () => {
     }
     await page.waitForTimeout(300);
 
-    const tab1 = page.locator('.h-11 button', { hasText: 'test-doc.md' }).first();
+    const tab1 = page.locator('[data-doc-strip] button', { hasText: 'test-doc.md' }).first();
     await tab1.click({ button: 'right' });
 
     const menu = page.locator('.context-menu-enter');
     await expect(menu).toBeVisible();
     await menu.getByText('Close Others').click();
 
-    await expect(page.locator('.h-11 button', { hasText: 'test-doc-2.md' })).not.toBeVisible();
-    await expect(page.locator('.h-11 button', { hasText: 'test-doc.md' }).first()).toBeVisible();
+    await expect(
+      page.locator('[data-doc-strip] button', { hasText: 'test-doc-2.md' }),
+    ).not.toBeVisible();
+    await expect(
+      page.locator('[data-doc-strip] button', { hasText: 'test-doc.md' }).first(),
+    ).toBeVisible();
   });
 });
 

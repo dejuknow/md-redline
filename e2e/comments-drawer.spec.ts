@@ -6,6 +6,7 @@ import { TEST_DOC_BASELINE } from './helpers/fixture-baselines';
 import { resetTestAppState } from './helpers/test-state';
 import { addComment, commentsDrawer, openCommentsDrawer } from './helpers/comments';
 import { withMod } from './helpers/shortcuts';
+import { switchView } from './helpers/strip';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const TEMP_FIXTURE_DIR = resolve(__dirname, '..', 'node_modules', '.md-redline-e2e');
@@ -49,7 +50,7 @@ async function openFixture(page: Page) {
 }
 
 async function switchToRaw(page: Page) {
-  await page.locator('button[title="View raw markdown"]').click();
+  await switchView(page, 'raw');
   await expect(page.locator('.raw-view-table')).toBeVisible();
 }
 

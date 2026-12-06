@@ -89,6 +89,34 @@ describe('selectAgentAsks', () => {
     expect(result.map((c) => c.id)).toEqual(['ask_1']);
   });
 
+  it('includes a follow-up asked on an existing thread: its last reply is the agent question', () => {
+    const reply = (id: string, author: string, agent?: boolean) => ({
+      id,
+      text: id,
+      author,
+      timestamp: '2026-11-20T00:00:00.000Z',
+      ...(agent === undefined ? {} : { agent }),
+    });
+    const thread = (id: string, replies: NonNullable<MdComment['replies']>) =>
+      mk({
+        id,
+        author: 'Claude',
+        agentInitiated: true,
+        expectsReply: true,
+        sessionId: 'rev_a',
+        replies,
+      });
+    const comments = [
+      thread('follow_up', [reply('Discuss: why?', 'Dennis', false), reply('q', 'Claude', true)]),
+      // Only the agent stamp marks the agent's reply; unstamped reads as a person's.
+      thread('unstamped', [reply('Discuss', 'Dennis'), reply('q', 'Claude')]),
+      // The reader answered after the question: no longer waiting.
+      thread('answered', [reply('q', 'Claude', true), reply('a', 'Dennis', false)]),
+      thread('answered_unstamped', [reply('q', 'Claude'), reply('a', 'Dennis')]),
+    ];
+    expect(selectAgentAsks(comments, 'rev_a').map((c) => c.id)).toEqual(['follow_up']);
+  });
+
   it('returns empty when sessionId is null', () => {
     const comments = [
       mk({ id: 'c2', agentInitiated: true, expectsReply: true, sessionId: 'rev_a' }),

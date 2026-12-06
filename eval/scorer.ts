@@ -1,5 +1,5 @@
 import { parseComments, detectMissingAnchors } from '../src/lib/comment-parser.js';
-import { getEffectiveStatus } from '../src/types.js';
+import { getEffectiveStatus, type CommentReply } from '../src/types.js';
 import type {
   ExpectedCriteria,
   ScoringResult,
@@ -24,6 +24,46 @@ const WEIGHTS: Record<keyof DimensionScores, number> = {
  * sets the default; a comment can override it, which is how a question inside
  * a remove-mode case expects to keep its marker.
  */
+/**
+ * Whether the output thread has a reply the input thread did not, matched by
+ * id. Every reply that survives parsing has one: the parser drops a reply
+ * without an id, text and author.
+ */
+function addedReply(
+  before: readonly CommentReply[] | undefined,
+  after: readonly CommentReply[] | undefined,
+): boolean {
+  const seen = new Set((before ?? []).map((r) => r.id));
+  return (after ?? []).some((r) => !seen.has(r.id));
+}
+
+/** Marker JSON by comment id, as the file spells it (nothing the parser adds). */
+function rawMarkersById(raw: string): Map<string, unknown> {
+  const byId = new Map<string, unknown>();
+  for (const m of raw.matchAll(new RegExp(COMMENT_MARKER_RE))) {
+    try {
+      const data = JSON.parse(m[1]);
+      if (data && typeof data.id === 'string') byId.set(data.id, data);
+    } catch {
+      // A malformed marker is scored by the integrity dimension.
+    }
+  }
+  return byId;
+}
+
+/** JSON with object keys sorted, so key order never decides equality. */
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (value && typeof value === 'object') {
+    const obj = value as Record<string, unknown>;
+    return `{${Object.keys(obj)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${canonicalJson(obj[k])}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
 function dispositionFor(exp: CommentExpectation, markerMode: MarkerMode): MarkerDisposition {
   return exp.expectedMarker ?? (markerMode === 'remove' ? 'removed' : 'resolved');
 }
@@ -40,6 +80,7 @@ export function score(
   const outputParsed = parseComments(outputRaw);
 
   const outputById = new Map(outputParsed.comments.map((c) => [c.id, c]));
+  const inputById = new Map(inputParsed.comments.map((c) => [c.id, c]));
 
   // --- 1. Parsing: Were comment markers handled correctly? ---
   // After addressing, agents should DELETE markers. Score based on whether
@@ -76,7 +117,10 @@ export function score(
         details.push(`parsing: ${exp.id} — marker was deleted but should have been ${disposition}`);
         continue;
       }
-      const hasReply = (survivor.replies?.length ?? 0) > 0;
+      // Only a reply the agent added counts (#104). A fixture can seed a
+      // thread in input.md (20 does), and the output carries those replies
+      // too, so "has a reply" alone credited an agent that wrote nothing.
+      const hasReply = addedReply(inputById.get(exp.id)?.replies, survivor.replies);
       if (disposition === 'answered') {
         // A question. The reply IS the answer, so the marker has to survive
         // carrying it; no status is required, since both modes leave a
@@ -100,10 +144,43 @@ export function score(
         details.push(`parsing: ${exp.id} — marker preserved but ${missing}`);
       }
     }
-    parsingScore = actionable.length > 0 ? correct / actionable.length : 1.0;
-    details.push(
-      `parsing: ${correct}/${actionable.length} markers correctly handled (${markerMode})`,
+    // Skipped comments that must come through untouched count here too: a
+    // marker deleted, replied to or resolved when it should have been left
+    // alone is a marker handled wrongly.
+    const untouched = expected.comments.filter(
+      (c) => c.expectedAction === 'skip' && c.leaveUntouched,
     );
+    const rawInputMarkers = rawMarkersById(inputRaw);
+    const rawOutputMarkers = rawMarkersById(outputRaw);
+    for (const exp of untouched) {
+      const before = inputById.get(exp.id);
+      const after = outputById.get(exp.id);
+      if (!after) {
+        details.push(`parsing: ${exp.id} — marker should have been left alone but was deleted`);
+        continue;
+      }
+      const sameStatus = !before || getEffectiveStatus(before) === getEffectiveStatus(after);
+      const sameReplies = (before?.replies?.length ?? 0) === (after.replies?.length ?? 0);
+      const sameMarker =
+        !exp.markerUnchanged ||
+        canonicalJson(rawInputMarkers.get(exp.id)) === canonicalJson(rawOutputMarkers.get(exp.id));
+      if (sameStatus && sameReplies && sameMarker) {
+        correct++;
+        details.push(`parsing: ${exp.id} — marker left alone`);
+      } else {
+        const changed = [
+          !sameStatus && 'status changed',
+          !sameReplies && 'replies changed',
+          !sameMarker && 'marker JSON changed',
+        ]
+          .filter(Boolean)
+          .join(', ');
+        details.push(`parsing: ${exp.id} — marker should have been left alone but ${changed}`);
+      }
+    }
+    const handled = actionable.length + untouched.length;
+    parsingScore = handled > 0 ? correct / handled : 1.0;
+    details.push(`parsing: ${correct}/${handled} markers correctly handled (${markerMode})`);
   }
 
   // --- 2. Execution: Did content changes address the feedback? ---

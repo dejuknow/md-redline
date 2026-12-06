@@ -46,7 +46,9 @@ export function useCommentTicks(
     if (measureAnchors && page) {
       // Page-relative tops become scroll-content-relative, like the DOM measure.
       const pageOffset =
-        page.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop;
+        page.getBoundingClientRect().top -
+        container.getBoundingClientRect().top +
+        container.scrollTop;
       anchorTops = new Map();
       for (const [id, top] of measureAnchors()) anchorTops.set(id, top + pageOffset);
     } else {

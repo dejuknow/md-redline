@@ -4,6 +4,9 @@ import {
   type MdComment,
   type ParseResult,
   type CommentReply,
+  type DecisionSpec,
+  type DecidedRecord,
+  type Verdict,
 } from '../types';
 import { randomId } from './random-id';
 import { unified } from 'unified';
@@ -11,6 +14,8 @@ import remarkParse from 'remark-parse';
 import remarkFrontmatter from 'remark-frontmatter';
 import remarkGfm from 'remark-gfm';
 import { visit } from 'unist-util-visit';
+import { decodeNamedCharacterReference } from 'decode-named-character-reference';
+import { decodeNumericCharacterReference } from 'micromark-util-decode-numeric-character-reference';
 
 // Match <!-- @comment{...JSON...} --> — use dotall flag so JSON with
 // newlines in string values is matched correctly.
@@ -165,8 +170,8 @@ function isInsideCodeBlock(offset: number, codeBlockRanges: CodeBlockRange[]): b
 }
 
 // The renderer's own parse (src/markdown/pipeline.ts), minus the plugins that
-// cannot change where a code span is.
-const inlineCodeParser = unified()
+// cannot change where a code span or an emphasis delimiter is.
+const rendererParser = unified()
   .use(remarkParse)
   .use(remarkFrontmatter, ['yaml', 'toml'])
   .use(remarkGfm);
@@ -183,22 +188,52 @@ interface ParsedCodeBlock extends CodeBlockRange {
   target: number;
 }
 
+/** A code span as the renderer parses it. */
+interface ParsedInlineCode extends CodeBlockRange {
+  /**
+   * The span sits in a table cell, where GFM unescapes `\|` to `|` even inside
+   * code (the cell's pipes are split before the span is parsed).
+   */
+  inTable: boolean;
+}
+
 /** What placement and detection need from one parse of a text. */
 interface ParsedCode {
-  inline: CodeBlockRange[];
+  inline: ParsedInlineCode[];
   blocks: ParsedCodeBlock[];
   /** Every top-level block, from the start of its first line to its end. */
   topLevel: CodeBlockRange[];
 }
 
 const NO_CODE: ParsedCode = { inline: [], blocks: [], topLevel: [] };
+const NO_MARKS: ReadonlySet<number> = new Set();
+
+/** Everything read off one parse of a text. */
+interface ParsedText {
+  code: ParsedCode;
+  /**
+   * Offsets of syntax the renderer does not show: the delimiters of emphasis,
+   * strong emphasis and strikethrough, the characters of a thematic break,
+   * and the marker that opens a list item (with its padding and task
+   * checkbox), a blockquote or a heading. Every other `*`, `_` and `~` is text.
+   */
+  formattingMarks: ReadonlySet<number>;
+}
 
 // A few recent results, keyed by the text. A batch of agent comments inserts
 // into the same clean text over and over, and one change is parsed by several
 // callers, so the parse (tens of ms on a large spec) runs once, not per call.
 // Sized for several open tabs: the tab badges re-parse every tab on each change.
-const parsedCodeCache = new Map<string, ParsedCode>();
-const PARSED_CODE_CACHE_SIZE = 16;
+// Only document-sized texts are kept: stripping an anchor that holds a
+// backtick parses it too, and a run of those would otherwise evict the
+// documents, whose parse is the expensive one. Short texts parse in no time.
+const parsedTextCache = new Map<string, ParsedText>();
+const PARSED_TEXT_CACHE_SIZE = 16;
+/** Texts shorter than this are anchors, not documents, and are not memoized. */
+const DOCUMENT_MEMO_MIN_LENGTH = 1024;
+// The one short text parsed last. Stripping one asks for its code spans, its
+// code blocks and its emphasis in turn, and each would otherwise parse it again.
+let lastShortParse: { text: string; parsed: ParsedText } | null = null;
 
 /**
  * Code spans and code blocks, taken from the parser the renderer uses rather
@@ -213,40 +248,112 @@ const PARSED_CODE_CACHE_SIZE = 16;
  * make their markers vanish.
  *
  * Skipped when the text has nothing that could be code (no backtick, no tilde
- * fence, no run of four spaces or a tab), which is most documents.
+ * fence, no run of four spaces or a tab), which is most documents. That gate
+ * also keeps placement from snapping to the top-level blocks of a document
+ * without code, so a text parsed only for its formatting marks still reports
+ * no code here.
  */
 function getParsedCode(markdown: string): ParsedCode {
   // Any run of four spaces or a tab, not just at a line start: indented code
   // also sits after a blockquote's "> " or a list marker.
   if (!/`|~~~| {4}|\t/.test(markdown)) return NO_CODE;
-  const cached = parsedCodeCache.get(markdown);
+  return getParsedText(markdown).code;
+}
+
+/**
+ * The syntax characters the renderer does not show (#198, #200). Emphasis and
+ * strikethrough pair delimiter runs across a whole paragraph, by flanking, the
+ * rule of three, and around code spans and link labels, so a character on its
+ * own cannot say whether it is a delimiter. Only a paired one disappears from
+ * the rendered text: a glob like `hosts/*`, a stray `modify_` or a lone `~~`
+ * shows as written. A list item can also open with another list marker, a
+ * quote or a heading on the same line (`1. - step`), which the line-start
+ * branches of the scanner do not see.
+ */
+// A list marker the scanner's line-start branches do not strip: one followed
+// by a tab, a line break, or another marker, quote or heading on the same
+// line, and the `1)` form. Plain bulleted lists do not match, so a document
+// without `*`, `_` or `~` that has only those skips the parse.
+const LIST_SYNTAX_SCANNER_MISSES =
+  /^\uFEFF?[ \t>]*(?:(?:[-+]|\d{1,9}[.)])(?:\t|[ \t]*$|[ \t]+(?:[-*+>#]|\d{1,9}[.)]))|\d{1,9}\))/m;
+
+function getFormattingMarks(markdown: string): ReadonlySet<number> {
+  if (!/[*_~]/.test(markdown) && !LIST_SYNTAX_SCANNER_MISSES.test(markdown)) return NO_MARKS;
+  return getParsedText(markdown).formattingMarks;
+}
+
+function getParsedText(markdown: string): ParsedText {
+  const cached =
+    lastShortParse?.text === markdown ? lastShortParse.parsed : parsedTextCache.get(markdown);
   if (cached) return cached;
-  const parsed: ParsedCode = { inline: [], blocks: [], topLevel: [] };
+  const code: ParsedCode = { inline: [], blocks: [], topLevel: [] };
+  const formattingMarks = new Set<number>();
   // micromark drops a leading byte-order mark and counts offsets without it,
   // as src/markdown/pipeline.ts also corrects for. Nothing may be placed
   // before the mark, so a line start is never earlier than it.
   const bom = markdown.charCodeAt(0) === 0xfeff ? 1 : 0;
-  const tree = inlineCodeParser.parse(markdown);
+  // Marks the characters in [from, to) that `keep` accepts, in parser offsets.
+  const markRun = (from: number, to: number, keep: (c: string) => boolean) => {
+    for (let k = from + bom; k < to + bom; k++) {
+      if (keep(markdown[k])) formattingMarks.add(k);
+    }
+  };
+  const isEmphasisChar = (c: string) => c === '*' || c === '_';
+  const tree = rendererParser.parse(markdown);
   for (const top of tree.children) {
     const topStart = top.position?.start.offset;
     const topEnd = top.position?.end.offset;
     if (topStart === undefined || topEnd === undefined) continue;
     const lineStart = Math.max(bom, markdown.lastIndexOf('\n', topStart + bom - 1) + 1);
-    parsed.topLevel.push({ start: lineStart, end: topEnd + bom });
+    code.topLevel.push({ start: lineStart, end: topEnd + bom });
+    // Tables do not nest and the walk is pre-order, so a table is seen before
+    // every span inside it.
+    let tableEnd = -1;
     visit(top, (node) => {
       const start = node.position?.start.offset;
       const end = node.position?.end.offset;
       if (start === undefined || end === undefined) return;
-      if (node.type === 'inlineCode') parsed.inline.push({ start: start + bom, end: end + bom });
+      if (node.type === 'table') tableEnd = end;
+      if (node.type === 'inlineCode') {
+        code.inline.push({ start: start + bom, end: end + bom, inTable: start < tableEnd });
+      }
       if (node.type === 'code') {
-        parsed.blocks.push({ start: start + bom, end: end + bom, target: lineStart });
+        code.blocks.push({ start: start + bom, end: end + bom, target: lineStart });
+      }
+      if (node.type === 'thematicBreak') markRun(start, end, isEmphasisChar);
+      if (
+        (node.type === 'listItem' || node.type === 'blockquote' || node.type === 'heading') &&
+        node.children.length > 0
+      ) {
+        // The marker, its padding and a list item's task checkbox come before
+        // the first child. A line break there stays: the text is on the next line.
+        const first = node.children[0].position?.start.offset;
+        if (first !== undefined) markRun(start, first, (c) => c !== '\n');
+      }
+      if (
+        (node.type === 'emphasis' || node.type === 'strong' || node.type === 'delete') &&
+        node.children.length > 0
+      ) {
+        // The delimiters are what lies between the node's edges and its
+        // content's: one or two characters on each side.
+        const first = node.children[0].position?.start.offset;
+        const last = node.children[node.children.length - 1].position?.end.offset;
+        if (first === undefined || last === undefined) return;
+        const isDelimiter = node.type === 'delete' ? (c: string) => c === '~' : isEmphasisChar;
+        markRun(start, first, isDelimiter);
+        markRun(last, end, isDelimiter);
       }
     });
   }
-  if (parsedCodeCache.size >= PARSED_CODE_CACHE_SIZE) {
-    parsedCodeCache.delete(parsedCodeCache.keys().next().value as string);
+  const parsed: ParsedText = { code, formattingMarks };
+  if (markdown.length < DOCUMENT_MEMO_MIN_LENGTH) {
+    lastShortParse = { text: markdown, parsed };
+    return parsed;
   }
-  parsedCodeCache.set(markdown, parsed);
+  if (parsedTextCache.size >= PARSED_TEXT_CACHE_SIZE) {
+    parsedTextCache.delete(parsedTextCache.keys().next().value as string);
+  }
+  parsedTextCache.set(markdown, parsed);
   return parsed;
 }
 
@@ -270,7 +377,7 @@ function sitsBeforeMovedCode(cleanMarkdown: string, offset: number): boolean {
 }
 
 /** Inline code spans (#123); see getParsedCode. */
-function getInlineCodeRanges(markdown: string): CodeBlockRange[] {
+function getInlineCodeRanges(markdown: string): ParsedInlineCode[] {
   return getParsedCode(markdown).inline;
 }
 
@@ -464,6 +571,22 @@ export function getCommentMarkerRanges(rawMarkdown: string): { start: number; en
     start: r.rawStart,
     end: r.markerEnd,
   }));
+}
+
+/**
+ * Where a position in the raw document lands in the marker-free text that
+ * parseComments returns as `cleanMarkdown` (and that the rendered blocks'
+ * `data-src-*` spans index). A position inside a stripped marker lands where
+ * the marker was.
+ */
+export function rawToCleanOffset(rawMarkdown: string, rawOffset: number): number {
+  let shift = 0;
+  for (const region of collectCommentRegions(rawMarkdown, { warn: false })) {
+    if (rawOffset < region.rawStart) break;
+    if (rawOffset < region.stripEnd) return region.rawStart - shift;
+    shift += region.stripEnd - region.rawStart;
+  }
+  return rawOffset - shift;
 }
 
 export function transformCommentMarkers(
@@ -787,10 +910,14 @@ export function recoverAnchorAtOffset(
   const trimmed = line.trim();
   if (NON_PROSE_LINE.test(trimmed) || HTML_ENTITY.test(line)) return null;
   if (trimmed.replace(INLINE_CODE_SPAN, '').includes('|')) return null;
-  const body = line.replace(LEADING_SCAFFOLDING, '').trim();
+  const afterScaffolding = line.replace(LEADING_SCAFFOLDING, '');
+  const body = afterScaffolding.trim();
   if (!body) return null;
 
-  let candidate = stripInlineFormatting(body).plain.trim();
+  // Emphasis pairs across lines (#198), so the line alone cannot tell a `**`
+  // that closes further down from text: take the pairing from the document.
+  const bodyStart = start + line.length - afterScaffolding.length + afterScaffolding.search(/\S/);
+  let candidate = stripRangeInDocument(cleanMarkdown, bodyStart, bodyStart + body.length).trim();
   if (candidate.length > MAX_RECOVERED_ANCHOR) {
     candidate = candidate.slice(0, MAX_RECOVERED_ANCHOR);
     // Back off to a word boundary so the quote does not end mid-word. The
@@ -930,6 +1057,58 @@ export function pickBestOccurrence(
   return bestOcc;
 }
 
+/**
+ * `text` with `ranges` (sorted, non-overlapping) removed. `toText` maps an
+ * offset in the result back to `text`; an offset where a range was removed
+ * maps past it. `spans` says whether [from, to) in the result had a range
+ * removed from its inside.
+ */
+function withoutRanges(
+  text: string,
+  ranges: readonly CodeBlockRange[],
+): { text: string; toText: (off: number) => number; spans: (from: number, to: number) => boolean } {
+  let view = '';
+  let from = 0;
+  // Where each range was, in the result.
+  const at: number[] = [];
+  for (const { start, end } of ranges) {
+    view += text.slice(from, start);
+    at.push(view.length);
+    from = end;
+  }
+  view += text.slice(from);
+  const toText = (off: number): number => {
+    let added = 0;
+    ranges.forEach(({ start, end }, k) => {
+      if (at[k] <= off) added += end - start;
+    });
+    return off + added;
+  };
+  const spans = (lo: number, hi: number) => at.some((p) => p > lo && p < hi);
+  return { text: view, toText, spans };
+}
+
+/**
+ * Every place `anchor` occurs in `text`: flexible whitespace matching, so
+ * browser-collapsed newlines in sel.toString() match source newlines, and
+ * failing that a segment search for cross-element selections (newlines/tabs).
+ */
+function findAnchorOccurrences(text: string, anchor: string): { start: number; end: number }[] {
+  const found: { start: number; end: number }[] = [];
+  for (let from = 0; ; ) {
+    const fm = flexibleIndexOf(text, anchor, from);
+    if (!fm) break;
+    found.push(fm);
+    from = fm.start + 1;
+  }
+  if (found.length > 0) return found;
+  const segments = anchor
+    .split(/[\n\t]+/)
+    .map((seg) => seg.trim())
+    .filter(Boolean);
+  return segments.length > 0 ? findAllSegments(text, segments) : [];
+}
+
 export interface InsertCommentExtras {
   agentInitiated?: boolean;
   /** When true, the marker represents an mdr_ask question; the UI surfaces it
@@ -937,6 +1116,139 @@ export interface InsertCommentExtras {
    *  the marker is a fire-and-forget mdr_comment comment with no toast. */
   expectsReply?: boolean;
   sessionId?: string;
+  /** Present on mdr_critique decision markers. Stored verbatim. */
+  decision?: DecisionSpec;
+  /** Present on a sent decision that was compacted into an ordinary thread. */
+  decided?: DecidedRecord;
+  /**
+   * For a selection made in the rendered view, the source ranges of the HTML
+   * comments that view hides (findHiddenHtmlComments); see
+   * resolveAnchorOffset. Used to find the anchor, never written to the marker.
+   */
+  hiddenRanges?: readonly CodeBlockRange[];
+}
+
+/**
+ * Resolve where an anchor sits in comment-free markdown: the clean offset that
+ * insertComment uses before it relocates out of protected containers. Pure, so
+ * the UI can ask at selection time whether a selection can be placed at all.
+ * Returns null when the anchor cannot be found.
+ */
+export function resolveAnchorOffset(
+  cleanMarkdown: string,
+  anchor: string,
+  opts: {
+    contextBefore?: string;
+    contextAfter?: string;
+    hintOffset?: number;
+    /**
+     * Source ranges, sorted, of the HTML comments the rendered view hides,
+     * for a selection made there (findHiddenHtmlComments in the render
+     * pipeline). Callers without a rendered selection omit it.
+     */
+    hiddenRanges?: readonly CodeBlockRange[];
+  } = {},
+): number | null {
+  const { contextBefore, contextAfter, hintOffset, hiddenRanges = [] } = opts;
+  let insertionCleanOffset: number | null = null;
+
+  // When hintOffset is provided (from DOM selection), search in plain-text space
+  // first. This is the same coordinate space as hintOffset and sees through
+  // markdown formatting, so it correctly handles duplicates where one occurrence
+  // is formatted (e.g. **foo**) and another is not (foo).
+  if (hintOffset !== undefined) {
+    const { plain, toCleanOffset, toPlainOffset } = stripInlineFormatting(cleanMarkdown);
+
+    // A selection made in the rendered view has none of the text of the HTML
+    // comments it hides, and neither does its context, while `plain` keeps
+    // them. Next to the selected occurrence, a hidden comment broke the
+    // context match at its first character and a later occurrence followed
+    // by the same words won (#206). So the anchor is found and ranked in
+    // `plain` without them.
+    // Ranges out of order or overlapping cannot be removed cleanly; the
+    // search then reads `plain` whole, as it did before.
+    const usable = hiddenRanges.every(
+      (r, k) => r.start < r.end && (k === 0 || hiddenRanges[k - 1].end <= r.start),
+    );
+    const asRendered =
+      hiddenRanges.length > 0 && usable
+        ? withoutRanges(
+            plain,
+            hiddenRanges.map((r) => ({ start: toPlainOffset(r.start), end: toPlainOffset(r.end) })),
+          )
+        : null;
+    const text = asRendered ? asRendered.text : plain;
+
+    const occs = findAnchorOccurrences(text, anchor);
+    if (occs.length > 0) {
+      const starts = occs.map((o) => o.start);
+      const best =
+        starts.length === 1
+          ? starts[0]
+          : pickBestOccurrence(text, starts, anchor, hintOffset, contextBefore, contextAfter);
+      if (asRendered) {
+        const { start, end } = occs[starts.indexOf(best)];
+        // The reader selected text that runs across a hidden comment, which
+        // has no unbroken source to anchor to. Every fallback below would put
+        // the comment beside another occurrence, so it cannot take one.
+        if (asRendered.spans(start, end)) return null;
+        insertionCleanOffset = toCleanOffset(asRendered.toText(start));
+      } else {
+        insertionCleanOffset = toCleanOffset(best);
+      }
+    }
+  }
+
+  // Fallback when no hintOffset: use exact match in clean markdown (first occurrence)
+  if (insertionCleanOffset === null) {
+    const cleanIdx = cleanMarkdown.indexOf(anchor);
+    if (cleanIdx !== -1) {
+      insertionCleanOffset = cleanIdx;
+    }
+  }
+
+  // Fallback: cross-element selections with newlines/tabs, via segment search
+  if (insertionCleanOffset === null) {
+    const segments = anchor
+      .split(/[\n\t]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (segments.length > 0) {
+      const segResult = findSegments(cleanMarkdown, segments);
+      if (segResult !== null) {
+        insertionCleanOffset = segResult.start;
+      }
+
+      // If that fails, try in formatting-stripped text and map back
+      if (insertionCleanOffset === null) {
+        // Every segment must resolve, in order, not just the first: a selection
+        // whose later lines are missing from the document is not placeable.
+        const { plain, toCleanOffset } = stripInlineFormatting(cleanMarkdown);
+        const sr = findSegments(plain, segments);
+        if (sr !== null) {
+          insertionCleanOffset = toCleanOffset(sr.start);
+        }
+      }
+    }
+  }
+
+  return insertionCleanOffset;
+}
+
+/** True when a selection can be placed in cleanMarkdown (see resolveAnchorOffset). */
+export function canPlaceAnchor(
+  cleanMarkdown: string,
+  sel: { text: string; contextBefore?: string; contextAfter?: string; offset?: number },
+  hiddenRanges?: readonly CodeBlockRange[],
+): boolean {
+  return (
+    resolveAnchorOffset(cleanMarkdown, sel.text, {
+      contextBefore: sel.contextBefore,
+      contextAfter: sel.contextAfter,
+      hintOffset: sel.offset,
+      hiddenRanges,
+    }) !== null
+  );
 }
 
 export function insertComment(
@@ -961,84 +1273,20 @@ export function insertComment(
     ...(extras?.agentInitiated ? { agentInitiated: true } : {}),
     ...(extras?.expectsReply ? { expectsReply: true } : {}),
     ...(extras?.sessionId ? { sessionId: extras.sessionId } : {}),
+    ...(extras?.decision ? { decision: extras.decision } : {}),
+    ...(extras?.decided ? { decided: extras.decided } : {}),
   };
 
   // Find the anchor text in the CLEAN markdown (no comment markers),
   // then map the position back to the raw markdown.
   const { cleanMarkdown, cleanToRawOffset } = parseComments(rawMarkdown);
 
-  let insertionCleanOffset: number | null = null;
-
-  // When hintOffset is provided (from DOM selection), search in plain-text space
-  // first. This is the same coordinate space as hintOffset and sees through
-  // markdown formatting, so it correctly handles duplicates where one occurrence
-  // is formatted (e.g. **foo**) and another is not (foo).
-  if (hintOffset !== undefined) {
-    const { plain, toCleanOffset } = stripInlineFormatting(cleanMarkdown);
-
-    // Direct search for anchor in plain text (flexible whitespace matching
-    // so browser-collapsed newlines in sel.toString() match source newlines)
-    const plainOccs: number[] = [];
-    let pSearch = 0;
-    while (true) {
-      const fm = flexibleIndexOf(plain, anchor, pSearch);
-      if (!fm) break;
-      plainOccs.push(fm.start);
-      pSearch = fm.start + 1;
-    }
-
-    // Also try segment-based search for cross-element selections (newlines/tabs)
-    if (plainOccs.length === 0) {
-      const segments = anchor
-        .split(/[\n\t]+/)
-        .map((s) => s.trim())
-        .filter(Boolean);
-      if (segments.length > 0) {
-        for (const r of findAllSegments(plain, segments)) {
-          plainOccs.push(r.start);
-        }
-      }
-    }
-
-    if (plainOccs.length > 0) {
-      const best =
-        plainOccs.length === 1
-          ? plainOccs[0]
-          : pickBestOccurrence(plain, plainOccs, anchor, hintOffset, contextBefore, contextAfter);
-      insertionCleanOffset = toCleanOffset(best);
-    }
-  }
-
-  // Fallback when no hintOffset: use exact match in clean markdown (first occurrence)
-  if (insertionCleanOffset === null) {
-    const cleanIdx = cleanMarkdown.indexOf(anchor);
-    if (cleanIdx !== -1) {
-      insertionCleanOffset = cleanIdx;
-    }
-  }
-
-  // Fallback: cross-element selections with newlines/tabs — segment-based search
-  if (insertionCleanOffset === null) {
-    const segments = anchor
-      .split(/[\n\t]+/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    if (segments.length > 0) {
-      const segResult = findSegments(cleanMarkdown, segments);
-      if (segResult !== null) {
-        insertionCleanOffset = segResult.start;
-      }
-
-      // If that fails, try in formatting-stripped text and map back
-      if (insertionCleanOffset === null) {
-        const { plain, toCleanOffset } = stripInlineFormatting(cleanMarkdown);
-        const fm = flexibleIndexOf(plain, segments[0]);
-        if (fm) {
-          insertionCleanOffset = toCleanOffset(fm.start);
-        }
-      }
-    }
-  }
+  let insertionCleanOffset = resolveAnchorOffset(cleanMarkdown, anchor, {
+    contextBefore,
+    contextAfter,
+    hintOffset,
+    hiddenRanges: extras?.hiddenRanges,
+  });
 
   if (insertionCleanOffset === null) return rawMarkdown;
 
@@ -1357,6 +1605,8 @@ export function moveComment(
       agentInitiated: existing.agentInitiated,
       expectsReply: existing.expectsReply,
       sessionId: existing.sessionId,
+      decision: existing.decision,
+      decided: existing.decided,
     },
   );
 
@@ -1406,7 +1656,8 @@ export function addReply(
     found = true;
     const existingReplies = comment.replies ?? [];
     const next = { ...comment, replies: [...existingReplies, reply] };
-    if (next.expectsReply) delete next.expectsReply;
+    // A decision stays pending until its deck is sent, whoever replies.
+    if (next.expectsReply && !next.decision) delete next.expectsReply;
     return { type: 'replace', comment: next };
   });
   return found ? result : rawMarkdown;
@@ -1433,10 +1684,101 @@ export function appendReply(
     found = true;
     const existingReplies = comment.replies ?? [];
     const next = { ...comment, replies: [...existingReplies, reply] };
-    if (next.expectsReply) delete next.expectsReply;
+    // A decision stays pending until its deck is sent, whoever replies.
+    if (next.expectsReply && !next.decision) delete next.expectsReply;
     return { type: 'replace', comment: next };
   });
   return found ? result : content;
+}
+
+function sameVerdict(a: Verdict | undefined, b: Verdict): boolean {
+  if (!a) return false;
+  if ('option' in a || 'option' in b) {
+    return 'option' in a && 'option' in b && a.option === b.option && a.label === b.label;
+  }
+  if ('discuss' in a || 'discuss' in b) return 'discuss' in a && 'discuss' in b;
+  return 'own' in a && 'own' in b;
+}
+
+/**
+ * Record the user's verdict on a decision marker. The verdict lives on one
+ * reply (the one carrying `verdict`); choosing again replaces that reply so a
+ * marker never holds two verdicts. A hand-edited marker can arrive with more
+ * than one, so the LAST one is the slot that gets replaced: that is the one
+ * `decisionVerdict` reads, and writing to any other would leave the file
+ * saying one thing and the deck showing another. Unlike addReply/appendReply
+ * this does NOT clear `expectsReply`: a deck stays pending until the user
+ * sends it. A changed answer with replies after it moves below them; an
+ * unchanged one is a no-op. Returns the input unchanged when the comment is
+ * not found.
+ */
+export function setVerdict(
+  rawMarkdown: string,
+  commentId: string,
+  verdict: Verdict,
+  note: string,
+  author: string = 'User',
+): string {
+  let found = false;
+  const result = transformCommentMarkers(rawMarkdown, (comment) => {
+    if (comment?.id !== commentId) return { type: 'keep' };
+    found = true;
+    const existing = comment.replies ?? [];
+    let slot = -1;
+    for (let i = existing.length - 1; i >= 0; i--) {
+      if (existing[i].verdict !== undefined) {
+        slot = i;
+        break;
+      }
+    }
+    // Callers re-commit the note on blur, so an unchanged answer must not
+    // move or re-timestamp anything.
+    if (slot >= 0 && existing[slot].text === note && sameVerdict(existing[slot].verdict, verdict)) {
+      return { type: 'keep' };
+    }
+    const reply: CommentReply = {
+      id: slot >= 0 ? existing[slot].id : randomId(),
+      text: note,
+      author,
+      timestamp: new Date().toISOString(),
+      // The reader's own answer, written from mdr's UI, same as addReply.
+      agent: false,
+      verdict,
+    };
+    // A changed answer with replies after it moves to the end, so a Discuss
+    // question reads as unanswered again until the agent replies.
+    const replies =
+      slot < 0
+        ? [...existing, reply]
+        : slot < existing.length - 1
+          ? [...existing.filter((_, i) => i !== slot), reply]
+          : existing.map((r, i) => (i === slot ? reply : r));
+    return { type: 'replace', comment: { ...comment, replies } };
+  });
+  return found ? result : rawMarkdown;
+}
+
+/**
+ * Take back the user's answer to a decision: drop every reply that carries a
+ * `verdict`, not only the last. A hand-edited marker can hold more than one,
+ * and removing only the last would surface the one before it as the answer.
+ * Other replies, `expectsReply` and the decision itself are kept, so the card
+ * stays pending and unanswered. Returns the input unchanged when the comment
+ * is not found or has no verdict.
+ */
+export function clearVerdict(rawMarkdown: string, commentId: string): string {
+  let changed = false;
+  const result = transformCommentMarkers(rawMarkdown, (comment) => {
+    if (comment?.id !== commentId) return { type: 'keep' };
+    const existing = comment.replies ?? [];
+    const replies = existing.filter((r) => r.verdict === undefined);
+    if (replies.length === existing.length) return { type: 'keep' };
+    changed = true;
+    const next: MdComment = { ...comment, replies };
+    if (replies.length === 0) delete next.replies;
+    return { type: 'replace', comment: next };
+  });
+  return changed ? result : rawMarkdown;
 }
 
 export function editReply(
@@ -1644,16 +1986,176 @@ function findAllSegments(text: string, segments: string[]): { start: number; end
   return results;
 }
 
+// A character reference as micromark reads one: a case-sensitive named
+// reference, 1 to 7 decimal digits, or 1 to 6 hex digits, always with the `;`.
+const CHARACTER_REFERENCE_RE =
+  /^&(?:#[xX]([0-9a-fA-F]{1,6});|#([0-9]{1,7});|([A-Za-z][A-Za-z0-9]{0,31});)/;
+
+/**
+ * Decode the character reference starting at `at` (which holds `&`), using the
+ * renderer's own decoders so validation cannot drift from it. Returns null when
+ * the text there is not a reference the renderer would decode.
+ */
+function decodeCharacterReferenceAt(md: string, at: number): { text: string; end: number } | null {
+  const m = CHARACTER_REFERENCE_RE.exec(md.slice(at, at + 40));
+  if (!m) return null;
+  let text: string | false;
+  if (m[1] !== undefined) text = decodeNumericCharacterReference(m[1], 16);
+  else if (m[2] !== undefined) text = decodeNumericCharacterReference(m[2], 10);
+  else text = decodeNamedCharacterReference(m[3]);
+  if (text === false) return null;
+  return { text, end: at + m[0].length };
+}
+
+/**
+ * End of the GFM bare autolink (`http://`, `https://`, `www.`) starting at
+ * `at`, or -1 when none starts there. The renderer keeps a link's source
+ * spelling, so references inside it are not decoded. Deliberately simple: the
+ * run ends at whitespace or `<`, minus the trailing punctuation, unbalanced
+ * `)` and entity-like `&name;` that GFM leaves out of the link.
+ */
+function bareAutolinkEnd(md: string, at: number): number {
+  const prev = at > 0 ? md[at - 1] : ' ';
+  const head = md.slice(at, at + 8).toLowerCase();
+  const www = head.startsWith('www.');
+  let bodyStart: number;
+  if (head.startsWith('https://')) bodyStart = at + 8;
+  else if (head.startsWith('http://')) bodyStart = at + 7;
+  else if (www) bodyStart = at + 4;
+  else return -1;
+  // GFM's boundary rules: a protocol link may follow anything but an ASCII
+  // letter, a `www.` link only whitespace or one of `(*_~[]`. An unescaped `[`
+  // right before opens a link label, and the renderer finds no literal
+  // autolinks after an unclosed label, so it is never a boundary.
+  if (prev === '[' && md[at - 2] !== '\\') return -1;
+  if (www ? !/[\s(*_~[\]]/.test(prev) : /[A-Za-z]/.test(prev)) return -1;
+  // A scheme with no domain after it is not a link.
+  if (!www && !/[A-Za-z0-9]/.test(md[bodyStart] ?? '')) return -1;
+  let end = bodyStart;
+  while (end < md.length && !/[\s<]/.test(md[end])) end++;
+  for (;;) {
+    const run = md.slice(at, end);
+    const entity = /&[A-Za-z0-9]+;$/.exec(run);
+    if (/[?!.,:*_~]$/.test(run)) end--;
+    else if (entity) end -= entity[0].length;
+    else if (
+      run.endsWith(')') &&
+      (run.match(/\)/g) ?? []).length > (run.match(/\(/g) ?? []).length
+    ) {
+      end--;
+    } else break;
+  }
+  return end;
+}
+
+/**
+ * Where a heading's text starts when an ATX heading marker begins at `pos`:
+ * one to six `#` followed by a space, a tab or the end of the line, plus that
+ * one space or tab. -1 when the hashes are prose, as in `#124` or `#######`.
+ */
+function headingTextStart(md: string, pos: number): number {
+  let end = pos;
+  while (end < md.length && md[end] === '#') end++;
+  const hashes = end - pos;
+  if (hashes < 1 || hashes > 6) return -1;
+  if (end === md.length || md[end] === '\n') return end;
+  if (md[end] === ' ' || md[end] === '\t') return end + 1;
+  return -1;
+}
+
 /**
  * Strip inline markdown formatting (**, *, __, `, ~~) and block-level markers
  * (# headings, - lists, 1. lists) to produce plain text that matches rendered output.
+ * Character references in prose (`&amp;`, `&#39;`) are decoded the way the
+ * renderer decodes them; each unit they emit maps back to the reference's `&`.
  * Returns a position map to convert plain-text offsets back to clean-markdown offsets.
  */
-export function stripInlineFormatting(md: string): {
+export function stripInlineFormatting(md: string): StrippedText {
+  if (md.length < DOCUMENT_MEMO_MIN_LENGTH) return computeStrippedText(md);
+  const cached = strippedTextMemo.get(md);
+  if (cached) {
+    // Most recently used goes last, so the oldest is evicted first.
+    strippedTextMemo.delete(md);
+    strippedTextMemo.set(md, cached);
+    return cached;
+  }
+  const stripped = computeStrippedText(md);
+  if (strippedTextMemo.size >= STRIPPED_TEXT_MEMO_SIZE) {
+    strippedTextMemo.delete(strippedTextMemo.keys().next().value as string);
+  }
+  strippedTextMemo.set(md, stripped);
+  return stripped;
+}
+
+/** Plain text that matches rendered output, with maps to and from the source. */
+export interface StrippedText {
   plain: string;
   toCleanOffset: (off: number) => number;
   toPlainOffset: (cleanOff: number) => number;
-} {
+}
+
+// Every selection is checked for placement against the whole document, and
+// detection, the viewer and the diagram view each strip the same text again.
+// The result is never mutated, so callers share one per document. Kept to a
+// few entries: each holds a source map as long as the document.
+const strippedTextMemo = new Map<string, StrippedText>();
+const STRIPPED_TEXT_MEMO_SIZE = 4;
+
+/**
+ * The per-character guess at an emphasis delimiter: any `*` or `_` that is not
+ * between two spaces, or an `_` between two word characters. It cannot know
+ * whether the character pairs, so it drops literal ones too (`hosts/*`); it
+ * is only used for a quote that may stop partway through emphasis, where the
+ * pairing the renderer saw is not in the text at all.
+ */
+function looksLikeEmphasisMark(md: string, i: number): boolean {
+  const prev = i > 0 ? md[i - 1] : ' ';
+  const next = i < md.length - 1 ? md[i + 1] : ' ';
+  const spaceFlanked = /\s/.test(prev) && /\s/.test(next);
+  const intraWordUnderscore = md[i] === '_' && /\w/.test(prev) && /\w/.test(next);
+  return !spaceFlanked && !intraWordUnderscore;
+}
+
+/**
+ * The plain readings of an anchor that may quote markdown, as an agent copying
+ * raw source writes them, for matching against a document's plain text. The
+ * first is how the renderer shows the anchor; the second drops every `*`, `_`
+ * and `~~` that looks like formatting, for a quote that starts or stops inside
+ * emphasis or strikethrough (`**Status: draft`), which no parse of the quote
+ * alone can pair.
+ * Either may equal the anchor itself.
+ */
+export function stripAnchorFormatting(anchor: string): string[] {
+  const rendered = stripInlineFormatting(anchor).plain;
+  if (!/[*_~]/.test(anchor)) return [rendered];
+  const guessed = computeStrippedText(anchor, 'guess').plain;
+  return guessed === rendered ? [rendered] : [rendered, guessed];
+}
+
+/**
+ * Plain text of the source range [from, to) of a document, stripped on its own
+ * but with the emphasis pairing the renderer found in the whole document: a
+ * `**` that closes on a later line is still a delimiter.
+ */
+function stripRangeInDocument(cleanMarkdown: string, from: number, to: number): string {
+  const marks = new Set<number>();
+  for (const m of getFormattingMarks(cleanMarkdown)) {
+    if (m >= from && m < to) marks.add(m - from);
+  }
+  return computeStrippedText(cleanMarkdown.slice(from, to), marks).plain;
+}
+
+/**
+ * Which syntax characters the renderer hides: `'parse'` reads them off the
+ * renderer's parse (see ParsedText.formattingMarks), `'guess'` judges each
+ * `*`, `_` and `~~` on its own (looksLikeEmphasisMark), and a set gives the
+ * hidden offsets outright, in the same terms as the parse.
+ */
+type EmphasisMarks = 'parse' | 'guess' | ReadonlySet<number>;
+
+function computeStrippedText(md: string, emphasis: EmphasisMarks = 'parse'): StrippedText {
+  const formattingMarks =
+    emphasis === 'parse' ? getFormattingMarks(md) : emphasis === 'guess' ? null : emphasis;
   const map: number[] = [];
   let plain = '';
   let i = 0;
@@ -1678,6 +2180,34 @@ export function stripInlineFormatting(md: string): {
     refLabels.add(normalizeRefLabel(m[1]));
   }
 
+  const codeSpans = new Map<number, ParsedInlineCode>();
+  for (const r of getInlineCodeRanges(md)) codeSpans.set(r.start, r);
+
+  // Character references decode in prose only. Frontmatter and HTML comment
+  // bodies are shown literally, so references there stay as written. The
+  // comment ranges use the exclusions insertComment uses, so a `<!--` inside
+  // code or frontmatter is not taken for a comment running to the end.
+  const literalRanges: CodeBlockRange[] = [];
+  const hasReferences = md.includes('&');
+  if (hasReferences) {
+    const frontmatter = getFrontmatterRange(md);
+    const nonHtmlRegions = [
+      ...getCodeBlockRanges(md),
+      ...getParsedCode(md).blocks,
+      ...(frontmatter ? [frontmatter] : []),
+      ...getInlineCodeRanges(md),
+    ];
+    if (frontmatter) literalRanges.push(frontmatter);
+    // Code blocks the fence branch below never sees, because they don't start
+    // at a raw line start: nested in a blockquote or a list item.
+    literalRanges.push(...getParsedCode(md).blocks);
+    literalRanges.push(...getHtmlCommentRanges(md, nonHtmlRegions));
+  }
+  // Source end of each decoded reference, keyed by its `&`, for toPlainOffset.
+  const referenceEnds = new Map<number, number>();
+  // References before this offset sit inside a bare autolink and stay literal.
+  let autolinkEnd = -1;
+
   while (i < len) {
     // Handle pending link URL skip: we reached ], jump past ](url)
     if (pendingLinkSkipAt !== -1 && i >= pendingLinkSkipAt) {
@@ -1699,11 +2229,74 @@ export function stripInlineFormatting(md: string): {
         continue;
       }
       if (/[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]/.test(nx)) {
-        map.push(i + 1);
+        // Map the character to its backslash: a marker placed at the
+        // character's own offset would land between the backslash and what it
+        // escapes, turning the escape into a literal backslash.
+        map.push(i);
         plain += nx;
         i += 2;
         continue;
       }
+    }
+
+    // Inline code spans: the rendered text is the content verbatim, so
+    // emphasis, escapes and links inside it must not be interpreted. The range
+    // comes from the same parser the renderer uses and includes the backtick
+    // delimiters; stray backticks outside any range fall through to the
+    // "backticks are formatting" branch below.
+    const codeSpan = codeSpans.get(i);
+    if (codeSpan !== undefined) {
+      const codeSpanEnd = codeSpan.end;
+      let open = i;
+      while (open < codeSpanEnd && md[open] === '`') open++;
+      const delimLen = open - i;
+      let from = open;
+      let to = codeSpanEnd - delimLen;
+      // CommonMark: when the content both starts and ends with a space (or
+      // line ending) and is not all spaces, one of each is padding.
+      const isPad = (c: string) => c === ' ' || c === '\n';
+      if (
+        to - from >= 2 &&
+        isPad(md[from]) &&
+        isPad(md[to - 1]) &&
+        md.slice(from, to).trim() !== ''
+      ) {
+        from++;
+        to--;
+      }
+      for (let k = from; k < to; k++) {
+        // A span inside a blockquote continues on lines that start with the
+        // quote prefix, which is container syntax, not code content.
+        if (k > from && md[k - 1] === '\n' && md[k] === '>') {
+          while (k < to && md[k] === '>') {
+            k++;
+            if (k < to && md[k] === ' ') k++;
+          }
+          if (k >= to) break;
+        }
+        // In a table cell the renderer unescapes `\|` inside code, reading
+        // escape pairs left to right, so `\\` stays as written and only the
+        // pipe loses its backslash. The pipe maps to the backslash, as the
+        // escape branch above does.
+        if (codeSpan.inTable && md[k] === '\\' && k + 1 < to) {
+          if (md[k + 1] === '|') {
+            map.push(k);
+            plain += '|';
+            k++;
+            continue;
+          }
+          if (md[k + 1] === '\\') {
+            map.push(k, k + 1);
+            plain += '\\\\';
+            k++;
+            continue;
+          }
+        }
+        map.push(k);
+        plain += md[k];
+      }
+      i = codeSpanEnd;
+      continue;
     }
 
     // Fenced code blocks: skip fence lines, keep content as-is
@@ -1975,19 +2568,20 @@ export function stripInlineFormatting(md: string): {
         if (k < len && md[k] === '.' && k + 1 < len && md[k + 1] === ' ') {
           i = k + 2;
         }
-      } else if (j < len && md[j] === '#') {
-        i = j;
-        while (i < len && md[i] === '#') i++;
-        if (i < len && md[i] === ' ') i++;
+      } else {
+        const textStart = headingTextStart(md, j);
+        if (textStart !== -1) i = textStart;
       }
       continue;
     }
 
     // Heading markers at line start
     if (atLineStart(i) && md[i] === '#') {
-      while (i < len && md[i] === '#') i++;
-      if (i < len && md[i] === ' ') i++;
-      continue;
+      const textStart = headingTextStart(md, i);
+      if (textStart !== -1) {
+        i = textStart;
+        continue;
+      }
     }
 
     // List markers at line start: - item, * item, + item, N. item.
@@ -2025,19 +2619,16 @@ export function stripInlineFormatting(md: string): {
       }
     }
 
-    // Inline formatting: * _ — skip as emphasis markers, but keep when literal:
-    //   - flanked by whitespace on both sides (e.g. " * ")
-    //   - intra-word underscores per CommonMark (e.g. field_name): _ between
-    //     alphanumerics on both sides is literal, not emphasis
-    if (md[i] === '*' || md[i] === '_') {
-      const prev = i > 0 ? md[i - 1] : ' ';
-      const next = i < len - 1 ? md[i + 1] : ' ';
-      const spaceFlanked = /\s/.test(prev) && /\s/.test(next);
-      const intraWordUnderscore = md[i] === '_' && /\w/.test(prev) && /\w/.test(next);
-      if (!spaceFlanked && !intraWordUnderscore) {
+    // Syntax the renderer hides: paired emphasis and strikethrough delimiters,
+    // and list markers the line-start branches above did not consume.
+    if (formattingMarks) {
+      if (formattingMarks.has(i)) {
         i++;
         continue;
       }
+    } else if ((md[i] === '*' || md[i] === '_') && looksLikeEmphasisMark(md, i)) {
+      i++;
+      continue;
     }
 
     // Backticks are always formatting.
@@ -2046,11 +2637,33 @@ export function stripInlineFormatting(md: string): {
       continue;
     }
 
-    // Single tildes are literal text (for example ~/docs paths); only paired
-    // tildes represent strikethrough formatting.
-    if (md[i] === '~' && md[i + 1] === '~') {
+    // Without the parse, a single tilde is taken for text (a ~/docs path) and
+    // a double one for strikethrough.
+    if (!formattingMarks && md[i] === '~' && md[i + 1] === '~') {
       i += 2;
       continue;
+    }
+
+    // A bare autolink's references stay literal. Link labels are prose to the
+    // renderer, so a URL written as a label still decodes. Without an `&` in
+    // the text there are no references, so the scan is skipped.
+    if (hasReferences && i >= autolinkEnd && pendingLinkSkipAt === -1 && /[hHwW]/.test(md[i])) {
+      const end = bareAutolinkEnd(md, i);
+      if (end !== -1) autolinkEnd = end;
+    }
+
+    // Character references: the decoded text is plain text, never reread as
+    // markdown. Every UTF-16 unit it emits maps to the `&`, so a marker for
+    // text starting there lands before the whole reference.
+    if (md[i] === '&' && i >= autolinkEnd && !isInsideCodeBlock(i, literalRanges)) {
+      const ref = decodeCharacterReferenceAt(md, i);
+      if (ref) {
+        for (let u = 0; u < ref.text.length; u++) map.push(i);
+        plain += ref.text;
+        referenceEnds.set(i, ref.end);
+        i = ref.end;
+        continue;
+      }
     }
 
     map.push(i);
@@ -2062,16 +2675,24 @@ export function stripInlineFormatting(md: string): {
     plain,
     toCleanOffset: (off: number) => (off >= map.length ? md.length : map[off]),
     toPlainOffset: (cleanOff: number) => {
-      // Binary search: find the plain index whose map entry is closest to cleanOff
+      // Lower bound: the first plain index whose source offset is >= cleanOff,
+      // or plain.length when every emitted character comes before it.
       let lo = 0;
-      let hi = map.length - 1;
-      if (hi < 0) return 0;
+      let hi = map.length;
       while (lo < hi) {
         const mid = (lo + hi) >> 1;
         if (map[mid] < cleanOff) lo = mid + 1;
         else hi = mid;
       }
-      // lo is now the first plain index where map[lo] >= cleanOff
+      // An offset inside a reference belongs to the reference's first unit.
+      if (lo > 0) {
+        const refStart = map[lo - 1];
+        const refEnd = referenceEnds.get(refStart);
+        if (refEnd !== undefined && cleanOff < refEnd) {
+          lo--;
+          while (lo > 0 && map[lo - 1] === refStart) lo--;
+        }
+      }
       return lo;
     },
   };
@@ -2286,8 +2907,8 @@ function anchorResolves(anchor: string, plain: string, mermaidText: string): boo
   // Agent-authored anchors may contain markdown markup (e.g. `**Metric**: 30%`)
   // because the agent reads raw file content. Stripping symmetrically lets
   // these anchors match the plain-text file content.
-  const { plain: anchorPlain } = stripInlineFormatting(anchor);
-  if (anchorPlain !== anchor) {
+  for (const anchorPlain of stripAnchorFormatting(anchor)) {
+    if (anchorPlain === anchor) continue;
     if (plain.includes(anchorPlain)) return true;
     const strippedParts = anchorPlain.split(/\s+/).filter(Boolean);
     if (strippedParts.length > 0 && partsAppearContiguously(plain, strippedParts)) return true;

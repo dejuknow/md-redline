@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
 
+import { createRef } from 'react';
 import { fireEvent, render, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  COMMENT_MARK_SELECTOR,
   MarkdownViewer,
+  type MarkdownViewerHandle,
   isInsideSvgTextContent,
   computeTableOverflow,
   matchTableScroll,
@@ -11,7 +14,7 @@ import {
 } from './MarkdownViewer';
 import { renderMarkdown } from '../markdown/pipeline';
 import { insertComment, parseComments } from '../lib/comment-parser';
-import { getVisibleTextOffset } from '../lib/visible-text';
+import { getVisibleTextContent, getVisibleTextOffset } from '../lib/visible-text';
 import type { MdComment } from '../types';
 
 describe('matchTableScroll', () => {
@@ -222,6 +225,54 @@ describe('wrapText return value', () => {
   });
 });
 
+describe('wrapText across inline code chips', () => {
+  // A highlight that ends or starts partway into an inline code span used to
+  // split the <code> in two. Each half kept the chip's padding, so the line
+  // reflowed under the reader as soon as the selection landed.
+  const paint = (html: string, text: string) => {
+    const container = document.createElement('div');
+    container.innerHTML = html;
+    wrapText(container, text, (mark) => {
+      mark.className = 'selection-highlight';
+    });
+    return container;
+  };
+
+  it('does not split a code chip the highlight ends inside', () => {
+    const container = paint(
+      '<p>notes (<code>slack.md</code>, <code>jira.md</code>, <code>code.md</code>)</p>',
+      'notes (slack.md, ji',
+    );
+    const codes = Array.from(container.querySelectorAll('code')).map((c) => c.textContent);
+    expect(codes).toEqual(['slack.md', 'jira.md', 'code.md']);
+    const marked = Array.from(container.querySelectorAll('mark.selection-highlight'))
+      .map((m) => m.textContent)
+      .join('');
+    expect(marked).toBe('notes (slack.md, ji');
+    expect(container.querySelector('code mark.selection-highlight')?.textContent).toBe('ji');
+  });
+
+  it('does not split a code chip the highlight starts inside', () => {
+    const container = paint('<p>see <code>jira.md</code> and more</p>', 'ra.md and');
+    const codes = Array.from(container.querySelectorAll('code')).map((c) => c.textContent);
+    expect(codes).toEqual(['jira.md']);
+    expect(container.querySelector('code mark.selection-highlight')?.textContent).toBe('ra.md');
+    expect(container.textContent).toBe('see jira.md and more');
+  });
+
+  it('keeps a code chip covered from its first character whole inside the mark', () => {
+    const container = paint('<p>see <code>jira.md</code> and more</p>', 'jira.md and');
+    expect(container.querySelectorAll('code')).toHaveLength(1);
+    expect(container.querySelector('mark.selection-highlight > code')?.textContent).toBe('jira.md');
+  });
+
+  it('does not split a code chip nested in bold', () => {
+    const container = paint('<p>see <strong><code>jira.md</code></strong> end</p>', 'see ji');
+    const codes = Array.from(container.querySelectorAll('code')).map((c) => c.textContent);
+    expect(codes).toEqual(['jira.md']);
+  });
+});
+
 describe('MarkdownViewer onHighlightsPainted: unpainted anchors (#99)', () => {
   it('reports the id of an open comment whose anchor is in the file but not the render', async () => {
     // renderMarkdown defaults renderHtmlComments to false, so the HTML
@@ -315,7 +366,6 @@ describe('MarkdownViewer onHighlightsPainted: unpainted anchors (#99)', () => {
         selectionOffset={null}
         onHighlightClick={vi.fn()}
         onHighlightsPainted={onHighlightsPainted}
-        enableResolve
       />,
     );
 
@@ -713,6 +763,37 @@ describe('MarkdownViewer selection highlights', () => {
     expect(leadingCode?.textContent).toBe('md-redline');
   });
 
+  it('tags the selection highlight as the composer anchor', async () => {
+    const markdown = 'Alpha beta gamma.\n\nDelta epsilon zeta.';
+    const html = renderMarkdown(markdown);
+    const comment: MdComment = {
+      id: 'c1',
+      anchor: 'epsilon',
+      text: 'note',
+      author: 'Test',
+      timestamp: '2026-04-11T00:00:00.000Z',
+    };
+    const { container } = render(
+      <MarkdownViewer
+        html={html}
+        cleanMarkdown={markdown}
+        comments={[comment]}
+        activeCommentId={null}
+        selectionText="beta"
+        selectionOffset={null}
+        onHighlightClick={vi.fn()}
+      />,
+    );
+    await waitFor(() => {
+      expect(container.querySelector('mark.selection-highlight')).not.toBeNull();
+    });
+    const selection = container.querySelectorAll('mark.selection-highlight');
+    for (const m of selection) expect((m as HTMLElement).dataset.composerAnchor).toBeDefined();
+    for (const m of container.querySelectorAll('[data-comment-ids]')) {
+      expect((m as HTMLElement).dataset.composerAnchor).toBeUndefined();
+    }
+  });
+
   it('paints the occurrence at the selection offset, not a copy just before it', async () => {
     // Table cells run together in the rendered text, so a row ending in
     // "knowledge source" puts a second "source" a few characters before the
@@ -772,7 +853,7 @@ describe('MarkdownViewer comment highlights — resolved anchors', () => {
     timestamp: new Date().toISOString(),
   };
 
-  function renderWith(comments: Parameters<typeof MarkdownViewer>[0]['comments'], resolve = true) {
+  function renderWith(comments: Parameters<typeof MarkdownViewer>[0]['comments']) {
     return render(
       <MarkdownViewer
         html={html}
@@ -781,7 +862,6 @@ describe('MarkdownViewer comment highlights — resolved anchors', () => {
         activeCommentId={null}
         selectionText={null}
         selectionOffset={null}
-        enableResolve={resolve}
         onHighlightClick={vi.fn()}
       />,
     );
@@ -840,7 +920,6 @@ describe('MarkdownViewer comment highlights — resolved anchors', () => {
         activeCommentId={null}
         selectionText={null}
         selectionOffset={null}
-        enableResolve
         onHighlightClick={onHighlightClick}
       />,
     );
@@ -871,7 +950,6 @@ describe('MarkdownViewer comment highlights — resolved anchors', () => {
         activeCommentId="c1"
         selectionText={null}
         selectionOffset={null}
-        enableResolve
         onHighlightClick={vi.fn()}
       />,
     );
@@ -883,15 +961,6 @@ describe('MarkdownViewer comment highlights — resolved anchors', () => {
     expect(container.querySelector('mark.comment-highlight-resolved-active')).toBeNull();
   });
 
-  it('treats resolved as open when the resolve feature is off', async () => {
-    const { container } = renderWith([{ ...base, id: 'c1', status: 'resolved' as const }], false);
-
-    await waitFor(() => {
-      expect(container.querySelector('mark.comment-highlight')).not.toBeNull();
-    });
-    expect(container.querySelector('mark.comment-highlight-resolved')).toBeNull();
-  });
-
   it('marks the active resolved trace without giving it the open active fill', async () => {
     const { container } = render(
       <MarkdownViewer
@@ -901,7 +970,6 @@ describe('MarkdownViewer comment highlights — resolved anchors', () => {
         activeCommentId="c1"
         selectionText={null}
         selectionOffset={null}
-        enableResolve
         onHighlightClick={vi.fn()}
       />,
     );
@@ -939,7 +1007,6 @@ describe('MarkdownViewer comment highlights — overlapping resolved and open an
         activeCommentId={null}
         selectionText={null}
         selectionOffset={null}
-        enableResolve
         onHighlightClick={onHighlightClick}
       />,
     );
@@ -991,7 +1058,6 @@ describe('MarkdownViewer comment highlights — overlapping resolved and open an
         activeCommentId={null}
         selectionText={null}
         selectionOffset={null}
-        enableResolve
         onHighlightClick={onHighlightClick}
       />,
     );
@@ -1004,5 +1070,1101 @@ describe('MarkdownViewer comment highlights — overlapping resolved and open an
 
     fireEvent.click(trace);
     expect(onHighlightClick).toHaveBeenCalledWith('settled-1');
+  });
+});
+
+describe('MarkdownViewer viewport scroll anchor', () => {
+  // jsdom does no layout — every element's getBoundingClientRect() is a zero
+  // rect — so these DOM-level tests fake a simple vertical stack: each direct
+  // child of the `.prose` container occupies a fixed-height slot in document
+  // order, and its viewport-relative rect is computed from that slot minus
+  // the scroller's live scrollTop, exactly as a real browser would report it
+  // as scrollTop changes. Installed as an Element.prototype override (rather
+  // than patched onto individual nodes) because the rebuild the effect does
+  // replaces every node — a per-instance patch on the "before" elements
+  // wouldn't reach the "after" ones the restore step measures.
+  const ELEMENT_HEIGHT = 50;
+  const VIEWPORT_HEIGHT = 500;
+
+  function fakeRect(top: number, bottom: number): DOMRect {
+    return {
+      top,
+      bottom,
+      left: 0,
+      right: 100,
+      width: 100,
+      height: bottom - top,
+      x: 0,
+      y: top,
+      toJSON() {
+        return this;
+      },
+    } as DOMRect;
+  }
+
+  function installFakeLayout(prose: HTMLElement, scroller: HTMLElement): () => void {
+    const original = Element.prototype.getBoundingClientRect;
+    Element.prototype.getBoundingClientRect = function (this: Element): DOMRect {
+      if (this === scroller) return fakeRect(0, VIEWPORT_HEIGHT);
+      if (this.parentElement === prose) {
+        const idx = Array.from(prose.children).indexOf(this);
+        const top = idx * ELEMENT_HEIGHT - scroller.scrollTop;
+        return fakeRect(top, top + ELEMENT_HEIGHT);
+      }
+      return original.call(this);
+    };
+    return () => {
+      Element.prototype.getBoundingClientRect = original;
+    };
+  }
+
+  // Eight top-level blocks: a title, five filler paragraphs, the reader's
+  // anchor heading, and one paragraph after it — each with unique text so
+  // viewportAnchorKey can't collide two of them by accident.
+  const baseMarkdown = [
+    '# Doc Title',
+    '',
+    'Paragraph one with unique text alpha.',
+    '',
+    'Paragraph two with unique text bravo.',
+    '',
+    'Paragraph three with unique text charlie.',
+    '',
+    'Paragraph four with unique text delta.',
+    '',
+    'Paragraph five with unique text echo.',
+    '',
+    '## Target Heading',
+    '',
+    'Paragraph after target with unique text foxtrot.',
+  ].join('\n');
+
+  // Three new paragraphs prepended above everything: an edit above the reader.
+  const insertedAbove = [
+    'Inserted paragraph one unique text zulu.',
+    '',
+    'Inserted paragraph two unique text yankee.',
+    '',
+    'Inserted paragraph three unique text xray.',
+  ].join('\n');
+
+  function renderViewer(markdown: string) {
+    const html = renderMarkdown(markdown);
+    return render(
+      <div className="overflow-y-auto" style={{ height: `${VIEWPORT_HEIGHT}px` }}>
+        <MarkdownViewer
+          html={html}
+          cleanMarkdown={markdown}
+          comments={[]}
+          activeCommentId={null}
+          selectionText={null}
+          selectionOffset={null}
+          onHighlightClick={vi.fn()}
+        />
+      </div>,
+    );
+  }
+
+  function findByText(root: HTMLElement, text: string): HTMLElement {
+    const el = Array.from(root.children).find((c) => c.textContent?.includes(text));
+    expect(el).toBeDefined();
+    return el as HTMLElement;
+  }
+
+  it('preserves the reader viewport position when content is inserted above it', () => {
+    const { container, rerender } = renderViewer(baseMarkdown);
+    const scroller = container.querySelector('.overflow-y-auto') as HTMLElement;
+    const prose = container.querySelector('.prose') as HTMLElement;
+    expect(scroller).not.toBeNull();
+    expect(prose).not.toBeNull();
+    // jsdom implements no Element.scrollTo.
+    scroller.scrollTo = ((options: ScrollToOptions) => {
+      scroller.scrollTop = options.top ?? scroller.scrollTop;
+    }) as typeof scroller.scrollTo;
+
+    const restoreLayout = installFakeLayout(prose, scroller);
+    try {
+      scroller.scrollTop = 300;
+
+      const targetBefore = findByText(prose, 'Target Heading');
+      const scrollerRect = scroller.getBoundingClientRect();
+      const offsetBefore = targetBefore.getBoundingClientRect().top - scrollerRect.top;
+
+      const updatedMarkdown = `${insertedAbove}\n\n${baseMarkdown}`;
+      const updatedHtml = renderMarkdown(updatedMarkdown);
+
+      rerender(
+        <div className="overflow-y-auto" style={{ height: `${VIEWPORT_HEIGHT}px` }}>
+          <MarkdownViewer
+            html={updatedHtml}
+            cleanMarkdown={updatedMarkdown}
+            comments={[]}
+            activeCommentId={null}
+            selectionText={null}
+            selectionOffset={null}
+            onHighlightClick={vi.fn()}
+          />
+        </div>,
+      );
+
+      const targetAfter = findByText(prose, 'Target Heading');
+      // The innerHTML rebuild replaces every node, so native scroll anchoring
+      // has no node to hold the reader's place with.
+      expect(targetAfter).not.toBe(targetBefore);
+
+      const offsetAfter =
+        targetAfter.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+
+      // Without the fix, offsetAfter would be ~150px lower (3 inserted
+      // paragraphs x 50px) because scrollTop never moved to compensate.
+      expect(Math.abs(offsetAfter - offsetBefore)).toBeLessThanOrEqual(2);
+    } finally {
+      restoreLayout();
+    }
+  });
+
+  it('leaves scroll position untouched when a re-render changes nothing', () => {
+    const { container, rerender } = renderViewer(baseMarkdown);
+    const scroller = container.querySelector('.overflow-y-auto') as HTMLElement;
+    const prose = container.querySelector('.prose') as HTMLElement;
+
+    const restoreLayout = installFakeLayout(prose, scroller);
+    try {
+      scroller.scrollTop = 300;
+
+      // Force the highlight effect to re-run (a fresh `comments` array is a
+      // dep) without changing the rendered markdown at all.
+      rerender(
+        <div className="overflow-y-auto" style={{ height: `${VIEWPORT_HEIGHT}px` }}>
+          <MarkdownViewer
+            html={renderMarkdown(baseMarkdown)}
+            cleanMarkdown={baseMarkdown}
+            comments={[]}
+            activeCommentId={null}
+            selectionText={null}
+            selectionOffset={null}
+            onHighlightClick={vi.fn()}
+          />
+        </div>,
+      );
+
+      expect(scroller.scrollTop).toBeCloseTo(300, 0);
+    } finally {
+      restoreLayout();
+    }
+  });
+
+  it('corrects the position without animating', () => {
+    const { container, rerender } = renderViewer(baseMarkdown);
+    const scroller = container.querySelector('.overflow-y-auto') as HTMLElement;
+    const prose = container.querySelector('.prose') as HTMLElement;
+
+    // The scroller has `scroll-behavior: smooth` (index.css), which jsdom
+    // ignores. Model it: a scroll that does not opt out starts an animation,
+    // so nothing has moved on the tick that asked for it. A correction by
+    // plain scrollTop assignment or a smooth scrollTo fails here the way it
+    // animates in the browser.
+    let top = 0;
+    const behaviors: (ScrollBehavior | undefined)[] = [];
+    const readerScrollsTo = (v: number) => {
+      top = v;
+    };
+    Object.defineProperty(scroller, 'scrollTop', {
+      configurable: true,
+      get: () => top,
+      set: () => {},
+    });
+    scroller.scrollTo = ((options: ScrollToOptions) => {
+      behaviors.push(options.behavior);
+      if (options.behavior === 'instant') top = options.top ?? top;
+    }) as typeof scroller.scrollTo;
+
+    const restoreLayout = installFakeLayout(prose, scroller);
+    try {
+      readerScrollsTo(300);
+      const offsetBefore =
+        findByText(prose, 'Target Heading').getBoundingClientRect().top -
+        scroller.getBoundingClientRect().top;
+
+      const updatedMarkdown = `${insertedAbove}\n\n${baseMarkdown}`;
+      rerender(
+        <div className="overflow-y-auto" style={{ height: `${VIEWPORT_HEIGHT}px` }}>
+          <MarkdownViewer
+            html={renderMarkdown(updatedMarkdown)}
+            cleanMarkdown={updatedMarkdown}
+            comments={[]}
+            activeCommentId={null}
+            selectionText={null}
+            selectionOffset={null}
+            onHighlightClick={vi.fn()}
+          />
+        </div>,
+      );
+
+      const offsetAfter =
+        findByText(prose, 'Target Heading').getBoundingClientRect().top -
+        scroller.getBoundingClientRect().top;
+      expect(Math.abs(offsetAfter - offsetBefore)).toBeLessThanOrEqual(2);
+      expect(behaviors).toEqual(['instant']);
+    } finally {
+      restoreLayout();
+    }
+  });
+
+  // Stands in for Element.scrollTo, which jsdom does not implement.
+  function stubScrollTo(scroller: HTMLElement) {
+    scroller.scrollTo = ((options: ScrollToOptions) => {
+      scroller.scrollTop = options.top ?? scroller.scrollTop;
+    }) as typeof scroller.scrollTo;
+  }
+
+  it('keeps the reader on the same copy of a repeated block', () => {
+    // Nine blocks; the two horizontal rules share a key. With 50px blocks and
+    // scrollTop 300 the second rule (index 6) is at the top of the viewport.
+    const markdown = [
+      '# Doc Title',
+      '',
+      'Paragraph one unique alpha.',
+      '',
+      '---',
+      '',
+      'Paragraph two unique bravo.',
+      '',
+      'Paragraph three unique charlie.',
+      '',
+      'Paragraph four unique delta.',
+      '',
+      '---',
+      '',
+      'Paragraph five unique echo.',
+      '',
+      'Paragraph six unique foxtrot.',
+    ].join('\n');
+    const { container, rerender } = renderViewer(markdown);
+    const scroller = container.querySelector('.overflow-y-auto') as HTMLElement;
+    const prose = container.querySelector('.prose') as HTMLElement;
+    stubScrollTo(scroller);
+
+    const restoreLayout = installFakeLayout(prose, scroller);
+    try {
+      scroller.scrollTop = 300;
+      expect(prose.children[6].tagName).toBe('HR');
+
+      // Three paragraphs inserted above both rules: the second rule moves to
+      // index 9, and the first one (now at 5) is the wrong copy to land on.
+      const updatedMarkdown = `${insertedAbove}\n\n${markdown}`;
+      rerender(
+        <div className="overflow-y-auto" style={{ height: `${VIEWPORT_HEIGHT}px` }}>
+          <MarkdownViewer
+            html={renderMarkdown(updatedMarkdown)}
+            cleanMarkdown={updatedMarkdown}
+            comments={[]}
+            activeCommentId={null}
+            selectionText={null}
+            selectionOffset={null}
+            onHighlightClick={vi.fn()}
+          />
+        </div>,
+      );
+
+      expect(prose.children[9].tagName).toBe('HR');
+      expect(scroller.scrollTop).toBe(450);
+    } finally {
+      restoreLayout();
+    }
+  });
+
+  it('leaves a reader at the very top there when content is inserted above', () => {
+    const { container, rerender } = renderViewer(baseMarkdown);
+    const scroller = container.querySelector('.overflow-y-auto') as HTMLElement;
+    const prose = container.querySelector('.prose') as HTMLElement;
+    stubScrollTo(scroller);
+
+    const restoreLayout = installFakeLayout(prose, scroller);
+    try {
+      expect(scroller.scrollTop).toBe(0);
+
+      const updatedMarkdown = `${insertedAbove}\n\n${baseMarkdown}`;
+      rerender(
+        <div className="overflow-y-auto" style={{ height: `${VIEWPORT_HEIGHT}px` }}>
+          <MarkdownViewer
+            html={renderMarkdown(updatedMarkdown)}
+            cleanMarkdown={updatedMarkdown}
+            comments={[]}
+            activeCommentId={null}
+            selectionText={null}
+            selectionOffset={null}
+            onHighlightClick={vi.fn()}
+          />
+        </div>,
+      );
+
+      expect(scroller.scrollTop).toBe(0);
+      expect(findByText(prose, 'Inserted paragraph one').getBoundingClientRect().top).toBe(0);
+    } finally {
+      restoreLayout();
+    }
+  });
+
+  // --- A scroller laid out like a browser's, for what the fake layout above
+  // cannot show: what reading layout at the wrong moment costs, and which
+  // passes issue a correction at all.
+
+  /** `count` unique paragraphs: tall enough (50px each) to scroll. */
+  function paragraphs(count: number, from = 0): string {
+    return Array.from({ length: count }, (_, i) => `Paragraph ${from + i} unique text.`).join(
+      '\n\n',
+    );
+  }
+
+  /**
+   * The scroller as a browser lays it out: reading scrollTop clamps it to what
+   * the viewer's blocks allow, and the clamp sticks. Records every scrollTo's
+   * behavior; only an instant one moves it this tick (`scroll-behavior:
+   * smooth`, index.css).
+   */
+  function modelScroller(scroller: HTMLElement) {
+    let top = 0;
+    const behaviors: (ScrollBehavior | undefined)[] = [];
+    const max = () =>
+      Math.max(
+        0,
+        (scroller.querySelector('.prose')?.children.length ?? 0) * ELEMENT_HEIGHT - VIEWPORT_HEIGHT,
+      );
+    Object.defineProperty(scroller, 'scrollTop', {
+      configurable: true,
+      get: () => (top = Math.min(top, max())),
+      set: (v: number) => {
+        top = Math.max(0, Math.min(v, max()));
+      },
+    });
+    scroller.scrollTo = ((options: ScrollToOptions) => {
+      behaviors.push(options.behavior);
+      if (options.behavior === 'instant') scroller.scrollTop = options.top ?? 0;
+    }) as typeof scroller.scrollTo;
+    return behaviors;
+  }
+
+  /**
+   * installFakeLayout for a viewer that may be remounted (its container is
+   * looked up on every call), with `shift.px` added below the first block:
+   * content above the reader changing height partway through a pass, as an
+   * image above them collapsing while it refetches, or a diagram landing.
+   */
+  function installLiveLayout(scroller: HTMLElement, shift = { px: 0 }): () => void {
+    const original = Element.prototype.getBoundingClientRect;
+    Element.prototype.getBoundingClientRect = function (this: Element): DOMRect {
+      if (this === scroller) return fakeRect(0, VIEWPORT_HEIGHT);
+      const prose = scroller.querySelector('.prose');
+      if (prose && this.parentElement === prose) {
+        const idx = Array.from(prose.children).indexOf(this);
+        const top = idx * ELEMENT_HEIGHT + (idx > 0 ? shift.px : 0) - scroller.scrollTop;
+        return fakeRect(top, top + ELEMENT_HEIGHT);
+      }
+      return original.call(this);
+    };
+    return () => {
+      Element.prototype.getBoundingClientRect = original;
+    };
+  }
+
+  type ViewerProps = Parameters<typeof MarkdownViewer>[0];
+
+  function viewerFor(markdown: string, props: Partial<ViewerProps> = {}) {
+    return (
+      <MarkdownViewer
+        html={renderMarkdown(markdown)}
+        cleanMarkdown={markdown}
+        comments={[]}
+        activeCommentId={null}
+        selectionText={null}
+        selectionOffset={null}
+        onHighlightClick={vi.fn()}
+        {...props}
+      />
+    );
+  }
+
+  it('keeps the offset through a remount instead of measuring the empty viewer', () => {
+    // App mounts a new viewer when the diff overlay closes. It starts empty,
+    // and a layout read before it is filled clamps the scroller to that empty
+    // height: the reader dropped to the top.
+    const markdown = paragraphs(30);
+    const { container, rerender } = render(
+      <div className="overflow-y-auto">{viewerFor(markdown)}</div>,
+    );
+    const scroller = container.querySelector('.overflow-y-auto') as HTMLElement;
+    modelScroller(scroller);
+    const restoreLayout = installLiveLayout(scroller);
+    try {
+      scroller.scrollTop = 600;
+
+      rerender(
+        <div className="overflow-y-auto">
+          <section>{viewerFor(markdown)}</section>
+        </div>,
+      );
+
+      expect(scroller.scrollTop).toBe(600);
+    } finally {
+      restoreLayout();
+    }
+  });
+
+  /** jsdom implements no scrollIntoView; the search pass calls it. */
+  function stubIntoView() {
+    const original = Element.prototype.scrollIntoView;
+    const intoView = vi.fn();
+    Element.prototype.scrollIntoView = intoView;
+    return { intoView, restore: () => (Element.prototype.scrollIntoView = original) };
+  }
+
+  it('does not correct the position on a pass that moves the active comment or the search', () => {
+    // A jump to a comment starts its smooth scroll before the commit that
+    // marks it active, and a find-bar step starts one in the search pass. If
+    // anything above the reader changes height meanwhile, a correction would
+    // be an instant scrollTo, which aborts the jump.
+    const markdown = paragraphs(30);
+    const shift = { px: 0 };
+    const { intoView, restore } = stubIntoView();
+    const search = { searchQuery: 'unique text', searchActiveIndex: 0 };
+    const { container, rerender } = render(
+      <div className="overflow-y-auto">{viewerFor(markdown, search)}</div>,
+    );
+    const scroller = container.querySelector('.overflow-y-auto') as HTMLElement;
+    const behaviors = modelScroller(scroller);
+    const restoreLayout = installLiveLayout(scroller, shift);
+    try {
+      scroller.scrollTop = 600;
+      intoView.mockClear();
+
+      rerender(
+        <div className="overflow-y-auto">
+          {viewerFor(markdown, {
+            ...search,
+            activeCommentId: 'c1',
+            // Runs partway through the pass, after the rebuild.
+            onSearchCount: () => {
+              shift.px = 40;
+            },
+          })}
+        </div>,
+      );
+      expect(intoView).not.toHaveBeenCalled();
+
+      rerender(
+        <div className="overflow-y-auto">
+          {viewerFor(markdown, {
+            ...search,
+            searchActiveIndex: 1,
+            activeCommentId: 'c1',
+            onSearchCount: () => {
+              shift.px = 80;
+            },
+          })}
+        </div>,
+      );
+      expect(intoView).toHaveBeenCalledTimes(1);
+
+      expect(behaviors).toEqual([]);
+    } finally {
+      restoreLayout();
+      restore();
+    }
+  });
+
+  it('corrects the position on a pass that only repaints the selection', () => {
+    // Highlights do not move text, but the rebuild re-inserts every image and
+    // diagram, and one that refetches or collapses still shifts what is below.
+    const markdown = paragraphs(30);
+    const shift = { px: 0 };
+    const { container, rerender } = render(
+      <div className="overflow-y-auto">{viewerFor(markdown)}</div>,
+    );
+    const scroller = container.querySelector('.overflow-y-auto') as HTMLElement;
+    const behaviors = modelScroller(scroller);
+    const restoreLayout = installLiveLayout(scroller, shift);
+    try {
+      scroller.scrollTop = 600;
+
+      rerender(
+        <div className="overflow-y-auto">
+          {viewerFor(markdown, {
+            selectionText: 'Paragraph 3 unique text.',
+            onSearchCount: () => {
+              shift.px = 40;
+            },
+          })}
+        </div>,
+      );
+
+      expect(behaviors).toEqual(['instant']);
+      expect(scroller.scrollTop).toBe(640);
+    } finally {
+      restoreLayout();
+    }
+  });
+
+  it('corrects an edit that also clears the active comment', () => {
+    // Deleting a comment rewrites the file and clears the active comment in
+    // one commit. The deletion started no jump, so the edit is corrected.
+    const markdown = paragraphs(30);
+    const { container, rerender } = render(
+      <div className="overflow-y-auto">{viewerFor(markdown, { activeCommentId: 'c1' })}</div>,
+    );
+    const scroller = container.querySelector('.overflow-y-auto') as HTMLElement;
+    const behaviors = modelScroller(scroller);
+    const restoreLayout = installLiveLayout(scroller);
+    try {
+      scroller.scrollTop = 600;
+
+      const edited = `${insertedAbove}\n\n${markdown}`;
+      rerender(
+        <div className="overflow-y-auto">{viewerFor(edited, { activeCommentId: null })}</div>,
+      );
+
+      expect(behaviors).toEqual(['instant']);
+      expect(scroller.scrollTop).toBe(750);
+    } finally {
+      restoreLayout();
+    }
+  });
+
+  it('corrects a pass that opens or closes the find bar with no query', () => {
+    // App passes the query only while the bar is open: closing it turns
+    // 'Paragraph' into undefined, opening it turns undefined into ''. Neither
+    // scrolls anywhere, so neither is a jump to protect.
+    const markdown = paragraphs(30);
+    const shift = { px: 0 };
+    const { intoView, restore } = stubIntoView();
+    const { container, rerender } = render(
+      <div className="overflow-y-auto">
+        {viewerFor(markdown, { searchQuery: 'Paragraph 2 unique', searchActiveIndex: 0 })}
+      </div>,
+    );
+    const scroller = container.querySelector('.overflow-y-auto') as HTMLElement;
+    const behaviors = modelScroller(scroller);
+    const restoreLayout = installLiveLayout(scroller, shift);
+    try {
+      scroller.scrollTop = 600;
+      intoView.mockClear();
+
+      rerender(
+        <div className="overflow-y-auto">
+          {viewerFor(markdown, {
+            searchQuery: undefined,
+            searchActiveIndex: 0,
+            onSearchCount: () => {
+              shift.px = 40;
+            },
+          })}
+        </div>,
+      );
+      expect(behaviors).toEqual(['instant']);
+      expect(scroller.scrollTop).toBe(640);
+
+      rerender(
+        <div className="overflow-y-auto">
+          {viewerFor(markdown, {
+            searchQuery: '',
+            searchActiveIndex: 0,
+            onSearchCount: () => {
+              shift.px = 80;
+            },
+          })}
+        </div>,
+      );
+      expect(behaviors).toEqual(['instant', 'instant']);
+      expect(scroller.scrollTop).toBe(680);
+      expect(intoView).not.toHaveBeenCalled();
+    } finally {
+      restoreLayout();
+      restore();
+    }
+  });
+
+  it('keeps the reader in place through an edit with the find bar open, without jumping to the match', () => {
+    // The reader moved on from the match they found. An agent edit above them
+    // must neither send them back to it nor leave them displaced by the edit.
+    const markdown = paragraphs(30);
+    const { intoView, restore } = stubIntoView();
+    const search = { searchQuery: 'Paragraph 2 unique', searchActiveIndex: 0 };
+    const { container, rerender } = render(
+      <div className="overflow-y-auto">{viewerFor(markdown, search)}</div>,
+    );
+    const scroller = container.querySelector('.overflow-y-auto') as HTMLElement;
+    const behaviors = modelScroller(scroller);
+    const restoreLayout = installLiveLayout(scroller);
+    try {
+      scroller.scrollTop = 600;
+      intoView.mockClear();
+
+      const edited = `${insertedAbove}\n\n${markdown}`;
+      rerender(<div className="overflow-y-auto">{viewerFor(edited, search)}</div>);
+
+      expect(intoView).not.toHaveBeenCalled();
+      // Paragraph 12 was at the top; three paragraphs landed above it.
+      expect(behaviors).toEqual(['instant']);
+      expect(scroller.scrollTop).toBe(750);
+    } finally {
+      restoreLayout();
+      restore();
+    }
+  });
+
+  it('leaves an arriving document to App, carrying no place over from the one before', () => {
+    // The reader is on Paragraph 12 of one file. The next file has a block
+    // with the same text further down; correcting toward it would scroll the
+    // arriving document to a place that belongs to the other one.
+    const { container, rerender } = render(
+      <div className="overflow-y-auto">{viewerFor(paragraphs(30), { documentKey: '/a.md' })}</div>,
+    );
+    const scroller = container.querySelector('.overflow-y-auto') as HTMLElement;
+    const behaviors = modelScroller(scroller);
+    const restoreLayout = installLiveLayout(scroller);
+    try {
+      scroller.scrollTop = 600;
+
+      const other = `${paragraphs(5, 100)}\n\n${paragraphs(30)}`;
+      rerender(<div className="overflow-y-auto">{viewerFor(other, { documentKey: '/b.md' })}</div>);
+
+      expect(behaviors).toEqual([]);
+      expect(scroller.scrollTop).toBe(600);
+    } finally {
+      restoreLayout();
+    }
+  });
+
+  it('scrolls to the active match when a document arrives, once its content is in', () => {
+    const { intoView, restore } = stubIntoView();
+    const search = { searchQuery: 'Paragraph 20 unique', searchActiveIndex: 0 };
+    try {
+      // A tab on its first load: nothing to show, nothing to scroll to.
+      const { rerender } = render(
+        <div className="overflow-y-auto">{viewerFor('', { ...search, documentKey: '/a.md' })}</div>,
+      );
+      expect(intoView).not.toHaveBeenCalled();
+
+      // Its content lands: still the arrival.
+      rerender(
+        <div className="overflow-y-auto">
+          {viewerFor(paragraphs(30), { ...search, documentKey: '/a.md' })}
+        </div>,
+      );
+      expect(intoView).toHaveBeenCalledTimes(1);
+
+      // A switch to another file.
+      rerender(
+        <div className="overflow-y-auto">
+          {viewerFor(paragraphs(30), { ...search, documentKey: '/b.md' })}
+        </div>,
+      );
+      expect(intoView).toHaveBeenCalledTimes(2);
+    } finally {
+      restore();
+    }
+  });
+
+  it('finds a reader anchored on a Mermaid diagram again once its SVG lands', () => {
+    // The diagram is a <pre> of source until its SVG renders, then a
+    // .mermaid-block of SVG text with a per-render id: keyed by tag and text,
+    // the anchor captured on the first never matches the second.
+    const source = 'graph TD\n  A --> B';
+    const markdown = `${paragraphs(10)}\n\n\`\`\`mermaid\n${source}\n\`\`\`\n\n${paragraphs(19, 11)}`;
+    const shift = { px: 0 };
+    const { container, rerender } = render(
+      <div className="overflow-y-auto">{viewerFor(markdown, { mermaidSvgMap: new Map() })}</div>,
+    );
+    const scroller = container.querySelector('.overflow-y-auto') as HTMLElement;
+    const prose = container.querySelector('.prose') as HTMLElement;
+    modelScroller(scroller);
+    const restoreLayout = installLiveLayout(scroller, shift);
+    try {
+      expect(prose.children[10].tagName).toBe('PRE');
+      // The diagram's top is 20px above the viewport.
+      scroller.scrollTop = 520;
+
+      rerender(
+        <div className="overflow-y-auto">
+          {viewerFor(markdown, {
+            mermaidSvgMap: new Map([
+              [
+                source,
+                {
+                  svg: '<svg id="mermaid-svg-3"><style>#mermaid-svg-3 .node{fill:red}</style><text>A</text><text>B</text></svg>',
+                },
+              ],
+            ]),
+            onSearchCount: () => {
+              shift.px = 40;
+            },
+          })}
+        </div>,
+      );
+
+      expect(prose.children[10].classList.contains('mermaid-block')).toBe(true);
+      // Still 20px above the viewport, 40px further down the document.
+      expect(scroller.scrollTop).toBe(560);
+    } finally {
+      restoreLayout();
+    }
+  });
+});
+
+describe('MarkdownViewer: native selection across a rebuild', () => {
+  // WebKit (Safari) does not collapse a selection whose text
+  // nodes the rebuild destroys. It keeps a corrupt range that still paints,
+  // and copies, whole blocks around the painted selection mark. jsdom, like
+  // Chromium, collapses it on its own, so these tests pin the explicit
+  // collapse the viewer does for WebKit's sake.
+  const markdown = '# Notes\n\nFirst paragraph with some source text.\n\nSecond paragraph.\n';
+
+  it('collapses a selection inside the viewer to its start before rebuilding', async () => {
+    const html = renderMarkdown(markdown);
+    const props = {
+      html,
+      cleanMarkdown: markdown,
+      comments: [],
+      activeCommentId: null,
+      selectionOffset: null,
+      onHighlightClick: vi.fn(),
+    };
+    const { container, rerender } = render(<MarkdownViewer {...props} selectionText={null} />);
+    const paragraph = await waitFor(() => {
+      const p = container.querySelector('.prose p');
+      expect(p).not.toBeNull();
+      return p!;
+    });
+    const prose = paragraph.closest('.prose')!;
+    const selection = window.getSelection()!;
+    const range = document.createRange();
+    range.selectNodeContents(paragraph);
+    selection.removeAllRanges();
+    selection.addRange(range);
+
+    const collapse = vi.spyOn(selection, 'collapse');
+    try {
+      rerender(<MarkdownViewer {...props} selectionText="source" />);
+      await waitFor(() =>
+        expect(container.querySelector('mark.selection-highlight')).not.toBeNull(),
+      );
+      expect(collapse).toHaveBeenCalledWith(prose, 0);
+      expect(selection.isCollapsed).toBe(true);
+    } finally {
+      collapse.mockRestore();
+      selection.removeAllRanges();
+    }
+  });
+
+  it('leaves a selection outside the viewer alone', async () => {
+    const html = renderMarkdown(markdown);
+    const props = {
+      html,
+      cleanMarkdown: markdown,
+      comments: [],
+      activeCommentId: null,
+      selectionOffset: null,
+      onHighlightClick: vi.fn(),
+    };
+    const outside = document.createElement('p');
+    outside.textContent = 'Text in another panel';
+    document.body.appendChild(outside);
+    const { container, rerender } = render(<MarkdownViewer {...props} selectionText={null} />);
+    await waitFor(() => expect(container.querySelector('.prose p')).not.toBeNull());
+    const selection = window.getSelection()!;
+    const range = document.createRange();
+    range.selectNodeContents(outside);
+    selection.removeAllRanges();
+    selection.addRange(range);
+
+    const collapse = vi.spyOn(selection, 'collapse');
+    try {
+      rerender(<MarkdownViewer {...props} selectionText="source" />);
+      await waitFor(() =>
+        expect(container.querySelector('mark.selection-highlight')).not.toBeNull(),
+      );
+      expect(collapse).not.toHaveBeenCalled();
+      expect(selection.toString()).toBe('Text in another panel');
+    } finally {
+      collapse.mockRestore();
+      selection.removeAllRanges();
+      outside.remove();
+    }
+  });
+});
+
+describe('MarkdownViewer draft highlights', () => {
+  const baseProps = {
+    comments: [] as MdComment[],
+    activeCommentId: null,
+    selectionText: null,
+    selectionOffset: null,
+  };
+
+  /** Renders with no drafts, then reads where `text` sits in the visible text
+   *  (the space a recorded selection offset lives in) for its nth copy. */
+  function renderForDrafts(markdown: string, extra: Record<string, unknown> = {}) {
+    const html = renderMarkdown(markdown);
+    const props = {
+      html,
+      cleanMarkdown: markdown,
+      ...baseProps,
+      onHighlightClick: vi.fn(),
+      ...extra,
+    };
+    const utils = render(<MarkdownViewer {...props} />);
+    const visible = getVisibleTextContent(utils.container);
+    const offsetOf = (text: string, nth = 0) => {
+      let at = -1;
+      for (let n = 0; n <= nth; n++) at = visible.indexOf(text, at + 1);
+      return at;
+    };
+    const setDrafts = (
+      drafts: Array<{
+        id: string;
+        selection: { text: string; contextBefore: string; contextAfter: string; offset: number };
+      }>,
+    ) => utils.rerender(<MarkdownViewer {...props} drafts={drafts} />);
+    return { ...utils, offsetOf, setDrafts };
+  }
+
+  it('paints a draft as a draft mark with its id', async () => {
+    const { container, offsetOf, setDrafts } = renderForDrafts('# Notes\n\nHello brave world.\n');
+    setDrafts([
+      {
+        id: 'draft:one',
+        selection: {
+          text: 'brave world',
+          contextBefore: 'Hello ',
+          contextAfter: '.',
+          offset: offsetOf('brave world'),
+        },
+      },
+    ]);
+    const mark = container.querySelector('mark.comment-highlight-draft') as HTMLElement;
+    expect(mark.textContent).toBe('brave world');
+    expect(mark.dataset.commentIds).toBe('draft:one');
+  });
+
+  it('a draft on repeated text paints the copy at its offset', () => {
+    const { container, offsetOf, setDrafts } = renderForDrafts(
+      '# Notes\n\nFirst: same words here.\n\nSecond: same words here.\n',
+    );
+    setDrafts([
+      {
+        id: 'draft:two',
+        selection: {
+          text: 'same words here',
+          contextBefore: 'Second: ',
+          contextAfter: '.',
+          offset: offsetOf('same words here', 1),
+        },
+      },
+    ]);
+    const marks = container.querySelectorAll('mark.comment-highlight-draft');
+    expect(marks).toHaveLength(1);
+    expect(marks[0].closest('p')?.textContent).toContain('Second:');
+  });
+
+  it('reports a draft unpainted, with no mark, when its text is only at another offset', () => {
+    // The recorded offset points at the first copy's neighbor; the context
+    // even matches the second copy. Neither may win: the text at the recorded
+    // offset is not the draft's words.
+    const onHighlightsPainted = vi.fn();
+    const { container, offsetOf, setDrafts } = renderForDrafts(
+      '# Notes\n\nFirst: same words here.\n\nSecond: same words here.\n',
+      { onHighlightsPainted },
+    );
+    setDrafts([
+      {
+        id: 'draft:shifted',
+        selection: {
+          text: 'same words here',
+          contextBefore: 'Second: ',
+          contextAfter: '.',
+          offset: offsetOf('same words here', 1) + 3,
+        },
+      },
+    ]);
+    expect(container.querySelector('mark.comment-highlight-draft')).toBeNull();
+    const reported = onHighlightsPainted.mock.calls.at(-1)?.[0] as Set<string>;
+    expect(reported.has('draft:shifted')).toBe(true);
+  });
+
+  it('paints a draft that spans two paragraphs, stored with a blank line between them', () => {
+    const { container, offsetOf, setDrafts } = renderForDrafts(
+      '# Notes\n\nFirst para here.\n\nSecond para here.\n',
+    );
+    setDrafts([
+      {
+        id: 'draft:blocks',
+        selection: {
+          text: 'para here.\n\nSecond para',
+          contextBefore: 'First ',
+          contextAfter: ' here.',
+          offset: offsetOf('para here.', 0),
+        },
+      },
+    ]);
+    const marks = container.querySelectorAll('mark.comment-highlight-draft');
+    expect(marks.length).toBeGreaterThan(1);
+    expect(Array.from(marks, (m) => m.textContent).join('')).toBe('para here.Second para');
+  });
+
+  it('paints a draft that spans a heading and its paragraph', () => {
+    const { container, offsetOf, setDrafts } = renderForDrafts('# Notes\n\nBody text follows.\n');
+    setDrafts([
+      {
+        id: 'draft:heading',
+        selection: {
+          text: 'Notes\n\nBody text',
+          contextBefore: '',
+          contextAfter: ' follows.',
+          offset: offsetOf('Notes'),
+        },
+      },
+    ]);
+    expect(container.querySelectorAll('mark.comment-highlight-draft').length).toBeGreaterThan(1);
+  });
+
+  it('leaves a cross-block draft unpainted when its offset points at a different copy', () => {
+    const onHighlightsPainted = vi.fn();
+    const { container, offsetOf, setDrafts } = renderForDrafts(
+      '# Notes\n\nAlpha one.\n\nBeta two.\n\nAlpha one.\n\nBeta two.\n',
+      { onHighlightsPainted },
+    );
+    setDrafts([
+      {
+        id: 'draft:wrongcopy',
+        selection: {
+          text: 'one.\n\nBeta',
+          contextBefore: 'Alpha ',
+          contextAfter: ' two.',
+          // Points inside the second paragraph's text, where it does not start.
+          offset: offsetOf('Beta two.', 0),
+        },
+      },
+    ]);
+    expect(container.querySelector('mark.comment-highlight-draft')).toBeNull();
+    const reported = onHighlightsPainted.mock.calls.at(-1)?.[0] as Set<string>;
+    expect(reported.has('draft:wrongcopy')).toBe(true);
+  });
+
+  it('reports an unpainted draft id', () => {
+    const onHighlightsPainted = vi.fn();
+    const { offsetOf, setDrafts } = renderForDrafts('# Notes\n\nHello world.\n', {
+      onHighlightsPainted,
+    });
+    setDrafts([
+      {
+        id: 'draft:gone',
+        selection: { text: 'not in the page', contextBefore: '', contextAfter: '', offset: 0 },
+      },
+      {
+        id: 'draft:ok',
+        selection: {
+          text: 'Hello world',
+          contextBefore: '',
+          contextAfter: '.',
+          offset: offsetOf('Hello world'),
+        },
+      },
+    ]);
+    const reported = onHighlightsPainted.mock.calls.at(-1)?.[0] as Set<string>;
+    expect(reported.has('draft:gone')).toBe(true);
+    expect(reported.has('draft:ok')).toBe(false);
+  });
+
+  it('a click on a draft mark calls onDraftClick, not onHighlightClick', () => {
+    const onHighlightClick = vi.fn();
+    const onDraftClick = vi.fn();
+    const { container, offsetOf, setDrafts } = renderForDrafts('# Notes\n\nHello brave world.\n', {
+      onHighlightClick,
+      onDraftClick,
+    });
+    setDrafts([
+      {
+        id: 'draft:click',
+        selection: {
+          text: 'brave',
+          contextBefore: 'Hello ',
+          contextAfter: ' world',
+          offset: offsetOf('brave'),
+        },
+      },
+    ]);
+    fireEvent.click(container.querySelector('mark.comment-highlight-draft') as HTMLElement);
+    expect(onDraftClick).toHaveBeenCalledWith('draft:click');
+    expect(onHighlightClick).not.toHaveBeenCalled();
+  });
+
+  it('draft marks are not comment marks, and the handle reports their rect', () => {
+    const ref = createRef<MarkdownViewerHandle>();
+    const { container, offsetOf, setDrafts } = renderForDrafts('# Notes\n\nHello brave world.\n', {
+      ref,
+    });
+    setDrafts([
+      {
+        id: 'draft:plain',
+        selection: {
+          text: 'brave',
+          contextBefore: 'Hello ',
+          contextAfter: ' world',
+          offset: offsetOf('brave'),
+        },
+      },
+    ]);
+    const mark = container.querySelector('mark.comment-highlight-draft') as HTMLElement;
+    expect(mark.classList.contains('comment-highlight')).toBe(false);
+    expect(mark.matches(COMMENT_MARK_SELECTOR)).toBe(false);
+    expect(ref.current?.getDraftRect('draft:plain')).not.toBeNull();
+    expect(ref.current?.getDraftRect('draft:missing')).toBeNull();
+  });
+  it('revealDraft scrolls an offscreen mark to the middle at once, and leaves a visible one', () => {
+    const markdown = '# Notes\n\nHello brave world.\n';
+    const ref = createRef<MarkdownViewerHandle>();
+    const props = {
+      html: renderMarkdown(markdown),
+      cleanMarkdown: markdown,
+      ...baseProps,
+      onHighlightClick: vi.fn(),
+    };
+    const { container, rerender } = render(
+      <div className="overflow-y-auto">
+        <MarkdownViewer ref={ref} {...props} />
+      </div>,
+    );
+    const offset = getVisibleTextContent(container).indexOf('brave');
+    rerender(
+      <div className="overflow-y-auto">
+        <MarkdownViewer
+          ref={ref}
+          {...props}
+          drafts={[
+            {
+              id: 'draft:far',
+              selection: { text: 'brave', contextBefore: 'Hello ', contextAfter: ' world', offset },
+            },
+          ]}
+        />
+      </div>,
+    );
+    const scroller = container.querySelector('.overflow-y-auto') as HTMLElement;
+    const mark = container.querySelector('mark.comment-highlight-draft') as HTMLElement;
+    scroller.getBoundingClientRect = () => new DOMRect(0, 100, 600, 500);
+    scroller.scrollTop = 40;
+    const scrollTo = vi.fn();
+    scroller.scrollTo = scrollTo as unknown as typeof scroller.scrollTo;
+
+    mark.getBoundingClientRect = () => new DOMRect(10, 1500, 50, 20);
+    ref.current!.revealDraft('draft:far');
+    // Its middle lands on the scroller's: 40 + 1500 - 100 - 250 + 10.
+    expect(scrollTo).toHaveBeenCalledWith({ top: 1200, behavior: 'instant' });
+
+    scrollTo.mockClear();
+    mark.getBoundingClientRect = () => new DOMRect(10, 300, 50, 20);
+    ref.current!.revealDraft('draft:far');
+    ref.current!.revealDraft('draft:missing');
+    expect(scrollTo).not.toHaveBeenCalled();
   });
 });

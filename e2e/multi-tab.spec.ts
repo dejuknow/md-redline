@@ -4,6 +4,7 @@ import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { TEST_DOC_BASELINE, TEST_DOC_2_BASELINE } from './helpers/fixture-baselines';
 import { resetTestAppState } from './helpers/test-state';
+import { withMod } from './helpers/shortcuts';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const FIXTURE_1 = resolve(__dirname, 'fixtures/test-doc.md');
@@ -98,7 +99,7 @@ test.describe('Multi-tab comment isolation', () => {
     await expect(getCard(page, 'Tab 1 only comment')).not.toBeVisible();
 
     // Switch back to tab 1
-    const tab1 = page.locator('.h-11 button', { hasText: 'test-doc.md' }).first();
+    const tab1 = page.locator('[data-doc-strip] button', { hasText: 'test-doc.md' }).first();
     await tab1.click();
     await page.locator('.prose').waitFor({ timeout: 5000 });
 
@@ -114,13 +115,13 @@ test.describe('Multi-tab comment isolation', () => {
     await addComment(page, 'additional information', 'Tab 2 comment');
 
     // Switch to tab 1
-    const tab1 = page.locator('.h-11 button', { hasText: 'test-doc.md' }).first();
+    const tab1 = page.locator('[data-doc-strip] button', { hasText: 'test-doc.md' }).first();
     await tab1.click();
     await page.locator('.prose').waitFor({ timeout: 5000 });
     await expect(getCard(page, 'Tab 2 comment')).not.toBeVisible();
 
     // Switch back to tab 2
-    const tab2 = page.locator('.h-11 button', { hasText: 'test-doc-2.md' });
+    const tab2 = page.locator('[data-doc-strip] button', { hasText: 'test-doc-2.md' });
     await tab2.click();
     await page.locator('.prose').waitFor({ timeout: 5000 });
     await expect(getCard(page, 'Tab 2 comment')).toBeVisible();
@@ -136,8 +137,8 @@ test.describe('Multi-tab comment isolation', () => {
 
     // Locate each tab button precisely, then find badge within it
     // tab-1 has "test-doc.md" + badge "2"; tab-2 has "test-doc-2.md" + badge "1"
-    const tab1Btn = page.locator('.h-11 button').filter({ hasText: /^test-doc\.md/ });
-    const tab2Btn = page.locator('.h-11 button', { hasText: 'test-doc-2.md' });
+    const tab1Btn = page.locator('[data-doc-strip] button').filter({ hasText: /^test-doc\.md/ });
+    const tab2Btn = page.locator('[data-doc-strip] button', { hasText: 'test-doc-2.md' });
 
     await expect(tab1Btn.locator('span.rounded-full')).toContainText('2');
     await expect(tab2Btn.locator('span.rounded-full')).toContainText('1');
@@ -186,13 +187,13 @@ test.describe('Tab switching content integrity', () => {
     await expect(page.getByRole('heading', { name: 'Section One' })).not.toBeVisible();
 
     // Switch to tab 1
-    const tab1 = page.locator('.h-11 button', { hasText: 'test-doc.md' }).first();
+    const tab1 = page.locator('[data-doc-strip] button', { hasText: 'test-doc.md' }).first();
     await tab1.click();
     await expect(page.getByRole('heading', { name: 'Section One' })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Introduction' })).not.toBeVisible();
 
     // Switch back to tab 2
-    const tab2 = page.locator('.h-11 button', { hasText: 'test-doc-2.md' });
+    const tab2 = page.locator('[data-doc-strip] button', { hasText: 'test-doc-2.md' });
     await tab2.click();
     await expect(page.getByRole('heading', { name: 'Introduction' })).toBeVisible();
   });
@@ -210,11 +211,76 @@ test.describe('Tab switching content integrity', () => {
     await openSecondFile(page);
 
     // Switch back to tab 1
-    const tab1 = page.locator('.h-11 button', { hasText: 'test-doc.md' }).first();
+    const tab1 = page.locator('[data-doc-strip] button', { hasText: 'test-doc.md' }).first();
     await tab1.click();
     await page.locator('.prose').waitFor({ timeout: 5000 });
 
     // The comment should be visible but active state is implementation-dependent
     await expect(getCard(page, 'Active state test')).toBeVisible();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Reopen closed tab
+// ---------------------------------------------------------------------------
+
+test.describe('Reopen closed tab', () => {
+  const stripOrder = (page: Page) =>
+    page
+      .locator('[data-doc-strip] span[data-label]')
+      .evaluateAll((els) => els.map((el) => el.getAttribute('data-label')));
+
+  async function tabMenu(page: Page, name: string) {
+    await page.locator('[data-doc-strip] button', { hasText: name }).first().click({
+      button: 'right',
+    });
+    const menu = page.locator('.context-menu-enter');
+    await expect(menu).toBeVisible();
+    return menu;
+  }
+
+  test('brings a closed tab back at its old place from the palette and the tab menu', async ({
+    page,
+  }) => {
+    await openFixture(page, FIXTURE_1);
+    await openSecondFile(page);
+    await expect.poll(() => stripOrder(page)).toEqual(['test-doc.md', 'test-doc-2.md']);
+
+    // Nothing has closed yet: the menu item is there but disabled, and the
+    // palette does not list the command.
+    let menu = await tabMenu(page, 'test-doc.md');
+    await expect(menu.getByRole('button', { name: 'Reopen Closed Tab' })).toBeDisabled();
+    await menu.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect.poll(() => stripOrder(page)).toEqual(['test-doc-2.md']);
+
+    // From the palette.
+    await page.keyboard.press(withMod('k'));
+    const input = page.getByPlaceholder('Type a command...');
+    await expect(input).toBeVisible({ timeout: 3_000 });
+    await input.fill('reopen closed');
+    await page.locator('button[data-selected]', { hasText: 'Reopen closed tab' }).click();
+    await expect.poll(() => stripOrder(page)).toEqual(['test-doc.md', 'test-doc-2.md']);
+    await expect(page.getByRole('heading', { name: 'Test Document', exact: true })).toBeVisible({
+      timeout: 5_000,
+    });
+
+    // Nothing left to reopen: the palette drops the command again.
+    await page.keyboard.press(withMod('k'));
+    await input.fill('reopen closed');
+    await expect(
+      page.locator('button[data-selected]', { hasText: 'Reopen closed tab' }),
+    ).toHaveCount(0);
+    await page.keyboard.press('Escape');
+
+    // From the tab menu.
+    menu = await tabMenu(page, 'test-doc.md');
+    await menu.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect.poll(() => stripOrder(page)).toEqual(['test-doc-2.md']);
+    menu = await tabMenu(page, 'test-doc-2.md');
+    await menu.getByRole('button', { name: 'Reopen Closed Tab' }).click();
+    await expect.poll(() => stripOrder(page)).toEqual(['test-doc.md', 'test-doc-2.md']);
+    await expect(page.getByRole('heading', { name: 'Test Document', exact: true })).toBeVisible({
+      timeout: 5_000,
+    });
   });
 });

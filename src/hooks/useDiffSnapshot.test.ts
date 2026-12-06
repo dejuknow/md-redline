@@ -47,22 +47,30 @@ describe('useDiffSnapshot', () => {
     expect(result.current.currentSnapshot).toBe('saved text');
   });
 
-  it('captureReference with extraEntries saves additional file references', () => {
+  it('captureReferences saves exactly the files it is given', () => {
     const { hookArgs } = setup('/a.md', 'content a');
     const { result, rerender } = renderHook(({ args }) => useDiffSnapshot(...args), {
       initialProps: { args: hookArgs },
     });
 
-    const extras = new Map([
-      ['/b.md', 'content b'],
-      ['/c.md', 'content c'],
-    ]);
-    act(() => result.current.captureReference('handoff', extras));
+    act(() =>
+      result.current.captureReferences(
+        new Map([
+          ['/b.md', 'content b'],
+          ['/c.md', 'content c'],
+        ]),
+        'handoff',
+      ),
+    );
 
-    // Current file has its reference
-    expect(result.current.currentSnapshot).toBe('content a');
+    // A handoff from the picker can leave the active tab out, and its
+    // reference must not move when it does.
+    expect(result.current.currentSnapshot).toBeNull();
+    expect(result.current.getReference('/b.md')).toEqual(
+      expect.objectContaining({ content: 'content b', origin: 'handoff' }),
+    );
+    expect(result.current.getReference('/c.md')?.content).toBe('content c');
 
-    // Switch to /b.md to verify extra entry was saved
     const { hookArgs: bArgs } = setup('/b.md', '');
     rerender({ args: bArgs });
     expect(result.current.currentSnapshot).toBe('content b');
@@ -165,6 +173,29 @@ describe('useDiffSnapshot', () => {
     rerender({ args: hookArgs });
     act(() => result.current.restoreReference(prev));
     expect(result.current.currentSnapshot).toBe('v1');
+  });
+
+  it('restoreReference can name the file, so an undo lands on the file it came from', () => {
+    const rawMarkdownRef = { current: 'a v1' };
+    const { result, rerender } = renderHook(
+      ({ path }: { path: string | null }) => useDiffSnapshot(path, rawMarkdownRef),
+      { initialProps: { path: '/a.md' as string | null } },
+    );
+    act(() => {
+      result.current.captureReference('review');
+    });
+    rawMarkdownRef.current = 'a v2';
+    let prev: DiffReference | null = null;
+    act(() => {
+      prev = result.current.captureReference('review');
+    });
+
+    // The reader has moved to another file by the time the undo runs.
+    rerender({ path: '/b.md' });
+    act(() => result.current.restoreReference(prev, '/a.md'));
+
+    expect(result.current.getReference('/a.md')?.content).toBe('a v1');
+    expect(result.current.getReference('/b.md')).toBeNull();
   });
 });
 

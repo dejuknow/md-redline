@@ -26,14 +26,70 @@ import {
   orderCommentsByAnchor,
 } from '../lib/comment-parser';
 import { randomId } from '../lib/random-id';
-import { getEffectiveStatus } from '../types';
-import { renderMarkdown } from '../markdown/pipeline';
+import { computeUserRepliedLast } from '../lib/answered-comments';
+import { writeTextWhenReady, type DeferredCopyResult } from '../lib/clipboard';
+import { getEffectiveStatus, type MdComment } from '../types';
+import { findHiddenHtmlComments, renderMarkdown } from '../markdown/pipeline';
 import { DEFAULT_HIDDEN_COMMENT_PREFIXES } from '../lib/settings';
 import type { MarkdownViewerHandle } from '../components/MarkdownViewer';
 import type { RawViewHandle } from '../components/RawView';
 import type { LiveEditorHandle } from '../editor/LiveEditor';
-import { buildAddressCommentsPrompt } from '../lib/agent-prompts';
+import {
+  buildAddressCommentsPrompt,
+  handoffComments,
+  sendableComments,
+} from '../lib/agent-prompts';
 import type { ShowToast } from './useToast';
+import type { UndoEntry, UndoSlot } from './useUndoSlot';
+
+/** How many rendered documents renderDocumentHtml keeps. */
+export const RENDERED_HTML_CACHE_SIZE = 8;
+
+// Keyed by the clean markdown string itself (held by the tab anyway), so no
+// copy of a long document is made for a key; each entry holds the HTML per
+// path and render options, since two copies of one document in different
+// folders resolve their links apart. The newest document is last.
+const renderedHtmlCache = new Map<string, Map<string, string>>();
+/** Path and option variants kept per document. */
+const VARIANTS_PER_DOCUMENT = 4;
+
+/**
+ * renderMarkdown for a whole document, remembering the last few. Switching to
+ * a tab, or reopening one just closed, shows a document rendered moments ago:
+ * the pipeline is pure, so the same markdown, path and options give the same
+ * HTML, and on a long document it is a good part of the time the switch takes.
+ */
+export function renderDocumentHtml(
+  cleanMarkdown: string,
+  filePath: string | undefined,
+  options: {
+    keepLineBreaks?: boolean;
+    renderHtmlComments?: boolean;
+    hiddenCommentPrefixes?: string[];
+  },
+): string {
+  const variantKey = JSON.stringify([
+    filePath ?? null,
+    options.keepLineBreaks ?? false,
+    options.renderHtmlComments ?? false,
+    options.hiddenCommentPrefixes ?? [],
+  ]);
+  const variants = renderedHtmlCache.get(cleanMarkdown) ?? new Map<string, string>();
+  renderedHtmlCache.delete(cleanMarkdown);
+  renderedHtmlCache.set(cleanMarkdown, variants);
+  let html = variants.get(variantKey);
+  if (html === undefined) {
+    html = renderMarkdown(cleanMarkdown, filePath, options);
+    variants.set(variantKey, html);
+    while (variants.size > VARIANTS_PER_DOCUMENT) {
+      variants.delete(variants.keys().next().value as string);
+    }
+  }
+  while (renderedHtmlCache.size > RENDERED_HTML_CACHE_SIZE) {
+    renderedHtmlCache.delete(renderedHtmlCache.keys().next().value as string);
+  }
+  return html;
+}
 
 interface TabInfo {
   filePath: string;
@@ -51,9 +107,20 @@ interface TabInfo {
  * would take the caret, the space bar and a screen reader out of the passage
  * mid-sentence. The rest are deliberate requests to go to a card: 'reveal'
  * opened a surface to hold it, 'jump' came from the palette or an agent ask,
- * 'creation' just wrote it.
+ * 'creation' just wrote it. 'card-post' is a creation from a draft card or
+ * list row: it behaves like 'creation' but never takes DOM focus, since the
+ * reader may be typing in an open composer.
  */
-export type CommentFocusOrigin = 'creation' | 'jump' | 'highlight' | 'reveal';
+export type CommentFocusOrigin = 'creation' | 'card-post' | 'jump' | 'highlight' | 'reveal';
+
+/**
+ * Whether an Anchored-density focus request activates the comment (pinning it
+ * and scrolling the viewer). A newly written comment's card is already at its
+ * anchor, so creations, including a card post, are consumed without it.
+ */
+export function focusRequestActivates(origin: CommentFocusOrigin | undefined): boolean {
+  return origin !== 'creation' && origin !== 'card-post';
+}
 
 export interface UseCommentsParams {
   rawMarkdown: string | undefined;
@@ -82,7 +149,22 @@ export interface UseCommentsParams {
   clearSelection: () => void;
   setAutoExpandForm: Dispatch<SetStateAction<boolean>>;
   requestCommentFocus: (commentId: string, origin?: CommentFocusOrigin) => void;
+  /** Where a delete leaves its undo for Cmd+Z and the palette (useUndoSlot). */
+  undoSlot: Pick<UndoSlot, 'offer' | 'holds' | 'take'>;
+  /** Review sessions still open; their agent threads stay out of a handoff. */
+  liveSessionIds?: ReadonlySet<string>;
+  /**
+   * What open reviews already carry, which a handoff leaves out (HandoffHold):
+   * sent comments and reader replies, and per file when its live deck was posted.
+   */
+  handoffHold?: {
+    sentIds: ReadonlySet<string>;
+    sentReplyKeys: ReadonlySet<string>;
+    deckSinceByFile: ReadonlyMap<string, number>;
+  };
 }
+
+const NO_LIVE_SESSIONS: ReadonlySet<string> = new Set();
 
 export function useComments(params: UseCommentsParams) {
   const {
@@ -105,6 +187,9 @@ export function useComments(params: UseCommentsParams) {
     clearSelection,
     setAutoExpandForm,
     requestCommentFocus,
+    undoSlot: { offer: offerUndo, holds: undoHolds, take: takeUndo },
+    liveSessionIds = NO_LIVE_SESSIONS,
+    handoffHold,
   } = params;
 
   const [activeCommentId, setActiveCommentId] = useState<string | null>(null);
@@ -119,7 +204,7 @@ export function useComments(params: UseCommentsParams) {
   const html = useMemo(
     () =>
       cleanMarkdown
-        ? renderMarkdown(cleanMarkdown, activeFilePath ?? undefined, {
+        ? renderDocumentHtml(cleanMarkdown, activeFilePath ?? undefined, {
             keepLineBreaks,
             renderHtmlComments,
             hiddenCommentPrefixes,
@@ -156,67 +241,108 @@ export function useComments(params: UseCommentsParams) {
   // Agent-initiated comments (mdr_ask questions) are excluded — they're tracked
   // and surfaced separately via the "Awaiting your reply" section, and they
   // must NOT be sent back to the agent as part of a user batch.
-  const { commentCounts, resolvedCommentCounts, commentIdsByFile, agentCommentCounts } =
-    useMemo(() => {
-      const counts = new Map<string, number>();
-      const resolvedCounts = new Map<string, number>();
-      const idsByFile = new Map<string, string[]>();
-      const agentCounts = new Map<string, number>();
-      for (const tab of tabs) {
-        if (tab.filePath === activeFilePath) {
-          const userComments = comments.filter((c) => !c.agentInitiated);
-          const count = enableResolve
-            ? userComments.filter((c) => getEffectiveStatus(c) !== 'resolved').length
-            : userComments.length;
-          counts.set(tab.filePath, count);
-          idsByFile.set(
-            tab.filePath,
-            userComments.map((c) => c.id),
-          );
-          if (enableResolve) {
-            resolvedCounts.set(
-              tab.filePath,
-              userComments.filter((c) => getEffectiveStatus(c) === 'resolved').length,
-            );
-          }
-          const agentComments = comments.filter((c) => c.agentInitiated);
-          agentCounts.set(tab.filePath, agentComments.length);
-        } else {
-          try {
-            const { comments: tabComments } = parseComments(tab.rawMarkdown);
-            const userTabComments = tabComments.filter((c) => !c.agentInitiated);
-            const count = enableResolve
-              ? userTabComments.filter((c) => getEffectiveStatus(c) !== 'resolved').length
-              : userTabComments.length;
-            counts.set(tab.filePath, count);
-            idsByFile.set(
-              tab.filePath,
-              userTabComments.map((c) => c.id),
-            );
-            if (enableResolve) {
-              resolvedCounts.set(
-                tab.filePath,
-                userTabComments.filter((c) => getEffectiveStatus(c) === 'resolved').length,
-              );
-            }
-            const agentTabComments = tabComments.filter((c) => c.agentInitiated);
-            agentCounts.set(tab.filePath, agentTabComments.length);
-          } catch {
-            counts.set(tab.filePath, 0);
-          }
+  //
+  // A resolved comment is finished in either mode (#159), so it leaves the
+  // badge and the Send set whether or not the resolve workflow is on. Resolve
+  // mode only decides what happens to a comment once it is addressed. A file
+  // can carry resolved markers with the workflow off: one resolved in an
+  // earlier resolve-mode session, by an agent session started with it on, by
+  // a collaborator, or by hand. Every surface shows those as resolved too, so
+  // nothing offers a reply that would never be sent.
+  //
+  // The Hand off button counts and sends a wider set (`handoffComments`): it
+  // also takes an agent thread the reviewer replied to last, since a clipboard
+  // handoff has no live mdr_ask to carry that reply.
+  const {
+    commentCounts,
+    resolvedCommentCounts,
+    commentIdsByFile,
+    agentCommentCounts,
+    handoffCounts,
+    handoffIdsByFile,
+  } = useMemo(() => {
+    const counts = new Map<string, number>();
+    const resolvedCounts = new Map<string, number>();
+    const idsByFile = new Map<string, string[]>();
+    const agentCounts = new Map<string, number>();
+    const handoffCountsByFile = new Map<string, number>();
+    const handoffIds = new Map<string, string[]>();
+    for (const tab of tabs) {
+      let fileComments: MdComment[];
+      if (tab.filePath === activeFilePath) {
+        fileComments = comments;
+      } else {
+        try {
+          fileComments = parseComments(tab.rawMarkdown).comments;
+        } catch {
+          fileComments = [];
         }
       }
-      return {
-        commentCounts: counts,
-        resolvedCommentCounts: resolvedCounts,
-        commentIdsByFile: idsByFile,
-        agentCommentCounts: agentCounts,
-      };
-    }, [tabs, activeFilePath, comments, enableResolve]);
+      const sendable = sendableComments(fileComments);
+      counts.set(tab.filePath, sendable.length);
+      idsByFile.set(
+        tab.filePath,
+        sendable.map((c) => c.id),
+      );
+      resolvedCounts.set(
+        tab.filePath,
+        fileComments.filter((c) => !c.agentInitiated && getEffectiveStatus(c) === 'resolved')
+          .length,
+      );
+      agentCounts.set(
+        tab.filePath,
+        fileComments.filter((c) => c.agentInitiated && getEffectiveStatus(c) !== 'resolved').length,
+      );
+      const handoff = handoffComments(
+        fileComments,
+        liveSessionIds,
+        author,
+        handoffHold && {
+          sentIds: handoffHold.sentIds,
+          sentReplyKeys: handoffHold.sentReplyKeys,
+          deckSince: handoffHold.deckSinceByFile.get(tab.filePath),
+        },
+      );
+      handoffCountsByFile.set(tab.filePath, handoff.length);
+      handoffIds.set(
+        tab.filePath,
+        handoff.map((c) => c.id),
+      );
+    }
+    return {
+      commentCounts: counts,
+      resolvedCommentCounts: resolvedCounts,
+      commentIdsByFile: idsByFile,
+      agentCommentCounts: agentCounts,
+      handoffCounts: handoffCountsByFile,
+      handoffIdsByFile: handoffIds,
+    };
+  }, [tabs, activeFilePath, comments, liveSessionIds, author, handoffHold]);
 
-  const commentCount = enableResolve
-    ? comments.filter((c) => getEffectiveStatus(c) !== 'resolved').length
-    : comments.length;
+  // Threads the reviewer replied to after the agent's last reply, each mapped
+  // to that reply's key (id plus a hash of its text). A sent thread is pending
+  // again for a reply, or an edit of one, that has not gone out yet, so a reply
+  // alone enables Send.
+  const userRepliedLast = useMemo(() => {
+    const lastReplyKeys = new Map<string, string>();
+    for (const tab of tabs) {
+      let tabComments = comments;
+      if (tab.filePath !== activeFilePath) {
+        try {
+          tabComments = parseComments(tab.rawMarkdown).comments;
+        } catch {
+          continue;
+        }
+      }
+      const userTabComments = tabComments.filter((c) => !c.agentInitiated);
+      for (const [id, replyKey] of computeUserRepliedLast(userTabComments)) {
+        lastReplyKeys.set(id, replyKey);
+      }
+    }
+    return lastReplyKeys;
+  }, [tabs, activeFilePath, comments]);
+
+  const commentCount = comments.filter((c) => getEffectiveStatus(c) !== 'resolved').length;
 
   // Core update helper — synchronously updates the ref so back-to-back
   // mutations (e.g. rapid keyboard shortcuts) each read the latest state.
@@ -230,6 +356,64 @@ export function useComments(params: UseCommentsParams) {
     [setRawMarkdown, saveFile, rawMarkdownRef, beforeOwnSave],
   );
 
+  // An Undo toast outlives the render that showed it, so its click handler
+  // reads the active file path through a ref rather than closing over the one
+  // from the moment of the delete.
+  const activeFilePathRef = useRef(activeFilePath);
+  activeFilePathRef.current = activeFilePath;
+
+  // After a single comment or reply is deleted, offer to put it back: in the
+  // toast, and through the shared undo slot (Cmd+Z, the palette) once the
+  // toast is gone. The undo restores the whole pre-delete document, so it only
+  // runs when nothing else has touched the file since: the same file is still
+  // open and the markdown is exactly what the delete wrote. Anything else (an
+  // agent edit, another comment action, a different tab) would be silently
+  // overwritten by `before`.
+  const offerDeleteUndo = useCallback(
+    (
+      kind: 'comment-delete' | 'reply-delete',
+      message: string,
+      restoredMessage: string,
+      before: string,
+      after: string,
+      onRestored?: () => void,
+    ) => {
+      const filePath = activeFilePathRef.current;
+      const entry: UndoEntry = {
+        kind,
+        what: 'delete',
+        filePath,
+        run: () => {
+          // Already undone (the toast's Undo after Cmd+Z), or a newer undo
+          // replaced it.
+          if (!undoHolds(entry)) return;
+          // Only the toast's Undo gets here from another file. The delete
+          // stays kept, so Cmd+Z still undoes it once its own file is back.
+          if (activeFilePathRef.current !== filePath) {
+            showToast("Couldn't undo. The delete was in another file.", 'error');
+            return;
+          }
+          // On its own file the delete is used up whether or not it restores.
+          takeUndo(entry);
+          if (rawMarkdownRef.current !== after) {
+            showToast("Couldn't undo. The file changed after the delete.", 'error');
+            return;
+          }
+          // The path check above means this delete-time writer still targets
+          // the open file, and saveFileAt takes the mtime the tab holds now,
+          // which goes with `after`.
+          updateAndSave(before);
+          onRestored?.();
+          showToast(restoredMessage, 'info');
+        },
+        isCurrent: () => activeFilePathRef.current === filePath && rawMarkdownRef.current === after,
+      };
+      offerUndo(entry);
+      showToast(message, 'info', { label: 'Undo', onClick: entry.run });
+    },
+    [showToast, rawMarkdownRef, updateAndSave, offerUndo, undoHolds, takeUndo],
+  );
+
   const handleAddComment = useCallback(
     (
       anchor: string,
@@ -237,10 +421,36 @@ export function useComments(params: UseCommentsParams) {
       contextBefore?: string,
       contextAfter?: string,
       hintOffset?: number,
+      /**
+       * Whether the selection and its hint come from the rendered view, which
+       * drops some HTML comments. The fullscreen diagram passes false: its
+       * context is the diagram's own text and its hint a plain-text offset.
+       */
+      fromRenderedView = true,
+      /**
+       * The id to write the comment under. A draft carries the id it posts
+       * as, so a post that landed can be recognized in the file later.
+       */
+      commentId?: string,
+      /**
+       * A draft posted from its margin card, not from the composer. The
+       * selection and the open form belong to whatever the reader is doing
+       * now, so they stay, and a failure says the draft is still in the margin.
+       */
+      fromCard = false,
     ) => {
-      const newCommentId = randomId();
+      const newCommentId = commentId ?? randomId();
+      const currentRaw = rawMarkdownRef.current ?? '';
+      // The comments the rendered view hides, which the selection's context
+      // has no text from (#206).
+      const hiddenRanges = fromRenderedView
+        ? findHiddenHtmlComments(parseComments(currentRaw).cleanMarkdown, {
+            renderHtmlComments,
+            hiddenCommentPrefixes,
+          })
+        : undefined;
       const newRaw = insertComment(
-        rawMarkdownRef.current ?? '',
+        currentRaw,
         anchor,
         text,
         author,
@@ -248,22 +458,35 @@ export function useComments(params: UseCommentsParams) {
         contextAfter,
         hintOffset,
         newCommentId,
+        { hiddenRanges },
       );
       // insertComment returns the document unchanged when it cannot place the
       // marker (anchor not found in the source). Saving that as if it worked
       // loses the comment with no marker, no error, and a focus request for an
       // id that was never written. The MCP route already reports this case;
       // the UI used to swallow it.
-      if (newRaw === (rawMarkdownRef.current ?? '')) {
-        showToast("Couldn't anchor that comment. Try selecting the text again.", 'error');
-        clearSelection();
-        setAutoExpandForm(false);
-        return;
+      //
+      // The selection stays, so the form holding the reader's draft stays
+      // open. Clearing it unmounted the form and threw the draft away, after
+      // all the typing was done (#191).
+      if (newRaw === currentRaw) {
+        showToast(
+          fromCard
+            ? "Couldn't anchor that draft. It is still in the margin."
+            : "Couldn't anchor that comment. Your draft is still in the form.",
+          'error',
+        );
+        return false;
       }
       updateAndSave(newRaw);
-      requestCommentFocus(newCommentId, 'creation');
-      clearSelection();
-      setAutoExpandForm(false);
+      // A post from a card can happen with a composer open: same as a creation
+      // (no activation in Anchored), but DOM focus stays where the reader types.
+      requestCommentFocus(newCommentId, fromCard ? 'card-post' : 'creation');
+      if (!fromCard) {
+        clearSelection();
+        setAutoExpandForm(false);
+      }
+      return true;
     },
     [
       updateAndSave,
@@ -273,6 +496,8 @@ export function useComments(params: UseCommentsParams) {
       requestCommentFocus,
       setAutoExpandForm,
       showToast,
+      renderHtmlComments,
+      hiddenCommentPrefixes,
     ],
   );
 
@@ -292,10 +517,25 @@ export function useComments(params: UseCommentsParams) {
 
   const handleDelete = useCallback(
     (id: string) => {
-      updateAndSave(removeComment(rawMarkdownRef.current ?? '', id));
+      const before = rawMarkdownRef.current ?? '';
+      const after = removeComment(before, id);
+      updateAndSave(after);
       setActiveCommentId((prev) => (prev === id ? null : prev));
+      // Nothing was removed (unknown id): there is nothing to undo, and a toast
+      // would replace a still-live Undo for a real delete.
+      if (after === before) return;
+      // The same request "Jump to agent question" makes: scroll to the card,
+      // focus it, and select it in Anchored density.
+      offerDeleteUndo(
+        'comment-delete',
+        'Comment deleted.',
+        'Comment restored.',
+        before,
+        after,
+        () => requestCommentFocus(id, 'jump'),
+      );
     },
-    [updateAndSave, rawMarkdownRef],
+    [updateAndSave, rawMarkdownRef, offerDeleteUndo, requestCommentFocus],
   );
 
   const handleEdit = useCallback(
@@ -321,9 +561,13 @@ export function useComments(params: UseCommentsParams) {
 
   const handleDeleteReply = useCallback(
     (commentId: string, replyId: string) => {
-      updateAndSave(removeReply(rawMarkdownRef.current ?? '', commentId, replyId));
+      const before = rawMarkdownRef.current ?? '';
+      const after = removeReply(before, commentId, replyId);
+      updateAndSave(after);
+      if (after === before) return;
+      offerDeleteUndo('reply-delete', 'Reply deleted.', 'Reply restored.', before, after);
     },
-    [updateAndSave, rawMarkdownRef],
+    [updateAndSave, rawMarkdownRef, offerDeleteUndo],
   );
 
   const handleBulkDelete = useCallback(() => {
@@ -338,29 +582,67 @@ export function useComments(params: UseCommentsParams) {
     updateAndSave(removeResolvedComments(rawMarkdownRef.current ?? ''));
   }, [updateAndSave, rawMarkdownRef]);
 
+  /**
+   * Copy the handoff prompt for the given files. Resolves true once the
+   * clipboard holds it, so the caller only treats a successful copy as a
+   * handoff (the diff reference moves on it). With `ready` (a save still in
+   * flight, #226), the clipboard write starts now and the prompt lands only
+   * once `ready` resolves true; a false `ready` copies nothing and shows
+   * nothing, since its own toast already said why.
+   */
   const handleCopyAgentPrompt = useCallback(
-    (filePaths: string[]) => {
-      if (filePaths.length === 0) return;
+    async (filePaths: string[], ready?: Promise<boolean>, draftCount = 0): Promise<boolean> => {
+      if (filePaths.length === 0) return false;
+      // Name exactly the comments the button counts. Without ids the prompt
+      // told the agent to address every marker in the file, which reached
+      // agent-authored threads the reviewer never handed off.
+      const commentIds = filePaths.flatMap((path) => handoffIdsByFile.get(path) ?? []);
+      if (commentIds.length === 0) {
+        // A failed save has its own toast; one message is enough.
+        if (ready && !(await ready)) return false;
+        showToast('No comments of yours to hand off in this file.', 'info');
+        return false;
+      }
       const prompt = buildAddressCommentsPrompt({
         filePaths,
-        commentCounts,
+        commentCounts: handoffCounts,
         enableResolve,
+        commentIds,
       });
 
       const fileCount = filePaths.length;
-      navigator.clipboard.writeText(prompt).then(
-        () =>
-          showToast(
-            `Copied agent instructions for ${fileCount} file${fileCount !== 1 ? 's' : ''}. Now tracking changes.`,
-            'success',
-          ),
+      let result: DeferredCopyResult;
+      if (ready) {
+        result = await writeTextWhenReady(prompt, ready);
+      } else {
+        try {
+          await navigator.clipboard.writeText(prompt);
+          result = 'copied';
+        } catch {
+          result = 'failed';
+        }
+      }
+      if (result === 'not-ready') return false;
+      if (result === 'failed') {
         // The clipboard API needs a secure context. "Try from localhost" was
         // wrong advice for anyone reaching md-redline through a proxy, which
         // MD_REDLINE_ALLOWED_HOSTS now makes a supported setup.
-        () => showToast("Couldn't copy to clipboard. Needs https:// or localhost.", 'error'),
+        showToast("Couldn't copy to clipboard. Needs https:// or localhost.", 'error');
+        return false;
+      }
+      // One toast carries the drafts note too: the slot holds a single toast,
+      // so a second one would replace this confirmation.
+      const draftsNote =
+        draftCount > 0
+          ? ` ${draftCount === 1 ? '1 draft' : `${draftCount} drafts`} not included.`
+          : '';
+      showToast(
+        `Copied agent instructions for ${fileCount} file${fileCount !== 1 ? 's' : ''}. Now tracking changes.${draftsNote}`,
+        'success',
       );
+      return true;
     },
-    [commentCounts, showToast, enableResolve],
+    [handoffCounts, handoffIdsByFile, showToast, enableResolve],
   );
 
   const handleHighlightClick = useCallback((commentId: string) => {
@@ -416,10 +698,10 @@ export function useComments(params: UseCommentsParams) {
     [cleanMarkdown, comments],
   );
 
+  // Open comments only, in either mode: a resolved one has no card in the
+  // Anchored rail to land on.
   const handleJumpToNext = useCallback(() => {
-    const navigable = enableResolve
-      ? orderedComments.filter((c) => getEffectiveStatus(c) === 'open')
-      : orderedComments;
+    const navigable = orderedComments.filter((c) => getEffectiveStatus(c) === 'open');
     if (navigable.length === 0) return;
 
     const currentIdx = activeCommentId ? navigable.findIndex((c) => c.id === activeCommentId) : -1;
@@ -427,12 +709,10 @@ export function useComments(params: UseCommentsParams) {
     const next = navigable[nextIdx];
     setActiveCommentId(next.id);
     scrollToCommentInView(next.id);
-  }, [orderedComments, activeCommentId, enableResolve, scrollToCommentInView]);
+  }, [orderedComments, activeCommentId, scrollToCommentInView]);
 
   const handleJumpToPrev = useCallback(() => {
-    const navigable = enableResolve
-      ? orderedComments.filter((c) => getEffectiveStatus(c) === 'open')
-      : orderedComments;
+    const navigable = orderedComments.filter((c) => getEffectiveStatus(c) === 'open');
     if (navigable.length === 0) return;
 
     const currentIdx = activeCommentId ? navigable.findIndex((c) => c.id === activeCommentId) : -1;
@@ -440,7 +720,7 @@ export function useComments(params: UseCommentsParams) {
     const prev = navigable[prevIdx];
     setActiveCommentId(prev.id);
     scrollToCommentInView(prev.id);
-  }, [orderedComments, activeCommentId, enableResolve, scrollToCommentInView]);
+  }, [orderedComments, activeCommentId, scrollToCommentInView]);
 
   return {
     activeCommentId,
@@ -453,7 +733,9 @@ export function useComments(params: UseCommentsParams) {
     commentCounts,
     resolvedCommentCounts,
     commentIdsByFile,
+    userRepliedLast,
     agentCommentCounts,
+    handoffCounts,
     commentCount,
     updateAndSave,
     handleAddComment,

@@ -17,7 +17,7 @@ npm run eval:dry
 ```
 
 - `npm run eval:dry`
-  Validates fixture structure only. It checks that each case has a readable `input.md`, `prompt.txt`, and valid `expected.json`. It does not call the agent and does not write scored results.
+  Validates fixture structure only. It checks that each case has a readable `input.md`, `prompt.txt`, and valid `expected.json`, and that its `markerMode` and `requiresAgent`, when set, name a real mode and agent (a typo in either would skip the case under every agent). It does not call the agent and does not write scored results.
 - `npm run eval`
   Runs the full harness, invokes the configured agent adapter on each case, scores the output, and writes results under `eval/results/<timestamp>_<agent>_<format>/`.
 
@@ -54,6 +54,8 @@ The current fixtures cover the main document-editing scenarios this app cares ab
 - files with no comments
 - YAML frontmatter preservation
 - mixed open and resolved comments
+- resolved threads left alone even when the reviewer's reply is the latest
+- threads answered in an earlier round left alone
 - clustered comments inside a single paragraph
 - markdown table edits
 
@@ -78,7 +80,7 @@ For each case, [runner.ts](./runner.ts) does the following:
 Scoring is implemented in [scorer.ts](./scorer.ts). The overall score is weighted across three dimensions:
 
 - `parsing` 25%
-  Checks whether actionable comment markers were removed after the agent addressed them.
+  Checks whether actionable comment markers were removed after the agent addressed them, and that any skipped comment marked `leaveUntouched` came through with the status and replies it had (with `markerUnchanged: true`, also with the same marker JSON).
 - `execution` 50%
   Checks whether the edited document content satisfies the case assertions in `expected.json`.
 - `integrity` 25%
@@ -152,3 +154,28 @@ eval/results/<timestamp>_<agent>_<format>/
   Per-case scoring details.
 - `<case-name>/output.md`
   The markdown the agent wrote, so a score change can be checked against the actual edit.
+
+## Critique evals
+
+A separate track under [critique/](./critique/) measures how good an agent's critique is when it gets the real Critique prompt (`buildTriagePrompt` in `src/lib/agent-prompts.ts`) and the real `mdr_critique` tool, so a change to either shows up as a score change.
+
+```bash
+npm run eval:critique:dry                 # validate fixtures, no agent
+npm run eval:critique                     # full run, judged
+npm run eval:critique -- --no-judge       # deterministic part only (out of 40)
+npm run eval:critique -- --case pricing --repeat 3 --judge-model <model>
+npm run eval:critique -- --repeat 3 --label about-10 --extra-guidance "Aim for about 10 decisions."
+```
+
+`--extra-guidance` adds one paragraph to the end of both the prompt and the advertised tool description, so a wording change can be compared against the shipped text without editing app code. `--label` names the results folder.
+
+Each case copies `input.md` to a temp dir and runs `claude -p` (model pinned as above, `--model` to override) with only `Read` and `mcp__mdr__mdr_critique`. The tool is served by [critique/capture-server.ts](./critique/capture-server.ts), which advertises the real `mdr_critique` entry from `MDR_TOOLS`, validates with the real `validateFocusInput`, records every call, and answers a valid one as if the user skipped every card. It never starts md-redline or touches the home dir.
+
+Fixtures live in `critique/fixtures/NN-name/` as `input.md` plus `expected.json` (`CritiqueExpected` in [critique/types.ts](./critique/types.ts)): planted decisions with verbatim `anchorHints`, traps, and a card count range. A settled fixture (nothing planted) may set `cardCount.min` to 0: the prompt says to post no deck when nothing qualifies, so a run that makes no call at all scores full marks there, provided the agent exited cleanly (a crash or timeout before any call scores 0).
+
+Scoring (0 to 100, [critique/scorer.ts](./critique/scorer.ts)):
+
+- Deterministic, 40: `validity` 15 (a valid call; 5 off per invalid retry), `grounding` 15 (card and cite anchors found in the doc), `shape` 10 (2 to 4 distinct options, `unless` with every `suggested`, card count in range).
+- Judged, 60, one JSON-only `claude -p` call per case ([critique/judge.ts](./critique/judge.ts), `--judge-model`, default the agent model): `recall` 30 (planted decisions found, `must` counts double), `precision` 15 (cards that are planted or other real decisions; traps count against), `cardQuality` 15 (four 0-2 ratings per card).
+
+A malformed judge reply is retried once; a second failure fails the case. Results go to `eval/results/<timestamp>_critique_<model>/`: `summary.json`, and per case `agent.txt`, `capture.json`, `judge.json` and `scores.json` (under `run-N/` with `--repeat`). `--repeat N` reports each case's mean and min.

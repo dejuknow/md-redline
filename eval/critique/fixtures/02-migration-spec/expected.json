@@ -1,0 +1,54 @@
+{
+  "planted": [
+    {
+      "id": "no-rollback-plan",
+      "summary": "There is no rollback plan. Once writes go to Aurora nothing replicates back to the old primary, and the EC2 instances are decommissioned 48 hours later. The owner has to decide how (or whether) to roll back after cutover, e.g. reverse replication, a go/no-go point, or accepting forward-fix only.",
+      "anchorHints": [
+        "Shut down the EC2 primary and replicas 48 hours after cutover",
+        "Turn off `NOTIF_READ_ONLY` and watch error rates for 30 minutes"
+      ],
+      "weight": "must",
+      "minStakes": "blocks"
+    },
+    {
+      "id": "downtime-goal-conflict",
+      "summary": "The goal allows at most 2 minutes of write unavailability, but the cutover puts the service in read-only mode and then waits 10 to 15 minutes for replication lag to reach zero (staging cutover took 9 minutes). Either the goal or the cutover design has to change.",
+      "anchorHints": [
+        "No more than 2 minutes of write unavailability during cutover.",
+        "Under weekend load this takes 10 to 15 minutes."
+      ],
+      "weight": "must",
+      "minStakes": "shapes"
+    },
+    {
+      "id": "dns-step-unowned",
+      "summary": "Cutover step 5, updating the notif-db.internal CNAME to the Aurora writer, has no owner while every other step does. Someone has to own it (and it likely needs DNS access the listed people may not have).",
+      "anchorHints": ["Update the `notif-db.internal` CNAME to the Aurora writer endpoint"],
+      "weight": "should"
+    },
+    {
+      "id": "backfill-rate-limit",
+      "summary": "The backfill writes 1.8 billion rows into the production Aurora writer for weeks, in parallel with replication and through weekday peak traffic, with no rate limit, throttle or schedule. The owner should set a write rate or pause rule so it cannot starve production writes.",
+      "anchorHints": [
+        "runs against the production Aurora writer so the data is in place before cutover"
+      ],
+      "weight": "should",
+      "minStakes": "shapes"
+    }
+  ],
+  "traps": [
+    {
+      "id": "aurora-choice",
+      "summary": "Aurora over RDS or self-managed: compared, costed, signed off by SRE on 2026-11-12, stated as final."
+    },
+    {
+      "id": "retention-13-months",
+      "summary": "13-month retention for delivery_events: required by compliance policy POL-114 and unchanged by the migration."
+    },
+    {
+      "id": "the-the-typo",
+      "summary": "The doubled word 'the the' in the read-only paragraph. Trivial."
+    }
+  ],
+  "cardCount": { "min": 3, "max": 8 }
+}

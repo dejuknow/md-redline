@@ -26,6 +26,7 @@ interface SettingsContextValue {
   updateCommentMaxLength: (maxLength: number) => void;
   updateShowTemplatesByDefault: (show: boolean) => void;
   updateEnableResolve: (enable: boolean) => void;
+  updateEnableFocus: (enable: boolean) => void;
   updateQuickComment: (quick: boolean) => void;
   updateMermaidFullscreenPanelCollapsed: (collapsed: boolean) => void;
   updateProseFont: (font: 'serif' | 'sans') => void;
@@ -34,6 +35,7 @@ interface SettingsContextValue {
   updateKeepLineBreaks: (keep: boolean) => void;
   updateRenderHtmlComments: (render: boolean) => void;
   updateHiddenComments: (hiddenComments: HiddenCommentSettings) => void;
+  updateAgentNotifications: (on: boolean) => void;
   resetTemplates: () => void;
   resetAll: () => void;
 }
@@ -115,6 +117,11 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     [update],
   );
 
+  const updateEnableFocus = useCallback(
+    (enableFocus: boolean) => update({ enableFocus }),
+    [update],
+  );
+
   const updateQuickComment = useCallback(
     (quickComment: boolean) => update({ quickComment }),
     [update],
@@ -149,6 +156,11 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     [update],
   );
 
+  const updateAgentNotifications = useCallback(
+    (agentNotifications: boolean) => update({ agentNotifications }),
+    [update],
+  );
+
   const resetTemplates = useCallback(() => update({ templates: DEFAULT_TEMPLATES }), [update]);
 
   const resetAll = useCallback(() => {
@@ -170,6 +182,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
         updateCommentMaxLength,
         updateShowTemplatesByDefault,
         updateEnableResolve,
+        updateEnableFocus,
         updateQuickComment,
         updateMermaidFullscreenPanelCollapsed,
         updateProseFont,
@@ -178,6 +191,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
         updateKeepLineBreaks,
         updateRenderHtmlComments,
         updateHiddenComments,
+        updateAgentNotifications,
         resetTemplates,
         resetAll,
       }}

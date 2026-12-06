@@ -1,4 +1,4 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Locator, type Page } from '@playwright/test';
 import { mkdirSync, readFileSync, rmSync, writeFileSync, renameSync } from 'fs';
 import { resolve, dirname, join } from 'path';
 import { tmpdir } from 'os';
@@ -6,6 +6,7 @@ import { fileURLToPath } from 'url';
 import { withMod } from './helpers/shortcuts';
 import { TEST_DOC_2_BASELINE, TEST_DOC_BASELINE } from './helpers/fixture-baselines';
 import { resetTestAppState } from './helpers/test-state';
+import { switchView } from './helpers/strip';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const TEMP_FIXTURE_ROOT = resolve(__dirname, '..', 'node_modules', '.md-redline-e2e');
@@ -126,7 +127,7 @@ test.describe('Multi-tab support', () => {
     await openSecondFile(page);
 
     // Both tabs should be visible in the tab bar
-    const tabBar = page.locator('.h-11');
+    const tabBar = page.locator('[data-doc-strip]');
     const tab1 = tabBar.locator('button', { hasText: 'test-doc.md' }).first();
     const tab2 = tabBar.locator('button', { hasText: 'test-doc-2.md' });
     await expect(tab1).toBeVisible();
@@ -161,7 +162,9 @@ test.describe('Multi-tab support', () => {
     await fileInput.press('Enter');
 
     await expect(page.getByRole('heading', { name: 'Second Test Document' })).toBeVisible();
-    await expect(page.locator('.h-11 button', { hasText: 'test-doc.md' }).first()).toBeVisible();
+    await expect(
+      page.locator('[data-doc-strip] button', { hasText: 'test-doc.md' }).first(),
+    ).toBeVisible();
   });
 
   test('closing a tab switches to an adjacent tab', async ({ page }) => {
@@ -169,7 +172,7 @@ test.describe('Multi-tab support', () => {
     await openSecondFile(page);
 
     // Close the active (second) tab — the X is a span with an SVG inside
-    const tabBar = page.locator('.h-11');
+    const tabBar = page.locator('[data-doc-strip]');
     const tab2 = tabBar.locator('button', { hasText: 'test-doc-2.md' });
     // Click the close span (the one with the SVG X icon)
     await tab2.locator('svg').click();
@@ -193,7 +196,7 @@ test.describe('Multi-tab support', () => {
 
     await openSecondFile(page);
 
-    const tabBar = page.locator('.h-11');
+    const tabBar = page.locator('[data-doc-strip]');
     const loadingTab = tabBar.locator('button', { hasText: 'test-doc-2.md' });
     await expect(loadingTab).toBeVisible();
     await loadingTab.click({ button: 'middle' });
@@ -215,13 +218,94 @@ test.describe('Multi-tab support', () => {
 
     await addComment(page, 'valid credentials', 'Tab badge test comment');
 
-    const tabBar = page.locator('.h-11');
+    const tabBar = page.locator('[data-doc-strip]');
     const tab1 = tabBar.locator('button', { hasText: 'test-doc.md' }).first();
     const badge = tab1.locator('span.rounded-full');
     await expect(badge).toHaveText('1');
 
     await addComment(page, 'brute force attacks', 'Second tab badge comment');
     await expect(badge).toHaveText('2');
+  });
+
+  test('a fully resolved file shows the resolved check, not a count, in the strip and the tab list', async ({
+    page,
+  }) => {
+    // With the resolve workflow on, a resolved comment leaves the open count.
+    // A file whose threads are all resolved has no open-count badge; it draws
+    // the resolved check instead (#160), in both tab sites, with the count in
+    // its tooltip.
+    const marker = (id: string, anchor: string, status: 'open' | 'resolved') =>
+      `<!-- @comment${JSON.stringify({
+        id,
+        anchor,
+        text: `Comment ${id}`,
+        author: 'User',
+        timestamp: '2024-01-01T00:00:00.000Z',
+        status,
+        replies: [],
+      })} -->`;
+    writeFileSync(
+      FIXTURE_1,
+      FIXTURE_1_ORIGINAL.replace(
+        'valid credentials',
+        `${marker('r1', 'valid credentials', 'resolved')}valid credentials`,
+      ).replace(
+        'brute force attacks',
+        `${marker('r2', 'brute force attacks', 'resolved')}brute force attacks`,
+      ),
+    );
+    // Control: one open comment in another tab, so the badge locator is shown
+    // to find a badge where one exists.
+    writeFileSync(
+      OVERFLOW_FIXTURES[0],
+      FIXTURE_1_ORIGINAL.replace('# Test Document', '# Overflow Tab 1').replace(
+        'valid credentials',
+        `${marker('o1', 'valid credentials', 'open')}valid credentials`,
+      ),
+    );
+
+    await page.setViewportSize({ width: 900, height: 900 });
+    await openFixture(page, FIXTURE_1);
+    await page.locator('button[title*="Settings"]').click();
+    const settingsPanel = page.locator('.fixed.inset-0');
+    await settingsPanel
+      .locator('label', { hasText: 'Enable resolve workflow' })
+      .locator('button[role="switch"]')
+      .click();
+    await page.keyboard.press('Escape');
+    await expect(settingsPanel).not.toBeVisible();
+
+    // The open count has no title; the resolved check is titled "N resolved".
+    const tabButton = (scope: Locator, fileName: string) =>
+      scope.locator('button', { hasText: fileName }).first();
+    const openBadge = (scope: Locator, fileName: string) =>
+      tabButton(scope, fileName).locator('span.rounded-full:not([title])', { hasText: /\d/ });
+    const resolvedBadge = (scope: Locator, fileName: string) =>
+      tabButton(scope, fileName).locator('[data-resolved-mark]');
+    const tabBar = page.locator('[data-doc-strip]');
+
+    // Active tab.
+    await expect(openBadge(tabBar, 'test-doc.md')).toHaveCount(0);
+    await expect(resolvedBadge(tabBar, 'test-doc.md')).toHaveAttribute('title', '2 resolved');
+
+    for (const [index, fixture] of OVERFLOW_FIXTURES.entries()) {
+      await openFile(page, fixture, `Overflow Tab ${index + 1}`);
+    }
+
+    // Inactive tabs, in the strip and in the overflow list. The file with an
+    // open comment shows its count and no resolved check.
+    await expect(openBadge(tabBar, 'overflow-tab-1.md')).toHaveText('1');
+    await expect(resolvedBadge(tabBar, 'overflow-tab-1.md')).toHaveCount(0);
+    await expect(openBadge(tabBar, 'test-doc.md')).toHaveCount(0);
+    await expect(resolvedBadge(tabBar, 'test-doc.md')).toHaveAttribute('title', '2 resolved');
+
+    await page.getByTestId('tab-list-button').click();
+    const tabListMenu = page.getByTestId('tab-list-menu');
+    await expect(tabListMenu).toBeVisible();
+    await expect(openBadge(tabListMenu, 'overflow-tab-1.md')).toHaveText('1');
+    await expect(resolvedBadge(tabListMenu, 'overflow-tab-1.md')).toHaveCount(0);
+    await expect(openBadge(tabListMenu, 'test-doc.md')).toHaveCount(0);
+    await expect(resolvedBadge(tabListMenu, 'test-doc.md')).toHaveAttribute('title', '2 resolved');
   });
 
   test('Cmd+Shift+[ / ] cycle tabs', async ({ page }) => {
@@ -280,9 +364,9 @@ test.describe('Multi-tab support', () => {
     });
     await expect(page.locator('button[title="Scroll tabs right"]')).toBeVisible();
 
-    const activeTab = page.locator(`.h-11 button[title="${FIXTURE_1}"]`);
+    const activeTab = page.locator(`[data-doc-strip] button[title="${FIXTURE_1}"]`);
     const openFileButton = page.locator('button[title="Open file"]');
-    const tabStrip = page.locator('.h-11 .overflow-x-auto');
+    const tabStrip = page.locator('[data-doc-strip] .overflow-x-auto');
 
     // Both edges matter: clearing the sticky button is satisfied by any tab
     // left of it, including one scrolled off the start of the strip entirely.
@@ -407,7 +491,7 @@ test.describe('Session persistence', () => {
     await page.reload();
 
     // Both tabs should still be open
-    const tabBar = page.locator('.h-11');
+    const tabBar = page.locator('[data-doc-strip]');
     await expect(tabBar.locator('button', { hasText: 'test-doc.md' }).first()).toBeVisible({
       timeout: 10_000,
     });
@@ -420,14 +504,26 @@ test.describe('Session persistence', () => {
   });
 
   test('rail visibility persists across reload', async ({ page }) => {
+    // A comment, so the rail has a card to show: on a comment-free file the
+    // toggle reads off until it brings up the rail's empty note.
+    writeFileSync(
+      FIXTURE_1,
+      FIXTURE_1_ORIGINAL.replace(
+        'valid credentials',
+        '<!-- @comment{"id":"persist-1","anchor":"valid credentials","text":"Keep me","author":"User","timestamp":"2024-01-01T00:00:00.000Z","replies":[]} -->valid credentials',
+      ),
+    );
     await openFixture(page);
     await expect(page.locator('[data-comments-rail]')).toBeVisible();
+    await expect(page.locator('button[title*="Toggle comments rail"]')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
 
     // Use the toolbar button instead of keyboard shortcut (unreliable in headless)
     const toggleBtn = page.locator('button[title*="Toggle comments rail"]');
     await toggleBtn.click();
-    let cls = (await toggleBtn.getAttribute('class')) ?? '';
-    expect(cls).not.toContain('bg-primary-bg');
+    await expect(toggleBtn).toHaveAttribute('aria-pressed', 'false');
     await expect(page.locator('[data-comments-rail]')).not.toBeVisible();
 
     await page.waitForTimeout(1000);
@@ -435,15 +531,17 @@ test.describe('Session persistence', () => {
     await page.locator('.prose').waitFor({ timeout: 10_000 });
 
     // Rail should still be hidden after reload (toggle not active)
-    cls = (await page.locator('button[title*="Toggle comments rail"]').getAttribute('class')) ?? '';
-    expect(cls).not.toContain('bg-primary-bg');
+    await expect(page.locator('button[title*="Toggle comments rail"]')).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    );
     await expect(page.locator('[data-comments-rail]')).not.toBeVisible();
   });
 
   test('view mode persists across reload', async ({ page }) => {
     await openFixture(page);
 
-    await page.locator('button[title="View raw markdown"]').click();
+    await switchView(page, 'raw');
     await expect(page.locator('.raw-view-table', { hasText: '# Test Document' })).toBeVisible();
 
     await page.waitForTimeout(1000);
@@ -471,7 +569,7 @@ test.describe('Session persistence', () => {
 
     await page.goto(`/?file=${FIXTURE_1}`);
 
-    const tabBar = page.locator('.h-11');
+    const tabBar = page.locator('[data-doc-strip]');
     // The URL file is the active tab...
     await expect(tabBar.locator('button', { hasText: 'test-doc.md' }).first()).toBeVisible({
       timeout: 10_000,
@@ -499,7 +597,7 @@ test.describe('Session persistence', () => {
     await page.goto(`/?dir=${fixtureDir}`);
 
     // The saved session is restored, with its saved active tab still active.
-    const tabBar = page.locator('.h-11');
+    const tabBar = page.locator('[data-doc-strip]');
     await expect(tabBar.locator('button', { hasText: 'test-doc.md' }).first()).toBeVisible({
       timeout: 10_000,
     });
@@ -530,7 +628,7 @@ test.describe('Session persistence', () => {
     // navigation does. It must activate in place, not jump to the end.
     await page.goto(`/?file=${FIXTURE_2}`);
 
-    const tabBar = page.locator('.h-11');
+    const tabBar = page.locator('[data-doc-strip]');
     await expect(tabBar.locator('button', { hasText: 'overflow-tab-1.md' })).toBeVisible({
       timeout: 10_000,
     });
@@ -562,7 +660,7 @@ test.describe('Session persistence', () => {
 
     await page.goto('/');
 
-    const tabBar = page.locator('.h-11');
+    const tabBar = page.locator('[data-doc-strip]');
     await expect(tabBar.locator('button', { hasText: 'overflow-tab-1.md' })).toBeVisible({
       timeout: 10_000,
     });
@@ -571,6 +669,85 @@ test.describe('Session persistence', () => {
     const texts = await tabBar.locator('button').allTextContents();
     const tabTitles = texts.map((t) => /[\w.-]+\.md/.exec(t)?.[0] ?? '').filter(Boolean);
     expect(tabTitles).toEqual(['test-doc.md', 'test-doc-2.md', 'overflow-tab-1.md']);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Desktop app open hook (window.__mdrOpenTarget)
+// ---------------------------------------------------------------------------
+
+test.describe('Desktop app open hook', () => {
+  test('opens a file as a tab in place, keeping the tabs already open', async ({ page }) => {
+    await openFixture(page);
+
+    await page.evaluate((fixture2) => {
+      window.__mdrOpenTarget?.({ file: fixture2 });
+    }, FIXTURE_2);
+
+    const tabBar = page.locator('[data-doc-strip]');
+    await expect(tabBar.locator('button', { hasText: 'test-doc-2.md' })).toBeVisible({
+      timeout: 10_000,
+    });
+    await expect(page.getByRole('heading', { name: 'Second Test Document' })).toBeVisible();
+    await expect(tabBar.locator('button', { hasText: 'test-doc.md' }).first()).toBeVisible();
+  });
+
+  test('shows another folder in the explorer without touching the tabs', async ({ page }) => {
+    const notesDir = resolve(fixtureDir, 'open-hook-notes');
+    const note = resolve(notesDir, 'folder-note.md');
+    mkdirSync(notesDir, { recursive: true });
+    writeFileSync(note, '# Folder note\n');
+
+    await openFixture(page, FIXTURE_2);
+    const tabBar = page.locator('[data-doc-strip]');
+
+    // Start from the Outline view, so the open has to switch the panel back.
+    const sidebarTop = page.locator('[data-sidebar-top]');
+    await sidebarTop.getByRole('button', { name: 'Outline' }).click();
+    await expect(page.locator(`button.w-full.text-left[title="${FIXTURE_1}"]`)).toBeHidden();
+
+    await page.evaluate((dir) => {
+      window.__mdrOpenTarget?.({ dir });
+    }, notesDir);
+
+    await expect(page.locator(`button.w-full.text-left[title="${note}"]`)).toBeVisible({
+      timeout: 10_000,
+    });
+    await expect(tabBar.locator('button', { hasText: 'test-doc-2.md' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Second Test Document' })).toBeVisible();
+  });
+
+  test("opens a review session's files via the review target", async ({
+    page,
+    request,
+    baseURL,
+  }) => {
+    await openFixture(page);
+
+    const create = await request.post(`${baseURL}/api/review-sessions`, {
+      data: { filePaths: [FIXTURE_2], origin: 'agent' },
+    });
+    expect(create.status()).toBe(201);
+    const { sessionId } = (await create.json()) as { sessionId: string };
+
+    try {
+      // The MCP flow hands the app only the review id; the hook opens the
+      // session's files as tabs on top of what is already open.
+      await page.evaluate((id) => {
+        window.__mdrOpenTarget?.({ review: id });
+      }, sessionId);
+
+      const tabBar = page.locator('[data-doc-strip]');
+      await expect(tabBar.locator('button', { hasText: 'test-doc-2.md' })).toBeVisible({
+        timeout: 10_000,
+      });
+      await expect(page.getByRole('heading', { name: 'Second Test Document' })).toBeVisible();
+      await expect(tabBar.locator('button', { hasText: 'test-doc.md' }).first()).toBeVisible();
+    } finally {
+      await request.post(`${baseURL}/api/review-sessions/${sessionId}/abort`, {
+        headers: { 'content-type': 'application/json' },
+      });
+    }
   });
 });
 
@@ -726,7 +903,7 @@ test.describe('Drag-resize anchors', () => {
     await expect(page.locator('[data-drag-handle]')).toHaveCount(2);
 
     // Switch to raw view — highlights and handles are not rendered
-    await page.locator('button[title="View raw markdown"]').click();
+    await switchView(page, 'raw');
     await expect(page.locator('[data-drag-handle]')).toHaveCount(0);
   });
 

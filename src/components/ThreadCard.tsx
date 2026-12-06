@@ -1,7 +1,10 @@
 import { useState } from 'react';
 import type { MdComment } from '../types';
+import { isDecision } from '../types';
 import type { SidebarCommentEditorState } from '../lib/comment-editor-state';
 import { CommentCard } from './CommentCard';
+import { DecisionRailCard } from './DecisionRailCard';
+import { CardDraftsContext, useCardDraftsApi } from '../contexts/CardDraftsContext';
 
 export interface ThreadCardProps {
   thread: MdComment;
@@ -44,7 +47,14 @@ export interface ThreadCardProps {
   compact?: boolean;
   /** Externally-arrived replies not yet opened; forwarded to CommentCard. */
   unreadReplyIds?: ReadonlySet<string>;
+  /** Decision markers only: open Focus on this card. Ignored by ThreadCard
+   * itself (see ThreadOrDecisionCard), carried in the shared props type so
+   * every call site can pass it uniformly. */
+  onOpenFocus?: (commentId: string) => void;
 }
+
+/** How much of the anchor a card's accessible name quotes. */
+const ANCHOR_LABEL_MAX = 60;
 
 /**
  * Renders a single comment thread (anchor, body, replies, reply composer) using CommentCard.
@@ -88,6 +98,7 @@ export function ThreadCard({
   const [internalEditor, setInternalEditor] = useState<SidebarCommentEditorState>(null);
 
   const externalEditorMode = externalEditor !== undefined;
+  const outerDrafts = useCardDraftsApi();
 
   const editor = externalEditorMode ? (externalEditor ?? null) : internalEditor;
 
@@ -110,41 +121,96 @@ export function ThreadCard({
     ? (externalCloseEditor ?? (() => {}))
     : () => setInternalEditor(null);
 
+  // A focusable element needs a role and a name, or a screen reader lands on
+  // unnamed text. The anchor is cut short so the name stays a label.
+  const anchorText = thread.recoveredAnchor ?? thread.anchor;
+  const anchorLabel =
+    anchorText.length > ANCHOR_LABEL_MAX
+      ? `${anchorText.slice(0, ANCHOR_LABEL_MAX)}...`
+      : anchorText;
+
   return (
     <div
       ref={divRef}
-      tabIndex={-1}
+      role="article"
+      aria-label={`Comment by ${thread.author} on "${anchorLabel}"`}
+      aria-current={active ? 'true' : undefined}
+      // A tab stop of its own: an unselected card holds no button, so this is
+      // the only way a key reaches it, and through it the actions that appear
+      // once it is selected. Programmatic focus (requestCommentFocus) works
+      // the same as it did at -1.
+      tabIndex={0}
+      onKeyDown={(e) => {
+        // Only when the card itself has focus. The same keys on a button or
+        // textarea inside it bubble up here and belong to that control.
+        if (e.target !== e.currentTarget) return;
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onSelect(thread.id);
+        }
+      }}
       data-comment-card-id={thread.id}
       className="outline-none rounded-lg focus-visible:ring-2 focus-visible:ring-primary-ring"
     >
-      <CommentCard
-        comment={thread}
-        isActive={active}
-        anchorMissing={anchorMissing}
-        anchorHidden={anchorHidden}
-        sent={sent}
-        answered={answered}
-        onActivate={onSelect}
-        onResolve={onResolve}
-        onUnresolve={onUnresolve}
-        onDelete={onDelete}
-        onEdit={onEdit}
-        onReply={onReply}
-        onEditReply={onEditReply}
-        onDeleteReply={onDeleteReply}
-        editor={editor?.commentId === thread.id ? editor : null}
-        onRequestCommentEdit={openCommentEdit}
-        onRequestReplyCompose={openReplyCompose}
-        onRequestReplyEdit={openReplyEdit}
-        onCloseEditor={closeEditor}
-        onContextMenu={onContextMenu}
-        showAnchorContext={showAnchorContext}
-        selectionText={selectionText}
-        selectionOffset={selectionOffset}
-        onReanchorToSelection={onReanchorToSelection}
-        compact={compact}
-        unreadReplyIds={unreadReplyIds}
-      />
+      {/* The app's card draft store keeps the editor of the rail and the
+          drawer, which reopen it when the file comes back (#213). A card
+          keeping its own editor (the popover, the Mermaid thread panel) has
+          nothing to reopen it, so its text stays its own, as before. */}
+      <CardDraftsContext.Provider value={externalEditorMode ? outerDrafts : null}>
+        <CommentCard
+          comment={thread}
+          isActive={active}
+          anchorMissing={anchorMissing}
+          anchorHidden={anchorHidden}
+          sent={sent}
+          answered={answered}
+          onActivate={onSelect}
+          onResolve={onResolve}
+          onUnresolve={onUnresolve}
+          onDelete={onDelete}
+          onEdit={onEdit}
+          onReply={onReply}
+          onEditReply={onEditReply}
+          onDeleteReply={onDeleteReply}
+          editor={editor?.commentId === thread.id ? editor : null}
+          onRequestCommentEdit={openCommentEdit}
+          onRequestReplyCompose={openReplyCompose}
+          onRequestReplyEdit={openReplyEdit}
+          onCloseEditor={closeEditor}
+          onContextMenu={onContextMenu}
+          showAnchorContext={showAnchorContext}
+          selectionText={selectionText}
+          selectionOffset={selectionOffset}
+          onReanchorToSelection={onReanchorToSelection}
+          compact={compact}
+          unreadReplyIds={unreadReplyIds}
+        />
+      </CardDraftsContext.Provider>
     </div>
   );
+}
+
+/**
+ * Routes a rail/list card to the right renderer: a decision marker becomes a
+ * DecisionRailCard (answering happens in Focus, not in this card), anything
+ * else is a ThreadCard. This is a wrapper rather than an early return inside
+ * ThreadCard itself, because ThreadCard calls hooks unconditionally and an
+ * early return ahead of them would break the rules of hooks.
+ */
+export function ThreadOrDecisionCard(props: ThreadCardProps) {
+  if (isDecision(props.thread)) {
+    return (
+      <DecisionRailCard
+        comment={props.thread}
+        active={props.active}
+        onActivate={props.onSelect}
+        onOpenFocus={props.onOpenFocus}
+        onResolve={props.onResolve}
+        onUnresolve={props.onUnresolve}
+        onDelete={props.onDelete}
+        divRef={props.divRef}
+      />
+    );
+  }
+  return <ThreadCard {...props} />;
 }

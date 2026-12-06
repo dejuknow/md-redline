@@ -11,7 +11,7 @@ import { visit, SKIP } from 'unist-util-visit';
 import { visitParents } from 'unist-util-visit-parents';
 import { phrasing } from 'hast-util-phrasing';
 import { whitespace } from 'hast-util-whitespace';
-import type { Root, Element, Comment } from 'hast';
+import type { Root, Element, ElementContent, Comment } from 'hast';
 import { rewriteLocalUrls } from './rewriteLocalUrls';
 import { MDR_MARKER_PREFIX } from '../lib/comment-parser';
 
@@ -58,6 +58,10 @@ const sanitizeSchema = {
       ...(defaultSchema.attributes?.a || []),
       'dataMdrLocalMd',
       'dataMdrFragment',
+      'dataMdrLine',
+      'dataMdrLocalOther',
+      // Local links' destination for screen readers (rewriteLocalUrls).
+      'aria-description',
       'target',
       'rel',
     ],
@@ -153,6 +157,91 @@ function rehypeAnnotateSource() {
 }
 
 /**
+ * Longest body cell, in characters, that still counts as a compact column.
+ * Counted in code points, not rendered width, so a column of full-width (CJK)
+ * text can qualify at up to twice the visual width of a Latin one.
+ */
+const COMPACT_CELL_MAX = 16;
+const NOWRAP_CLASS = 'table-cell--nowrap';
+
+function textOf(node: Element | ElementContent): string {
+  if (node.type === 'text') return node.value;
+  if ('children' in node) return node.children.map((c) => textOf(c as ElementContent)).join('');
+  return '';
+}
+
+function classListOf(cell: Element): string[] {
+  const existing = cell.properties?.className;
+  if (existing == null) return [];
+  return Array.isArray(existing) ? existing.map(String) : String(existing).split(/\s+/);
+}
+
+/**
+ * Keep short columns (IDs, priorities, dates, statuses) on one line.
+ *
+ * With `table-layout: auto`, a table whose long prose column wants the full
+ * width squeezes every other column toward its min-content width. A hyphen is a
+ * break opportunity, so an ID column of `G-1`, `G-22` collapses to `G-` over
+ * `1`. A column whose every body cell is short gets `table-cell--nowrap` on its
+ * body cells. Its header gets the class only when it is a single token: a
+ * multi-word header still wraps at its spaces, so a table with several short
+ * columns under descriptive headers fits the width it fit before. Prose
+ * columns are left to wrap, and a table that does grow too wide still scrolls
+ * inside its wrapper.
+ *
+ * Cells are matched by position, so a table that uses colspan or rowspan (raw
+ * HTML only; GFM emits neither) opts out entirely rather than guess.
+ */
+function markCompactColumns(table: Element) {
+  const rows: Element[][] = [];
+  let spanned = false;
+  for (const section of table.children) {
+    if (section.type !== 'element') continue;
+    const sectionRows =
+      section.tagName === 'tr'
+        ? [section]
+        : section.children.filter((r): r is Element => r.type === 'element' && r.tagName === 'tr');
+    for (const row of sectionRows) {
+      const cells = row.children.filter(
+        (c): c is Element => c.type === 'element' && (c.tagName === 'td' || c.tagName === 'th'),
+      );
+      // The class is the pipeline's to give: drop any copy an author wrote in
+      // raw HTML, so a document can't force a prose cell onto one line.
+      for (const cell of cells) {
+        const classes = classListOf(cell);
+        if (classes.includes(NOWRAP_CLASS)) {
+          cell.properties = {
+            ...cell.properties,
+            className: classes.filter((c) => c !== NOWRAP_CLASS),
+          };
+        }
+      }
+      if (
+        cells.some(
+          (c) => Number(c.properties?.colSpan ?? 1) > 1 || Number(c.properties?.rowSpan ?? 1) > 1,
+        )
+      ) {
+        spanned = true;
+      }
+      rows.push(cells);
+    }
+  }
+  if (spanned) return;
+  let columnCount = 0;
+  for (const cells of rows) columnCount = Math.max(columnCount, cells.length);
+  for (let col = 0; col < columnCount; col++) {
+    const column = rows.map((cells) => cells[col]).filter((cell) => cell != null);
+    const body = column.filter((cell) => cell.tagName === 'td');
+    if (body.length === 0) continue;
+    if (body.some((cell) => [...textOf(cell).trim()].length > COMPACT_CELL_MAX)) continue;
+    for (const cell of column) {
+      if (cell.tagName === 'th' && /\s/.test(textOf(cell).trim())) continue;
+      cell.properties = { ...cell.properties, className: [...classListOf(cell), NOWRAP_CLASS] };
+    }
+  }
+}
+
+/**
  * Wrap every <table> in a horizontal-scroll container so wide tables scroll
  * within their own box instead of being clipped by the sheet's `overflow: clip`
  * (which can't become `auto` without capturing the sticky rail header — see the
@@ -168,6 +257,7 @@ function rehypeWrapTables() {
       if (node.tagName !== 'table' || parent == null || typeof index !== 'number') {
         return;
       }
+      markCompactColumns(node);
       const viewport: Element = {
         type: 'element',
         tagName: 'div',
@@ -299,11 +389,7 @@ function rehypeRenderHtmlComments(options: {
     const shown: { node: Comment; index: number; parent: Root | Element }[] = [];
     visit(tree, 'comment', (node: Comment, index, parent) => {
       if (parent == null || typeof index !== 'number') return;
-      if (node.value.startsWith(MDR_MARKER_PREFIX)) return;
-      // An empty comment is never a note. CommonMark itself uses `<!-- -->` to
-      // end a list, so rendering it would put a stray `<!-- -->` on the page.
-      if (node.value.trim() === '') return;
-      if (isHiddenComment(node.value, options.hiddenCommentPrefixes)) return;
+      if (!isHtmlCommentShown(node.value, options)) return;
       shown.push({ node, index, parent });
     });
     // Classify every comment before replacing any, so a converted comment's
@@ -332,13 +418,30 @@ function rehypeRenderHtmlComments(options: {
   };
 }
 
+/** Which ordinary HTML comments the rendered view shows (Settings). */
+export interface HtmlCommentVisibility {
+  renderHtmlComments: boolean;
+  hiddenCommentPrefixes: readonly string[];
+}
+
+/** Whether the rendered view shows an HTML comment whose inner text is `value`. */
+function isHtmlCommentShown(value: string, visibility: HtmlCommentVisibility): boolean {
+  if (!visibility.renderHtmlComments) return false;
+  // A malformed marker that parseComments could not strip.
+  if (value.startsWith(MDR_MARKER_PREFIX)) return false;
+  // An empty comment is never a note. CommonMark itself uses `<!-- -->` to
+  // end a list, so rendering it would put a stray `<!-- -->` on the page.
+  if (value.trim() === '') return false;
+  return !isHiddenComment(value, visibility.hiddenCommentPrefixes);
+}
+
 /**
  * True when the body, after `trimStart`, starts with a prefix. A prefix ending
  * in a letter or digit must end on a word boundary, so `more` does not hide
  * `moreover`; a hyphen is a boundary, so `markdownlint-disable` covers
  * `markdownlint-disable-next-line`.
  */
-function isHiddenComment(value: string, prefixes: string[]): boolean {
+function isHiddenComment(value: string, prefixes: readonly string[]): boolean {
   if (prefixes.length === 0) return false;
   // Case-sensitive on purpose: directives are lowercase or fixed-case, while a
   // person's note starts with a capital ("More thought needed...").
@@ -357,6 +460,78 @@ interface ProcessorOptions {
   keepLineBreaks?: boolean;
   renderHtmlComments?: boolean;
   hiddenCommentPrefixes?: string[];
+}
+
+/**
+ * Source ranges `[start, end)` of the HTML comments the rendered view of
+ * `markdown` (a whole document) does not show, in document order. A selection
+ * made there has none of their text, so the anchor search leaves them out
+ * when it compares (#206).
+ *
+ * Read off the renderer's own HTML parse (rehype-raw), which knows what is a
+ * comment: not `<!--` in code, escaped, alone in prose, or inside a
+ * `<textarea>`; `<!-->` is an empty one and `--!>` closes one. That parse
+ * gives each comment's start in the source but not always its end (a comment
+ * spanning lines loses the indent or `> ` of each continuation line), so the
+ * end is read from the source. A comment whose start does not check out, or
+ * with no closer, is left in: the search then behaves as it did before.
+ * Sorted by start.
+ */
+export function findHiddenHtmlComments(
+  markdown: string,
+  visibility: HtmlCommentVisibility,
+): { start: number; end: number }[] {
+  if (!markdown.includes('<!--')) return [];
+  const key = `${visibility.renderHtmlComments}\u0000${visibility.hiddenCommentPrefixes.join('\u0000')}\u0000${markdown}`;
+  const cached = hiddenCommentsCache.get(key);
+  if (cached) return cached;
+  const processor = unified()
+    .use(remarkParse)
+    .use(remarkFrontmatter, ['yaml', 'toml'])
+    .use(remarkGfm)
+    .use(remarkRehype, {
+      allowDangerousHtml: true,
+      handlers: { yaml: frontmatterHandler, toml: frontmatterHandler },
+    })
+    .use(rehypeRaw);
+  const tree = processor.runSync(processor.parse(markdown)) as Root;
+  // Positions leave out a leading byte-order mark; see rehypeAnnotateSource.
+  const bom = markdown.charCodeAt(0) === 0xfeff ? 1 : 0;
+  const hidden: { start: number; end: number }[] = [];
+  visit(tree, 'comment', (node: Comment) => {
+    const at = node.position?.start.offset;
+    if (at === undefined || isHtmlCommentShown(node.value, visibility)) return;
+    const start = at + bom;
+    if (!markdown.startsWith('<!--', start)) return;
+    const end = htmlCommentEnd(markdown, start);
+    if (end !== null) hidden.push({ start, end });
+  });
+  // Tree order is not source order: the HTML parser moves content it cannot
+  // nest, out of a table say. The anchor search needs the ranges in order.
+  hidden.sort((a, b) => a.start - b.start);
+  if (hiddenCommentsCache.size >= 4) {
+    hiddenCommentsCache.delete(hiddenCommentsCache.keys().next().value as string);
+  }
+  hiddenCommentsCache.set(key, hidden);
+  return hidden;
+}
+
+// The placement check runs on every selection; the document rarely changes.
+const hiddenCommentsCache = new Map<string, { start: number; end: number }[]>();
+
+/**
+ * Where the comment opening at `start` ends, by HTML's rules: `<!-->` and
+ * `<!--->` are empty comments and `--!>` closes one as `-->` does. Null when
+ * nothing closes it.
+ */
+function htmlCommentEnd(markdown: string, start: number): number | null {
+  const open = start + 4;
+  if (markdown.startsWith('>', open)) return open + 1;
+  if (markdown.startsWith('->', open)) return open + 2;
+  const close = markdown.indexOf('-->', open);
+  const bangClose = markdown.indexOf('--!>', open);
+  if (bangClose !== -1 && (close === -1 || bangClose < close)) return bangClose + 4;
+  return close === -1 ? null : close + 3;
 }
 
 function buildProcessor(filePath?: string, options: ProcessorOptions = {}) {

@@ -6,6 +6,7 @@ import { addComment } from './helpers/comments';
 import { TEST_DOC_2_BASELINE, TEST_DOC_BASELINE } from './helpers/fixture-baselines';
 import { withMod } from './helpers/shortcuts';
 import { resetTestAppState } from './helpers/test-state';
+import { openViewMenu, switchView } from './helpers/strip';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const FIXTURE_1 = resolve(__dirname, 'fixtures/test-doc.md');
@@ -52,6 +53,30 @@ test.describe('Hand-off button', () => {
     await expect(btn).toBeEnabled();
   });
 
+  test('keeps its width when the first comment enables it, so the tabs stay put', async ({
+    page,
+  }) => {
+    await openFixture(page);
+    // The tabs take whatever width the hand-off slot leaves them, so a slot
+    // that keeps its width keeps every tab where it was.
+    // The comments button gains a count at the same moment, so the whole
+    // toolbar has to hold its left edge too, not just the hand-off slot.
+    const group = page.getByTestId('handoff-group');
+    const toolbar = page.getByTestId('panel-toolbar');
+    await expect(page.getByTestId('handoff-button')).toBeDisabled();
+    const before = await group.boundingBox();
+    const toolbarBefore = await toolbar.boundingBox();
+
+    await addComment(page, 'authentication system', 'Needs more detail');
+    await expect(page.getByTestId('handoff-button')).toBeEnabled({ timeout: 10_000 });
+    const after = await group.boundingBox();
+    const toolbarAfter = await toolbar.boundingBox();
+
+    expect(after?.width).toBeCloseTo(before?.width ?? 0, 0);
+    expect(after?.x).toBeCloseTo(before?.x ?? 0, 0);
+    expect(toolbarAfter?.x).toBeCloseTo(toolbarBefore?.x ?? 0, 0);
+  });
+
   test('becomes disabled again when all comments are deleted', async ({ page }) => {
     await openFixture(page);
     await addComment(page, 'authentication system', 'Needs more detail');
@@ -68,16 +93,13 @@ test.describe('Hand-off button', () => {
     await expect(btn).toBeDisabled();
   });
 
-  test('hovering the disabled handoff button reveals the explanatory tooltip', async ({ page }) => {
+  test('the disabled handoff button explains itself in its title', async ({ page }) => {
     await openFixture(page);
-    // Hover the wrapping span (Tooltip wrapper). Disabled buttons don't fire
-    // mouseenter natively, so the wrapper has to do it — that's the whole
-    // point of the span-based Tooltip.
-    const group = page.getByTestId('handoff-group');
-    await group.hover();
-    // Wait long enough for the slow first-reveal delay (~600ms).
-    const tooltip = page.getByRole('tooltip', { name: /add comments first/i });
-    await expect(tooltip).toBeVisible({ timeout: 2_000 });
+    // Native tooltips, like every other toolbar button. The group carries the
+    // title too, for browsers that show none over a disabled button.
+    const title = /add comments first/i;
+    await expect(page.getByTestId('handoff-button')).toHaveAttribute('title', title);
+    await expect(page.getByTestId('handoff-group')).toHaveAttribute('title', title);
   });
 });
 
@@ -405,9 +427,10 @@ test.describe('Handoff + snapshot', () => {
     await expect(page.getByText(/tracking changes/i)).toBeVisible({ timeout: 5_000 });
 
     // Switch to raw view and verify diff toggle is visible (snapshot was created)
-    await page.locator('button[title="View raw markdown"]').click();
+    await switchView(page, 'raw');
     await expect(page.locator('.raw-view')).toBeVisible({ timeout: 5_000 });
-    await expect(page.locator('[data-testid="diff-toggle"]')).toBeVisible();
+    // The diff item in the strip's menu is enabled once a snapshot exists.
+    await expect((await openViewMenu(page)).getByRole('menuitemcheckbox')).toBeEnabled();
   });
 
   test('multi-file handoff creates snapshots for all selected files', async ({ page, context }) => {
@@ -437,9 +460,10 @@ test.describe('Handoff + snapshot', () => {
     await expect(page.getByText(/tracking changes/i)).toBeVisible({ timeout: 5_000 });
 
     // File 2 (active tab) should have a snapshot → switch to raw view and verify diff toggle visible
-    await page.locator('button[title="View raw markdown"]').click();
+    await switchView(page, 'raw');
     await expect(page.locator('.raw-view')).toBeVisible({ timeout: 5_000 });
-    await expect(page.locator('[data-testid="diff-toggle"]')).toBeVisible();
+    // The diff item in the strip's menu is enabled once a snapshot exists.
+    await expect((await openViewMenu(page)).getByRole('menuitemcheckbox')).toBeEnabled();
 
     // Note: Both files' references are verified by the "tracking changes" toast during handoff
   });

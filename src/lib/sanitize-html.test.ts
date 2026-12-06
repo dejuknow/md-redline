@@ -35,6 +35,11 @@ describe('sanitizeRenderedMarkdown on pipeline output', () => {
     expect(html).toContain('data-mdr-fragment="intro"');
   });
 
+  it("keeps a local link's aria-description, its destination for screen readers", () => {
+    const html = renderAndSanitize('[spec](./other.md#intro)', '/docs/readme.md');
+    expect(html).toContain('aria-description="./other.md#intro"');
+  });
+
   it('keeps data-comment-ids on mark elements', () => {
     const html = sanitizeRenderedMarkdown('<mark data-comment-ids="c1,c2">hi</mark>');
     expect(html).toContain('data-comment-ids="c1,c2"');

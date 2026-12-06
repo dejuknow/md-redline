@@ -10,8 +10,12 @@ jobs:
   # OS-independent checks plus the web end-to-end suite. These do not vary by
   # platform, so they run once on Linux to keep CI fast.
   checks:
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
+    # Pinned because ubuntu-latest became Ubuntu 26.04 in October 2026, and
+    # Playwright 1.58 can't install Chromium there. Unpin once Playwright is
+    # on a release that supports 26.04.
+    runs-on: ubuntu-24.04
+    # The Chromium e2e suite alone runs about 25 minutes on one worker.
+    timeout-minutes: 45
 
     steps:
       - name: Check out repository
@@ -42,7 +46,34 @@ jobs:
         run: npx playwright install --with-deps chromium
 
       - name: End-to-end tests
-        run: npm run test:e2e
+        run: npm run test:e2e -- --project=chromium
+
+  # The selection, copy and context-menu specs in WebKit (Safari's engine). On
+  # macOS, not Linux: the behaviours behind #228 and #229 (the word a
+  # right-click selects, the mouseup a context menu swallows) are WebKit's
+  # macOS editing behaviour, and Linux WebKit would pass without the fixes.
+  webkit:
+    runs-on: macos-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Playwright browser
+        run: npx playwright install webkit
+
+      - name: End-to-end tests (WebKit)
+        run: npx playwright test --project=webkit
 
   # Unit and CLI tests across all three OSes. This is where platform-specific
   # behaviour lives: process spawning, path handling, and the browser launcher

@@ -50,7 +50,12 @@ describe('LiveEditor', () => {
   it('applies a prop change as one replace, keeps the cursor, and is not undoable', () => {
     const onChange = vi.fn();
     const { container, rerender } = render(
-      <LiveEditor rawMarkdown="hello world" onChange={onChange} activeCommentId={null} onHighlightClick={() => {}} />,
+      <LiveEditor
+        rawMarkdown="hello world"
+        onChange={onChange}
+        activeCommentId={null}
+        onHighlightClick={() => {}}
+      />,
     );
     const view = viewOf(container);
     act(() => view.dispatch({ selection: { anchor: 11 } }));
@@ -66,7 +71,12 @@ describe('LiveEditor', () => {
     const withMarker =
       'hello <!-- @comment{"id":"a","anchor":"world","text":"t","author":"A","timestamp":"2026-01-01T00:00:00.000Z"} -->world!';
     rerender(
-      <LiveEditor rawMarkdown={withMarker} onChange={onChange} activeCommentId={null} onHighlightClick={() => {}} />,
+      <LiveEditor
+        rawMarkdown={withMarker}
+        onChange={onChange}
+        activeCommentId={null}
+        onHighlightClick={() => {}}
+      />,
     );
     // The rerender's prop-driven sync must not itself report through onChange
     // (it would let a tab switch clobber another tab's just-synced save), so
@@ -75,7 +85,9 @@ describe('LiveEditor', () => {
     expect(view.state.doc.toString()).toContain('@comment');
     // The cursor stays after the exclamation mark.
     expect(view.state.selection.main.head).toBe(view.state.doc.length);
-    act(() => { undo(view); });
+    act(() => {
+      undo(view);
+    });
     // Undo removed the typed "!" but the marker (external) stays.
     expect(view.state.doc.toString()).toContain('@comment');
     expect(view.state.doc.toString().endsWith('world')).toBe(true);
@@ -87,7 +99,13 @@ describe('LiveEditor', () => {
     const ref = React.createRef<LiveEditorHandle>();
     const { container } = render(
       <div style={{ height: 300, overflow: 'auto' }}>
-        <LiveEditor ref={ref} rawMarkdown={doc} onChange={() => {}} activeCommentId={null} onHighlightClick={() => {}} />
+        <LiveEditor
+          ref={ref}
+          rawMarkdown={doc}
+          onChange={() => {}}
+          activeCommentId={null}
+          onHighlightClick={() => {}}
+        />
       </div>,
     );
     const tops = ref.current!.anchorTops(container);
@@ -231,21 +249,44 @@ describe('LiveEditor', () => {
 
   it('paints the committed selection while selectionText is set', () => {
     const { container, rerender } = render(
-      <LiveEditor rawMarkdown="one two three" onChange={() => {}} activeCommentId={null} onHighlightClick={() => {}} selectionText={null} selectionOffset={null} />,
+      <LiveEditor
+        rawMarkdown="one two three"
+        onChange={() => {}}
+        activeCommentId={null}
+        onHighlightClick={() => {}}
+        selectionText={null}
+        selectionOffset={null}
+      />,
     );
     const view = viewOf(container);
     act(() => view.dispatch({ selection: { anchor: 4, head: 7 } }));
     // CodeMirror's domEventHandlers facet binds to view.contentDOM, not
     // document (unlike useSelection's own listener), so the mouseup has to
     // target that element to be seen at all.
-    act(() => { view.contentDOM.dispatchEvent(new MouseEvent('mouseup', { bubbles: true })); });
+    act(() => {
+      view.contentDOM.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    });
     rerender(
-      <LiveEditor rawMarkdown="one two three" onChange={() => {}} activeCommentId={null} onHighlightClick={() => {}} selectionText="two" selectionOffset={4} />,
+      <LiveEditor
+        rawMarkdown="one two three"
+        onChange={() => {}}
+        activeCommentId={null}
+        onHighlightClick={() => {}}
+        selectionText="two"
+        selectionOffset={4}
+      />,
     );
     const mark = container.querySelector('mark.selection-highlight');
     expect(mark?.textContent).toBe('two');
     rerender(
-      <LiveEditor rawMarkdown="one two three" onChange={() => {}} activeCommentId={null} onHighlightClick={() => {}} selectionText={null} selectionOffset={null} />,
+      <LiveEditor
+        rawMarkdown="one two three"
+        onChange={() => {}}
+        activeCommentId={null}
+        onHighlightClick={() => {}}
+        selectionText={null}
+        selectionOffset={null}
+      />,
     );
     expect(container.querySelector('mark.selection-highlight')).toBeNull();
   });
@@ -254,13 +295,29 @@ describe('LiveEditor', () => {
     // A selectionText from somewhere the editor never saw (e.g. a Mermaid
     // SVG label) must not paint over whatever the mouse last selected here.
     const { container, rerender } = render(
-      <LiveEditor rawMarkdown="one two three" onChange={() => {}} activeCommentId={null} onHighlightClick={() => {}} selectionText={null} selectionOffset={null} />,
+      <LiveEditor
+        rawMarkdown="one two three"
+        onChange={() => {}}
+        activeCommentId={null}
+        onHighlightClick={() => {}}
+        selectionText={null}
+        selectionOffset={null}
+      />,
     );
     const view = viewOf(container);
     act(() => view.dispatch({ selection: { anchor: 4, head: 7 } }));
-    act(() => { view.contentDOM.dispatchEvent(new MouseEvent('mouseup', { bubbles: true })); });
+    act(() => {
+      view.contentDOM.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    });
     rerender(
-      <LiveEditor rawMarkdown="one two three" onChange={() => {}} activeCommentId={null} onHighlightClick={() => {}} selectionText="three" selectionOffset={8} />,
+      <LiveEditor
+        rawMarkdown="one two three"
+        onChange={() => {}}
+        activeCommentId={null}
+        onHighlightClick={() => {}}
+        selectionText="three"
+        selectionOffset={8}
+      />,
     );
     expect(container.querySelector('mark.selection-highlight')).toBeNull();
   });

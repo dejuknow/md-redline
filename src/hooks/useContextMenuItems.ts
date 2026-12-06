@@ -8,9 +8,10 @@ import type { SidebarContextMenuInfo } from '../components/CommentListSurface';
 import type { MdComment, SelectionInfo } from '../types';
 import { displayAnchor, getEffectiveStatus } from '../types';
 import { getParentDir, getPathBasename } from '../lib/path-utils';
+import { copyText } from '../lib/clipboard';
 
 type ContextMenuInstance = {
-  open: (x: number, y: number) => void;
+  open: (x: number, y: number, opts?: { focusFirst?: boolean }) => void;
   close: () => void;
 };
 
@@ -33,8 +34,14 @@ export interface UseContextMenuItemsParams {
   selectionRef: RefObject<SelectionInfo | null>;
   /** Commit and lock a selection the menu captured when it opened. */
   adoptSelection: (info: SelectionInfo) => void;
-  /** Put the selection on the clipboard as the document's markdown. */
-  copySelectionAsMarkdown: (sel?: SelectionInfo) => void;
+  /** Whether the file can place a comment on this selection. */
+  canPlaceSelection: (sel: SelectionInfo) => boolean;
+  /**
+   * The selection as the document's markdown, or null when there is nothing
+   * painted and no live range to read it from. `sel` is the selection the
+   * menu opened on, found again by its text when nothing else is left.
+   */
+  selectionAsMarkdown: (sel?: SelectionInfo) => string | null;
   /** The live native selection, resolved now: a right-click selects a bare
    *  word (or a word in the editor) before the app's own capture, which
    *  trails the selection by a debounce, has run. */
@@ -52,6 +59,10 @@ export interface UseContextMenuItemsParams {
   addRecentFile: (path: string) => void;
   revealInFinder: (path: string) => void;
   revealLabel: string;
+  /** Whether the page is served from this machine (a UI hint). */
+  pageIsLocal: boolean;
+  /** Called when a Copy item could not reach the clipboard. */
+  onCopyFailed: () => void;
   /** Open the explorer panel on a directory (re-browses even if unchanged). */
   revealDirInExplorer: (dir: string, filePath?: string) => void;
   tabs: Array<{ filePath: string }>;
@@ -59,6 +70,10 @@ export interface UseContextMenuItemsParams {
   closeOtherTabs: (path: string) => void;
   closeAllTabs: () => void;
   closeTabsToRight: (path: string) => void;
+  /** Brings back the most recently closed tab. */
+  reopenClosedTab: () => void;
+  /** Whether any closed tab is left to reopen. */
+  canReopenClosedTab: boolean;
   viewerCtxMenu: ContextMenuInstance;
   explorerCtxMenu: ContextMenuInstance;
   tabCtxMenu: ContextMenuInstance;
@@ -99,7 +114,8 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
     ensureCommentSurface,
     selectionRef,
     adoptSelection,
-    copySelectionAsMarkdown,
+    canPlaceSelection,
+    selectionAsMarkdown,
     resolveLiveSelection,
     setAutoExpandForm,
     triggerEdit,
@@ -112,12 +128,16 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
     addRecentFile,
     revealInFinder,
     revealLabel,
+    pageIsLocal,
+    onCopyFailed,
     revealDirInExplorer,
     tabs,
     closeTab,
     closeOtherTabs,
     closeAllTabs,
     closeTabsToRight,
+    reopenClosedTab,
+    canReopenClosedTab,
     viewerCtxMenu,
     explorerCtxMenu,
     tabCtxMenu,
@@ -125,6 +145,15 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
   } = params;
 
   const [ctxMenuItems, setCtxMenuItems] = useState<ContextMenuEntry[]>([]);
+  const copy = useCallback(
+    (text: string) => {
+      void copyText(text).then((ok) => {
+        if (!ok) onCopyFailed();
+      });
+    },
+    [onCopyFailed],
+  );
+
   const [explorerCtxMenuItems, setExplorerCtxMenuItems] = useState<ContextMenuEntry[]>([]);
   const [tabCtxMenuItems, setTabCtxMenuItems] = useState<ContextMenuEntry[]>([]);
   const [sidebarCtxMenuItems, setSidebarCtxMenuItems] = useState<ContextMenuEntry[]>([]);
@@ -146,7 +175,7 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
         const comment = comments.find((c) => c.id === commentId);
         if (!comment) return false;
 
-        const isResolved = enableResolve && getEffectiveStatus(comment) === 'resolved';
+        const isResolved = getEffectiveStatus(comment) === 'resolved';
 
         // A resolved comment can be reopened, deleted or copied, but not edited
         // or replied to: every card surface hides both affordances while the
@@ -154,17 +183,22 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
         // anchors became right-clickable when they started painting a trace,
         // so offering the items here would be the only place in the app that
         // promises an action nothing can carry out.
+        // A comment the agent wrote gets no Edit, matching its card.
         const threadItems: ContextMenuEntry[] = isResolved
           ? []
           : [
-              {
-                label: 'Edit',
-                onClick: () => {
-                  setActiveCommentId(commentId);
-                  ensureCommentSurface(commentId);
-                  triggerEdit(commentId);
-                },
-              },
+              ...(comment.agentInitiated
+                ? []
+                : [
+                    {
+                      label: 'Edit',
+                      onClick: () => {
+                        setActiveCommentId(commentId);
+                        ensureCommentSurface(commentId);
+                        triggerEdit(commentId);
+                      },
+                    },
+                  ]),
               {
                 label: 'Reply',
                 onClick: () => {
@@ -175,16 +209,18 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
               },
             ];
 
-        const resolveItems: ContextMenuEntry[] = enableResolve
-          ? [
-              // No leading rule when Edit/Reply are absent: it would open the
-              // menu on a divider.
-              ...(threadItems.length ? [{ type: 'divider' as const }] : []),
-              isResolved
-                ? { label: 'Reopen', onClick: () => handleUnresolve(commentId) }
-                : { label: 'Resolve', onClick: () => handleResolve(commentId) },
-            ]
-          : [];
+        // Reopen in either mode, Resolve only with the workflow on (#159).
+        const resolveItems: ContextMenuEntry[] =
+          isResolved || enableResolve
+            ? [
+                // No leading rule when Edit/Reply are absent: it would open the
+                // menu on a divider.
+                ...(threadItems.length ? [{ type: 'divider' as const }] : []),
+                isResolved
+                  ? { label: 'Reopen', onClick: () => handleUnresolve(commentId) }
+                  : { label: 'Resolve', onClick: () => handleResolve(commentId) },
+              ]
+            : [];
 
         const items: ContextMenuEntry[] = [
           ...threadItems,
@@ -245,9 +281,20 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
         if (!sel) return false;
         const captured = sel;
 
+        // Resolved to text now rather than on click. A touch or pen selection
+        // is never painted, so its live range is all there is to read (#101),
+        // and by the click that range may be gone: the tap can move the native
+        // selection, and a repaint while the menu is open (a Mermaid diagram
+        // finishing, a file reload) replaces the nodes it points into. With
+        // nothing to read, the item would copy nothing, so it is left out.
+        const markdown = selectionAsMarkdown(captured);
+
         const items: ContextMenuEntry[] = [
           {
             label: 'Comment',
+            // Off for text the file cannot place: the pill already says why,
+            // and opening the form would only lead to a failed submit.
+            disabled: !canPlaceSelection(captured),
             onClick: () => {
               // The captured selection, not live state: the other items in this
               // menu already act on `captured`, and locking whatever happens to
@@ -264,10 +311,16 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
               copySelectionToClipboard(captured);
             },
           },
-          {
-            label: 'Copy as Markdown',
-            onClick: () => copySelectionAsMarkdown(captured),
-          },
+          ...(markdown !== null
+            ? [
+                {
+                  label: 'Copy as Markdown',
+                  onClick: () => {
+                    void navigator.clipboard.writeText(markdown).catch(() => {});
+                  },
+                },
+              ]
+            : []),
         ];
 
         setCtxMenuItems(items);
@@ -283,7 +336,8 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
       handleUnresolve,
       handleDelete,
       adoptSelection,
-      copySelectionAsMarkdown,
+      canPlaceSelection,
+      selectionAsMarkdown,
       resolveLiveSelection,
       ensureCommentSurface,
       triggerEdit,
@@ -298,13 +352,29 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
     ],
   );
 
+  /** Never an Open item: other files only reveal or copy. */
+  const otherFileMenuItems = useCallback(
+    (info: ExplorerContextMenuInfo): ContextMenuEntry[] => {
+      const copyPath = { label: 'Copy Path', onClick: () => copy(info.path) };
+      const copyName = { label: 'Copy File Name', onClick: () => copy(info.name) };
+      const reveal = (label: string) => ({ label, onClick: () => revealInFinder(info.path) });
+      return pageIsLocal
+        ? [reveal(revealLabel), copyPath, copyName]
+        : [copyPath, copyName, { type: 'divider' as const }, reveal(`${revealLabel} on Host`)];
+    },
+    [pageIsLocal, revealLabel, revealInFinder, copy],
+  );
+
   const handleExplorerContextMenu = useCallback(
     (info: ExplorerContextMenuInfo) => {
       viewerCtxMenu.close();
       tabCtxMenu.close();
       sidebarCtxMenu.close();
 
-      if (info.type === 'file') {
+      if (info.type === 'other') {
+        setExplorerCtxMenuItems(otherFileMenuItems(info));
+        explorerCtxMenu.open(info.x, info.y);
+      } else if (info.type === 'file') {
         const items: ContextMenuEntry[] = [
           { label: 'Open', onClick: () => handleExplorerOpenFile(info.path) },
           {
@@ -316,8 +386,8 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
           },
           { type: 'divider' as const },
           { label: revealLabel, onClick: () => revealInFinder(info.path) },
-          { label: 'Copy Path', onClick: () => navigator.clipboard.writeText(info.path) },
-          { label: 'Copy File Name', onClick: () => navigator.clipboard.writeText(info.name) },
+          { label: 'Copy Path', onClick: () => copy(info.path) },
+          { label: 'Copy File Name', onClick: () => copy(info.name) },
         ];
         setExplorerCtxMenuItems(items);
         explorerCtxMenu.open(info.x, info.y);
@@ -329,14 +399,14 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
           },
           { type: 'divider' as const },
           { label: revealLabel, onClick: () => revealInFinder(info.path) },
-          { label: 'Copy Path', onClick: () => navigator.clipboard.writeText(info.path) },
+          { label: 'Copy Path', onClick: () => copy(info.path) },
         ];
         setExplorerCtxMenuItems(items);
         explorerCtxMenu.open(info.x, info.y);
       } else {
         const items: ContextMenuEntry[] = [
           { label: revealLabel, onClick: () => revealInFinder(info.path) },
-          { label: 'Copy Path', onClick: () => navigator.clipboard.writeText(info.path) },
+          { label: 'Copy Path', onClick: () => copy(info.path) },
         ];
         setExplorerCtxMenuItems(items);
         explorerCtxMenu.open(info.x, info.y);
@@ -348,11 +418,40 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
       addRecentFile,
       revealInFinder,
       revealLabel,
+      copy,
       revealDirInExplorer,
+      otherFileMenuItems,
       viewerCtxMenu,
       explorerCtxMenu,
       tabCtxMenu,
       sidebarCtxMenu,
+    ],
+  );
+
+  /**
+   * Activating a non-markdown row. A local page reveals it at once; a remote
+   * page would reveal on the host's desktop, so it gets the menu to choose.
+   */
+  const handleOtherFileActivate = useCallback(
+    (info: ExplorerContextMenuInfo, viaKeyboard: boolean) => {
+      if (pageIsLocal) {
+        revealInFinder(info.path);
+        return;
+      }
+      viewerCtxMenu.close();
+      tabCtxMenu.close();
+      sidebarCtxMenu.close();
+      setExplorerCtxMenuItems(otherFileMenuItems(info));
+      explorerCtxMenu.open(info.x, info.y, { focusFirst: viaKeyboard });
+    },
+    [
+      pageIsLocal,
+      revealInFinder,
+      otherFileMenuItems,
+      viewerCtxMenu,
+      tabCtxMenu,
+      sidebarCtxMenu,
+      explorerCtxMenu,
     ],
   );
 
@@ -383,6 +482,11 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
           disabled: !hasTabsToRight,
         },
         { label: 'Close All', onClick: () => closeAllTabs() },
+        {
+          label: 'Reopen Closed Tab',
+          onClick: () => reopenClosedTab(),
+          disabled: !canReopenClosedTab,
+        },
         { type: 'divider' as const },
         {
           label: 'Reveal in Explorer Sidebar',
@@ -393,8 +497,8 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
           },
         },
         { label: revealLabel, onClick: () => revealInFinder(info.filePath) },
-        { label: 'Copy Path', onClick: () => navigator.clipboard.writeText(info.filePath) },
-        { label: 'Copy File Name', onClick: () => navigator.clipboard.writeText(fileName) },
+        { label: 'Copy Path', onClick: () => copy(info.filePath) },
+        { label: 'Copy File Name', onClick: () => copy(fileName) },
       ];
       setTabCtxMenuItems(items);
       tabCtxMenu.open(info.x, info.y);
@@ -405,8 +509,11 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
       closeOtherTabs,
       closeAllTabs,
       closeTabsToRight,
+      reopenClosedTab,
+      canReopenClosedTab,
       revealInFinder,
       revealLabel,
+      copy,
       revealDirInExplorer,
       viewerCtxMenu,
       explorerCtxMenu,
@@ -424,13 +531,15 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
       const comment = comments.find((c) => c.id === info.commentId);
       if (!comment) return;
 
-      const resolveItems: ContextMenuEntry[] = enableResolve
-        ? [
-            getEffectiveStatus(comment) === 'resolved'
-              ? { label: 'Reopen', onClick: () => handleUnresolve(info.commentId) }
-              : { label: 'Resolve', onClick: () => handleResolve(info.commentId) },
-          ]
-        : [];
+      const isResolved = getEffectiveStatus(comment) === 'resolved';
+      const resolveItems: ContextMenuEntry[] =
+        isResolved || enableResolve
+          ? [
+              isResolved
+                ? { label: 'Reopen', onClick: () => handleUnresolve(info.commentId) }
+                : { label: 'Resolve', onClick: () => handleResolve(info.commentId) },
+            ]
+          : [];
 
       const items: ContextMenuEntry[] = [
         ...resolveItems,
@@ -481,6 +590,7 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
     sidebarCtxMenuItems,
     handleViewerContextMenu,
     handleExplorerContextMenu,
+    handleOtherFileActivate,
     handleTabContextMenu,
     handleSidebarContextMenu,
   };

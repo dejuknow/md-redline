@@ -22,6 +22,8 @@ export interface AppSettings {
   showTemplatesByDefault: boolean;
   /** Enable resolve/reopen workflow for human-to-human review. When off, comments are simply deleted after being addressed. */
   enableResolve: boolean;
+  /** Beta: lets agents hand the reader a deck of decisions with mdr_critique. Off by default. */
+  enableFocus: boolean;
   /** Skip the "Comment" button and go straight to the comment form when text is selected. */
   quickComment: boolean;
   /** When true, the comment thread panel in the Mermaid fullscreen view starts collapsed. Persists across sessions. */
@@ -38,6 +40,12 @@ export interface AppSettings {
   renderHtmlComments: boolean;
   /** Which HTML comments stay hidden even with renderHtmlComments on. */
   hiddenComments: HiddenCommentSettings;
+  /**
+   * Desktop app only: a system notification when an agent replies, asks a
+   * question or finishes a review while the window is in the background
+   * (#244). Off by default; the browser never shows or reads it.
+   */
+  agentNotifications: boolean;
 }
 
 /**
@@ -329,14 +337,16 @@ export const DEFAULT_SETTINGS: AppSettings = {
   commentMaxLength: 1000,
   showTemplatesByDefault: true,
   enableResolve: DEFAULT_ENABLE_RESOLVE,
+  enableFocus: false,
   quickComment: false,
   mermaidFullscreenPanelCollapsed: false,
-  proseFont: 'serif',
+  proseFont: 'sans',
   docWidth: 'default',
   proseSize: 'default',
   keepLineBreaks: false,
   renderHtmlComments: true,
   hiddenComments: DEFAULT_HIDDEN_COMMENTS,
+  agentNotifications: false,
 };
 
 /**
@@ -379,6 +389,8 @@ export function parseSettings(input: unknown): AppSettings {
       typeof parsed.enableResolve === 'boolean'
         ? parsed.enableResolve
         : DEFAULT_SETTINGS.enableResolve,
+    enableFocus:
+      typeof parsed.enableFocus === 'boolean' ? parsed.enableFocus : DEFAULT_SETTINGS.enableFocus,
     quickComment:
       typeof parsed.quickComment === 'boolean'
         ? parsed.quickComment
@@ -405,5 +417,9 @@ export function parseSettings(input: unknown): AppSettings {
         ? parsed.renderHtmlComments
         : DEFAULT_SETTINGS.renderHtmlComments,
     hiddenComments: storedHiddenCommentSettings(parsed) ?? DEFAULT_HIDDEN_COMMENTS,
+    agentNotifications:
+      typeof parsed.agentNotifications === 'boolean'
+        ? parsed.agentNotifications
+        : DEFAULT_SETTINGS.agentNotifications,
   };
 }

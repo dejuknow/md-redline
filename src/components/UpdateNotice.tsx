@@ -28,13 +28,13 @@ export function UpdateNotice({ latest, reloadReady, onDismiss, showToast }: Prop
         role="status"
         aria-live="polite"
         data-reload-notice
-        className="fixed bottom-24 right-4 z-50"
+        className="fixed bottom-[calc(6rem+var(--review-dock-offset,0px))] right-4 z-50"
       >
         <div
           className="flex items-center gap-3 px-4 py-2.5 rounded-lg shadow-lg text-sm font-medium"
           style={{ background: TOAST_BG, color: TOAST_FG }}
         >
-          <span>mdr was updated. Reload to get the new version.</span>
+          <span>md-redline was updated. Reload to get the new version.</span>
           <button
             onClick={() => location.reload()}
             className="px-2 py-0.5 rounded text-xs font-semibold bg-current/10 hover:bg-current/20 transition-colors"
@@ -62,13 +62,13 @@ export function UpdateNotice({ latest, reloadReady, onDismiss, showToast }: Prop
       role="status"
       aria-live="polite"
       data-update-notice
-      className="fixed bottom-24 right-4 z-50"
+      className="fixed bottom-[calc(6rem+var(--review-dock-offset,0px))] right-4 z-50"
     >
       <div
         className="flex items-center gap-3 px-4 py-2.5 rounded-lg shadow-lg text-sm font-medium"
         style={{ background: TOAST_BG, color: TOAST_FG }}
       >
-        <span>mdr {latest} is available</span>
+        <span>md-redline {latest} is available</span>
         <code className="px-2 py-0.5 rounded text-xs bg-current/10">{UPGRADE_COMMAND}</code>
         <button
           onClick={() => void copyCommand()}

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, cleanup, fireEvent, within } from '@testing-library/react';
+import { render, screen, cleanup, fireEvent, within, waitFor } from '@testing-library/react';
 
 // Mock preferences-client so SettingsContext doesn't try to hit the network
 const fetchPreferences = vi.fn();
@@ -51,6 +51,20 @@ afterEach(() => {
 });
 
 describe('SettingsPanel', () => {
+  it('has a Critique (beta) switch, off by default, with its help text', () => {
+    renderPanel({ open: true });
+    expect(screen.getByText('Critique (beta)')).not.toBeNull();
+    expect(
+      screen.getByText(
+        'Lets your agent critique a document and hand you the decisions to make, one card at a time. Restart your agent after turning this on.',
+      ),
+    ).not.toBeNull();
+    const sw = screen.getByRole('switch', { name: /Critique \(beta\)/ });
+    expect(sw.getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(sw);
+    expect(sw.getAttribute('aria-checked')).toBe('true');
+  });
+
   it('renders General settings when open=true', () => {
     renderPanel({ open: true });
     expect(screen.getByText(/general/i)).not.toBeNull();
@@ -59,6 +73,53 @@ describe('SettingsPanel', () => {
   it('does not render Agent reviews section (removed)', () => {
     renderPanel({ open: true });
     expect(screen.queryByText(/agent reviews/i)).toBeNull();
+  });
+});
+
+describe('SettingsPanel: agent notifications (#244)', () => {
+  it('is hidden where the shell cannot deliver notifications', () => {
+    renderPanel();
+    expect(document.querySelector('[data-setting="agent-notifications"]')).toBeNull();
+  });
+
+  it('is off by default and switches on in the desktop app', async () => {
+    renderPanel({ canNotify: true });
+    const row = document.querySelector('[data-setting="agent-notifications"]') as HTMLElement;
+    const toggle = within(row).getByRole('switch');
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    await waitFor(() => expect(fetchPreferences).toHaveBeenCalled());
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    await waitFor(() =>
+      expect(savePreferencesToDisk).toHaveBeenCalledWith(
+        expect.objectContaining({
+          settings: expect.objectContaining({ agentNotifications: true }),
+        }),
+      ),
+    );
+  });
+
+  it('says the prompt is waiting while macOS has not been answered', async () => {
+    fetchPreferences.mockResolvedValue({ settings: { agentNotifications: true } });
+    renderPanel({ canNotify: true, notificationPermission: 'unknown' });
+    await waitFor(() =>
+      expect(document.querySelector('[data-notification-unanswered]')).not.toBeNull(),
+    );
+    cleanup();
+    // Nothing before the shell has said anything.
+    renderPanel({ canNotify: true, notificationPermission: null });
+    await waitFor(() => expect(fetchPreferences).toHaveBeenCalled());
+    expect(document.querySelector('[data-notification-unanswered]')).toBeNull();
+  });
+
+  it('says where to turn them back on when macOS has them off', async () => {
+    fetchPreferences.mockResolvedValue({ settings: { agentNotifications: true } });
+    renderPanel({ canNotify: true, notificationPermission: 'denied' });
+    await waitFor(() =>
+      expect(document.querySelector('[data-notification-denied]')?.textContent).toContain(
+        'System Settings',
+      ),
+    );
   });
 });
 
@@ -210,5 +271,62 @@ describe('SettingsPanel: hidden HTML comments', () => {
     ).not.toBeNull();
     expand();
     expect(within(screen.getByText('Your own').parentElement!).getByText('TODO')).not.toBeNull();
+  });
+});
+
+describe('SettingsPanel: About', () => {
+  const mockVersion = (impl: () => Promise<unknown>) => {
+    const fetchMock = vi.fn((url: string) =>
+      url === '/api/version' ? impl() : Promise.reject(new Error(`unexpected ${url}`)),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    return fetchMock;
+  };
+  const okVersion = () =>
+    mockVersion(async () => new Response(JSON.stringify({ version: '9.9.9' }), { status: 200 }));
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    delete window.__mdrDesktop;
+    delete window.__mdrDesktopVersion;
+  });
+
+  it('lists About in the nav and shows the version and links', async () => {
+    okVersion();
+    renderPanel({ open: true });
+    fireEvent.click(screen.getByRole('button', { name: 'About' }));
+    expect(await screen.findByText('9.9.9')).not.toBeNull();
+    const about = document.querySelector('[data-settings-about]') as HTMLElement;
+    expect(about).not.toBeNull();
+    const href = (name: string) => within(about).getByRole('link', { name }).getAttribute('href');
+    expect(href('GitHub')).toBe('https://github.com/dejuknow/md-redline');
+    expect(href('Report an issue')).toBe(
+      'https://github.com/dejuknow/md-redline/issues/new/choose',
+    );
+    expect(href('Release notes')).toBe('https://github.com/dejuknow/md-redline/releases');
+    expect(within(about).queryByText('Desktop app')).toBeNull();
+  });
+
+  it('opens straight on About with initialSection', async () => {
+    okVersion();
+    renderPanel({ open: true, initialSection: 'about' });
+    expect(document.querySelector('[data-settings-about]')).not.toBeNull();
+    expect(await screen.findByText('9.9.9')).not.toBeNull();
+  });
+
+  it('shows the Desktop app row only in the desktop app', async () => {
+    okVersion();
+    window.__mdrDesktop = true;
+    window.__mdrDesktopVersion = '0.6.0';
+    renderPanel({ open: true, initialSection: 'about' });
+    expect(screen.getByText('Desktop app')).not.toBeNull();
+    expect(screen.getByText('0.6.0')).not.toBeNull();
+    await screen.findByText('9.9.9');
+  });
+
+  it('shows Unknown when the version fetch fails', async () => {
+    mockVersion(() => Promise.reject(new Error('offline')));
+    renderPanel({ open: true, initialSection: 'about' });
+    await waitFor(() => expect(screen.getByText('Unknown')).not.toBeNull());
   });
 });

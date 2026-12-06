@@ -29,7 +29,9 @@ export interface ScrollAnchor {
 
 /** Height of the document page inside the scroll container. */
 export function pageHeightOf(scrollEl: HTMLElement): number {
-  return scrollEl.querySelector<HTMLElement>('[data-doc-page]')?.getBoundingClientRect().height ?? 0;
+  return (
+    scrollEl.querySelector<HTMLElement>('[data-doc-page]')?.getBoundingClientRect().height ?? 0
+  );
 }
 
 /** The rendered block straddling the container's top edge, or the first one

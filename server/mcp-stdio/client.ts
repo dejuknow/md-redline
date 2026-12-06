@@ -9,6 +9,7 @@ import type {
   CreateSessionResult,
   ListBaselinesResult,
   MdrClient,
+  PostFocusResult,
   PostReviewArgs,
   PostReviewResult,
   WaitResult,
@@ -378,6 +379,26 @@ export function createMdrClient(
           throw err;
         }
         return (await res.json()) as { askId: string };
+      },
+
+      async postFocus(sessionId, payload) {
+        const res = await request(`/api/review-sessions/${sessionId}/focus`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        if (!res.ok) {
+          const body = (await res.json().catch(() => ({}))) as {
+            error?: string;
+            failedDecisions?: number[];
+          };
+          const err = new Error(body.error ?? `postFocus failed (HTTP ${res.status})`);
+          if (body.failedDecisions) {
+            (err as Error & { failedDecisions?: number[] }).failedDecisions = body.failedDecisions;
+          }
+          throw err;
+        }
+        return (await res.json()) as PostFocusResult;
       },
 
       async waitForAsk(sessionId: string, askId: string, timeoutSeconds?: number) {

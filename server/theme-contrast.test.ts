@@ -3,8 +3,9 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 /**
- * Contrast floor for the rendered frontmatter block, checked against every
- * shipped theme.
+ * Contrast floors checked against every shipped theme: the rendered
+ * frontmatter block here, ordinary HTML comments further down (#125), and the
+ * resolved mark on file tabs (#160).
  *
  * The block's first version used --theme-text-muted on --theme-bg-secondary,
  * which measures 2.18:1 on Solarized and failed AA on six of the eight themes.
@@ -36,6 +37,8 @@ function contrast(a: string, b: string): number {
 interface Theme {
   name: string;
   vars: Record<string, string>;
+  /** The block's own text, for the few values that are not hex (the rgba tint). */
+  body: string;
 }
 
 function themeBlocks(): Theme[] {
@@ -48,7 +51,7 @@ function themeBlocks(): Theme[] {
     for (const v of match[2].matchAll(/--theme-([a-z-]+):\s*(#[0-9a-fA-F]{3,8})/g)) {
       vars[v[1]] = v[2];
     }
-    if (vars['bg-secondary']) blocks.push({ name, vars });
+    if (vars['bg-secondary']) blocks.push({ name, vars, body: match[2] });
   }
   return blocks;
 }
@@ -94,4 +97,177 @@ describe('frontmatter block contrast', () => {
     expect(contrast(theme.vars[valueInk], theme.vars[background])).toBeGreaterThan(4.3);
     expect(contrast(theme.vars[keyInk], theme.vars[background])).toBeGreaterThan(4.5);
   });
+});
+
+/**
+ * A rule's `color`, resolved against one theme: either a single theme variable
+ * or a `color-mix(in srgb, ...)` of two, mixed per channel the way the browser
+ * does in srgb. Resolving the mix here keeps the test honest about what the
+ * rule actually draws, rather than about which variable it names.
+ */
+function inkFor(selector: string, theme: Theme): string {
+  const body = ruleBody(selector);
+  const color = /\n\s*color:\s*([^;]+);/.exec(body)?.[1].trim();
+  if (!color) throw new Error(`no color in ${selector}`);
+  const single = /^var\(--theme-([a-z-]+)\)$/.exec(color);
+  if (single) return theme.vars[single[1]];
+  const mixed =
+    /^color-mix\(in srgb,\s*var\(--theme-([a-z-]+)\)\s+(\d+)%,\s*var\(--theme-([a-z-]+)\)\)$/.exec(
+      color,
+    );
+  if (!mixed) throw new Error(`unsupported color in ${selector}: ${color}`);
+  const share = Number(mixed[2]) / 100;
+  const channels = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+  const a = channels(theme.vars[mixed[1]]);
+  const b = channels(theme.vars[mixed[3]]);
+  return `#${a
+    .map((c, i) =>
+      Math.round(c * share + b[i] * (1 - share))
+        .toString(16)
+        .padStart(2, '0'),
+    )
+    .join('')}`;
+}
+
+/**
+ * Ordinary HTML comments in the rendered view (#125). Their text is body copy,
+ * so it needs the 4.5:1 AA minimum on every theme. Its first colour, a mix of
+ * text-secondary and text-faint, measured 3.88 on Solarized and 4.06 on GitHub.
+ */
+/**
+ * The ink the `<!--` and `-->` delimiters draw in: the color of any rule that
+ * targets the comment's ::before, else the comment's own, which generated
+ * content inherits. Found by scanning selector lists, so a rule shared by
+ * ::before and ::after counts as well as one for ::before alone.
+ */
+function delimiterInk(theme: Theme): string {
+  for (const rule of CSS.matchAll(/([^{}]+)\{([^}]*)\}/g)) {
+    const selectors = rule[1].split(',').map((sel) => sel.trim());
+    if (!selectors.includes('.doc-html-comment::before')) continue;
+    const color = /(?:^|\n|;)\s*color:\s*var\(--theme-([a-z-]+)\)/.exec(rule[2]);
+    if (color) return theme.vars[color[1]];
+  }
+  return inkFor('.doc-html-comment', theme);
+}
+
+describe('rendered HTML comment contrast', () => {
+  const themes = themeBlocks();
+
+  it.each(themes.map((t) => [t.name, t] as const))('comment text reads on %s', (_name, theme) => {
+    expect(contrast(inkFor('.doc-html-comment', theme), theme.vars.bg)).toBeGreaterThanOrEqual(4.5);
+  });
+
+  // The delimiters are readable syntax: they are what tells a comment apart
+  // from the prose around it, so they get the text minimum too, not the 3:1
+  // for graphics. In text-faint they measured 1.64 to 2.25.
+  it.each(themes.map((t) => [t.name, t] as const))('delimiters read on %s', (_name, theme) => {
+    expect(contrast(delimiterInk(theme), theme.vars.bg)).toBeGreaterThanOrEqual(4.5);
+  });
+
+  // The raw view colors the whole comment, body and delimiters, with one rule
+  // on the same sheet background.
+  it.each(themes.map((t) => [t.name, t] as const))(
+    'raw view comment reads on %s',
+    (_name, theme) => {
+      expect(contrast(inkFor('.raw-html-comment', theme), theme.vars.bg)).toBeGreaterThanOrEqual(
+        4.5,
+      );
+    },
+  );
+});
+
+/**
+ * The resolved mark on a file tab (#160) is a check whose meaning is its shape,
+ * so it needs the 3:1 non-text minimum on every surface a tab sits on: the
+ * active tab (--theme-bg), an inactive one on the tab bar (--theme-bg-secondary)
+ * and an inactive one under the pointer (--theme-tint over the bar). The success
+ * green first measured 2.51 on Sepia, 2.62 on Solarized and 2.70 on a hovered
+ * Light tab. The ink is read off the component's class, the way the rules above
+ * are read off index.css, so moving the mark to another color is checked too.
+ */
+function resolvedMarkInk(theme: Theme): string {
+  const source = readFileSync(join(__dirname, '..', 'src', 'components', 'TabBar.tsx'), 'utf-8');
+  const className = /data-resolved-mark[^>]*className="([^"]*)"/.exec(source)?.[1];
+  const utility = className && /(?:^|\s)text-([a-z-]+)/.exec(className)?.[1];
+  if (!utility) throw new Error('no text color on the resolved mark');
+  const themeVar = new RegExp(`--color-${utility}:\\s*var\\(--theme-([a-z-]+)\\)`).exec(CSS)?.[1];
+  if (!themeVar) throw new Error(`no --color-${utility} in index.css`);
+  return theme.vars[themeVar];
+}
+
+/** The theme's rgba --theme-tint laid over a hex background, as the browser paints it. */
+function tintOver(base: string, theme: Theme): string {
+  const tint = /--theme-tint:\s*rgba\((\d+),\s*(\d+),\s*(\d+),\s*([\d.]+)\)/.exec(theme.body);
+  if (!tint) throw new Error(`no rgba tint in ${theme.name}`);
+  const alpha = Number(tint[4]);
+  return `#${[1, 3, 5]
+    .map((i, c) =>
+      Math.round(Number(tint[c + 1]) * alpha + parseInt(base.slice(i, i + 2), 16) * (1 - alpha))
+        .toString(16)
+        .padStart(2, '0'),
+    )
+    .join('')}`;
+}
+
+describe('resolved tab mark contrast', () => {
+  const themes = themeBlocks();
+
+  it.each(themes.map((t) => [t.name, t] as const))(
+    'reads on the active, inactive and hovered tab on %s',
+    (_name, theme) => {
+      const ink = resolvedMarkInk(theme);
+      const surfaces = [
+        theme.vars.bg,
+        theme.vars['bg-secondary'],
+        tintOver(theme.vars['bg-secondary'], theme),
+      ];
+      for (const surface of surfaces) {
+        expect(contrast(ink, surface)).toBeGreaterThanOrEqual(3);
+      }
+    },
+  );
+});
+
+describe('inset frame', () => {
+  it.each(themeBlocks().map((t) => [t.name, t] as const))(
+    '%s defines a frame distinct from its sidebar',
+    (_n, t) => {
+      expect(t.vars['frame']).toMatch(/^#[0-9a-f]{6}$/i);
+      expect(t.vars['frame'].toLowerCase()).not.toBe(t.vars['bg-secondary'].toLowerCase());
+    },
+  );
+});
+
+describe('theme surfaces and secondary text', () => {
+  const themes = themeBlocks();
+
+  // Timestamps, bylines, counts and folder labels are drawn in muted, on the
+  // page, in the sidebar, and on the frame where inactive tabs sit. The ported
+  // palettes once used each scheme's own "muted" swatch, which sat between
+  // 2.5:1 and 3.7:1 on the page while the default themes held about 5:1.
+  it.each(themes.map((t) => [t.name, t] as const))(
+    'muted and accent text read at 4.5:1 on %s',
+    (_n, t) => {
+      for (const surface of [t.vars.bg, t.vars['bg-secondary'], t.vars.frame]) {
+        expect(contrast(t.vars['text-muted'], surface)).toBeGreaterThanOrEqual(4.5);
+      }
+      for (const surface of [t.vars.bg, t.vars['bg-secondary']]) {
+        expect(contrast(t.vars['accent-text'], surface)).toBeGreaterThanOrEqual(4.5);
+      }
+    },
+  );
+
+  // The page is the focus, so it is the lightest of the three surfaces and the
+  // frame the darkest, in light and dark themes alike. A sidebar brighter than
+  // the page (Nord and Catppuccin once had one) pulls the eye off the document.
+  it.each(themes.map((t) => [t.name, t] as const))(
+    '%s layers frame, sidebar and page from dark to light',
+    (_n, t) => {
+      const frame = luminance(t.vars.frame);
+      const sidebar = luminance(t.vars['bg-secondary']);
+      const page = luminance(t.vars.bg);
+      expect(frame).toBeLessThan(sidebar);
+      expect(sidebar).toBeLessThan(page);
+    },
+  );
 });

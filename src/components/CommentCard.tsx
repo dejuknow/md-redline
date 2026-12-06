@@ -12,9 +12,14 @@ import { getEffectiveStatus } from '../types';
 import { getAuthorColor } from '../hooks/useAuthor';
 import { useAutoResize } from '../hooks/useAutoResize';
 import { useSettings } from '../contexts/SettingsContext';
+import { useCardDraftsApi } from '../contexts/CardDraftsContext';
+import type { CardEditorTarget } from '../hooks/useCardDrafts';
 import type { CommentCardEditorState } from '../lib/comment-editor-state';
+import { isTextClamped } from '../lib/text-clamp';
 import { timeAgo } from '../lib/time-ago';
+import { DECIDED_REPLY_PREFIX, discussTurn } from '../lib/decisions';
 import { ActionButton } from './ActionButton';
+import { LinkifiedText } from './LinkifiedText';
 
 interface Props {
   comment: MdComment;
@@ -51,7 +56,8 @@ interface Props {
   onReanchorToSelection?: (commentId: string, newAnchor: string, hintOffset?: number) => void;
   /** Margin-notes compact rendering: the replies thread collapses to a summary
    * line. Editor surfaces (the edit textarea and reply composer) still render
-   * when triggered, since the hover action bar is reachable on compact cards. */
+   * when triggered. A compact card is never selected, so it has no actions
+   * apart from the anchor-repair buttons. */
   compact?: boolean;
   /** Reply IDs that arrived from outside the app since the user last opened
    * this card. Drives the "new" emphasis on the compact summary line, which is
@@ -140,17 +146,68 @@ export const CommentCard = memo(function CommentCard({
   const COMMENT_MAX_LENGTH = settings.commentMaxLength;
   const resolveEnabled = settings.enableResolve;
   const status = getEffectiveStatus(comment);
-  const isResolved = resolveEnabled && status === 'resolved';
+  // Resolved in either mode (#159). Resolve mode only decides whether an
+  // addressed comment is marked resolved or removed; a resolved marker in a
+  // file read with the workflow off is just as finished.
+  const isResolved = status === 'resolved';
   // Shown in BOTH modes, and gated on resolution rather than on the mode.
   // Resolve mode reports per-comment state for an EDIT, which ends resolved,
   // but a question is told to stay open, so an answered question shows "Open"
   // and looks exactly like one nobody has touched. That is the same gap the
   // pill exists for. A resolved comment needs no such hint: it is finished.
-  const showAnswered = Boolean(answered) && !isResolved;
+  // A sent "Ask before deciding" says whose move it is instead: the reader's
+  // question makes the agent's thread look "Answered" while the reader waits.
+  const turn = discussTurn(comment);
+  const showAnswered = Boolean(answered) && !isResolved && turn === null;
+  const decideOptions = turn === 'reader' ? (comment.decided?.options ?? []) : [];
   const commentTimeAgo = timeAgo(comment.timestamp);
-  const [editText, setEditText] = useState(comment.text);
-  const [replyText, setReplyText] = useState('');
-  const [editReplyText, setEditReplyText] = useState('');
+  const decidedAgo = comment.decided ? timeAgo(comment.decided.sentAt) : null;
+  const isEditing = editor?.mode === 'comment-edit';
+  const isReplying = editor?.mode === 'reply-compose';
+  const editingReplyId = editor?.mode === 'reply-edit' ? editor.replyId : null;
+  const editorToken = editor?.token ?? 0;
+
+  // The app's draft store (#213), so a reply or edit left unsent survives a
+  // tab switch, the raw view, or another card's editor opening. Absent outside
+  // the app, where the text lives in this card only.
+  const drafts = useCardDraftsApi();
+  const draftsRef = useRef(drafts);
+  draftsRef.current = drafts;
+  const commentEditTarget: CardEditorTarget = { mode: 'comment-edit', commentId: comment.id };
+  const replyComposeTarget: CardEditorTarget = { mode: 'reply-compose', commentId: comment.id };
+  const replyEditTarget = (replyId: string): CardEditorTarget => ({
+    mode: 'reply-edit',
+    commentId: comment.id,
+    replyId,
+  });
+  const caretOf = (el: HTMLTextAreaElement): [number, number] => [
+    el.selectionStart,
+    el.selectionEnd,
+  ];
+  // The draft a target's editor can take back, if any: an edit only while the
+  // text it was made on is still there.
+  const usableDraft = (target: CardEditorTarget, base: string) => {
+    const kept = draftsRef.current?.readDraft(target);
+    return kept && kept.base === base ? kept : null;
+  };
+  // A card mounting with its editor already open is coming back after a tab
+  // or view switch. Its text starts as the draft, so the caret can be put
+  // back where it was when the field takes focus.
+  const [editText, setEditText] = useState(() =>
+    isEditing ? (usableDraft(commentEditTarget, comment.text)?.text ?? comment.text) : comment.text,
+  );
+  const [replyText, setReplyText] = useState(() =>
+    isReplying ? (usableDraft(replyComposeTarget, '')?.text ?? '') : '',
+  );
+  const [editReplyText, setEditReplyText] = useState(() => {
+    const reply = comment.replies?.find((r) => r.id === editingReplyId);
+    if (!editingReplyId || !reply) return '';
+    return usableDraft(replyEditTarget(editingReplyId), reply.text)?.text ?? reply.text;
+  });
+  // The text each editor opened on, to tell a draft from an untouched field
+  // and to keep an edit from being saved over text that changed under it.
+  const editBaseRef = useRef(comment.text);
+  const editReplyBaseRef = useRef('');
   const [isTextExpanded, setIsTextExpanded] = useState(false);
   const textRef = useRef<HTMLParagraphElement>(null);
   const [isClamped, setIsClamped] = useState(false);
@@ -160,10 +217,6 @@ export const CommentCard = memo(function CommentCard({
   const resizeEditTextarea = useAutoResize(textareaRef, editText);
   useAutoResize(replyRef, replyText);
   const resizeEditReplyTextarea = useAutoResize(editReplyRef, editReplyText);
-  const isEditing = editor?.mode === 'comment-edit';
-  const isReplying = editor?.mode === 'reply-compose';
-  const editingReplyId = editor?.mode === 'reply-edit' ? editor.replyId : null;
-  const editorToken = editor?.token ?? 0;
 
   // Detect if comment text is long enough to need clamping. Re-check when
   // fonts finish loading and when the text element resizes (container width
@@ -172,7 +225,11 @@ export const CommentCard = memo(function CommentCard({
   const checkClamped = useCallback(() => {
     const el = textRef.current;
     if (!el) return;
-    const next = el.scrollHeight > el.clientHeight;
+    const next = isTextClamped(
+      el.scrollHeight,
+      el.clientHeight,
+      parseFloat(getComputedStyle(el).lineHeight),
+    );
     setIsClamped((prev) => (prev === next ? prev : next));
   }, []);
 
@@ -198,59 +255,138 @@ export const CommentCard = memo(function CommentCard({
     return () => ro.disconnect();
   }, [checkClamped, isEditing]);
 
+  // Puts the caret back where it was left when the field holds the draft it
+  // was left in (a card mounting with its editor open), else at the default.
+  const focusEditor = useCallback(
+    (
+      el: HTMLTextAreaElement,
+      target: CardEditorTarget,
+      defaultCaret: 'end' | 'none',
+    ): (() => void) | undefined => {
+      // Only an editor the reader just opened takes the keyboard outright.
+      // One the store shows again (the file coming back, a thread reopened,
+      // a deleted comment undone) takes it only if nothing else has it.
+      const restoring = drafts ? !drafts.takeFreshOpen(editorToken) : false;
+      const take = () => {
+        el.focus({ preventScroll: restoring });
+        if (document.activeElement !== el) return false;
+        const kept = draftsRef.current?.readDraft(target);
+        if (kept && kept.text === el.value) {
+          el.setSelectionRange(kept.caret[0], kept.caret[1]);
+        } else if (defaultCaret === 'end') {
+          el.selectionStart = el.value.length;
+        }
+        return true;
+      };
+      if (!restoring) {
+        take();
+        return undefined;
+      }
+      // Coming back, the editor takes the keyboard as it was left with it,
+      // but not from another field or dialog that has it (the comment form's
+      // own draft coming back at the same time, a palette, a search). The
+      // anchored rail keeps a card hidden until it is placed, and a hidden
+      // field refuses focus, so it tries again for a few frames.
+      let frame = 0;
+      let tries = 0;
+      const attempt = () => {
+        if (!el.isConnected || !canTakeFocusBack() || take()) return;
+        if (++tries < 30) frame = requestAnimationFrame(attempt);
+      };
+      attempt();
+      return () => cancelAnimationFrame(frame);
+    },
+    [editorToken, drafts],
+  );
+
   useEffect(() => {
     if (isEditing && textareaRef.current) {
       resizeEditTextarea();
-      textareaRef.current.focus();
-      textareaRef.current.selectionStart = textareaRef.current.value.length;
+      return focusEditor(
+        textareaRef.current,
+        { mode: 'comment-edit', commentId: comment.id },
+        'end',
+      );
     }
-  }, [isEditing, resizeEditTextarea, editorToken]);
+  }, [isEditing, resizeEditTextarea, editorToken, focusEditor, comment.id]);
 
   useEffect(() => {
     if (isReplying && replyRef.current) {
-      replyRef.current.focus();
+      return focusEditor(
+        replyRef.current,
+        { mode: 'reply-compose', commentId: comment.id },
+        'none',
+      );
     }
-  }, [isReplying, editorToken]);
+  }, [isReplying, editorToken, focusEditor, comment.id]);
 
   useEffect(() => {
     if (editingReplyId && editReplyRef.current) {
       resizeEditReplyTextarea();
-      editReplyRef.current.focus();
-      editReplyRef.current.selectionStart = editReplyRef.current.value.length;
+      return focusEditor(
+        editReplyRef.current,
+        { mode: 'reply-edit', commentId: comment.id, replyId: editingReplyId },
+        'end',
+      );
     }
-  }, [editingReplyId, resizeEditReplyTextarea, editorToken]);
+  }, [editingReplyId, resizeEditReplyTextarea, editorToken, focusEditor, comment.id]);
 
+  // Opening an editor puts in its kept draft when there is one it can take
+  // back: an edit only while the text it was made on is still there.
   useEffect(() => {
     if (editor?.mode === 'comment-edit') {
-      setEditText(comment.text);
+      editBaseRef.current = comment.text;
+      setEditText(
+        usableDraft({ mode: 'comment-edit', commentId: comment.id }, comment.text)?.text ??
+          comment.text,
+      );
     }
-  }, [editor?.mode, editorToken, comment.text]);
+  }, [editor?.mode, editorToken, comment.text, comment.id]);
 
   useEffect(() => {
     if (editor?.mode === 'reply-compose') {
-      setReplyText('');
+      setReplyText(usableDraft({ mode: 'reply-compose', commentId: comment.id }, '')?.text ?? '');
     }
-  }, [editor?.mode, editorToken]);
+  }, [editor?.mode, editorToken, comment.id]);
 
   const handleSave = () => {
     const trimmed = editText.trim();
+    // Too long to save (Cmd+Enter; the button is off): keep the field and its
+    // draft rather than close on text that went nowhere.
+    if (trimmed.length > COMMENT_MAX_LENGTH) return;
     if (trimmed && trimmed !== comment.text && trimmed.length <= COMMENT_MAX_LENGTH) {
       onEdit(comment.id, trimmed);
     }
+    drafts?.discardDraft(commentEditTarget);
     onCloseEditor();
   };
 
   const handleCancel = () => {
     setEditText(comment.text);
+    drafts?.discardDraft(commentEditTarget);
     onCloseEditor();
+  };
+
+  // The reply field opens the composer.
+  const handleReplyTrigger: MouseEventHandler<HTMLButtonElement> = (e) => {
+    e.stopPropagation();
+    onRequestReplyCompose(comment.id);
   };
 
   const handleReplySubmit = () => {
     const trimmed = replyText.trim();
+    if (trimmed.length > COMMENT_MAX_LENGTH) return;
     if (trimmed && trimmed.length <= COMMENT_MAX_LENGTH) {
       onReply(comment.id, trimmed);
       setReplyText('');
     }
+    drafts?.discardDraft(replyComposeTarget);
+    onCloseEditor();
+  };
+
+  const handleReplyCancel = () => {
+    setReplyText('');
+    drafts?.discardDraft(replyComposeTarget);
     onCloseEditor();
   };
 
@@ -261,23 +397,46 @@ export const CommentCard = memo(function CommentCard({
   const unreadReplies = unreadReplyIds ? replies.filter((r) => unreadReplyIds.has(r.id)) : [];
   const hasUnread = unreadReplies.length > 0;
   const summaryReplies = hasUnread ? unreadReplies : replies;
+  const threadShown = !compact && replies.length > 0;
   const isEditingReply = editingReplyId !== null;
+  // Actions live on the selected card only, split by what they act on. Edit is
+  // the first comment's own and sits on its byline row. A reply's Edit and
+  // trash sit on that reply's row. Resolve, Reopen and Delete act on the whole
+  // thread, so they share the thread bar that closes the card. An unselected
+  // card renders none of them, not even hidden ones, so it holds no empty row
+  // for buttons nobody can see. All of them step aside while an editor or the
+  // composer is open: a click would switch editors and lose the draft.
+  const editorOpen = isEditing || isEditingReply || isReplying;
+  const showRootEdit = isActive && !isResolved && !comment.agentInitiated && !editorOpen;
+  // The two anchor-repair buttons are the exception to "selected only": a card
+  // needing repair has to say so without being hovered or selected.
+  const showKeepAnchor = Boolean(comment.recoveredAnchor && onReanchorToSelection);
+  const showReanchor = Boolean(
+    showAnchorContext && selectionText && selectionText.trim().length > 0 && onReanchorToSelection,
+  );
+  const showAnchorRepair = (showKeepAnchor || showReanchor) && !editorOpen;
   const editingReply = editingReplyId
     ? (replies.find((reply) => reply.id === editingReplyId) ?? null)
     : null;
 
   useEffect(() => {
     if (editor?.mode === 'reply-edit') {
-      setEditReplyText(editingReply?.text ?? '');
+      const text = editingReply?.text ?? '';
+      const kept = editingReplyId
+        ? usableDraft({ mode: 'reply-edit', commentId: comment.id, replyId: editingReplyId }, text)
+        : null;
+      editReplyBaseRef.current = text;
+      setEditReplyText(kept?.text ?? text);
       return;
     }
     if (editingReplyId === null) {
       setEditReplyText('');
     }
-  }, [editor?.mode, editorToken, editingReply?.text, editingReplyId]);
+  }, [editor?.mode, editorToken, editingReply?.text, editingReplyId, comment.id]);
 
   const handleReplyEditSave = () => {
     const trimmed = editReplyText.trim();
+    if (trimmed.length > COMMENT_MAX_LENGTH) return;
     if (
       editingReplyId &&
       editingReply &&
@@ -287,11 +446,13 @@ export const CommentCard = memo(function CommentCard({
     ) {
       onEditReply(comment.id, editingReplyId, trimmed);
     }
+    if (editingReplyId) drafts?.discardDraft(replyEditTarget(editingReplyId));
     setEditReplyText('');
     onCloseEditor();
   };
 
   const handleReplyEditCancel = () => {
+    if (editingReplyId) drafts?.discardDraft(replyEditTarget(editingReplyId));
     setEditReplyText('');
     onCloseEditor();
   };
@@ -320,11 +481,7 @@ export const CommentCard = memo(function CommentCard({
           title: `Anchor text was rewritten. Following the marker to the text that replaced it.\n\nOriginally anchored to: "${comment.anchor}"`,
         }
       : anchorDetached
-        ? // `status`, not `isResolved`: the latter also requires the resolve
-          // setting to be on, while detectMissingAnchors — whose behavior this
-          // badge exists to explain — keys off effective status alone. Gating
-          // on the setting makes the badge disagree with the rail.
-          status === 'resolved'
+        ? isResolved
           ? {
               label: 'Changed',
               className: QUIET_BADGE,
@@ -370,7 +527,7 @@ export const CommentCard = memo(function CommentCard({
               ? `${comment.recoveredAnchor}\n\nOriginally anchored to: "${comment.anchor}"`
               : comment.anchor
           }
-          className={`comment-quote flex-1 min-w-0 line-clamp-2 ${isResolved ? 'comment-quote-resolved' : ''}`}
+          className={`comment-quote flex-1 min-w-0 line-clamp-2 wrap-anywhere ${isResolved ? 'comment-quote-resolved' : ''}`}
         >
           &ldquo;{comment.recoveredAnchor ?? comment.anchor}&rdquo;
         </div>
@@ -397,6 +554,44 @@ export const CommentCard = memo(function CommentCard({
               Answered
             </span>
           )}
+          {turn === 'reader' ? (
+            <span
+              data-discuss-turn="reader"
+              className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full whitespace-nowrap bg-primary-bg-strong text-primary-text"
+              title={`${comment.author} answered your question. The decision is yours to make.`}
+            >
+              Your call
+            </span>
+          ) : turn === 'decided' ? (
+            <span
+              data-discuss-turn="decided"
+              className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full whitespace-nowrap ${QUIET_BADGE}`}
+              title={`You decided. ${comment.author} applies it next.`}
+            >
+              Decided
+            </span>
+          ) : turn === 'agent' ? (
+            <span
+              data-discuss-turn="agent"
+              className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full whitespace-nowrap ${QUIET_BADGE}`}
+              title={`You asked before deciding. Waiting for ${comment.author} to answer.`}
+            >
+              Asked
+            </span>
+          ) : (
+            comment.decided && (
+              // The time is in the title: on a 280px card the badge row takes
+              // width from the anchor quote, and "sent 3m ago" squeezed it.
+              <span
+                className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full whitespace-nowrap ${QUIET_BADGE}`}
+                title={`This thread began as a decision card and was sent to the agent${
+                  decidedAgo ? ` ${decidedAgo}` : ''
+                }`}
+              >
+                Decision
+              </span>
+            )
+          )}
           {anchorBadge && (
             <span
               className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full whitespace-nowrap ${anchorBadge.className}`}
@@ -405,7 +600,9 @@ export const CommentCard = memo(function CommentCard({
               {anchorBadge.label}
             </span>
           )}
-          {resolveEnabled && (
+          {/* With the workflow off, only a resolved comment has a status
+              worth naming: there, open is simply what a comment is. */}
+          {(resolveEnabled || isResolved) && (
             <span
               className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full whitespace-nowrap ${STATUS_CONFIG[status].className}`}
             >
@@ -460,14 +657,24 @@ export const CommentCard = memo(function CommentCard({
             )}
             <textarea
               ref={textareaRef}
+              data-card-editor={drafts ? true : undefined}
               value={editText}
-              onChange={(e) => setEditText(e.target.value)}
+              onChange={(e) => {
+                setEditText(e.target.value);
+                drafts?.writeDraft(
+                  commentEditTarget,
+                  e.target.value,
+                  editBaseRef.current,
+                  caretOf(e.target),
+                );
+              }}
+              onSelect={(e) => drafts?.setCaret(commentEditTarget, caretOf(e.currentTarget))}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
                   e.preventDefault();
                   handleSave();
                 }
-                if (e.key === 'Escape') {
+                if (e.key === 'Escape' && !e.repeat) {
                   handleCancel();
                 }
               }}
@@ -480,11 +687,11 @@ export const CommentCard = memo(function CommentCard({
           <div>
             <p
               ref={textRef}
-              className={`text-sm leading-relaxed whitespace-pre-wrap ${
+              className={`text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere ${
                 isResolved ? 'text-content-muted line-through' : 'text-content'
               } ${!isTextExpanded ? 'line-clamp-4' : ''}`}
             >
-              {comment.text}
+              <LinkifiedText text={comment.text} />
             </p>
             {(isClamped || isTextExpanded) && (
               <button
@@ -501,8 +708,9 @@ export const CommentCard = memo(function CommentCard({
         )}
       </div>
 
-      {/* Footer: author, time, actions */}
-      <div className="px-3 pb-2 flex items-center flex-wrap gap-y-1">
+      {/* Footer: the first comment's byline. Selected, it also carries that
+          comment's own Edit, revealed by hovering or focusing this row. */}
+      <div className="group/root px-3 pb-2 flex items-center flex-wrap gap-y-1">
         <span className="text-xs text-content-muted flex items-center gap-1.5 mr-auto">
           <span
             className="inline-block w-2.5 h-2.5 rounded-full shrink-0"
@@ -513,109 +721,71 @@ export const CommentCard = memo(function CommentCard({
           {commentTimeAgo && <> &middot; {commentTimeAgo}</>}
         </span>
 
-        {!isEditing && !isEditingReply && (
-          <div
-            className={`flex items-center gap-1 transition-opacity ${isActive ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'}`}
-          >
-            {!isResolved && (
-              <>
-                <ActionButton
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onRequestReplyCompose(comment.id);
-                  }}
-                >
-                  Reply
-                </ActionButton>
-                <ActionButton
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onRequestCommentEdit(comment.id);
-                  }}
-                >
-                  Edit<span className="edit-comment-suffix"> comment</span>
-                </ActionButton>
-              </>
-            )}
-            {isResolved
-              ? onUnresolve && (
-                  <ActionButton
-                    intent="primary"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onUnresolve(comment.id);
-                    }}
-                  >
-                    Reopen
-                  </ActionButton>
-                )
-              : onResolve && (
-                  <ActionButton
-                    intent="success"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onResolve(comment.id);
-                    }}
-                  >
-                    Resolve
-                  </ActionButton>
-                )}
-            {/* A recovered comment is attached but pointing somewhere it was
-                never written against, and the marker on disk still holds the
-                stale anchor. Without this it is the one detached state with no
-                way out: excluded from "Needs re-anchoring", so no re-anchor
-                button, no orphan toast, and nothing the reviewer can act on.
-                One click writes the recovery into the file and ends it. */}
-            {comment.recoveredAnchor && onReanchorToSelection && (
-              <ActionButton
-                intent="primary"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onReanchorToSelection(
-                    comment.id,
-                    comment.recoveredAnchor!,
-                    comment.cleanOffset ?? undefined,
-                  );
-                }}
-                title={`Write this anchor into the file, replacing "${comment.anchor}"`}
-              >
-                Keep this anchor
-              </ActionButton>
-            )}
-            {showAnchorContext &&
-              selectionText &&
-              selectionText.trim().length > 0 &&
-              onReanchorToSelection && (
-                <span data-preserve-selection>
-                  <ActionButton
-                    intent="primary"
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onReanchorToSelection(
-                        comment.id,
-                        selectionText,
-                        selectionOffset ?? undefined,
-                      );
-                    }}
-                    title="Bind this comment to the currently selected text"
-                  >
-                    Re-anchor to selection
-                  </ActionButton>
-                </span>
-              )}
-            <DeleteIconButton
+        {/* Opacity rather than `invisible`: an invisible button leaves the tab
+            order, so keyboard focus could never reach it to reveal it. Hover
+            variants only apply where the input can hover, so a touch device
+            gets the always-visible rule instead. A comment the agent wrote
+            (mdr_ask, mdr_comment) is its text, like an agent's reply, so it
+            gets no Edit. */}
+        {showRootEdit && (
+          <div className="opacity-0 transition-opacity group-hover/root:opacity-100 group-focus-within/root:opacity-100 [@media(hover:none)]:opacity-100">
+            <ActionButton
               onClick={(e) => {
                 e.stopPropagation();
-                onDelete(comment.id);
+                onRequestCommentEdit(comment.id);
               }}
-            />
+            >
+              Edit<span className="edit-comment-suffix"> comment</span>
+            </ActionButton>
           </div>
         )}
       </div>
 
+      {/* Anchor repair, always visible under the byline on any card that needs
+          it. A recovered comment is attached but pointing somewhere it was
+          never written against, and the marker on disk still holds the stale
+          anchor. Without "Keep this anchor" it is the one detached state with
+          no way out: excluded from "Needs re-anchoring", so no re-anchor
+          button, no orphan toast, and nothing the reviewer can act on. One
+          click writes the recovery into the file and ends it. */}
+      {showAnchorRepair && (
+        <div className="-mt-1 pl-1 pr-3 pb-2 flex items-center flex-wrap gap-1">
+          {showKeepAnchor && (
+            <ActionButton
+              intent="primary"
+              onClick={(e) => {
+                e.stopPropagation();
+                onReanchorToSelection!(
+                  comment.id,
+                  comment.recoveredAnchor!,
+                  comment.cleanOffset ?? undefined,
+                );
+              }}
+              title={`Write this anchor into the file, replacing "${comment.anchor}"`}
+            >
+              Keep this anchor
+            </ActionButton>
+          )}
+          {showReanchor && (
+            <span data-preserve-selection>
+              <ActionButton
+                intent="primary"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onReanchorToSelection!(comment.id, selectionText!, selectionOffset ?? undefined);
+                }}
+                title="Bind this comment to the currently selected text"
+              >
+                Re-anchor to selection
+              </ActionButton>
+            </span>
+          )}
+        </div>
+      )}
+
       {/* Replies thread */}
-      {!compact && replies.length > 0 && (
+      {threadShown && (
         <div className="mx-3 mb-2 border-l-2 border-border-subtle pl-3 space-y-2">
           {replies.map((reply) => {
             const replyTimeAgo = timeAgo(reply.timestamp);
@@ -654,14 +824,26 @@ export const CommentCard = memo(function CommentCard({
                     )}
                     <textarea
                       ref={editReplyRef}
+                      data-card-editor={drafts ? true : undefined}
                       value={editReplyText}
-                      onChange={(e) => setEditReplyText(e.target.value)}
+                      onChange={(e) => {
+                        setEditReplyText(e.target.value);
+                        drafts?.writeDraft(
+                          replyEditTarget(reply.id),
+                          e.target.value,
+                          editReplyBaseRef.current,
+                          caretOf(e.target),
+                        );
+                      }}
+                      onSelect={(e) =>
+                        drafts?.setCaret(replyEditTarget(reply.id), caretOf(e.currentTarget))
+                      }
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
                           e.preventDefault();
                           handleReplyEditSave();
                         }
-                        if (e.key === 'Escape') {
+                        if (e.key === 'Escape' && !e.repeat) {
                           handleReplyEditCancel();
                         }
                       }}
@@ -672,8 +854,8 @@ export const CommentCard = memo(function CommentCard({
                   </div>
                 ) : (
                   <>
-                    <p className="text-content-secondary leading-relaxed whitespace-pre-wrap">
-                      {reply.text}
+                    <p className="text-content-secondary leading-relaxed whitespace-pre-wrap wrap-anywhere">
+                      <LinkifiedText text={reply.text} />
                     </p>
                     <div className="mt-1 flex items-center justify-between gap-2">
                       <span className="min-w-0 flex flex-1 items-center gap-1 text-content-muted">
@@ -684,19 +866,33 @@ export const CommentCard = memo(function CommentCard({
                         {reply.author}
                         {replyTimeAgo && <> &middot; {replyTimeAgo}</>}
                       </span>
-                      {!isResolved && (
+                      {isActive && !isResolved && !editorOpen && (
+                        // Opacity, not `invisible`, so Tab can reach the
+                        // buttons and focusing one reveals the row's actions;
+                        // always visible where there is no hover.
                         <div
-                          className="invisible flex shrink-0 items-center gap-1 pl-2 opacity-0 transition-opacity group-hover/reply:visible group-hover/reply:opacity-100 group-focus-within/reply:visible group-focus-within/reply:opacity-100"
+                          className="flex shrink-0 items-center gap-1 pl-2 opacity-0 transition-opacity group-hover/reply:opacity-100 group-focus-within/reply:opacity-100 [@media(hover:none)]:opacity-100"
                           onClick={(e) => e.stopPropagation()}
                         >
-                          <ActionButton
-                            onClick={() => {
-                              onRequestReplyEdit(comment.id, reply.id);
-                            }}
-                          >
-                            Edit
-                          </ActionButton>
+                          {/* An agent's words aren't the reader's to rewrite,
+                              so a reply stamped agent (#102) loses Edit. It
+                              keeps Delete, for dropping a stray answer such
+                              as a duplicate. Only the stamp decides: the name
+                              comparison that stands in for a missing stamp
+                              can mistake a colleague for an agent. */}
+                          {reply.agent !== true && (
+                            <ActionButton
+                              onClick={() => {
+                                onRequestReplyEdit(comment.id, reply.id);
+                              }}
+                            >
+                              Edit
+                            </ActionButton>
+                          )}
+                          {/* Named for its scope, beside the thread bar's
+                              "Delete thread". */}
                           <DeleteIconButton
+                            label="Delete reply"
                             onClick={() => {
                               onDeleteReply(comment.id, reply.id);
                             }}
@@ -709,6 +905,56 @@ export const CommentCard = memo(function CommentCard({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Once the agent has answered an "Ask before deciding", the card's
+          options come back: one click replies with the decision. The reply
+          field below stays for anything else. */}
+      {isActive && !isResolved && !editorOpen && decideOptions.length > 0 && (
+        <div
+          data-decide-now
+          role="group"
+          aria-label="Decide now"
+          className="flex flex-col gap-1.5 px-3 pb-2"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <span className="text-[11px] font-medium text-content-muted">Decide now</span>
+          <div className="flex flex-wrap gap-1">
+            {decideOptions.map((label, i) => (
+              <button
+                key={i}
+                type="button"
+                data-decide-option={i}
+                onClick={() => onReply(comment.id, `${DECIDED_REPLY_PREFIX} ${label}`)}
+                className="rounded-md bg-surface-secondary px-2 py-1 text-left text-xs text-content hover:bg-tint focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-ring"
+              >
+                {label}
+                {comment.decided?.suggested === i && (
+                  <span className="text-content-muted"> · suggested</span>
+                )}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Reply field, the one way to reply. It spans the card so it reads as
+          adding to the whole thread, where a text button under the last reply
+          read as one of that reply's actions. It sits where the composer opens
+          and matches its box, so a click only focuses it. Only the selected
+          card shows it, whatever its reply count: the List view never compacts
+          its cards, and an always-rendered field there would hold a row on
+          every card. */}
+      {isActive && !isResolved && !editorOpen && (
+        <div className="px-3 pb-2">
+          <button
+            type="button"
+            onClick={handleReplyTrigger}
+            className="w-full text-left text-xs border border-border-subtle rounded-md px-2 py-1.5 bg-surface/60 text-content-muted transition-colors hover:bg-surface hover:text-content-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+          >
+            Write a reply...
+          </button>
         </div>
       )}
 
@@ -758,26 +1004,32 @@ export const CommentCard = memo(function CommentCard({
         </button>
       )}
 
-      {/* Reply input (shown when replying — trigger is in the action bar
+      {/* Reply input (shown when replying; the trigger is the reply field
           above). Deliberately not compact-gated, unlike the collapsed replies
-          thread: the composer is an explicit editor surface, opened only by an
-          action-bar click, which is reachable on a compact (inactive) margin
-          card exactly like the Edit textarea above. Gating it on !compact left
-          Reply dead on inactive anchored cards while Edit worked. */}
+          thread: the composer is an explicit editor surface, like the Edit
+          textarea above, so a compose request that reaches a compact card
+          still has somewhere to render. */}
       {!isResolved && isReplying && (
         <div className="px-3 pb-3" onClick={(e) => e.stopPropagation()}>
           <textarea
             ref={replyRef}
+            data-card-editor={drafts ? true : undefined}
             value={replyText}
-            onChange={(e) => setReplyText(e.target.value)}
+            onChange={(e) => {
+              setReplyText(e.target.value);
+              drafts?.writeDraft(replyComposeTarget, e.target.value, '', caretOf(e.target));
+            }}
+            onSelect={(e) => drafts?.setCaret(replyComposeTarget, caretOf(e.currentTarget))}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
                 e.preventDefault();
                 handleReplySubmit();
               }
-              if (e.key === 'Escape') {
-                setReplyText('');
-                onCloseEditor();
+              // Not an auto-repeat: a held Escape that closed something else
+              // must not cancel an editor that took focus after it, as with
+              // the comment form.
+              if (e.key === 'Escape' && !e.repeat) {
+                handleReplyCancel();
               }
             }}
             placeholder="Write a reply..."
@@ -797,14 +1049,7 @@ export const CommentCard = memo(function CommentCard({
             </p>
           )}
           <div className="flex justify-end gap-1.5 mt-1">
-            <ActionButton
-              onClick={() => {
-                setReplyText('');
-                onCloseEditor();
-              }}
-            >
-              Cancel
-            </ActionButton>
+            <ActionButton onClick={handleReplyCancel}>Cancel</ActionButton>
             <ActionButton
               intent="submit"
               onClick={handleReplySubmit}
@@ -815,17 +1060,93 @@ export const CommentCard = memo(function CommentCard({
           </div>
         </div>
       )}
+
+      {/* Thread bar, the selected card's last element: what acts on the whole
+          thread, apart from the first comment's own Edit on its byline row.
+          The hairline spans the card edge to edge (the card has no padding of
+          its own), and px-1 plus a button's own px-2 lands the Resolve text on
+          the same 12px content edge as the rest of the card. Hidden while an
+          editor or the composer is open, like the reply field. */}
+      {isActive && !editorOpen && (
+        <div
+          data-thread-bar
+          role="group"
+          aria-label="Thread actions"
+          className="flex items-center border-t border-border-subtle px-1 pt-1.5 pb-2"
+        >
+          {/* Reopen in either mode, so a reader with the workflow off can
+              push back on a thread an agent closed. Resolve itself stays a
+              resolve-mode action. */}
+          {isResolved
+            ? onUnresolve && (
+                <ActionButton
+                  intent="primary"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onUnresolve(comment.id);
+                  }}
+                >
+                  Reopen
+                </ActionButton>
+              )
+            : resolveEnabled &&
+              onResolve && (
+                <ActionButton
+                  intent="success"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onResolve(comment.id);
+                  }}
+                >
+                  Resolve
+                </ActionButton>
+              )}
+          <span className="ml-auto">
+            <DeleteIconButton
+              label={replies.length > 0 ? 'Delete thread' : 'Delete'}
+              onClick={(e) => {
+                e.stopPropagation();
+                onDelete(comment.id);
+              }}
+            />
+          </span>
+        </div>
+      )}
     </div>
   );
 });
 
-function DeleteIconButton({ onClick }: { onClick: MouseEventHandler<HTMLButtonElement> }) {
+/**
+ * Whether an editor coming back may take the keyboard: not from another text
+ * field or an open dialog.
+ */
+function canTakeFocusBack(): boolean {
+  const active = document.activeElement;
+  if (!(active instanceof HTMLElement) || active === document.body) return true;
+  // Already its own (an effect run twice in development).
+  if (active.matches('[data-card-editor]')) return true;
+  if (active.closest('[role="dialog"]')) return false;
+  return !(
+    active instanceof HTMLInputElement ||
+    active instanceof HTMLTextAreaElement ||
+    active instanceof HTMLSelectElement ||
+    active.isContentEditable
+  );
+}
+
+function DeleteIconButton({
+  onClick,
+  label = 'Delete',
+}: {
+  onClick: MouseEventHandler<HTMLButtonElement>;
+  label?: string;
+}) {
   return (
     <button
       onClick={onClick}
       className="p-1 rounded text-content-muted hover:text-danger hover:bg-tint-danger transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-      title="Delete"
-      aria-label="Delete"
+      title={label}
+      aria-label={label}
     >
       <svg
         className="w-3.5 h-3.5"

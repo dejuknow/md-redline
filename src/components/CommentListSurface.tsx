@@ -1,12 +1,15 @@
 import { useState, useRef, useEffect } from 'react';
 import type { CommentStatus, MdComment } from '../types';
+import type { DraftView } from '../hooks/useDraftSession';
 import type { CommentFocusOrigin } from '../hooks/useComments';
 import { anchorSearchText, getEffectiveStatus } from '../types';
 import type { SidebarCommentEditorState } from '../lib/comment-editor-state';
-import { ThreadCard } from './ThreadCard';
+import { ThreadOrDecisionCard } from './ThreadCard';
+import { useSurfaceCardEditor } from '../contexts/CardDraftsContext';
 import { useSettings } from '../contexts/SettingsContext';
-import { ActionButton } from './ActionButton';
 import { ConfirmDialog } from './ConfirmDialog';
+import { DraftCard } from './DraftCard';
+import { deleteAllMessage } from '../lib/delete-all-copy';
 
 export interface SidebarContextMenuInfo {
   commentId: string;
@@ -52,7 +55,32 @@ interface Props {
   selectionText?: string | null;
   selectionOffset?: number | null;
   onReanchorToSelection?: (commentId: string, newAnchor: string, hintOffset?: number) => void;
+  /** Decision markers only: open Focus on the card's decision. */
+  onOpenFocus?: (commentId: string) => void;
+  /**
+   * The file's unsent drafts, for the Drafts section above the comments. One
+   * waiting on its save is not listed: its comment already is.
+   */
+  draftViews?: DraftView[];
+  draftMaxLength?: number;
+  /** Resuming a draft switches to the rendered view first (raw view or diff). */
+  draftResumeInRendered?: boolean;
+  onDraftResume?: (id: string) => void;
+  onDraftPost?: (id: string) => void;
+  onDraftDiscard?: (id: string) => void;
+  onDraftSelectNewText?: (id: string) => void;
+  onDraftCancelRetarget?: () => void;
+  /**
+   * The file's unsent drafts that Delete all takes with it, the one typed in
+   * the open comment box included. Defaults to the listed drafts.
+   */
+  fileDraftCount?: number;
+  /** The open file: a confirm opened for one file never deletes another's. */
+  filePath?: string | null;
 }
+
+const NO_DRAFTS: DraftView[] = [];
+const noop = () => {};
 
 type FilterMode = 'all' | 'open' | 'resolved';
 
@@ -84,6 +112,9 @@ function widenedFilter(filter: FilterMode, status: CommentStatus): FilterMode | 
   return status === 'open' ? 'open' : 'all';
 }
 
+const footerButtonClass =
+  'h-6 px-1.5 rounded-md text-xs font-medium text-content-secondary hover:text-content hover:bg-tint transition-colors whitespace-nowrap';
+
 export function CommentListSurface({
   comments,
   activeCommentId,
@@ -109,15 +140,57 @@ export function CommentListSurface({
   selectionText,
   selectionOffset,
   onReanchorToSelection,
+  onOpenFocus,
+  draftViews = NO_DRAFTS,
+  draftMaxLength,
+  draftResumeInRendered = false,
+  onDraftResume = noop,
+  onDraftPost = noop,
+  onDraftDiscard = noop,
+  onDraftSelectNewText = noop,
+  onDraftCancelRetarget = noop,
+  fileDraftCount,
+  filePath = null,
 }: Props) {
   const activeRef = useRef<HTMLDivElement>(null);
   const commentRefs = useRef(new Map<string, HTMLDivElement>());
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<FilterMode>('all');
-  const [activeEditor, setActiveEditor] = useState<SidebarCommentEditorState>(null);
+  const [activeEditor, setActiveEditor] = useSurfaceCardEditor(requestedEditor, comments);
   const [confirmDeleteAll, setConfirmDeleteAll] = useState(false);
+  const deletableDrafts = fileDraftCount ?? draftViews.filter((v) => !v.waitingForSave).length;
+  // The delete-all confirmation closes when the file changes under it (the
+  // reader switched files by keyboard with the dialog up), so it never
+  // deletes another file's comments, and when nothing is left to delete.
+  useEffect(() => {
+    setConfirmDeleteAll(false);
+  }, [filePath]);
+  useEffect(() => {
+    if (comments.length === 0 && deletableDrafts === 0) setConfirmDeleteAll(false);
+  }, [comments.length, deletableDrafts]);
+  // The comments it was opened for: once none of them is listed (another
+  // file's list, or an agent rewrote them all), the confirm is out of date.
+  const confirmIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const ids = confirmIdsRef.current;
+    if (!confirmDeleteAll || ids.size === 0) return;
+    if (!comments.some((c) => ids.has(c.id))) setConfirmDeleteAll(false);
+  }, [comments, confirmDeleteAll]);
   const { settings } = useSettings();
   const resolveEnabled = settings.enableResolve;
+  const resolvedCount = comments.filter((c) => getEffectiveStatus(c) === 'resolved').length;
+  const openCount = comments.length - resolvedCount;
+  // The Open/Resolved split. Always there in resolve mode; with the workflow
+  // off, only while the file carries a resolved marker (#159), which is
+  // finished there too and belongs apart from the open ones.
+  const showStatus = resolveEnabled || resolvedCount > 0;
+
+  // A filter the tabs no longer offer would hide cards with no way back, e.g.
+  // Resolved left selected after reopening the last resolved comment with the
+  // workflow off.
+  useEffect(() => {
+    if (!showStatus && filter !== 'all') setFilter('all');
+  }, [showStatus, filter]);
 
   // Keep a card visible by scrolling ONLY the list's own overflow container.
   // scrollIntoView walks every scrollable ancestor; the rail-hosted surface
@@ -168,7 +241,7 @@ export function CommentListSurface({
     // longer exists widens nothing: there is no status to widen toward, and
     // guessing "open" used to yank the reviewer off the Resolved filter for a
     // card that was never going to appear.
-    if (resolveEnabled && target) {
+    if (showStatus && target) {
       const widened = widenedFilter(filter, getEffectiveStatus(target));
       if (widened) {
         setFilter(widened);
@@ -186,14 +259,15 @@ export function CommentListSurface({
     // the rail, Tab walks the cards, and a screen reader is lifted out of the
     // sentence being read. Requests that named the card (see
     // CommentFocusOrigin) still land on it.
-    const takesFocus = requestedFocus.origin !== 'highlight';
+    const takesFocus =
+      requestedFocus.origin !== 'highlight' && requestedFocus.origin !== 'card-post';
 
     scrollCardIntoList(node);
     requestAnimationFrame(() => {
       if (takesFocus) node.focus({ preventScroll: true });
       onFocusHandled?.();
     });
-  }, [requestedFocus, resolveEnabled, filter, search, comments, onFocusHandled]);
+  }, [requestedFocus, showStatus, filter, search, comments, onFocusHandled]);
 
   // Activating a comment the current filter or search hides widens the view
   // so its card is visible. Clicking a highlight means "show me this
@@ -207,33 +281,10 @@ export function CommentListSurface({
     if (!activeCommentId) return;
     const c = comments.find((x) => x.id === activeCommentId);
     if (!c) return;
-    const widened = resolveEnabled ? widenedFilter(filter, getEffectiveStatus(c)) : null;
+    const widened = showStatus ? widenedFilter(filter, getEffectiveStatus(c)) : null;
     if (!matchesSearch(c, search)) setSearch('');
     if (widened) setFilter(widened);
-  }, [activeCommentId, comments, filter, search, resolveEnabled]);
-
-  useEffect(() => {
-    if (requestedEditor) {
-      setActiveEditor(requestedEditor);
-    }
-  }, [requestedEditor]);
-
-  useEffect(() => {
-    if (!activeEditor) return;
-
-    const comment = comments.find((candidate) => candidate.id === activeEditor.commentId);
-    if (!comment) {
-      setActiveEditor(null);
-      return;
-    }
-
-    if (
-      activeEditor.mode === 'reply-edit' &&
-      !comment.replies?.some((reply) => reply.id === activeEditor.replyId)
-    ) {
-      setActiveEditor(null);
-    }
-  }, [comments, activeEditor]);
+  }, [activeCommentId, comments, filter, search, showStatus]);
 
   const openCommentEdit = (commentId: string) => {
     setActiveEditor({ mode: 'comment-edit', commentId, token: Date.now() });
@@ -251,35 +302,23 @@ export function CommentListSurface({
     setActiveEditor(null);
   };
 
-  // Count by status (only meaningful when resolve is enabled).
-  const openCount = resolveEnabled
-    ? comments.filter((c) => getEffectiveStatus(c) === 'open').length
-    : comments.length;
-  const resolvedCount = resolveEnabled
-    ? comments.filter((c) => getEffectiveStatus(c) === 'resolved').length
-    : 0;
   // Remove mode has no resolved state, so a comment that survived a round
   // carrying an agent's reply is the only "this one is done" signal there is.
   // Without a count the reader has to open every card to find them.
   // Counted in both modes, and excluding resolved comments, which are already
   // finished. Resolve mode buckets an answered-but-open question under "open",
   // where it is indistinguishable from one nobody has addressed.
-  // The resolved exclusion is gated on resolveEnabled exactly as the card's is
-  // (CommentCard's `isResolved`). Without the gate, a file resolved in someone
-  // else's resolve-mode session and then opened by a reader in remove mode
-  // shows the pill on the card while the footer silently skips it, so the
-  // total reads lower than the number of pills on screen.
+  // The resolved exclusion matches the card's (CommentCard's `isResolved`),
+  // which holds in either mode, so the total always equals the pills on screen.
   const answeredCount = answeredCommentIds
-    ? comments.filter(
-        (c) =>
-          answeredCommentIds.has(c.id) && !(resolveEnabled && getEffectiveStatus(c) === 'resolved'),
-      ).length
+    ? comments.filter((c) => answeredCommentIds.has(c.id) && getEffectiveStatus(c) !== 'resolved')
+        .length
     : 0;
 
   // Filter and search
   const filtered = comments.filter((c) => {
-    // Status filter (only when resolve enabled)
-    if (resolveEnabled) {
+    // Status filter (only while the tabs are offered)
+    if (showStatus) {
       const status = getEffectiveStatus(c);
       if (filter === 'open' && status !== 'open') return false;
       if (filter === 'resolved' && status !== 'resolved') return false;
@@ -289,21 +328,21 @@ export function CommentListSurface({
     return matchesSearch(c, search);
   });
 
-  // Sort: open first, then resolved (only when resolve enabled).
-  // All comments (including agent-ask comments) render in natural document order.
-  const activeCommentsAll = resolveEnabled
-    ? filtered.filter((c) => getEffectiveStatus(c) !== 'resolved')
-    : filtered;
+  // Sort: open first, then resolved. All comments (including agent-ask
+  // comments) render in natural document order within each group.
+  const activeCommentsAll = filtered.filter((c) => getEffectiveStatus(c) !== 'resolved');
   // Unpainted comments stay OUT of this bucket on purpose: the anchor itself
   // is fine, the render just does not show it, and "Needs re-anchoring" would
   // tell the reader to go fix something that isn't broken.
   const orphanActiveComments = activeCommentsAll.filter((c) => missingAnchors.has(c.id));
   const activeComments = activeCommentsAll.filter((c) => !missingAnchors.has(c.id));
-  const resolvedComments = resolveEnabled
-    ? filtered.filter((c) => getEffectiveStatus(c) === 'resolved')
-    : [];
+  const resolvedComments = filtered.filter((c) => getEffectiveStatus(c) === 'resolved');
 
-  if (comments.length === 0) {
+  // A draft waiting on its save is left out: its comment is listed below,
+  // and the heading counts exactly the rows shown.
+  const listedDrafts = draftViews.filter((v) => !v.waitingForSave);
+
+  if (comments.length === 0 && listedDrafts.length === 0) {
     return (
       <div className="flex flex-col items-center justify-center h-full text-content-muted px-6">
         <svg
@@ -327,6 +366,38 @@ export function CommentListSurface({
     );
   }
 
+  // Unsent drafts: their own section, outside the status filter and the
+  // search, which are about posted comments.
+  const draftSection =
+    listedDrafts.length > 0 ? (
+      <>
+        <div className="flex items-center gap-2 pb-1">
+          <div className="h-px flex-1 bg-border-subtle" />
+          <span className="text-xs text-content-muted font-medium">
+            Drafts ({listedDrafts.length})
+          </span>
+          <div className="h-px flex-1 bg-border-subtle" />
+        </div>
+        {listedDrafts.map((view) => (
+          <DraftCard
+            key={view.draft.id}
+            view={view}
+            quote={view.draft.selection.text}
+            // No highlight beside a list row to show what it is about.
+            showQuote
+            maxLength={draftMaxLength}
+            resumeInRendered={draftResumeInRendered}
+            onResume={onDraftResume}
+            onPost={onDraftPost}
+            onDiscard={onDraftDiscard}
+            onSelectNewText={onDraftSelectNewText}
+            onCancelRetarget={onDraftCancelRetarget}
+          />
+        ))}
+        <div className="h-2" />
+      </>
+    ) : null;
+
   const FILTER_TABS: { key: FilterMode; label: string }[] = [
     { key: 'all', label: 'All' },
     { key: 'open', label: 'Open' },
@@ -337,7 +408,7 @@ export function CommentListSurface({
     <div className="flex flex-col h-full">
       {/* Filters and search share one row (crit round 2, chrome density) */}
       <div className="px-3 pt-3 pb-2 flex items-center gap-2">
-        {resolveEnabled && (
+        {showStatus && (
           <div className="flex gap-1 shrink-0">
             {FILTER_TABS.map(({ key, label }) => {
               const count =
@@ -376,6 +447,7 @@ export function CommentListSurface({
 
       {/* Comment list */}
       <div data-comment-list-scroll className="flex-1 overflow-y-auto px-3 pb-3 space-y-2">
+        {draftSection}
         {orphanActiveComments.length > 0 && (
           <>
             <div className="flex items-center gap-2 pb-1">
@@ -389,7 +461,7 @@ export function CommentListSurface({
               <div className="h-px flex-1 bg-border-subtle" />
             </div>
             {orphanActiveComments.map((comment) => (
-              <ThreadCard
+              <ThreadOrDecisionCard
                 key={comment.id}
                 thread={comment}
                 active={comment.id === activeCommentId}
@@ -412,7 +484,7 @@ export function CommentListSurface({
                 answered={answeredCommentIds?.has(comment.id) ?? false}
                 onSelect={onActivate}
                 onResolve={resolveEnabled ? onResolve : undefined}
-                onUnresolve={resolveEnabled ? onUnresolve : undefined}
+                onUnresolve={onUnresolve}
                 onDelete={onDelete}
                 onEdit={onEdit}
                 onReply={onReply}
@@ -426,13 +498,14 @@ export function CommentListSurface({
                 onContextMenu={
                   onCtxMenu ? (id, x, y) => onCtxMenu({ commentId: id, x, y }) : undefined
                 }
+                onOpenFocus={onOpenFocus}
               />
             ))}
             <div className="h-2" />
           </>
         )}
         {activeComments.map((comment) => (
-          <ThreadCard
+          <ThreadOrDecisionCard
             key={comment.id}
             thread={comment}
             active={comment.id === activeCommentId}
@@ -453,7 +526,7 @@ export function CommentListSurface({
             answered={answeredCommentIds?.has(comment.id) ?? false}
             onSelect={onActivate}
             onResolve={resolveEnabled ? onResolve : undefined}
-            onUnresolve={resolveEnabled ? onUnresolve : undefined}
+            onUnresolve={onUnresolve}
             onDelete={onDelete}
             onEdit={onEdit}
             onReply={onReply}
@@ -465,10 +538,11 @@ export function CommentListSurface({
             onRequestReplyEdit={openReplyEdit}
             onCloseEditor={closeEditor}
             onContextMenu={onCtxMenu ? (id, x, y) => onCtxMenu({ commentId: id, x, y }) : undefined}
+            onOpenFocus={onOpenFocus}
           />
         ))}
 
-        {resolveEnabled && resolvedComments.length > 0 && filter !== 'resolved' && (
+        {resolvedComments.length > 0 && filter !== 'resolved' && (
           <div className="flex items-center gap-2 pt-3 pb-1">
             <div className="h-px flex-1 bg-border-subtle" />
             <span className="text-xs text-content-muted font-medium">
@@ -478,7 +552,7 @@ export function CommentListSurface({
           </div>
         )}
         {resolvedComments.map((comment) => (
-          <ThreadCard
+          <ThreadOrDecisionCard
             key={comment.id}
             thread={comment}
             active={comment.id === activeCommentId}
@@ -499,7 +573,7 @@ export function CommentListSurface({
             answered={answeredCommentIds?.has(comment.id) ?? false}
             onSelect={onActivate}
             onResolve={resolveEnabled ? onResolve : undefined}
-            onUnresolve={resolveEnabled ? onUnresolve : undefined}
+            onUnresolve={onUnresolve}
             onDelete={onDelete}
             onEdit={onEdit}
             onReply={onReply}
@@ -511,10 +585,11 @@ export function CommentListSurface({
             onRequestReplyEdit={openReplyEdit}
             onCloseEditor={closeEditor}
             onContextMenu={onCtxMenu ? (id, x, y) => onCtxMenu({ commentId: id, x, y }) : undefined}
+            onOpenFocus={onOpenFocus}
           />
         ))}
 
-        {filtered.length === 0 && (
+        {comments.length > 0 && filtered.length === 0 && (
           <div className="text-center py-6">
             <p className="text-xs text-content-muted">
               {search ? 'No comments match your search' : 'No comments in this category'}
@@ -523,74 +598,72 @@ export function CommentListSurface({
         )}
       </div>
 
-      {/* Footer: summary + bulk actions */}
-      <div className="border-t border-border px-4 py-2 bg-surface-secondary flex flex-col gap-1.5">
-        <div className="flex items-center justify-between">
-          <span className="text-xs text-content-secondary whitespace-nowrap">
-            {resolveEnabled ? (
-              <>
-                {openCount} open
-                {answeredCount > 0 && <> ({answeredCount} answered)</>}
-                {' \u00b7 '}
-                {resolvedCount} resolved
-              </>
-            ) : (
-              <>
-                {comments.length} comment{comments.length !== 1 ? 's' : ''}
-                {answeredCount > 0 && <> ({answeredCount} answered)</>}
-              </>
-            )}
-          </span>
-          {!resolveEnabled && comments.length > 0 && (
-            <ActionButton
-              intent="danger"
-              size="sm"
-              onClick={(e) => {
-                e.stopPropagation();
-                setConfirmDeleteAll(true);
-              }}
-              title="Delete all comments"
-            >
-              Delete All
-            </ActionButton>
+      {/* Footer: the summary, then the bulk actions as quiet text buttons on
+          one line, so it reads as part of the panel rather than a box. */}
+      <div className="mx-3 border-t border-border-subtle h-9 shrink-0 flex items-center gap-0.5 [&>button:last-child]:-mr-1.5">
+        <span className="mr-auto text-xs text-content-muted whitespace-nowrap">
+          {showStatus ? (
+            <>
+              {openCount} open
+              {answeredCount > 0 && <> ({answeredCount} answered)</>}
+              {' \u00b7 '}
+              {resolvedCount} resolved
+            </>
+          ) : (
+            <>
+              {comments.length} comment{comments.length !== 1 ? 's' : ''}
+              {answeredCount > 0 && <> ({answeredCount} answered)</>}
+            </>
           )}
-        </div>
-        {resolveEnabled && comments.length > 0 && (
-          <div className="flex gap-1.5 justify-end">
-            {openCount > 0 && onBulkResolve && (
-              <ActionButton
-                intent="success"
-                size="sm"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onBulkResolve();
-                }}
-                title="Resolve all open comments"
-              >
-                Resolve All
-              </ActionButton>
-            )}
-            {resolvedCount > 0 && onBulkDeleteResolved && (
-              <ActionButton
-                intent="danger"
-                size="sm"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onBulkDeleteResolved();
-                }}
-                title="Delete all resolved comments"
-              >
-                Clear Resolved
-              </ActionButton>
-            )}
-          </div>
+        </span>
+        {resolveEnabled && openCount > 0 && onBulkResolve && (
+          <button
+            type="button"
+            className={footerButtonClass}
+            onClick={(e) => {
+              e.stopPropagation();
+              onBulkResolve();
+            }}
+            title="Resolve all open comments"
+          >
+            Resolve All
+          </button>
+        )}
+        {/* Clear Resolved in either mode: with the workflow off it shows
+            once the file carries a resolved marker (#159). */}
+        {resolvedCount > 0 && onBulkDeleteResolved && (
+          <button
+            type="button"
+            className={footerButtonClass}
+            onClick={(e) => {
+              e.stopPropagation();
+              onBulkDeleteResolved();
+            }}
+            title="Delete all resolved comments"
+          >
+            Clear Resolved
+          </button>
+        )}
+        {!resolveEnabled && (comments.length > 0 || deletableDrafts > 0) && (
+          <button
+            type="button"
+            className={`${footerButtonClass} hover:text-danger`}
+            onClick={(e) => {
+              e.stopPropagation();
+              confirmIdsRef.current = new Set(comments.map((c) => c.id));
+              setConfirmDeleteAll(true);
+            }}
+            title="Delete all comments"
+          >
+            Delete All
+          </button>
         )}
       </div>
 
       <ConfirmDialog
         open={confirmDeleteAll}
         title="Delete all comments"
-        message="This will permanently delete all comments. This cannot be undone."
+        message={deleteAllMessage(deletableDrafts)}
         confirmLabel="Delete All"
         onConfirm={() => {
           setConfirmDeleteAll(false);

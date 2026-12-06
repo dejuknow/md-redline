@@ -40,6 +40,63 @@ test.describe('Error states', () => {
     await expect(accessCard(page).getByTestId('access-request-allow')).toBeVisible();
   });
 
+  test('a file whose folder is gone, under an allowed root, shows the load-error card, with no permission card', async ({
+    page,
+  }) => {
+    // A tab left on a deleted worktree: an Allow card here led nowhere, since
+    // no grant can make a missing folder readable.
+    const gone = resolve(__dirname, 'fixtures/deleted-worktree/docs/guide.md');
+    await page.goto(`/?file=${gone}`);
+
+    const card = page.getByTestId('load-error');
+    await expect(card).toBeVisible({ timeout: 10_000 });
+    await expect(card).toContainText('guide.md');
+    await expect(card).toContainText('moved, renamed or deleted');
+    await expect(accessCard(page)).toHaveCount(0);
+    // The card owns the error; the page notice does not repeat it.
+    await expect(page.locator('[data-page-notices]')).toHaveCount(0);
+
+    // Show folder skips the folders that went with the file and opens the
+    // closest one still there.
+    await card.getByTestId('load-error-show-folder').click();
+    await expect(page.locator('[data-explorer-path] [aria-current]')).toHaveText('fixtures');
+
+    // Close tab takes the dead tab away.
+    await card.getByTestId('load-error-close').click();
+    await expect(card).toHaveCount(0);
+    await expect(page.getByRole('tab', { name: /guide\.md/ })).toHaveCount(0);
+  });
+
+  test('Try again on the load-error card loads the file once it is back', async ({ page }) => {
+    const missing = resolve(__dirname, 'fixtures/test-doc-retry-missing.md');
+    let calls = 0;
+    await page.route(
+      (url) => url.pathname === '/api/file' && url.searchParams.get('path') === missing,
+      async (route) => {
+        calls++;
+        if (calls === 1) {
+          await route.fulfill({
+            status: 404,
+            contentType: 'application/json',
+            body: JSON.stringify({ error: 'File not found or not readable' }),
+          });
+        } else {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ content: '# Back again\n', path: missing, mtime: 1 }),
+          });
+        }
+      },
+    );
+    await page.goto(`/?file=${missing}`);
+    const card = page.getByTestId('load-error');
+    await expect(card).toBeVisible({ timeout: 10_000 });
+    await card.getByTestId('load-error-retry').click();
+    await expect(page.getByRole('heading', { name: 'Back again' })).toBeVisible();
+    await expect(card).toHaveCount(0);
+  });
+
   test('a non-.md file under a denied root shows the permission card', async ({ page }) => {
     // Create a temporary .txt file
     const txtFile = '/tmp/md-redline-test-error.txt';
@@ -165,5 +222,28 @@ test.describe('Error states', () => {
 
     // Sanity check the route handler ran twice.
     expect(fileFetchCount).toBeGreaterThanOrEqual(2);
+  });
+});
+
+test.describe('System file picker refusal', () => {
+  test('a refused pick closes the opener and shows the server message', async ({ page }) => {
+    const message = 'Only markdown files (.md, .markdown) are supported';
+    await page.route('**/api/pick-file', (route) =>
+      route.fulfill({
+        status: 400,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: message }),
+      }),
+    );
+    await page.goto(`/?file=${FIXTURE}`);
+    await page.locator('.prose').waitFor({ timeout: 10_000 });
+
+    await page.locator('button[title="Open file"]').click();
+    const input = page.getByPlaceholder('File path or name...');
+    await expect(input).toBeVisible();
+    await input.press('Enter');
+
+    await expect(input).toBeHidden();
+    await expect(page.getByText(message)).toBeVisible();
   });
 });

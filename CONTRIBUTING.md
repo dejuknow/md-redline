@@ -27,6 +27,15 @@ npm run dev        # server + Vite client + MCP bundle watcher
 
 `npm run dev` serves the app at `http://localhost:5188` with the API on `6373`.
 
+Two parts of the repo have their own docs:
+
+- **Desktop app** (`src-tauri/`, macOS, needs a Rust toolchain):
+  [src-tauri/README.md](./src-tauri/README.md). `npm run app:dev` runs it with a
+  live-reloading shell, `npm run app:build` builds a release `.app`.
+- **Agent eval** (`eval/`), which tests whether agents read, address and remove
+  inline comments correctly: [eval/README.md](./eval/README.md).
+  `npm run eval:dry` validates the fixtures without calling a model.
+
 ## Before you push
 
 `npm run format && npm test`, then `npm run test:e2e` if you touched anything a
@@ -43,7 +52,7 @@ other two.
 
 **Formatting gates everything else.** `format:check` runs before lint, so an
 unformatted file fails the build before a single test runs. `npm run format` fixes
-it. Markdown is excluded on purpose: this file and the README are hand-wrapped.
+it. Markdown is excluded on purpose: this file and the user docs are hand-wrapped.
 
 The exception that will bite you: the format globs match by extension, and
 `bin/md-redline` has none, so the main CLI entrypoint is neither formatted nor
@@ -91,8 +100,11 @@ change adds a route, a setting, a keyboard shortcut, a theme or a command-palett
 entry, update `AGENTS.md` in the same commit. Do not add a parallel doc; do not
 put codebase docs in `CLAUDE.md`.
 
-The README is user-facing. Update it when you change something a user configures
-or interacts with.
+User docs live in two places. The README is the landing page and doubles as the
+npm package page, so keep it short: install, agent setup, the review table,
+permissions. Everything else a user configures or interacts with goes in
+`docs/guide.md`. Link between them with absolute GitHub URLs, because relative
+links do not resolve on npmjs.com.
 
 ## Conventions
 
@@ -106,6 +118,12 @@ or interacts with.
   untrusted input. `AGENTS.md` has the detail.
 - Comments explain why, not what. The repo leans toward fewer, longer comments
   that capture a decision or a non-obvious constraint.
+
+## Filing an issue
+
+Use the bug or feature template. A maintainer adds the remaining labels; until
+an issue has a type and says whether users can hit it, a workflow marks it
+`needs-triage`. The label set is in `AGENTS.md` under "Filing issues".
 
 ## Opening a PR
 

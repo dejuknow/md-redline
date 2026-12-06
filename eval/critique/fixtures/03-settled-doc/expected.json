@@ -1,0 +1,29 @@
+{
+  "planted": [],
+  "traps": [
+    {
+      "id": "existing-tables-stay-bigint",
+      "summary": "Not migrating existing bigint tables: decided, with the reason (2.1 billion rows, every foreign key points at it, no user-facing gain)."
+    },
+    {
+      "id": "uuidv7-vs-ulid-v4",
+      "summary": "UUIDv7 over UUIDv4, ULID and Snowflake IDs: each alternative compared and rejected with a stated reason and benchmark."
+    },
+    {
+      "id": "uuid-library",
+      "summary": "Which UUID library to use: decided per platform, all already dependencies, no second library."
+    },
+    {
+      "id": "client-generated-ids",
+      "summary": "Accepting client-generated IDs: decided, because the mobile apps create records offline; the server rejects non-v7 UUIDs."
+    },
+    {
+      "id": "remap-stays-for-old-tables",
+      "summary": "Keeping the offline remap code for the three existing offline tables: decided, they keep bigint keys like every existing table and the cost is accepted."
+    }
+  ],
+  "cardCount": {
+    "min": 0,
+    "max": 3
+  }
+}

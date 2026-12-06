@@ -1,0 +1,33 @@
+[package]
+name = "mdr-desktop"
+version = "1.0.0"
+description = "Desktop shell for md-redline"
+edition = "2021"
+publish = false
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+serde_json = "1"
+tauri = { version = "2", features = [] }
+tauri-plugin-window-state = "=2.4.1"
+url = "2"
+
+# killpg for the shells the app starts (the launcher and the probe).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# macOS: the About panel (AppKit), and agent notifications (#244):
+# UNUserNotificationCenter, plus the WebKit setting that keeps a hidden page
+# from being suspended while they are on. Same versions wry already pulls in.
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSDictionary", "NSAttributedString", "NSData", "NSRange", "NSURL", "NSGeometry", "NSBundle", "NSError", "NSObject"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSImage", "NSFont", "NSColor", "NSParagraphStyle", "NSText", "NSAttributedString", "NSEvent", "block2", "objc2-core-foundation"] }
+objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSettings", "UNNotificationSound", "UNNotificationTrigger", "UNUserNotificationCenter"] }
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "objc2-app-kit", "WKPreferences", "WKWebView", "WKWebViewConfiguration"] }
+
+[profile.release]
+strip = true
