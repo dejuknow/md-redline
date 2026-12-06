@@ -10,7 +10,7 @@ import {
   measureEditorBlocks,
   measureReadingBlocks,
 } from './helpers/layout-parity';
-import { resetTestAppState } from './helpers/test-state';
+import { clearPersistedPreferences, resetTestAppState } from './helpers/test-state';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const FIXTURE = resolve(__dirname, 'fixtures/edit-mode-doc.md');
@@ -18,9 +18,13 @@ const SECOND = resolve(__dirname, 'fixtures/test-doc.md');
 
 test.beforeEach(async ({ page }) => {
   writeFileSync(FIXTURE, EDIT_MODE_DOC_BASELINE);
-  await resetTestAppState(page);
+  // Edit mode is a beta behind "Edit mode (beta)" in Settings.
+  await resetTestAppState(page, { enableEditMode: true });
 });
-test.afterAll(() => writeFileSync(FIXTURE, EDIT_MODE_DOC_BASELINE));
+test.afterAll(() => {
+  writeFileSync(FIXTURE, EDIT_MODE_DOC_BASELINE);
+  clearPersistedPreferences();
+});
 
 async function openFixture(page: Page) {
   await page.goto(`/?file=${FIXTURE}`);
@@ -48,6 +52,24 @@ async function takeSnapshotViaHandoff(
   await page.getByTestId('handoff-button').click();
   await expect(page.getByText(/tracking changes/i)).toBeVisible({ timeout: 5_000 });
 }
+
+test('edit mode is off until its beta setting is turned on', async ({ page }) => {
+  await resetTestAppState(page);
+  await openFixture(page);
+  await expect(pencil(page)).toHaveCount(0);
+  await page.keyboard.press('ControlOrMeta+Shift+E');
+  await expect(editor(page)).toHaveCount(0);
+  await page.keyboard.press('ControlOrMeta+k');
+  const palette = page.getByPlaceholder('Type a command...');
+  await palette.fill('Edit document');
+  await expect(page.locator('.fixed.inset-0').getByText('Edit document')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await page.locator('button[title*="Settings"]').click();
+  await page.getByRole('switch', { name: 'Edit mode (beta)' }).click();
+  await page.keyboard.press('Escape');
+  await pencil(page).click();
+  await expect(editor(page)).toBeVisible();
+});
 
 test('the Edit segment and Cmd+Shift+E toggle edit mode', async ({ page }) => {
   await openFixture(page);
@@ -581,7 +603,7 @@ test('a slash on an empty line opens the block picker for the keyboard', async (
 // a constant tuned for one size drifts at the others.
 for (const proseSize of ['default', 'large', 'small'] as const) {
   test(`switching modes moves nothing on the page (${proseSize} prose)`, async ({ page }) => {
-    await resetTestAppState(page, { proseSize });
+    await resetTestAppState(page, { enableEditMode: true, proseSize });
     // Tall enough that CodeMirror draws every line, so one pass measures the
     // whole document with settled heights instead of estimates.
     await page.setViewportSize({ width: 1440, height: 9000 });
@@ -641,7 +663,7 @@ for (const [proseSize, docWidth, width, height] of [
   test(`the switch is pixel-identical at a normal window height (${proseSize} prose, ${docWidth} column)`, async ({
     page,
   }) => {
-    await resetTestAppState(page, { proseSize, docWidth });
+    await resetTestAppState(page, { enableEditMode: true, proseSize, docWidth });
     await page.setViewportSize({ width, height });
     await openFixture(page);
     await expect(page.locator('.mermaid-block .mermaid-svg svg').first()).toBeVisible({

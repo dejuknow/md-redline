@@ -1300,8 +1300,16 @@ export default function App() {
   }, [currentSnapshot]);
 
   // Edit mode is a property of the tab, so switching tabs shows each
-  // document the way it was left; see TabState.editMode.
-  const editMode = Boolean(activeTab?.editMode);
+  // document the way it was left; see TabState.editMode. It is a beta behind
+  // a setting: with the setting off no tab is in edit mode, whatever it was
+  // left in.
+  const editAvailable = settings.enableEditMode;
+  const editMode = editAvailable && Boolean(activeTab?.editMode);
+  // The tab strip's pencil follows the same rule.
+  const tabBarTabs = useMemo(
+    () => (editAvailable ? tabs : tabs.map((t) => (t.editMode ? { ...t, editMode: false } : t))),
+    [editAvailable, tabs],
+  );
   const {
     handleEditorChange,
     flush: flushEditorSave,
@@ -1348,6 +1356,13 @@ export default function App() {
     },
     [activeFilePath, updateTab, flushEditorSave],
   );
+  // Turning the beta off while editing closes the editor: its pending save
+  // goes out first, as it does when the reader switches to Read.
+  const editAvailableRef = useRef(editAvailable);
+  useEffect(() => {
+    if (editAvailableRef.current && !editAvailable) flushEditorSave();
+    editAvailableRef.current = editAvailable;
+  }, [editAvailable, flushEditorSave]);
   // Entering edit mode: the editor applies the anchor itself on mount (it
   // has to happen inside its own mount effect so React's dev-mode second
   // mount is positioned too), so the ref is only cleared here, after the
@@ -1406,7 +1421,7 @@ export default function App() {
     };
   }, [editMode]);
   const diffShowing = Boolean(diffEnabled && currentSnapshot);
-  const canEdit = viewMode === 'rendered' && !isLoading && !error;
+  const canEdit = editAvailable && viewMode === 'rendered' && !isLoading && !error;
   const toggleEditMode = useCallback(() => {
     if (!canEdit) return;
     setEditMode(!editMode);
@@ -5973,13 +5988,17 @@ export default function App() {
         section: 'View',
         onExecute: () => updateKeepLineBreaks(!settings.keepLineBreaks),
       },
-      {
-        id: 'toggle-edit-mode',
-        label: editMode ? 'Stop editing' : 'Edit document',
-        shortcut: `${modKey}+Shift+E`,
-        section: 'View',
-        onExecute: () => toggleEditMode(),
-      },
+      ...(editAvailable
+        ? [
+            {
+              id: 'toggle-edit-mode',
+              label: editMode ? 'Stop editing' : 'Edit document',
+              shortcut: `${modKey}+Shift+E`,
+              section: 'View',
+              onExecute: () => toggleEditMode(),
+            },
+          ]
+        : []),
       {
         id: 'view-raw',
         label: 'Switch to raw markdown',
@@ -6051,6 +6070,7 @@ export default function App() {
     toggleExplorerPane,
     toggleCommentsSurface,
     editMode,
+    editAvailable,
     toggleEditMode,
     handleTriage,
     settings.enableFocus,
@@ -6826,7 +6846,7 @@ export default function App() {
                   focusTitle={focusDeckOpen ? 'Leave critique' : undefined}
                   tabs={
                     <TabBar
-                      tabs={tabs}
+                      tabs={tabBarTabs}
                       activeFilePath={activeFilePath}
                       commentCounts={tabCommentCounts}
                       resolvedCommentCounts={resolvedCommentCounts}
@@ -6848,7 +6868,7 @@ export default function App() {
                         ? 'The document did not load'
                         : undefined
                   }
-                  onLiveEditToggle={toggleEditMode}
+                  onLiveEditToggle={editAvailable ? toggleEditMode : undefined}
                   editSaveState={editorSaving ? 'saving' : savedFlash ? 'saved' : null}
                   onViewModeChange={(mode) => {
                     setViewMode(mode);
