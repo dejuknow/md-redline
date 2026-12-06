@@ -117,6 +117,12 @@ export function tableCellRange(
       const cell = rowCells(child)[col];
       if (!cell) return null;
       const raw = state.sliceDoc(cell.from, cell.to);
+      // An empty cell (only padding) has no text to trim to: its text goes
+      // after the first space, where serializeTable would put it.
+      if (raw.trim() === '') {
+        const at = cell.from + Math.min(1, raw.length);
+        return { from: at, to: at };
+      }
       const lead = raw.length - raw.trimStart().length;
       const trail = raw.length - raw.trimEnd().length;
       return { from: cell.from + lead, to: cell.to - trail };
@@ -403,6 +409,46 @@ class TableAutoFormat {
 }
 
 export const tableAutoFormat = ViewPlugin.fromClass(TableAutoFormat);
+
+/**
+ * Change the table holding `pos` as a model and write it back aligned,
+ * without moving the selection. `mutate` may add rows or columns. Returns
+ * the table's start, or null when there is no table there. Used by the
+ * rendered table's cell editors, which keep the caret in a cell, not in the
+ * source.
+ */
+export function rewriteTableAt(
+  view: EditorView,
+  pos: number,
+  mutate?: (rows: string[][], aligns: Align[]) => void,
+): number | null {
+  const { state } = view;
+  const t = tableAt(state, pos);
+  if (!t) return null;
+  const rows = clone(t.rows);
+  const aligns = [...t.aligns];
+  mutate?.(rows, aligns);
+  const { text, cellStart } = serializeTable(rows, aligns);
+  if (text === state.sliceDoc(t.from, t.to)) return t.from;
+  // The whole table is replaced, which would map a caret inside it to its
+  // start; the caret keeps its cell and its place in that cell's text.
+  const head = state.selection.main.head;
+  let selection: { anchor: number } | undefined;
+  const at = head >= t.from && head <= t.to ? tableAt(state, head) : null;
+  if (at && at.row < rows.length && at.col < aligns.length) {
+    const range = tableCellRange(state, head, at.row, at.col);
+    const offset = range
+      ? Math.max(0, Math.min(head - range.from, rows[at.row][at.col].length))
+      : 0;
+    selection = { anchor: t.from + cellStart[at.row][at.col] + offset };
+  }
+  view.dispatch({
+    changes: { from: t.from, to: t.to, insert: text },
+    selection,
+    userEvent: 'input.format',
+  });
+  return t.from;
+}
 
 /** Align an edited table now, before the view goes away. */
 export function flushTableFormat(view: EditorView) {

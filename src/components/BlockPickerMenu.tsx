@@ -58,7 +58,6 @@ const TABLE_GROUPS: TableCommand[][] = [
   ['table-row-above', 'table-row-below', 'table-col-left', 'table-col-right'],
   ['table-row-delete', 'table-col-delete'],
   ['table-align-left', 'table-align-center', 'table-align-right'],
-  ['table-format'],
 ];
 
 /** The menu's entries in order, for keyboard navigation from the host. */

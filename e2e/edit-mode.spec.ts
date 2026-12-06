@@ -124,6 +124,9 @@ test('typing saves byte-exactly', async ({ page }) => {
 test('a comment added in edit mode lands on disk with an aligned card', async ({ page }) => {
   await openFixture(page);
   await pencil(page).click();
+  // Entering Edit mode focuses the editor with the caret at the top; a
+  // selection made before that lands would be replaced by it.
+  await expect(editor(page)).toBeFocused();
   await addComment(page, 'verification email', 'From the editor');
   await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toContain('"text":"From the editor"');
   const mark = page.locator('[data-live-editor] mark[data-comment-ids]', {
@@ -197,15 +200,21 @@ async function jumpToHeading(page: Page, heading: string) {
   await page.locator(`[data-toc-panel] button[title="${heading}"]`).click();
 }
 
-test('tables and diagrams render as widgets and reveal source on click', async ({ page }) => {
+test('tables and diagrams render as widgets, and a click edits the table cell in place', async ({
+  page,
+}) => {
   await openFixture(page);
   await pencil(page).click();
 
   await jumpToHeading(page, 'Database Schema');
   const table = page.locator('[data-live-editor] .cm-md-block-table').first();
   await expect(table.locator('table')).toBeVisible();
-  await table.click();
-  await expect(page.locator('[data-live-editor] .cm-md-source').first()).toBeVisible();
+  await table.locator('td', { hasText: 'Linked OAuth provider accounts' }).click();
+  // The table stays a grid: only the clicked cell opens, holding its markdown.
+  const open = table.locator('[data-cell-editing]');
+  await expect(open).toHaveText('Linked OAuth provider accounts');
+  await expect(open).toBeFocused();
+  await expect(page.locator('[data-live-editor] .cm-md-source')).toHaveCount(0);
 
   await jumpToHeading(page, 'Authentication Flow');
   const mermaid = page.locator('[data-live-editor] .cm-md-block-mermaid');
@@ -306,33 +315,115 @@ test('the line handle opens the block picker for the caret line', async ({ page 
   await expect(page.getByTestId('live-edit-toggle')).toHaveAttribute('aria-pressed', 'true');
 });
 
-test('a table edits as a table: Tab walks cells and the picker adds rows', async ({ page }) => {
+/** The fixture's first table as it stands on disk, one string per line. */
+function schemaTableLines(): string[] {
+  const lines = readFileSync(FIXTURE, 'utf-8').split('\n');
+  const at = lines.findIndex((l) => l.startsWith('| Table'));
+  const out: string[] = [];
+  for (let i = at; i < lines.length && lines[i].startsWith('|'); i++) out.push(lines[i]);
+  return out;
+}
+
+async function openSchemaCell(page: Page, text: string) {
+  await jumpToHeading(page, 'Database Schema');
+  const table = page.locator('[data-live-editor] .cm-md-block-table').first();
+  await table.locator('td, th', { hasText: text }).first().click();
+  await expect(table.locator('[data-cell-editing]')).toBeFocused();
+  return table;
+}
+
+test('a table edits as a grid: Tab walks cells, typing saves, and the menu adds rows', async ({
+  page,
+}) => {
+  await openFixture(page);
+  await pencil(page).click();
+  const table = await openSchemaCell(page, 'users');
+  const open = table.locator('[data-cell-editing]');
+  await expect(open).toHaveText('`users`');
+  await page.keyboard.press('Tab');
+  await expect(open).toHaveText('Core user records with email and hashed password');
+  await page.keyboard.press('End');
+  await page.keyboard.type(' | salted');
+  // A typed pipe is escaped, so it stays inside its cell.
+  await expect
+    .poll(() => readFileSync(FIXTURE, 'utf-8'))
+    .toContain('Core user records with email and hashed password \\| salted');
+
+  await table.locator('[data-table-handle]').click();
+  await page.getByRole('menuitem', { name: 'Row below' }).click();
+  await expect(table.locator('tr')).toHaveCount(7);
+  await expect(open).toBeFocused();
+  await expect(open).toHaveAttribute('data-row', '2');
+  await page.keyboard.type('audit_log');
+  await page.keyboard.press('Escape');
+  await expect(editor(page)).toBeFocused();
+  // Leaving the table aligns its source: every row the same width.
+  await expect
+    .poll(() => {
+      const lines = schemaTableLines();
+      return lines.length === 8 && new Set(lines.map((l) => l.length)).size === 1;
+    })
+    .toBe(true);
+  expect(schemaTableLines()[3]).toContain('audit_log');
+});
+
+test('Enter in the last row adds a row, and Enter on it while empty takes it away again', async ({
+  page,
+}) => {
+  await openFixture(page);
+  await pencil(page).click();
+  const table = await openSchemaCell(page, 'Pending magic link tokens');
+  await page.keyboard.press('Enter');
+  await expect(table.locator('tr')).toHaveCount(7);
+  await expect(table.locator('[data-cell-editing]')).toHaveAttribute('data-row', '6');
+  await page.keyboard.press('Enter');
+  await expect(table.locator('tr')).toHaveCount(6);
+  await expect(editor(page)).toBeFocused();
+  await expect.poll(() => schemaTableLines().length).toBe(7);
+});
+
+test('an empty row added with Enter is dropped when the table is left', async ({ page }) => {
+  await openFixture(page);
+  await pencil(page).click();
+  const table = await openSchemaCell(page, 'Pending magic link tokens');
+  await page.keyboard.press('Enter');
+  await expect(table.locator('tr')).toHaveCount(7);
+  await editor(page).locator('.cm-line', { hasText: 'The authentication system' }).click();
+  await expect(table.locator('tr')).toHaveCount(6);
+  await expect.poll(() => schemaTableLines().length).toBe(7);
+});
+
+test('arrowing down onto a table opens its first cell instead of skipping it', async ({ page }) => {
   await openFixture(page);
   await pencil(page).click();
   await jumpToHeading(page, 'Database Schema');
+  await editor(page).locator('.cm-line', { hasText: 'The authentication system' }).click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowDown');
   const table = page.locator('[data-live-editor] .cm-md-block-table').first();
-  await table.locator('td').first().click();
-  const source = editor(page).locator('.cm-line.cm-md-source');
-  await expect(source.first()).toBeVisible();
-  const rowsBefore = await source.count();
-  await page.keyboard.press('Tab');
-  // Tab selects the next cell's text, so typing replaces it.
-  await expect
-    .poll(() => page.evaluate(() => getSelection()!.toString().length))
-    .toBeGreaterThan(0);
-  await source.nth(2).hover();
-  await page.locator('[data-live-editor] [data-line-handle]').click();
-  await page.getByRole('menuitem', { name: 'Row below' }).click();
-  await expect(source).toHaveCount(rowsBefore + 1);
-  // The file holds a re-aligned table: every row the same width.
-  await expect
-    .poll(() => {
-      const lines = readFileSync(FIXTURE, 'utf-8')
-        .split('\n')
-        .filter((l) => l.startsWith('| Table') || l.startsWith('|      '));
-      return lines.length > 1 && new Set(lines.map((l) => l.length)).size === 1;
-    })
-    .toBe(true);
+  await expect(table.locator('[data-cell-editing]')).toHaveText('Table');
+  await expect(page.locator('[data-live-editor] .cm-md-source')).toHaveCount(0);
+});
+
+test('aligning a column writes the delimiter row and shows in both views', async ({ page }) => {
+  await openFixture(page);
+  await pencil(page).click();
+  const table = await openSchemaCell(page, 'Linked OAuth provider accounts');
+  await table.locator('td', { hasText: 'Linked OAuth' }).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Align right' }).click();
+  // The grid stays open on the cell rather than falling back to source.
+  await expect(table.locator('[data-cell-editing]')).toBeFocused();
+  await expect(page.locator('[data-live-editor] .cm-md-source')).toHaveCount(0);
+  await expect.poll(() => schemaTableLines()[1]).toMatch(/\| -+: \|$/);
+  const align = (loc: ReturnType<Page['locator']>) =>
+    loc.evaluate((el) => getComputedStyle(el).textAlign);
+  expect(await align(table.locator('td', { hasText: 'Pending magic link' }))).toBe('right');
+  await page.keyboard.press('Escape');
+  await pencil(page).click();
+  await expect(editor(page)).not.toBeVisible();
+  const read = page.locator('[data-prose-column] td', { hasText: 'Pending magic link' }).first();
+  expect(await align(read)).toBe('right');
 });
 
 test('a right-click on a bare word opens the app menu in both views', async ({ page, context }) => {

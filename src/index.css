@@ -917,6 +917,18 @@ body {
 .prose :where(td, th).table-cell--nowrap {
   white-space: nowrap;
 }
+/* A column's alignment from the table's delimiter row (`:--`, `:-:`, `--:`)
+   comes through as an align attribute, which the typography plugin's
+   text-align: start would otherwise override. */
+.prose :where(td, th)[align='left'] {
+  text-align: left;
+}
+.prose :where(td, th)[align='center'] {
+  text-align: center;
+}
+.prose :where(td, th)[align='right'] {
+  text-align: right;
+}
 /* The wrapper owns the vertical rhythm; drop the table's own margin so it
    isn't doubled up inside the scrollport. */
 .prose .table-scroll__viewport > :where(table) {
@@ -1965,7 +1977,13 @@ body {
    22.5px gap by 1.5px on each side. The widget carries no padding of its own
    (a fractional pad puts the table on a half pixel); the blank lines on both
    sides stretch to 24px instead (cm-md-gap-table, below). */
-.mdr-live-editor .cm-md-block-table { padding: 0; }
+.mdr-live-editor .cm-md-block-table { padding: 0; position: relative; }
+/* The table cell being edited in place: its markdown in a plain field. */
+.mdr-live-editor .cm-md-block-table [data-cell-editing] {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--color-primary-border);
+  white-space: pre-wrap;
+}
 .mdr-live-editor .cm-md-block-mermaid { padding: 0; }
 /* The diff overlay while editing (diffOverlay.ts). A changed line keeps its
    place and gets a bar and tint behind it; the tint is a pseudo-element at
@@ -2009,6 +2027,9 @@ body {
 .mdr-live-editor .cm-md-num::after { content: ' '; }
 .mdr-live-editor .cm-md-block > :first-child { margin-top: 0; }
 .mdr-live-editor .cm-md-block > :last-child { margin-bottom: 0; }
+/* A table's row grip comes after the table in its block, so the table is
+   the last thing drawn there, not the last child. */
+.mdr-live-editor .cm-md-block > :has(+ [data-table-handle]:last-child) { margin-bottom: 0; }
 /* Code tokens inside fences stay plain so the slab reads like the rendered
    pre (issue #40 tracks highlighting there); the classes remain for a theme
    to colour later. */

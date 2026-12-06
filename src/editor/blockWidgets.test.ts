@@ -43,9 +43,24 @@ describe('blockWidgets', () => {
     expect(replacedSpans(v)).toHaveLength(1);
     v.destroy();
   });
-  it('reveals the table when a focused selection enters it', () => {
+  // A table is edited in its rendered grid, so a caret in a cell keeps it
+  // drawn; only a selection reaching into it, or a cell the grid cannot
+  // edit (it holds HTML), opens the source.
+  it('keeps the table drawn for a focused caret in a cell', () => {
     const v = make(`intro\n\n${TABLE}\n\nafter`);
     v.dispatch({ effects: setFocus.of(true), selection: { anchor: 10 } });
+    expect(replacedSpans(v)).toHaveLength(1);
+    v.destroy();
+  });
+  it('reveals the table when a focused selection reaches into it', () => {
+    const v = make(`intro\n\n${TABLE}\n\nafter`);
+    v.dispatch({ effects: setFocus.of(true), selection: { anchor: 2, head: 10 } });
+    expect(replacedSpans(v)).toHaveLength(0);
+    v.destroy();
+  });
+  it('reveals the table for a focused caret in a cell holding HTML', () => {
+    const v = make(`intro\n\n| a | b |\n|---|---|\n| <b>1</b> | 2 |\n\nafter`);
+    v.dispatch({ effects: setFocus.of(true), selection: { anchor: 32 } });
     expect(replacedSpans(v)).toHaveLength(0);
     v.destroy();
   });

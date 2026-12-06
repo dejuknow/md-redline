@@ -40,6 +40,7 @@ import {
 } from './blockCommands';
 import { blockWidgets, blockWidgetsField, richContext, type RichContext } from './blockWidgets';
 import { flushTableFormat, tableAutoFormat, tableKeymap } from './tableCommands';
+import { tableCellRedirect, tableGridKeymap, tableMenu } from './tableCells';
 import {
   commentLayer,
   activeCommentFacet,
@@ -719,6 +720,9 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
           tableKeymap(),
           tableAutoFormat,
           blockWidgets(),
+          tableCellRedirect,
+          tableGridKeymap(),
+          tableMenu.of((rect) => onBlockMenuRef.current?.(rect)),
           commentLayer(),
           paintedSelectionField,
           searchExtension(),

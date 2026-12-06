@@ -6,6 +6,7 @@ import { renderMarkdown } from '../markdown/pipeline';
 import type { MermaidResult } from '../hooks/useMermaidRenderer';
 import { focusField, setFocus } from './focus';
 import { searchConfig } from './search';
+import { cellSelection, installTableCells, syncTableCells } from './tableCells';
 
 /**
  * Block-level widgets: a table, a Mermaid diagram, or a lone image is drawn
@@ -48,6 +49,20 @@ function shouldReveal(state: EditorState, from: number, to: number): boolean {
 }
 
 /**
+ * A table is edited in its rendered grid (tableCells.ts), so a caret in a
+ * cell that can be edited there leaves it rendered. It still opens to
+ * source for a selection reaching into it, a cell holding HTML (a comment
+ * marker among it), or an active search hit.
+ */
+function shouldRevealTable(state: EditorState, from: number, to: number): boolean {
+  if (!shouldReveal(state, from, to)) return false;
+  if (state.facet(searchConfig).query !== '') return true;
+  const sel = state.selection.main;
+  if (sel.head < from || sel.head > to) return true;
+  return cellSelection(state) === null;
+}
+
+/**
  * A block rendered through the app's own markdown pipeline (tables, images),
  * so it looks exactly like the rendered view. Clicking it moves the cursor into
  * the block, which reveals the source.
@@ -69,22 +84,41 @@ class HtmlBlockWidget extends WidgetType {
     this.kind = kind;
     this.keepLineBreaks = keepLineBreaks;
   }
-  toDOM(view: EditorView) {
-    const d = document.createElement('div');
-    d.className = `cm-md-block cm-md-block-${this.kind} prose max-w-none`;
-    d.innerHTML = renderMarkdown(this.source, this.filePath, {
+  private render(source: string) {
+    return renderMarkdown(source, this.filePath, {
       allowFrontmatter: false,
       keepLineBreaks: this.keepLineBreaks,
     });
+  }
+  toDOM(view: EditorView) {
+    const d = document.createElement('div');
+    d.className = `cm-md-block cm-md-block-${this.kind} prose max-w-none`;
+    d.innerHTML = this.render(this.source);
+    // A table is edited in place, cell by cell (tableCells.ts). The render
+    // hook reads the context live, since this DOM outlives this widget.
+    const cells =
+      this.kind === 'table'
+        ? installTableCells(d, view, (src) => {
+            const ctx = view.state.facet(richContext);
+            return renderMarkdown(src, ctx.filePath, {
+              allowFrontmatter: false,
+              keepLineBreaks: ctx.keepLineBreaks,
+            });
+          })
+        : null;
     d.addEventListener('mousedown', (e) => {
+      const cell = (e.target as HTMLElement | null)?.closest?.<HTMLElement>('td,th');
+      // A click inside the cell being edited places the caret there.
+      if (cell?.hasAttribute('data-cell-editing')) return;
       e.preventDefault();
+      if (cell && cells?.editCell(cell)) return;
       // CodeMirror reuses this DOM node (and this closure) across edits when
       // eq() says the widget is unchanged, so the block's position must be
       // resolved fresh from the DOM rather than captured at construction.
       const pos = view.posAtDOM(d);
-      // A click on a table cell lands the caret at the end of that cell's
-      // source, so the source opens where the reader is looking.
-      const cell = (e.target as HTMLElement | null)?.closest?.('td,th');
+      // A cell that cannot be edited in place (it holds HTML, a comment
+      // marker among it) opens the table's source, with the caret at the
+      // end of that cell's text, where the reader is looking.
       const tr = cell?.closest('tr');
       if (cell && tr && this.kind === 'table') {
         const col = Array.from(tr.children).indexOf(cell);
@@ -108,6 +142,13 @@ class HtmlBlockWidget extends WidgetType {
       other.filePath === this.filePath &&
       other.keepLineBreaks === this.keepLineBreaks
     );
+  }
+  // A table keeps its DOM across edits, so a cell being typed in keeps its
+  // focus and caret while the rest of the grid redraws around it.
+  updateDOM(dom: HTMLElement) {
+    if (this.kind !== 'table' || !dom.classList.contains('cm-md-block-table')) return false;
+    syncTableCells(dom, this.render(this.source), this.source);
+    return true;
   }
   ignoreEvent() {
     return true;
@@ -199,7 +240,7 @@ function buildBlockWidgets(state: EditorState): DecorationSet {
   tree.iterate({
     enter: (n) => {
       if (n.name === 'Table') {
-        if (shouldReveal(state, n.from, n.to)) return false;
+        if (shouldRevealTable(state, n.from, n.to)) return false;
         // A table inside a blockquote carries the quote's marks on its rows,
         // and one opening a list item starts after the bullet; either would
         // render garbled or lose its marker as a widget, so both stay source.
