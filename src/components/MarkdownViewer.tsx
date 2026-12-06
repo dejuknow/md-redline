@@ -28,7 +28,15 @@ import {
   getMermaidHighlightTheme,
   scheduleMermaidLayoutStabilization,
 } from '../lib/mermaid-highlights';
-import { SELECTION_MARK_CLASS, SELECTION_MARK_SELECTOR } from '../lib/selection-mark';
+import {
+  SELECTED_CHIP_ATTR,
+  SELECTION_MARK_CLASS,
+  canHighlightSelection,
+  clearPendingSelection,
+  highlightMayNotPaint,
+  isOnPendingSelection,
+  setPendingSelection,
+} from '../lib/selection-mark';
 import { isSecondaryClick } from '../lib/platform';
 import { captureViewportAnchor, viewportAnchorScrollTop } from '../lib/viewport-anchor';
 
@@ -496,7 +504,7 @@ export const MarkdownViewer = memo(
       // The rebuild below destroys every text node a native selection inside
       // the viewer points into. Chromium collapses such a selection to a caret
       // at (container, 0), and the rest of the viewer relies on that: the
-      // committed selection is painted as mark.selection-highlight instead.
+      // viewer paints the committed selection itself instead.
       // WebKit (Safari) keeps a corrupt one, a range that
       // reports (container, 0) at both ends yet is not collapsed and still
       // paints, and copies, whole blocks from the first one it touched. Over
@@ -872,28 +880,53 @@ export const MarkdownViewer = memo(
       }
       const cleanupMermaidLayout = scheduleMermaidLayoutStabilization(container);
       // --- Selection highlight ---
+      // Painted as highlight ranges where the browser can (see
+      // lib/selection-mark.ts for why not as a <mark>), else wrapped in marks
+      // here. The ranges are built after the search marks below: wrapping a
+      // match moves its text into a new node, and a live range with an end
+      // inside that text would be pulled back to the match's start.
+      // Mirror the comment-highlight treatment so the pending selection
+      // stays visible on sequence-diagram labels while the composer is open.
+      const onSelectionSvgText = (textEl: SVGElement, matchStart: number, matchEnd: number) => {
+        if (!textEl.closest('.mermaid-block')) return;
+        textEl.setAttribute('data-composer-anchor', '');
+        applyMermaidSvgTextHighlight(textEl, mermaidTheme, true, matchStart, matchEnd);
+      };
+      let paintSelectionRanges = false;
       if (selectionText) {
-        wrapText(
-          container,
-          selectionText,
-          (mark) => {
-            mark.className = SELECTION_MARK_CLASS;
-            mark.dataset.composerAnchor = '';
-          },
-          selectionOffset ?? undefined,
-          undefined,
-          undefined,
-          // Mirror the comment-highlight treatment so the pending selection
-          // stays visible on sequence-diagram labels while the composer is open.
-          (textEl, matchStart, matchEnd) => {
-            if (!textEl.closest('.mermaid-block')) return;
-            textEl.setAttribute('data-composer-anchor', '');
-            applyMermaidSvgTextHighlight(textEl, mermaidTheme, true, matchStart, matchEnd);
-          },
-          // The selection resolver measured this offset over the same text
-          // nodes, so it is exact.
-          true,
-        );
+        // This first pass draws only the diagram labels, before the search's,
+        // which then paint over them as they did over the marks, and decides
+        // the selection's form: ranges, unless WebKit might leave one of them
+        // unpainted, in which case the whole selection is marks, so everything
+        // that reads it finds one form.
+        const probe = canHighlightSelection()
+          ? rangesForText(
+              container,
+              selectionText,
+              selectionOffset ?? undefined,
+              onSelectionSvgText,
+              true,
+            )
+          : null;
+        paintSelectionRanges = probe !== null && !probe.some(highlightMayNotPaint);
+        if (!paintSelectionRanges) {
+          wrapText(
+            container,
+            selectionText,
+            (mark) => {
+              mark.className = SELECTION_MARK_CLASS;
+              mark.dataset.composerAnchor = '';
+            },
+            selectionOffset ?? undefined,
+            undefined,
+            undefined,
+            // The probe already drew any diagram labels.
+            probe === null ? onSelectionSvgText : undefined,
+            // The selection resolver measured this offset over the same text
+            // nodes, so it is exact.
+            true,
+          );
+        }
       }
 
       // --- Search highlights ---
@@ -921,6 +954,22 @@ export const MarkdownViewer = memo(
         searchCountCb.current?.(count);
       } else {
         searchCountCb.current?.(0);
+      }
+
+      // The rebuild above destroyed the nodes any earlier ranges pointed into.
+      clearPendingSelection(container);
+      if (selectionText && paintSelectionRanges) {
+        const ranges = rangesForText(
+          container,
+          selectionText,
+          selectionOffset ?? undefined,
+          undefined,
+          true,
+        );
+        if (ranges) {
+          setPendingSelection(container, ranges);
+          markCoveredChips(container, ranges);
+        }
       }
 
       // Store reference to the active mark for drag handles
@@ -1019,6 +1068,7 @@ export const MarkdownViewer = memo(
       return () => {
         cleanupMermaidLayout?.();
         for (const fn of tableCleanups) fn();
+        clearPendingSelection(container);
       };
     }, [
       html,
@@ -1081,14 +1131,14 @@ export const MarkdownViewer = memo(
       // already carried a comment. The comment's own actions stay one
       // right-click away, on its highlight with nothing selected.
       //
-      // The viewer paints the committed selection as mark.selection-highlight,
-      // which replaces the selected text nodes and so collapses the browser's
-      // own range. By the time a right-click arrives there is no native
-      // selection left for the check below to find, which is why right-clicking
-      // one's own selection fell through to the browser's menu. The painted
-      // mark IS the selection, so recognize it directly.
+      // Committing a selection rebuilds the viewer, which collapses the
+      // browser's own range, and the viewer paints the selection itself. By
+      // the time a right-click arrives there is no native selection left for
+      // the check below to find, which is why right-clicking one's own
+      // selection fell through to the browser's menu. The painted selection
+      // IS the selection, so recognize a press on it directly.
       const target = e.target as HTMLElement;
-      if (target.closest(SELECTION_MARK_SELECTOR)) {
+      if (isOnPendingSelection(e)) {
         if (onCtxMenu({ type: 'selection', x: e.clientX, y: e.clientY })) {
           e.preventDefault();
         }
@@ -1239,66 +1289,25 @@ export function wrapText(
   // bold "source" opening a row painted the "knowledge source" ending the row
   // above. Comment hints come from the markdown, where table pipes push them
   // off the rendered text, so they keep the window.
-  const matchRange = strictAtHint
-    ? hintOffset !== undefined && fullText.startsWith(text, hintOffset)
-      ? { start: hintOffset, end: hintOffset + text.length }
-      : strictFlexibleAt(fullText, text, hintOffset)
-    : exactHint && hintOffset !== undefined && fullText.startsWith(text, hintOffset)
-      ? { start: hintOffset, end: hintOffset + text.length }
-      : findMatchRange(fullText, text, hintOffset, contextBefore, contextAfter);
+  const matchRange = matchTextAt(
+    fullText,
+    text,
+    hintOffset,
+    contextBefore,
+    contextAfter,
+    exactHint,
+    strictAtHint,
+  );
   if (!matchRange) return false;
   const matchStart = matchRange.start;
   const matchEnd = matchRange.end;
   const touched = indexed ? segmentsInRange(index!.segments!, matchStart, matchEnd) : [];
   if (indexed) allNodeInfo = textNodesOfSegments(touched);
 
-  // Determine which text nodes the match spans and their local offsets
-  const wraps: { node: Text; start: number; end: number }[] = [];
-  for (const info of allNodeInfo) {
-    const nodeEnd = info.globalStart + info.length;
-    if (nodeEnd <= matchStart || info.globalStart >= matchEnd) continue;
-    const localStart = Math.max(0, matchStart - info.globalStart);
-    const localEnd = Math.min(info.length, matchEnd - info.globalStart);
-    if (localStart < localEnd) {
-      wraps.push({ node: info.node, start: localStart, end: localEnd });
-    }
-  }
-  if (wraps.length === 0) return false;
+  const nonEmptyWraps = wrapsForMatch(allNodeInfo, matchStart, matchEnd);
+  if (nonEmptyWraps === null) return false;
 
-  // Filter out whitespace-only portions
-  const nonEmptyWraps = wraps.filter(({ node: tn, start, end }) => {
-    const slice = tn.textContent?.slice(start, end) || '';
-    return slice.trim().length > 0;
-  });
-
-  // SVG <text>/<tspan> cannot render HTML children; wrapping a text portion
-  // in an HTML <mark> there produces a zero-size mark and the wrapped text
-  // disappears. Redirect those wraps to a callback that styles the parent
-  // <text> element directly; other wraps proceed as HTML marks.
-  // (foreignObject contents are HTML and wrap normally.)
-  const visibleWraps: typeof nonEmptyWraps = [];
-  // Key: SVG <text> element, value: min/max char offsets within its textContent.
-  // Multi-wrap groups (e.g. tspan-split text) get unioned into a single range.
-  const svgTextRanges = new Map<SVGElement, { start: number; end: number }>();
-  for (const w of nonEmptyWraps) {
-    const svgTextParent = findSvgTextAncestor(w.node);
-    if (svgTextParent) {
-      // Compute char offset of this wrap within the <text> element's own textContent.
-      const offset = textNodeOffsetWithin(svgTextParent, w.node);
-      if (offset < 0) continue;
-      const matchStart = offset + w.start;
-      const matchEnd = offset + w.end;
-      const existing = svgTextRanges.get(svgTextParent);
-      if (existing) {
-        existing.start = Math.min(existing.start, matchStart);
-        existing.end = Math.max(existing.end, matchEnd);
-      } else {
-        svgTextRanges.set(svgTextParent, { start: matchStart, end: matchEnd });
-      }
-    } else {
-      visibleWraps.push(w);
-    }
-  }
+  const { visibleWraps, svgTextRanges } = splitSvgWraps(nonEmptyWraps);
   if (onSvgText) {
     for (const [el, range] of svgTextRanges) onSvgText(el, range.start, range.end);
   }
@@ -1310,23 +1319,7 @@ export function wrapText(
     return svgTextRanges.size > 0;
   }
 
-  // Group wraps by block parent so we merge wraps within the same block
-  // (e.g. text nodes split by <strong>) into a single <mark>, while creating
-  // separate marks for wraps in different blocks (e.g. different <li>s).
-  const groups: { node: Text; start: number; end: number }[][] = [];
-  let currentGroup: (typeof groups)[0] = [];
-  let currentBlock: Element | null = null;
-
-  for (const w of visibleWraps) {
-    const block = getBlockParent(w.node);
-    if (block !== currentBlock && currentGroup.length > 0) {
-      groups.push(currentGroup);
-      currentGroup = [];
-    }
-    currentBlock = block;
-    currentGroup.push(w);
-  }
-  if (currentGroup.length > 0) groups.push(currentGroup);
+  const groups = groupWrapsByBlock(visibleWraps);
 
   // Process each group in reverse to avoid invalidating earlier positions
   for (let g = groups.length - 1; g >= 0; g--) {
@@ -1431,6 +1424,183 @@ export function wrapText(
     if (index) buildWrapTextIndex(index);
   }
   return true;
+}
+
+/** A slice of one text node: the part of a match that falls in it. */
+type TextWrap = { node: Text; start: number; end: number };
+
+/**
+ * Where `text` sits in the container's visible text, by the same rules
+ * wrapText documents: a strict hint paints only there, an exact hint that
+ * lands on the text is taken as is, and anything else goes through
+ * findMatchRange's fallback tiers.
+ */
+function matchTextAt(
+  fullText: string,
+  text: string,
+  hintOffset: number | undefined,
+  contextBefore: string | undefined,
+  contextAfter: string | undefined,
+  exactHint: boolean,
+  strictAtHint: boolean,
+): { start: number; end: number } | null {
+  if (strictAtHint) {
+    return hintOffset !== undefined && fullText.startsWith(text, hintOffset)
+      ? { start: hintOffset, end: hintOffset + text.length }
+      : strictFlexibleAt(fullText, text, hintOffset);
+  }
+  return exactHint && hintOffset !== undefined && fullText.startsWith(text, hintOffset)
+    ? { start: hintOffset, end: hintOffset + text.length }
+    : findMatchRange(fullText, text, hintOffset, contextBefore, contextAfter);
+}
+
+/**
+ * The text nodes a match spans, each with its local offsets, leaving out the
+ * whitespace-only slices. Null when the match spans no text node at all.
+ */
+function wrapsForMatch(
+  allNodeInfo: readonly TextNodeInfo[],
+  matchStart: number,
+  matchEnd: number,
+): TextWrap[] | null {
+  const wraps: TextWrap[] = [];
+  for (const info of allNodeInfo) {
+    const nodeEnd = info.globalStart + info.length;
+    if (nodeEnd <= matchStart || info.globalStart >= matchEnd) continue;
+    const localStart = Math.max(0, matchStart - info.globalStart);
+    const localEnd = Math.min(info.length, matchEnd - info.globalStart);
+    if (localStart < localEnd) {
+      wraps.push({ node: info.node, start: localStart, end: localEnd });
+    }
+  }
+  if (wraps.length === 0) return null;
+  return wraps.filter(({ node: tn, start, end }) => {
+    const slice = tn.textContent?.slice(start, end) || '';
+    return slice.trim().length > 0;
+  });
+}
+
+/**
+ * SVG <text>/<tspan> cannot render HTML children; wrapping a text portion
+ * in an HTML <mark> there produces a zero-size mark and the wrapped text
+ * disappears, and a highlight range there paints nothing either. Those wraps
+ * go to a callback that styles the parent <text> element directly, unioned
+ * per element (tspan-split text becomes one span of offsets within the
+ * <text>'s own textContent). The rest stay HTML. (foreignObject contents are
+ * HTML and count as such.)
+ */
+function splitSvgWraps(wraps: readonly TextWrap[]): {
+  visibleWraps: TextWrap[];
+  svgTextRanges: Map<SVGElement, { start: number; end: number }>;
+} {
+  const visibleWraps: TextWrap[] = [];
+  const svgTextRanges = new Map<SVGElement, { start: number; end: number }>();
+  for (const w of wraps) {
+    const svgTextParent = findSvgTextAncestor(w.node);
+    if (svgTextParent) {
+      const offset = textNodeOffsetWithin(svgTextParent, w.node);
+      if (offset < 0) continue;
+      const matchStart = offset + w.start;
+      const matchEnd = offset + w.end;
+      const existing = svgTextRanges.get(svgTextParent);
+      if (existing) {
+        existing.start = Math.min(existing.start, matchStart);
+        existing.end = Math.max(existing.end, matchEnd);
+      } else {
+        svgTextRanges.set(svgTextParent, { start: matchStart, end: matchEnd });
+      }
+    } else {
+      visibleWraps.push(w);
+    }
+  }
+  return { visibleWraps, svgTextRanges };
+}
+
+/**
+ * Wraps grouped by block parent, so the wraps within one block (text nodes
+ * split by <strong>) are painted as one piece without a seam, and wraps in
+ * different blocks (different <li>s) separately.
+ */
+function groupWrapsByBlock(wraps: readonly TextWrap[]): TextWrap[][] {
+  const groups: TextWrap[][] = [];
+  let currentGroup: TextWrap[] = [];
+  let currentBlock: Element | null = null;
+  for (const w of wraps) {
+    const block = getBlockParent(w.node);
+    if (block !== currentBlock && currentGroup.length > 0) {
+      groups.push(currentGroup);
+      currentGroup = [];
+    }
+    currentBlock = block;
+    currentGroup.push(w);
+  }
+  if (currentGroup.length > 0) groups.push(currentGroup);
+  return groups;
+}
+
+/**
+ * The ranges wrapText would wrap in marks, without touching the DOM: one
+ * Range per block the match spans. For painting with the CSS Custom Highlight
+ * API, where a <mark> would split the text node and nudge the rest of its line.
+ * Matching, SVG <text> handling and grouping are wrapText's, so both paint the
+ * same text; `onSvgText` is called the same way. Returns null for a miss, and
+ * an empty list for a match that lies entirely in SVG <text>.
+ */
+export function rangesForText(
+  container: HTMLElement,
+  text: string,
+  hintOffset?: number,
+  onSvgText?: (textEl: SVGElement, matchStart: number, matchEnd: number) => void,
+  exactHint = false,
+): Range[] | null {
+  const textNodes = collectVisibleTextNodes(container);
+  if (textNodes.length === 0) return null;
+  const allNodeInfo: TextNodeInfo[] = [];
+  let pos = 0;
+  for (const tn of textNodes) {
+    const len = tn.textContent?.length || 0;
+    allNodeInfo.push({ node: tn, globalStart: pos, length: len });
+    pos += len;
+  }
+  const fullText = textNodes.map((n) => n.textContent || '').join('');
+  const match = matchTextAt(fullText, text, hintOffset, undefined, undefined, exactHint, false);
+  if (!match) return null;
+  const wraps = wrapsForMatch(allNodeInfo, match.start, match.end);
+  if (wraps === null) return null;
+  const { visibleWraps, svgTextRanges } = splitSvgWraps(wraps);
+  if (onSvgText) {
+    for (const [el, range] of svgTextRanges) onSvgText(el, range.start, range.end);
+  }
+  return groupWrapsByBlock(visibleWraps).map((group) => {
+    const first = group[0];
+    const last = group[group.length - 1];
+    const range = container.ownerDocument.createRange();
+    range.setStart(first.node, first.start);
+    range.setEnd(last.node, last.end);
+    return range;
+  });
+}
+
+/**
+ * Flag each inline code chip a painted selection covers whole. A highlight
+ * paints only behind the chip's glyphs, inside the chip's own inset fill, so
+ * the stylesheet lays the selection's fill over the flagged chip instead, as it
+ * does for a chip wrapped in a mark. An attribute changes no layout, and the
+ * next rebuild drops it with the rest of the DOM.
+ */
+function markCoveredChips(container: HTMLElement, ranges: readonly Range[]): void {
+  for (const chip of container.querySelectorAll('code')) {
+    if (chip.parentElement?.tagName === 'PRE') continue;
+    const walker = document.createTreeWalker(chip, NodeFilter.SHOW_TEXT);
+    const first = walker.nextNode() as Text | null;
+    if (!first) continue;
+    let last = first;
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) last = n as Text;
+    const covered = ranges.some(
+      (r) => r.comparePoint(first, 0) === 0 && r.comparePoint(last, last.data.length) === 0,
+    );
+    if (covered) chip.setAttribute(SELECTED_CHIP_ATTR, '');
+  }
 }
 
 type TextNodeInfo = { node: Text; globalStart: number; length: number };

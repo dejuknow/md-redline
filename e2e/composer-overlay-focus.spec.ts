@@ -6,6 +6,7 @@ import { TEST_DOC_BASELINE } from './helpers/fixture-baselines';
 import { selectText } from './helpers/comments';
 import { withMod } from './helpers/shortcuts';
 import { resetTestAppState } from './helpers/test-state';
+import { clickPendingSelection } from './helpers/pending-selection';
 
 // #100: opening an overlay while the viewer's context menu is up over an
 // expanded comment draft closes the menu in the same commit, and the draft
@@ -33,7 +34,7 @@ async function draftUnderMenu(page: Page) {
   await selectText(page, 'valid credentials');
   await page.locator('[data-comment-form] button', { hasText: 'Comment' }).click();
   await draft(page).fill('my unsaved draft');
-  await page.locator('mark.selection-highlight').first().click({ button: 'right' });
+  await clickPendingSelection(page, { button: 'right' });
   await expect(page.locator('.context-menu-enter')).toHaveCount(1);
 }
 

@@ -7,6 +7,7 @@ import { selectText, selectTextOccurrence } from './helpers/comments';
 import { setRailDensity, switchView } from './helpers/strip';
 import { withMod } from './helpers/shortcuts';
 import { resetTestAppState } from './helpers/test-state';
+import { expectNoPendingSelection, pendingSelectionText } from './helpers/pending-selection';
 
 /**
  * One unsent comment draft across the reader's moves: tab switches, the raw
@@ -38,7 +39,6 @@ test.afterAll(() => {
 
 const form = (page: Page) => page.locator('[data-comment-form]');
 const draftField = (page: Page) => page.getByPlaceholder('Add your comment...');
-const selectionMark = (page: Page) => page.locator('mark.selection-highlight');
 const draftCard = (page: Page, text: string) =>
   page.locator('[data-draft-card]', { hasText: text });
 const draftMarks = (page: Page) => page.locator('mark.comment-highlight-draft');
@@ -88,7 +88,7 @@ async function roundTripThroughRawView(page: Page) {
 
 async function expectDraftBack(page: Page, anchorText: string, draft: string) {
   await expect(draftField(page)).toHaveValue(draft, { timeout: 5000 });
-  await expect(selectionMark(page)).toHaveText(anchorText);
+  await expect.poll(() => pendingSelectionText(page)).toBe(anchorText);
 }
 
 /**
@@ -102,7 +102,7 @@ async function expectStaleCard(page: Page, draft: string) {
   await expect(card.getByRole('button', { name: 'Post draft' })).toBeDisabled();
   await expect(form(page)).toHaveCount(0);
   await expect(draftMarks(page)).toHaveCount(0);
-  await expect(selectionMark(page)).toHaveCount(0);
+  await expectNoPendingSelection(page);
 }
 
 test.describe('An unsent comment draft', () => {
@@ -206,7 +206,7 @@ test.describe('An unsent comment draft', () => {
         timeout: 2000,
       });
     }).toPass({ timeout: 15_000 });
-    await expect(selectionMark(page)).toHaveCount(0);
+    await expectNoPendingSelection(page);
 
     await draftField(page).press(withMod('Enter'));
     await expect(form(page).getByRole('alert')).toContainText(
@@ -234,7 +234,7 @@ test.describe('An unsent comment draft', () => {
         timeout: 2000,
       });
     }).toPass({ timeout: 15_000 });
-    await expect(selectionMark(page)).toHaveCount(0);
+    await expectNoPendingSelection(page);
 
     // Said at once, not only after a refused submit.
     await expect(form(page).getByRole('alert')).toContainText(
@@ -288,7 +288,7 @@ test.describe('An unsent comment draft', () => {
     await roundTripThroughRawView(page);
 
     await expect(form(page)).toHaveCount(0);
-    await expect(selectionMark(page)).toHaveCount(0);
+    await expectNoPendingSelection(page);
     await expect(draftCard(page, draft)).toBeVisible();
     await expect(draftMarks(page)).toHaveText(['brute force attacks']);
   });
@@ -303,7 +303,7 @@ test.describe('An unsent comment draft', () => {
     await roundTripThroughRawView(page);
 
     await expect(form(page)).toHaveCount(0);
-    await expect(selectionMark(page)).toHaveCount(0);
+    await expectNoPendingSelection(page);
     await expect(draftCard(page, draft)).toHaveCount(0);
     await expect(draftMarks(page)).toHaveCount(0);
     expect(readFileSync(FIXTURE_1, 'utf8')).toBe(TEST_DOC_BASELINE);
@@ -488,7 +488,7 @@ test.describe('Escape and an unsent comment draft', () => {
     await page.keyboard.up('Escape');
 
     await expect(draftField(page)).toHaveValue(parked);
-    await expect(selectionMark(page)).toHaveText('additional information');
+    await expect.poll(() => pendingSelectionText(page)).toBe('additional information');
 
     // The one set aside is still a card in its own file.
     await tab(page, 'test-doc.md').click();
@@ -521,7 +521,7 @@ test.describe('Escape and an unsent comment draft', () => {
     await expect(draftMarks(page)).toHaveText(['valid credentials']);
     // As a card, not reopened in a form.
     await expect(form(page)).toHaveCount(0);
-    await expect(selectionMark(page)).toHaveCount(0);
+    await expectNoPendingSelection(page);
   });
 });
 

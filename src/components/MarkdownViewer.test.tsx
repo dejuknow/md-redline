@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 
 import { createRef } from 'react';
-import { fireEvent, render, waitFor } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   COMMENT_MARK_SELECTOR,
   MarkdownViewer,
@@ -2166,5 +2166,187 @@ describe('MarkdownViewer draft highlights', () => {
     ref.current!.revealDraft('draft:far');
     ref.current!.revealDraft('draft:missing');
     expect(scrollTo).not.toHaveBeenCalled();
+  });
+});
+
+describe('MarkdownViewer pending selection with the Custom Highlight API', () => {
+  // Viewers left mounted by earlier tests would still own painted ranges.
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  /** A stand-in for CSS.highlights, which jsdom lacks. */
+  function stubHighlights() {
+    const entries = new Map<string, Range[]>();
+    vi.stubGlobal(
+      'Highlight',
+      class {
+        ranges: Range[];
+        constructor(...ranges: Range[]) {
+          this.ranges = ranges;
+        }
+      },
+    );
+    vi.stubGlobal('CSS', {
+      highlights: {
+        set: (name: string, h: { ranges: Range[] }) => entries.set(name, h.ranges),
+        delete: (name: string) => entries.delete(name),
+      },
+    });
+    return () => (entries.get('pending-selection') ?? []).map((r) => r.toString());
+  }
+
+  const markdown =
+    'The parser keeps every line it reads from the stream. Rather than drop the rest, **it waits** for more.\n\nA second paragraph.\n';
+  const props = {
+    html: renderMarkdown(markdown),
+    cleanMarkdown: markdown,
+    comments: [],
+    activeCommentId: null,
+    onHighlightClick: vi.fn(),
+  };
+
+  it('paints the selection without wrapping or splitting the text', async () => {
+    const painted = stubHighlights();
+    try {
+      const { container } = render(
+        <MarkdownViewer {...props} selectionText="every line it reads" selectionOffset={null} />,
+      );
+      await waitFor(() => expect(painted()).toEqual(['every line it reads']));
+      expect(container.querySelector('mark')).toBeNull();
+      // The sentence is still one text node up to the bold, so the line after
+      // the selection is laid out exactly as it was before it.
+      const p = container.querySelector('.prose p')!;
+      expect(p.firstChild?.nodeType).toBe(Node.TEXT_NODE);
+      expect((p.firstChild as Text).data).toBe(
+        'The parser keeps every line it reads from the stream. Rather than drop the rest, ',
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('paints one range per block, across inline formatting', async () => {
+    const painted = stubHighlights();
+    try {
+      render(
+        <MarkdownViewer
+          {...props}
+          selectionText={'the rest, it waits for more.\nA second'}
+          selectionOffset={null}
+        />,
+      );
+      await waitFor(() => expect(painted()).toEqual(['the rest, it waits for more.', 'A second']));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('keeps the whole selection when a search match wraps part of it', async () => {
+    const painted = stubHighlights();
+    // jsdom has no scrolling, and the search scrolls to its active match.
+    const proto = Element.prototype as unknown as { scrollIntoView?: () => void };
+    const hadScroll = 'scrollIntoView' in proto;
+    const priorScroll = proto.scrollIntoView;
+    proto.scrollIntoView = () => {};
+    try {
+      const { container } = render(
+        <MarkdownViewer
+          {...props}
+          selectionText="every line it re"
+          selectionOffset={null}
+          searchQuery="reads"
+          searchActiveIndex={0}
+        />,
+      );
+      await waitFor(() => expect(painted()).toEqual(['every line it re']));
+      expect(container.querySelector('mark.search-highlight')?.textContent).toBe('reads');
+    } finally {
+      if (hadScroll) proto.scrollIntoView = priorScroll;
+      else delete proto.scrollIntoView;
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('flags a code chip the selection covers whole, and not one it covers partway', async () => {
+    stubHighlights();
+    const md = 'Run `npm ci` and then `npm run dev` to start.\n';
+    const { container } = render(
+      <MarkdownViewer
+        {...props}
+        html={renderMarkdown(md)}
+        cleanMarkdown={md}
+        selectionText="Run npm ci and then npm run"
+        selectionOffset={null}
+      />,
+    );
+    await waitFor(() => {
+      const chips = Array.from(container.querySelectorAll('.prose code'));
+      expect(chips.map((c) => c.hasAttribute('data-selected-chip'))).toEqual([true, false]);
+    });
+  });
+
+  it('falls back to marks for the whole selection where WebKit may not paint a range', async () => {
+    const painted = stubHighlights();
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)',
+    );
+    const md = 'Intro line here.\n\n- Parent item\n  - Child item\n';
+    const { container } = render(
+      <MarkdownViewer
+        {...props}
+        html={renderMarkdown(md)}
+        cleanMarkdown={md}
+        selectionText={'line here.\nParent item'}
+        selectionOffset={null}
+      />,
+    );
+    await waitFor(() => {
+      const marks = Array.from(container.querySelectorAll('mark.selection-highlight'));
+      expect(marks.map((m) => m.textContent)).toEqual(['line here.', 'Parent item']);
+    });
+    expect(painted()).toEqual([]);
+  });
+
+  it('keeps ranges for the same list in engines that paint it', async () => {
+    const painted = stubHighlights();
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36',
+    );
+    const md = 'Intro line here.\n\n- Parent item\n  - Child item\n';
+    const { container } = render(
+      <MarkdownViewer
+        {...props}
+        html={renderMarkdown(md)}
+        cleanMarkdown={md}
+        selectionText="Parent item"
+        selectionOffset={null}
+      />,
+    );
+    await waitFor(() => expect(painted()).toEqual(['Parent item']));
+    expect(container.querySelector('mark')).toBeNull();
+  });
+
+  it('clears the painted selection when it goes away and on unmount', async () => {
+    const painted = stubHighlights();
+    try {
+      const { rerender, unmount } = render(
+        <MarkdownViewer {...props} selectionText="keeps every line" selectionOffset={null} />,
+      );
+      await waitFor(() => expect(painted()).toEqual(['keeps every line']));
+      rerender(<MarkdownViewer {...props} selectionText={null} selectionOffset={null} />);
+      await waitFor(() => expect(painted()).toEqual([]));
+
+      rerender(
+        <MarkdownViewer {...props} selectionText="keeps every line" selectionOffset={null} />,
+      );
+      await waitFor(() => expect(painted()).toEqual(['keeps every line']));
+      unmount();
+      expect(painted()).toEqual([]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

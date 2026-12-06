@@ -17,6 +17,7 @@ import { useDraftDiscardUndo } from './hooks/useDraftDiscardUndo';
 import { DraftSaveNotice } from './components/DraftSaveNotice';
 import { sameDraftRailViews } from './lib/draft-rail-views';
 import { smoothScrollTo } from './lib/smooth-scroll';
+import { composerAnchorViewportTop } from './lib/anchor-measure';
 import { usePaintedDrafts } from './hooks/usePaintedDrafts';
 import { countUnpostedDrafts, hashDocKey, isDraftId } from './lib/comment-drafts';
 import { useCardDrafts } from './hooks/useCardDrafts';
@@ -3407,15 +3408,11 @@ export default function App() {
     };
   }, [commentSelection]);
   // The page-relative top the box's passage is at now: the selection's first
-  // mark, else the resumed draft's mark, else the stored selection rect moved
-  // by how far the page has scrolled since it was taken.
+  // painted line, else the resumed draft's mark, else the stored selection
+  // rect moved by how far the page has scrolled since it was taken.
   const composerAnchorNowRef = useRef<(pageRect: DOMRect) => number | null>(() => null);
   composerAnchorNowRef.current = (pageRect) => {
-    let top: number | null = null;
-    for (const el of pageRef.current?.querySelectorAll('[data-composer-anchor]') ?? []) {
-      const t = el.getBoundingClientRect().top;
-      if (top === null || t < top) top = t;
-    }
+    const top = pageRef.current ? composerAnchorViewportTop(pageRef.current) : null;
     if (top !== null) return toPageTop(top, pageRect);
     const editing = draftSession.editingId;
     const draftRect = editing !== null ? viewerRef.current?.getDraftRect(editing) : null;

@@ -1,12 +1,13 @@
 /**
  * Serializes a document selection as HTML for the clipboard's rich-text flavor.
  *
- * Captured at selection time, before the viewer repaints. The rendered view
- * wraps the pending selection in `mark.selection-highlight`, which replaces the
- * selected text nodes and collapses the browser's range, so nothing usable
- * survives to copy time. Snapshotting the range here keeps the rich flavor
- * independent of whether (or how) the highlight paints.
+ * Captured at selection time, before the viewer repaints. Committing the
+ * selection rebuilds the rendered view, which collapses the browser's range,
+ * so nothing usable survives to copy time. Snapshotting the range here keeps
+ * the rich flavor independent of whether (or how) the highlight paints.
  */
+
+import { SELECTED_CHIP_ATTR } from './selection-mark';
 
 /** Highlight wrappers the app paints. None of them are document content. */
 const APP_MARK_SELECTOR =
@@ -454,6 +455,10 @@ function serializeRange(range: Range, container: Element | null): string | null 
   for (const annotated of Array.from(fragment.querySelectorAll(SOURCE_SPAN_SELECTOR))) {
     annotated.removeAttribute('data-src-start');
     annotated.removeAttribute('data-src-end');
+  }
+  // Nor does the flag the viewer puts on a code chip its selection covers.
+  for (const chip of Array.from(fragment.querySelectorAll(`[${SELECTED_CHIP_ATTR}]`))) {
+    chip.removeAttribute(SELECTED_CHIP_ATTR);
   }
 
   const holder = doc.createElement('div');

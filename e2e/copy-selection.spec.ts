@@ -5,6 +5,7 @@ import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { FORMATTED_DOC_BASELINE } from './helpers/fixture-baselines';
 import { resetTestAppState } from './helpers/test-state';
+import { clickPendingSelection } from './helpers/pending-selection';
 
 // The app's document-level `copy` listener (App.tsx handleCopy) writes both
 // clipboard flavors on setData, so a listener registered after it fires can
@@ -170,7 +171,7 @@ test.describe('Copy selection', () => {
       document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
     });
 
-    await page.locator('mark.selection-highlight').first().click({ button: 'right' });
+    await clickPendingSelection(page, { button: 'right' });
     await page
       .locator('.context-menu-enter')
       .getByText('Copy as Markdown', { exact: true })
