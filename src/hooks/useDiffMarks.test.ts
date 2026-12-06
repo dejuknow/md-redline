@@ -76,3 +76,16 @@ describe('measureDiffMarks', () => {
     expect(measureDiffMarks(containerWith([]))).toEqual([]);
   });
 });
+
+describe('measureDiffMarks edge cases', () => {
+  it('cuts the label by code point and ignores other chunk-indexed elements', () => {
+    const stray = document.createElement('span');
+    stray.dataset.chunkIndex = '0';
+    stray.getBoundingClientRect = () => rect(900, 50);
+    const text = `${'a'.repeat(59)}😀 tail`;
+    const c = containerWith([block('rendered-diff-added', 0, 100, 20, text), stray]);
+    const [m] = measureDiffMarks(c);
+    expect(m.parts).toEqual([{ type: 'added', height: 20 }]);
+    expect(m.label).toBe(`Added: ${'a'.repeat(59)}😀…`);
+  });
+});

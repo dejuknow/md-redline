@@ -21,10 +21,15 @@ export interface DiffMark {
 }
 
 const LABEL_CHARS = 60;
+/** The wrappers RenderedDiffView puts around each removed and added block. */
+const CHANGE_BLOCKS =
+  '.rendered-diff-removed[data-chunk-index], .rendered-diff-added[data-chunk-index]';
 
 function excerpt(el: Element): string {
   const text = (el.textContent ?? '').replace(/\s+/g, ' ').trim();
-  return text.length > LABEL_CHARS ? `${text.slice(0, LABEL_CHARS)}…` : text;
+  // By code point, so an emoji at the cut is never split in half.
+  const chars = Array.from(text);
+  return chars.length > LABEL_CHARS ? `${chars.slice(0, LABEL_CHARS).join('')}…` : text;
 }
 
 /**
@@ -40,7 +45,7 @@ export function measureDiffMarks(container: HTMLElement): DiffMark[] {
     number,
     { top: number; bottom: number; parts: DiffMarkPart[]; removed?: string; added?: string }
   >();
-  for (const el of container.querySelectorAll<HTMLElement>('[data-chunk-index]')) {
+  for (const el of container.querySelectorAll<HTMLElement>(CHANGE_BLOCKS)) {
     const index = Number(el.dataset.chunkIndex);
     if (!Number.isFinite(index)) continue;
     const type: DiffMarkPartType = el.classList.contains('rendered-diff-removed')
@@ -116,7 +121,10 @@ export function useDiffMarks(
   useEffect(() => {
     if (!enabled) return;
     const container = containerRef.current;
-    const prose = container?.firstElementChild as HTMLElement | null;
+    // The prose column, not the sheet: the sheet's min-height pins it to the
+    // window in a short document, so an image loading above a change would
+    // move the change without changing the sheet's height.
+    const prose = container?.querySelector<HTMLElement>('[data-prose-column]');
     if (!container || !prose) return;
     lastSizeRef.current = null;
     const ro = new ResizeObserver(() => {

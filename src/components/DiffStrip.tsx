@@ -47,7 +47,7 @@ export function DiffStrip({ marks, onJump }: Props) {
             title={m.label}
             aria-label={m.label}
             onClick={() => onJump(m.index)}
-            className="absolute left-[2px] right-[2px] flex flex-col pointer-events-auto cursor-pointer opacity-80 hover:opacity-100 hover:scale-x-150 transition-[opacity,transform]"
+            className="absolute left-[2px] right-[2px] flex flex-col pointer-events-auto cursor-pointer opacity-80 hover:opacity-100 hover:scale-x-150 focus-visible:opacity-100 focus-visible:scale-x-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 transition-[opacity,transform]"
             style={{
               top: `min(${topPct}%, calc(100% - ${minPx}px))`,
               height: `max(${heightPct}%, ${minPx}px)`,
