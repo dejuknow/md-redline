@@ -205,6 +205,7 @@ Critique (beta) cards are the same markers with a `decision` object added: why t
 - Multi-tab editing with session persistence and tab context menus
 - File explorer, recent files, and native OS file picker
 - Other files in the explorer: images, CSVs and anything else that is not markdown stay hidden behind a quiet **N other files** line below the folder's markdown files. Click the line to show them; md-redline remembers whether you left them shown. Clicking one shows it in Finder (or File Explorer, or your file manager) instead of opening it. When you use md-redline from another device, clicking one opens a menu with Copy Path, Copy File Name and the reveal on the host machine. A link to a non-markdown file in a doc does the same.
+- Edit mode (beta): turn on **Edit mode (beta)** in Settings, then click **Edit** in the toolbar (or press `Cmd+Shift+E`) to edit the document where you read it. It looks the same as reading; the markdown shows only where your cursor is. Tables stay tables: click a cell to type in it, Tab and Enter move between cells (Enter in the last row adds one), and the grip or a right-click on a cell adds, removes or aligns rows and columns. Pick **Edit as markdown** from that menu to edit a table's pipes directly. Drag across text, in a table too, to comment on it. Changes save as you type.
 - Find in document (`Cmd+F`) with match navigation
 - Table of contents with scroll spy
 - Command palette (`Cmd+K`), keyboard shortcuts, and settings panel (`Cmd+,`)

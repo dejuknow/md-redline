@@ -3768,34 +3768,40 @@ preserves full commenting parity (read, create, reply, resolve).
 
 ### Edit mode
 
+**Edit mode is a beta behind the `enableEditMode` setting** ("Edit mode
+(beta)", off by default). While it is off there is no Read | Edit control,
+`Cmd+Shift+E` and the palette's "Edit document" do nothing (`canEdit` and
+`editAvailable` in `App.tsx`), and a tab left in edit mode opens for reading
+with no pencil in the tab strip (`tabBarTabs`); turning it off while editing
+flushes the pending save first.
+
 A per-tab toggle (the Read | Edit control on the toolbar's left, its Edit
 segment `data-testid="live-edit-toggle"`; `Cmd+Shift+E`; palette "Edit
 document" / "Stop editing") swaps the rendered view for one CodeMirror 6
 editor drawn over the raw markdown; the buffer IS the file's raw text, byte
-for byte. The control is always in the toolbar (`PanelToolbar.tsx` keeps it
-mounted in both views so the layout never reflows on a view switch) and is
-disabled in the raw view (`canEdit` in `App.tsx`), with the tooltip naming
-the reason: "Switch to the rendered view to edit". Edit mode is a property of the tab
-(`TabState.editMode`), so each open document remembers its own state across
-tab switches. The shortcut is a modifier chord because the editor is itself
+for byte. The control stays mounted in both views (`DocStrip.tsx`) so the
+layout never reflows on a view switch, and is disabled in the raw view,
+with the tooltip naming the reason: "Switch to the rendered view to edit".
+Edit mode is a property of the tab (`TabState.editMode`), so each open
+document remembers its own state across tab switches; the tab shows a
+pencil before its name while it is in edit mode (muted, with "Edit mode,
+paused in Raw view" in its tooltip, while the raw view is showing). The shortcut is a modifier chord because the editor is itself
 an input: it works from inside the text (plain `E` would type), while other
 inputs such as the search box or a comment box keep the chord.
 
 The editor draws the document exactly like the rendered view, so the mode is
 said rather than shown: the Edit segment fills in the pen's red while editing
-(Read fills neutral in the reading view), the desk changes while the paper
-does not (the canvas around the sheet takes a faint cast of the pen's red
-and the sheet's border warms with it: `[data-edit-mode] div:has(> .doc-sheet)`
-and `[data-edit-mode] .doc-sheet`, nothing on the page moves or recolours),
-the status bar at the bottom reads "Editing" in red on its left
-(`data-testid="editing-status"`; the static Commands and Shortcuts hints
-sit on the right, so the left is only ever state), and there is a caret. Entering edit mode focuses the editor and puts the caret
+(Read fills neutral in the reading view), the tab carries its pencil, and
+there is a caret; nothing on the page moves or recolours. Entering edit mode
+focuses the editor and puts the caret
 at the start of the first line fully inside the viewport (skipping blank
 lines, marker-only lines, lines a block widget covers and lines holding
 inline HTML or an image, which draw at another height once their source
 shows; when nothing below qualifies, the nearest line above), unless a text
 field such as the search box already holds focus. The page does not move.
-The save note sits beside "Editing" in the status bar
+Coming back to a tab left in edit mode does not take focus (a keystroke
+meant for the page would land in the file); the reader clicks into the text.
+The save note sits beside the Read | Edit control
 (`data-testid="save-state"`): "Saving…" from a keystroke until its debounced
 save is handed to the file layer (`useEditMode` exposes `saving`), then
 "Saved" for two seconds, then nothing. (A toolbar edit cluster next to the
@@ -3833,26 +3839,62 @@ content, so a background on the line itself hides any selection inside the
 block. The scroller is a stacking context (`z-index: 0`), so -3 sits under
 the selection layer and above the sheet.
 
-Tables edit as tables, on the source (`tableCommands.ts`). Clicking a
-rendered table reveals its pipe rows with the caret at the end of the
-clicked cell's source (`HtmlBlockWidget` maps the `td`/`th` to its row and
-column, `tableCellRange` to the range); while the caret is in one,
-`tableAt` reads the table from the syntax tree (rows of trimmed cell text
-plus a column alignment, split on the row's `TableDelimiter` pipes, so an
-escaped pipe stays in its cell) and every command changes that model and
-writes the whole table back with its pipes re-aligned (`serializeTable`:
-padded cells, a delimiter row that carries the alignment), leaving the
-caret in a target cell with its text selected so typing replaces it. Tab
-and Shift+Tab step between cells (Tab past the last cell adds a row),
+Tables edit as a grid (`tableCells.ts`). The table stays rendered: a click
+on a cell turns just that cell into a plain-text field
+(`contentEditable="plaintext-only"`, `data-cell-editing`) holding the
+cell's markdown, and every keystroke is written into that cell's span of
+the source through the main editor (`userEvent: 'input.type'`), so undo,
+autosave and the diff overlay see an ordinary edit. Only the changed stretch
+is written (`cellEdit`): a typed pipe is escaped, a line break becomes a
+space, and edge spaces are left to the cell's padding. The editor's
+selection is parked in the open cell's source (unfocused, so nothing
+reveals), which is how the block picker and the table commands know the
+cell. The grid keeps its DOM across edits (`HtmlBlockWidget.updateDOM` ->
+`syncTableCells`): same-shape changes update cells in place so focus and
+caret survive, and a row or column coming or going redraws the table and
+reopens the field in the same cell. Columns hold their rendered width while
+a cell is open (`lockColumns`), so a cell showing its markdown (a code
+span's backticks) wraps instead of shifting the grid. Keys in an open cell:
+Tab / Shift+Tab walk the cells (Tab past the last adds a row); Enter moves
+to the cell below, and in the last row adds a row, list-like, while Enter on
+an empty last body row removes it and leaves the table; ArrowUp / ArrowDown
+move by row and leave the table at its edges; ArrowLeft / ArrowRight cross
+to the neighbouring cell at the text's edge; Escape leaves the table below
+it; `Cmd+Z` / `Cmd+Shift+Z` undo and redo through the editor. A row Tab or
+Enter added that is still empty when focus leaves the table is dropped
+(`finishTable`). Arrowing onto a table from the line above or below steps
+into its grid rather than over it (`tableGridKeymap`), and a caret the
+editor puts in a cell any other way (a menu command, the keyboard) opens
+that cell too (`tableCellRedirect`). The open cell's row gets a grip in the
+margin, where the line handle sits for other lines, and a right-click on a
+cell opens the same menu.
+
+The table's source shows only for a selection reaching into it, a cell
+holding HTML other than a comment marker, an active search hit, or **Edit
+as markdown** from the table menu (`tableSourceField`): that one keeps the
+table as source, caret in the cell the menu was opened on, until the caret
+leaves the table. While the caret is in the source, `tableAt` reads the
+table from the syntax tree (rows of trimmed cell text plus a column
+alignment, split on the row's `TableDelimiter` pipes, so an escaped pipe
+stays in its cell, and so does a pipe inside a comment marker's text) and
+every command changes that model and writes the whole table back with its
+pipes re-aligned (`serializeTable`: padded cells, a delimiter row that
+carries the alignment), leaving the caret in a target cell. Tab and
+Shift+Tab step between source cells (Tab past the last cell adds a row),
 Enter moves to the cell below (adding a row at the bottom); both fall
 through to their defaults outside a table (`tableKeymap`, high
-precedence). The block picker, from the line handle or the pill, offers
-the table's commands instead of block kinds while the caret is in one
-(`FormatState.table`, `BlockPickerMenu` `table`): Row above (never above
-the header: that is the first body row), Row below, Column left, Column
-right, Delete row (never the header), Delete column, Align left / center /
-right (picking a column's current alignment clears it), and Format table.
-The pill's picker button reads "Table". Typing in a cell does not re-align
+precedence). The block picker, from the grip, a right-click, the line
+handle or the pill, offers the table's commands instead of block kinds
+while the caret is in one (`FormatState.table`, `BlockPickerMenu`
+`table`): Row above (never above the header: that is the first body row),
+Row below, Column left, Column right, Delete row (never the header), Delete
+column, Align left / center / right (picking a column's current alignment
+clears it), and Edit as markdown. The picker opens below its anchor, or
+above it when there is no room below, inside the window either way
+(`BlockPickerFrame`, `placeMenu`). A column's alignment shows in both views
+(`.prose :where(td, th)[align=...]`, since the typography plugin's
+`text-align: start` would otherwise win over the `align` attribute). The
+pill's picker button reads "Table". Typing in a cell does not re-align
 (that would move the caret and the columns under the reader's eyes);
 instead `tableAutoFormat`, a view plugin, remembers a table edited while
 the caret was inside it and writes it back aligned once the caret leaves
@@ -3903,6 +3945,26 @@ the reading view it takes the painted selection, else the live range, else
 the selection the menu was opened on, found again by its text near its
 offset (`rangeForSelectionInfo` in `App.tsx`), so a keyboard or bare-word
 selection that was never painted still copies.
+
+Commenting works in a table's grid as in the text around it. A drag across
+cells that are not open selects their text (the press is held off from the
+browser so the editor's caret stays put, and the range is set by hand from
+the pointer), while a plain click opens the cell; a selection inside an open
+cell works too. The grid paints each comment's anchor itself
+(`mark[data-grid-comment]` with the editor's highlight classes, from
+`commentAnchorsIn`), since the editor's decorations cannot reach into a
+widget: an open cell by offset, a rendered cell by the anchored words
+nearest where the offset says. `tableHighlights` repaints after an edit and
+when the active or sent comment changes; `anchorTops` measures a painted
+grid mark for the margin rail, since `coordsAtPos` inside a widget only
+gives the table's top. Clicking a highlight in a cell opens the cell and
+makes that comment active (`tableCommentClick`). A cell holding a comment
+marker is edited in place like any other: the field shows the text without
+the marker (`cellText`), text typed where a marker sits goes in before it,
+and a deletion keeps the markers at its edges, so the comment layer's
+`anchorSync` keeps the comment on its words. The marker that rewrite writes
+escapes pipes (`markerText`), since the context it reads from a table row
+holds the row's pipes.
 
 Commenting is a deliberate gesture while editing. A mouse selection in the
 reading view opens the comment form at once (that is the reviewer's primary
@@ -4096,7 +4158,15 @@ Architecture, all under `src/editor/`:
   since the widget would render the quote marks as text or swallow the
   bullet; only a three-backtick Mermaid fence, the one `collectMermaidBlocks`
   indexes, gets a diagram widget), drawn until the selection (or an active
-  search hit) opens them to source.
+  search hit) opens them to source. A table's widget is wired as a grid by
+  `tableCells.ts`.
+- `tableCells.ts`: editing a rendered table in place, cell by cell (the open
+  field, keys, grip and right-click menu, drag selections for comments, the
+  grid's comment highlights, and the redirect and keymap that bring the
+  caret into the grid).
+- `tableCommands.ts`: the table model read from the syntax tree, the row,
+  column, alignment and Edit as markdown commands, the aligned rewrite, and
+  the deferred format once the caret leaves an edited table.
 - `diffOverlay.ts`: the diff overlay's line marks and removed-line widgets,
   plus the chunk positions the toolbar's prev/next step through.
 - `search.ts`: case-insensitive match highlighting for find-in-document,
@@ -4721,7 +4791,7 @@ stable. The active tab's top lines up with the sidebar's, with or without a revi
 
 | Keys                                          | Action                                                                                                        |
 | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `Cmd+Shift+E`                                 | Toggle edit mode (rendered view; works from inside the editor)                                                |
+| `Cmd+Shift+E`                                 | Toggle edit mode (Edit mode (beta) on, rendered view; works from inside the editor)                           |
 | `Cmd+Shift+1`..`6` / `Cmd+Shift+0`            | Edit mode: heading level / paragraph for the selected lines                                                   |
 | `Cmd+Shift+7` / `Cmd+Shift+8` / `Cmd+Shift+9` | Edit mode: toggle numbered / bulleted / task list                                                             |
 | `Cmd+Shift+'` / `Cmd+Alt+C`                   | Edit mode: toggle quote / code block                                                                          |
@@ -4777,6 +4847,7 @@ stable. The active tab's top lines up with the sidebar's, with or without a revi
 - **Author name** — name attached to comments and replies. Also editable in place from the expanded sidebar's footer; with the sidebar collapsed it is edited here only
 - **Enable resolve workflow** — adds the Resolve action and the open/resolved split, and has agents mark addressed comments resolved instead of removing them (off for AI agent workflows). Reopen and the resolved display work in both modes (#159)
 - **Critique (beta)**: boolean `enableFocus`, default `false`. Lets your agent critique a document and hand you the decisions to make, one card at a time, with `mdr_critique`. Agents see the tool after their next restart (see the `mdr_critique` gate paragraph above).
+- **Edit mode (beta)**: boolean `enableEditMode`, default `false`. Adds the Read | Edit control, `Cmd+Shift+E` and the palette's "Edit document" (see Edit mode above).
 - **Quick comment**: skip the selection pill and open the comment form immediately on text selection
 - **Comment max length** — character limit per comment (long markers confuse AI parsers)
 - **Show templates by default** — when Quick comment opens the form immediately, also show the template picker. When the selection pill is used, the form opens with the grid hidden; toggle it with the footer button to show templates.
