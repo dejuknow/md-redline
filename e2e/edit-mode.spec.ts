@@ -236,6 +236,43 @@ test('edit mode is per tab', async ({ page }) => {
   await expect(editor(page)).toBeVisible();
 });
 
+test('coming back to a tab left in edit mode does not send keys into the file', async ({
+  page,
+}) => {
+  await openFixture(page);
+  await pencil(page).click();
+  // Turning edit mode on hands the editor the keyboard.
+  await expect(editor(page)).toBeFocused();
+
+  await page.locator('button[title="Open file"]').click();
+  await page.getByPlaceholder('File path or name...').fill(SECOND);
+  await page.getByPlaceholder('File path or name...').press('Enter');
+  await expect(page.getByRole('heading', { name: 'Test Document' })).toBeVisible({
+    timeout: 10_000,
+  });
+  // The tab left behind keeps its pencil.
+  await expect(
+    page.locator('[data-doc-strip] [title*="edit-mode-doc.md"] [data-tab-editing]').first(),
+  ).toBeVisible();
+
+  await page.locator('[data-doc-strip] button', { hasText: 'edit-mode-doc.md' }).first().click();
+  await expect(editor(page)).toBeVisible();
+  await expect(editor(page)).not.toBeFocused();
+  await page.keyboard.type('zq');
+  // Longer than the editor's save debounce, so a stray save would have landed.
+  await page.waitForTimeout(1_500);
+  expect(readFileSync(FIXTURE, 'utf-8')).toBe(EDIT_MODE_DOC_BASELINE);
+
+  // One click into the text and typing works as before.
+  const line = editor(page).locator('.cm-line', { hasText: 'Overview' }).first();
+  await line.click();
+  await page.keyboard.press('End');
+  await page.keyboard.type(' (edited)');
+  await expect
+    .poll(() => readFileSync(FIXTURE, 'utf-8'))
+    .toBe(EDIT_MODE_DOC_BASELINE.replace('## Overview', '## Overview (edited)'));
+});
+
 test('the selection pill formats the selection while editing', async ({ page }) => {
   await openFixture(page);
   await pencil(page).click();

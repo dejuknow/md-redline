@@ -1328,9 +1328,14 @@ export default function App() {
   // The block at the top of the viewport, captured just before a toggle and
   // restored in the other view once it has mounted.
   const scrollAnchorRef = useRef<ScrollAnchor | null>(null);
+  // Only turning edit mode on hands the editor the keyboard. The editor also
+  // mounts when the reader comes back to a tab left in edit mode, and taking
+  // focus there would send their next keystroke into the file.
+  const focusEditorOnMountRef = useRef(false);
   const setEditMode = useCallback(
     (on: boolean) => {
       if (!activeFilePath) return;
+      focusEditorOnMountRef.current = on;
       if (!on) flushEditorSave();
       const scrollEl = containerRef.current;
       const prose = proseRef.current;
@@ -1357,7 +1362,9 @@ export default function App() {
     if (scrollEl && prose) applyRenderedAnchor(scrollEl, prose, anchor);
   }, [editMode]);
   useEffect(() => {
-    if (editMode) scrollAnchorRef.current = null;
+    if (!editMode) return;
+    scrollAnchorRef.current = null;
+    focusEditorOnMountRef.current = false;
   }, [editMode]);
   // Focus never lands on nothing while editing: when a comment box, reply or
   // card closes and would leave focus on the body (Escape, Cancel, a sent
@@ -6824,6 +6831,7 @@ export default function App() {
                       commentCounts={tabCommentCounts}
                       resolvedCommentCounts={resolvedCommentCounts}
                       reviewFilePaths={reviewFilePaths}
+                      editPaused={viewMode === 'raw'}
                       onSwitchTab={switchTab}
                       onCloseTab={closeTab}
                       onOpenFile={openFilePicker}
@@ -7208,6 +7216,7 @@ export default function App() {
                                           ref={liveEditorRef}
                                           scrollContainerRef={containerRef}
                                           initialAnchor={scrollAnchorRef.current}
+                                          takeFocus={focusEditorOnMountRef.current}
                                           rawMarkdown={rawMarkdown}
                                           filePath={activeFilePath ?? undefined}
                                           onChange={handleEditorChange}

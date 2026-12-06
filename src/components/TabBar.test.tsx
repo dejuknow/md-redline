@@ -367,6 +367,49 @@ describe('TabBar folder labels', () => {
   });
 });
 
+describe('TabBar: tabs left in edit mode', () => {
+  const tabs = [
+    { filePath: '/p/spec.md', error: null, editMode: true },
+    { filePath: '/p/notes.md', error: null },
+  ];
+  const renderWith = (editPaused?: boolean) =>
+    render(
+      <TabBar
+        tabs={tabs}
+        activeFilePath="/p/notes.md"
+        commentCounts={new Map()}
+        editPaused={editPaused}
+        onSwitchTab={() => {}}
+        onCloseTab={() => {}}
+        onOpenFile={() => {}}
+      />,
+    );
+  // The overflow list is closed, so the only element titled with the path is
+  // the tab in the strip.
+  const stripTab = (container: HTMLElement, name: string) =>
+    container.querySelector<HTMLElement>(`[title^="/p/${name}"]`)!;
+
+  it('marks only the edit tab, and says so in its tooltip and after its name', () => {
+    const { container } = renderWith();
+    const spec = stripTab(container, 'spec.md');
+    expect(spec.title).toBe('/p/spec.md\nEdit mode');
+    expect(spec.querySelector('[data-tab-editing]')?.getAttribute('data-tab-editing')).toBe('');
+    expect(spec.textContent).toContain('spec.md, Edit mode');
+    const notes = stripTab(container, 'notes.md');
+    expect(notes.title).toBe('/p/notes.md');
+    expect(notes.querySelector('[data-tab-editing]')).toBeNull();
+  });
+
+  it('shows the mark as paused while Raw view has no editor', () => {
+    const { container } = renderWith(true);
+    const spec = stripTab(container, 'spec.md');
+    expect(spec.title).toBe('/p/spec.md\nEdit mode, paused in Raw view');
+    expect(spec.querySelector('[data-tab-editing]')?.getAttribute('data-tab-editing')).toBe(
+      'paused',
+    );
+  });
+});
+
 describe('tabDropIndex', () => {
   const others = [
     { left: 0, width: 100 },

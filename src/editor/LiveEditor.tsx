@@ -82,6 +82,10 @@ interface Props {
   /** Where the reader was in the other view. Applied on mount, before the
    *  first paint, so the toggle does not visibly jump. Read at mount only. */
   initialAnchor?: ScrollAnchor | null;
+  /** Take the keyboard on mount. Set when edit mode is switched on, not when
+   *  the editor mounts for a tab that was already in edit mode. Read at mount
+   *  only. */
+  takeFocus?: boolean;
   /** Line-break handling for the rendered pipeline (tables, images). */
   keepLineBreaks?: boolean;
   onOpenMermaidFullscreen?: (source: string, blockIndex: number) => void;
@@ -599,6 +603,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
     onHighlightsPainted,
     scrollContainerRef,
     initialAnchor,
+    takeFocus,
     keepLineBreaks,
     onOpenMermaidFullscreen,
     searchQuery,
@@ -863,16 +868,19 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
     if (initialAnchor && scrollEl) {
       restoreAnchor(view, host, scrollEl, initialAnchor, () => viewRef.current);
     }
-    // Entering edit mode is what mounts this, so the caret goes to the first
-    // visible line and the editor takes focus: the mode is legible from the
-    // first frame without the page moving. focus() does not scroll. A text
-    // field that already has focus (the search box, a comment form) keeps it.
+    // The caret goes to the first visible line. Switching edit mode on also
+    // hands the editor the keyboard, so the mode is legible from the first
+    // frame without the page moving (focus() does not scroll). Coming back to
+    // a tab already in edit mode does not: a keystroke meant for the page
+    // would land in the file, so the reader clicks into the text first. A
+    // text field that already has focus (the search box, a comment form)
+    // keeps it either way.
     view.dispatch({ selection: { anchor: scrollEl ? caretForViewport(view, scrollEl) : 0 } });
     const active = document.activeElement;
     const inField =
       active instanceof HTMLElement &&
       (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable);
-    if (!inField) view.focus();
+    if (takeFocus && !inField) view.focus();
     return () => {
       cancelAnimationFrame(paintRaf);
       cancelAnimationFrame(slashRaf);
