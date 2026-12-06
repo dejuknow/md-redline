@@ -3,6 +3,7 @@ import { type Command, EditorView, keymap, ViewPlugin, type ViewUpdate } from '@
 import { syntaxTree } from '@codemirror/language';
 import type { SyntaxNode } from '@lezer/common';
 import { externalSync } from './sync';
+import { markerRanges } from './comments';
 
 /**
  * Table editing on the source. A table under the caret is read from the
@@ -64,11 +65,23 @@ function tableNode(state: EditorState, pos: number): SyntaxNode | null {
   return null;
 }
 
-/** A row's cells as source ranges, split on its pipe delimiters. */
-function rowCells(row: SyntaxNode): { from: number; to: number }[] {
+/**
+ * A row's cells as source ranges, split on its pipe delimiters. A pipe
+ * inside a review comment's marker (in the comment's text) is not one:
+ * the renderer keeps the marker whole, and splitting there would hand the
+ * row an extra cell that formatting then writes out as a new column.
+ */
+function rowCells(state: EditorState, row: SyntaxNode): { from: number; to: number }[] {
+  const markers = markerRanges(state.sliceDoc(row.from, row.to)).map((m) => ({
+    from: m.from + row.from,
+    to: m.to + row.from,
+  }));
   const pipes: number[] = [];
-  for (let c = row.firstChild; c; c = c.nextSibling)
-    if (c.name === 'TableDelimiter') pipes.push(c.from);
+  for (let c = row.firstChild; c; c = c.nextSibling) {
+    if (c.name !== 'TableDelimiter') continue;
+    if (markers.some((m) => c.from > m.from && c.from < m.to)) continue;
+    pipes.push(c.from);
+  }
   const cells: { from: number; to: number }[] = [];
   let start = row.from;
   for (const p of pipes) {
@@ -114,7 +127,7 @@ export function tableCellRange(
   for (let child = table.firstChild; child; child = child.nextSibling) {
     if (child.name !== 'TableHeader' && child.name !== 'TableRow') continue;
     if (index === row) {
-      const cell = rowCells(child)[col];
+      const cell = rowCells(state, child)[col];
       if (!cell) return null;
       const raw = state.sliceDoc(cell.from, cell.to);
       // An empty cell (only padding) has no text to trim to: its text goes
@@ -152,7 +165,7 @@ export function tableAt(state: EditorState, pos = state.selection.main.head): Ta
       continue;
     }
     if (child.name !== 'TableHeader' && child.name !== 'TableRow') continue;
-    const cells = rowCells(child);
+    const cells = rowCells(state, child);
     if (pos >= child.from && pos <= child.to) {
       row = rowIndex;
       col = cells.findIndex((c) => pos <= c.to);

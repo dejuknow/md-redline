@@ -50,6 +50,13 @@ describe('tableAt', () => {
     const doc = '| a \\| b | c |\n|---|---|\n| 1 | 2 |';
     expect(tableAt(viewOf(doc, 2).state)!.rows[0]).toEqual(['a \\| b', 'c']);
   });
+  it('keeps a comment marker whole when its text holds a pipe', () => {
+    const marker = '<!-- @comment{"id":"x","anchor":"b","text":"a | b"} -->';
+    const doc = `| A | B |\n|---|---|\n| a | ${marker}b |`;
+    const t = tableAt(viewOf(doc, 2).state)!;
+    expect(t.rows[1]).toEqual(['a', `${marker}b`]);
+    expect(t.aligns).toHaveLength(2);
+  });
 });
 
 describe('serializeTable', () => {
