@@ -191,22 +191,35 @@ export function BlockPickerFrame({ rect, children }: { rect: DOMRect; children: 
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ left: rect.left, top: rect.bottom + 4 });
   useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const box = el.getBoundingClientRect();
-    setPos(
-      placeMenu(
-        rect,
-        { width: box.width, height: box.height },
-        { width: window.innerWidth, height: window.innerHeight },
-      ),
-    );
+    const place = () => {
+      const el = ref.current;
+      if (!el) return;
+      const box = el.getBoundingClientRect();
+      setPos(
+        placeMenu(
+          rect,
+          { width: box.width, height: box.height },
+          { width: window.innerWidth, height: window.innerHeight },
+        ),
+      );
+    };
+    place();
+    window.addEventListener('resize', place);
+    return () => window.removeEventListener('resize', place);
   }, [rect]);
+  // A window shorter than the menu scrolls it rather than cutting it off.
   return (
     <div
       ref={ref}
       data-preserve-selection
-      style={{ position: 'fixed', left: pos.left, top: pos.top, zIndex: 50 }}
+      style={{
+        position: 'fixed',
+        left: pos.left,
+        top: pos.top,
+        zIndex: 50,
+        maxHeight: `calc(100vh - ${2 * EDGE}px)`,
+        overflowY: 'auto',
+      }}
     >
       {children}
     </div>

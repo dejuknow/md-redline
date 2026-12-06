@@ -429,6 +429,19 @@ test('a row added with Tab and never typed in is not saved by a switch to Read',
   await expect.poll(() => schemaTableLines().length).toBe(before.length);
 });
 
+test('two rows added with Tab and left empty both go when the table is left', async ({ page }) => {
+  await openFixture(page);
+  await pencil(page).click();
+  const before = schemaTableLines();
+  await openSchemaCell(page, 'Pending magic link tokens');
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Tab');
+  await expect.poll(() => schemaTableLines().length).toBe(before.length + 2);
+  await page.keyboard.press('Escape');
+  await expect.poll(() => schemaTableLines().length).toBe(before.length);
+});
+
 test('arrowing down onto a table opens its first cell instead of skipping it', async ({ page }) => {
   await openFixture(page);
   await pencil(page).click();

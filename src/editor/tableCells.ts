@@ -128,10 +128,35 @@ export function cellEdit(
   while (p < max && old[p] === next[p]) p++;
   let s = 0;
   while (s < max - p && old[old.length - 1 - s] === next[next.length - 1 - s]) s++;
+  // A backslash or pipe next to the change is rewritten with it, so a
+  // backslash typed beside a pipe is escaped together with that pipe
+  // instead of turning it into a cell separator.
+  const edge = (c: string | undefined) => c === '\\' || c === '|';
+  while (p > 0 && edge(old[p - 1])) p--;
+  while (s > 0 && edge(old[old.length - s])) s--;
   const oldEnd = old.length - s;
-  const insert = next.slice(p, next.length - s).replace(/(?<!\\)\|/g, '\\|');
-  if (oldEnd === p) return { from: ct.before[p], to: ct.before[p], insert };
-  return { from: ct.after[p], to: ct.before[oldEnd], insert };
+  let insert = escapePipes(next.slice(p, next.length - s));
+  const from = oldEnd === p ? ct.before[p] : ct.after[p];
+  const to = oldEnd === p ? from : ct.before[oldEnd];
+  // A cell ending in a backslash would escape the pipe that closes it (in a
+  // row written without padding), so a space goes between them.
+  if (to === raw.length && (raw.slice(0, from) + insert).match(/\\*$/)![0].length % 2 === 1)
+    insert += ' ';
+  if (raw.slice(from, to) === insert) return null;
+  return { from, to, insert };
+}
+
+/** Escape each pipe in `text` that an even run of backslashes (or none)
+ *  leaves bare, so it stays inside the cell. */
+function escapePipes(text: string): string {
+  let out = '';
+  let run = 0;
+  for (const c of text) {
+    if (c === '|' && run % 2 === 0) out += '\\';
+    out += c;
+    run = c === '\\' ? run + 1 : 0;
+  }
+  return out;
 }
 
 export function cellEditableInPlace(raw: string): boolean {
@@ -560,6 +585,9 @@ export function installTableCells(
     const cell = cellAt(dom, row, col);
     const raw = rawCell(row, col);
     if (!cell || raw === null || !cellEditableInPlace(raw)) return false;
+    // A cell the row's source does not have (a short row, padded by the
+    // renderer) has nowhere to write to; the table's source is opened.
+    if (!tableCellRange(view.state, tablePos(), row, col)) return false;
     const current = dom.querySelector<HTMLElement>(`[${EDITING}]`);
     if (current && current !== cell) endEditing(current);
     lockColumns(dom);
@@ -572,6 +600,27 @@ export function installTableCells(
     placeGrip();
     paint();
     return true;
+  };
+
+  /**
+   * Move the field to a cell, or, for a cell the grid cannot hold (one
+   * holding HTML, or missing from a short row), put the caret in that
+   * cell's source so the table opens there, rather than leaving the
+   * keystroke with nowhere to go.
+   */
+  const go = (row: number, col: number, caret: Caret): boolean => {
+    if (open(row, col, caret)) return true;
+    const current = dom.querySelector<HTMLElement>(`[${EDITING}]`);
+    if (current) endEditing(current);
+    unlockColumns(dom);
+    grip.hidden = true;
+    const pos = tablePos();
+    const range = tableCellRange(view.state, pos, row, col);
+    const { doc } = view.state;
+    const line = doc.line(Math.min(doc.lines, doc.lineAt(pos).number + (row === 0 ? 0 : row + 1)));
+    view.dispatch({ selection: { anchor: range ? range.to : line.to } });
+    view.focus();
+    return false;
   };
 
   const leaveTable = (where: 'before' | 'after') => {
@@ -617,8 +666,9 @@ export function installTableCells(
     const t = tableAt(view.state, pos);
     if (!t) return;
     const p = pending === undefined ? -1 : Number(pending);
-    const drop = p > 0 && p === t.rows.length - 1 && t.rows[p].every((c) => c === '');
-    rewriteTableAt(view, pos, drop ? (rs) => rs.splice(p, 1) : undefined);
+    let keep = t.rows.length;
+    while (p > 0 && keep - 1 >= p && t.rows[keep - 1].every((c) => c === '')) keep--;
+    rewriteTableAt(view, pos, keep < t.rows.length ? (rs) => rs.splice(keep) : undefined);
   };
   const finishTable = () => {
     if (dom.dataset.pendingRow === undefined && dom.dataset.cellDirty === undefined) return;
@@ -636,16 +686,18 @@ export function installTableCells(
     if (!range) return;
     const typed = cell.textContent ?? '';
     const edit = cellEdit(view.state.sliceDoc(range.from, range.to), typed);
-    if (!edit) return;
-    dom.dataset.cellDirty = '';
-    const from = range.from + edit.from;
-    view.dispatch({
-      changes: { from, to: range.from + edit.to, insert: edit.insert },
-      selection: { anchor: from + edit.insert.length },
-      userEvent: 'input.type',
-    });
-    // An edit the comment layer refused (it would have cut into a marker)
-    // leaves the source as it was; the field goes back to match it.
+    if (edit) {
+      dom.dataset.cellDirty = '';
+      const from = range.from + edit.from;
+      view.dispatch({
+        changes: { from, to: range.from + edit.to, insert: edit.insert },
+        selection: { anchor: from + edit.insert.length },
+        userEvent: 'input.type',
+      });
+    }
+    // An edit the comment layer refused (it would have cut into a marker),
+    // or text the source writes another way (a backslash beside a pipe),
+    // leaves the field showing what the source holds.
     const now = tableCellRange(view.state, tablePos(), row, col);
     const shown = now ? cellText(view.state.sliceDoc(now.from, now.to)).text : null;
     if (shown !== null && shown !== typed.replace(/\r?\n/g, ' ').trim()) {
@@ -696,6 +748,8 @@ export function installTableCells(
   queueMicrotask(paint);
 
   dom.addEventListener('keydown', (e) => {
+    // Keys that choose or commit an input method's candidate are its own.
+    if (e.isComposing || e.keyCode === 229) return;
     const cell = (e.target as HTMLElement).closest<HTMLElement>(`[${EDITING}]`);
     if (!cell) return;
     const t = tableAt(view.state, tablePos());
@@ -712,8 +766,11 @@ export function installTableCells(
       endEditing(cell);
       rewriteTableAt(view, tablePos(), (rs, aligns) => rs.push(aligns.map(() => '')));
       dom.dataset.cellDirty = '';
-      dom.dataset.pendingRow = String(r);
-      open(r, c, 'end');
+      // The first row added counts: every row from there down that is
+      // still empty when the grid is left goes.
+      if (dom.dataset.pendingRow === undefined || Number(dom.dataset.pendingRow) > r)
+        dom.dataset.pendingRow = String(r);
+      go(r, c, 'end');
     };
 
     if (mod && !e.altKey && e.key.toLowerCase() === 'z') {
@@ -733,12 +790,12 @@ export function installTableCells(
       case 'Tab': {
         handled();
         if (e.shiftKey) {
-          if (col > 0) open(row, col - 1, 'end');
-          else if (row > 0) open(row - 1, cols - 1, 'end');
+          if (col > 0) go(row, col - 1, 'end');
+          else if (row > 0) go(row - 1, cols - 1, 'end');
           return;
         }
-        if (col + 1 < cols) open(row, col + 1, 'end');
-        else if (row + 1 < rows) open(row + 1, 0, 'end');
+        if (col + 1 < cols) go(row, col + 1, 'end');
+        else if (row + 1 < rows) go(row + 1, 0, 'end');
         else addRowThen(row + 1, 0);
         return;
       }
@@ -746,7 +803,7 @@ export function installTableCells(
         handled();
         if (e.shiftKey) return;
         if (row + 1 < rows) {
-          open(row + 1, col, 'end');
+          go(row + 1, col, 'end');
           return;
         }
         // The last row works like a list: Enter adds a row, and Enter on a
@@ -763,27 +820,27 @@ export function installTableCells(
       }
       case 'ArrowUp':
         handled();
-        if (row > 0) open(row - 1, col, 'end');
+        if (row > 0) go(row - 1, col, 'end');
         else leaveTable('before');
         return;
       case 'ArrowDown':
         handled();
-        if (row + 1 < rows) open(row + 1, col, 'end');
+        if (row + 1 < rows) go(row + 1, col, 'end');
         else leaveTable('after');
         return;
       case 'ArrowLeft': {
         if (e.shiftKey || caretOffset(cell) !== 0) return;
         handled();
-        if (col > 0) open(row, col - 1, 'end');
-        else if (row > 0) open(row - 1, cols - 1, 'end');
+        if (col > 0) go(row, col - 1, 'end');
+        else if (row > 0) go(row - 1, cols - 1, 'end');
         else leaveTable('before');
         return;
       }
       case 'ArrowRight': {
         if (e.shiftKey || caretOffset(cell) !== (cell.textContent ?? '').length) return;
         handled();
-        if (col + 1 < cols) open(row, col + 1, 'start');
-        else if (row + 1 < rows) open(row + 1, 0, 'start');
+        if (col + 1 < cols) go(row, col + 1, 'start');
+        else if (row + 1 < rows) go(row + 1, 0, 'start');
         else leaveTable('after');
         return;
       }
@@ -805,9 +862,12 @@ export function installTableCells(
     // With a find query active the click opens the table's source instead
     // (see open), which the caller does when this returns false.
     if (view.state.facet(searchConfig).query !== '') return false;
+    // A secondary press is the menu's (see contextmenu below), not a drag.
+    if (e.button !== 0) return true;
     const { row, col } = position(cell);
     const raw = rawCell(row, col);
     if (raw === null || !cellEditableInPlace(raw)) return false;
+    if (!tableCellRange(view.state, tablePos(), row, col)) return false;
     const markId = (e.target as HTMLElement | null)
       ?.closest?.<HTMLElement>('mark[data-comment-ids]')
       ?.dataset.commentIds?.split(',')[0];

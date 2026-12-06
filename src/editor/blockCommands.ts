@@ -3,6 +3,7 @@ import { type Command, EditorView, keymap } from '@codemirror/view';
 import { syntaxTree } from '@codemirror/language';
 import type { SyntaxNode } from '@lezer/common';
 import { TABLE_COMMANDS, runTableCommand, tableAt, type TableCommand } from './tableCommands';
+import { flushTableGrids } from './tableCells';
 import { createCommentMarkerRegex } from '../lib/comment-parser';
 
 /** A line that is only a comment marker: block commands leave it alone, or
@@ -367,7 +368,12 @@ const HEADING_LEVEL: Record<string, number> = { text: 0, h1: 1, h2: 2, h3: 3, h4
 
 /** Run one formatting command, the same one its shortcut runs. */
 export function runFormat(view: EditorView, cmd: FormatCommand): boolean {
-  if (TABLE_COMMANDS.has(cmd)) return runTableCommand(view, cmd as TableCommand);
+  if (TABLE_COMMANDS.has(cmd)) {
+    // The grid goes once the table shows its source; a row it added and
+    // nobody typed in goes first.
+    if (cmd === 'table-source') flushTableGrids(view);
+    return runTableCommand(view, cmd as TableCommand);
+  }
   switch (cmd) {
     case 'bold':
     case 'italic':

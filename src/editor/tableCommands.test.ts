@@ -51,6 +51,10 @@ describe('tableAt', () => {
     const doc = '| a \\| b | c |\n|---|---|\n| 1 | 2 |';
     expect(tableAt(viewOf(doc, 2).state)!.rows[0]).toEqual(['a \\| b', 'c']);
   });
+  it('leaves a table with a body row wider than its header to its source', () => {
+    const doc = '| A | B |\n|---|---|\n| 1 | 2 | 3 |';
+    expect(tableAt(viewOf(doc, 2).state)).toBeNull();
+  });
   it('keeps a comment marker whole when its text holds a pipe', () => {
     const marker = '<!-- @comment{"id":"x","anchor":"b","text":"a | b"} -->';
     const doc = `| A | B |\n|---|---|\n| a | ${marker}b |`;

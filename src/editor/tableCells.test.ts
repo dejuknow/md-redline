@@ -54,6 +54,18 @@ describe('cellEdit', () => {
     expect(apply('a', cellEdit('a', 'a\nb'))).toBe('a b');
   });
 
+  it('keeps a backslash from escaping the pipe that closes a compact cell', () => {
+    expect(apply('A', cellEdit('A', 'A\\'))).toBe('A\\ ');
+  });
+
+  it('never turns an escaped pipe into a cell separator', () => {
+    // The field shows `a|b` for `a\|b`; a backslash typed before the pipe
+    // cannot be written without splitting the cell, so nothing is.
+    expect(cellEdit('a\\|b', 'a\\|b')).toBeNull();
+    const out = apply('a\\|b', cellEdit('a\\|b', 'ax|b'));
+    expect(out).toBe('ax\\|b');
+  });
+
   it('writes into an empty cell', () => {
     expect(apply('', cellEdit('', 'new'))).toBe('new');
   });

@@ -206,6 +206,10 @@ export function tableAt(state: EditorState, pos = state.selection.main.head): Ta
     rowIndex++;
   }
   if (rows.length === 0) return null;
+  // A body row wider than the header: the renderer drops the extra cells,
+  // and rewriting the table would turn them into a new column. Left to its
+  // source, which keeps them as they are.
+  if (rows.some((r) => r.length > rows[0].length)) return null;
   const cols = Math.max(...rows.map((r) => r.length), aligns.length);
   for (const r of rows) while (r.length < cols) r.push('');
   while (aligns.length < cols) aligns.push('none');
