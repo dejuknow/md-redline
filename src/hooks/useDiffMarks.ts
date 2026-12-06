@@ -1,0 +1,137 @@
+import { useEffect, useRef, useState } from 'react';
+
+export type DiffMarkPartType = 'removed' | 'added';
+
+export interface DiffMarkPart {
+  type: DiffMarkPartType;
+  /** The part's height in scroll-content pixels, its share of the mark. */
+  height: number;
+}
+
+export interface DiffMark {
+  /** The change's chunk index, what the diff bar's prev/next steps through. */
+  index: number;
+  /** Where the change starts, as a fraction of the scroll content's height. */
+  y01: number;
+  /** How much of the content it covers, the same way. */
+  h01: number;
+  /** Its removed and added halves, top to bottom, as the blocks stack. */
+  parts: DiffMarkPart[];
+  label: string;
+}
+
+const LABEL_CHARS = 60;
+
+function excerpt(el: Element): string {
+  const text = (el.textContent ?? '').replace(/\s+/g, ' ').trim();
+  return text.length > LABEL_CHARS ? `${text.slice(0, LABEL_CHARS)}…` : text;
+}
+
+/**
+ * One pass over the rendered diff's change blocks (`[data-chunk-index]`): one
+ * mark per change, spanning its removed and added blocks, in scroll-content
+ * fractions. A removed block and the added one after it share an index, so a
+ * rewrite is one mark with two parts.
+ */
+export function measureDiffMarks(container: HTMLElement): DiffMark[] {
+  const containerRect = container.getBoundingClientRect();
+  const scrollHeight = container.scrollHeight || 1;
+  const byIndex = new Map<
+    number,
+    { top: number; bottom: number; parts: DiffMarkPart[]; removed?: string; added?: string }
+  >();
+  for (const el of container.querySelectorAll<HTMLElement>('[data-chunk-index]')) {
+    const index = Number(el.dataset.chunkIndex);
+    if (!Number.isFinite(index)) continue;
+    const type: DiffMarkPartType = el.classList.contains('rendered-diff-removed')
+      ? 'removed'
+      : 'added';
+    const rect = el.getBoundingClientRect();
+    const top = rect.top - containerRect.top + container.scrollTop;
+    const entry = byIndex.get(index) ?? { top, bottom: top, parts: [] };
+    entry.top = Math.min(entry.top, top);
+    entry.bottom = Math.max(entry.bottom, top + rect.height);
+    entry.parts.push({ type, height: rect.height });
+    entry[type] ??= excerpt(el);
+    byIndex.set(index, entry);
+  }
+  const clamp = (n: number) => Math.min(Math.max(n, 0), 1);
+  return [...byIndex.entries()]
+    .sort(([a], [b]) => a - b)
+    .map(([index, e]) => {
+      const kinds = new Set(e.parts.map((p) => p.type));
+      const verb = kinds.size > 1 ? 'Changed' : kinds.has('removed') ? 'Removed' : 'Added';
+      const text = e.added || e.removed || '';
+      return {
+        index,
+        y01: clamp(e.top / scrollHeight),
+        h01: clamp((e.bottom - e.top) / scrollHeight),
+        parts: e.parts,
+        label: text ? `${verb}: ${text}` : verb,
+      };
+    });
+}
+
+function sameMarks(a: DiffMark[], b: DiffMark[]): boolean {
+  return (
+    a.length === b.length &&
+    a.every(
+      (m, i) =>
+        m.index === b[i].index &&
+        m.y01 === b[i].y01 &&
+        m.h01 === b[i].h01 &&
+        m.label === b[i].label &&
+        m.parts.length === b[i].parts.length &&
+        m.parts.every((p, j) => p.type === b[i].parts[j].type && p.height === b[i].parts[j].height),
+    )
+  );
+}
+
+/**
+ * Geometry for the diff's overview ruler: where each change sits in the
+ * rendered diff. Re-measures when the diff changes and when the document's
+ * height does (images, diagrams, a resized window).
+ */
+export function useDiffMarks(
+  containerRef: React.RefObject<HTMLElement | null>,
+  enabled: boolean,
+  /** Changes whenever the diff's content does, so a new diff is measured. */
+  diffSignal: unknown,
+): DiffMark[] {
+  const [marks, setMarks] = useState<DiffMark[]>([]);
+  const lastSizeRef = useRef<string | null>(null);
+  const [remeasureTick, setRemeasureTick] = useState(0);
+
+  useEffect(() => {
+    if (!enabled) {
+      setMarks((prev) => (prev.length === 0 ? prev : []));
+      return;
+    }
+    const container = containerRef.current;
+    if (!container) return;
+    const next = measureDiffMarks(container);
+    setMarks((prev) => (sameMarks(prev, next) ? prev : next));
+  }, [containerRef, enabled, diffSignal, remeasureTick]);
+
+  useEffect(() => {
+    if (!enabled) return;
+    const container = containerRef.current;
+    const prose = container?.firstElementChild as HTMLElement | null;
+    if (!container || !prose) return;
+    lastSizeRef.current = null;
+    const ro = new ResizeObserver(() => {
+      const size = `${prose.offsetHeight}:${container.clientHeight}`;
+      if (lastSizeRef.current !== size) {
+        lastSizeRef.current = size;
+        setRemeasureTick((t) => t + 1);
+      }
+    });
+    ro.observe(prose);
+    // The container too: a narrower window rewraps the prose, but a taller
+    // or shorter window changes the fractions without touching the prose.
+    ro.observe(container);
+    return () => ro.disconnect();
+  }, [containerRef, enabled]);
+
+  return marks;
+}

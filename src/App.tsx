@@ -170,7 +170,9 @@ import { useMarginLayout, type ComposerSlotRequest } from './hooks/useMarginLayo
 import { LinkDestinationBubble } from './components/LinkDestinationBubble';
 import { CodeCopyButton } from './components/CodeCopyButton';
 import { DensityStrip } from './components/DensityStrip';
+import { DiffStrip } from './components/DiffStrip';
 import { useCommentTicks } from './hooks/useCommentTicks';
+import { useDiffMarks } from './hooks/useDiffMarks';
 import { SectionBreadcrumb } from './components/SectionBreadcrumb';
 import { headingChain } from './lib/heading-chain';
 import { usePageGeometry } from './hooks/usePageGeometry';
@@ -2226,6 +2228,15 @@ export default function App() {
 
   const densityEnabled = railCapable;
   const commentTicks = useCommentTicks(containerRef, comments, densityEnabled, highlightPaintTick);
+  // In diff mode the strip shows the changes instead of the comments.
+  const diffMarks = useDiffMarks(
+    containerRef,
+    viewMode === 'rendered' && diffEnabled && currentSnapshot != null,
+    diffLines,
+  );
+  const handleDiffMarkJump = useCallback((index: number) => {
+    renderedDiffRef.current?.goTo(index);
+  }, []);
 
   // Toast when an agent rewrite (or any edit) orphans comments. Debounce so
   // rapid successive edits collapse into one notification. Use refs — not
@@ -6964,6 +6975,7 @@ export default function App() {
                                 </div>
                               </div>
                               <DensityStrip ticks={commentTicks} onJump={handleDensityJump} />
+                              <DiffStrip marks={diffMarks} onJump={handleDiffMarkJump} />
                               <LinkDestinationBubble containerRef={proseRef} homeDir={homeDir} />
                               <CodeCopyButton containerRef={proseRef} />
                             </div>
