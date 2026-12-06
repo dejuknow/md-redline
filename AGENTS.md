@@ -3846,7 +3846,11 @@ cell's markdown, and every keystroke is written into that cell's span of
 the source through the main editor (`userEvent: 'input.type'`), so undo,
 autosave and the diff overlay see an ordinary edit. Only the changed stretch
 is written (`cellEdit`): a typed pipe is escaped, a line break becomes a
-space, and edge spaces are left to the cell's padding. The editor's
+space, and edge spaces are left to the cell's padding. A backslash or pipe
+beside the change is rewritten with it, so no keystroke can turn an
+escaped pipe into a cell separator (a backslash typed before one is
+refused, and the field goes back to what the source holds), and a cell
+ending in a backslash gets a space before the pipe that closes it. The editor's
 selection is parked in the open cell's source (unfocused, so nothing
 reveals), which is how the block picker and the table commands know the
 cell. The grid keeps its DOM across edits (`HtmlBlockWidget.updateDOM` ->
@@ -3860,14 +3864,25 @@ to the cell below, and in the last row adds a row, list-like, while Enter on
 an empty last body row removes it and leaves the table; ArrowUp / ArrowDown
 move by row and leave the table at its edges; ArrowLeft / ArrowRight cross
 to the neighbouring cell at the text's edge; Escape leaves the table below
-it; `Cmd+Z` / `Cmd+Shift+Z` undo and redo through the editor. A row Tab or
-Enter added that is still empty when focus leaves the table is dropped
-(`finishTable`). Arrowing onto a table from the line above or below steps
+it (a table that starts or ends the file gets a line added to land on);
+`Cmd+Z` / `Cmd+Shift+Z` undo and redo through the editor; keys an input
+method is composing with are left to it. Moving onto a cell the grid cannot
+hold (HTML in it, or missing from a short row) puts the caret in that
+cell's source instead. Rows Tab or Enter added that are still empty when
+focus leaves the table are dropped (`finishTable`), and before the editor
+goes or Edit as markdown shows the source (`flushTableGrids`), so a switch
+to Read right after Tab does not save a blank row. Arrowing onto a table from the line above or below steps
 into its grid rather than over it (`tableGridKeymap`), and a caret the
 editor puts in a cell any other way (a menu command, the keyboard) opens
 that cell too (`tableCellRedirect`). The open cell's row gets a grip in the
 margin, where the line handle sits for other lines, and a right-click on a
 cell opens the same menu.
+
+A table with a body row wider than its header is not a grid at all
+(`tableAt` returns null): the renderer drops the extra cells, and
+rewriting the table would turn them into a new column. With a find query
+active, a click on a cell opens the table's source as before, since the
+search reveal would take a field away as soon as it opened.
 
 The table's source shows only for a selection reaching into it, a cell
 holding HTML other than a comment marker, an active search hit, or **Edit
@@ -3890,7 +3905,8 @@ while the caret is in one (`FormatState.table`, `BlockPickerMenu`
 Row below, Column left, Column right, Delete row (never the header), Delete
 column, Align left / center / right (picking a column's current alignment
 clears it), and Edit as markdown. The picker opens below its anchor, or
-above it when there is no room below, inside the window either way
+above it when there is no room below, inside the window either way and
+again on resize, and scrolls in a window shorter than it
 (`BlockPickerFrame`, `placeMenu`). A column's alignment shows in both views
 (`.prose :where(td, th)[align=...]`, since the typography plugin's
 `text-align: start` would otherwise win over the `align` attribute). The
