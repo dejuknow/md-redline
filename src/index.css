@@ -2038,16 +2038,6 @@ body {
    the suffix appears only then. */
 .edit-comment-suffix { display: none; }
 [data-edit-mode] .edit-comment-suffix { display: inline; }
-/* Edit mode's persistent signal: the desk changes, the paper does not. The
-   canvas around the sheet takes a faint cast of the pen's red; nothing on the
-   page moves or recolours. (No transition on the sheet itself: a shorthand
-   there would replace its width transition.) */
-[data-edit-mode] div:has(> .doc-sheet) {
-  background-color: color-mix(in srgb, var(--theme-accent) 7%, var(--theme-bg-secondary));
-}
-@media (prefers-reduced-motion: no-preference) {
-  div:has(> .doc-sheet) { transition: background-color 200ms ease-out; }
-}
 /* The line handle: a small grip in the sheet's left padding, at the same x
    on every line, shown for the line under the pointer. It opens the block
    picker for that line. Painted on the sheet's colour, so on a heading it

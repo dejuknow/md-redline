@@ -410,8 +410,7 @@ for (const [proseSize, docWidth, width, height] of [
     });
     await page.evaluate(() => document.fonts.ready);
     const scroller = page.locator('[data-doc-page]').locator('..');
-    // The prose column, below the sheet's top border (the border and the desk
-    // around the sheet change colour with the mode by design).
+    // The prose column, below the sheet's top border.
     const clip = () =>
       page.evaluate(() => {
         const s = document.querySelector('[data-doc-page]')!.parentElement!.getBoundingClientRect();
