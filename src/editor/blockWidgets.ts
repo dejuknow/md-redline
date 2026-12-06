@@ -1,7 +1,7 @@
 import { type EditorState, Facet, type Extension, type Range, StateField } from '@codemirror/state';
 import { Decoration, type DecorationSet, EditorView, WidgetType } from '@codemirror/view';
 import { syntaxTree, ensureSyntaxTree } from '@codemirror/language';
-import { tableCellRange } from './tableCommands';
+import { tableCellRange, tableSourceField } from './tableCommands';
 import { renderMarkdown } from '../markdown/pipeline';
 import type { MermaidResult } from '../hooks/useMermaidRenderer';
 import { focusField, setFocus } from './focus';
@@ -57,6 +57,7 @@ function shouldReveal(state: EditorState, from: number, to: number): boolean {
 function shouldRevealTable(state: EditorState, from: number, to: number): boolean {
   if (!shouldReveal(state, from, to)) return false;
   if (state.facet(searchConfig).query !== '') return true;
+  if (state.field(tableSourceField, false) === from) return true;
   const sel = state.selection.main;
   if (sel.head < from || sel.head > to) return true;
   return cellSelection(state) === null;
@@ -315,6 +316,7 @@ export const blockWidgetsField = StateField.define<DecorationSet>({
       focusChanged ||
       tr.startState.facet(richContext) !== tr.state.facet(richContext) ||
       tr.startState.facet(searchConfig) !== tr.state.facet(searchConfig) ||
+      tr.startState.field(tableSourceField, false) !== tr.state.field(tableSourceField, false) ||
       syntaxTree(tr.startState) !== syntaxTree(tr.state)
     ) {
       return buildBlockWidgets(tr.state);
@@ -329,5 +331,5 @@ export function blockWidgets(): Extension {
   // blockWidgets() works stand-alone, without richMarkdown() also installed.
   // CodeMirror dedupes a StateField by identity, so when both extensions are
   // present (the normal case, in LiveEditor.tsx) this is a no-op.
-  return [focusField, blockWidgetsField];
+  return [focusField, tableSourceField, blockWidgetsField];
 }

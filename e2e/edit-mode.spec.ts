@@ -426,6 +426,30 @@ test('aligning a column writes the delimiter row and shows in both views', async
   expect(await align(read)).toBe('right');
 });
 
+test('Edit as markdown shows the table source until the caret leaves the table', async ({
+  page,
+}) => {
+  await openFixture(page);
+  await pencil(page).click();
+  const table = await openSchemaCell(page, 'Linked OAuth provider accounts');
+  await table.locator('td', { hasText: 'Linked OAuth' }).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Edit as markdown' }).click();
+  const source = page.locator('[data-live-editor] .cm-line', { hasText: '| `oauth_accounts` |' });
+  await expect(source).toBeVisible();
+  await expect(editor(page)).toBeFocused();
+  // The caret stays in the cell the menu was opened on.
+  await page.keyboard.type(' (linked)');
+  await expect
+    .poll(() => schemaTableLines().find((l) => l.includes('oauth_accounts')) ?? '')
+    .toContain('Linked OAuth provider accounts (linked)');
+  // Moving the caret within the table keeps the source; leaving it draws the grid.
+  await page.keyboard.press('ArrowUp');
+  await expect(source).toBeVisible();
+  for (let i = 0; i < 8; i++) await page.keyboard.press('ArrowDown');
+  await expect(source).toHaveCount(0);
+  await expect(page.locator('[data-live-editor] .cm-md-block-table').first()).toBeVisible();
+});
+
 /** Drag across `words` inside `cell` with the mouse, start to end. */
 async function dragAcross(page: Page, cell: ReturnType<Page['locator']>, words: string) {
   const box = await cell.evaluate((el, words) => {

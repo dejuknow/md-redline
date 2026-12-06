@@ -1,7 +1,7 @@
 import { type EditorState, Facet, Prec, type Extension } from '@codemirror/state';
 import { type EditorView, keymap, ViewPlugin, type ViewUpdate } from '@codemirror/view';
 import { undo, redo } from '@codemirror/commands';
-import { tableAt, tableCellRange, rewriteTableAt } from './tableCommands';
+import { tableAt, tableCellRange, rewriteTableAt, tableSourceField } from './tableCommands';
 import { searchConfig } from './search';
 import { activeCommentFacet, commentAnchorsIn, markerRanges, sentCommentsFacet } from './comments';
 
@@ -813,6 +813,8 @@ export function cellSelection(
   const sel = state.selection.main;
   const t = tableAt(state, sel.head);
   if (!t || !cellEditableInPlace(t.rows[t.row]?.[t.col] ?? '')) return null;
+  // A table the reader asked to edit as markdown stays source.
+  if (state.field(tableSourceField, false) === t.from) return null;
   const range = tableCellRange(state, sel.head, t.row, t.col);
   if (!range || sel.from < range.from || sel.to > range.to) return null;
   return { from: t.from, row: t.row, col: t.col };

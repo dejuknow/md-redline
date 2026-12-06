@@ -13,6 +13,7 @@ import {
   tableAutoFormat,
   flushTableFormat,
   tableCellRange,
+  tableSourceField,
 } from './tableCommands';
 
 const DOC = 'before\n\n| Name | Age |\n|:---|---:|\n| Ann | 3 |\n| Bob | 4 |\n\nafter';
@@ -186,5 +187,27 @@ describe('tableCellRange', () => {
     const h = tableCellRange(state, DOC.indexOf('| Name'), 0, 0)!;
     expect(state.sliceDoc(h.from, h.to)).toBe('Name');
     expect(tableCellRange(state, DOC.indexOf('| Name'), 9, 0)).toBeNull();
+  });
+});
+
+describe('Edit as markdown', () => {
+  it('keeps the table as source until the caret leaves it', () => {
+    const v = new EditorView({
+      state: EditorState.create({
+        doc: DOC,
+        selection: { anchor: inCell(DOC, 'Ann') },
+        extensions: [markdown({ base: markdownLanguage }), tableSourceField],
+      }),
+    });
+    expect(runTableCommand(v, 'table-source')).toBe(true);
+    const from = DOC.indexOf('| Name');
+    expect(v.state.field(tableSourceField)).toBe(from);
+    v.dispatch({
+      changes: { from: 0, insert: 'x' },
+      selection: { anchor: inCell(DOC, 'Bob') + 1 },
+    });
+    expect(v.state.field(tableSourceField)).toBe(from + 1);
+    v.dispatch({ selection: { anchor: v.state.doc.length } });
+    expect(v.state.field(tableSourceField)).toBeNull();
   });
 });

@@ -1,4 +1,11 @@
-import { EditorSelection, EditorState, Prec, type Extension } from '@codemirror/state';
+import {
+  EditorSelection,
+  EditorState,
+  Prec,
+  StateEffect,
+  StateField,
+  type Extension,
+} from '@codemirror/state';
 import { type Command, EditorView, keymap, ViewPlugin, type ViewUpdate } from '@codemirror/view';
 import { syntaxTree } from '@codemirror/language';
 import type { SyntaxNode } from '@lezer/common';
@@ -40,7 +47,8 @@ export type TableCommand =
   | 'table-align-left'
   | 'table-align-center'
   | 'table-align-right'
-  | 'table-format';
+  | 'table-format'
+  | 'table-source';
 
 export const TABLE_COMMANDS: ReadonlySet<string> = new Set<TableCommand>([
   'table-row-above',
@@ -53,7 +61,29 @@ export const TABLE_COMMANDS: ReadonlySet<string> = new Set<TableCommand>([
   'table-align-center',
   'table-align-right',
   'table-format',
+  'table-source',
 ]);
+
+/** Show the table starting at this position as its markdown source. */
+export const showTableSource = StateEffect.define<number>();
+
+/**
+ * The table the reader asked to edit as markdown ("Edit as markdown" in its
+ * menu), by its start, or null. It stays source until the caret leaves it;
+ * after that it is a grid again.
+ */
+export const tableSourceField = StateField.define<number | null>({
+  create: () => null,
+  update(value, tr) {
+    if (value !== null && tr.docChanged) value = tr.changes.mapPos(value, 1);
+    for (const e of tr.effects) if (e.is(showTableSource)) value = e.value;
+    if (value === null) return null;
+    const t = tableAt(tr.state, value);
+    const head = tr.state.selection.main.head;
+    if (!t || head < t.from || head > t.to) return null;
+    return t.from;
+  },
+});
 
 function tableNode(state: EditorState, pos: number): SyntaxNode | null {
   const tree = syntaxTree(state);
@@ -277,6 +307,10 @@ export function runTableCommand(view: EditorView, cmd: TableCommand): boolean {
   switch (cmd) {
     case 'table-format':
       return formatTable(view);
+    case 'table-source':
+      // The caret stays where it is, in the cell the menu was opened on.
+      view.dispatch({ effects: showTableSource.of(t.from) });
+      return true;
     case 'table-row-above': {
       // Nothing goes above the header; a new row there is the first body row.
       const at = Math.max(1, t.row);
