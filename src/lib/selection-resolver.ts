@@ -1,6 +1,7 @@
 import type { SelectionInfo } from '../types';
 import { buildRangeHtml } from './copy-selection-html';
 import {
+  EDITOR_MARGIN_MARK_SELECTOR,
   collectVisibleTextNodes,
   getVisibleTextContent,
   getVisibleTextOffset,
@@ -48,6 +49,24 @@ function clampToContainer(range: Range, containerEl: HTMLElement): Range | null 
   return clamped.collapsed ? null : clamped;
 }
 
+/**
+ * The text of `range` without the live editor's margin marks, or null when
+ * the range holds none. A whole-line selection in edit mode (a triple-click)
+ * takes in the heading's hashes or the bullet's dash drawn in the margin, and
+ * both the browser's strings keep them: an anchor of "#Title" is in neither
+ * the rendered view nor the file. Editor lines join with a single newline,
+ * the way Selection.toString reports them.
+ */
+function textWithoutMarginMarks(range: Range): string | null {
+  const fragment = range.cloneContents();
+  const marks = fragment.querySelectorAll(EDITOR_MARGIN_MARK_SELECTOR);
+  if (marks.length === 0) return null;
+  marks.forEach((mark) => mark.remove());
+  const lines = fragment.querySelectorAll('.cm-line');
+  if (lines.length === 0) return fragment.textContent ?? '';
+  return Array.from(lines, (line) => line.textContent ?? '').join('\n');
+}
+
 export function resolveSelection(containerEl: HTMLElement): SelectionInfo | null {
   const sel = window.getSelection();
   if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null;
@@ -70,7 +89,9 @@ export function resolveSelection(containerEl: HTMLElement): SelectionInfo | null
   const squash = (t: string) => t.replace(/\s+/g, '');
   const selectionText = sel.toString();
   const clampedText = range.toString();
-  const rawText = squash(selectionText) === squash(clampedText) ? selectionText : clampedText;
+  const rawText =
+    textWithoutMarginMarks(range) ??
+    (squash(selectionText) === squash(clampedText) ? selectionText : clampedText);
   const text = rawText.trim();
   if (!text || text.length < 2) return null;
 

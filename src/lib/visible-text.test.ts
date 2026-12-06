@@ -29,6 +29,14 @@ describe('visible-text helpers', () => {
     );
   });
 
+  it("skips the editor's margin marks, as the rendered view never shows them", () => {
+    document.body.innerHTML = `<div id="root"><div class="cm-line"><span class="cm-md-mark-margin">#</span>Title</div><div class="cm-line"><span class="cm-md-bullet-source">- </span>Item</div></div>`;
+    const root = document.getElementById('root')!;
+    expect(getVisibleTextContent(root)).toBe('TitleItem');
+    const item = root.querySelectorAll('.cm-line')[1].lastChild!;
+    expect(getVisibleTextOffset(root, item, 0)).toBe(5);
+  });
+
   it('collects only visible text nodes', () => {
     document.body.innerHTML = `
       <div id="root">

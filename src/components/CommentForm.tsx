@@ -285,17 +285,6 @@ export function CommentForm({
     onDraftChange?.({ selection, text, prefillPristine, failed: anchorFailed });
   }, [onDraftChange, selection, text, prefillPristine, anchorFailed]);
 
-  // Auto-expand when triggered by keyboard shortcut. Guarded on isPending for
-  // the same reason as the quick-comment effect below: onLock commits, and a
-  // pending selection must stay collapsed and adjustable until the user says
-  // otherwise.
-  useEffect(() => {
-    if (autoExpand && !isExpanded && !isPending && placeable) {
-      onLock();
-      setIsExpanded(true);
-    }
-  }, [autoExpand, isExpanded, isPending, placeable, onLock]);
-
   // Quick comment: lock selection on mount when starting expanded. Skipped
   // while pending, both because there is nothing to lock yet and because
   // onLock commits the pending selection, which would auto-open the form on
@@ -393,6 +382,20 @@ export function CommentForm({
     onLock,
     onUnlock,
   ]);
+
+  // Auto-expand when triggered by keyboard shortcut or the context menu.
+  // Guarded on isPending for the same reason as the quick-comment effect
+  // above: onLock commits, and a pending selection must stay collapsed and
+  // adjustable until the user says otherwise. Declared after the
+  // selection-change effect so it runs after it: the menu's Comment can adopt
+  // a new selection in the same render that asks for the form, and the
+  // selection change collapsing the form must not have the last word.
+  useEffect(() => {
+    if (autoExpand && !isExpanded && !isPending && placeable) {
+      onLock();
+      setIsExpanded(true);
+    }
+  }, [autoExpand, isExpanded, isPending, placeable, onLock]);
 
   // The file changed under an open form, for the same selection (a new
   // selection is handled above). Placeable again: Comment comes back, but a

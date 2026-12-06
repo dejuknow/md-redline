@@ -501,11 +501,11 @@ test.describe('Context menu on a text selection', () => {
     await page.waitForTimeout(300);
 
     // The menu acts on the passage under the pointer, never on the older
-    // committed one. The press closes the empty composer first (a press away
-    // from its selection dismisses it), which drops the scripted range, so the
-    // right-click selects the word under the pointer and Comment anchors there.
-    await expect(page.locator('.context-menu-enter')).toHaveCount(1);
-    await page.getByText('Comment', { exact: true }).click();
+    // committed one: the right-click selects the word under the pointer (its
+    // own pill shows a Comment button too) and the menu's Comment anchors there.
+    const ctxMenu = page.locator('.context-menu-enter');
+    await expect(ctxMenu).toHaveCount(1);
+    await ctxMenu.getByText('Comment', { exact: true }).click();
     await expect(page.getByPlaceholder('Add your comment...')).toBeVisible();
     const mark = page.locator('mark.selection-highlight').first();
     await expect(mark).toContainText('limiting');

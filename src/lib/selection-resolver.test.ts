@@ -195,4 +195,27 @@ describe('resolveSelection', () => {
     expect(result!.contextAfter).toBe(' Goodbye');
     expect(result!.offset).toBe(7);
   });
+
+  it("leaves the editor's margin marks out of a whole-line selection", () => {
+    // Edit mode draws a heading's hashes and a bullet's dash in the margin.
+    // A triple-click selects the whole line, mark included, and the browser's
+    // own string keeps it: "#Title" is in neither the rendered view nor the
+    // file, so the comment could not be placed.
+    document.body.innerHTML =
+      '<div id="root"><div class="cm-content">' +
+      '<div class="cm-line"><span class="cm-md-mark-margin">#</span>Title here</div>' +
+      '<div class="cm-line"><span class="cm-md-bullet-source">- </span>First item</div>' +
+      '</div></div>';
+    const container = document.getElementById('root')!;
+    const lines = container.querySelectorAll('.cm-line');
+    const range = document.createRange();
+    range.setStart(lines[0], 0);
+    range.setEnd(lines[1], 2);
+    mockSelection({ text: '#Title here\n- First item', range });
+
+    const result = resolveSelection(container);
+    expect(result!.text).toBe('Title here\nFirst item');
+    expect(result!.offset).toBe(0);
+    expect(result!.contextAfter).toBe('');
+  });
 });
