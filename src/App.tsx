@@ -2231,12 +2231,16 @@ export default function App() {
   // In diff mode the strip shows the changes instead of the comments.
   const diffMarks = useDiffMarks(
     containerRef,
-    viewMode === 'rendered' && diffEnabled && currentSnapshot != null,
+    diffEnabled && currentSnapshot != null ? viewMode : null,
     diffLines,
   );
-  const handleDiffMarkJump = useCallback((index: number) => {
-    renderedDiffRef.current?.goTo(index);
-  }, []);
+  const handleDiffMarkJump = useCallback(
+    (index: number) => {
+      if (viewMode === 'raw') rawViewRef.current?.diffGoTo(index);
+      else renderedDiffRef.current?.goTo(index);
+    },
+    [viewMode],
+  );
 
   // Toast when an agent rewrite (or any edit) orphans comments. Debounce so
   // rapid successive edits collapse into one notification. Use refs — not
@@ -6754,6 +6758,7 @@ export default function App() {
                               diffLines={diffLines}
                               oldCleanToRawLine={oldCleanToRawLine}
                               newCleanToRawLine={newCleanToRawLine}
+                              overlay={<DiffStrip marks={diffMarks} onJump={handleDiffMarkJump} />}
                             />
                           ) : (
                             <div className="relative flex-1 min-h-0">

@@ -7,6 +7,7 @@ import {
   useCallback,
   useMemo,
   useState,
+  type ReactNode,
   type RefObject,
 } from 'react';
 import { unified } from 'unified';
@@ -70,6 +71,8 @@ export interface RawViewHandle {
   scrollToHeading: (headingId: string) => void;
   diffPrev: () => void;
   diffNext: () => void;
+  /** Jump to one change, so prev/next carry on from there. */
+  diffGoTo: (index: number) => void;
 }
 
 interface Props {
@@ -102,6 +105,8 @@ interface Props {
    * the actual scrolling element rather than a non-scrolling outer wrapper.
    */
   scrollContainerRef?: RefObject<HTMLDivElement | null>;
+  /** Drawn over the view beside the scroller, such as the diff strip. */
+  overlay?: ReactNode;
 }
 
 interface DisplayRow {
@@ -363,6 +368,7 @@ export const RawView = forwardRef<RawViewHandle, Props>(function RawView(
     oldCleanToRawLine,
     newCleanToRawLine,
     scrollContainerRef,
+    overlay,
   },
   ref,
 ) {
@@ -521,6 +527,14 @@ export const RawView = forwardRef<RawViewHandle, Props>(function RawView(
     if (inChunk) chunks.push({ startRow: start, endRow: displayRows.length - 1 });
     return chunks;
   }, [displayRows]);
+  // Each changed row's chunk, for the diff strip to measure.
+  const chunkIndexByRow = useMemo(() => {
+    const byRow = new Map<number, number>();
+    diffChunks.forEach((c, index) => {
+      for (let r = c.startRow; r <= c.endRow; r++) byRow.set(r, index);
+    });
+    return byRow;
+  }, [diffChunks]);
 
   // Reset active chunk when diff changes
   useEffect(() => {
@@ -587,6 +601,15 @@ export const RawView = forwardRef<RawViewHandle, Props>(function RawView(
     setActiveDiffChunk(next);
     scrollToDiffChunk(next);
   }, [activeDiffChunk, diffChunks.length, scrollToDiffChunk]);
+
+  const handleDiffGoTo = useCallback(
+    (index: number) => {
+      if (index < 0 || index >= diffChunks.length) return;
+      setActiveDiffChunk(index);
+      scrollToDiffChunk(index);
+    },
+    [diffChunks.length, scrollToDiffChunk],
+  );
 
   // Set innerHTML for each line cell and apply search highlights
   useLayoutEffect(() => {
@@ -728,8 +751,9 @@ export const RawView = forwardRef<RawViewHandle, Props>(function RawView(
       scrollToHeading,
       diffPrev: handleDiffPrev,
       diffNext: handleDiffNext,
+      diffGoTo: handleDiffGoTo,
     }),
-    [scrollToComment, scrollToHeading, handleDiffPrev, handleDiffNext],
+    [scrollToComment, scrollToHeading, handleDiffPrev, handleDiffNext, handleDiffGoTo],
   );
 
   const hasChanges = diffLines ? diffLines.some((l) => l.type !== 'same') : true;
@@ -743,7 +767,8 @@ export const RawView = forwardRef<RawViewHandle, Props>(function RawView(
   // Same canvas + sheet composition as the rendered view: the scroll
   // container is transparent canvas with a small gutter; the raw text lives
   // on a full-width doc-sheet below the toolbar.
-  const outerClass = 'raw-view flex flex-col flex-1 min-h-0';
+  // Relative, so an overlay (the diff strip) can pin to the view's edge.
+  const outerClass = 'raw-view relative flex flex-col flex-1 min-h-0';
   const scrollClass = 'flex-1 overflow-y-auto px-3 pt-3';
   const sheetClass = 'doc-sheet bg-surface min-h-full px-8 pt-4 pb-[50vh] lg:px-12 xl:px-16';
 
@@ -811,6 +836,8 @@ export const RawView = forwardRef<RawViewHandle, Props>(function RawView(
                   <div
                     key={i}
                     className={`raw-line ${diffClass}`}
+                    data-diff-part={row.type === 'same' ? undefined : row.type}
+                    data-chunk-index={chunkIndexByRow.get(i)}
                     data-heading-id={
                       row.sourceLineIndex != null
                         ? headingIdsByLine.get(row.sourceLineIndex)
@@ -826,6 +853,7 @@ export const RawView = forwardRef<RawViewHandle, Props>(function RawView(
           </div>
         </div>
       </div>
+      {overlay}
     </div>
   );
 });

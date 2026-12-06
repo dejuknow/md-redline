@@ -18,6 +18,7 @@ function rect(top: number, height: number): DOMRect {
 function block(cls: string, index: number, top: number, height: number, text: string) {
   const el = document.createElement('div');
   el.className = cls;
+  el.dataset.diffPart = cls.endsWith('removed') ? 'removed' : 'added';
   el.dataset.chunkIndex = String(index);
   el.textContent = text;
   el.getBoundingClientRect = () => rect(top, height);
@@ -87,5 +88,41 @@ describe('measureDiffMarks edge cases', () => {
     const [m] = measureDiffMarks(c);
     expect(m.parts).toEqual([{ type: 'added', height: 20 }]);
     expect(m.label).toBe(`Added: ${'a'.repeat(59)}😀…`);
+  });
+});
+
+describe('measureDiffMarks on raw rows', () => {
+  function row(
+    type: 'removed' | 'added',
+    index: number,
+    top: number,
+    lineNo: string,
+    text: string,
+  ) {
+    const el = document.createElement('div');
+    el.className = `raw-line raw-line-diff-${type}`;
+    el.dataset.diffPart = type;
+    el.dataset.chunkIndex = String(index);
+    el.innerHTML = `<span class="raw-line-number">${lineNo}</span><span class="raw-line-content">${text}</span>`;
+    el.getBoundingClientRect = () => rect(top, 20);
+    return el;
+  }
+
+  it('folds runs of one kind into one part and leaves the line number out of the label', () => {
+    const c = containerWith([
+      row('removed', 0, 100, '', 'old one'),
+      row('removed', 0, 120, '', 'old two'),
+      row('added', 0, 140, '7', 'new one'),
+      row('added', 0, 160, '8', 'new two'),
+      row('added', 0, 180, '9', 'new three'),
+    ]);
+    const [m] = measureDiffMarks(c);
+    expect(m.parts).toEqual([
+      { type: 'removed', height: 40 },
+      { type: 'added', height: 60 },
+    ]);
+    expect(m.y01).toBeCloseTo(0.1);
+    expect(m.h01).toBeCloseTo(0.1);
+    expect(m.label).toBe('Changed: new one');
   });
 });

@@ -21,22 +21,31 @@ export interface DiffMark {
 }
 
 const LABEL_CHARS = 60;
-/** The wrappers RenderedDiffView puts around each removed and added block. */
-const CHANGE_BLOCKS =
-  '.rendered-diff-removed[data-chunk-index], .rendered-diff-added[data-chunk-index]';
+/**
+ * What each diff view marks as changed: RenderedDiffView's block wrappers and
+ * RawView's changed rows, each with its change's chunk index.
+ */
+const CHANGE_PARTS = '[data-diff-part][data-chunk-index]';
+/** Where each view's diff lays out, watched for reflow. */
+const DIFF_CONTENT = '[data-prose-column], .raw-view-table';
+
+export type DiffMarksMode = 'rendered' | 'raw' | null;
 
 function excerpt(el: Element): string {
-  const text = (el.textContent ?? '').replace(/\s+/g, ' ').trim();
+  // A raw row's line number is not part of its text.
+  const content = el.querySelector('.raw-line-content') ?? el;
+  const text = (content.textContent ?? '').replace(/\s+/g, ' ').trim();
   // By code point, so an emoji at the cut is never split in half.
   const chars = Array.from(text);
   return chars.length > LABEL_CHARS ? `${chars.slice(0, LABEL_CHARS).join('')}…` : text;
 }
 
 /**
- * One pass over the rendered diff's change blocks (`[data-chunk-index]`): one
- * mark per change, spanning its removed and added blocks, in scroll-content
+ * One pass over a diff view's changed blocks or rows (`[data-diff-part]`): one
+ * mark per change, spanning its removed and added parts, in scroll-content
  * fractions. A removed block and the added one after it share an index, so a
- * rewrite is one mark with two parts.
+ * rewrite is one mark with two parts. Raw rows of one kind in a row fold into
+ * one part.
  */
 export function measureDiffMarks(container: HTMLElement): DiffMark[] {
   const containerRect = container.getBoundingClientRect();
@@ -45,18 +54,19 @@ export function measureDiffMarks(container: HTMLElement): DiffMark[] {
     number,
     { top: number; bottom: number; parts: DiffMarkPart[]; removed?: string; added?: string }
   >();
-  for (const el of container.querySelectorAll<HTMLElement>(CHANGE_BLOCKS)) {
+  for (const el of container.querySelectorAll<HTMLElement>(CHANGE_PARTS)) {
     const index = Number(el.dataset.chunkIndex);
-    if (!Number.isFinite(index)) continue;
-    const type: DiffMarkPartType = el.classList.contains('rendered-diff-removed')
-      ? 'removed'
-      : 'added';
+    const part = el.dataset.diffPart;
+    if (!Number.isFinite(index) || (part !== 'removed' && part !== 'added')) continue;
+    const type: DiffMarkPartType = part;
     const rect = el.getBoundingClientRect();
     const top = rect.top - containerRect.top + container.scrollTop;
     const entry = byIndex.get(index) ?? { top, bottom: top, parts: [] };
     entry.top = Math.min(entry.top, top);
     entry.bottom = Math.max(entry.bottom, top + rect.height);
-    entry.parts.push({ type, height: rect.height });
+    const last = entry.parts[entry.parts.length - 1];
+    if (last?.type === type) last.height += rect.height;
+    else entry.parts.push({ type, height: rect.height });
     entry[type] ??= excerpt(el);
     byIndex.set(index, entry);
   }
@@ -94,12 +104,14 @@ function sameMarks(a: DiffMark[], b: DiffMark[]): boolean {
 
 /**
  * Geometry for the diff's overview ruler: where each change sits in the
- * rendered diff. Re-measures when the diff changes and when the document's
- * height does (images, diagrams, a resized window).
+ * diff the view shows. Re-measures when the diff or the view changes and when
+ * the document's height does (images, diagrams, folded markers, a resized
+ * window).
  */
 export function useDiffMarks(
   containerRef: React.RefObject<HTMLElement | null>,
-  enabled: boolean,
+  /** The view showing the diff, or null when no diff shows. */
+  mode: DiffMarksMode,
   /** Changes whenever the diff's content does, so a new diff is measured. */
   diffSignal: unknown,
 ): DiffMark[] {
@@ -108,7 +120,7 @@ export function useDiffMarks(
   const [remeasureTick, setRemeasureTick] = useState(0);
 
   useEffect(() => {
-    if (!enabled) {
+    if (!mode) {
       setMarks((prev) => (prev.length === 0 ? prev : []));
       return;
     }
@@ -116,15 +128,15 @@ export function useDiffMarks(
     if (!container) return;
     const next = measureDiffMarks(container);
     setMarks((prev) => (sameMarks(prev, next) ? prev : next));
-  }, [containerRef, enabled, diffSignal, remeasureTick]);
+  }, [containerRef, mode, diffSignal, remeasureTick]);
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!mode) return;
     const container = containerRef.current;
-    // The prose column, not the sheet: the sheet's min-height pins it to the
+    // The content, not the sheet: the sheet's min-height pins it to the
     // window in a short document, so an image loading above a change would
     // move the change without changing the sheet's height.
-    const prose = container?.querySelector<HTMLElement>('[data-prose-column]');
+    const prose = container?.querySelector<HTMLElement>(DIFF_CONTENT);
     if (!container || !prose) return;
     lastSizeRef.current = null;
     const ro = new ResizeObserver(() => {
@@ -139,7 +151,7 @@ export function useDiffMarks(
     // or shorter window changes the fractions without touching the prose.
     ro.observe(container);
     return () => ro.disconnect();
-  }, [containerRef, enabled]);
+  }, [containerRef, mode, diffSignal]);
 
   return marks;
 }

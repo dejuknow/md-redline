@@ -493,6 +493,35 @@ function renderedDiffBtn(page: Page): Locator {
   return page.locator('[data-diff-bar-toggle]');
 }
 
+/**
+ * A fixture long enough to scroll, so a jump has somewhere to go, with two
+ * changes since the handoff: one near the top and one near the bottom.
+ */
+async function openLongFixtureWithTwoChanges(
+  page: Page,
+  context: { grantPermissions: (p: string[]) => Promise<void> },
+) {
+  const filler = Array.from(
+    { length: 30 },
+    (_, i) => `## Filler ${i + 1}\n\nFiller paragraph ${i + 1} keeps the page long.\n`,
+  ).join('\n');
+  const long = `${FIXTURE_ORIGINAL}\n\n${filler}`;
+  writeFileSync(FIXTURE, long);
+  await openFixture(page);
+  await takeSnapshotViaHandoff(page, context);
+  await page.waitForTimeout(500);
+  writeFileSync(
+    FIXTURE,
+    long
+      .replace(
+        'Rate limiting prevents brute force attacks.',
+        'Rate limiting prevents brute force attacks and stops scraping bots.',
+      )
+      .replace('Filler paragraph 28 keeps', 'Filler paragraph 28 now keeps'),
+  );
+  await expect(page.getByText(/stops scraping bots/)).toBeVisible({ timeout: 15_000 });
+}
+
 test.describe('Rendered diff overlay', () => {
   test('rendered toolbar diff button appears after snapshot', async ({ page, context }) => {
     await openFixture(page);
@@ -671,27 +700,7 @@ test.describe('Rendered diff overlay', () => {
   });
 
   test('the strip marks each change and a mark jumps to it', async ({ page, context }) => {
-    // Long enough to scroll, so a jump has somewhere to go.
-    const filler = Array.from(
-      { length: 30 },
-      (_, i) => `## Filler ${i + 1}\n\nFiller paragraph ${i + 1} keeps the page long.\n`,
-    ).join('\n');
-    const long = `${FIXTURE_ORIGINAL}\n\n${filler}`;
-    writeFileSync(FIXTURE, long);
-    await openFixture(page);
-    await takeSnapshotViaHandoff(page, context);
-    await page.waitForTimeout(500);
-
-    writeFileSync(
-      FIXTURE,
-      long
-        .replace(
-          'Rate limiting prevents brute force attacks.',
-          'Rate limiting prevents brute force attacks and stops scraping bots.',
-        )
-        .replace('Filler paragraph 28 keeps', 'Filler paragraph 28 now keeps'),
-    );
-    await expect(page.getByText(/stops scraping bots/)).toBeVisible({ timeout: 15_000 });
+    await openLongFixtureWithTwoChanges(page, context);
     // The comment ticks have the strip until the diff shows.
     await expect(page.locator('[data-diff-strip]')).toHaveCount(0);
     await renderedDiffBtn(page).click();
@@ -715,6 +724,31 @@ test.describe('Rendered diff overlay', () => {
 
     // Hiding the diff takes the marks away.
     await renderedDiffBtn(page).click();
+    await expect(page.locator('[data-diff-strip]')).toHaveCount(0);
+  });
+
+  test('the strip marks each change in the raw diff too', async ({ page, context }) => {
+    await openLongFixtureWithTwoChanges(page, context);
+    await diffBarToggle(page).click();
+    await expectActive(diffBarToggle(page));
+    await switchToRaw(page);
+    await expectActive(diffBarToggle(page));
+
+    const marks = page.locator('.raw-view [data-diff-mark-index]');
+    await expect(marks).toHaveCount(2);
+    await expect(marks.nth(1).locator('[data-diff-mark-part]')).toHaveCount(2);
+    await expect(marks.nth(1)).toHaveAttribute('title', /^Changed: Filler paragraph 28 now/);
+
+    await marks.nth(1).click();
+    const late = page.locator('.raw-line-diff-added', { hasText: 'Filler paragraph 28 now' });
+    await expect(late).toBeInViewport();
+    await page.getByRole('button', { name: 'Next change' }).click();
+    await expect(
+      page.locator('.raw-line-diff-added', { hasText: 'scraping bots' }),
+    ).toBeInViewport();
+    await expect(late).not.toBeInViewport();
+
+    await diffBarToggle(page).click();
     await expect(page.locator('[data-diff-strip]')).toHaveCount(0);
   });
 
