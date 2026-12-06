@@ -810,11 +810,16 @@ function setStyle(el: SVGElement, property: string, value: string) {
 /**
  * Set an inline style in pixels unless it already holds that length. Read back,
  * a fractional length is rounded (1234.5833740234375px comes back as 1234.58px
- * in Chromium, 1234.583374px in WebKit), so the strings never match.
+ * in Chromium, six significant digits, and as 1234.583374px in WebKit), so the
+ * strings never match. Only a pixel value within that rounding counts as the
+ * same; any other unit is written over.
  */
 function setPxStyle(el: SVGElement, property: string, px: number) {
-  const current = Number.parseFloat(el.style.getPropertyValue(property));
-  if (Number.isFinite(current) && Math.abs(current - px) <= Math.max(1e-3, Math.abs(px) * 1e-5)) {
+  const current = el.style.getPropertyValue(property);
+  if (
+    current.endsWith('px') &&
+    Math.abs(Number.parseFloat(current) - px) <= Math.max(1e-6, Math.abs(px) * 6e-6)
+  ) {
     return;
   }
   el.style.setProperty(property, `${px}px`);
@@ -995,6 +1000,10 @@ function stabilizeMermaidArrowEndpoints(container: HTMLElement) {
     edgeLabels: Element;
     endpoints: { path: SVGPathElement; d: string }[];
   }[] = [];
+  // The overlays from the last run stay in while the arrows are measured. They
+  // are transparent copies kept outside the edge and node groups, so nothing
+  // read here reads them, unless a diagram's own CSS keys on how many groups
+  // the root holds.
   for (const svgEl of svgs) {
     const root = svgEl.querySelector('g.root');
     const edgePaths = root?.querySelector(':scope > g.edgePaths');

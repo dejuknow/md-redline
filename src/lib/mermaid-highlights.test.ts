@@ -668,11 +668,13 @@ describe('scheduleMermaidLayoutStabilization', () => {
   });
 
   // A flowchart shaped the way Mermaid draws one, small enough to read: two
-  // nodes on different ranks and an arrow between them.
+  // nodes on different ranks and an arrow between them, with its arrowhead.
   function flowchart(i: number) {
     return `<div class="mermaid-block"><div class="mermaid-svg">
-      <svg data-i="${i}" viewBox="0 0 100 200"><g class="root">
-        <g class="edgePaths"><path id="e${i}" d="M50,20L50,120" marker-end="url(#none)"></path></g>
+      <svg data-i="${i}" viewBox="0 0 100 200"><defs>
+        <marker id="arrow${i}" refX="5" markerWidth="8" markerHeight="8"><path d="M0,0L10,5L0,10z"></path></marker>
+      </defs><g class="root">
+        <g class="edgePaths"><path id="e${i}" d="M50,20L50,120" marker-end="url(#arrow${i})"></path></g>
         <g class="edgeLabels"><g class="edgeLabel" transform="translate(50, 70)"></g></g>
         <g class="nodes">
           <g class="node" transform="translate(50, 10)"><rect class="label-container" x="-20" y="-10" width="40" height="20"></rect></g>
@@ -691,6 +693,9 @@ describe('scheduleMermaidLayoutStabilization', () => {
     for (const name of ['SVGPolygonElement', 'SVGRectElement', 'SVGCircleElement']) {
       if (!(name in globalThis)) vi.stubGlobal(name, SVGElement);
     }
+    // Nor does it make a marker's path a graphics element, which the arrow
+    // pass needs before it measures the arrowhead.
+    vi.stubGlobal('SVGGraphicsElement', SVGElement);
     if (!globalThis.CSS?.escape) vi.stubGlobal('CSS', { escape: (s: string) => s });
     // jsdom has no layout. Each measurement and each write that moves
     // something is logged against the diagram it touches.
@@ -701,7 +706,12 @@ describe('scheduleMermaidLayoutStabilization', () => {
         log.push({ op: 'read', svg: svgOf(this) });
         return value;
       };
-    proto.getBBox = read({ x: -20, y: -10, width: 40, height: 20 });
+    let markerReads = 0;
+    proto.getBBox = function (this: Element) {
+      if (this.closest('marker')) markerReads++;
+      log.push({ op: 'read', svg: svgOf(this) });
+      return { x: -20, y: -10, width: 40, height: 20 };
+    };
     proto.getTotalLength = read(100);
     proto.getPointAtLength = function (this: Element, d: number) {
       log.push({ op: 'read', svg: svgOf(this) });
@@ -718,6 +728,31 @@ describe('scheduleMermaidLayoutStabilization', () => {
         log.push({ op: 'write', svg: svgOf(this) });
       }
       return setAttribute.call(this, name, value);
+    });
+    // A width in another unit is not the pixel width the sizing pass sets.
+    const percent = container.querySelector('svg[data-i="3"]') as SVGSVGElement;
+    percent.style.setProperty('max-width', '100%');
+    // Inline styles are written through the style object, not setAttribute.
+    const styleOwner = new Map<CSSStyleDeclaration, Element>();
+    for (const svg of container.querySelectorAll('svg')) styleOwner.set(svg.style, svg);
+    const setProperty = CSSStyleDeclaration.prototype.setProperty;
+    vi.spyOn(CSSStyleDeclaration.prototype, 'setProperty').mockImplementation(function (
+      this: CSSStyleDeclaration,
+      ...args: Parameters<CSSStyleDeclaration['setProperty']>
+    ) {
+      const owner = styleOwner.get(this);
+      if (owner) log.push({ op: 'write', svg: svgOf(owner) });
+      return setProperty.apply(this, args);
+    });
+    // One diagram starts scrolled sideways, as a wide one can be left.
+    const scrolled = container.querySelector('svg[data-i="2"]')!.parentElement!;
+    let scrollLeft = 30;
+    Object.defineProperty(scrolled, 'scrollLeft', {
+      get: () => scrollLeft,
+      set: (value: number) => {
+        log.push({ op: 'write', svg: '2' });
+        scrollLeft = value;
+      },
     });
     const appendChild = Node.prototype.appendChild;
     vi.spyOn(Node.prototype, 'appendChild').mockImplementation(function <T extends Node>(
@@ -750,6 +785,9 @@ describe('scheduleMermaidLayoutStabilization', () => {
     expect(firstRun.some((e) => e.op === 'write')).toBe(true);
     expect(new Set(firstRun.map((e) => e.svg))).toEqual(new Set(['0', '1', '2', '3']));
     expect(relayouts).toBe(1);
+    expect(markerReads).toBeGreaterThan(0);
+    expect(scrollLeft).toBe(0);
+    expect(percent.style.getPropertyValue('max-width')).toBe('100px');
     expect(secondRun.filter((e) => e.op === 'write')).toEqual([]);
   });
 });
