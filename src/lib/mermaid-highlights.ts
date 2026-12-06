@@ -783,8 +783,51 @@ export function transformPathY(pathData: string, transformY: (y: number) => numb
   return formatPathCommands(commands);
 }
 
+// The stabilizers below run several times after every viewer rebuild, and
+// each run is cheap only if it leaves the page alone:
+//
+// - Each one measures every diagram first and only then writes. A write
+//   followed by a measurement makes the browser lay out the whole page again
+//   before it can answer, so measuring and writing one diagram at a time laid
+//   the page out once per diagram: seconds, in a document with hundreds. A
+//   diagram's measurements are in its own coordinates and do not depend on
+//   what is written to the others, so the result is the same.
+// - A write that would not change anything is skipped. After the first run
+//   the rest find their values already in place, and writing them again
+//   still made WebKit, the desktop app's engine, lay every diagram out anew:
+//   about 15ms a diagram per run.
+
+/** Set an attribute unless it already has that value. */
+function setAttr(el: Element, name: string, value: string) {
+  if (el.getAttribute(name) !== value) el.setAttribute(name, value);
+}
+
+/** Set an inline style unless it already has that value, as the browser writes it. */
+function setStyle(el: SVGElement, property: string, value: string) {
+  if (el.style.getPropertyValue(property) !== value) el.style.setProperty(property, value);
+}
+
+/**
+ * Set an inline style in pixels unless it already holds that length. Read back,
+ * a fractional length is rounded (1234.5833740234375px comes back as 1234.58px
+ * in Chromium, 1234.583374px in WebKit), so the strings never match.
+ */
+function setPxStyle(el: SVGElement, property: string, px: number) {
+  const current = Number.parseFloat(el.style.getPropertyValue(property));
+  if (Number.isFinite(current) && Math.abs(current - px) <= Math.max(1e-3, Math.abs(px) * 1e-5)) {
+    return;
+  }
+  el.style.setProperty(property, `${px}px`);
+}
+
 function stabilizeMermaidRenderedLayout(container: HTMLElement) {
   const svgs = container.querySelectorAll('.mermaid-block .mermaid-svg svg');
+  const measured: {
+    svg: SVGSVGElement;
+    edgePaths: Element;
+    edgeLabels: Element;
+    ranks: MermaidRankLayout[];
+  }[] = [];
   for (const svgEl of svgs) {
     const svg = svgEl as SVGSVGElement;
     const root = svg.querySelector('g.root');
@@ -794,7 +837,10 @@ function stabilizeMermaidRenderedLayout(container: HTMLElement) {
 
     const ranks = collectNodeRanks(root as SVGGElement);
     if (ranks.length === 0) continue;
+    measured.push({ svg, edgePaths, edgeLabels, ranks });
+  }
 
+  for (const { svg, edgePaths, edgeLabels, ranks } of measured) {
     let previousBottom = Number.NEGATIVE_INFINITY;
     let cumulativeShift = 0;
     for (const rank of ranks) {
@@ -811,7 +857,8 @@ function stabilizeMermaidRenderedLayout(container: HTMLElement) {
 
     for (const rank of ranks) {
       for (const item of rank.items) {
-        item.el.setAttribute(
+        setAttr(
+          item.el,
           'transform',
           formatTranslateTransform({
             ...item.transform,
@@ -828,7 +875,8 @@ function stabilizeMermaidRenderedLayout(container: HTMLElement) {
       const transform = parseTranslateTransform(baseTransform);
       if (!transform) continue;
 
-      el.setAttribute(
+      setAttr(
+        el,
         'transform',
         formatTranslateTransform({
           ...transform,
@@ -842,7 +890,8 @@ function stabilizeMermaidRenderedLayout(container: HTMLElement) {
       const el = edgePathEl as SVGPathElement;
       const basePathData = rememberBaseAttribute(el, 'd', MERMAID_BASE_D_ATTR);
       if (!basePathData) continue;
-      el.setAttribute(
+      setAttr(
+        el,
         'd',
         transformPathY(basePathData, (y) => y + shiftAtY(y)),
       );
@@ -852,7 +901,8 @@ function stabilizeMermaidRenderedLayout(container: HTMLElement) {
       rememberBaseAttribute(svg, 'viewBox', MERMAID_BASE_VIEWBOX_ATTR),
     );
     if (baseViewBox) {
-      svg.setAttribute(
+      setAttr(
+        svg,
         'viewBox',
         `${baseViewBox.minX} ${baseViewBox.minY} ${baseViewBox.width} ${baseViewBox.height + cumulativeShift}`,
       );
@@ -862,19 +912,25 @@ function stabilizeMermaidRenderedLayout(container: HTMLElement) {
 
 export function stabilizeMermaidSvgSizing(container: HTMLElement) {
   const svgs = container.querySelectorAll('.mermaid-block .mermaid-svg svg');
+  const wrappers: HTMLElement[] = [];
   for (const svgEl of svgs) {
     const svg = svgEl as SVGSVGElement;
     const wrapper = svg.parentElement as HTMLElement | null;
     const viewBox = svg.viewBox?.baseVal;
     if (!wrapper || !viewBox || !viewBox.width || !viewBox.height) continue;
 
-    svg.style.width = '100%';
-    svg.style.maxWidth = `${viewBox.width}px`;
-    svg.style.minWidth = '0';
-    svg.style.height = 'auto';
-    svg.style.overflow = 'visible';
-    svg.setAttribute('preserveAspectRatio', 'xMidYMin meet');
-    wrapper.scrollLeft = 0;
+    setStyle(svg, 'width', '100%');
+    setPxStyle(svg, 'max-width', viewBox.width);
+    setStyle(svg, 'min-width', '0px');
+    setStyle(svg, 'height', 'auto');
+    setStyle(svg, 'overflow', 'visible');
+    setAttr(svg, 'preserveAspectRatio', 'xMidYMin meet');
+    wrappers.push(wrapper);
+  }
+  // After every style is written: reading or setting a scroll position needs
+  // an up-to-date layout.
+  for (const wrapper of wrappers) {
+    if (wrapper.scrollLeft !== 0) wrapper.scrollLeft = 0;
   }
 }
 
@@ -933,6 +989,12 @@ function buildArrowEndpointSegment(
 
 function stabilizeMermaidArrowEndpoints(container: HTMLElement) {
   const svgs = container.querySelectorAll('.mermaid-block .mermaid-svg svg');
+  const measured: {
+    root: Element;
+    nodes: Element;
+    edgeLabels: Element;
+    endpoints: { path: SVGPathElement; d: string }[];
+  }[] = [];
   for (const svgEl of svgs) {
     const root = svgEl.querySelector('g.root');
     const edgePaths = root?.querySelector(':scope > g.edgePaths');
@@ -940,15 +1002,11 @@ function stabilizeMermaidArrowEndpoints(container: HTMLElement) {
     const edgeLabels = root?.querySelector(':scope > g.edgeLabels');
     if (!root || !edgePaths || !nodes || !edgeLabels) continue;
 
-    root.querySelector(':scope > g.edgeEndpointOverlays')?.remove();
-
-    const overlayGroup = document.createElementNS('http://www.w3.org/2000/svg', 'g');
-    overlayGroup.setAttribute('class', 'edgeEndpointOverlays');
-    overlayGroup.setAttribute('pointer-events', 'none');
     const nodeGeometries = Array.from(nodes.querySelectorAll(':scope > g.node'))
       .map((node) => getNodeGeometry(node as SVGGElement))
       .filter((geometry): geometry is MermaidNodeGeometry => geometry != null);
 
+    const endpoints: { path: SVGPathElement; d: string }[] = [];
     const paths = edgePaths.querySelectorAll('path[marker-end]');
     for (const pathEl of paths) {
       const path = pathEl as SVGPathElement;
@@ -960,17 +1018,42 @@ function stabilizeMermaidArrowEndpoints(container: HTMLElement) {
         x: endPoint.x,
         y: endPoint.y,
       });
+      endpoints.push({ path, d: buildArrowEndpointSegment(path, targetGeometry, totalLength) });
+    }
+    measured.push({ root, nodes, edgeLabels, endpoints });
+  }
+
+  for (const { root, nodes, edgeLabels, endpoints } of measured) {
+    const overlayGroup = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+    overlayGroup.setAttribute('class', 'edgeEndpointOverlays');
+    overlayGroup.setAttribute('pointer-events', 'none');
+    for (const { path, d } of endpoints) {
       const overlayPath = path.cloneNode(false) as SVGPathElement;
       overlayPath.removeAttribute('id');
-      overlayPath.setAttribute('d', buildArrowEndpointSegment(path, targetGeometry, totalLength));
+      overlayPath.setAttribute('d', d);
       overlayPath.classList.add('mermaid-edge-endpoint-overlay');
       overlayPath.setAttribute('data-source-edge-id', path.id);
       overlayPath.setAttribute('style', 'stroke: transparent !important; fill: none !important;');
       overlayGroup.appendChild(overlayPath);
     }
 
+    // Built detached, so nothing is laid out until it goes in. Left alone
+    // when the one in place is the same and the groups are already in order.
+    const existing = root.querySelector(':scope > g.edgeEndpointOverlays');
+    const hasOverlay = overlayGroup.childNodes.length > 0;
+    const kids = root.children;
+    const n = kids.length;
+    const inPlace = hasOverlay
+      ? kids[n - 1] === edgeLabels &&
+        kids[n - 2] === existing &&
+        kids[n - 3] === nodes &&
+        existing.outerHTML === overlayGroup.outerHTML
+      : kids[n - 1] === edgeLabels && kids[n - 2] === nodes && !existing;
+    if (inPlace) continue;
+
+    existing?.remove();
     root.appendChild(nodes);
-    if (overlayGroup.childNodes.length > 0) {
+    if (hasOverlay) {
       root.appendChild(overlayGroup);
     }
     root.appendChild(edgeLabels);

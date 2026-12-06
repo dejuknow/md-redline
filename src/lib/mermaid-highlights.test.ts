@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   applyMermaidHighlightStyles,
   applyMermaidSvgTextHighlight,
@@ -12,6 +12,7 @@ import {
   parseTranslateTransform,
   parseViewBox,
   pointInPolygon,
+  scheduleMermaidLayoutStabilization,
   transformPathY,
 } from './mermaid-highlights';
 
@@ -651,5 +652,104 @@ describe('applyMermaidSvgTextHighlight', () => {
     applyMermaidSvgTextHighlight(textEl, theme, true, 0, 4, 'comment-a');
     const after = textEl.parentNode!.querySelectorAll('rect.mermaid-svg-text-highlight-bg');
     expect(after.length).toBe(4);
+  });
+});
+
+describe('scheduleMermaidLayoutStabilization', () => {
+  const proto = SVGElement.prototype as unknown as Record<string, unknown>;
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    delete proto.getBBox;
+    delete proto.getTotalLength;
+    delete proto.getPointAtLength;
+    document.body.innerHTML = '';
+  });
+
+  // A flowchart shaped the way Mermaid draws one, small enough to read: two
+  // nodes on different ranks and an arrow between them.
+  function flowchart(i: number) {
+    return `<div class="mermaid-block"><div class="mermaid-svg">
+      <svg data-i="${i}" viewBox="0 0 100 200"><g class="root">
+        <g class="edgePaths"><path id="e${i}" d="M50,20L50,120" marker-end="url(#none)"></path></g>
+        <g class="edgeLabels"><g class="edgeLabel" transform="translate(50, 70)"></g></g>
+        <g class="nodes">
+          <g class="node" transform="translate(50, 10)"><rect class="label-container" x="-20" y="-10" width="40" height="20"></rect></g>
+          <g class="node" transform="translate(50, 130)"><rect class="label-container" x="-20" y="-10" width="40" height="20"></rect></g>
+        </g>
+      </g></svg>
+    </div></div>`;
+  }
+
+  it('measures every diagram before writing to any, and writes nothing when nothing changed', () => {
+    const container = document.createElement('div');
+    container.innerHTML = [0, 1, 2, 3].map(flowchart).join('');
+    document.body.appendChild(container);
+
+    // jsdom has no SVG shape classes; a node's rect only has to pass as one.
+    for (const name of ['SVGPolygonElement', 'SVGRectElement', 'SVGCircleElement']) {
+      if (!(name in globalThis)) vi.stubGlobal(name, SVGElement);
+    }
+    if (!globalThis.CSS?.escape) vi.stubGlobal('CSS', { escape: (s: string) => s });
+    // jsdom has no layout. Each measurement and each write that moves
+    // something is logged against the diagram it touches.
+    const log: { op: 'read' | 'write'; svg: string }[] = [];
+    const svgOf = (el: Element) => el.closest('svg')?.getAttribute('data-i') ?? '?';
+    const read = (value: unknown) =>
+      function (this: Element) {
+        log.push({ op: 'read', svg: svgOf(this) });
+        return value;
+      };
+    proto.getBBox = read({ x: -20, y: -10, width: 40, height: 20 });
+    proto.getTotalLength = read(100);
+    proto.getPointAtLength = function (this: Element, d: number) {
+      log.push({ op: 'read', svg: svgOf(this) });
+      return { x: 50, y: 20 + d };
+    };
+    const setAttribute = Element.prototype.setAttribute;
+    vi.spyOn(Element.prototype, 'setAttribute').mockImplementation(function (
+      this: Element,
+      name: string,
+      value: string,
+    ) {
+      // Remembered base values are bookkeeping, not layout.
+      if (this.closest('svg') && !name.startsWith('data-')) {
+        log.push({ op: 'write', svg: svgOf(this) });
+      }
+      return setAttribute.call(this, name, value);
+    });
+    const appendChild = Node.prototype.appendChild;
+    vi.spyOn(Node.prototype, 'appendChild').mockImplementation(function <T extends Node>(
+      this: Node,
+      child: T,
+    ): T {
+      if (this instanceof Element && this.closest('svg')) {
+        log.push({ op: 'write', svg: svgOf(this) });
+      }
+      return appendChild.call(this, child) as T;
+    });
+
+    scheduleMermaidLayoutStabilization(container)();
+    const firstRun = log.splice(0);
+    // The runs after the first, which every rebuild schedules, find every
+    // value already in place. Writing them again made WebKit lay out every
+    // diagram again on each run.
+    scheduleMermaidLayoutStabilization(container)();
+    const secondRun = log.splice(0);
+
+    // A measurement right after a write is a fresh layout of the whole page.
+    // Measuring and writing one diagram at a time made one for every diagram
+    // after the first, in both the rank and the arrow passes (seven here).
+    // Batched, the only one left is where the rank pass ends and the arrow
+    // pass begins.
+    let relayouts = 0;
+    for (let k = 1; k < firstRun.length; k++) {
+      if (firstRun[k].op === 'read' && firstRun[k - 1].op === 'write') relayouts++;
+    }
+    expect(firstRun.some((e) => e.op === 'write')).toBe(true);
+    expect(new Set(firstRun.map((e) => e.svg))).toEqual(new Set(['0', '1', '2', '3']));
+    expect(relayouts).toBe(1);
+    expect(secondRun.filter((e) => e.op === 'write')).toEqual([]);
   });
 });
