@@ -15,6 +15,7 @@ interface Tab {
   filePath: string;
   error: string | null;
   errorKind?: 'access-denied' | 'generic' | null;
+  editMode?: boolean;
 }
 
 // A tab waiting on a folder permission is not a failed tab, so its marker is
@@ -42,6 +43,31 @@ function tabTitle(tab: Tab): string {
  * count is in the tooltip and, through the hidden text, the tab's accessible
  * name. Its ink is held to 3:1 on every tab surface by theme-contrast.test.
  */
+// A tab left in edit mode types into the file, and the Read | Edit control
+// only speaks for the active tab, so each tab carries its own mark, in the
+// colour of that control's Edit. Leads the name, so truncation and the
+// hover close button never hide it.
+function EditingMark() {
+  return (
+    <span data-tab-editing title="Editing" className="shrink-0 inline-flex text-primary-text">
+      <svg
+        className="w-3 h-3"
+        viewBox="0 0 16 16"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.75"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        <path d="M10.5 2.5l3 3-8 8H2.5v-3z" />
+        <path d="M8.5 4.5l3 3" />
+      </svg>
+      <span className="sr-only">Editing</span>
+    </span>
+  );
+}
+
 function ResolvedMark({ count }: { count: number }) {
   const label = `${count} resolved`;
   return (
@@ -677,6 +703,7 @@ export function TabBar({
                   {/* The name always takes its medium-weight width (an invisible
                       copy drawn by ::after), so a tab is the same size active
                       or not. */}
+                  {tab.editMode && <EditingMark />}
                   <span
                     data-label={fileName}
                     className="min-w-0 flex flex-col after:content-[attr(data-label)] after:h-0 after:overflow-hidden after:invisible after:font-medium after:whitespace-nowrap"
@@ -845,6 +872,7 @@ export function TabBar({
                         <span
                           className={`w-1.5 h-1.5 rounded-full shrink-0 ${isActive ? 'bg-primary' : 'bg-transparent'}`}
                         />
+                        {tab.editMode && <EditingMark />}
                         <span
                           className={`text-xs truncate flex-1 ${isActive ? 'text-content font-medium' : 'text-content'}`}
                         >
