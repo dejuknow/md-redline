@@ -51,6 +51,8 @@ interface TableCellsHandle {
   reopen: (row: number, col: number) => void;
   /** Bring the grid's comment highlights up to date with the source. */
   paint: () => void;
+  /** Drop an untouched added row and align an edited table, now. */
+  settle: () => void;
 }
 const handles = new WeakMap<HTMLElement, TableCellsHandle>();
 
@@ -137,7 +139,9 @@ export function cellEditableInPlace(raw: string): boolean {
 }
 
 /** Rows of cell text from a table's source, header first, delimiter row
- *  skipped. Cells split on unescaped pipes, as GFM does. */
+ *  skipped. Cells split on unescaped pipes, as GFM does, except a pipe in a
+ *  review comment's marker, which the renderer keeps inside its cell (as
+ *  tableAt does). */
 export function parseTableSource(source: string): string[][] {
   return source
     .split('\n')
@@ -146,7 +150,17 @@ export function parseTableSource(source: string): string[][] {
       let l = line.trim();
       if (l.startsWith('|')) l = l.slice(1);
       if (l.endsWith('|') && !l.endsWith('\\|')) l = l.slice(0, -1);
-      return l.split(/(?<!\\)\|/).map((c) => c.trim());
+      const markers = markerRanges(l);
+      const cells: string[] = [];
+      let start = 0;
+      for (let i = 0; i < l.length; i++) {
+        if (l[i] !== '|' || l[i - 1] === '\\') continue;
+        if (markers.some((m) => i > m.from && i < m.to)) continue;
+        cells.push(l.slice(start, i).trim());
+        start = i + 1;
+      }
+      cells.push(l.slice(start).trim());
+      return cells;
     });
 }
 
@@ -481,6 +495,8 @@ export function installTableCells(
     const t = tableAt(state, pos);
     if (!t) return;
     const anchors = commentAnchorsIn(state, t.from, t.to);
+    // Nothing anchored here and nothing painted before: no cell to visit.
+    if (anchors.length === 0 && !dom.querySelector(`mark[${GRID_MARK}]`)) return;
     t.rows.forEach((cells, r) => {
       cells.forEach((_, c) => {
         const el = cellAt(dom, r, c);
@@ -508,7 +524,10 @@ export function installTableCells(
           // source by a padding space); the marks are laid over it again.
           const sel = selectionOffsets(el);
           el.textContent = text;
-          for (const h of here) wrapOffsets(el, h.a, h.b, h.id, h.className);
+          // Spaces typed at the start are not in the source yet (the cell's
+          // padding takes them), so the offsets shift past them.
+          const lead = text.length - text.trimStart().length;
+          for (const h of here) wrapOffsets(el, h.a + lead, h.b + lead, h.id, h.className);
           el.dataset[PAINTED] = `${key}#${text}`;
           if (sel) selectOffsets(el, sel[0], sel[1]);
           return;
@@ -534,6 +553,10 @@ export function installTableCells(
   };
 
   const open = (row: number, col: number, caret: Caret): boolean => {
+    // With a find query active the table shows its source wherever the
+    // selection lands (blockWidgets' shouldRevealTable), which would take
+    // the field away as soon as it opened; the caller opens the source.
+    if (view.state.facet(searchConfig).query !== '') return false;
     const cell = cellAt(dom, row, col);
     const raw = rawCell(row, col);
     if (!cell || raw === null || !cellEditableInPlace(raw)) return false;
@@ -559,8 +582,16 @@ export function installTableCells(
     const t = tableAt(view.state, tablePos());
     if (!t) return;
     const len = view.state.doc.length;
-    const anchor = where === 'before' ? Math.max(0, t.from - 1) : Math.min(len, t.to + 1);
-    view.dispatch({ selection: { anchor }, scrollIntoView: true });
+    // A table that starts or ends the file has no line outside it to put the
+    // caret on (a caret on its edge would open its source), so one is added.
+    if (where === 'before' && t.from === 0) {
+      view.dispatch({ changes: { from: 0, insert: '\n' }, selection: { anchor: 0 } });
+    } else if (where === 'after' && t.to >= len) {
+      view.dispatch({ changes: { from: len, insert: '\n' }, selection: { anchor: len + 1 } });
+    } else {
+      const anchor = where === 'before' ? t.from - 1 : t.to + 1;
+      view.dispatch({ selection: { anchor }, scrollIntoView: true });
+    }
     view.focus();
   };
 
@@ -571,20 +602,29 @@ export function installTableCells(
    * menu hands focus to the editor before the grid takes it back; a cell
    * open again by then means the reader never left.
    */
-  const finishTable = () => {
+  const settle = () => {
     const pending = dom.dataset.pendingRow;
     const dirty = dom.dataset.cellDirty !== undefined;
     if (pending === undefined && !dirty) return;
+    delete dom.dataset.pendingRow;
+    delete dom.dataset.cellDirty;
+    let pos: number;
+    try {
+      pos = tablePos();
+    } catch {
+      return;
+    }
+    const t = tableAt(view.state, pos);
+    if (!t) return;
+    const p = pending === undefined ? -1 : Number(pending);
+    const drop = p > 0 && p === t.rows.length - 1 && t.rows[p].every((c) => c === '');
+    rewriteTableAt(view, pos, drop ? (rs) => rs.splice(p, 1) : undefined);
+  };
+  const finishTable = () => {
+    if (dom.dataset.pendingRow === undefined && dom.dataset.cellDirty === undefined) return;
     setTimeout(() => {
       if (!dom.isConnected || dom.querySelector(`[${EDITING}]`)) return;
-      delete dom.dataset.pendingRow;
-      delete dom.dataset.cellDirty;
-      const pos = tablePos();
-      const t = tableAt(view.state, pos);
-      if (!t) return;
-      const p = pending === undefined ? -1 : Number(pending);
-      const drop = p > 0 && p === t.rows.length - 1 && t.rows[p].every((c) => c === '');
-      rewriteTableAt(view, pos, drop ? (rs) => rs.splice(p, 1) : undefined);
+      settle();
     }, 50);
   };
 
@@ -651,7 +691,7 @@ export function installTableCells(
     if (at && open(at.row, at.col, 'end')) return;
     open(row, col, 'end');
   };
-  handles.set(dom, { open, reopen, paint });
+  handles.set(dom, { open, reopen, paint, settle });
   // Painted once the widget is in the document and its position is known.
   queueMicrotask(paint);
 
@@ -762,6 +802,9 @@ export function installTableCells(
    * caret into the table), so the drag's range is set by hand.
    */
   const press = (cell: HTMLElement, e: MouseEvent): boolean => {
+    // With a find query active the click opens the table's source instead
+    // (see open), which the caller does when this returns false.
+    if (view.state.facet(searchConfig).query !== '') return false;
     const { row, col } = position(cell);
     const raw = rawCell(row, col);
     if (raw === null || !cellEditableInPlace(raw)) return false;
@@ -864,6 +907,17 @@ export const tableHighlights = ViewPlugin.fromClass(
     }
   },
 );
+
+/**
+ * Settle every grid now, before the view goes (a switch to Read unmounts
+ * the editor before finishTable's timer would run), so a row added and
+ * never typed in does not reach the file.
+ */
+export function flushTableGrids(view: EditorView): void {
+  for (const d of view.contentDOM.querySelectorAll<HTMLElement>('.cm-md-block-table')) {
+    handles.get(d)?.settle();
+  }
+}
 
 /** The rendered grid of the table starting on the line at `lineStart`. */
 function gridAt(view: EditorView, lineStart: number): TableCellsHandle | null {

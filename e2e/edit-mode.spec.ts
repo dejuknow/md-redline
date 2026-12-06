@@ -415,6 +415,20 @@ test('an empty row added with Enter is dropped when the table is left', async ({
   await expect.poll(() => schemaTableLines().length).toBe(7);
 });
 
+test('a row added with Tab and never typed in is not saved by a switch to Read', async ({
+  page,
+}) => {
+  await openFixture(page);
+  await pencil(page).click();
+  const before = schemaTableLines();
+  await openSchemaCell(page, 'Pending magic link tokens');
+  await page.keyboard.press('Tab');
+  await expect.poll(() => schemaTableLines().length).toBe(before.length + 1);
+  await page.keyboard.press('ControlOrMeta+Shift+E');
+  await expect(editor(page)).toHaveCount(0);
+  await expect.poll(() => schemaTableLines().length).toBe(before.length);
+});
+
 test('arrowing down onto a table opens its first cell instead of skipping it', async ({ page }) => {
   await openFixture(page);
   await pencil(page).click();

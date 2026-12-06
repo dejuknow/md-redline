@@ -75,6 +75,16 @@ describe('parseTableSource', () => {
   });
 });
 
+describe('parseTableSource with a comment', () => {
+  it('keeps a marker whole when its text holds a pipe', () => {
+    const marker = '<!-- @comment{"id":"x","text":"a | b"} -->';
+    expect(parseTableSource(`| A | B |\n|---|---|\n| a | ${marker}b |`)[1]).toEqual([
+      'a',
+      `${marker}b`,
+    ]);
+  });
+});
+
 describe('markerText', () => {
   it('escapes pipes, so a marker in a table row cannot split its cell', () => {
     const text = markerText({ id: 'c1', contextBefore: '| a | b' });

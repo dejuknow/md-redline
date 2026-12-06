@@ -41,6 +41,7 @@ import {
 import { blockWidgets, blockWidgetsField, richContext, type RichContext } from './blockWidgets';
 import { flushTableFormat, tableAutoFormat, tableKeymap } from './tableCommands';
 import {
+  flushTableGrids,
   tableCellRedirect,
   tableCommentClick,
   tableGridKeymap,
@@ -909,6 +910,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
       lineHandleRef.current = null;
       // An edited table is aligned before the view goes: the change reaches
       // onChange and the save that follows the switch to the reading view.
+      flushTableGrids(view);
       flushTableFormat(view);
       view.destroy();
       viewRef.current = null;
