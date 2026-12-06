@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect } from 'vitest';
 import { EditorState } from '@codemirror/state';
+import { history, undo } from '@codemirror/commands';
 import { EditorView } from '@codemirror/view';
 import { commentLayer, markerRanges, commentAnchorRanges, anchorRange } from './comments';
 import { externalSync } from './sync';
@@ -59,9 +60,8 @@ describe('marker change filter', () => {
   it('refuses deleting exactly the marker', () => {
     expect(apply(state(), m.from, m.to)).toBe(DOC);
   });
-  it('allows a deletion that extends past the marker', () => {
-    const out = apply(state(), m.from - 1, m.to);
-    expect(out).not.toContain('@comment');
+  it('takes the text of a deletion that extends past the marker, but keeps the comment', () => {
+    expect(apply(state(), m.from - 1, m.to)).toBe(DOC.slice(0, m.from - 1) + DOC.slice(m.from));
   });
   it('allows typing right after the marker', () => {
     const out = apply(state(), m.to, m.to, 'X');
@@ -78,9 +78,10 @@ describe('marker change filter', () => {
   it('refuses a partial overlap that starts before the marker and ends inside it', () => {
     expect(apply(state(), m.from - 10, m.from + 15)).toBe(DOC);
   });
-  it('allows a deletion that extends past the marker on both sides', () => {
-    const out = apply(state(), m.from - 1, m.to + 1);
-    expect(out).not.toContain('@comment');
+  it('keeps the comment through a deletion that extends past it on both sides', () => {
+    expect(apply(state(), m.from - 1, m.to + 1)).toBe(
+      DOC.slice(0, m.from - 1) + MARKER + DOC.slice(m.to + 1),
+    );
   });
 });
 
@@ -97,12 +98,10 @@ describe('marker change filter with multiple markers', () => {
   it('refuses a partial overlap on the second marker, leaving the first alone', () => {
     expect(applyChange(m2.from - 10, m2.from + 15)).toBe(doc);
   });
-  it('allows a full-coverage deletion of the second marker, leaving the first alone', () => {
+  it('keeps the second comment through a full-coverage deletion, leaving the first alone', () => {
     // The second marker ends the document, so the deletion reaches past it
     // on the left only.
-    const out = applyChange(m2.from - 1, m2.to);
-    expect(out).toContain(MARKER);
-    expect(out).not.toContain('"id":"c2"');
+    expect(applyChange(m2.from - 1, m2.to)).toBe(doc.slice(0, m2.from - 1) + MARKER2);
   });
   it('allows an edit in the gap between two markers', () => {
     const out = applyChange(m1.to, m1.to, 'X');
@@ -167,5 +166,83 @@ describe('anchorSync', () => {
       annotations: externalSync.of(true),
     }).state;
     expect(next.doc.toString()).toContain('"anchor":"used once"');
+  });
+});
+
+describe('an edit keeps its comments', () => {
+  const MARKER2 =
+    '<!-- @comment{"id":"c2","anchor":"Next","text":"t2","author":"A","timestamp":"2026-01-01T00:00:00.000Z"} -->';
+  const m = markerRanges(DOC)[0];
+  const ids = (text: string) =>
+    markerRanges(text).map((r) => JSON.parse(text.slice(r.from + 13, r.to - 4)).id);
+
+  it('puts the marker back before the text that replaced it', () => {
+    const s = state().update({ changes: { from: m.from - 5, to: m.to + 10, insert: 'new' } }).state;
+    expect(s.doc.toString()).toBe(DOC.slice(0, m.from - 5) + MARKER + 'new' + DOC.slice(m.to + 10));
+  });
+
+  it('undoes the edit and the kept marker in one step', () => {
+    const s0 = EditorState.create({ doc: DOC, extensions: [commentLayer(), history()] });
+    const view = new EditorView({ state: s0 });
+    view.dispatch({ changes: { from: m.from - 5, to: m.to + 10, insert: 'new' } });
+    undo(view);
+    expect(view.state.doc.toString()).toBe(DOC);
+    view.destroy();
+  });
+
+  it('keeps every comment a change covers, in document order', () => {
+    const doc = `a ${MARKER}b ${MARKER2}c`;
+    const out = state(doc).update({ changes: { from: 0, to: doc.length, insert: 'x' } }).state;
+    expect(out.doc.toString()).toBe(MARKER + MARKER2 + 'x');
+  });
+
+  it('writes nothing back when the change carries the marker itself', () => {
+    // A table command rewrites the whole table with its markers in it.
+    const doc = `| a ${MARKER}b |`;
+    const insert = `| a  ${MARKER}b  |`;
+    const out = state(doc).update({ changes: { from: 0, to: doc.length, insert } }).state;
+    expect(out.doc.toString()).toBe(insert);
+  });
+
+  it('moves a comment when its cut text is pasted', () => {
+    const doc = `one ${MARKER}two three`;
+    const at = doc.indexOf('two') + 3;
+    const clip = doc.slice(3, at);
+    let s = state(doc).update({ changes: { from: 3, to: at }, userEvent: 'delete.cut' }).state;
+    expect(s.doc.toString()).toBe(`one${MARKER} three`);
+    const end = s.doc.length;
+    s = s.update({ changes: { from: end, insert: clip }, userEvent: 'input.paste' }).state;
+    expect(s.doc.toString()).toBe(`one three ${MARKER}two`);
+    // A second paste of the same text is a copy.
+    const again = s.update({ changes: { from: 0, insert: clip }, userEvent: 'input.paste' }).state;
+    expect(ids(again.doc.toString())).toEqual(['c1']);
+    expect(again.doc.toString()).toBe(` twoone three ${MARKER}two`);
+  });
+
+  it('drops the marker from a paste of copied text, so a comment is never duplicated', () => {
+    const doc = `one ${MARKER}two`;
+    const s = state(doc).update({
+      changes: { from: doc.length, insert: ` ${MARKER}two` },
+      userEvent: 'input.paste',
+    }).state;
+    expect(s.doc.toString()).toBe(`${doc} two`);
+  });
+
+  it('draws a rewritten comment on the text that replaced its words, and leaves its marker alone', () => {
+    const doc = `one\n\n${MARKER}fresh words here`;
+    const span = commentAnchorRanges(doc).get('c1')!;
+    expect(span).toBeDefined();
+    expect(doc.slice(span.from, span.to)).toContain('fresh');
+    const at = doc.indexOf('words');
+    const out = state(doc).update({ changes: { from: at, insert: 'new ' } }).state;
+    expect(out.doc.toString()).toBe(`one\n\n${MARKER}fresh new words here`);
+  });
+
+  it('lets a host sync remove a comment', () => {
+    const s = state().update({
+      changes: { from: m.from - 1, to: m.to },
+      annotations: externalSync.of(true),
+    }).state;
+    expect(s.doc.toString()).not.toContain('@comment');
   });
 });

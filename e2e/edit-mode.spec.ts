@@ -586,6 +586,49 @@ test('a cell holding a comment edits in place and the comment stays on its words
   ).toBeVisible();
 });
 
+test('typing over a cell holding a comment keeps the comment', async ({ page }) => {
+  await openFixture(page);
+  await pencil(page).click();
+  const table = await commentOnTableWords(page, 'hashed password', 'Which algorithm?');
+  await table.locator('td', { hasText: 'Core user records' }).click();
+  const open = table.locator('[data-cell-editing]');
+  await expect(open).toBeFocused();
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.type('Accounts');
+  await page.keyboard.press('Escape');
+  // The marker is put back before the text that replaced its words.
+  await expect
+    .poll(() => schemaTableLines().find((l) => l.includes('Which algorithm?')) ?? '')
+    .toMatch(/^\| `users` +\| <!-- @comment.*-->Accounts +\|$/);
+  await expect(page.locator('.group.rounded-lg', { hasText: 'Which algorithm?' })).toBeVisible();
+});
+
+test('typing over a sentence holding a comment keeps the comment', async ({ page }) => {
+  await openFixture(page);
+  await pencil(page).click();
+  await page.locator('button[title="Document outline"]').click();
+  await page.locator('[data-toc-panel] button[title="US-003: Magic Link Authentication"]').click();
+  await editor(page)
+    .locator('.cm-line', { hasText: 'Clicking the link authenticates the user' })
+    .click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Shift+ArrowDown');
+  await page.keyboard.press('Shift+End');
+  await page.keyboard.type(' and signs them in.');
+  await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toContain('and signs them in.');
+  const saved = readFileSync(FIXTURE, 'utf-8');
+  expect(saved).not.toContain('- Each link can only be used once');
+  expect(saved.match(/"id":"demo-comment-2"/g) ?? []).toHaveLength(1);
+  // Its words are gone; the marker kept its place, so the comment follows
+  // it to the text that replaced them, drawn and badged for a look.
+  await expect(
+    editor(page).locator('mark[data-comment-ids]', { hasText: 'and signs them in.' }),
+  ).toBeVisible();
+  const card = page.locator('.group.rounded-lg', { hasText: 'requests a second magic link' });
+  await expect(card).toBeVisible();
+  await expect(card.getByText('Re-anchored')).toBeVisible();
+});
+
 test('a right-click on a bare word opens the app menu in both views', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   await openFixture(page);

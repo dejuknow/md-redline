@@ -2940,7 +2940,6 @@ export function detectMissingAnchors(
   options: DetectMissingAnchorsOptions = {},
 ): Set<string> {
   const missing = new Set<string>();
-  if (!cleanMarkdown) return missing;
   const { plain } = stripInlineFormatting(cleanMarkdown);
   const mermaidText = extractMermaidText(cleanMarkdown);
   for (const c of comments) {

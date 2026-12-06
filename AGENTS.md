@@ -3865,7 +3865,9 @@ an empty last body row removes it and leaves the table; ArrowUp / ArrowDown
 move by row and leave the table at its edges; ArrowLeft / ArrowRight cross
 to the neighbouring cell at the text's edge; Escape leaves the table below
 it (a table that starts or ends the file gets a line added to land on);
-`Cmd+Z` / `Cmd+Shift+Z` undo and redo through the editor; keys an input
+`Cmd+Z` / `Cmd+Shift+Z` undo and redo through the editor; `Cmd+A` selects
+the cell's text (left to the editor, it selected a stretch of the document
+around the table); keys an input
 method is composing with are left to it. Moving onto a cell the grid cannot
 hold (HTML in it, or missing from a short row) puts the caret in that
 cell's source instead. Rows Tab or Enter added that are still empty when
@@ -4069,8 +4071,19 @@ checkbox are atomic widgets; Backspace right after one removes it whole, and
 the checkbox toggles on click.
 `<!-- @comment -->` markers are hidden, atomic ranges a change filter
 protects: a Backspace or Delete that would just nibble a marker's edge does
-nothing, and only a deletion that extends past the marker on at least one
-side removes it, whole. A comment follows the text it is on: when a user
+nothing, and a change can only cover a marker whole, reaching past it on at
+least one side. An edit never takes a comment with it: when a change covers
+a marker (typing over a sentence, replacing a cell, deleting a paragraph), a
+transaction filter (`keepComments`) puts the marker back where the change
+starts, in the same transaction, so one Undo restores both. The comment then
+loses its words as it does when only they are deleted: recovery re-anchors it
+to what replaced them (the card's `Re-anchored` badge), or it goes to the
+orphan stack, and the reader decides what to do with it. Markers are matched
+by id, so a table command that rewrites the whole table with its markers in
+it is not a loss. Copying text copies its markers: a paste of cut text moves
+the comment (the marker the cut kept behind goes, once), and any other paste
+drops its copy of a marker whose id the document already holds. Deleting a
+comment from its card is a host sync and is not kept. A comment follows the text it is on: when a user
 edit lands inside an anchored range, a transaction filter (`anchorSync`)
 appends a rewrite of that comment's marker to the same transaction, with the
 anchor's new visible text and fresh forty-character contexts, so the parser
@@ -4079,7 +4092,10 @@ detaching or being recovered. The rewrite carries the `anchorRewrite`
 annotation, which the change filter lets through; it is otherwise a normal
 change, saved and undone together with the edit. Insertions exactly at an
 anchor's edge stay outside it, and an anchor deleted entirely is left to the
-parser's recovery. Each comment's anchor text paints as
+parser's recovery. A recovered comment is drawn on its recovered text, as in
+the reading view, and `anchorSync` leaves its marker alone, so the stored
+anchor stays the original until the reader keeps the new text from the card.
+Each comment's anchor text paints as
 `mark.comment-highlight[data-comment-ids]`, the same class and attribute the
 rendered view uses, with `comment-highlight-active` / `comment-highlight-sent`
 added for the active and already-handed-off states. A table, a Mermaid
@@ -4137,8 +4153,9 @@ Architecture, all under `src/editor/`:
 - `LiveEditor.tsx`: hosts the CodeMirror 6 `EditorView`, wires every
   extension below together, and exposes `LiveEditorHandle` (anchor positions
   for the rail, heading queries, scroll-to helpers) to `App.tsx`.
-- `comments.ts`: hides comment markers as atomic ranges, paints anchors, and
-  the change filter that protects a marker from a single-character nibble.
+- `comments.ts`: hides comment markers as atomic ranges, paints anchors, the
+  change filter that protects a marker from a single-character nibble,
+  `anchorSync`, and `keepComments`, which keeps a marker an edit covers.
 - `richMarkdown.ts`: reveals syntax on the cursor's line only and assigns
   per-construct line classes (`cm-md-h1`, `cm-md-quote`, `cm-md-source`, ...)
   plus the spacing classes that depend on a line's neighbours (`cm-md-gap-h2`

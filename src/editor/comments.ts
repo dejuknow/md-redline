@@ -1,7 +1,15 @@
-import { Annotation, EditorState, Facet, StateField, type Extension } from '@codemirror/state';
+import {
+  Annotation,
+  EditorState,
+  Facet,
+  StateEffect,
+  StateField,
+  type Extension,
+} from '@codemirror/state';
 import { Decoration, type DecorationSet, EditorView } from '@codemirror/view';
 import { createCommentMarkerRegex, parseComments } from '../lib/comment-parser';
 import { externalSync } from './sync';
+import { displayAnchor } from '../types';
 
 export const activeCommentFacet = Facet.define<string | null, string | null>({
   combine: (v) => v[0] ?? null,
@@ -40,18 +48,27 @@ function locateAnchor(clean: string, anchor: string, hint: number): number | nul
   return after - hint <= hint - before ? after : before;
 }
 
-/** Raw-document span of each comment's anchor text, keyed by comment id. */
+/** Raw-document span of each comment's anchor text, keyed by comment id.
+ *  A comment whose words were rewritten is drawn on the text recovery found
+ *  in their place, as the reading view draws it. */
 export function commentAnchorRanges(text: string): Map<string, Span> {
+  return locateAnchors(text).anchors;
+}
+
+function locateAnchors(text: string): { anchors: Map<string, Span>; recovered: Set<string> } {
   const { comments, cleanMarkdown, cleanToRawOffset } = parseComments(text);
   const out = new Map<string, Span>();
+  const recovered = new Set<string>();
   for (const c of comments) {
-    const at = locateAnchor(cleanMarkdown, c.anchor, c.cleanOffset ?? 0);
+    if (c.recoveredAnchor) recovered.add(c.id);
+    const anchor = displayAnchor(c);
+    const at = locateAnchor(cleanMarkdown, anchor, c.cleanOffset ?? 0);
     if (at == null) continue;
     const from = cleanToRawOffset(at);
-    const to = cleanToRawOffset(at + c.anchor.length);
+    const to = cleanToRawOffset(at + anchor.length);
     if (to > from) out.set(c.id, { from, to });
   }
-  return out;
+  return { anchors: out, recovered };
 }
 
 /** Clean-markdown offset for a raw position: the raw offset minus every
@@ -73,6 +90,9 @@ export function anchorRange(text: string, id: string): Span | null {
 interface Layer {
   markers: Span[];
   anchors: Map<string, Span>;
+  /** Comments drawn on the text recovery found for them. Their stored
+   *  anchor is the original one until the reader keeps the new text. */
+  recovered: Set<string>;
   markerDecos: DecorationSet;
   anchorDecos: DecorationSet;
 }
@@ -101,13 +121,14 @@ function buildAnchorDecos(
 function build(state: EditorState, prev?: Layer, docChanged = true): Layer {
   let markers: Span[];
   let anchors: Map<string, Span>;
+  let recovered: Set<string>;
   let markerDecos: DecorationSet;
   // A facet-only rebuild (active/sent id changed) only needs anchorDecos
   // below, so the whole-document toString() and its two scans are skipped.
   if (docChanged || !prev) {
     const text = state.doc.toString();
     markers = markerRanges(text);
-    anchors = commentAnchorRanges(text);
+    ({ anchors, recovered } = locateAnchors(text));
     // A marker that owns its whole line (the parser's placement for a bullet
     // or a fence) would otherwise draw as an empty line the rendered view
     // never shows; the line class lets the stylesheet collapse it.
@@ -122,11 +143,13 @@ function build(state: EditorState, prev?: Layer, docChanged = true): Layer {
   } else {
     markers = prev.markers;
     anchors = prev.anchors;
+    recovered = prev.recovered;
     markerDecos = prev.markerDecos;
   }
   return {
     markers,
     anchors,
+    recovered,
     markerDecos,
     anchorDecos: buildAnchorDecos(
       anchors,
@@ -245,6 +268,9 @@ const anchorSync = EditorState.transactionFilter.of((tr) => {
   if (!layer || layer.anchors.size === 0) return tr;
   const touched: Array<[string, Span]> = [];
   for (const [id, span] of layer.anchors) {
+    // An edit to recovered text leaves the stored anchor alone, so the card
+    // still says what the comment was on and still offers to keep the new text.
+    if (layer.recovered.has(id)) continue;
     let hit = false;
     tr.changes.iterChangedRanges((fromA, toA) => {
       if (fromA <= span.to && toA >= span.from) hit = true;
@@ -308,6 +334,101 @@ export function commentAnchorsIn(
   return out;
 }
 
+/** The ids of the comments the last cut kept behind, so pasting the cut
+ *  text moves them instead of copying them. */
+const setCutIds = StateEffect.define<ReadonlySet<string>>();
+const cutIdsField = StateField.define<ReadonlySet<string>>({
+  create: () => new Set(),
+  update(value, tr) {
+    for (const e of tr.effects) if (e.is(setCutIds)) return e.value;
+    return value;
+  },
+});
+
+function markerId(text: string, m: Span): string | null {
+  const id = markerData(text, m)?.id;
+  return typeof id === 'string' ? id : null;
+}
+
+/**
+ * An edit never takes a comment with it. A change that covers a marker
+ * (typing over a sentence, replacing a cell, deleting a paragraph) would
+ * drop the marker and the whole thread in it; instead the marker is put back
+ * where the change starts, in the same transaction, so one Undo restores
+ * both. The comment then loses its text the way it does when only its words
+ * are deleted: position recovery re-anchors it to what replaced them, or it
+ * goes to the orphan stack, where the reader decides what to do with it.
+ *
+ * Markers are matched by id, not by range: a table command rewrites the
+ * whole table and writes its markers back, and those are not lost.
+ *
+ * Copying text copies its markers, so pasting could put a second marker
+ * with an id the document already holds. A paste of text that was cut moves
+ * the comment (the marker the cut kept behind goes); any other paste drops
+ * its copy, so a comment is never duplicated. Deleting a comment from its
+ * card is a host sync and is left alone.
+ */
+const keepComments = EditorState.transactionFilter.of((tr) => {
+  if (!tr.docChanged || tr.annotation(externalSync)) return tr;
+  const old = tr.startState.field(layerField, false)?.markers ?? [];
+  const covered: Span[] = [];
+  tr.changes.iterChangedRanges((fromA, toA) => {
+    for (let i = firstMarkerAfter(old, fromA); i < old.length && old[i].from < toA; i++) {
+      if (old[i].from >= fromA && old[i].to <= toA) covered.push(old[i]);
+    }
+  });
+  const inserted: Span[] = [];
+  tr.changes.iterChanges((_fa, _ta, fromB, toB, text) => {
+    if (text.toString().includes(MARKER_HEAD)) inserted.push({ from: fromB, to: toB });
+  });
+  if (covered.length === 0 && inserted.length === 0) return tr;
+
+  const oldText = tr.startState.doc.toString();
+  const newText = tr.newDoc.toString();
+  const now = new Map<string, Span[]>();
+  for (const m of markerRanges(newText)) {
+    const id = markerId(newText, m);
+    if (id !== null) now.set(id, [...(now.get(id) ?? []), m]);
+  }
+  const changes: { from: number; to: number; insert: string }[] = [];
+
+  // Put back what the change took, at the change's start, in source order.
+  const lost: string[] = [];
+  const restore = new Map<number, string>();
+  for (const m of covered) {
+    const id = markerId(oldText, m);
+    if (id === null || now.has(id)) continue;
+    lost.push(id);
+    const at = tr.changes.mapPos(m.from, -1);
+    restore.set(at, (restore.get(at) ?? '') + oldText.slice(m.from, m.to));
+  }
+  for (const [at, insert] of restore) changes.push({ from: at, to: at, insert });
+
+  // A pasted marker whose id the document already holds.
+  // A cut comment moves once; a second paste of the same text is a copy.
+  const cut = tr.startState.field(cutIdsField, false) ?? new Set<string>();
+  const moved = new Set<string>();
+  const isNew = (m: Span) => inserted.some((r) => m.from >= r.from && m.to <= r.to);
+  for (const [id, spans] of now) {
+    if (spans.length < 2) continue;
+    const fresh = spans.filter(isNew);
+    const before = spans.filter((m) => !isNew(m));
+    if (fresh.length === 0 || before.length === 0) continue;
+    if (cut.has(id) && fresh.length === 1) moved.add(id);
+    for (const m of moved.has(id) ? before : fresh) {
+      changes.push({ from: m.from, to: m.to, insert: '' });
+    }
+  }
+
+  const effects = tr.isUserEvent('delete.cut')
+    ? [setCutIds.of(new Set(lost))]
+    : moved.size > 0
+      ? [setCutIds.of(new Set([...cut].filter((id) => !moved.has(id))))]
+      : [];
+  if (changes.length === 0 && effects.length === 0) return tr;
+  return [tr, { changes, effects, sequential: true }];
+});
+
 export function commentLayer(): Extension {
-  return [layerField, markerFilter, anchorSync];
+  return [layerField, markerFilter, anchorSync, cutIdsField, keepComments];
 }
