@@ -264,7 +264,13 @@ export function CommentForm({
   // the same reason as the quick-comment effect below: onLock commits, and a
   // pending selection must stay collapsed and adjustable until the user says
   // otherwise.
-  useEffect(() => {
+  //
+  // A layout effect, so the form opens in the same commit as the key press and
+  // takes focus before the next key arrives. From a passive effect the expand
+  // could land a render later, and keys typed right after Cmd+Enter went to
+  // the page and were lost. A click on the pill opens the form directly and
+  // never had that gap.
+  useLayoutEffect(() => {
     if (autoExpand && !isExpanded && !isPending && placeable) {
       onLock();
       setIsExpanded(true);
