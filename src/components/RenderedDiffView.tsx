@@ -365,10 +365,12 @@ export const RenderedDiffView = forwardRef<RenderedDiffViewHandle, Props>(functi
   }, [chunkCount]);
 
   // Manage innerHTML directly so React's reconciliation never touches it.
+  // hasChanges is a dependency because leaving the empty state mounts a new
+  // element that needs the HTML even if it did not change.
   useLayoutEffect(() => {
     if (!containerRef.current) return;
     containerRef.current.innerHTML = html;
-  }, [html]);
+  }, [html, hasChanges]);
 
   /** Find the scrollable container (descendant or ancestor). */
   const getScrollParent = useCallback((): Element | null => {
@@ -428,9 +430,16 @@ export const RenderedDiffView = forwardRef<RenderedDiffViewHandle, Props>(functi
 
   useImperativeHandle(ref, () => ({ next, prev }), [next, prev]);
 
+  // The two branches carry different keys so React replaces the element
+  // rather than reusing it. The diff's element holds HTML written outside
+  // React, which a reused node would keep under the empty state's classes:
+  // Mark reviewed left the whole document there, unstyled and centered.
   if (!hasChanges) {
     return (
-      <div className="flex flex-col items-center justify-center py-16 text-content-muted">
+      <div
+        key="empty"
+        className="flex flex-col items-center justify-center py-16 text-content-muted"
+      >
         <svg
           className="w-12 h-12 mb-3 text-content-faint"
           fill="none"
@@ -469,6 +478,7 @@ export const RenderedDiffView = forwardRef<RenderedDiffViewHandle, Props>(functi
 
   return (
     <div
+      key="diff"
       ref={containerRef}
       // The code copy button skips blocks in here: their text mixes both sides.
       data-diff-view
