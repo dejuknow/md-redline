@@ -1,3 +1,5 @@
+import { pendingSelectionRanges, visibleRects } from './selection-mark';
+
 const ANCHOR_SELECTOR = '[data-comment-ids], [data-draft-ids]';
 const COMPOSER_SELECTOR = '[data-composer-anchor]';
 
@@ -83,10 +85,12 @@ export function measureAnchorPositionsWithin(scope: HTMLElement): Map<string, An
 }
 
 /**
- * Page-relative start of the pending selection's painted marks (the composer's
- * anchor: the topmost mark's top and that line's leftmost left), or undefined
- * when none is painted. Kept apart from the comment map on purpose: comment
- * ids are arbitrary strings.
+ * Page-relative start of the pending selection as painted (the composer's
+ * anchor: the topmost line's top and that line's leftmost left), or undefined
+ * when none is painted. The selection is painted as highlight ranges, or as
+ * marks where the browser cannot paint highlights; a diagram label carries
+ * the composer-anchor attribute either way. Kept apart from the comment map
+ * on purpose: comment ids are arbitrary strings.
  */
 export function measureComposerAnchorWithin(scope: HTMLElement): AnchorPosition | undefined {
   const scopeRect = scope.getBoundingClientRect();
@@ -95,5 +99,28 @@ export function measureComposerAnchorWithin(scope: HTMLElement): AnchorPosition 
     const top = el.getBoundingClientRect().top - scopeRect.top;
     position = foldMark(position, top, startLeft(el) - scopeRect.left);
   }
+  for (const range of pendingSelectionRanges(scope)) {
+    const first = visibleRects(range)[0];
+    if (!first) continue;
+    position = foldMark(position, first.top - scopeRect.top, first.left - scopeRect.left);
+  }
   return position;
+}
+
+/**
+ * Viewport top of the pending selection as painted: the topmost of its
+ * highlight ranges' first lines and its composer-anchor elements, or null when
+ * none is painted.
+ */
+export function composerAnchorViewportTop(scope: Element): number | null {
+  let top: number | null = null;
+  for (const el of scope.querySelectorAll(COMPOSER_SELECTOR)) {
+    const t = el.getBoundingClientRect().top;
+    if (top === null || t < top) top = t;
+  }
+  for (const range of pendingSelectionRanges(scope)) {
+    const first = visibleRects(range)[0];
+    if (first && (top === null || first.top < top)) top = first.top;
+  }
+  return top;
 }

@@ -6,6 +6,11 @@ import { TEST_DOC_BASELINE } from './helpers/fixture-baselines';
 import { setRailDensity, switchView } from './helpers/strip';
 import { withMod } from './helpers/shortcuts';
 import { resetTestAppState } from './helpers/test-state';
+import {
+  expectNoPendingSelection,
+  expectPendingSelection,
+  pendingSelectionRect,
+} from './helpers/pending-selection';
 
 /**
  * The comment box opens in the comments margin, beside its passage, whenever
@@ -96,7 +101,6 @@ test.afterEach(() => {
 const form = (page: Page) => page.locator('[data-comment-form]');
 const field = (page: Page) => page.getByPlaceholder('Add your comment...');
 const rail = (page: Page) => page.locator('[data-comments-rail]');
-const selectionMark = (page: Page) => page.locator('mark.selection-highlight').first();
 
 function writeFixture(name: string, content: string) {
   const path = resolve(fixtureDir, name);
@@ -244,7 +248,7 @@ async function expectInMargin(page: Page) {
   await expect(async () => {
     const box = (await rectOf(page, '[data-comment-form]'))!;
     const railBox = (await rectOf(page, '[data-comments-rail]'))!;
-    const mark = (await rectOf(page, 'mark.selection-highlight'))!;
+    const mark = (await pendingSelectionRect(page))!;
     expect(railBox).not.toBeNull();
     expect(Math.abs(box.x - railBox.x)).toBeLessThanOrEqual(1);
     expect(Math.abs(box.width - RAIL_WIDTH)).toBeLessThanOrEqual(1);
@@ -257,7 +261,7 @@ async function expectFloating(page: Page) {
   await expect(async () => {
     const box = (await rectOf(page, '[data-comment-form]'))!;
     expect(Math.abs(box.width - FLOAT_WIDTH)).toBeLessThanOrEqual(1);
-    const mark = await rectOf(page, 'mark.selection-highlight');
+    const mark = await pendingSelectionRect(page);
     if (mark) {
       // Below the selection, or above it when there is no room below.
       const below = Math.abs(box.y - (mark.bottom + 8)) <= 4;
@@ -401,7 +405,7 @@ test.describe('in the margin', () => {
           'click',
           () => {
             requestAnimationFrame(() => {
-              const rect = (el: Element | null) => {
+              const rect = (el: Element | Range | null | undefined) => {
                 if (!el) return null;
                 const r = el.getBoundingClientRect();
                 return { x: r.x, y: r.y, right: r.right, bottom: r.bottom, width: r.width };
@@ -412,7 +416,11 @@ test.describe('in the margin', () => {
                 visible: formEl ? getComputedStyle(formEl).visibility !== 'hidden' : false,
                 focused: document.activeElement?.tagName === 'TEXTAREA',
                 prose: rect(document.querySelector('[data-prose-column]')),
-                mark: rect(document.querySelector('mark.selection-highlight')),
+                mark: rect(
+                  Array.from(
+                    (CSS.highlights.get('pending-selection') ?? []) as unknown as Iterable<Range>,
+                  )[0],
+                ),
                 orphan: rect(document.querySelector('[data-margin-card-id="c-orphan"]')),
               };
             });
@@ -636,7 +644,7 @@ test.describe('in the margin', () => {
     // The last paragraph, low in the window: the box beside it would run past
     // the bottom.
     await dragSelect(page, 'double-submit cookie pattern');
-    const markBefore = (await rectOf(page, 'mark.selection-highlight'))!;
+    const markBefore = (await pendingSelectionRect(page))!;
     const scrollBefore = await scrollTopOf(page);
     expect(markBefore.y + 150).toBeGreaterThan(720);
     await pillComment(page).click();
@@ -667,7 +675,7 @@ test.describe('in the margin', () => {
     await openDoc(page);
     await dragSelect(page, TARGET);
     await page.keyboard.press(withMod('Shift+M'));
-    await expect(selectionMark(page)).toBeVisible();
+    await expectPendingSelection(page);
     await expect(pillComment(page)).toBeVisible();
     await expect(field(page)).toHaveCount(0);
   });
@@ -836,7 +844,7 @@ const LINE_LATER_DOC = TEST_DOC_BASELINE.replace(
 async function expectSameLineOrder(page: Page, id: string, order: 'card-first' | 'box-first') {
   await expect(async () => {
     const commentMark = (await rectOf(page, `[data-comment-ids="${id}"]`))!;
-    const mark = (await rectOf(page, 'mark.selection-highlight'))!;
+    const mark = (await pendingSelectionRect(page))!;
     expect(Math.abs(commentMark.y - mark.y), 'both on one line').toBeLessThanOrEqual(1);
     const box = (await rectOf(page, '[data-comment-form]'))!;
     const card = (await rectOf(page, `[data-margin-card-id="${id}"]`))!;
@@ -1022,7 +1030,7 @@ test.describe('crowded margins, scrolling and a missing passage', () => {
     // its passage and never ahead of an earlier card.
     await expect(async () => {
       const box = (await rectOf(page, '[data-comment-form]'))!;
-      const mark = (await rectOf(page, 'mark.selection-highlight'))!;
+      const mark = (await pendingSelectionRect(page))!;
       expect(box.y).toBeGreaterThanOrEqual(mark.y - 1);
       let prevBottom = -Infinity;
       for (const id of ['s-1', 's-2', 's-3', 's-4']) {
@@ -1244,7 +1252,7 @@ test.describe('crowded margins, scrolling and a missing passage', () => {
     // The box sits at the selection, not at the comment's mark.
     await expect(async () => {
       const box = (await rectOf(page, '[data-comment-form]'))!;
-      const mark = (await rectOf(page, 'mark.selection-highlight'))!;
+      const mark = (await pendingSelectionRect(page))!;
       expect(Math.abs(box.y - mark.y)).toBeLessThanOrEqual(4);
     }).toPass({ timeout: 3000 });
     await expect(card).toBeVisible();
@@ -1273,7 +1281,7 @@ test.describe('crowded margins, scrolling and a missing passage', () => {
         timeout: 2000,
       });
     }).toPass({ timeout: 15_000 });
-    await expect(selectionMark(page)).toHaveCount(0);
+    await expectNoPendingSelection(page);
 
     await expect(form(page).locator('[data-composer-quote]')).toBeVisible();
     await expect(form(page).locator('[data-composer-quote]')).toContainText(TARGET);

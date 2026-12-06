@@ -4,6 +4,11 @@ import { fileURLToPath } from 'url';
 import { writeFileSync } from 'fs';
 import { TEST_DOC_BASELINE } from './helpers/fixture-baselines';
 import { resetTestAppState } from './helpers/test-state';
+import {
+  expectNoPendingSelection,
+  expectPendingSelection,
+  pendingSelectionText,
+} from './helpers/pending-selection';
 
 // The browser's own selection around the viewer's painted one. This runs in
 // WebKit as well as Chromium (see playwright.config.ts): the bug only ever
@@ -55,7 +60,7 @@ test('a committed selection leaves no native selection painting around it (#228)
   await page.mouse.move(end.right - 1, end.top + end.height / 2, { steps: 12 });
   await page.mouse.up();
 
-  await expect(page.locator('mark.selection-highlight').first()).toBeVisible({ timeout: 5000 });
+  await expectPendingSelection(page);
   // The viewer paints the selection itself. WebKit used to keep a corrupt
   // native range after that repaint, which painted and copied whole blocks.
   expect(await page.evaluate(() => window.getSelection()?.toString() ?? '')).toBe('');
@@ -72,7 +77,7 @@ test("a right-click on a plain word clears the old selection and keeps the word 
   await page.mouse.down();
   await page.mouse.move(start.right - 1, start.top + start.height / 2, { steps: 6 });
   await page.mouse.up();
-  await expect(page.locator('mark.selection-highlight').first()).toBeVisible({ timeout: 5000 });
+  await expectPendingSelection(page);
 
   const word = await textRect(page, 'brute');
   await page.mouse.click(word.left + word.width / 2, word.top + word.height / 2, {
@@ -81,6 +86,112 @@ test("a right-click on a plain word clears the old selection and keeps the word 
 
   // The old selection is cleared, and the viewer's rebuild for that did not
   // take the word Safari's own menu (Look Up, Copy) acts on.
-  await expect(page.locator('mark.selection-highlight')).toHaveCount(0);
+  await expectNoPendingSelection(page);
   expect(await page.evaluate(() => window.getSelection()?.toString() ?? '')).toBe('brute');
+});
+
+/**
+ * Where to drag from and to so the selection ends mid-line, and the rest of
+ * that line (the text after the selection's end) as a screenshot clip.
+ */
+async function selectionEndingMidLine(page: Page) {
+  return page.evaluate(() => {
+    const p = [...document.querySelectorAll('.prose p')].find((el) =>
+      el.textContent?.includes('valid credentials'),
+    )!;
+    const t = p.firstChild as Text;
+    const s = t.data;
+    const rects = (a: number, e: number) => {
+      const r = document.createRange();
+      r.setStart(t, a);
+      r.setEnd(t, e);
+      return r.getClientRects();
+    };
+    const a = s.indexOf('Users must');
+    const e = s.indexOf(' to access');
+    const start = rects(a, a + 1)[0];
+    const end = rects(e - 1, e)[0];
+    let k = e + 1;
+    while (k < s.length && Math.abs(rects(k, k + 1)[0].top - end.top) < 2) k++;
+    const tail = rects(e + 1, k - 1)[0];
+    if (!tail || Math.abs(tail.top - end.top) > 2 || tail.width < 24) return null;
+    return {
+      start: { x: start.left + 1, y: start.top + start.height / 2 },
+      end: { x: end.right - 0.5, y: end.top + end.height / 2 },
+      clip: {
+        x: Math.floor(tail.left) + 2,
+        y: Math.floor(tail.top),
+        width: Math.floor(tail.width) - 4,
+        height: Math.ceil(tail.height),
+      },
+    };
+  });
+}
+
+test.describe('the line after a selection', () => {
+  // The desktop app draws at 125% on a 2x screen, 2.5 device pixels to the
+  // CSS pixel, where the shift showed.
+  test.use({ deviceScaleFactor: 2.5 });
+
+  test('making and dropping a selection moves none of its letters', async ({ page }) => {
+    // The selection used to be wrapped in a mark, which split the paragraph's
+    // text in two at the selection's end. The rest of that line was laid out
+    // again from a new fractional start, and its letters shifted by a fraction
+    // of a pixel. Whether a given layout shows it depends on where the line's
+    // fractions fall, so this tries several widths.
+    let measured = 0;
+    for (const width of [900, 960, 1020, 1080, 1140, 1200, 1260, 1320]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.mouse.move(2, 450);
+      // The layout settles over a few frames after a resize.
+      let geo = await selectionEndingMidLine(page);
+      for (let settled = 0; settled < 3; ) {
+        await page.waitForTimeout(100);
+        const next = await selectionEndingMidLine(page);
+        settled = JSON.stringify(next) === JSON.stringify(geo) ? settled + 1 : 0;
+        geo = next;
+      }
+      if (!geo) continue;
+      measured++;
+      const before = await page.screenshot({ clip: geo.clip });
+      await page.mouse.move(geo.start.x, geo.start.y);
+      await page.mouse.down();
+      await page.mouse.move(geo.end.x, geo.end.y, { steps: 8 });
+      await page.mouse.up();
+      await expectPendingSelection(page);
+      await page.mouse.move(2, 450);
+      expect(await page.screenshot({ clip: geo.clip }), `selected at ${width}px`).toEqual(before);
+      await page.keyboard.press('Escape');
+      await expectNoPendingSelection(page);
+      expect(await page.screenshot({ clip: geo.clip }), `dropped at ${width}px`).toEqual(before);
+    }
+    expect(measured).toBeGreaterThan(3);
+  });
+});
+
+test('a tight list item, which WebKit may not highlight, is painted with marks there', async ({
+  page,
+  browserName,
+}) => {
+  // WebKit painted no ::highlight() on text beside a block sibling until a fix
+  // in October 2026 (WebKit bugs 290307 and 320445): a tight list item's text
+  // above its nested list is the common case. Playwright's WebKit still has it.
+  // Chromium paints it, so it keeps the highlight and its stable line.
+  writeFileSync(FIXTURE, '# Lists\n\nIntro line.\n\n- Parent item\n  - Child item\n');
+  await page.goto(`/?file=${FIXTURE}`);
+  await page.locator('.prose li').first().waitFor({ timeout: 10_000 });
+  const start = await textRect(page, 'Parent');
+  const end = await textRect(page, 'item');
+  await page.mouse.move(start.left + 1, start.top + start.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(end.right - 1, end.top + end.height / 2, { steps: 6 });
+  await page.mouse.up();
+
+  if (browserName === 'webkit') {
+    await expect(page.locator('mark.selection-highlight')).toHaveText('Parent item');
+    expect(await pendingSelectionText(page)).toBe('');
+  } else {
+    await expect.poll(() => pendingSelectionText(page)).toBe('Parent item');
+    await expect(page.locator('mark.selection-highlight')).toHaveCount(0);
+  }
 });

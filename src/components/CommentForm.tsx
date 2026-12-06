@@ -3,7 +3,7 @@ import type { CommentDraft, SelectionInfo } from '../types';
 import { useAutoResize } from '../hooks/useAutoResize';
 import { useSettings } from '../contexts/SettingsContext';
 import { getPrimaryModifierLabel } from '../lib/platform';
-import { SELECTION_MARK_SELECTOR } from '../lib/selection-mark';
+import { isOnPendingSelection } from '../lib/selection-mark';
 import { isMeaningfulDraftText } from '../lib/comment-drafts';
 import { getAuthorColor } from '../hooks/useAuthor';
 
@@ -292,11 +292,12 @@ export function CommentForm({
       if (!formRef.current || formRef.current.contains(target) || text.trim()) return;
       // A press on the text you selected is engagement, not dismissal: it is
       // how the viewer's context menu is opened, and cancelling here would
-      // clear the selection that menu acts on. Tested by target rather than by
-      // button, because a touch long-press opens the same menu and its
-      // compatibility mousedown reports button 0, indistinguishable from a
-      // left-click. Presses anywhere else still dismiss, whatever the button.
-      if (target?.closest?.(SELECTION_MARK_SELECTOR)) return;
+      // clear the selection that menu acts on. Tested by where the press
+      // lands rather than by button, because a touch long-press opens the same
+      // menu and its compatibility mousedown reports button 0,
+      // indistinguishable from a left-click. Presses anywhere else still
+      // dismiss, whatever the button.
+      if (isOnPendingSelection(e)) return;
       // Nor is a press inside a surface that exists to keep the selection
       // alive. The viewer's context menu carries this attribute and its items
       // act on the selection, so cancelling here would clear the selection out

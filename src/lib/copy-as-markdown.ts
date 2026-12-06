@@ -4,6 +4,7 @@ import rehypeRemark from 'rehype-remark';
 import remarkGfm from 'remark-gfm';
 import remarkStringify from 'remark-stringify';
 import { buildRangeHtml } from './copy-selection-html';
+import { SELECTION_MARK_SELECTOR, pendingSelectionRanges } from './selection-mark';
 import { collectVisibleTextNodes } from './visible-text';
 
 export interface SelectionMarkdown {
@@ -152,8 +153,9 @@ export function resolveSelectionMarkdown(
     }
   }
 
-  const html = buildRangeHtml(range, container);
-  if (!html) return null;
+  const built = buildRangeHtml(range, container);
+  if (!built) return null;
+  const html = unwrapBlankFormatting(built);
   // Guarded for the same reason buildRangeHtml is: this runs inside a menu
   // item's click handler, and a unified compile error on an unusual fragment
   // would throw out of a React event handler rather than simply copying
@@ -166,17 +168,49 @@ export function resolveSelectionMarkdown(
   }
 }
 
+/** Inline formatting the markdown writer turns into delimiters. */
+const DELIMITED_TAGS = 'em, i, strong, b, del, s';
+
 /**
- * The Range the painted selection occupies, rebuilt from the marks on screen.
+ * The fragment's HTML with any formatting element that holds only whitespace
+ * replaced by that whitespace. `foo <em> </em>bar` must copy as `foo bar`,
+ * but the markdown writer has no text to put the emphasis around and emits
+ * stray delimiters. (Wrapping the selection in a mark used to prune such
+ * elements from the viewer itself; a highlight range leaves the viewer alone.)
+ */
+function unwrapBlankFormatting(html: string): string {
+  const template = document.createElement('template');
+  template.innerHTML = html;
+  const blank = Array.from(template.content.querySelectorAll(DELIMITED_TAGS)).filter(
+    (el) => (el.textContent ?? '').trim() === '' && !el.querySelector('img, br, input, svg'),
+  );
+  if (blank.length === 0) return html;
+  for (const el of blank.reverse()) {
+    el.replaceWith(el.ownerDocument.createTextNode(el.textContent ?? ''));
+  }
+  return template.innerHTML;
+}
+
+/**
+ * The Range the painted selection occupies, rebuilt from what is painted.
  *
  * The Range the reader actually dragged is long gone by the time a menu item is
  * clicked: committing a selection re-runs the render effect, which replaces the
- * container's innerHTML and takes every live Range with it. The painted marks
- * are what survive, and they are the selection, so they are what the copy is
- * built from.
+ * container's innerHTML and takes every live Range with it. What the viewer
+ * painted afterwards survives, and it is the selection, so it is what the copy
+ * is built from: its highlight ranges, or the marks it wraps the selection in
+ * where the browser cannot paint highlights.
  */
 export function rangeFromPaintedSelection(container: HTMLElement): Range | null {
-  const marks = Array.from(container.querySelectorAll('mark.selection-highlight'));
+  const ranges = pendingSelectionRanges(container);
+  if (ranges.length > 0) {
+    const range = container.ownerDocument.createRange();
+    range.setStart(ranges[0].startContainer, ranges[0].startOffset);
+    const last = ranges[ranges.length - 1];
+    range.setEnd(last.endContainer, last.endOffset);
+    return range;
+  }
+  const marks = Array.from(container.querySelectorAll(SELECTION_MARK_SELECTOR));
   const first = marks[0];
   const last = marks[marks.length - 1];
   if (!first || !last) return null;

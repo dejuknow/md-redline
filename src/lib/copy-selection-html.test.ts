@@ -25,6 +25,13 @@ function rangeAcross(container: HTMLElement, selector: string): Range {
 }
 
 describe('buildRangeHtml', () => {
+  it('drops the flag the viewer puts on a code chip its selection covers', () => {
+    const container = mount('<p>Run <code data-selected-chip="">npm ci</code> first</p>');
+    const html = buildRangeHtml(rangeAcross(container, 'p'), container);
+    expect(html).toContain('<code>npm ci</code>');
+    expect(html).not.toContain('data-selected-chip');
+  });
+
   it('returns null without a container', () => {
     const container = mount('<p>Plain paragraph</p>');
     expect(buildRangeHtml(rangeAcross(container, 'p'), null)).toBeNull();

@@ -1787,7 +1787,8 @@ focusing it never scrolls the page.
 **The slot.** The margin layout (`useMarginLayout`, `resolveCollisions` with
 `pinnedId: COMPOSER_SLOT_ID`) gets one more entry with the form's reported
 height (`onHeightChange`), anchored at the start of the selection's first painted
-mark (`data-composer-anchor`, measured by `measureComposerAnchorWithin`,
+line (its highlight ranges, plus any `data-composer-anchor` element such as a
+diagram label or the fallback mark, measured by `measureComposerAnchorWithin`,
 apart from the comment marks). The comment parser accepts any string as an id,
 so the slot never shares a namespace with comments: the measurement keeps the
 selection out of the comment map, and while the slot is in the layout every
@@ -2189,26 +2190,26 @@ its text, as before.
 
 ### Right-clicking a selection
 
-The viewer's own menu (Comment, Copy, Copy as Markdown) opens from the painted mark,
-not from the native range. `handleContextMenu` in `MarkdownViewer` checks
-`SELECTION_MARK_SELECTOR` before it falls back to `window.getSelection()`,
-because the range is gone by then.
+The viewer's own menu (Comment, Copy, Copy as Markdown) opens from the painted
+selection, not from the native range. `handleContextMenu` in `MarkdownViewer`
+checks `isOnPendingSelection` (`src/lib/selection-mark.ts`) before it falls back
+to `window.getSelection()`, because the range is gone by then.
 
 The reason is worth stating precisely, because it decides which layer a fix
 belongs in: committing a selection re-runs the render layout effect, whose deps
 include `selectionText`, and that effect's first act is
 `container.innerHTML = sanitizeRenderedMarkdown(html)`. The whole subtree is
-replaced, so the native Range dies there, before `wrapText` paints any mark.
-Switching the highlight to the CSS Custom Highlight API to avoid wrapping text
-nodes would therefore change nothing: the range would still be destroyed by the
-rebuild above it. Testing the range alone is what left this menu unreachable
+replaced, so the native Range dies there, before the viewer paints the
+selection. Painting with the CSS Custom Highlight API (see "The pending
+selection highlight" below) changed nothing about that: the native range is
+still destroyed by the rebuild above it. Testing the range alone is what left this menu unreachable
 from March until it was fixed; a reader got the browser's menu instead.
 
 Two things keep the selection alive long enough for the menu to act on it, and
 both are load-bearing:
 
 - `useSelection`'s `handleMouseUp` ignores **the platform's secondary click when
-  it lands on the selection's own mark** (`isSecondaryClick`: button 2, plus
+  it lands on the painted selection** (`isSecondaryClick`: button 2, plus
   macOS ctrl+click, which arrives with `button: 0`, so testing the button alone
   misses the gesture most Mac users make. The middle button is deliberately not
   included: it opens no menu, so it should clear like any other press). Otherwise the right-click's own mouseup resolves
@@ -2322,7 +2323,7 @@ menu at all, no Copy, no spellcheck, no Inspect, and nothing on screen saying
 why. Falling back to the browser's menu is the correct answer there.
 
 Precedence (#88): a selection wins over a comment it overlaps. The painted
-selection mark is checked first, then a live native range the click actually
+selection is checked first, then a live native range the click actually
 lands inside, then the comment highlight, then a live range anywhere. Before,
 the comment branch ran first, so Copy and Comment were unreachable on text that
 already carried a comment, the text reviewers re-select most. The comment's own
@@ -2369,14 +2370,14 @@ composer and send without rereading.
 `resolveSelectionMarkdown` (`src/lib/copy-as-markdown.ts`) decides between them.
 Two details are load-bearing:
 
-- The Range comes from `rangeFromPaintedSelection`, rebuilt from the marks on
-  screen. The Range the reader dragged is long gone: committing a selection
+- The Range comes from `rangeFromPaintedSelection`, rebuilt from the painted
+  selection (its highlight ranges, or the fallback marks). The Range the reader dragged is long gone: committing a selection
   re-runs the render effect, which replaces the container's innerHTML and takes
   every live Range with it (see #86). A touch or pen selection is the
   exception: it stays pending and is never painted, so nothing has re-rendered
   under it and the native range is still the selection. The menu resolves the
-  markdown when it opens (`selectionAsMarkdown` in `App.tsx`: painted marks,
-  else `rangeFromLiveSelection`) and the click copies that text. A range kept
+  markdown when it opens (`selectionAsMarkdown` in `App.tsx`: the painted
+  selection, else `rangeFromLiveSelection`) and the click copies that text. A range kept
   until the click would not survive: the tap can move the native selection,
   and a repaint while the menu is open (a Mermaid diagram finishing, a file
   reload) replaces the nodes it points into. With nothing to resolve, the item
@@ -2397,11 +2398,53 @@ Reading at run time failed both ways: focusing the palette's input takes the
 browser's live range with it, and the mouseup of a click on the item dropped a
 committed selection, so the item left the list before the click landed.
 
+### The pending selection highlight
+
+The viewer paints a committed selection with the CSS Custom Highlight API:
+`MarkdownViewer` builds one Range per block the selection spans
+(`rangesForText`, which shares `wrapText`'s matching) and registers them under
+`::highlight(pending-selection)` through `setPendingSelection`
+(`src/lib/selection-mark.ts`). Nothing in the DOM changes. It used to wrap the
+text in `mark.selection-highlight`, which split the paragraph's text node at the
+selection's end; the rest of that line was laid out from a new fractional start,
+so its letters shifted by a fraction of a pixel every time a selection was made
+or dropped.
+
+- **Readers of the selection go through `selection-mark.ts`.** A press is on
+  the selection when `isOnPendingSelection` finds it inside the viewer that
+  painted it and inside one of the ranges' line boxes (`useSelection`,
+  `CommentForm`, `handleContextMenu`). `pendingSelectionRanges` gives copy and
+  the composer anchor the ranges.
+- **The ranges are built after the search marks.** Wrapping a search match
+  moves its text into a new node, and a live Range with an end inside it would
+  be pulled back to the match's start. Diagram labels (SVG `<text>`) still get
+  inline styles, applied before the search pass so search rects draw over them.
+- **The CSS.** The highlight sets only a fill, no color: a highlight's color
+  reaches every element in its range and would flatten code tokens, bold and
+  links to one ink. A search match inside the selection keeps its own fill,
+  and an inline code chip covered whole is flagged `data-selected-chip` so the
+  fill spans its padding, and a press there counts as on the selection (the
+  flag is stripped from copied HTML).
+- **WebKit's blind spot.** Until a fix in October 2026 (WebKit bugs 290307 and
+  320445, still in Safari 26 and Playwright's WebKit), WebKit painted no
+  `::highlight()` on text in an anonymous block box: a tight list item's text
+  above its nested list, bare text beside a block sibling, bare text in a flex
+  or grid container. In WebKit only (`isWebKitEngine`), a selection that
+  touches such text (`highlightMayNotPaint`) is painted entirely as marks, so
+  every reader still finds one form. That case keeps the old line shift.
+- **Copy as Markdown** unwraps whitespace-only emphasis in the copied fragment
+  (`foo <em> </em>bar` copies as `foo bar`); the mark used to prune it from the
+  viewer as a side effect of wrapping.
+- **Fallback.** Where the API is missing (older engines, jsdom), the viewer
+  wraps the selection in `mark.selection-highlight` as before, and every reader
+  above still accepts it. e2e reads the ranges from `CSS.highlights` through
+  `e2e/helpers/pending-selection.ts`, which does not see the mark form.
+
 ### Copying a document selection
 
-The rendered view paints the pending selection as `mark.selection-highlight`
-(`MarkdownViewer.tsx`), which replaces the selected text nodes and collapses the
-browser's own range, so a plain Cmd/Ctrl+C would copy nothing. The document-level
+Committing a selection rebuilds the rendered view, which collapses the
+browser's own range, and the viewer paints the selection itself (see "The
+pending selection highlight" below), so a plain Cmd/Ctrl+C would copy nothing. The document-level
 `copy` handler in `App.tsx` restores it:
 
 - `getCopySelectionFallbackText` (`src/lib/copy-selection.ts`) decides whether to

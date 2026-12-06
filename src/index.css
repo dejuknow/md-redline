@@ -1158,7 +1158,33 @@ mark.comment-highlight-draft:hover {
   }
 }
 
-/* Pending selection highlight */
+/* Pending selection highlight. Painted with the Custom Highlight API, so the
+   text is never wrapped and its line never shifts (see lib/selection-mark.ts).
+   No color: a highlight's color would reach every element in the range and
+   flatten code tokens, bold and links to one ink, so text keeps its own, as
+   it does under the native ::selection below. */
+::highlight(pending-selection) {
+  background-color: var(--theme-selection-bg);
+}
+/* A highlight paints over element backgrounds, so a search match inside the
+   selection would vanish under its fill. Clear the fill there, so the match
+   shows as it did when its mark sat inside the selection's. */
+mark.search-highlight::highlight(pending-selection),
+mark.search-highlight *::highlight(pending-selection) {
+  background-color: transparent;
+}
+/* A chip the selection covers whole gets the fill across its padding too, as
+   `.prose mark code` gives a chip inside a mark, and the glyphs no second
+   coat on top of it. */
+.prose code[data-selected-chip] {
+  background-image: linear-gradient(var(--theme-selection-bg), var(--theme-selection-bg));
+}
+.prose code[data-selected-chip]::highlight(pending-selection),
+.prose code[data-selected-chip] *::highlight(pending-selection) {
+  background-color: transparent;
+}
+
+/* The same, wrapped in a mark where the browser has no Custom Highlight API. */
 .prose mark.selection-highlight,
 mark.selection-highlight {
   background-color: var(--theme-selection-bg);

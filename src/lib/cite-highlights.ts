@@ -1,15 +1,7 @@
 import { stripInlineFormatting } from './comment-parser';
+import { highlightRegistry as registry } from './highlight-registry';
 
 const HIGHLIGHT_NAME = 'focus-cite';
-
-type HighlightRegistry = { set(name: string, h: unknown): void; delete(name: string): void };
-type HighlightCtor = new (...ranges: Range[]) => unknown;
-
-function registry(): { highlights: HighlightRegistry; Highlight: HighlightCtor } | null {
-  const css = (globalThis as { CSS?: { highlights?: HighlightRegistry } }).CSS;
-  const Highlight = (globalThis as { Highlight?: HighlightCtor }).Highlight;
-  return css?.highlights && Highlight ? { highlights: css.highlights, Highlight } : null;
-}
 
 /**
  * First occurrence of each needle in the root's text, as a DOM Range that

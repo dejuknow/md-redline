@@ -5,6 +5,11 @@ import { fileURLToPath } from 'url';
 import { ANCHOR_EDGE_CASES_DOC_BASELINE } from './helpers/fixture-baselines';
 import { withMod } from './helpers/shortcuts';
 import { clearPersistedPreferences, resetTestAppState } from './helpers/test-state';
+import {
+  clickPendingSelection,
+  expectPendingSelection,
+  pendingSelectionText,
+} from './helpers/pending-selection';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const TEMP_FIXTURE_DIR = resolve(__dirname, '..', 'node_modules', '.md-redline-e2e');
@@ -251,8 +256,8 @@ test.describe('A selection the file cannot place', () => {
     // The rendered selection carries the footnote's number, which the file
     // spells `[^n]`, so no single span of the source matches it. The app swaps
     // the native selection for highlight marks, so read the number from those.
-    await expect(page.locator('mark.selection-highlight').first()).toBeVisible({ timeout: 5000 });
-    const painted = (await page.locator('mark.selection-highlight').allTextContents()).join('');
+    await expectPendingSelection(page);
+    const painted = await pendingSelectionText(page);
     expect(painted).toMatch(/one\s*1\s*and/);
   }
 
@@ -273,9 +278,7 @@ test.describe('A selection the file cannot place', () => {
     await expect(form.getByRole('status')).toBeVisible();
 
     // The context menu offers Comment, disabled.
-    const highlight = page.locator('mark.selection-highlight').first();
-    await expect(highlight).toBeVisible({ timeout: 5000 });
-    await highlight.click({ button: 'right' });
+    await clickPendingSelection(page, { button: 'right' });
     const menu = page.locator('.context-menu-enter');
     await expect(menu).toBeVisible();
     await expect(menu.getByRole('button', { name: 'Comment', exact: true })).toBeDisabled();

@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { flushSync } from 'react-dom';
 import { resolveSelection } from '../lib/selection-resolver';
-import { SELECTION_MARK_SELECTOR } from '../lib/selection-mark';
+import { isOnPendingSelection } from '../lib/selection-mark';
 import { isSecondaryClick } from '../lib/platform';
 import type { SelectionInfo } from '../types';
 
@@ -281,16 +281,17 @@ export function useSelection(
       // A secondary press ON the selection is spared, and only there. That
       // gesture opens the viewer's context menu, whose items act on the
       // selection, and resolveSelection below would return null for it: the
-      // viewer has painted the selection as a mark, which collapses the native
-      // range. So this handler would destroy the selection the menu was opened
-      // on. It also decouples that from event ordering, since Windows fires
-      // contextmenu after mouseup rather than before it.
+      // viewer paints the committed selection itself, after a rebuild that
+      // collapses the native range. So this handler would destroy the
+      // selection the menu was opened on. It also decouples that from event
+      // ordering, since Windows fires contextmenu after mouseup rather than
+      // before it.
       //
       // Anywhere else a secondary press clears like any other click. Sparing
       // it everywhere leaves a stale selection committed with its pill floating
       // over unrelated text, and the next menu builds on that stale selection
       // rather than on what the reader pointed at.
-      if (isSecondaryClick(e) && (e.target as HTMLElement)?.closest?.(SELECTION_MARK_SELECTOR)) {
+      if (isSecondaryClick(e) && isOnPendingSelection(e)) {
         return;
       }
       // A locked selection ignores mouseups, except the next press of the
@@ -327,7 +328,7 @@ export function useSelection(
           !isSecondaryClick(e) &&
           !pointerInPreserved &&
           window.getSelection()?.isCollapsed !== false;
-        if (replacing && plainClick && !(e.target as Element)?.closest?.(SELECTION_MARK_SELECTOR)) {
+        if (replacing && plainClick && !isOnPendingSelection(e)) {
           clickAwayLockedRef?.current?.(e);
         }
         return;
