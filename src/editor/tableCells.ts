@@ -784,6 +784,14 @@ export function installTableCells(
       redo(view);
       return;
     }
+    // Select all is the cell's text. Left to the editor, it read the DOM
+    // selection back as a stretch of the document around the table, and
+    // the next keystroke replaced that stretch.
+    if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'a') {
+      handled();
+      cell.ownerDocument.getSelection()?.selectAllChildren(cell);
+      return;
+    }
     if (mod || e.altKey) return;
 
     switch (e.key) {
