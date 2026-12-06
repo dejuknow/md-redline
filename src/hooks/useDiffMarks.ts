@@ -32,8 +32,14 @@ const DIFF_CONTENT = '[data-prose-column], .raw-view-table';
 export type DiffMarksMode = 'rendered' | 'raw' | null;
 
 function excerpt(el: Element): string {
-  // A raw row's line number is not part of its text.
-  const content = el.querySelector('.raw-line-content') ?? el;
+  // A raw row's line number is not part of its text, and neither is a comment
+  // marker: its pill and its hidden JSON are both in the cell's textContent.
+  const cell = el.querySelector('.raw-line-content');
+  let content: Element = el;
+  if (cell) {
+    content = cell.cloneNode(true) as Element;
+    for (const marker of content.querySelectorAll('.raw-comment-marker')) marker.remove();
+  }
   const text = (content.textContent ?? '').replace(/\s+/g, ' ').trim();
   // By code point, so an emoji at the cut is never split in half.
   const chars = Array.from(text);
@@ -67,7 +73,12 @@ export function measureDiffMarks(container: HTMLElement): DiffMark[] {
     const last = entry.parts[entry.parts.length - 1];
     if (last?.type === type) last.height += rect.height;
     else entry.parts.push({ type, height: rect.height });
-    entry[type] ??= excerpt(el);
+    // The first part of its kind with any text: raw changes often open on a
+    // blank line.
+    if (!entry[type]) {
+      const text = excerpt(el);
+      if (text) entry[type] = text;
+    }
     byIndex.set(index, entry);
   }
   const clamp = (n: number) => Math.min(Math.max(n, 0), 1);
@@ -138,7 +149,9 @@ export function useDiffMarks(
     // move the change without changing the sheet's height.
     const prose = container?.querySelector<HTMLElement>(DIFF_CONTENT);
     if (!container || !prose) return;
-    lastSizeRef.current = null;
+    // The last size is kept across a re-attach, so a diff update the measure
+    // effect already handled is not measured again when the observer's first
+    // report finds nothing changed.
     const ro = new ResizeObserver(() => {
       const size = `${prose.offsetHeight}:${container.clientHeight}`;
       if (lastSizeRef.current !== size) {

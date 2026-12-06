@@ -126,3 +126,29 @@ describe('measureDiffMarks on raw rows', () => {
     expect(m.label).toBe('Changed: new one');
   });
 });
+
+describe('measureDiffMarks raw labels', () => {
+  function rawRow(type: 'removed' | 'added', top: number, html: string) {
+    const el = document.createElement('div');
+    el.dataset.diffPart = type;
+    el.dataset.chunkIndex = '0';
+    el.innerHTML = `<span class="raw-line-number">1</span><span class="raw-line-content">${html}</span>`;
+    el.getBoundingClientRect = () => rect(top, 20);
+    return el;
+  }
+
+  it('skips blank rows and comment markers for the label', () => {
+    const c = containerWith([
+      rawRow('added', 100, ''),
+      rawRow(
+        'added',
+        120,
+        'New text <span class="raw-comment-marker"><span class="raw-marker-pill">Dennis: hi</span><span class="raw-marker-json">&lt;!-- @comment{} --&gt;</span></span> here',
+      ),
+    ]);
+    const [m] = measureDiffMarks(c);
+    expect(m.label).toBe('Added: New text here');
+    // The marker stays in the document; only the label leaves it out.
+    expect(c.querySelector('.raw-comment-marker')).not.toBeNull();
+  });
+});
