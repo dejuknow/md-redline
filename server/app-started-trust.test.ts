@@ -128,8 +128,10 @@ afterEach(async () => {
       await exited;
     }
   }
+  // Retried: the server ran with its home as its working folder, and Windows
+  // can keep that folder locked (EBUSY) for a moment after the exit event.
   for (const dir of scratchDirs.splice(0)) {
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
