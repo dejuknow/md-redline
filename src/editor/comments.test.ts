@@ -401,6 +401,39 @@ describe('an edit keeps its comments', () => {
     view.destroy();
   });
 
+  it('rewrites the live marker, never a copy of it in a code example', () => {
+    const fenced = '```md\n' + MARKER + 'used once\n```\n\n';
+    const doc = `${fenced}Each link can ${MARKER}be used once`;
+    const at = doc.lastIndexOf('once');
+    const out = state(doc)
+      .update({ changes: { from: at, insert: 'only ' } })
+      .state.doc.toString();
+    expect(out.startsWith(fenced)).toBe(true);
+    expect(out).toContain('"anchor":"used only once"');
+  });
+
+  it('does not bring back a code example as a live comment', () => {
+    const doc = '```md\n' + MARKER + 'x\n```\n';
+    const out = state(doc).update({ changes: { from: 0, to: doc.length, insert: 'gone' } }).state;
+    expect(out.doc.toString()).toBe('gone');
+  });
+
+  it('puts a marker back before a code block it would land inside', () => {
+    const doc = '```\ncode\n```\n' + MARKER + 'text\n';
+    const from = doc.indexOf('code');
+    const to = doc.lastIndexOf('text') + 4;
+    const out = state(doc).update({ changes: { from, to, insert: 'new\n```\nmore' } }).state;
+    expect(out.doc.toString()).toBe(MARKER + '\n```\nnew\n```\nmore\n');
+  });
+
+  it('puts a marker back after frontmatter when a change starts on its closing fence', () => {
+    const doc = '---\ntitle: a\n---\n' + MARKER + 'text\n';
+    const from = doc.indexOf('---', 4);
+    const to = doc.lastIndexOf('text') + 4;
+    const out = state(doc).update({ changes: { from, to, insert: '---\nnew' } }).state;
+    expect(out.doc.toString()).toBe('---\ntitle: a\n---\n' + MARKER + '\nnew\n');
+  });
+
   it('lets a host sync remove a comment', () => {
     const s = state().update({
       changes: { from: m.from - 1, to: m.to },

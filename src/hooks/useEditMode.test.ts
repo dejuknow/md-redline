@@ -130,6 +130,28 @@ describe('line endings', () => {
     expect(saveFileAt).toHaveBeenLastCalledWith('/doc.md', 'a\r\nb');
     vi.useRealTimers();
   });
+  it("remembers each file's line ending across an edit to another tab", () => {
+    vi.useFakeTimers();
+    const saveFileAt = vi.fn();
+    const rawMarkdownRef = { current: 'a\r\nb' };
+    const hook = renderHook(
+      ({ path }) =>
+        useEditMode({ activeFilePath: path, updateTab: vi.fn(), saveFileAt, rawMarkdownRef }),
+      { initialProps: { path: '/a.md' } },
+    );
+    act(() => hook.result.current.handleEditorChange('ab'));
+    act(() => vi.advanceTimersByTime(300));
+    hook.rerender({ path: '/b.md' });
+    rawMarkdownRef.current = 'x\ny';
+    act(() => hook.result.current.handleEditorChange('x\ny!'));
+    act(() => vi.advanceTimersByTime(300));
+    hook.rerender({ path: '/a.md' });
+    rawMarkdownRef.current = 'ab';
+    act(() => hook.result.current.handleEditorChange('a\nb'));
+    act(() => vi.advanceTimersByTime(300));
+    expect(saveFileAt).toHaveBeenLastCalledWith('/a.md', 'a\r\nb');
+    vi.useRealTimers();
+  });
   it('saves an edit to a \\r\\n file with its line endings', () => {
     vi.useFakeTimers();
     const updateTab = vi.fn();

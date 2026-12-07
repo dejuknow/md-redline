@@ -4157,9 +4157,13 @@ transaction filter (`keepComments`) puts the marker back where the change
 starts, in the same transaction, so one Undo restores both (at a line's
 start, after its heading, list, quote or table syntax, where the parser
 writes markers, on its own line before a code fence, and after leading
-frontmatter; a line opening with `<!--` would otherwise parse as an HTML
-comment). Only markers the parser reads count: one inside a code block is an
-example and is never put back, moved or dropped. The comment then
+frontmatter, never inside frontmatter or a code block, where the parser
+would not read it; a line opening with `<!--` would otherwise parse as an
+HTML comment). Only markers the parser reads count (the same fence scanner,
+so the editor and the file agree): one inside a code block is an example
+and is never put back, moved, dropped or rewritten by `anchorSync`. A paste
+into a table cell is labelled `input.paste` too, so the same rules apply.
+The comment then
 loses its words as it does when only they are deleted: recovery re-anchors it
 to what replaced them (the card's `Re-anchored` badge), or it goes to the
 orphan stack, and the reader decides what to do with it. Markers are matched

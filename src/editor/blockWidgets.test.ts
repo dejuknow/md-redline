@@ -145,7 +145,7 @@ describe('matchLabel', () => {
   });
 
   it('does not count the words in a Mermaid comment line as a copy', () => {
-    const labels = ['Ready now', 'Done'];
+    const labels = ['Ready now', 'Ready now'];
     expect(
       matchLabel(labels, 'sequenceDiagram\n  %% Ready now\n  A->>B: ', 'Ready now')?.label,
     ).toBe(0);

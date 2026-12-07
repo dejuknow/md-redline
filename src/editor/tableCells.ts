@@ -717,7 +717,13 @@ export function installTableCells(
       view.dispatch({
         changes: { from, to: range.from + edit.to, insert: edit.insert },
         selection: { anchor: from + edit.insert.length },
-        userEvent: 'input.type',
+        // A paste or drop says so, for the comment layer's paste rules.
+        userEvent:
+          (e as InputEvent).inputType === 'insertFromPaste'
+            ? 'input.paste'
+            : (e as InputEvent).inputType === 'insertFromDrop'
+              ? 'input.drop'
+              : 'input.type',
       });
     }
     // An edit the comment layer refused (it would have cut into a marker),

@@ -350,7 +350,8 @@ const anchorSync = EditorState.transactionFilter.of((tr) => {
     const from = tr.changes.mapPos(span.from, 1);
     const to = tr.changes.mapPos(span.to, -1);
     if (to <= from) continue;
-    const marker = markers.find((m) => markerData(newText, m)?.id === id);
+    // The live marker, never a copy of it in a code block's example.
+    const marker = liveMarkers(newText, markers).find((m) => markerData(newText, m)?.id === id);
     if (!marker) continue;
     const data = markerData(newText, marker);
     if (!data) continue;
@@ -454,10 +455,14 @@ function liveMarkers(text: string, all = markerRanges(text)): Span[] {
 /** Where a marker put back at `at` (a position in `text`) goes, and what
  *  goes around it. */
 function restorePoint(text: string, at: number): { at: number; lead: string; tail: string } {
-  if (at === 0) {
-    const fm = getFrontmatterRange(text);
-    if (fm) return { at: fm.end, lead: text[fm.end - 1] === '\n' ? '' : '\n', tail: '\n' };
+  // Never inside frontmatter (only recognized at offset 0, so the marker
+  // follows it) or a code block (where the parser would not read it).
+  const fm = getFrontmatterRange(text);
+  if (fm && at < fm.end) {
+    return { at: fm.end, lead: text[fm.end - 1] === '\n' ? '' : '\n', tail: '\n' };
   }
+  const block = getCodeBlockRanges(text).find((r) => at > r.start && at < r.end);
+  if (block) return { at: block.start, lead: '', tail: '\n' };
   if (at === 0 || text[at - 1] === '\n') {
     const end = text.indexOf('\n', at);
     const line = text.slice(at, end === -1 ? undefined : end);
@@ -492,6 +497,7 @@ const keepComments = EditorState.transactionFilter.of((tr) => {
   const newText = tr.newDoc.toString();
   // Only markers the parser reads count: one in a code block is an example.
   const oldLive = liveMarkers(oldText, old);
+  const liveAt = new Set(oldLive.map((m) => m.from));
   const current = new Map<string, string>();
   for (const m of oldLive) {
     const id = markerId(oldText, m);
@@ -509,7 +515,7 @@ const keepComments = EditorState.transactionFilter.of((tr) => {
   const restore = new Map<number, string>();
   for (const m of covered) {
     const id = markerId(oldText, m);
-    if (id === null || !current.has(id) || now.has(id)) continue;
+    if (id === null || !liveAt.has(m.from) || now.has(id)) continue;
     lost.push(id);
     const { at, lead, tail } = restorePoint(newText, tr.changes.mapPos(m.from, -1));
     restore.set(at, (restore.get(at) ?? '') + lead + oldText.slice(m.from, m.to) + tail);

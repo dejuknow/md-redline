@@ -52,7 +52,7 @@ export function useEditMode({ activeFilePath, updateTab, saveFileAt, rawMarkdown
   const [saving, setSaving] = useState(false);
   // The file's line ending, kept while an edit leaves it without a line
   // break, so the next break it gets is written the file's way.
-  const eolRef = useRef<{ path: string; eol: LineEnding } | null>(null);
+  const eolRef = useRef(new Map<string, LineEnding>());
 
   const flush = useCallback(() => {
     if (timer.current) {
@@ -87,8 +87,8 @@ export function useEditMode({ activeFilePath, updateTab, saveFileAt, rawMarkdown
     (edited: string) => {
       if (!activeFilePath) return;
       const seen = lineEndingOf(rawMarkdownRef.current);
-      if (seen) eolRef.current = { path: activeFilePath, eol: seen };
-      const eol = eolRef.current?.path === activeFilePath ? eolRef.current.eol : '\n';
+      if (seen) eolRef.current.set(activeFilePath, seen);
+      const eol = eolRef.current.get(activeFilePath) ?? '\n';
       const next = withLineEnding(edited, eol);
       rawMarkdownRef.current = next;
       // Only the keystroke that opens a fresh debounce window marks the tab
