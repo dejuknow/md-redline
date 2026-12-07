@@ -71,6 +71,8 @@ while it lacks a type or an audience and clears the mark once both are set.
 ## High-value files
 
 - `server/index.ts`: file I/O API, preferences, native picker, SSE watch, reveal-in-file-manager
+- `src/lib/fileSync.ts`: `FileSync`, the per-file sync store between a tab and its file on disk (see "Keeping a tab and its file in step")
+- `server/file-version.ts`: `revOf` (a file version's name, the sha256 of its bytes), the version clock (`seq`, `boot`) and `VersionConflict`
 - `server/file-watch.ts`: `followFile`, the watcher behind `/api/watch`. It follows the path, not the inode it attached to: every atomic save replaces the file (a new inode, which a macOS kqueue watcher cannot see past), so it reattaches when any event in a debounce window was a `rename` or when the path now names a different inode. `ensureCurrent()` runs that check on demand
 - `server/review-sessions.ts`: review session store (create, batch, finish, abort, heartbeat, sweep)
 - `server/routes/review-sessions.ts`: HTTP routes for review session endpoints
@@ -274,12 +276,12 @@ insertion knows about and detection does not, is what silently loses comments.
 
 **Files**
 
-- `GET /api/file?path=` — read markdown file (`.md` or `.markdown`, any case; anything else is a 400 `Only markdown files (.md, .markdown) are supported`). The rule lives in `src/lib/markdown-path.ts` (`isMarkdownExtension` for the server with Node's `extname`, `isMarkdownPath` for the SPA, `isMarkdownUrlPath` for classifying a decoded link path, where a backslash is part of the name); `vite.config.ts` imports the helper, and only `bin/cli.js` and `src-tauri/src/main.rs` (`is_markdown_ext`) keep their own copy of the list with a pointer to it. Also repairs the file's watcher if it is still bound to a file an atomic save replaced (`ensureCurrent`), so later changes reach it. It does not broadcast: the read catches its caller up, and a broadcast would reach a tab holding unsaved edits that the read deliberately leaves alone
-- `PUT /api/file` — write markdown file (supports optimistic concurrency via `expectedMtime`)
+- `GET /api/file?path=` — read markdown file (`.md` or `.markdown`, any case; anything else is a 400 `Only markdown files (.md, .markdown) are supported`). The rule lives in `src/lib/markdown-path.ts` (`isMarkdownExtension` for the server with Node's `extname`, `isMarkdownPath` for the SPA, `isMarkdownUrlPath` for classifying a decoded link path, where a backslash is part of the name); `vite.config.ts` imports the helper, and only `bin/cli.js` and `src-tauri/src/main.rs` (`is_markdown_ext`) keep their own copy of the list with a pointer to it. Also repairs the file's watcher if it is still bound to a file an atomic save replaced (`ensureCurrent`), so later changes reach it. It does not broadcast: the read catches its caller up, and a broadcast would reach a tab holding unsaved edits that the read deliberately leaves alone. Answers `{ content, path, mtime, rev, seq, boot }`, read under the file's write lock (see "Keeping a tab and its file in step")
+- `PUT /api/file` — write markdown file. With `expectedRev`, the write is refused unless the file still holds that version (or already holds the text being written): 409 `{ code: 'CONFLICT', currentContent, mtime, rev, seq, boot }`, or `{ code: 'CONFLICT', gone: true, seq, boot }` when the file is missing (a versioned save never recreates a deleted file). The check runs after the new text is staged and again before each rename retry (`atomicWriteFile`'s `beforeRename`). Success answers `{ success, path, mtime, rev, seq, boot }`. The older `expectedMtime` check runs only when `expectedRev` is absent; no client in the repo sends it any more
 - `GET /api/files?dir=` — list markdown files in a directory
 - `GET /api/browse?dir=` — browse directory structure (files + folders), with `parent` and `ancestors` (the allowed folders above `dir`, outermost first, stopping at the first one outside the allowed roots) and `otherFiles` (`{ name, path }`, the visible non-markdown files, sorted by name; dotfiles are left out)
 - `GET /api/asset?path=` — serve image assets (PNG, JPG, SVG, etc.)
-- `GET /api/watch?path=` — SSE stream of external file changes
+- `GET /api/watch?path=` — SSE stream of external file changes. A `change` frame is `{ content, path, mtime, rev, seq, boot }`, read and stamped under the file's write lock
 - `GET /api/diagnostics/watch` — the file watchers' state, for diagnosing a tab that missed an external change: per watched file the subscriber count and the watched vs on-disk inode, plus the last 500 watcher events (subscribe, fs event, reattach, stale repair, broadcast with client count, skip reason). Paths and counts only, never content; in memory, since the CLI and the desktop app discard the server's output
 - `POST /api/pick-file` — native file picker (macOS/Linux/Windows). A cancel (including an empty pick on Windows) is `{ cancelled: true }`; a picker that cannot start (command missing or not executable, unsupported platform) is a 500 `Could not open the system file picker`; a refused pick is a 400 with the reason, which the file opener shows as an error toast after closing
 - `POST /api/pick-folder` — native folder picker
@@ -381,7 +383,7 @@ and own answer needs a note` when one has a blank note, or `nothing to send` whe
   and every session close (End review, finish, cancel, tab close, heartbeat expiry) is held until the
   send ends. Under the file lock, every expected entry is compared with its marker (verdict kind,
   option index, label, trimmed note); any difference answers 409 `{ error: 'answers still saving',
-retry: true }` with nothing written. The client flushes its save queue and resends once with
+retry: true }` with nothing written. The client flushes its pending saves and resends once with
   `retry: true` in the body; a mismatch on that flagged resend answers 409 `{ error: 'your answers
 changed in another window. Reopen the deck and send again.' }` with no `retry`. Otherwise the result (labels, `matchesSuggestion`, and
   `comments`: open reader comments in the file written since the deck was posted and not already
@@ -2769,18 +2771,17 @@ accent:
   `data-unread="true"`. The line names at most two authors and counts the rest
   ("3 replies from Claude, Dennis +1"); the author dots come from the same cap,
   so every dot belongs to a name on the line. All three paths that take content
-  from disk mark arriving replies, through `applyExternalContent` in App: the
-  active tab's `onExternalChange`, the multiplexed background-tab SSE handler
-  (the case that matters most, since no toast fires there), and an explicit
-  reload. None of them mark anything while a tab's first fetch is still in
-  flight, since with no prior content to diff against the file's whole reply
-  history would look new. Stamping a reply changes the content, so both SSE
-  paths write it back through `scheduleBackfillWrite`, one debounce timer per
-  path. That write is not a save and must not behave like one: it waits 2s so an
-  agent can finish a batch, and it goes out as a direct fetch rather than
-  through the save queue, which reports a 409 as a failed save. Here a 409 is
-  the ordinary outcome, because the agent writes again in the meantime and the
-  next event re-triggers the backfill. Activating a comment marks its replies read, in
+  from disk mark arriving replies, through `applyExternalContent` in App, which
+  `installFromDisk` calls whenever the sync store puts disk text into a tab
+  (active or background, a watcher frame, a read on reconnect or focus, an
+  explicit reload). None of them mark anything while a tab's first fetch is
+  still in flight, since with no prior content to diff against the file's
+  whole reply history would look new. Stamping a reply changes the content,
+  so it is written back through `scheduleBackfillWrite`: a derived edit
+  (`saveFileAt(..., { derived: true })`), which waits 2s so an agent can
+  finish a batch and never counts as the reader's own. A derived edit is
+  never the cause of a conflict: when the agent writes again meanwhile, the
+  new text replaces it like any disk change and is stamped in turn. Activating a comment marks its replies read, in
   either density. Only anchored density surfaces the unread state, because
   it is the only one that hides reply text; List density renders every reply
   in full but does not clear the marks by itself, so a reply read there stays
@@ -3564,9 +3565,11 @@ What a click does (`src/hooks/useHandoff.ts`):
 - **Waits for saves.** The agent reads the files on disk, not the tabs, so the
   handoff waits for any write still out on a selected file (`whenSaved` in
   `useTabs`), then refuses with a toast if a file's last write failed (a
-  conflict or server error). `getSaveState` reports this per path; a load error
-  is not a failed save. A successful write leaves the tab dirty while a newer
-  write for it is queued, so a failure of that newer one still reads as failed.
+  server error) or a version on disk is held beside its edits (a conflict
+  still waiting for Keep my edits or Use the file on disk). `getSaveState`
+  reports this per path (`FileSync.saveState`); a load error is not a failed
+  save. A successful write leaves the tab dirty while newer edits for it are
+  still unsent, so a failure of those still reads as failed.
   The review banner's Send runs the same check (`prepareSend`), and so does
   Send & finish when it carries comments: its own, or a batch the server queued
   while the agent was busy, which the session reports as `hasQueuedBatch`
@@ -3883,7 +3886,7 @@ meant for the page would land in the file); the reader clicks into the text.
 The save note sits beside the Read | Edit control
 (`data-testid="save-state"`): "Saving…" from a keystroke until its save has
 landed (`useEditMode`'s `saving` for the debounce, then `getSaveState` while
-the write is queued or out), then "Saved" for two seconds, then nothing. A
+the write is pending or out), then "Saved" for two seconds, then nothing. A
 write that was refused or failed shows no "Saved"; the page notice reports it. (A toolbar edit cluster next to the
 mode control was tried and dropped as cluttered and redundant with the
 pill; the toolbar carries no formatting controls.)
@@ -4292,44 +4295,74 @@ Undo never walks back someone else's edit. A change the watcher installs
 goes into the editor at once (`LiveEditorHandle.syncText`), not on the next
 render, so a keystroke in between is never typed into the old text.
 
-**An agent writing while the reader types.** Two rules, enforced where text
-is written and where disk text comes in rather than per code path:
+**Keeping a tab and its file in step.** Agents write the files the reader
+has open, in either mode, so every tab's text is kept in step with its file by
+one store, `FileSync` (`src/lib/fileSync.ts`), owned by `useTabs`. It applies
+in Read mode too (a comment saved while an agent writes), not only to typing.
 
-- *No write goes over a disk version its text was not typed against.* Each
-  burst of typing records the file's disk epoch when it began
-  (`diskEpochRef` in `App.tsx`, bumped whenever disk text replaces the tab:
-  a watcher change, a reload); a flush after the epoch moved becomes a
-  conflict (`useEditMode`'s `onStale`) instead of a save. Edit mode's saves
-  pass `requireBase`, so a save for a tab that has closed is never sent
-  without an mtime to check. While a conflict is held, `useTabs`'
-  `isWriteHeld` stops every write of the file at the queue (a comment saved
-  meanwhile stays in the tab). A save the server refuses with a 409 becomes
-  the same conflict (`onSaveConflict`), unless the disk already holds exactly
-  the tab's text.
-- *Typing not yet on disk is never replaced.* A file stays in
-  `editedPathsRef` from its first edit-mode keystroke until every save of it
-  has landed, whatever the mode is by then (a switch to Read flushes the
-  typing while its save may still be out). For such a file the watcher (and
-  the focus catch-up and reconnect reads, which call the same handler) holds
-  a conflict (`editConflicts`: the disk's text and mtime, the newest one
-  kept) instead of installing the change. A save that lands while edit
-  mode's debounce still holds typing leaves the tab dirty (`hasPendingEdit`),
-  and every tab-close wrapper flushes that typing first, so the close guard
-  sees it.
+- _Versions are named by content and ordered by the server._ A version's
+  `rev` is the sha256 of its bytes; every read, watcher frame and save answer
+  also carries `seq`, a counter the server stamps inside the file's write
+  lock, and `boot`, which names the server process (a restarted server's
+  `seq` starts again, so a new `boot` is taken as newer). Mtimes decide
+  nothing: an agent write that keeps the mtime, or lands in the same
+  millisecond, is still a different version.
+- _One record per file, one writer._ The record holds the disk version the
+  tab's text was built on (`base`), the tab's text, which edits are the
+  reader's own (`userGen`) and which of those are on disk (`savedGen`), the
+  one write in flight, and a disk version held apart (`held`). Every save of
+  the file (typing, a comment, a reply, a resolve) goes through `edit` and
+  the record's writer, which sends one write at a time with the text current
+  when it goes out, checked against `base.rev` (`expectedRev`). Edit mode's
+  typing waits 300 ms; other edits go at once. Edits the app derives itself
+  (reply timestamps) are `{ user: false }` and never count as the reader's.
+- _Every sighting goes through `observe`._ A watcher frame, a read (after a
+  watcher connects or reconnects, when the window gains focus or the page
+  becomes visible, `catchUpWithDisk`), and a refused save all hand the
+  version to the store, which drops anything not newer than what it has seen
+  and then decides: the text of its own write in flight moves `base` along;
+  the version it is already built on changes nothing (and clears a hold
+  when the disk went back to it); text equal to the tab's is adopted; a tab
+  with no unsaved edits of the reader's takes the text (`installFromDisk` in
+  App: toast, reply marks, and the editor at once through
+  `LiveEditorHandle.syncText`, so a keystroke in between is never typed
+  into the old text); otherwise the version is held and the tab keeps its
+  text. A deleted or moved file is held the same way when the tab has
+  unsaved edits, and otherwise only noted.
+- _A write never goes over a version its text was not built on._ A save the
+  server refuses (409) is a sighting of the version on disk, decided as
+  above. While a version is held, nothing is sent for the file. A versioned
+  save never recreates a deleted file: the server answers `gone`.
 
-The page notice then reads "Changed on disk while you were editing" with
-**Keep my edits** (saves the buffer against the held disk mtime, so a newer
-change since is refused and held again) and **Use the file on disk** (reads
-the disk again, drops the typing and takes the text in as the agent's
-change it is, with its toast and reply marks). A held conflict ends only on
-one of those, on Reload file from the palette (which takes the disk), or
-when its tab closes; the tab reads as a failed save until then, so Hand off
-refuses it. A change the watcher installs goes into the editor at once
-(`LiveEditorHandle.syncText`), not on the next render. Hand off flushes the
-debounced keystrokes before it picks its clipboard path
-(`flushPendingEdits`), so the copy still starts inside the click (#226).
-Known limit: the server's own check is a stat, then a write; an agent
-writing the file in the instant between the two is not caught.
+A held version shows as a page notice with **Keep my edits** and **Use the
+file on disk**. In Edit mode it reads "Changed on disk while you were
+editing"; in Read mode, where the edit was a comment, "Changed on disk before
+your comment saved"; for a deleted file, "Deleted on disk while you were
+editing", without Use the file on disk. Both buttons act on the version the
+notice showed when clicked (`heldKey`): one replaced meanwhile by a newer
+change does nothing, and the notice then shows the newer one. Keep my edits
+(`keepMine`) builds on the held version (recreating a deleted file) and saves
+the tab's text over it, so a still newer change is refused and held again.
+Use the file on disk (`takeDisk`) sends any typing that is due, waits for the
+write in flight, reads the file, and installs it; typing done while that read
+is out is kept, and the read is decided like any other sighting. A failed
+read keeps the edits, with the toast "Couldn't read the file on disk. Your
+edits are kept." Reload file from the palette takes the disk the same way. A
+held version ends only on one of those, when the disk goes back to the
+tab's base, or when its tab closes; the tab reads as a failed save until
+then, so Hand off refuses it. A comment saved while Edit mode is open goes
+into the editor's buffer at once (`saveCommentEdit`), so a keystroke right
+after it cannot save over it. Hand off flushes the debounced keystrokes
+before it picks its clipboard path (`flushPendingEdits`), so the copy still
+starts inside the click (#226).
+
+On the server, a PUT is checked after its text is staged and again before
+each rename retry, and the save's answer names its own text, so an ask
+hand-back written right after it is a newer version to the next save. The
+watcher records each save's text as the last one it sent (`noteWritten`), so
+an agent putting back the text from before the save is still broadcast. Known
+limit: an agent writing the file in the instant between the check and the
+rename is not caught; agents write files directly, not through the server.
 
 **Diff overlay while editing.** The diff toggle works in edit mode and does
 not leave it. The reading view redraws the document as removed and added
@@ -4814,7 +4847,7 @@ once. A card removed from the file is listed under "Removed" and counts as
 unanswered. The deck is sent under the askId of the deck the summary belongs to, so two
 decks on one file (two agents) each open and send their own.
 
-Send flushes the tab's save queue, then posts the complete answer map built from this
+Send flushes the tab's pending saves, then posts the complete answer map built from this
 window's copy of the file (see `/decisions/send`); a note still being typed goes out with
 its verdict. While a send runs the whole deck is frozen (keys, rows, progress, Send, Back,
 Prev/Decide later/Next, note field), and a failure toasts `Couldn't send: <error>`, keeps the deck
@@ -4983,20 +5016,21 @@ Keep them when restyling or refactoring:
   summary. A round takes in only its own agent's replies (same author) on its
   files. While the setting is on, the file watchers (active and background)
   stay connected when the page is hidden. Both watchers read a file again
-  when their connection comes back from an error, since the server answers a
-  reconnect with `connected` only and a change made in the gap never arrived
-  (the setting does not matter for this); a tab with unsaved edits keeps them
-  and only reports agent replies, and a read that answers after a newer change
-  for that path, or after the watcher closed, is dropped. The active tab also
+  every time their connection opens, the first time included, since the
+  server answers a (re)connect with `connected` only and a change made in the
+  gap never arrived (the setting does not matter for this); the read goes to
+  the sync store like a watcher frame, so a tab with unsaved edits keeps them
+  (holding the disk version beside them) and only reports agent replies, and
+  a read that answers after a newer change for that path is dropped by its
+  stamp. The active tab also
   reads its file when the window gains focus and when the page becomes
   visible again (`catchUpWithDisk` in App), because a watcher can miss a
   change with no error to show for it, and with the setting on nothing else
   would rebuild it: the hand-off is "paste into the terminal, come back", so
-  coming back is when to check. The read goes through `readSettled`, drops
-  its answer if a newer change for the path arrived meanwhile (reconnect
-  reads check the same per-path count), keeps a dirty tab's edits the same
-  way, and is skipped while a reply-timestamp backfill for the path is
-  pending or in flight, when the file still lacks stamps the tab holds. Round counts are a
+  coming back is when to check. The read is handed to the sync store the
+  same way, so an answer older than a change already seen is dropped, and a
+  read of the version the tab is built on changes nothing (a reply-timestamp
+  backfill still waiting to be written is not undone). Round counts are a
   high-water mark, so an out-of-order poll answer never makes a round look
   new again. Known limits: a take hands items
   over once, so one lost between the page and macOS (a reload inside the 3s

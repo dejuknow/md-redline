@@ -65,6 +65,7 @@ export type SaveState = 'saving' | 'saved' | 'failed';
 
 export type TakeDiskResult =
   | 'installed'
+  | 'held'
   | 'gone'
   | 'stale-choice'
   | 'typing'
@@ -99,6 +100,8 @@ interface FileRecord {
   waiters: Array<() => void>;
   /** Settles waiters when the write in flight comes back. */
   flightWaiters: Array<() => void>;
+  /** What `changed` last reported, so a keystroke that changes nothing visible is quiet. */
+  summary: string;
 }
 
 const GONE_KEY = 'gone';
@@ -146,6 +149,16 @@ export class FileSync {
     return 'saved';
   }
 
+  /** A write for `path` is in flight or due. */
+  isBusy(path: string): boolean {
+    const r = this.records.get(path);
+    return !!r && this.busy(r);
+  }
+
+  busyPaths(): string[] {
+    return [...this.records.entries()].filter(([, r]) => this.busy(r)).map(([p]) => p);
+  }
+
   failureOf(path: string): string | null {
     return this.records.get(path)?.failed ?? null;
   }
@@ -176,8 +189,9 @@ export class FileSync {
       open: true,
       waiters: [],
       flightWaiters: [],
+      summary: '',
     });
-    this.hooks.changed(path);
+    this.notify(path);
   }
 
   /** A tab under `from` turned out to be `to` (a symlink, a case variant). */
@@ -233,7 +247,7 @@ export class FileSync {
       r.timer = null;
       void this.pump(path, r);
     }, delay);
-    this.hooks.changed(path);
+    this.notify(path);
   }
 
   /** Sends what is due now instead of after its debounce. */
@@ -271,14 +285,14 @@ export class FileSync {
       if (r.savedGen !== r.userGen || r.failed) {
         r.savedGen = r.userGen;
         r.failed = null;
-        this.hooks.changed(path);
+        this.notify(path);
       }
       this.settle(r);
       return;
     }
     const flight: InFlight = { text: r.local, gen: r.userGen };
     r.inFlight = flight;
-    this.hooks.changed(path);
+    this.notify(path);
     let result: PutResult;
     try {
       result = await this.put(path, flight.text, r.base.recreate ? null : r.base.rev);
@@ -303,7 +317,7 @@ export class FileSync {
       // The base moves to this write unless a newer version already came in.
       const fresh = this.take(r, v);
       if (fresh || !r.base || r.base.recreate || this.after(r, v, r.base)) r.base = v;
-      if (live) this.hooks.saved?.(path);
+      if (live && r.open) this.hooks.saved?.(path);
       // A version held while this write was out may now be plain news: no
       // edit of the reader's is off disk any more.
       if (live && r.held && r.userGen === r.savedGen) this.decide(path, r, r.held);
@@ -311,7 +325,7 @@ export class FileSync {
       if (live) this.observe(path, result.conflict);
     } else {
       r.failed = result.error;
-      if (live) this.hooks.failed?.(path, result.error);
+      if (live && r.open) this.hooks.failed?.(path, result.error);
     }
     if (!live) {
       this.settle(r);
@@ -323,7 +337,7 @@ export class FileSync {
       this.settle(r);
       return;
     }
-    this.hooks.changed(path);
+    this.notify(path);
     // More to write (typing during the flight, a derived edit): send it,
     // unless that write failed, which waits for the next edit.
     if (!r.failed && !r.held && r.base && r.local !== r.base.content && !r.timer) {
@@ -359,7 +373,7 @@ export class FileSync {
     r.userGen++;
     if (r.timer) clearTimeout(r.timer);
     r.timer = null;
-    this.hooks.changed(path);
+    this.notify(path);
     void this.pump(path, r);
     return true;
   }
@@ -378,13 +392,17 @@ export class FileSync {
     const r = this.records.get(path);
     if (!r) return 'stale-choice';
     if (shownKey !== undefined && (!r.held || heldKey(r.held) !== shownKey)) return 'stale-choice';
+    // An edit already made goes out first (a held file sends nothing): the
+    // reload then reads it back rather than dropping it.
     if (r.timer) {
       clearTimeout(r.timer);
       r.timer = null;
+      void this.pump(path, r);
     }
     const gen = r.userGen;
+    const heldBefore = r.held;
     r.paused++;
-    this.hooks.changed(path);
+    this.notify(path);
     let v: Observation | null = null;
     try {
       while (r.inFlight) await new Promise<void>((resolve) => r.flightWaiters.push(resolve));
@@ -394,18 +412,21 @@ export class FileSync {
     }
     if (this.records.get(path) !== r) return 'stale-choice';
     const finish = (result: TakeDiskResult) => {
-      this.hooks.changed(path);
+      this.notify(path);
       // Writes resume if nothing is held.
       if (!r.held && r.base && r.local !== r.base.content) void this.pump(path, r);
       else this.settle(r);
       return result;
     };
+    // A plain reload asked for before a write still out was refused: the
+    // reader did not know about that conflict, so it is shown, not resolved.
+    if (shownKey === undefined && r.held && r.held !== heldBefore) return finish('held');
     if (!v) return finish('read-failed');
     if (!this.take(r, v)) return finish('superseded');
     if (r.userGen !== gen) {
-      // Typed during the read: that typing is kept, and so is the disk's.
-      r.held = v;
-      this.hooks.hold(path, v);
+      // Edited during the read: those edits are kept, and the read is placed
+      // like any sighting (held beside them, unless it is nothing new).
+      this.decide(path, r, v);
       return finish('typing');
     }
     if (isGone(v)) {
@@ -451,13 +472,13 @@ export class FileSync {
       if (userDirty || r.held) {
         r.held = v;
         this.hooks.hold(path, v);
-        this.hooks.changed(path);
+        this.notify(path);
         return 'hold';
       }
       // Nothing of the reader's to keep: stop writing (the watcher reports
       // the file gone).
       r.base = null;
-      this.hooks.changed(path);
+      this.notify(path);
       return 'ignore';
     }
     // Our own write, seen landing before its answer came back.
@@ -465,14 +486,14 @@ export class FileSync {
       r.base = v;
       r.savedGen = Math.max(r.savedGen, r.inFlight.gen);
       if (r.held && r.userGen === r.savedGen) return this.decide(path, r, r.held);
-      this.hooks.changed(path);
+      this.notify(path);
       return 'ignore';
     }
     if (r.base && !r.base.recreate && v.rev === r.base.rev) {
       if (r.held) {
         // The disk went back to the version the tab was built on.
         r.held = null;
-        this.hooks.changed(path);
+        this.notify(path);
         if (r.local !== r.base.content) void this.pump(path, r);
       }
       return 'ignore';
@@ -482,7 +503,7 @@ export class FileSync {
       r.savedGen = r.userGen;
       r.held = null;
       r.failed = null;
-      this.hooks.changed(path);
+      this.notify(path);
       this.settle(r);
       return 'adopt';
     }
@@ -492,14 +513,32 @@ export class FileSync {
       r.held = null;
       r.failed = null;
       this.hooks.install(path, v);
-      this.hooks.changed(path);
+      this.notify(path);
       return 'install';
     }
     r.held = v;
     this.hooks.hold(path, v);
-    this.hooks.changed(path);
+    this.notify(path);
     this.settle(r);
     return 'hold';
+  }
+
+  /** Calls `changed` when anything a reader of the state could see moved. */
+  private notify(path: string): void {
+    const r = this.records.get(path);
+    if (!r) {
+      this.hooks.changed(path);
+      return;
+    }
+    const summary = [
+      this.isDirty(path),
+      this.saveState(path),
+      r.held ? heldKey(r.held) : '',
+      r.failed ?? '',
+    ].join('|');
+    if (summary === r.summary) return;
+    r.summary = summary;
+    this.hooks.changed(path);
   }
 
   private busy(r: FileRecord): boolean {

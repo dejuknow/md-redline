@@ -7,12 +7,30 @@ export const PAGE_LOADING_DELAY_MS = 300;
 const NOTICE_BUTTON =
   'h-[22px] shrink-0 px-1.5 rounded-md text-primary-text font-medium hover:bg-tint-primary transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40';
 
+export type EditConflictKind = 'edit' | 'read' | 'gone';
+
+const CONFLICT_COPY: Record<EditConflictKind, { line: string; title: string }> = {
+  edit: {
+    line: 'Changed on disk while you were editing',
+    title: 'The file changed on disk while you were editing. Your edits are not saved.',
+  },
+  read: {
+    line: 'Changed on disk before your comment saved',
+    title: 'The file changed on disk before your comment saved. Your comment is not saved.',
+  },
+  gone: {
+    line: 'Deleted on disk while you were editing',
+    title: 'The file was deleted or moved on disk. Keep my edits saves it again.',
+  },
+};
+
 export interface PageNoticeProps {
   /**
-   * The file changed on disk while edit mode held unsaved typing in it. The
-   * notice then offers the two versions in place of the error line.
+   * The file changed on disk while the reader's edits were not on it yet:
+   * typing in edit mode, a comment in reading mode, or the file was deleted.
+   * The notice then offers the two versions in place of the error line.
    */
-  editConflict?: boolean;
+  editConflict?: EditConflictKind | null;
   onKeepEdits?(): void;
   onTakeDisk?(): void;
   error: string | null;
@@ -40,7 +58,7 @@ export interface PageNoticeProps {
  * button), or a slow first load. It shows nothing when there is nothing to say.
  */
 export function PageNotice({
-  editConflict = false,
+  editConflict = null,
   onKeepEdits,
   onTakeDisk,
   error,
@@ -64,7 +82,7 @@ export function PageNotice({
   const genericError =
     errorKind !== 'access-denied' && !loadErrorShown && !editConflict ? error : null;
   const showLoading = isLoading && loadingIsSlow;
-  const hasNotice = showLostAccess || !!genericError || showLoading || editConflict;
+  const hasNotice = showLostAccess || !!genericError || showLoading || !!editConflict;
 
   // The live region stays mounted, empty, so a notice appearing in it is
   // announced; one mounted with its text already inside often is not.
@@ -84,16 +102,18 @@ export function PageNotice({
             <span data-testid="edit-conflict" className="min-w-0 flex items-center gap-1.5">
               <span
                 className="min-w-0 truncate text-danger font-medium"
-                title="The file changed on disk while you were editing. Your edits are not saved."
+                title={CONFLICT_COPY[editConflict].title}
               >
-                Changed on disk while you were editing
+                {CONFLICT_COPY[editConflict].line}
               </span>
               <button type="button" onClick={onKeepEdits} className={NOTICE_BUTTON}>
                 Keep my edits
               </button>
-              <button type="button" onClick={onTakeDisk} className={NOTICE_BUTTON}>
-                Use the file on disk
-              </button>
+              {editConflict !== 'gone' && (
+                <button type="button" onClick={onTakeDisk} className={NOTICE_BUTTON}>
+                  Use the file on disk
+                </button>
+              )}
             </span>
           )}
           {showLostAccess && (

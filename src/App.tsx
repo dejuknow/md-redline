@@ -7,7 +7,8 @@ import {
   useLayoutEffect,
   type RefObject,
 } from 'react';
-import { useTabs } from './hooks/useTabs';
+import { useTabs, versionOf } from './hooks/useTabs';
+import { heldKey, isGone, type DiskVersion, type Observation } from './lib/fileSync';
 import { useEditMode } from './hooks/useEditMode';
 import { useHandoff } from './hooks/useHandoff';
 import { useSelection } from './hooks/useSelection';
@@ -25,7 +26,7 @@ import { useCardDrafts } from './hooks/useCardDrafts';
 import { CardDraftsContext } from './contexts/CardDraftsContext';
 import { CardDraftNotice } from './components/CardDraftNotice';
 import { useRecentFiles } from './hooks/useRecentFiles';
-import { useFileWatcher } from './hooks/useFileWatcher';
+import { useFileWatcher, type WatchedChange } from './hooks/useFileWatcher';
 import { useUnreadReplies } from './hooks/useUnreadReplies';
 import { usePageVisible } from './hooks/usePageVisible';
 import { useResizablePanel } from './hooks/useResizablePanel';
@@ -225,7 +226,6 @@ const PENDING_LINK_JUMP_MS = 10_000;
 /** Shared empty result for the "no replies arrived" case. */
 const NO_REPLY_IDS: ReadonlySet<string> = new Set<string>();
 /** A tab's save error while edit mode holds both versions of its file. */
-const EDIT_CONFLICT_MESSAGE = 'Changed on disk while you were editing';
 
 /** Shared empty result for when the rendered viewer's highlight pass is not
  * the thing currently on screen (raw view, the diff overlay). */
@@ -390,28 +390,14 @@ export default function App() {
 
   // useTabs runs before the reply-tracking state below it exists, so the two
   // hooks it needs are handed over through refs assigned later in this render.
-  // Set once edit mode's state exists, further down; see takeEditConflict.
-  const takeEditConflictRef = useRef<
-    ((path: string, disk: { content: string; mtime: number }) => boolean) | null
-  >(null);
-  const hasPendingEditRef = useRef<((path: string) => boolean) | null>(null);
-  // How many times text from disk has replaced each file's tab (a watcher
-  // change, a reload). Typing begun before one was typed into older text.
-  const diskEpochRef = useRef(new Map<string, number>());
+  // Text from disk reaching a tab, and a disk change held beside the
+  // reader's edits (see FileSync). Set further down, once the state they use
+  // exists; useTabs calls them only after a load.
+  const diskInstallRef = useRef<((path: string, version: DiskVersion) => void) | null>(null);
+  const diskHoldRef = useRef<((path: string, version: Observation) => void) | null>(null);
   // Sends edit mode's debounced keystrokes to the save queue; the tab-close
   // wrappers below run before edit mode's state exists.
   const flushEditsRef = useRef<(() => void) | null>(null);
-  // Files whose text changed on disk while edit mode held unsaved typing in
-  // them, with the disk's text and mtime. Neither version is written over
-  // until the reader picks one: the tab keeps the typing, writes of the file
-  // are held (useTabs' isWriteHeld), and the tab's mtime stays the one the
-  // typing was based on. Declared this early for useTabs.
-  const editConflictsRef = useRef<ReadonlyMap<string, { content: string; mtime: number }>>(
-    new Map(),
-  );
-  const applyExternalContentRef = useRef<
-    ((path: string, priorContent: string, content: string, mtime?: number) => string) | null
-  >(null);
   const migrateUnreadPathRef = useRef<((fromPath: string, toPath: string) => void) | null>(null);
   // Where a link into a Markdown file asked to land (`notes.md:120`, `#setup`),
   // held until that file is the active tab with its body on screen. Dropped
@@ -440,15 +426,6 @@ export default function App() {
   // set up further down; handlers defined before it call through this.
   const recordNavJumpRef = useRef<(step?: NavStepKind) => void>(() => {});
   const navEndRunRef = useRef<() => void>(() => {});
-  const onReloadedContent = useCallback(
-    (path: string, priorContent: string, content: string, mtime?: number) => {
-      // Typing begun before this text replaced the tab is held, not saved
-      // over it (see diskEpochRef).
-      diskEpochRef.current.set(path, (diskEpochRef.current.get(path) ?? 0) + 1);
-      return applyExternalContentRef.current?.(path, priorContent, content, mtime) ?? content;
-    },
-    [],
-  );
   const onPathResolved = useCallback((requestedPath: string, loadedPath: string) => {
     const jump = pendingLinkJumpRef.current;
     if (jump?.file === requestedPath) pendingLinkJumpRef.current = { ...jump, file: loadedPath };
@@ -494,22 +471,22 @@ export default function App() {
     moveTab,
     saveFile,
     saveFileAt,
-    noteOwnWrite,
     getSaveState,
     whenSaved,
     flushSaves,
     getTabSnapshot,
     reloadFile,
-    readSettled,
+    takeDisk,
+    readVersion,
+    observeDisk,
+    fileSync,
     retryAllAccessDenied,
     retryLoad,
   } = useTabs({
     onSaveError,
-    onExternalContent: onReloadedContent,
     onPathResolved,
-    onSaveConflict: (path, disk) => takeEditConflictRef.current?.(path, disk) ?? false,
-    isWriteHeld: (path) => editConflictsRef.current.has(path),
-    hasPendingEdit: (path) => hasPendingEditRef.current?.(path) ?? false,
+    onDiskInstall: (path, version) => diskInstallRef.current?.(path, version),
+    onDiskHold: (path, version) => diskHoldRef.current?.(path, version),
   });
   useEffect(() => {
     const open = new Set(tabs.map((t) => t.filePath));
@@ -1355,74 +1332,34 @@ export default function App() {
     () => (editAvailable ? tabs : tabs.map((t) => (t.editMode ? { ...t, editMode: false } : t))),
     [editAvailable, tabs],
   );
-  // See editConflictsRef.
-  const [editConflicts, setEditConflicts] = useState(editConflictsRef.current);
-  const setEditConflict = useCallback(
-    (path: string, disk: { content: string; mtime: number } | null) => {
-      const next = new Map(editConflictsRef.current);
-      if (disk) next.set(path, disk);
-      else next.delete(path);
-      editConflictsRef.current = next;
-      setEditConflicts(next);
+  // A comment written while the editor is open goes into the editor's
+  // buffer at once, not on the next render: a keystroke in between would
+  // carry the text without the comment and save over it.
+  const editModeRef = useRef(false);
+  const saveCommentEdit = useCallback(
+    (content: string) => {
+      saveFile(content);
+      if (editModeRef.current) liveEditorRef.current?.syncText(content);
     },
-    [],
+    [saveFile],
   );
-  // Holds both versions: the tab keeps its typing (flushed into it now), the
-  // disk's text waits for the reader. A disk version older than the one
-  // already held (a refused save answering after the watcher) is ignored.
-  const holdEditConflict = useCallback(
-    (path: string, disk: { content: string; mtime: number }) => {
-      const held = editConflictsRef.current.get(path);
-      if (!held || held.mtime <= disk.mtime) setEditConflict(path, disk);
-      flushEditsRef.current?.();
-      updateTab(path, { dirty: true, error: EDIT_CONFLICT_MESSAGE });
-    },
-    [setEditConflict, updateTab],
-  );
-  const bumpDiskEpoch = (path: string) =>
-    diskEpochRef.current.set(path, (diskEpochRef.current.get(path) ?? 0) + 1);
-  const diskEpochOf = useCallback((path: string) => diskEpochRef.current.get(path) ?? 0, []);
-  // Files with typing from edit mode that is not on disk yet. Edit mode may
-  // be off by now (a switch to Read flushes the typing, and its save can
-  // still be out), so the conflict rules follow the file, not the mode.
-  const editedPathsRef = useRef(new Set<string>());
-  // Typing whose save would go over a disk change that came in after it
-  // began: held as a conflict with the text the tab holds now, which is that
-  // change.
-  const onStaleEdit = useCallback(
-    (path: string) => {
-      const tab = getTabSnapshot(path);
-      if (!tab || tab.mtime == null) return;
-      holdEditConflictRef.current?.(path, { content: tab.rawMarkdown, mtime: tab.mtime });
-    },
-    [getTabSnapshot],
-  );
-  const holdEditConflictRef = useRef<
-    ((path: string, disk: { content: string; mtime: number }) => void) | null
-  >(null);
   const {
-    handleEditorChange: handleEditModeChange,
+    handleEditorChange,
     flush: flushEditorSave,
     discardPending: discardPendingEditorSave,
-    hasPending: hasPendingEditorSave,
     saving: editorSaving,
   } = useEditMode({
     activeFilePath,
     updateTab,
     saveFileAt,
+    flushSave: (path) => fileSync.flush(path),
     rawMarkdownRef,
-    diskEpoch: diskEpochOf,
-    onStale: onStaleEdit,
   });
-  hasPendingEditRef.current = hasPendingEditorSave;
   flushEditsRef.current = flushEditorSave;
-  const handleEditorChange = useCallback(
-    (edited: string) => {
-      if (activeFilePath) editedPathsRef.current.add(activeFilePath);
-      handleEditModeChange(edited);
-    },
-    [activeFilePath, handleEditModeChange],
-  );
+  editModeRef.current = editMode;
+  // A version on disk held beside the reader's edits to the active file,
+  // shown with Keep my edits / Use the file on disk (see FileSync).
+  const activeHeld = activeFilePath ? fileSync.heldOf(activeFilePath) : null;
   // "Saving…" until the write has landed, then "Saved" for a moment, and
   // only when it did land: a refused or failed write says nothing here (the
   // page notice reports it).
@@ -1670,85 +1607,24 @@ export default function App() {
   // it from either view.
   const [copyFeedback, setCopyFeedback] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // Keyed by path, not one timer for the whole app: two tabs can be backfilling
-  // at once, and a single timer meant whichever scheduled second cancelled the
-  // first, dropping its corrected timestamps until some later event happened to
-  // re-trigger it.
-  const backfillTimersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>());
-  // Paths whose backfill PUT is out. With the timers above, what a catch-up
-  // read waits out: read in between, it would get the file without the
-  // stamps the tab already holds and put that back in the tab.
-  const backfillInFlightRef = useRef(new Set<string>());
-  const backfillBusy = (path: string) =>
-    backfillTimersRef.current.has(path) || backfillInFlightRef.current.has(path);
   useEffect(
     () => () => {
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-      for (const timer of backfillTimersRef.current.values()) clearTimeout(timer);
-      backfillTimersRef.current.clear();
     },
     [],
   );
 
   /**
-   * Write back content whose timestamps we corrected on the way in.
-   *
-   * Every watcher goes through here, foreground and background alike. This is
-   * NOT a user save and must not look like one: it is debounced so an agent can
-   * finish a batch first, and it writes with a direct fetch rather than through
-   * the save queue, because the queue reports a 409 as a failed save. A 409 is
-   * the ordinary outcome here, not a failure. The agent edits the file between
-   * the event that triggered this and the write itself, and the next event
-   * re-triggers the backfill anyway.
-   *
-   * A background tab used to take the queue instead, so the same expected 409
-   * surfaced on the tab as "File was modified externally. Reload to see
-   * changes." for a write the reader never asked for.
+   * Write back content whose timestamps we corrected on the way in. Not the
+   * reader's edit: it goes through the file's writer as a derived edit, which
+   * never makes a conflict (a change on disk meanwhile is taken in and the
+   * stamps made again) and never goes over a held one. Debounced so an agent
+   * can finish a batch first.
    */
   const scheduleBackfillWrite = useCallback(
-    (path: string, content: string, expectedMtime: number | undefined) => {
-      const pending = backfillTimersRef.current.get(path);
-      if (pending) clearTimeout(pending);
-      backfillTimersRef.current.set(
-        path,
-        setTimeout(async () => {
-          backfillTimersRef.current.delete(path);
-          // The tab can close inside the debounce, and closing does not cancel
-          // this: the timer lives here while every close path lives in useTabs,
-          // and there are five of them, which is the shape that loses one.
-          // Checking here instead covers all five and any later addition. What
-          // it prevents is a PUT of pre-close content, with a pre-close
-          // expectedMtime, for a file the reader has already put away.
-          if (!getTabSnapshot(path)) return;
-          backfillInFlightRef.current.add(path);
-          try {
-            const res = await fetch('/api/file', {
-              method: 'PUT',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ path, content, expectedMtime }),
-            });
-            // On success, sync the tab's mtime to the post-backfill value so
-            // the next user-initiated save doesn't 409 against the stale
-            // pre-backfill mtime. The backfill's own write is suppressed by
-            // the server's lastWrittenContent cache, so no SSE event will
-            // deliver this mtime — we have to read it from the response.
-            // It writes the content the tab already holds, so a save queued
-            // before it builds on this write and may follow it (#263). The
-            // tab keeps a newer change that reached it while this was out.
-            if (res.ok) {
-              const data = await readJsonResponse<{ mtime?: number }>(res);
-              if (data?.mtime != null) noteOwnWrite(path, expectedMtime, data.mtime);
-            }
-            // 409s are expected and benign here (see above) — ignore.
-          } catch {
-            // Network errors: the next SSE event will re-trigger the backfill.
-          } finally {
-            backfillInFlightRef.current.delete(path);
-          }
-        }, BACKFILL_WRITE_DELAY_MS),
-      );
-    },
-    [getTabSnapshot, noteOwnWrite],
+    (path: string, content: string) =>
+      saveFileAt(path, content, { derived: true, delay: BACKFILL_WRITE_DELAY_MS }),
+    [saveFileAt],
   );
   // `announce` asks for a toast on success too: the View menu closes on the
   // click, taking the copy item's checkmark with it.
@@ -1974,7 +1850,7 @@ export default function App() {
     rawMarkdown,
     rawMarkdownRef,
     setRawMarkdown,
-    saveFile,
+    saveFile: saveCommentEdit,
     author,
     enableResolve: settings.enableResolve,
     keepLineBreaks: settings.keepLineBreaks,
@@ -4123,9 +3999,8 @@ export default function App() {
     showToast,
   ]);
 
-  // Heading tracking / table of contents.
-  const editModeRef = useRef(editMode);
-  editModeRef.current = editMode;
+  // Heading tracking / table of contents. editModeRef is kept up to date
+  // where edit mode's state is set up, above.
   // Resolved on read, not during render: the view that owns the headings is
   // mounted in the same commit that flips editMode, so a value captured here
   // would still be the previous view's null handle when the extraction effect
@@ -4564,14 +4439,6 @@ export default function App() {
     [correctReplyTimestamps, findArrivingReplies, markRepliesUnread, reportAgentFileChange],
   );
 
-  // Reload fetches on its own inside useTabs, so it reaches the sequence above
-  // through this ref rather than by threading the callback down. Prior content
-  // of "" means the tab never loaded, so there is nothing to diff against.
-  applyExternalContentRef.current = (path, priorContent, content, mtime) =>
-    applyExternalContent(path, priorContent, content, mtime, {
-      priorLoaded: priorContent.length > 0,
-    }).content;
-
   const answeredCommentIds = useMemo(() => computeAnsweredCommentIds(comments), [comments]);
 
   const unreadReplyIds = useMemo(
@@ -4596,64 +4463,30 @@ export default function App() {
     );
   }, [activeCommentId, activeFilePath, comments, markRepliesRead]);
 
-  // How many external changes each path has taken in, so a catch-up read
-  // that answers after a newer change from the watcher can tell it is stale.
-  const externalChangeSeqRef = useRef(new Map<string, number>());
-  const bumpExternalChangeSeq = (path: string) =>
-    externalChangeSeqRef.current.set(path, (externalChangeSeqRef.current.get(path) ?? 0) + 1);
-
-  // File watcher — live reload from server SSE (Feature 8: detect status transitions)
-  const onExternalChange = useCallback(
-    (content: string, mtime: number | undefined, path: string) => {
-      bumpExternalChangeSeq(path);
-      // The event names the file it was raised for, which is not necessarily
-      // the active tab by the time it lands: the callback is re-pointed on
-      // every render while the EventSource is only closed in an effect
-      // cleanup, so an event queued before a tab switch runs after it.
-      // Everything keyed by path uses the event's path; only what the reader
-      // is looking at (toast, diff hint, the active tab's content ref) is
-      // gated on this still being the active tab.
-      const isActiveTab = path === activeFilePath;
+  /**
+   * Text from disk replaces a tab's. Only the sync store calls this (see
+   * FileSync), once it has decided the tab held nothing of the reader's off
+   * disk, so there is no guard here. Comment changes are counted for the
+   * toast, arriving replies are stamped and marked unread, and the editor
+   * takes the text at once.
+   */
+  const installFromDisk = useCallback(
+    (path: string, version: DiskVersion) => {
+      const { content, mtime } = version;
       const snapshot = getTabSnapshot(path);
-      if (!isActiveTab && !snapshot) return;
-      // Once the event turns out to belong to a tab the reader has moved off,
-      // it gets the background handler's rules: never overwrite unsaved local
-      // edits, in memory or (via the debounced save below) on disk. An agent's
-      // reply still notifies (#244): detection only reads.
-      if (!isActiveTab && snapshot?.dirty === true) {
-        if (!snapshot.isLoading) reportAgentFileChange(path, snapshot.rawMarkdown, content);
-        return;
-      }
-      // The same rule for the tab being typed in: typing not yet on disk
-      // (waiting out the debounce, or its save still out) is never replaced,
-      // and its save never goes over this text. Both are kept until the
-      // reader picks one; see editConflicts.
-      if (
-        isActiveTab &&
-        content !== rawMarkdownRef.current &&
-        (editConflictsRef.current.has(path) ||
-          (editedPathsRef.current.has(path) &&
-            (snapshot?.dirty === true ||
-              hasPendingEditorSave(path) ||
-              getSaveState(path) === 'saving')))
-      ) {
-        if (mtime == null) return;
-        if (snapshot && !snapshot.isLoading) {
-          reportAgentFileChange(path, rawMarkdownRef.current, content);
-        }
-        holdEditConflict(path, { content, mtime });
-        return;
-      }
-      bumpDiskEpoch(path);
+      if (!snapshot) return;
+      // The store calls this from inside an event, so the active tab is read
+      // live rather than from this render.
+      const isActiveTab = path === activeFilePathRef.current;
       // The active tab's live content lives in the ref, which is ahead of the
       // snapshot; a background tab has only its snapshot. Either way, content
       // that hasn't loaded yet is not a baseline to diff against.
-      const priorContent = isActiveTab ? rawMarkdownRef.current : (snapshot?.rawMarkdown ?? '');
+      const priorContent = isActiveTab ? rawMarkdownRef.current : snapshot.rawMarkdown;
       // An open menu holds a selection captured in the text being replaced, so
       // it would act on words that may have moved or gone (#87). A tab switch
       // closes it for the same reason.
       if (isActiveTab && content !== priorContent) closeViewerMenu();
-      const priorLoaded = snapshot ? !snapshot.isLoading : priorContent.length > 0;
+      const priorLoaded = !snapshot.isLoading;
 
       // Detect comment changes before updating so we can show toast/diff hints.
       let cleanContentChanged = false;
@@ -4724,198 +4557,113 @@ export default function App() {
         arrivingReplyIds,
       });
 
-      // Update content directly via updateTab (NOT setRawMarkdown which marks
-      // dirty:true). External changes already match disk, so dirty must be false.
-      // Also synchronously update rawMarkdownRef so back-to-back user edits
-      // (e.g. add-comment right after SSE) read the latest content, not stale state.
+      // Into the editor now, not on the next render: a keystroke landing in
+      // between would be typed into the old text. Typing still waiting to
+      // reach the tab is older than this text (it is already on disk, or the
+      // store would have held this change), so it is dropped.
       if (isActiveTab) {
+        discardPendingEditorSave();
         rawMarkdownRef.current = nextContent;
-        // Into the editor now, not on the next render: a keystroke landing
-        // in between would be typed into the old text and saved over this.
         if (editMode) liveEditorRef.current?.syncText(nextContent);
       }
       updateTab(path, {
         rawMarkdown: nextContent,
         ...(mtime != null ? { mtime } : {}),
         dirty: false,
+        error: null,
+        lastSaved: snapshot.lastSaved ?? new Date(),
       });
 
       // Persist the corrected timestamps back to disk so reloads see the right
       // values.
-      if (nextContent !== content) {
-        scheduleBackfillWrite(path, nextContent, mtime);
-      }
+      if (nextContent !== content) scheduleBackfillWrite(path, nextContent);
 
       // Flag the diff button when content changed and a snapshot exists
-      if (cleanContentChanged && currentSnapshotRef.current != null) {
+      if (isActiveTab && cleanContentChanged && currentSnapshotRef.current != null) {
         setDiffPending(true);
       }
     },
     [
-      activeFilePath,
       applyExternalContent,
       closeViewerMenu,
+      discardPendingEditorSave,
       editMode,
-      getSaveState,
       getTabSnapshot,
-      hasPendingEditorSave,
-      holdEditConflict,
-      reportAgentFileChange,
       scheduleBackfillWrite,
       setDiffEnabled,
       showToast,
       updateTab,
     ],
   );
-
-  // A save of edit mode's typing the server refused (the watcher missed the
-  // change, or it landed while the save was out) becomes the same held
-  // conflict. A refused save whose text is what the disk now holds lost
-  // nothing: the tab only takes the disk's mtime.
-  // A save of edit mode's typing the server refused (the watcher missed the
-  // change, or it landed while the save was out) becomes the same held
-  // conflict. A refused save whose text is what the disk now holds lost
-  // nothing: the tab only takes the disk's mtime.
-  takeEditConflictRef.current = (path, disk) => {
-    const held = editConflictsRef.current.has(path);
-    if (!held && !editedPathsRef.current.has(path)) return false;
-    const text =
-      path === activeFilePath ? rawMarkdownRef.current : getTabSnapshot(path)?.rawMarkdown;
-    if (!held && text === disk.content) {
-      updateTab(path, { mtime: disk.mtime, error: null, dirty: false });
-      return true;
-    }
-    holdEditConflict(path, disk);
-    return true;
+  diskInstallRef.current = installFromDisk;
+  // A change on disk held beside the reader's edits: the tab keeps them, the
+  // notice offers both. An agent's reply in it still notifies (#244).
+  diskHoldRef.current = (path, version) => {
+    const snapshot = getTabSnapshot(path);
+    if (!snapshot || snapshot.isLoading || isGone(version)) return;
+    reportAgentFileChange(path, fileSync.textOf(path) ?? snapshot.rawMarkdown, version.content);
   };
-  holdEditConflictRef.current = holdEditConflict;
 
-  // A file whose edit-mode typing has all landed is no longer edited; a held
-  // conflict ends only when the reader picks a side or its tab closes (a
-  // reload from the palette picks the disk). Nothing else ends it: an mtime
-  // or a clean flag can look settled while the typing is still off disk.
-  useEffect(() => {
-    for (const path of editedPathsRef.current) {
-      const tab = getTabSnapshot(path);
-      const settled =
-        !tab ||
-        (!tab.dirty &&
-          !hasPendingEditorSave(path) &&
-          getSaveState(path) !== 'saving' &&
-          !editConflictsRef.current.has(path));
-      if (settled) editedPathsRef.current.delete(path);
-    }
-    for (const path of editConflicts.keys()) {
-      const tab = getTabSnapshot(path);
-      if (!tab) setEditConflict(path, null);
-      else if (!tab.dirty || tab.error !== EDIT_CONFLICT_MESSAGE) {
-        updateTab(path, { dirty: true, error: EDIT_CONFLICT_MESSAGE });
-      }
-    }
-  }, [
-    editConflicts,
-    tabs,
-    getSaveState,
-    getTabSnapshot,
-    hasPendingEditorSave,
-    setEditConflict,
-    updateTab,
-  ]);
+  // A watcher frame: a version of the file for the store to place.
+  const onWatchedChange = useCallback(
+    (event: WatchedChange) => {
+      const version = versionOf(event);
+      if (version) observeDisk(event.path, version);
+    },
+    [observeDisk],
+  );
+  // A read of the file for the store to place: after a watcher (re)connects,
+  // since a change made before it was listening is never sent, and when the
+  // reader comes back to the window. Ordered by the server's stamps, so a
+  // read answering late never lands over newer text.
+  const readIntoSync = useCallback(
+    (path: string, signal?: AbortSignal) =>
+      readVersion(path, signal).then((version) => {
+        if (version && !signal?.aborted) observeDisk(path, version);
+        return version;
+      }),
+    [observeDisk, readVersion],
+  );
+  const onWatcherConnected = useCallback(
+    (path: string) => {
+      readIntoSync(path).catch(() => {});
+    },
+    [readIntoSync],
+  );
 
+  // Keep my edits / Use the file on disk act on the version the notice
+  // showed when it was clicked: one replaced since by a newer change does
+  // nothing, and the notice then shows the newer one.
+  const shownHeldKey = activeHeld ? heldKey(activeHeld) : null;
   const keepEditsOverDisk = useCallback(() => {
-    const path = activeFilePath;
-    const disk = path ? editConflictsRef.current.get(path) : undefined;
-    if (!path || !disk) return;
-    setEditConflict(path, null);
-    discardPendingEditorSave();
-    const text = rawMarkdownRef.current;
-    // Saved against the disk's version, so it goes over exactly that text;
-    // a newer change since is refused and held again.
-    updateTab(path, { rawMarkdown: text, mtime: disk.mtime, error: null, dirty: true });
-    saveFileAt(path, text, { requireBase: true });
-  }, [activeFilePath, discardPendingEditorSave, saveFileAt, setEditConflict, updateTab]);
+    const path = activeFilePathRef.current;
+    if (!path || !shownHeldKey) return;
+    flushEditorSave();
+    fileSync.keepMine(path, shownHeldKey);
+  }, [fileSync, flushEditorSave, shownHeldKey]);
 
   const takeDiskOverEdits = useCallback(async () => {
-    const path = activeFilePath;
-    const held = path ? editConflictsRef.current.get(path) : undefined;
-    if (!path || !held) return;
-    // The disk as it is now, not as the conflict last saw it: a newer
-    // version may have come in by a path that does not update it.
-    const read = await readSettled(path).catch(() => null);
-    const disk =
-      read?.res.ok && typeof read.data?.content === 'string' && read.data.mtime != null
-        ? { content: read.data.content, mtime: read.data.mtime }
-        : held;
-    if (editConflictsRef.current.get(path) !== held || path !== activeFilePathRef.current) return;
-    setEditConflict(path, null);
-    discardPendingEditorSave();
-    editedPathsRef.current.delete(path);
-    updateTab(path, { dirty: false, error: null });
-    // Taken in as the agent's change it is, with its toast and reply marks.
-    onExternalChange(disk.content, disk.mtime, path);
-  }, [
-    activeFilePath,
-    discardPendingEditorSave,
-    onExternalChange,
-    readSettled,
-    setEditConflict,
-    updateTab,
-  ]);
+    const path = activeFilePathRef.current;
+    if (!path || !shownHeldKey) return;
+    const result = await takeDisk(path, shownHeldKey);
+    if (result === 'read-failed') {
+      showToast("Couldn't read the file on disk. Your edits are kept.", 'error');
+    }
+  }, [shownHeldKey, showToast, takeDisk]);
 
   // Reload file from the palette: the reader asked for the disk's text, so
-  // typing not yet on disk and a held conflict give way to it.
-  const reloadFromDisk = useCallback(() => {
-    const path = activeFilePathRef.current;
-    if (path) {
-      discardPendingEditorSave();
-      editedPathsRef.current.delete(path);
-      if (editConflictsRef.current.has(path)) {
-        setEditConflict(path, null);
-        updateTab(path, { dirty: false, error: null });
-      }
-    }
-    return reloadFile();
-  }, [discardPendingEditorSave, reloadFile, setEditConflict, updateTab]);
-
-  // Keep a stable ref so the visibility-restore effect can call it without
-  // adding it to its dependency array (which would cause reconnect churn).
-  const onExternalChangeRef = useRef(onExternalChange);
-  onExternalChangeRef.current = onExternalChange;
+  // edits not on disk give way to it (typing made while the read is out is
+  // kept, with the read held beside it).
+  const reloadFromDisk = reloadFile;
 
   // With agent notifications on, the watchers stay connected while the window
   // is hidden: that is when the agent's replies need noticing. The connection
   // limit they otherwise close for is a browser's, across its tabs; the
   // desktop app has one window.
-  // Reads the file after the watcher comes back from a dropped connection,
-  // which the server only answers with "connected".
-  // A tab with unsaved edits keeps them: only an agent's reply is noted.
-  // `isCurrent` turns false once the watcher moved on (a tab switch) or a
-  // newer change arrived, so an older read never lands over it.
-  const onWatcherReconnect = useCallback(
-    (path: string, isCurrent: () => boolean) => {
-      // A focus catch-up that answered first has newer text than this read.
-      const seq = externalChangeSeqRef.current.get(path) ?? 0;
-      // After this tab's own writes land, for the reason given at readSettled.
-      readSettled(path)
-        .then((read) => (read?.res.ok ? read.data : null))
-        .then((data) => {
-          if (typeof data?.content !== 'string' || !isCurrent()) return;
-          if ((externalChangeSeqRef.current.get(path) ?? 0) !== seq) return;
-          if (data.content === rawMarkdownRef.current) return;
-          if (getTabSnapshot(path)?.dirty === true) {
-            reportAgentFileChange(path, rawMarkdownRef.current, data.content);
-            return;
-          }
-          onExternalChangeRef.current(data.content, data.mtime, path);
-        })
-        .catch(() => {});
-    },
-    [getTabSnapshot, reportAgentFileChange, readSettled],
-  );
   useFileWatcher({
     filePath: activeFilePath,
-    onExternalChange,
-    onReconnect: onWatcherReconnect,
+    onChange: onWatchedChange,
+    onConnected: onWatcherConnected,
     keepWhileHidden: agentNotificationsOn,
   });
 
@@ -4932,116 +4680,47 @@ export default function App() {
     if (!watchBackgroundTabs) return;
     const paths = backgroundPathsKey ? backgroundPathsKey.split('\0') : [];
     if (paths.length === 0) return;
-
-    // Single multiplexed SSE connection for all background tabs to avoid
-    // exhausting the browser's per-origin HTTP/1.1 connection limit (6).
-    // Also closed when the browser tab is hidden so multiple browser tabs
-    // to the same server don't exhaust the limit.
     const params = paths.map((p) => `path=${encodeURIComponent(p)}`).join('&');
     const es = new EventSource(`/api/watch?${params}`);
-    const applyChange = (content: string, path: string, mtime: number | undefined) => {
-      bumpExternalChangeSeq(path);
-      const snapshot = getTabSnapshot(path);
-      // Skip dirty background tabs. The user has unsaved local edits we'd
-      // otherwise overwrite (in memory AND on disk via the backfill write
-      // below). They should resolve the conflict by switching to the tab and
-      // reloading explicitly. An agent's reply still notifies (#244):
-      // detection only reads.
-      if (snapshot?.dirty === true) {
-        if (!snapshot.isLoading) reportAgentFileChange(path, snapshot.rawMarkdown, content);
-        return;
-      }
-      if (!snapshot) return;
-      // Same sequence the active-tab handler runs (stamp the arriving
-      // replies, mark them unread), minus the toast, since background tabs
-      // aren't visible. The background case is the one that matters most: a
-      // handoff answered on a tab the reader isn't looking at, where the
-      // unread mark is the only thing that survives until they switch to it.
-      const { content: nextContent } = applyExternalContent(
-        path,
-        snapshot.rawMarkdown,
-        content,
-        mtime,
-        { priorLoaded: !snapshot.isLoading },
-      );
-      updateTab(path, {
-        rawMarkdown: nextContent,
-        ...(mtime != null ? { mtime } : {}),
-      });
-      if (nextContent !== content) {
-        scheduleBackfillWrite(path, nextContent, mtime);
-      }
-    };
-    const changesByPath = new Map<string, number>();
     es.addEventListener('change', (e) => {
-      let event: { content: string; path: string; mtime?: number };
+      let event: WatchedChange;
       try {
         event = JSON.parse(e.data);
       } catch {
         return; // a malformed event
       }
       if (typeof event?.content !== 'string' || typeof event.path !== 'string') return;
-      changesByPath.set(event.path, (changesByPath.get(event.path) ?? 0) + 1);
       // Kept apart from the parse, so a failure applying the change is
       // reported instead of passing for a malformed event.
       try {
-        applyChange(event.content, event.path, event.mtime);
+        onWatchedChange(event);
       } catch (err) {
         console.error('[file watcher] applying an external change failed:', err);
       }
     });
-    // A dropped connection reconnects by itself, but the server only says
-    // "connected": a change made in the gap would never arrive. Each path
-    // that comes back after an error is read once.
-    // A read is dropped once a newer change for its path arrived, or the
-    // connection closed, so an older read never lands over newer content.
-    let missed = new Set<string>();
-    let closed = false;
-    es.onerror = () => {
-      missed = new Set(paths);
-    };
+    // Each path is read once the stream is listening, and again after a
+    // dropped connection comes back: the server only says "connected", and a
+    // change made in the gap would never arrive.
     es.addEventListener('connected', (e) => {
       try {
         const { path } = JSON.parse(e.data) as { path?: string };
-        if (!path || !missed.delete(path)) return;
-        const seen = changesByPath.get(path) ?? 0;
-        const seq = externalChangeSeqRef.current.get(path) ?? 0;
-        fetch(`/api/file?path=${encodeURIComponent(path)}`)
-          .then((res) => (res.ok ? res.json() : null))
-          .then((data: { content?: string; mtime?: number } | null) => {
-            if (closed || (changesByPath.get(path) ?? 0) !== seen) return;
-            if ((externalChangeSeqRef.current.get(path) ?? 0) !== seq) return;
-            if (typeof data?.content === 'string') applyChange(data.content, path, data.mtime);
-          })
-          .catch(() => {});
+        if (path) onWatcherConnected(path);
       } catch {
         // ignore malformed events
       }
     });
-
-    return () => {
-      closed = true;
-      es.close();
-    };
-  }, [
-    applyExternalContent,
-    backgroundPathsKey,
-    getTabSnapshot,
-    reportAgentFileChange,
-    watchBackgroundTabs,
-    scheduleBackfillWrite,
-    updateTab,
-  ]);
+    return () => es.close();
+  }, [backgroundPathsKey, onWatchedChange, onWatcherConnected, watchBackgroundTabs]);
 
   /**
-   * Reads the active file and takes in whatever changed on disk, the way a
-   * watcher event would. The watcher can miss a change without anyone
-   * noticing (its connection closed while the page was hidden, or it went
-   * deaf), so the page also checks at the moments the reader comes back to
-   * it: the page becoming visible, and the window gaining focus. The second
-   * matters in the desktop app, where the connection stays open while the
-   * window is hidden and the hand-off flow is "paste into the terminal, come
-   * back". The read also lets the server repair a watcher that lost the file.
+   * Reads the active file and hands it to the store, the way a watcher event
+   * would. The watcher can miss a change without anyone noticing (its
+   * connection closed while the page was hidden, or it went deaf), so the
+   * page also checks at the moments the reader comes back to it: the page
+   * becoming visible, and the window gaining focus. The second matters in the
+   * desktop app, where the connection stays open while the window is hidden
+   * and the hand-off flow is "paste into the terminal, come back". The read
+   * also lets the server repair a watcher that lost the file.
    *
    * One read at a time: a newer one aborts the older, so coming back to a
    * hidden window (visible, then focused) reads once. Returns the controller,
@@ -5058,42 +4737,15 @@ export default function App() {
       catchUpRef.current?.abort();
       const controller = new AbortController();
       catchUpRef.current = controller;
-      // Right after an agent's reply came in, the tab holds it stamped while
-      // the file does not yet: nothing to catch up on, and a read would
-      // put the unstamped text back.
-      if (backfillBusy(path)) return controller;
-      const seq = externalChangeSeqRef.current.get(path) ?? 0;
-      // Read once this tab's own writes to the file have landed (#270): read
-      // while one is out, the old text would come back with the old mtime,
-      // the write's answer would move the mtime forward, and the next comment
-      // would save over the write.
-      readSettled(path, { signal: controller.signal })
-        .then((read) => (read?.res.ok ? read.data : null))
-        .then((data) => {
-          if (controller.signal.aborted || typeof data?.content !== 'string') return;
-          // A change that reached the tab while this read was out is newer
-          // than what the read saw.
-          if ((externalChangeSeqRef.current.get(path) ?? 0) !== seq) return;
-          if (backfillBusy(path)) return;
-          if (data.content === rawMarkdownRef.current) return;
-          // Edits this tab could not save stay until the reader reloads on
-          // purpose: replacing them here would clear the failure a hand-off
-          // checks for. An agent's reply in the file still notifies.
-          if (getTabSnapshot(path)?.dirty === true) {
-            reportAgentFileChange(path, rawMarkdownRef.current, data.content);
-            return;
-          }
-          onExternalChangeRef.current(data.content, data.mtime, path);
-        })
-        .catch((err) => {
-          if (err instanceof DOMException && err.name === 'AbortError') return;
-          // Network error: fall back to a silent reload, unless that would
-          // replace edits the tab could not save.
-          if (reloadOnError && getTabSnapshot(path)?.dirty !== true) reloadFile();
-        });
+      readIntoSync(path, controller.signal).catch((err) => {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        // Network error: fall back to a silent reload, unless that would
+        // replace edits the tab could not save.
+        if (reloadOnError && !fileSync.isDirty(path)) reloadFile();
+      });
       return controller;
     },
-    [readSettled, getTabSnapshot, reportAgentFileChange, reloadFile],
+    [fileSync, readIntoSync, reloadFile],
   );
 
   // When the browser tab becomes visible again, catch up on what changed
@@ -7285,7 +6937,15 @@ export default function App() {
                       radius follows the card's (squared when a tab is flush). */}
                   <div className="flex-1 min-h-0 flex flex-col overflow-clip rounded-[inherit]">
                     <PageNotice
-                      editConflict={!!activeFilePath && editConflicts.has(activeFilePath)}
+                      editConflict={
+                        !activeHeld
+                          ? null
+                          : isGone(activeHeld)
+                            ? 'gone'
+                            : editMode
+                              ? 'edit'
+                              : 'read'
+                      }
                       onKeepEdits={keepEditsOverDisk}
                       onTakeDisk={takeDiskOverEdits}
                       error={error}

@@ -383,6 +383,48 @@ describe('FileSync reader choices', () => {
     expect(calls).toHaveLength(1);
   });
 
+  it('Reload shows a conflict found by a write it waited for instead of discarding the edit', async () => {
+    const { sync, calls, installs } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'A comment', { user: true });
+    await tick();
+    const result = sync.takeDisk(P, async () => v('agent'));
+    await calls[0].answer({ ok: false, conflict: v('agent') });
+    await expect(result).resolves.toBe('held');
+    expect(installs).toHaveLength(0);
+    expect(sync.textOf(P)).toBe('A comment');
+    expect(sync.heldOf(P)).toMatchObject({ content: 'agent' });
+  });
+
+  it('Reload with an edit made during its read raises no conflict when the read is our own write', async () => {
+    const { sync, calls, holds } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'first', { user: true });
+    await tick();
+    const landedPromise = calls[0].land();
+    const result = sync.takeDisk(P, async () => {
+      sync.edit(P, 'first second', { user: true });
+      return v('first');
+    });
+    await landedPromise;
+    await expect(result).resolves.toBe('typing');
+    expect(holds).toHaveLength(0);
+    await tick();
+    expect(calls[1]).toMatchObject({ content: 'first second', expectedRev: 'rev:first' });
+  });
+
+  it('Reload sends an edit still in its debounce before reading, instead of dropping it', async () => {
+    const { sync, calls, installs } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'A comment', { user: true, delay: 300 });
+    const result = sync.takeDisk(P, async () => v('A comment'));
+    await flushMicrotasks();
+    expect(calls.map((c) => c.content)).toEqual(['A comment']);
+    await calls[0].land();
+    await expect(result).resolves.toBe('installed');
+    expect(installs.map((i) => i.content)).toEqual(['A comment']);
+  });
+
   it('Reload while typing keeps the keystrokes made during the read', async () => {
     const { sync } = setup();
     sync.load(P, v('A'));
