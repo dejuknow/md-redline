@@ -506,9 +506,9 @@ test.describe('Context menu on a text selection', () => {
     await expect(ctxMenu).toHaveCount(1);
     await ctxMenu.getByText('Comment', { exact: true }).click();
     await expect(page.getByPlaceholder('Add your comment...')).toBeVisible();
-    const mark = page.locator('mark.selection-highlight').first();
-    await expect(mark).toContainText('limiting');
-    await expect(mark).not.toContainText('valid credentials');
+    const pending = async () => (await pendingSelectionTexts(page)).join(' ');
+    await expect.poll(pending).toContain('limiting');
+    await expect.poll(pending).not.toContain('valid credentials');
   });
 
   test('a drag released in the empty area below the text still commits', async ({ page }) => {
