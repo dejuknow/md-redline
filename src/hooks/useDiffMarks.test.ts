@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, afterEach } from 'vitest';
-import { measureDiffMarks } from './useDiffMarks';
+import { diffMarksFrom, measureDiffMarks } from './useDiffMarks';
 
 function rect(top: number, height: number): DOMRect {
   return {
@@ -150,5 +150,21 @@ describe('measureDiffMarks raw labels', () => {
     expect(m.label).toBe('Added: New text here');
     // The marker stays in the document; only the label leaves it out.
     expect(c.querySelector('.raw-comment-marker')).not.toBeNull();
+  });
+});
+
+describe('diffMarksFrom', () => {
+  it('calls a change with a rewritten line Changed, drawn as its added half', () => {
+    const [m] = diffMarksFrom(
+      [
+        { index: 0, part: 'modified', top: 100, height: 20, text: 'New words' },
+        { index: 0, part: 'added', top: 120, height: 20, text: 'More' },
+      ],
+      1000,
+    );
+    expect(m.label).toBe('Changed: New words');
+    expect(m.parts).toEqual([{ type: 'added', height: 40 }]);
+    expect(m.y01).toBe(0.1);
+    expect(m.h01).toBe(0.04);
   });
 });

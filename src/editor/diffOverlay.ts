@@ -56,6 +56,7 @@ class RemovedWidget extends WidgetType {
     const d = document.createElement('div');
     d.className = 'cm-diff-removed rendered-diff-removed';
     d.dataset.chunkIndex = String(this.chunk);
+    d.dataset.diffPart = 'removed';
     d.contentEditable = 'false';
     d.innerHTML = renderMarkdown(this.text, this.filePath, {
       allowFrontmatter: false,
@@ -81,6 +82,15 @@ interface Row {
   pos: number;
   chunk: number;
   deco: Decoration;
+  /** A rewritten line is drawn once, as `modified`. */
+  part: 'added' | 'modified' | 'removed';
+  /** The row's text, for the scroll strip's label. */
+  text: string;
+}
+
+/** Whether a block widget is the overlay's removed block for `chunk`. */
+export function isRemovedBlock(widget: unknown, chunk: number): boolean {
+  return widget instanceof RemovedWidget && widget.chunk === chunk;
 }
 
 /** Position of a 0-indexed raw line's start, clamped to the document. */
@@ -137,10 +147,14 @@ export function diffRows(state: EditorState, cfg: DiffOverlayConfig): Row[] {
       rows.push({
         pos: rawLineStart(state, raw),
         chunk,
+        part: modified ? 'modified' : 'added',
+        text: line.text,
         deco: Decoration.line({
           class: modified ? 'cm-diff-modified' : 'cm-diff-added',
           attributes: {
             'data-chunk-index': String(chunk),
+            // For the scroll strip's marks (useDiffMarks).
+            'data-diff-part': modified ? 'modified' : 'added',
             ...(modified ? { title: `Was: ${removed[k].text}` } : {}),
           },
         }),
@@ -169,6 +183,8 @@ export function diffRows(state: EditorState, cfg: DiffOverlayConfig): Row[] {
       rows.push({
         pos,
         chunk,
+        part: 'removed',
+        text: leftover.map((l) => l.text).join('\n'),
         deco: Decoration.widget({ widget, block: true, side }),
       });
     }
@@ -194,6 +210,12 @@ const diffField = StateField.define<DecorationSet>({
 });
 
 /** The first drawn position of every chunk, in chunk order. */
+/** The overlay's rows for the current diff; none while it is off. */
+export function overlayRows(state: EditorState): Row[] {
+  const cfg = state.facet(diffConfig);
+  return cfg ? diffRows(state, cfg) : [];
+}
+
 export function diffChunkPositions(state: EditorState): number[] {
   const cfg = state.facet(diffConfig);
   if (!cfg) return [];

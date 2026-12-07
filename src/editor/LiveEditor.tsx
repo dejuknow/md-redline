@@ -16,6 +16,7 @@ import {
   type Text,
 } from '@codemirror/state';
 import {
+  BlockType,
   Decoration,
   type DecorationSet,
   EditorView,
@@ -65,14 +66,21 @@ import {
   type Span,
 } from './comments';
 import { searchExtension, searchConfig, searchField } from './search';
-import { diffChunkPositions, diffConfig, diffOverlay } from './diffOverlay';
+import {
+  diffChunkPositions,
+  diffConfig,
+  diffOverlay,
+  isRemovedBlock,
+  overlayRows,
+} from './diffOverlay';
+import type { DiffMarkPiece } from '../hooks/useDiffMarks';
 import type { DiffLine } from '../lib/diff';
 import { externalSync, minimalReplace } from './sync';
 import { liveEditorTheme } from './theme';
 import { extractHeadings, activeHeadingAt, type EditorHeading } from './headings';
 import { SELECTION_MARK_CLASS, isWebKitEngine } from '../lib/selection-mark';
 import type { MermaidResult } from '../hooks/useMermaidRenderer';
-import { parseComments } from '../lib/comment-parser';
+import { createCommentMarkerRegex, parseComments } from '../lib/comment-parser';
 import { pageHeightOf, type ScrollAnchor } from '../lib/scroll-anchor';
 import type { TocHeading, ViewerContextMenuInfo } from '../components/MarkdownViewer';
 import { isSecondaryClick } from '../lib/platform';
@@ -160,6 +168,11 @@ export interface LiveEditorHandle {
   /** Step through the diff overlay's chunks (the toolbar's prev/next). */
   diffNext: () => void;
   diffPrev: () => void;
+  /** Go to one chunk of the diff overlay (a scroll-strip mark). */
+  diffGoTo: (index: number) => void;
+  /** Where each of the diff overlay's rows is, in the scroll container's
+   *  content pixels, drawn or not (the scroll strip's marks). */
+  diffMarkPieces: (scrollEl: HTMLElement) => DiffMarkPiece[];
   /** The screen rect of a draft's painted mark, null when it is not drawn. */
   getDraftRect: (id: string) => DOMRect | null;
   /** Bring a draft's words into view. */
@@ -1230,6 +1243,38 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
     },
     diffNext: () => stepDiffChunk(1),
     diffPrev: () => stepDiffChunk(-1),
+    diffMarkPieces: (scrollEl) => {
+      const view = viewRef.current;
+      if (!view) return [];
+      const origin = view.documentTop - scrollEl.getBoundingClientRect().top + scrollEl.scrollTop;
+      return overlayRows(view.state).map((row) => {
+        // The line's block holds the widgets drawn before and after it.
+        const block = view.lineBlockAt(row.pos);
+        const pieces = Array.isArray(block.type) ? block.type : [block];
+        const piece =
+          (row.part === 'removed'
+            ? pieces.find((p) => isRemovedBlock(p.widget, row.chunk))
+            : pieces.find((p) => p.type === BlockType.Text)) ?? block;
+        return {
+          index: row.chunk,
+          part: row.part,
+          top: origin + piece.top,
+          height: piece.height,
+          // As the page reads: no markers, and no heading, list or quote
+          // syntax at the start of a line.
+          text: row.text
+            .replace(createCommentMarkerRegex(), '')
+            .replace(/^[ \t]*(?:#{1,6}[ \t]+|>[ \t]?|[-*+][ \t]+|\d{1,9}[.)][ \t]+)/gm, ''),
+        };
+      });
+    },
+    diffGoTo: (index) => {
+      const view = viewRef.current;
+      const pos = view ? diffChunkPositions(view.state)[index] : undefined;
+      if (!view || pos == null) return;
+      diffChunkRef.current = index;
+      view.dispatch({ effects: EditorView.scrollIntoView(pos, { y: 'start', yMargin: 40 }) });
+    },
   }));
 
   function stepDiffChunk(dir: 1 | -1) {

@@ -22,8 +22,10 @@ export interface DiffMark {
 
 const LABEL_CHARS = 60;
 /**
- * What each diff view marks as changed: RenderedDiffView's block wrappers and
- * RawView's changed rows, each with its change's chunk index.
+ * What each diff view marks as changed: RenderedDiffView's block wrappers,
+ * RawView's changed rows and the editor's changed lines, each with its
+ * change's chunk index. The editor draws a rewritten line once, as
+ * `modified`: its added half, in a change that also removed.
  */
 const CHANGE_PARTS = '[data-diff-part][data-chunk-index]';
 /** Where each view's diff lays out, watched for reflow. */
@@ -40,10 +42,19 @@ function excerpt(el: Element): string {
     content = cell.cloneNode(true) as Element;
     for (const marker of content.querySelectorAll('.raw-comment-marker')) marker.remove();
   }
-  const text = (content.textContent ?? '').replace(/\s+/g, ' ').trim();
-  // By code point, so an emoji at the cut is never split in half.
-  const chars = Array.from(text);
-  return chars.length > LABEL_CHARS ? `${chars.slice(0, LABEL_CHARS).join('')}…` : text;
+  return content.textContent ?? '';
+}
+
+/** One changed block, row or line, in scroll-content pixels. */
+export interface DiffMarkPiece {
+  index: number;
+  /** `modified` is a rewritten line drawn once (the editor's): the added
+   *  half of a change that also removed. */
+  part: DiffMarkPartType | 'modified';
+  top: number;
+  height: number;
+  /** Its text for the mark's label; empty when it has none. */
+  text: string;
 }
 
 /**
@@ -55,43 +66,70 @@ function excerpt(el: Element): string {
  */
 export function measureDiffMarks(container: HTMLElement): DiffMark[] {
   const containerRect = container.getBoundingClientRect();
-  const scrollHeight = container.scrollHeight || 1;
-  const byIndex = new Map<
-    number,
-    { top: number; bottom: number; parts: DiffMarkPart[]; removed?: string; added?: string }
-  >();
+  const pieces: DiffMarkPiece[] = [];
   for (const el of container.querySelectorAll<HTMLElement>(CHANGE_PARTS)) {
     const index = Number(el.dataset.chunkIndex);
     const part = el.dataset.diffPart;
-    if (!Number.isFinite(index) || (part !== 'removed' && part !== 'added')) continue;
-    const type: DiffMarkPartType = part;
+    if (!Number.isFinite(index) || (part !== 'removed' && part !== 'added' && part !== 'modified'))
+      continue;
     const rect = el.getBoundingClientRect();
-    const top = rect.top - containerRect.top + container.scrollTop;
+    pieces.push({
+      index,
+      part,
+      top: rect.top - containerRect.top + container.scrollTop,
+      height: rect.height,
+      text: excerpt(el),
+    });
+  }
+  return diffMarksFrom(pieces, container.scrollHeight || 1);
+}
+
+/** The marks for `pieces`, in document order, as fractions of `scrollHeight`. */
+export function diffMarksFrom(pieces: DiffMarkPiece[], scrollHeight: number): DiffMark[] {
+  const byIndex = new Map<
+    number,
+    {
+      top: number;
+      bottom: number;
+      parts: DiffMarkPart[];
+      removed?: string;
+      added?: string;
+      modified?: boolean;
+    }
+  >();
+  for (const { index, part, top, height, text } of pieces) {
+    const type: DiffMarkPartType = part === 'modified' ? 'added' : part;
     const entry = byIndex.get(index) ?? { top, bottom: top, parts: [] };
+    if (part === 'modified') entry.modified = true;
     entry.top = Math.min(entry.top, top);
-    entry.bottom = Math.max(entry.bottom, top + rect.height);
+    entry.bottom = Math.max(entry.bottom, top + height);
     const last = entry.parts[entry.parts.length - 1];
-    if (last?.type === type) last.height += rect.height;
-    else entry.parts.push({ type, height: rect.height });
+    if (last?.type === type) last.height += height;
+    else entry.parts.push({ type, height });
     // The first part of its kind with any text: raw changes often open on a
     // blank line.
-    if (!entry[type]) {
-      const text = excerpt(el);
-      if (text) entry[type] = text;
+    if (!entry[type] && text) {
+      // By code point, so an emoji at the cut is never split in half.
+      const chars = Array.from(text.replace(/\s+/g, ' ').trim());
+      if (chars.length > 0)
+        entry[type] =
+          chars.length > LABEL_CHARS ? `${chars.slice(0, LABEL_CHARS).join('')}…` : chars.join('');
     }
     byIndex.set(index, entry);
   }
+  const height = scrollHeight || 1;
   const clamp = (n: number) => Math.min(Math.max(n, 0), 1);
   return [...byIndex.entries()]
     .sort(([a], [b]) => a - b)
     .map(([index, e]) => {
       const kinds = new Set(e.parts.map((p) => p.type));
-      const verb = kinds.size > 1 ? 'Changed' : kinds.has('removed') ? 'Removed' : 'Added';
+      const verb =
+        kinds.size > 1 || e.modified ? 'Changed' : kinds.has('removed') ? 'Removed' : 'Added';
       const text = e.added || e.removed || '';
       return {
         index,
-        y01: clamp(e.top / scrollHeight),
-        h01: clamp((e.bottom - e.top) / scrollHeight),
+        y01: clamp(e.top / height),
+        h01: clamp((e.bottom - e.top) / height),
         parts: e.parts,
         label: text ? `${verb}: ${text}` : verb,
       };
@@ -125,6 +163,9 @@ export function useDiffMarks(
   mode: DiffMarksMode,
   /** Changes whenever the diff's content does, so a new diff is measured. */
   diffSignal: unknown,
+  /** Where each change is, for a view that does not draw them all (the
+   *  editor renders only its viewport); the DOM is read otherwise. */
+  measurePieces?: (container: HTMLElement) => DiffMarkPiece[],
 ): DiffMark[] {
   const [marks, setMarks] = useState<DiffMark[]>([]);
   const lastSizeRef = useRef<string | null>(null);
@@ -137,9 +178,11 @@ export function useDiffMarks(
     }
     const container = containerRef.current;
     if (!container) return;
-    const next = measureDiffMarks(container);
+    const next = measurePieces
+      ? diffMarksFrom(measurePieces(container), container.scrollHeight)
+      : measureDiffMarks(container);
     setMarks((prev) => (sameMarks(prev, next) ? prev : next));
-  }, [containerRef, mode, diffSignal, remeasureTick]);
+  }, [containerRef, mode, diffSignal, remeasureTick, measurePieces]);
 
   useEffect(() => {
     if (!mode) return;

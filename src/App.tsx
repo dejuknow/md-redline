@@ -2511,17 +2511,28 @@ export default function App() {
     pageRef as RefObject<HTMLElement | null>,
   );
   // In diff mode the strip shows the changes instead of the comments.
+  // The editor draws only the lines near its viewport, so it reports where
+  // every change is itself.
+  const measureEditorDiff = useMemo(
+    () =>
+      editMode
+        ? (scrollEl: HTMLElement) => liveEditorRef.current?.diffMarkPieces(scrollEl) ?? []
+        : undefined,
+    [editMode],
+  );
   const diffMarks = useDiffMarks(
     containerRef,
     diffEnabled && currentSnapshot != null ? viewMode : null,
     diffLines,
+    measureEditorDiff,
   );
   const handleDiffMarkJump = useCallback(
     (index: number) => {
       if (viewMode === 'raw') rawViewRef.current?.diffGoTo(index);
+      else if (editMode) liveEditorRef.current?.diffGoTo(index);
       else renderedDiffRef.current?.goTo(index);
     },
-    [viewMode],
+    [viewMode, editMode],
   );
 
   // Toast when an agent rewrite (or any edit) orphans comments. Debounce so

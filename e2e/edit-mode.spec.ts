@@ -123,6 +123,20 @@ test('the diff overlay draws on the editor lines and follows the typing', async 
     'Clicking the link authenticates',
   );
 
+  // The scroll strip marks each change, as in Read, and a mark goes to it.
+  const marks = page.locator('[data-diff-strip] [data-diff-mark-index]');
+  await expect(marks).toHaveCount(2);
+  await expect(marks.first()).toHaveAttribute('aria-label', /^Changed: Overview \(edited\)/);
+  const removedMark = marks.nth(1);
+  await expect(removedMark).toHaveAttribute('aria-label', /^Removed: Clicking the link/);
+  await page
+    .locator('[data-doc-page]')
+    .locator('..')
+    .evaluate((el) => (el.scrollTop = 0));
+  await expect(editor(page).locator('.cm-diff-removed')).not.toBeInViewport();
+  await removedMark.click();
+  await expect(editor(page).locator('.cm-diff-removed')).toBeInViewport();
+
   // Mark reviewed clears every row; the editor keeps editing.
   await page.locator('button[title="Mark reviewed"]').click();
   await expect(
