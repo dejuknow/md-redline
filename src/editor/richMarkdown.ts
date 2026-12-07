@@ -377,6 +377,7 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
         if (name === 'HorizontalRule') {
           if (!onActiveLine(n.from)) {
             decos.push(Decoration.replace({ widget: new HrWidget() }).range(n.from, n.to));
+            addLineClass(n.from, 'cm-md-hr-line');
           }
           return false;
         }
@@ -466,11 +467,24 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
     });
   }
 
-  addContextClasses(state, merged, replaced, lineDecos, addLineClass);
+  const lineStyles = new Map<number, string>();
+  addContextClasses(state, merged, replaced, lineDecos, addLineClass, (pos, style) => {
+    const from = state.doc.lineAt(pos).from;
+    const had = lineStyles.get(from);
+    lineStyles.set(from, had ? `${had}; ${style}` : style);
+    // A line with no class of its own still needs its decoration.
+    if (!lineDecos.has(from)) lineDecos.set(from, []);
+  });
 
   for (const [pos, classes] of lineDecos) {
     if (inReplaced(pos)) continue;
-    decos.push(lineClass(classes.join(' ')).range(pos));
+    const style = lineStyles.get(pos);
+    decos.push(
+      (style
+        ? Decoration.line({ class: classes.join(' '), attributes: { style } })
+        : lineClass(classes.join(' '))
+      ).range(pos),
+    );
   }
 
   return {
@@ -478,6 +492,139 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
     atomic: Decoration.set(atomic, true),
     blockMarks,
   };
+}
+
+/** The prose size, as a length: the em of body text, which the rendered
+ *  view's paragraph, list, quote, code and rule margins scale with. */
+const P = 'var(--mdr-prose)';
+
+/**
+ * A block's rendered top and bottom margins, as the typography plugin and
+ * the app's heading overrides set them, or null for a block whose spacing
+ * the editor leaves alone (frontmatter, raw HTML, the document's edges).
+ */
+function blockMargins(k: LineKind): { top: string; bottom: string } | null {
+  switch (k.t) {
+    case 'text':
+    case 'li':
+    case 'image':
+      return { top: `calc(1.25 * ${P})`, bottom: `calc(1.25 * ${P})` };
+    case 'quote':
+      return { top: `calc(1.6 * ${P})`, bottom: `calc(1.6 * ${P})` };
+    case 'code':
+      return { top: `calc(1.5 * ${P})`, bottom: `calc(1.5 * ${P})` };
+    case 'table':
+      return { top: '1.5rem', bottom: '1.5rem' };
+    case 'mermaid':
+      return { top: '1rem', bottom: '1rem' };
+    case 'hr':
+      return { top: `calc(3 * ${P})`, bottom: `calc(3 * ${P})` };
+    case 'h':
+      if (k.level === 1) return { top: '0px', bottom: '1.3333rem' };
+      if (k.level === 2) return { top: '2rem', bottom: '1.25rem' };
+      if (k.level === 3) return { top: '1.8rem', bottom: '0.675rem' };
+      if (k.level === 4) return { top: `calc(1.5 * ${P})`, bottom: `calc(0.5 * ${P})` };
+      return null;
+    default:
+      return null;
+  }
+}
+
+/** The plugin's `h2 + *`, `h3 + *`, `h4 + *` and `hr + *` rule: the block
+ *  after one of these drops its top margin. */
+function dropsNextMargin(k: LineKind): boolean {
+  return (k.t === 'h' && k.level >= 2 && k.level <= 4) || k.t === 'hr';
+}
+
+/**
+ * The top margin a block keeps after `prev`. The rule above zeroes the
+ * block's own margin, but not one that collapses through it from inside: a
+ * quote's paragraph, a table's or a diagram's wrapper. An h2 keeps its own.
+ */
+function topMarginAfter(prev: LineKind, k: LineKind, own: string): string {
+  if (!dropsNextMargin(prev)) return own;
+  if (k.t === 'h' && k.level === 2) return own;
+  if (k.t === 'quote') return `calc(1.25 * ${P})`;
+  if (k.t === 'table' || k.t === 'mermaid') return own;
+  return '0px';
+}
+
+/** What a block's edge line already adds above or below its text, as
+ *  padding or a transparent border, beyond the line itself. */
+function edgeExtra(k: LineKind, classes: readonly string[], side: 'top' | 'bottom'): string {
+  switch (k.t) {
+    case 'quote':
+      return `calc(0.35 * ${P})`;
+    case 'code':
+      return classes.includes('cm-md-fence-hidden') ? `calc(0.25 * ${P})` : '0px';
+    case 'hr':
+      return side === 'top' && classes.includes('cm-md-hr-flush') ? '0px' : `calc(1.75 * ${P})`;
+    case 'h':
+      if (side === 'bottom' || classes.includes('cm-md-h-flush')) return '0px';
+      if (k.level === 2) return `calc(2rem - 1.25 * ${P})`;
+      if (k.level === 3) return `calc(1.8rem - 1.25 * ${P})`;
+      if (k.level >= 4) return `calc(0.25 * ${P})`;
+      return '0px';
+    default:
+      return '0px';
+  }
+}
+
+/**
+ * The height of a blank line between two blocks: the rendered gap between
+ * them (adjacent margins collapse, so the larger one), less what the two
+ * edge lines already draw. Null leaves the blank line at its default, a
+ * paragraph gap: next to frontmatter, raw HTML, an edge of the document or
+ * another blank line.
+ */
+function blankGap(
+  prev: LineKind,
+  prevClasses: readonly string[],
+  next: LineKind,
+  nextClasses: readonly string[],
+): string | null {
+  const above = blockMargins(prev);
+  const below = blockMargins(next);
+  if (!above || !below) return null;
+  const top = topMarginAfter(prev, next, below.top);
+  // The flush class is added to the heading after this line is read.
+  const flush = dropsNextMargin(prev) && ((next.t === 'h' && next.level >= 3) || next.t === 'hr');
+  const extraAbove = edgeExtra(prev, prevClasses, 'bottom');
+  const extraBelow = flush ? '0px' : edgeExtra(next, nextClasses, 'top');
+  return `max(0px, calc(max(${above.bottom}, ${top}) - ${extraAbove} - ${extraBelow}))`;
+}
+
+/**
+ * The gap between two blocks with no blank line between them, as a style
+ * for one of the two edge lines: padding below the block above when that is
+ * text or a heading (nothing drawn at its edge), else padding above the
+ * block below when that is. Null within one block (a paragraph's lines, a
+ * quote's, a fence's), after a list or between text and a list (their own
+ * classes space them) and for blocks the editor leaves alone.
+ */
+function tightGap(
+  prev: LineKind,
+  prevClasses: readonly string[],
+  next: LineKind,
+  nextClasses: readonly string[],
+): { side: 'above' | 'below'; style: string } | null {
+  // Text straight before a list has its own class (cm-md-li-after-text).
+  if (prev.t === 'li' || (next.t === 'li' && prev.t === 'text')) return null;
+  if (prev.t === next.t && prev.t !== 'h' && prev.t !== 'hr') return null;
+  const above = blockMargins(prev);
+  const below = blockMargins(next);
+  if (!above || !below) return null;
+  const gap = `max(${above.bottom}, ${topMarginAfter(prev, next, below.top)})`;
+  const flush = dropsNextMargin(prev) && ((next.t === 'h' && next.level >= 3) || next.t === 'hr');
+  if (prev.t === 'text' || prev.t === 'h') {
+    const extraBelow = flush ? '0px' : edgeExtra(next, nextClasses, 'top');
+    return { side: 'above', style: `padding-bottom: max(0px, calc(${gap} - ${extraBelow}))` };
+  }
+  if (next.t === 'text' || next.t === 'h') {
+    const extraAbove = edgeExtra(prev, prevClasses, 'bottom');
+    return { side: 'below', style: `padding-top: max(0px, calc(${gap} - ${extraAbove}))` };
+  }
+  return null;
 }
 
 /** What a line is, as far as the spacing between blocks is concerned. */
@@ -496,6 +643,7 @@ type LineKind =
         | 'blank'
         | 'marker'
         | 'frontmatter'
+        | 'hr'
         | 'text';
     };
 
@@ -531,6 +679,7 @@ function addContextClasses(
   replaced: readonly { from: number; to: number; kind: string }[],
   lineDecos: ReadonlyMap<number, string[]>,
   addLineClass: (pos: number, cls: string) => void,
+  addLineStyle: (pos: number, style: string) => void,
 ) {
   const { doc } = state;
   const kinds = new Map<number, LineKind>();
@@ -565,6 +714,7 @@ function addContextClasses(
     else if (classes.includes('cm-md-code')) kind = { t: 'code' };
     else if (classes.includes('cm-md-source')) kind = { t: 'table' };
     else if (classes.includes('cm-md-frontmatter')) kind = { t: 'frontmatter' };
+    else if (classes.includes('cm-md-hr-line')) kind = { t: 'hr' };
     else if (MARKER_ONLY_LINE.test(line.text)) kind = { t: 'marker' };
     else if (line.text.trim() === '') kind = { t: 'blank' };
     kinds.set(n, kind);
@@ -576,8 +726,6 @@ function addContextClasses(
     while (m >= 1 && m <= doc.lines && kindOf(m).t === 'marker') m += dir;
     return { n: m, kind: kindOf(m) };
   };
-  const isHeading = (k: LineKind, level?: number) =>
-    k.t === 'h' && (level === undefined || k.level === level);
 
   for (const { from, to } of ranges) {
     const first = doc.lineAt(from).number;
@@ -585,36 +733,42 @@ function addContextClasses(
     for (let n = first; n <= last; n++) {
       const line = doc.line(n);
       const k = kindOf(n);
+      if (k.t !== 'blank' && k.t !== 'marker') {
+        // Two blocks with no blank line between them (a heading straight
+        // after text, text straight after a closing fence): the rendered gap
+        // goes on whichever of the two lines draws nothing at its edge.
+        const prev = step(n, -1);
+        const tight = tightGap(
+          prev.kind,
+          lineDecos.get(doc.line(Math.max(prev.n, 1)).from) ?? [],
+          k,
+          lineDecos.get(line.from) ?? [],
+        );
+        if (tight?.side === 'above') addLineStyle(doc.line(prev.n).from, tight.style);
+        else if (tight) addLineStyle(line.from, tight.style);
+      }
       if (k.t === 'blank') {
         addLineClass(line.from, 'cm-md-blank');
-        const prev = step(n, -1).kind;
-        const next = step(n, 1).kind;
-        // The rendered table's 1.5rem margin wins over whatever precedes
-        // it, so the blank line before a table is that gap, on both sides.
-        if (next.t === 'table') addLineClass(line.from, 'cm-md-gap-table');
-        else if (isHeading(prev, 2)) addLineClass(line.from, 'cm-md-gap-h2');
-        else if (isHeading(prev, 1) && !isHeading(next)) addLineClass(line.from, 'cm-md-gap-h1');
-        else if (isHeading(prev, 3)) {
-          if (next.t === 'mermaid') addLineClass(line.from, 'cm-md-gap-h3-mermaid');
-          else addLineClass(line.from, 'cm-md-gap-h3');
-        } else if (prev.t === 'table' && !isHeading(next)) {
-          addLineClass(line.from, 'cm-md-gap-table');
-        }
-      } else if (isHeading(k, 3)) {
-        // The typography plugin's `h2 + *` rule: no top margin right after an h2.
         const prev = step(n, -1);
-        if (prev.kind.t === 'blank' && isHeading(step(prev.n, -1).kind, 2))
-          addLineClass(line.from, 'cm-md-h3-flush');
+        const next = step(n, 1);
+        const gap = blankGap(
+          prev.kind,
+          lineDecos.get(doc.line(Math.max(prev.n, 1)).from) ?? [],
+          next.kind,
+          lineDecos.get(doc.line(Math.min(next.n, doc.lines)).from) ?? [],
+        );
+        if (gap) addLineStyle(line.from, `--mdr-gap: ${gap}`);
+      } else if ((k.t === 'h' && k.level >= 3) || k.t === 'hr') {
+        // The typography plugin's `h2 + *`, `h3 + *` and `h4 + *` rule: no
+        // top margin right after one of those headings (an h2 keeps its own).
+        const prev = step(n, -1);
+        const before = prev.kind.t === 'blank' ? step(prev.n, -1).kind : prev.kind;
+        if (dropsNextMargin(before))
+          addLineClass(line.from, k.t === 'hr' ? 'cm-md-hr-flush' : 'cm-md-h-flush');
       } else if (k.t === 'quote') {
         const prev = step(n, -1);
         const next = step(n, 1).kind;
-        if (prev.kind.t !== 'quote') {
-          addLineClass(line.from, 'cm-md-quote-first');
-          const before = step(prev.n, -1).kind;
-          if (prev.kind.t === 'blank' && before.t === 'h' && before.level <= 3) {
-            addLineClass(line.from, 'cm-md-quote-after-heading');
-          }
-        }
+        if (prev.kind.t !== 'quote') addLineClass(line.from, 'cm-md-quote-first');
         if (next.t !== 'quote') addLineClass(line.from, 'cm-md-quote-last');
       } else if (k.t === 'li') {
         const prev = step(n, -1).kind;
@@ -628,8 +782,7 @@ function addContextClasses(
         if (next.t !== 'li') addLineClass(line.from, 'cm-md-li-last');
         // Into a nested list, or back out of one, at any depth.
         if (prev.t === 'li' && k.depth > prev.depth) addLineClass(line.from, 'cm-md-li-nest-in');
-        if (prev.t === 'li' && k.depth < prev.depth)
-          addLineClass(line.from, 'cm-md-li-after-nest');
+        if (prev.t === 'li' && k.depth < prev.depth) addLineClass(line.from, 'cm-md-li-after-nest');
       }
     }
   }

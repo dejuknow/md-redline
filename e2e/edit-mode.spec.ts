@@ -1375,3 +1375,121 @@ test('the switch moves nothing at Chrome page zoom', async ({ browserName }) => 
     }
   }
 });
+
+/**
+ * Every ordered pair of block kinds once, separated by a blank line (an
+ * Eulerian walk; a list never follows a list of its own kind, which would
+ * merge them), each block tagged k### so both views can find it.
+ */
+const BLOCK_WALK =
+  'P MER MER HR MER H4 MER TABLE MER CODE MER Q MER OL MER UL MER H3 MER H2 MER P HR H4 HR TABLE HR CODE HR Q HR OL HR UL HR H3 HR H2 HR P H4 H4 TABLE H4 CODE H4 Q H4 OL H4 UL H4 H3 H4 H2 H4 P TABLE TABLE CODE TABLE Q TABLE OL TABLE UL TABLE H3 TABLE H2 TABLE P CODE CODE Q CODE OL CODE UL CODE H3 CODE H2 CODE P Q Q OL Q UL Q H3 Q H2 Q P OL UL OL H3 OL H2 OL P UL H3 UL H2 UL P H3 H3 H2 H3 P H2 H2 P P';
+
+function blockPairsDoc(): string {
+  const block = (kind: string, k: string, i: number): string[] => {
+    switch (kind) {
+      case 'P':
+        return [`Para ${k} some words here.`];
+      case 'H2':
+        return [`## Head ${k}`];
+      case 'H3':
+        return [`### Head ${k}`];
+      case 'H4':
+        return [`#### Head ${k}`];
+      case 'UL':
+        return [`- Bullet ${k} one`, '- Bullet two'];
+      case 'OL':
+        return [`1. Number ${k} one`, '2. Number two'];
+      case 'Q':
+        return [`> Quote ${k} words.`];
+      case 'CODE':
+        return ['```', `Code ${k} line`, '```'];
+      case 'TABLE':
+        return ['| Col | Val |', '|-----|-----|', `| Cell ${k} | x |`];
+      case 'HR':
+        return ['---'];
+      default:
+        return ['```mermaid', 'flowchart LR', `    A${i}[${k}] --> B${i}[next]`, '```'];
+    }
+  };
+  const out = ['# Block pairs', ''];
+  BLOCK_WALK.split(' ').forEach((kind, i) => {
+    out.push(...block(kind, `k${String(i).padStart(3, '0')}`, i), '');
+  });
+  // Blocks with no blank line between them.
+  out.push(
+    'Para k900 before a heading.',
+    '## Head k901 straight after text',
+    'Text k902 straight after a heading.',
+    '### Head k903 straight after text',
+    '- List k904 straight after a heading',
+    '- two',
+    '',
+    'Text k905 before code.',
+    '```',
+    'Code k906 line',
+    '```',
+    'Text k907 straight after code.',
+    '#### Head k908 here',
+    'Body k909 straight after an h4.',
+    '',
+  );
+  return out.join('\n');
+}
+
+for (const proseSize of ['small', 'default', 'large'] as const) {
+  test(`every pair of blocks is spaced as in the reading view (${proseSize} prose)`, async ({
+    page,
+  }) => {
+    // The gap between two blocks is the larger of their margins (they
+    // collapse), less what the blocks' edge lines already draw; the
+    // h2/h3/h4/hr + * rule drops the next block's top margin. Every pair,
+    // and blocks with no blank line between, checked in one document.
+    writeFileSync(FIXTURE, blockPairsDoc());
+    await resetTestAppState(page, { enableEditMode: true, proseSize });
+    await page.setViewportSize({ width: 1440, height: 12000 });
+    await page.goto(`/?file=${FIXTURE}`);
+    await expect(page.getByRole('heading', { name: 'Block pairs' })).toBeVisible();
+    await expect(page.locator('.mermaid-block .mermaid-svg svg')).toHaveCount(11, {
+      timeout: 20_000,
+    });
+    await page.evaluate(() => document.fonts.ready);
+    const tops = (root: string) =>
+      page.evaluate((sel) => {
+        const out: Record<string, number> = {};
+        const base = document.querySelector('[data-doc-page]')!.getBoundingClientRect().top;
+        const walk = document.createTreeWalker(document.querySelector(sel)!, NodeFilter.SHOW_TEXT);
+        for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+          const m = /k\d{3}/.exec(n.textContent ?? '');
+          if (!m || m[0] in out) continue;
+          const range = document.createRange();
+          range.setStart(n, m.index);
+          range.setEnd(n, m.index + 1);
+          out[m[0]] = range.getBoundingClientRect().top - base;
+        }
+        return out;
+      }, root);
+    await page.mouse.move(2, 2);
+    await page.waitForTimeout(300);
+    const reading = await tops('[data-doc-page]');
+    await pencil(page).click();
+    await expect(editor(page)).toBeVisible();
+    await expect(page.locator('[data-live-editor] .mermaid-svg svg')).toHaveCount(11, {
+      timeout: 20_000,
+    });
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await page.waitForTimeout(500);
+    const editing = await tops('[data-live-editor]');
+    const kinds = ['TITLE', ...BLOCK_WALK.split(' ')];
+    const keys = Object.keys(reading).sort();
+    expect(keys.length).toBeGreaterThan(110);
+    const moved = keys
+      .filter((k) => !(k in editing) || Math.abs(editing[k] - reading[k]) > 0.5)
+      .map((k) => ({
+        block: k,
+        kind: kinds[Number(k.slice(1)) + 1] ?? 'tight',
+        reading: reading[k],
+        editing: editing[k],
+      }));
+    expect(moved).toEqual([]);
+  });
+}

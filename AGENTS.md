@@ -4327,12 +4327,27 @@ Architecture, all under `src/editor/`:
   `anchorSync`, and `keepComments`, which keeps a marker an edit covers.
 - `richMarkdown.ts`: reveals syntax on the cursor's line only and assigns
   per-construct line classes (`cm-md-h1`, `cm-md-quote`, `cm-md-source`, ...)
-  plus the spacing classes that depend on a line's neighbours (`cm-md-gap-h2`
-  for the blank line after an h2, `cm-md-li-first`, `cm-md-quote-last`, ...).
-  Those are computed from the document, never from CSS sibling selectors:
-  CodeMirror renders a window of lines and the first line in that window has
-  no previous sibling in the DOM. The spacing itself is derived from the
-  rendered view's: headings and tables carry rem margins there and
+  plus the spacing classes that depend on a line's neighbours
+  (`cm-md-li-first`, `cm-md-quote-last`, `cm-md-h-flush`, ...). Those are
+  computed from the document, never from CSS sibling selectors: CodeMirror
+  renders a window of lines and the first line in that window has no
+  previous sibling in the DOM. The gap between two blocks is one rule, as
+  in the rendered view: the larger of the two blocks' margins (adjacent
+  margins collapse), where the block after an h2, h3, h4 or rule drops its
+  own top margin (the typography plugin's `h2 + *`; an h2 keeps its own, and
+  a quote's paragraph, a table's or a diagram's wrapper margin still
+  collapses through). `blockMargins` lists each kind's rendered margins,
+  `edgeExtra` what a block's edge line already draws (a heading's top
+  padding, a quote's 0.35em, a hidden fence's border, a rule's padding),
+  and `blankGap` sets a blank line's `--mdr-gap` inline to the gap less
+  both extras. Blocks with no blank line between them (a heading straight
+  after text, text straight after a fence) get the same gap from `tightGap`
+  as padding on whichever edge line draws nothing there. Two or more blank
+  lines in a row still each draw a paragraph gap, where the rendered view
+  collapses them (a zero-height line would hide the caret). "every pair of
+  blocks is spaced as in the reading view" walks every ordered pair of
+  block kinds, plus the no-blank-line cases, at all three prose sizes in
+  both engines. The spacing itself is derived from the rendered view's: headings and tables carry rem margins there and
   paragraphs, lists, quotes and code em margins, so an editor rule that
   stands in for a rem margin minus a blank source line (1.25em of prose)
   is written as `calc(2rem - 1.25 * var(--mdr-prose))`, with `--mdr-prose`
