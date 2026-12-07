@@ -415,12 +415,24 @@ function markerId(text: string, m: Span): string | null {
  * Markers are matched by id, not by range: a table command rewrites the
  * whole table and writes its markers back, and those are not lost.
  *
+ * A marker put back at the start of a line goes after the line's block
+ * syntax, where the parser writes one (`## `, `- `, `> `, `| `), and on its
+ * own line before a code fence: at the very start, `<!--` would turn the
+ * line into an HTML comment and the heading, list item or table it opened
+ * would stop being drawn as one.
+ *
  * Copying text copies its markers, so pasting could put a second marker
  * with an id the document already holds. A paste of text that was cut moves
  * the comment (the marker the cut kept behind goes); any other paste drops
- * its copy, so a comment is never duplicated. Deleting a comment from its
- * card is a host sync and is left alone.
+ * its copy, so a comment is never duplicated. A pasted marker the document
+ * never held came from another file, and is dropped too: the comment stays
+ * where it was written. Deleting a comment from its card is a host sync and
+ * is left alone.
  */
+const BLOCK_PREFIX =
+  /^(?:#{1,6}[ \t]+|[ \t]*(?:>[ \t]?)*(?:[-*+]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?|[ \t]*(?:>[ \t]?)+|[ \t]*\|[ \t]*)/;
+const FENCE_LINE = /^[ \t]*(?:```|~~~)/;
+
 const keepComments = EditorState.transactionFilter.of((tr) => {
   if (!tr.docChanged || tr.annotation(externalSync)) return tr;
   const old = tr.startState.field(layerField, false)?.markers ?? [];
@@ -434,7 +446,13 @@ const keepComments = EditorState.transactionFilter.of((tr) => {
   tr.changes.iterChanges((_fa, _ta, fromB, toB, text) => {
     if (text.toString().includes(MARKER_HEAD)) inserted.push({ from: fromB, to: toB });
   });
-  if (covered.length === 0 && inserted.length === 0) return tr;
+  if (covered.length === 0 && inserted.length === 0) {
+    // A cut that takes no comment still replaces the clipboard, so a later
+    // paste of an earlier cut's comment is a copy, not that cut's move.
+    if (tr.isUserEvent('delete.cut') && (tr.startState.field(cutIdsField, false)?.size ?? 0) > 0)
+      return [tr, { effects: setCutIds.of(new Set()) }];
+    return tr;
+  }
 
   const oldText = tr.startState.doc.toString();
   const newText = tr.newDoc.toString();
@@ -452,8 +470,15 @@ const keepComments = EditorState.transactionFilter.of((tr) => {
     const id = markerId(oldText, m);
     if (id === null || now.has(id)) continue;
     lost.push(id);
-    const at = tr.changes.mapPos(m.from, -1);
-    restore.set(at, (restore.get(at) ?? '') + oldText.slice(m.from, m.to));
+    let at = tr.changes.mapPos(m.from, -1);
+    let tail = '';
+    if (at === 0 || newText[at - 1] === '\n') {
+      const end = newText.indexOf('\n', at);
+      const line = newText.slice(at, end === -1 ? undefined : end);
+      if (FENCE_LINE.test(line)) tail = '\n';
+      else at += BLOCK_PREFIX.exec(line)?.[0].length ?? 0;
+    }
+    restore.set(at, (restore.get(at) ?? '') + oldText.slice(m.from, m.to) + tail);
   }
   for (const [at, insert] of restore) changes.push({ from: at, to: at, insert });
 
@@ -462,9 +487,15 @@ const keepComments = EditorState.transactionFilter.of((tr) => {
   const cut = tr.startState.field(cutIdsField, false) ?? new Set<string>();
   const moved = new Set<string>();
   const isNew = (m: Span) => inserted.some((r) => m.from >= r.from && m.to <= r.to);
+  const pasted = tr.isUserEvent('input.paste') || tr.isUserEvent('input.drop');
+  const held = pasted ? new Set(old.map((m) => markerId(oldText, m))) : null;
   for (const [id, spans] of now) {
-    if (spans.length < 2) continue;
     const fresh = spans.filter(isNew);
+    if (held && !held.has(id)) {
+      for (const m of fresh) changes.push({ from: m.from, to: m.to, insert: '' });
+      continue;
+    }
+    if (spans.length < 2) continue;
     const before = spans.filter((m) => !isNew(m));
     if (fresh.length === 0 || before.length === 0) continue;
     if (cut.has(id) && fresh.length === 1) moved.add(id);

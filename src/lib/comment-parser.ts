@@ -1973,10 +1973,16 @@ function findSegments(
   return firstStart === -1 ? null : { start: firstStart, end: lastEnd };
 }
 
+/** What may sit between two lines of an anchor that runs across lines: line
+ *  breaks and spaces, a list item's bullet or number, a task box, a quote's
+ *  `>`, a table's `|`. Anything else means the lines are not adjacent. */
+const ANCHOR_LINE_GAP = /^(?:\s|[>|]|[-*+](?=\s)|\d{1,9}[.)](?=\s)|\[[ xX]\](?=\s))*$/;
+
 /**
  * The spans in `cleanMarkdown` that an anchor running across lines covers:
- * each line of the anchor found in order, with whatever syntax the source
- * has between them (a list item's `2. `, a quote's `> `). Empty when the
+ * each line of the anchor found in order, with only the syntax the source
+ * has between them (a list item's `2. `, a quote's `> `), so a later copy of
+ * one line never stretches a span across the document. Empty when the
  * anchor is one line or is not there.
  */
 export function findAnchorSpans(
@@ -1988,7 +1994,19 @@ export function findAnchorSpans(
     .map((s) => s.trim())
     .filter(Boolean);
   if (segments.length < 2) return [];
-  return findAllSegments(cleanMarkdown, segments);
+  const out: { start: number; end: number }[] = [];
+  for (let from = 0; ; ) {
+    const first = flexibleIndexOf(cleanMarkdown, segments[0], from);
+    if (!first) break;
+    let end: number | null = first.end;
+    for (let i = 1; i < segments.length && end !== null; i++) {
+      const next = flexibleIndexOf(cleanMarkdown, segments[i], end);
+      end = next && ANCHOR_LINE_GAP.test(cleanMarkdown.slice(end, next.start)) ? next.end : null;
+    }
+    if (end !== null) out.push({ start: first.start, end });
+    from = first.start + 1;
+  }
+  return out;
 }
 
 /** Find ALL occurrences of ordered segments in text. */

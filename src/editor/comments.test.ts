@@ -5,6 +5,7 @@ import { history, undo } from '@codemirror/commands';
 import { EditorView } from '@codemirror/view';
 import { commentLayer, markerRanges, commentAnchorRanges, anchorRange } from './comments';
 import { externalSync } from './sync';
+import { findAnchorSpans } from '../lib/comment-parser';
 
 const MARKER =
   '<!-- @comment{"id":"c1","anchor":"used once","text":"t","author":"A","timestamp":"2026-01-01T00:00:00.000Z"} -->';
@@ -280,11 +281,65 @@ describe('an edit keeps its comments', () => {
     expect(out.doc.toString()).toBe(`1. Step one more\n2. ${marker}Two big items here`);
   });
 
+  it('puts a marker back after a heading, list or table syntax, never before it', () => {
+    for (const [doc, insert, want] of [
+      [`## Old ${MARKER}title\n`, '## New', `## ${MARKER}New\n`],
+      [`- a\n- ${MARKER}b\n`, '- a\n- c', `- ${MARKER}a\n- c\n`],
+      [`> ${MARKER}quoted\n`, '> said', `> ${MARKER}said\n`],
+      [`| h |\n|---|\n| ${MARKER}c |\n`, '| h |\n|---|\n', `| ${MARKER}h |\n|---|\n\n`],
+    ]) {
+      const end = doc.length - 1;
+      const out = state(doc).update({ changes: { from: 0, to: end, insert } }).state;
+      expect(out.doc.toString()).toBe(want);
+    }
+  });
+
+  it('puts a marker back on its own line before a code fence', () => {
+    const doc = `${MARKER}text\n`;
+    const out = state(doc).update({
+      changes: { from: 0, to: doc.length - 1, insert: '```js\nx\n```' },
+    }).state;
+    expect(out.doc.toString()).toBe(`${MARKER}\n\`\`\`js\nx\n\`\`\`\n`);
+  });
+
+  it('forgets a cut comment once a later cut replaces the clipboard', () => {
+    const doc = `one ${MARKER}two three four`;
+    const at = doc.indexOf('two') + 3;
+    const clip = doc.slice(3, at);
+    let s = state(doc).update({ changes: { from: 3, to: at }, userEvent: 'delete.cut' }).state;
+    const four = s.doc.toString().indexOf(' four');
+    s = s.update({ changes: { from: four, to: four + 5 }, userEvent: 'delete.cut' }).state;
+    const kept = s.doc.toString();
+    s = s.update({ changes: { from: s.doc.length, insert: clip }, userEvent: 'input.paste' }).state;
+    // A copy now: the pasted marker goes, the one in place stays.
+    expect(s.doc.toString()).toBe(`${kept} two`);
+  });
+
+  it('drops a pasted marker from another file', () => {
+    const s = state().update({
+      changes: { from: DOC.length, insert: ` ${MARKER2}pasted` },
+      userEvent: 'input.paste',
+    }).state;
+    expect(s.doc.toString()).toBe(`${DOC} pasted`);
+  });
+
   it('lets a host sync remove a comment', () => {
     const s = state().update({
       changes: { from: m.from - 1, to: m.to },
       annotations: externalSync.of(true),
     }).state;
     expect(s.doc.toString()).not.toContain('@comment');
+  });
+});
+
+describe('findAnchorSpans', () => {
+  it('spans lines with only list, quote or table syntax between them', () => {
+    const doc = '1. Step one\n2. Step two\n> a\n> b\n';
+    expect(findAnchorSpans(doc, 'Step one\nStep two')).toEqual([{ start: 3, end: 23 }]);
+    expect(findAnchorSpans(doc, 'a\nb')).toHaveLength(1);
+  });
+  it('does not stretch to a far copy of a later line', () => {
+    const doc = '- Step one\n- Changed\n\nUnrelated words.\n\nStep two again';
+    expect(findAnchorSpans(doc, 'Step one\nStep two')).toEqual([]);
   });
 });

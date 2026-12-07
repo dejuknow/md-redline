@@ -40,6 +40,11 @@ describe('locateDraft', () => {
     expect(span && doc.slice(span.from, span.to)).toBe('first item\n- second item');
   });
 
+  it('returns null when a later line of the words is only found far away', () => {
+    const doc = '- Step one\n- Changed\n\nUnrelated words.\n\nStep two again\n';
+    expect(locateDraft(doc, sel('Step one\nStep two', 2))).toBeNull();
+  });
+
   it('returns null for words the document does not have', () => {
     expect(locateDraft('Nothing here.\n', sel('absent', 0))).toBeNull();
   });
