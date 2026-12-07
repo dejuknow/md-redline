@@ -1155,6 +1155,27 @@ async function textTops(page: Page, root: string) {
   }, root);
 }
 
+/** Where a phrase starts on the page, wherever text runs split it. */
+async function phraseAt(page: Page, root: string, phrase: string) {
+  return page.evaluate(
+    ([sel, want]) => {
+      const host = document.querySelector(sel)!;
+      const walk = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
+      for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+        const at = (n.textContent ?? '').indexOf(want);
+        if (at < 0) continue;
+        const range = document.createRange();
+        range.setStart(n, at);
+        range.setEnd(n, at + 1);
+        const r = range.getBoundingClientRect();
+        return { top: Math.round(r.top * 2) / 2, left: Math.round(r.left * 2) / 2 };
+      }
+      return null;
+    },
+    [root, phrase] as const,
+  );
+}
+
 test('a paragraph wrapped in the file flows the same in both views', async ({ page }) => {
   // The reading view draws a single newline inside a paragraph as a space;
   // the editor joins those lines, including a list item's and a quote's, and
@@ -1196,6 +1217,28 @@ test('a paragraph wrapped in the file flows the same in both views', async ({ pa
   await page.waitForTimeout(300);
   const editing = await textTops(page, '[data-live-editor]');
   // Runs in both (the reading view's page also holds the comment cards).
+  // The words each joined line starts with sit where the reading view sets
+  // them, across and down.
+  const phrases = [
+    'source but reads',
+    'the second line',
+    'a second line in',
+    'a second line as',
+    'straight after',
+  ];
+  for (const phrase of phrases) {
+    await page.getByTestId('read-mode-segment').click();
+    await expect(page.locator('[data-doc-page] h1')).toBeVisible();
+    await page.mouse.move(2, 2);
+    await page.waitForTimeout(200);
+    const inReading = await phraseAt(page, '[data-doc-page]', phrase);
+    await pencil(page).click();
+    await expect(editor(page)).toBeVisible();
+    await page.mouse.move(2, 2);
+    await page.waitForTimeout(200);
+    expect(inReading, phrase).not.toBeNull();
+    expect(await phraseAt(page, '[data-live-editor]', phrase), phrase).toEqual(inReading);
+  }
   const shared = Object.keys(editing).filter((words) => words in reading);
   expect(shared.length).toBeGreaterThan(10);
   const moved = shared
@@ -1239,4 +1282,7 @@ test('undo after a save selects the restored text without refusing a comment', a
     await expect(page.getByText('Can’t comment on this text.')).toHaveCount(0);
     await page.waitForTimeout(40);
   }
+  // And the restored text takes a comment.
+  await page.locator('[data-comment-form]').getByRole('button', { name: 'Comment' }).click();
+  await expect(page.getByPlaceholder('Add your comment...')).toBeVisible();
 });

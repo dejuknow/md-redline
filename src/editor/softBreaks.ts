@@ -1,4 +1,5 @@
 import {
+  ChangeSet,
   EditorState,
   Prec,
   StateField,
@@ -17,8 +18,10 @@ import {
 import { ensureSyntaxTree, syntaxTree, type Language } from '@codemirror/language';
 import { insertNewlineContinueMarkup } from '@codemirror/lang-markdown';
 import { insertNewlineAndIndent } from '@codemirror/commands';
-import type { SyntaxNode } from '@lezer/common';
+import type { SyntaxNode, Tree } from '@lezer/common';
 import { richContext } from './blockWidgets';
+import { diffConfig, diffRows } from './diffOverlay';
+import { frontmatterLines } from './richMarkdown';
 
 /**
  * Soft line breaks, drawn the way the reading view draws them.
@@ -38,11 +41,18 @@ import { richContext } from './blockWidgets';
 /** One of mdr's own markers, whole, on one line. */
 const MARKER = /<!-- @comment\{[^\n]*?\} -->/y;
 
+/** Text that starts a block of its own: a list item, heading, quote, fence
+ *  or rule. */
+const BLOCK_START =
+  /^[ \t]*(?:[-*+](?:[ \t]|$)|\d{1,9}[.)](?:[ \t]|$)|#{1,6}(?:[ \t]|$)|>|```|~~~|(?:[-*_][ \t]*){3,}$)/;
+
 /**
  * A line (from `pos`) that is one or more of mdr's markers and then text:
  * where the parser puts a marker for a comment anchored at the start of a
  * wrapped line. The reading view strips markers before it renders, so for it
- * that line is plain paragraph text.
+ * that line is plain paragraph text. Not when the text after the markers
+ * starts a block (a marker glued to a list item by a Backspace): the reading
+ * view reads that as the block, so the editor keeps the parse it had.
  */
 function markerThenText(text: string, pos: number): boolean {
   let at = pos;
@@ -52,7 +62,8 @@ function markerThenText(text: string, pos: number): boolean {
     if (!m) break;
     at = MARKER.lastIndex;
   }
-  return at > pos && /\S/.test(text.slice(at));
+  const rest = text.slice(at);
+  return at > pos && /\S/.test(rest) && !BLOCK_START.test(rest);
 }
 
 interface LineLike {
@@ -119,33 +130,71 @@ function inQuote(node: SyntaxNode): boolean {
   return false;
 }
 
+/** Where a continuation line's text starts: after its last quote mark (the
+ *  parsed ones, not a literal `>` in the text) and the space after it. */
+function textStart(
+  tree: Tree,
+  doc: EditorState['doc'],
+  lineFrom: number,
+  lineTo: number,
+  quoted: boolean,
+): number {
+  let at = lineFrom;
+  if (quoted) {
+    tree.iterate({
+      from: lineFrom,
+      to: lineTo,
+      enter: (c) => {
+        if (c.name === 'QuoteMark' && c.from >= lineFrom && c.to <= lineTo) at = Math.max(at, c.to);
+      },
+    });
+  }
+  while (at < lineTo && /[ \t]/.test(doc.sliceString(at, at + 1))) at++;
+  return at;
+}
+
 /** The [from, to) ranges that draw as one space: each soft break's newline,
  *  the spaces before it and the next line's indent or quote marks. */
 export function softBreakRanges(state: EditorState): { from: number; to: number }[] {
   if (state.facet(richContext).keepLineBreaks) return [];
   const doc = state.doc;
   const tree = ensureSyntaxTree(state, doc.length, 50) ?? syntaxTree(state);
+  // Frontmatter is YAML, each line its own key, whatever the parser makes
+  // of it.
+  const fm = frontmatterLines(doc);
+  const fmEnd = fm ? doc.line(fm.to).to : -1;
+  // The diff overlay marks a changed line at its start and draws removed
+  // text before a line's start; a join would hide both, so those lines stay
+  // lines of their own while the diff shows.
+  const diff = state.facet(diffConfig);
+  const rowStarts = diff ? new Set(diffRows(state, diff).map((r) => r.pos)) : null;
   const out: { from: number; to: number }[] = [];
   tree.iterate({
     enter: (n) => {
-      if (n.name !== 'Paragraph') return true;
+      if (n.name !== 'Paragraph' && n.name !== 'Task') return true;
+      if (n.from <= fmEnd) return false;
       const first = doc.lineAt(n.from);
       const last = doc.lineAt(n.to);
       if (first.number === last.number) return false;
+      // A hard break can sit inside emphasis or a link, not only directly
+      // in the paragraph.
       const hard = new Set<number>();
-      const para = n.node;
-      for (let c = para.firstChild; c; c = c.nextSibling) {
-        if (c.name === 'HardBreak') hard.add(doc.lineAt(c.from).number);
-      }
-      const quoted = inQuote(para);
+      tree.iterate({
+        from: n.from,
+        to: n.to,
+        enter: (c) => {
+          if (c.name === 'HardBreak') hard.add(doc.lineAt(c.from).number);
+        },
+      });
+      const quoted = inQuote(n.node);
       for (let ln = first.number; ln < last.number; ln++) {
         if (hard.has(ln)) continue;
         const line = doc.line(ln);
         const next = doc.line(ln + 1);
+        if (rowStarts?.has(next.from)) continue;
         let from = line.to;
         while (from > line.from && /[ \t]/.test(doc.sliceString(from - 1, from))) from--;
-        const prefix = (quoted ? /^(?:[ \t]*>[ \t]?)*[ \t]*/ : /^[ \t]*/).exec(next.text)![0];
-        const to = next.from + prefix.length;
+        const to = textStart(tree, doc, next.from, next.to, quoted);
         // A line of nothing but its prefix would not be in the paragraph.
         if (to >= next.to || from <= line.from) continue;
         out.push({ from, to });
@@ -171,6 +220,7 @@ const softBreakField = StateField.define<DecorationSet>({
     if (
       tr.docChanged ||
       syntaxTree(tr.startState) !== syntaxTree(tr.state) ||
+      tr.startState.facet(diffConfig) !== tr.state.facet(diffConfig) ||
       tr.startState.facet(richContext).keepLineBreaks !== tr.state.facet(richContext).keepLineBreaks
     )
       return build(tr.state);
@@ -198,10 +248,21 @@ export function joinedLines(state: EditorState): Set<number> {
 }
 
 function inParagraph(state: EditorState, pos: number): boolean {
+  const fm = frontmatterLines(state.doc);
+  if (fm && pos <= state.doc.line(fm.to).to) return false;
   for (let n: SyntaxNode | null = syntaxTree(state).resolveInner(pos, -1); n; n = n.parent) {
-    if (n.name === 'Paragraph') return true;
+    if (n.name === 'Paragraph' || n.name === 'Task') return true;
   }
   return false;
+}
+
+/** The join the caret is at, if any: right before it or right after it. */
+function joinAt(state: EditorState, pos: number): { from: number; to: number } | null {
+  let hit: { from: number; to: number } | null = null;
+  state.field(softBreakField, false)?.between(pos, pos, (from, to) => {
+    if (from === pos || to === pos) hit = { from, to };
+  });
+  return hit;
 }
 
 /**
@@ -211,41 +272,105 @@ function inParagraph(state: EditorState, pos: number): boolean {
  * indent or quote marks before the caret), a blank line of the same prefix
  * goes in before it, starting a new paragraph, which is what the reading view
  * shows for a line of its own. Lists and the rest keep the markdown keymap's
- * own behaviour.
+ * own behaviour. Enter at a join splits there, and Enter over a selection
+ * takes the selection out first, so the markdown keymap sees a caret.
+ *
+ * Each step is its own transaction, built without dispatching so the comment
+ * filters see it as they would see the edit typed (the anchor of a comment
+ * the edit lands in is rewritten to match), and the steps are dispatched as
+ * one, unfiltered since they were filtered already: one undo step.
  */
 export const insertParagraphBreak: Command = (view) => {
-  const { state } = view;
-  if (state.facet(richContext).keepLineBreaks) return false;
-  const sel = state.selection.main;
-  if (state.selection.ranges.length > 1 || !inParagraph(state, sel.head)) return false;
-  // Run the usual Enter without dispatching, so the blank line can join the
-  // same transaction (one undo step).
-  let tr: Transaction | null = null;
-  const capture = { state, dispatch: (t: Transaction) => (tr = t) };
-  if (!insertNewlineContinueMarkup(capture) && !insertNewlineAndIndent(capture)) return false;
-  const done = tr as Transaction | null;
-  if (!done) return false;
-  const after = done.state;
-  const head = after.selection.main.head;
-  const line = after.doc.lineAt(head);
-  const before = after.sliceDoc(line.from, head);
-  const prevLine = line.number > 1 ? after.doc.line(line.number - 1) : null;
-  if (!/^[ \t>]*$/.test(before) || !prevLine || !/\S/.test(prevLine.text.replace(/^[ \t>]*/, ''))) {
-    view.dispatch(done);
-    return true;
+  const start = view.state;
+  if (start.facet(richContext).keepLineBreaks) return false;
+  const sel = start.selection.main;
+  if (start.selection.ranges.length > 1 || !inParagraph(start, sel.head)) return false;
+  let state = start;
+  let changes = ChangeSet.empty(start.doc.length);
+  const step = (tr: Transaction) => {
+    changes = changes.compose(tr.changes);
+    state = tr.state;
+  };
+  const cut = sel.empty ? joinAt(start, sel.head) : sel;
+  if (cut) {
+    const tr = state.update({
+      changes: { from: cut.from, to: cut.to },
+      selection: { anchor: cut.from },
+    });
+    // A cut the comment filters refuse (half a marker): Enter does nothing.
+    if (!tr.docChanged) return true;
+    step(tr);
   }
-  const blank = before.replace(/[ \t]+$/, '');
-  const extra = after.changes({ from: line.from, insert: blank + '\n' });
-  view.dispatch(
-    state.update({
-      changes: done.changes.compose(extra),
-      selection: { anchor: extra.mapPos(head, 1) },
-      scrollIntoView: true,
-      userEvent: 'input',
-    }),
-  );
+  let captured: Transaction | null = null;
+  const capture = { state, dispatch: (t: Transaction) => (captured = t) };
+  if (!insertNewlineContinueMarkup(capture) && !insertNewlineAndIndent(capture)) return false;
+  const done = captured as Transaction | null;
+  if (!done) return false;
+  step(done);
+  const head = state.selection.main.head;
+  const line = state.doc.lineAt(head);
+  const before = state.sliceDoc(line.from, head);
+  const prevLine = line.number > 1 ? state.doc.line(line.number - 1) : null;
+  if (/^[ \t>]*$/.test(before) && prevLine && /\S/.test(prevLine.text.replace(/^[ \t>]*/, ''))) {
+    const blank = before.replace(/[ \t]+$/, '');
+    step(
+      state.update({
+        changes: { from: line.from, insert: blank + '\n' },
+        selection: { anchor: head + blank.length + 1 },
+      }),
+    );
+  }
+  view.dispatch({
+    changes,
+    selection: state.selection,
+    filter: false,
+    scrollIntoView: true,
+    userEvent: 'input',
+  });
   return true;
 };
+
+/**
+ * Backspace or Delete at a join removes the join, the space it draws as,
+ * joining the words around it. Backward, that is also so from right after
+ * comment markers at the start of the joined line: the markers stay. Run
+ * ahead of the rich editor's own marker deletion, which would otherwise take
+ * a joined line's hidden quote marks, a change the page would not show, or
+ * stop at the comment marker.
+ */
+export function deleteSoftBreak(view: EditorView, forward: boolean): boolean {
+  const { state } = view;
+  const main = state.selection.main;
+  if (!main.empty) return false;
+  const set = state.field(softBreakField, false);
+  if (!set) return false;
+  const pos = main.head;
+  let hit: { from: number; to: number } | null = null;
+  const lineFrom = state.doc.lineAt(pos).from;
+  set.between(forward ? pos : lineFrom, pos, (from, to) => {
+    if (forward ? from === pos : to === pos || onlyMarkers(state.sliceDoc(to, pos)))
+      hit = { from, to };
+  });
+  if (!hit) return false;
+  const { from, to } = hit;
+  view.dispatch({
+    changes: { from, to },
+    selection: { anchor: forward ? from : pos - (to - from) },
+    userEvent: forward ? 'delete.forward' : 'delete.backward',
+  });
+  return true;
+}
+
+function onlyMarkers(text: string): boolean {
+  if (!text) return false;
+  let at = 0;
+  for (;;) {
+    MARKER.lastIndex = at;
+    if (!MARKER.exec(text)) break;
+    at = MARKER.lastIndex;
+  }
+  return at === text.length;
+}
 
 export function softBreaks(): Extension {
   return [softBreakField, Prec.highest(keymap.of([{ key: 'Enter', run: insertParagraphBreak }]))];

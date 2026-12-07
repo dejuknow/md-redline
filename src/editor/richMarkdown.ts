@@ -19,7 +19,7 @@ import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
 import type { SyntaxNode } from '@lezer/common';
 import { setFocus, focusField } from './focus';
 import { blockWidgetsField, richContext } from './blockWidgets';
-import { joinedLines } from './softBreaks';
+import { deleteSoftBreak, joinedLines } from './softBreaks';
 import { createCommentMarkerRegex } from '../lib/comment-parser';
 
 export { setFocus, focusField };
@@ -648,6 +648,8 @@ function addContextClasses(
 function deleteMarker(view: EditorView, forward: boolean): boolean {
   const { main } = view.state.selection;
   if (!main.empty) return false;
+  // At a soft break the visible character is the space it draws as.
+  if (deleteSoftBreak(view, forward)) return true;
   const plugin = view.plugin(richPlugin);
   if (!plugin) return false;
   const mark = plugin.blockMarks.find((m) =>

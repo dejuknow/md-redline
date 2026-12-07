@@ -1,16 +1,20 @@
 // @vitest-environment jsdom
 import { describe, it, expect } from 'vitest';
-import { EditorState } from '@codemirror/state';
+import { EditorState, type Extension } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
+import { history, undo } from '@codemirror/commands';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { syntaxTree, ensureSyntaxTree } from '@codemirror/language';
 import {
   keepMarkerLinesInParagraphs,
   softBreakRanges,
   insertParagraphBreak,
+  deleteSoftBreak,
   softBreaks,
 } from './softBreaks';
 import { richContext } from './blockWidgets';
+import { commentLayer } from './comments';
+import { diffConfig } from './diffOverlay';
 
 const support = markdown({ base: markdownLanguage });
 keepMarkerLinesInParagraphs(support.language);
@@ -18,10 +22,10 @@ keepMarkerLinesInParagraphs(support.language);
 const MARKER =
   '<!-- @comment{"id":"a","text":"t","author":"U","timestamp":"2026-01-01T00:00:00.000Z","anchor":"x"} -->';
 
-function state(doc: string, keepLineBreaks = false) {
+function state(doc: string, keepLineBreaks = false, extra: Extension[] = []) {
   const s = EditorState.create({
     doc,
-    extensions: [support, richContext.of({ keepLineBreaks }), softBreaks()],
+    extensions: [support, richContext.of({ keepLineBreaks }), softBreaks(), ...extra],
   });
   ensureSyntaxTree(s, s.doc.length, 1000);
   return s;
@@ -66,6 +70,32 @@ describe('softBreakRanges', () => {
   it('never joins a heading, a list or a fence', () => {
     expect(joined('# Head\ntext\n\n- a\n- b\n\n```\ncode\nmore\n```\n')).toEqual([]);
   });
+  it('never joins frontmatter keys', () => {
+    expect(joined('---\ntitle: Example\nowner: Docs\n\n---\n\nBody\n')).toEqual([]);
+  });
+  it('keeps a literal > in quoted text', () => {
+    expect(joined('> first\n>     > literal\n')).toEqual(['\n>     ']);
+  });
+  it('joins a wrapped task item', () => {
+    expect(joined('- [ ] first\n  second\n')).toEqual(['\n  ']);
+  });
+  it('keeps a hard break inside emphasis', () => {
+    expect(joined('**first  \nsecond**\n')).toEqual([]);
+  });
+  it('keeps a line the diff marks or draws removed text before', () => {
+    const doc = '- First\n  Updated\n';
+    const cfg = {
+      lines: [
+        { type: 'same' as const, text: '- First', oldLineNo: 1, newLineNo: 1 },
+        { type: 'removed' as const, text: '  Last', oldLineNo: 2 },
+        { type: 'added' as const, text: '  Updated', newLineNo: 2 },
+      ],
+      newCleanToRawLine: [0, 1],
+    };
+    const s = state(doc, false, [diffConfig.of(cfg)]);
+    expect(softBreakRanges(s)).toEqual([]);
+    expect(joined(doc)).toEqual(['\n  ']);
+  });
 });
 
 describe('keepMarkerLinesInParagraphs', () => {
@@ -79,6 +109,9 @@ describe('keepMarkerLinesInParagraphs', () => {
     expect(joined(`- item one\n  ${MARKER}wraps here\n`)).toEqual(['\n  ']);
     expect(joined(`> quoted line\n> ${MARKER}more\n`)).toEqual(['\n> ']);
   });
+  it('reads a marker glued to a list item as before', () => {
+    expect(paragraphs(`Text\n${MARKER}- item\n`)).toEqual(['Text']);
+  });
   it('still reads a marker on its own line, and other HTML, as blocks', () => {
     expect(paragraphs(`Text\n${MARKER}\n- item\n`)).toEqual(['Text', 'item']);
     expect(paragraphs('Text\n<div>\nraw\n</div>\n')).toEqual(['Text']);
@@ -86,9 +119,9 @@ describe('keepMarkerLinesInParagraphs', () => {
 });
 
 describe('Enter in a paragraph', () => {
-  function enter(doc: string, at: number, keep = false) {
+  function enter(doc: string, at: number, keep = false, to = at) {
     const view = new EditorView({ state: state(doc, keep), parent: document.body });
-    view.dispatch({ selection: { anchor: at } });
+    view.dispatch({ selection: { anchor: at, head: to } });
     const handled = insertParagraphBreak(view);
     const out = { handled, doc: view.state.doc.toString(), head: view.state.selection.main.head };
     view.destroy();
@@ -110,5 +143,67 @@ describe('Enter in a paragraph', () => {
   });
   it('steps aside with Keep line breaks on', () => {
     expect(enter('Some text', 9, true).handled).toBe(false);
+  });
+  it('splits at a join', () => {
+    expect(enter('Alpha\nbeta', 5)).toEqual({ handled: true, doc: 'Alpha\n\nbeta', head: 7 });
+    expect(enter('Alpha\nbeta', 6)).toEqual({ handled: true, doc: 'Alpha\n\nbeta', head: 7 });
+  });
+  it('keeps selected quote text in the quote', () => {
+    const r = enter('> alpha middle omega', 8, false, 14);
+    expect(r.doc.split('\n').every((l) => l.startsWith('>'))).toBe(true);
+    expect(r.doc).toContain('omega');
+    expect(r.doc).not.toContain('middle');
+  });
+  it('is one undo step, and keeps a comment on the phrase it splits', () => {
+    const marker =
+      '<!-- @comment{"id":"c1","text":"t","author":"U","timestamp":"2026-01-01T00:00:00.000Z","anchor":"alpha beta","contextBefore":"","contextAfter":""} -->';
+    const doc = `${marker}alpha beta`;
+    const view = new EditorView({
+      state: state(doc, false, [commentLayer(), history()]),
+      parent: document.body,
+    });
+    view.dispatch({ selection: { anchor: marker.length + 2 } });
+    expect(insertParagraphBreak(view)).toBe(true);
+    const after = view.state.doc.toString();
+    expect(after).toContain('al\n\npha beta');
+    expect(after).toContain('"anchor":"al\\n\\npha beta"');
+    undo(view);
+    expect(view.state.doc.toString()).toBe(doc);
+    view.destroy();
+  });
+});
+
+describe('Backspace and Delete at a join', () => {
+  function del(doc: string, at: number, forward: boolean) {
+    const view = new EditorView({
+      state: state(doc, false, [commentLayer()]),
+      parent: document.body,
+    });
+    view.dispatch({ selection: { anchor: at } });
+    const handled = deleteSoftBreak(view, forward);
+    const out = { handled, doc: view.state.doc.toString(), head: view.state.selection.main.head };
+    view.destroy();
+    return out;
+  }
+  it('removes the join, quote marks and all', () => {
+    expect(del('> first\n> second', 10, false)).toEqual({
+      handled: true,
+      doc: '> firstsecond',
+      head: 7,
+    });
+    expect(del('> first\n> second', 7, true)).toEqual({
+      handled: true,
+      doc: '> firstsecond',
+      head: 7,
+    });
+  });
+  it('removes the join from after a marker and keeps the marker', () => {
+    const doc = `first\n${MARKER}second`;
+    const r = del(doc, 6 + MARKER.length, false);
+    expect(r.doc).toBe(`first${MARKER}second`);
+    expect(r.head).toBe(5 + MARKER.length);
+  });
+  it('leaves Backspace elsewhere alone', () => {
+    expect(del('first\nsecond', 8, false).handled).toBe(false);
   });
 });

@@ -3496,11 +3496,18 @@ export default function App() {
   // While editing, the document React holds trails the editor by the save
   // debounce. A selection made inside that window (undo selects the text it
   // restores) would be judged against the older text and refused until the
-  // save landed, so the pending save lands first. Declared before
-  // useCommentDrafts so its layout effect records the selection on the
-  // current text.
+  // save landed, so the pending save lands first, and useCommentDrafts waits
+  // for it (docPending) before it records what the selection was made on.
+  // Only a selection new since the last render does this: one left standing
+  // while the reader types elsewhere must not cut every debounce short.
+  const seenSelectionRef = useRef({ selection, pendingSelection });
   useLayoutEffect(() => {
-    if (editMode && editorSaving && (selection || pendingSelection)) flushEditorSave();
+    const seen = seenSelectionRef.current;
+    seenSelectionRef.current = { selection, pendingSelection };
+    const fresh =
+      (selection !== null && selection !== seen.selection) ||
+      (pendingSelection !== null && pendingSelection !== seen.pendingSelection);
+    if (editMode && editorSaving && fresh) flushEditorSave();
   }, [editMode, editorSaving, selection, pendingSelection, flushEditorSave]);
   const draftDocText = useMemo(() => draftDocKey(cleanMarkdown, html), [cleanMarkdown, html]);
   const composerSurfaceReady = viewMode === 'rendered' && !firstLoadInProgress;
@@ -3516,6 +3523,7 @@ export default function App() {
     selection,
     pendingSelection,
     docText: draftDocText,
+    docPending: editMode && editorSaving,
     underDiff: renderedDiffVisible,
     // Not while a diagram is still being drawn: its text changes when it lands.
     readPageText: () => {

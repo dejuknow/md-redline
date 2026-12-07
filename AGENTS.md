@@ -3917,10 +3917,17 @@ so a file wrapped at a fixed width flows as whole paragraphs. The editor is
 line based, so a `softBreaks()` StateField replaces each such newline (with
 the spaces before it and the next line's indent or `>` marks) by one space
 widget, which joins the two source lines into one visual line; the ranges
-are atomic, so the caret steps over the join as over a space, and Backspace
-or Delete there removes the newline. Paragraph nodes from the syntax tree
-decide what joins; a hard break (two trailing spaces, a backslash) stays a
-break, and with Keep line breaks on nothing joins. CodeMirror only takes
+are atomic, so the caret steps over the join as over a space. Backspace or
+Delete at a join (`deleteSoftBreak`, run first by richMarkdown's marker
+deletion) removes the whole join, so the words meet; without it Backspace
+would take a joined quote line's hidden `>` (no visible change) or stop at a
+comment marker that starts the joined line (the marker stays). Paragraph and
+Task nodes from the syntax tree decide what joins; the continuation's prefix
+ends at its last parsed `QuoteMark`, so a literal `>` in the text stays. A
+hard break (two trailing spaces, a backslash, also inside emphasis) stays a
+break, frontmatter never joins, and with Keep line breaks on nothing joins.
+While the diff overlay shows, a line it marks or draws removed text before
+stays a line of its own, since a join would hide both. CodeMirror only takes
 decorations that replace a line break from a field, not a view plugin. A
 joined line counts as part of the line before it for block spacing
 (`joinedLines`, read by `addContextClasses` in richMarkdown.ts), so a list
@@ -3928,14 +3935,20 @@ item or quote ends where its visual line does. Enter inside a paragraph
 (`insertParagraphBreak`, above the markdown keymap) adds a blank line of the
 same prefix when the plain Enter would leave the caret on a line that
 continues the paragraph, so it starts a new paragraph instead of an
-invisible soft break; lists keep the markdown keymap's Enter. The editor's
+invisible soft break; lists keep the markdown keymap's Enter. Enter at a
+join splits there, and Enter over a selection takes it out first. Each step
+is built as its own transaction without dispatching, so the comment filters
+see it as typed (a comment anchor the edit lands in is rewritten), and the
+steps go out as one unfiltered transaction, one undo step. The editor's
 markdown parser is patched once (`keepMarkerLinesInParagraphs`) so a line
 that starts with one of mdr's markers followed by text (where
 `insertComment` puts a marker for an anchor at a wrapped line's start) stays
 in its paragraph: CommonMark otherwise lets the HTML comment start an HTML
 block there, which split the paragraph and drew the rest of the line as raw
-HTML. A marker alone on a line inside a paragraph still splits it (the
-reading view, which strips the whole line, does not). A list that follows a
+HTML. Not when the text after the marker starts a block (a list item glued
+to a marker line by Backspace): the reading view reads that as the block.
+A marker alone on a line inside a paragraph still splits it (the reading
+view, which strips the whole line, does not). A list that follows a
 paragraph line with no blank line between gets the paragraph gap on its
 first item (`cm-md-li-after-text`).
 
@@ -4257,11 +4270,13 @@ views go through `handleSidebarActivate` (`useComments.ts`), which calls the
 active view's `scrollToComment`.
 
 Saves are debounced 300ms (`useEditMode.ts`) after every buffer change, and
-flushed early on toggle-off, on switching tabs, when a selection forms while
-one is pending (App's layout effect before `useCommentDrafts`: the app's copy
-of the document trails the editor until the save, and a selection made in
-that window, such as the one Undo leaves on the text it restored, was judged
-against the older text and briefly refused a comment), and when
+flushed early on toggle-off, on switching tabs, when a new selection forms
+while one is pending (App's layout effect before `useCommentDrafts`: the
+app's copy of the document trails the editor until the save, and a selection
+made in that window, such as the one Undo leaves on the text it restored, was
+judged against the older text and briefly refused a comment;
+`useCommentDrafts` takes `docPending` and records the selection once the save
+lands; a selection left standing while typing does not flush), and when
 the App unmounts or the page unloads (the editor unmounting on its own, e.g.
 the remount-per-tab in `App.tsx`, leaves the 300ms timer to fire on its own
 schedule), so a reload or a tab switch never loses the last stretch of
