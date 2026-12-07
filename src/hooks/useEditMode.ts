@@ -29,15 +29,20 @@ export function withLineEnding(text: string, eol: LineEnding): string {
 interface Args {
   activeFilePath: string | null;
   updateTab: (path: string, updates: Partial<TabState>) => void;
-  saveFileAt: (path: string, content: string) => void;
+  saveFileAt: (path: string, content: string, options?: { requireBase?: boolean }) => void;
   /** Mirrors the active document; comment insertion and the handoff prompt read it. */
   rawMarkdownRef: MutableRefObject<string>;
   /**
-   * True while the file's text on disk and the editor's both changed and the
-   * reader has not picked one. Typing then still reaches the tab, but no save
-   * goes out: it would be refused, or, worse, land over the other version.
+   * Counts the times text from disk replaced the file's tab (a watcher
+   * change, a reload). Typing begun before one is typed into older text.
    */
-  isHeld?: (path: string) => boolean;
+  diskEpoch?: (path: string) => number;
+  /**
+   * Given typing whose save would go over a disk change that arrived after
+   * the typing began, in place of that save. Called before the tab takes the
+   * typing, so the tab still holds the disk's text.
+   */
+  onStale?: (path: string, content: string) => void;
 }
 
 /**
@@ -55,12 +60,16 @@ export function useEditMode({
   updateTab,
   saveFileAt,
   rawMarkdownRef,
-  isHeld,
+  diskEpoch,
+  onStale,
 }: Args) {
-  const isHeldRef = useRef(isHeld);
-  isHeldRef.current = isHeld;
+  const diskEpochRef = useRef(diskEpoch);
+  diskEpochRef.current = diskEpoch;
+  const onStaleRef = useRef(onStale);
+  onStaleRef.current = onStale;
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pending = useRef<{ path: string; content: string } | null>(null);
+  // `epoch` is the file's disk epoch when the typing began.
+  const pending = useRef<{ path: string; content: string; epoch: number } | null>(null);
   // True from a keystroke until its save is handed to the file layer, for
   // the toolbar's Saving / Saved note.
   const [saving, setSaving] = useState(false);
@@ -76,8 +85,12 @@ export function useEditMode({
     const p = pending.current;
     if (!p) return;
     pending.current = null;
+    const stale = (diskEpochRef.current?.(p.path) ?? 0) !== p.epoch;
+    if (stale) onStaleRef.current?.(p.path, p.content);
     updateTab(p.path, { rawMarkdown: p.content, dirty: true });
-    if (!isHeldRef.current?.(p.path)) saveFileAt(p.path, p.content);
+    // A tab closed since has no version to check the save against, and an
+    // unchecked one could go over anything: it is not sent (requireBase).
+    if (!stale) saveFileAt(p.path, p.content, { requireBase: true });
     setSaving(false);
   }, [updateTab, saveFileAt]);
 
@@ -109,10 +122,14 @@ export function useEditMode({
       // dirty here; flush() marks it again once the save lands, but that is
       // up to 300ms later, and anything reading TabState.dirty in between
       // (e.g. the close-tab guard) must already see the truth.
+      const epoch =
+        pending.current?.path === activeFilePath
+          ? pending.current.epoch
+          : (diskEpochRef.current?.(activeFilePath) ?? 0);
       if (!pending.current) {
         updateTab(activeFilePath, { dirty: true });
       }
-      pending.current = { path: activeFilePath, content: next };
+      pending.current = { path: activeFilePath, content: next, epoch };
       setSaving(true);
       if (timer.current) clearTimeout(timer.current);
       timer.current = setTimeout(flush, SAVE_DEBOUNCE_MS);

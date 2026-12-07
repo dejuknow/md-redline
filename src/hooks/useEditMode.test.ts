@@ -31,12 +31,14 @@ describe('useEditMode', () => {
     act(() => vi.advanceTimersByTime(1));
     expect(updateTab).toHaveBeenCalledTimes(2);
     expect(updateTab).toHaveBeenLastCalledWith('/doc.md', { rawMarkdown: 'a', dirty: true });
-    expect(saveFileAt).toHaveBeenCalledWith('/doc.md', 'a');
+    expect(saveFileAt).toHaveBeenCalledWith('/doc.md', 'a', { requireBase: true });
   });
 
-  it('keeps typing in a held file in the tab but sends no save', () => {
+  it('hands typing begun before a disk change to onStale instead of saving it', () => {
     const updateTab = vi.fn();
     const saveFileAt = vi.fn();
+    const onStale = vi.fn();
+    let epoch = 0;
     const rawMarkdownRef = { current: 'orig' };
     const hook = renderHook(() =>
       useEditMode({
@@ -44,15 +46,21 @@ describe('useEditMode', () => {
         updateTab,
         saveFileAt,
         rawMarkdownRef,
-        isHeld: (path) => path === '/doc.md',
+        diskEpoch: () => epoch,
+        onStale,
       }),
     );
     act(() => hook.result.current.handleEditorChange('a'));
-    expect(hook.result.current.hasPending('/doc.md')).toBe(true);
+    epoch = 1; // an agent's text replaced the tab inside the debounce
+    act(() => hook.result.current.handleEditorChange('ab'));
     act(() => vi.advanceTimersByTime(300));
-    expect(updateTab).toHaveBeenLastCalledWith('/doc.md', { rawMarkdown: 'a', dirty: true });
+    expect(onStale).toHaveBeenCalledWith('/doc.md', 'ab');
     expect(saveFileAt).not.toHaveBeenCalled();
-    expect(hook.result.current.hasPending('/doc.md')).toBe(false);
+    expect(updateTab).toHaveBeenLastCalledWith('/doc.md', { rawMarkdown: 'ab', dirty: true });
+    // Typing begun after it builds on it and saves.
+    act(() => hook.result.current.handleEditorChange('abc'));
+    act(() => vi.advanceTimersByTime(300));
+    expect(saveFileAt).toHaveBeenCalledWith('/doc.md', 'abc', { requireBase: true });
   });
 
   it('does not re-mark dirty for every keystroke within the same burst', () => {
@@ -84,14 +92,14 @@ describe('useEditMode', () => {
     });
     act(() => vi.advanceTimersByTime(300));
     expect(saveFileAt).toHaveBeenCalledTimes(1);
-    expect(saveFileAt).toHaveBeenCalledWith('/doc.md', 'abc');
+    expect(saveFileAt).toHaveBeenCalledWith('/doc.md', 'abc', { requireBase: true });
   });
 
   it('flush saves immediately to the path captured at change time and is a no-op after', () => {
     const { hook, saveFileAt } = setup();
     act(() => hook.result.current.handleEditorChange('x'));
     act(() => hook.result.current.flush());
-    expect(saveFileAt).toHaveBeenCalledWith('/doc.md', 'x');
+    expect(saveFileAt).toHaveBeenCalledWith('/doc.md', 'x', { requireBase: true });
     act(() => vi.advanceTimersByTime(300));
     act(() => hook.result.current.flush());
     expect(saveFileAt).toHaveBeenCalledTimes(1);
@@ -101,7 +109,7 @@ describe('useEditMode', () => {
     const { hook, saveFileAt } = setup();
     act(() => hook.result.current.handleEditorChange('x'));
     hook.unmount();
-    expect(saveFileAt).toHaveBeenCalledWith('/doc.md', 'x');
+    expect(saveFileAt).toHaveBeenCalledWith('/doc.md', 'x', { requireBase: true });
   });
 
   it('does nothing without an active file', () => {
@@ -148,7 +156,7 @@ describe('line endings', () => {
     act(() => hook.result.current.handleEditorChange('ab'));
     act(() => hook.result.current.handleEditorChange('a\nb'));
     act(() => vi.advanceTimersByTime(300));
-    expect(saveFileAt).toHaveBeenLastCalledWith('/doc.md', 'a\r\nb');
+    expect(saveFileAt).toHaveBeenLastCalledWith('/doc.md', 'a\r\nb', { requireBase: true });
     vi.useRealTimers();
   });
   it("remembers each file's line ending across an edit to another tab", () => {
@@ -170,7 +178,7 @@ describe('line endings', () => {
     rawMarkdownRef.current = 'ab';
     act(() => hook.result.current.handleEditorChange('a\nb'));
     act(() => vi.advanceTimersByTime(300));
-    expect(saveFileAt).toHaveBeenLastCalledWith('/a.md', 'a\r\nb');
+    expect(saveFileAt).toHaveBeenLastCalledWith('/a.md', 'a\r\nb', { requireBase: true });
     vi.useRealTimers();
   });
   it('saves an edit to a \\r\\n file with its line endings', () => {
@@ -183,7 +191,9 @@ describe('line endings', () => {
     );
     act(() => hook.result.current.handleEditorChange('# T\n\nBody!\n'));
     act(() => vi.advanceTimersByTime(300));
-    expect(saveFileAt).toHaveBeenCalledWith('/doc.md', '# T\r\n\r\nBody!\r\n');
+    expect(saveFileAt).toHaveBeenCalledWith('/doc.md', '# T\r\n\r\nBody!\r\n', {
+      requireBase: true,
+    });
     expect(rawMarkdownRef.current).toBe('# T\r\n\r\nBody!\r\n');
     vi.useRealTimers();
   });

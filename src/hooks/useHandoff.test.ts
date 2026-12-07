@@ -59,24 +59,44 @@ describe('useHandoff', () => {
     );
   });
 
-  it("sends edit mode's debounced keystrokes to the save queue and waits for them", async () => {
+  it("sends edit mode's debounced keystrokes first and starts the copy while their save is out", async () => {
     // The keystrokes are not queued until the flush; once they are, the file
-    // reads as saving until they land.
+    // reads as saving until they land. The copy has to start inside the
+    // click (Safari), with the save's outcome handed to it to wait on.
     let queued = false;
-    let landed = false;
+    let isLanded = false;
+    let land!: () => void;
+    const landed = new Promise<void>((r) => (land = r));
     const flushPendingEdits = vi.fn(() => {
       queued = true;
     });
-    const getSaveState = (): SaveState => (queued && !landed ? 'saving' : 'saved');
-    const whenSaved = vi.fn(async () => {
-      landed = true;
+    const getSaveState = (): SaveState => (queued && !isLanded ? 'saving' : 'saved');
+    const whenSaved = vi.fn(() =>
+      landed.then(() => {
+        isLanded = true;
+      }),
+    );
+    const copyAgentPrompt = vi.fn((_paths: string[], ready?: Promise<boolean>) =>
+      ready ? ready : Promise.resolve(true),
+    );
+    const { params, result } = setup({
+      flushPendingEdits,
+      getSaveState,
+      whenSaved,
+      copyAgentPrompt,
     });
-    const { params, result } = setup({ flushPendingEdits, getSaveState, whenSaved });
 
-    await act(() => result.current.handOff(['/a.md']));
-
+    let pending: Promise<boolean> = Promise.resolve(false);
+    act(() => {
+      pending = result.current.handOff(['/a.md']);
+    });
     expect(flushPendingEdits).toHaveBeenCalled();
-    expect(whenSaved).toHaveBeenCalled();
+    // Started before the save landed, with a promise to wait on.
+    expect(copyAgentPrompt).toHaveBeenCalledWith(['/a.md'], expect.any(Promise));
+    await act(async () => {
+      land();
+      await pending;
+    });
     expect(params.captureReferences).toHaveBeenCalled();
   });
 

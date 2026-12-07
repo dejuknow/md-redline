@@ -4292,25 +4292,44 @@ Undo never walks back someone else's edit. A change the watcher installs
 goes into the editor at once (`LiveEditorHandle.syncText`), not on the next
 render, so a keystroke in between is never typed into the old text.
 
-**An agent writing while the reader types.** Typing not yet on disk (inside
-the debounce, or its save still out, i.e. the tab is dirty) is never
-replaced by a change from the watcher, and its save never goes over that
-change. `onExternalChange` instead records a held conflict
-(`editConflicts` in `App.tsx`: the disk's text and mtime) and leaves the tab
-as it is: the typing stays in the editor, its mtime stays the one the typing
-was based on, and `useEditMode` (`isHeld`) keeps further typing in the tab
-without saving it. A save the server refuses with a 409 becomes the same
-conflict (`useTabs`' `onSaveConflict`), unless the disk already holds exactly
-the tab's text. The page notice then reads "Changed on disk while you were
-editing" with **Keep my edits** (saves the buffer against the disk's mtime,
-so a newer change since is refused and held again) and **Use the file on
-disk** (drops the typing and takes the disk's text in as the agent's change
-it is, with its toast and reply marks). The tab reads as a failed save while
-held, so Hand off refuses it; a conflict ends when the tab closes or takes
-the disk's version or a later one (a reload). Hand off also flushes the
-debounced keystrokes first (`flushPendingEdits`), so the agent reads them.
-Known limit: the server's own conflict check is a stat, then a write; an
-agent writing the file in the instant between the two is not caught.
+**An agent writing while the reader types.** Two rules, enforced where text
+is written and where disk text comes in rather than per code path:
+
+- *No write goes over a disk version its text was not typed against.* Each
+  burst of typing records the file's disk epoch when it began
+  (`diskEpochRef` in `App.tsx`, bumped whenever disk text replaces the tab:
+  a watcher change, a reload); a flush after the epoch moved becomes a
+  conflict (`useEditMode`'s `onStale`) instead of a save. Edit mode's saves
+  pass `requireBase`, so a save for a tab that has closed is never sent
+  without an mtime to check. While a conflict is held, `useTabs`'
+  `isWriteHeld` stops every write of the file at the queue (a comment saved
+  meanwhile stays in the tab). A save the server refuses with a 409 becomes
+  the same conflict (`onSaveConflict`), unless the disk already holds exactly
+  the tab's text.
+- *Typing not yet on disk is never replaced.* A file stays in
+  `editedPathsRef` from its first edit-mode keystroke until every save of it
+  has landed, whatever the mode is by then (a switch to Read flushes the
+  typing while its save may still be out). For such a file the watcher (and
+  the focus catch-up and reconnect reads, which call the same handler) holds
+  a conflict (`editConflicts`: the disk's text and mtime, the newest one
+  kept) instead of installing the change. A save that lands while edit
+  mode's debounce still holds typing leaves the tab dirty (`hasPendingEdit`),
+  and every tab-close wrapper flushes that typing first, so the close guard
+  sees it.
+
+The page notice then reads "Changed on disk while you were editing" with
+**Keep my edits** (saves the buffer against the held disk mtime, so a newer
+change since is refused and held again) and **Use the file on disk** (reads
+the disk again, drops the typing and takes the text in as the agent's
+change it is, with its toast and reply marks). A held conflict ends only on
+one of those, on Reload file from the palette (which takes the disk), or
+when its tab closes; the tab reads as a failed save until then, so Hand off
+refuses it. A change the watcher installs goes into the editor at once
+(`LiveEditorHandle.syncText`), not on the next render. Hand off flushes the
+debounced keystrokes before it picks its clipboard path
+(`flushPendingEdits`), so the copy still starts inside the click (#226).
+Known limit: the server's own check is a stat, then a write; an agent
+writing the file in the instant between the two is not caught.
 
 **Diff overlay while editing.** The diff toggle works in edit mode and does
 not leave it. The reading view redraws the document as removed and added

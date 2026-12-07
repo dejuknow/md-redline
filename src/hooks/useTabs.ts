@@ -251,10 +251,25 @@ export function useTabs(options?: {
    * is raised. Edit mode uses it to hold both versions for the reader.
    */
   onSaveConflict?: (path: string, disk: { content: string; mtime: number }) => boolean;
+  /**
+   * True while edits to the file are held back from disk (see App's
+   * editConflicts). A queued write that reaches the front then is not sent;
+   * the text stays in the tab.
+   */
+  isWriteHeld?: (path: string) => boolean;
+  /**
+   * True while typing in the file still waits out edit mode's save debounce.
+   * A save that lands then leaves the tab dirty: that typing is not on disk.
+   */
+  hasPendingEdit?: (path: string) => boolean;
 }) {
   const onSaveError = options?.onSaveError;
   const onSaveConflictRef = useRef(options?.onSaveConflict);
   onSaveConflictRef.current = options?.onSaveConflict;
+  const isWriteHeldRef = useRef(options?.isWriteHeld);
+  isWriteHeldRef.current = options?.isWriteHeld;
+  const hasPendingEditRef = useRef(options?.hasPendingEdit);
+  hasPendingEditRef.current = options?.hasPendingEdit;
   // Held in refs so a caller passing inline callbacks doesn't churn the
   // identity of every callback below them.
   const onExternalContentRef = useRef(options?.onExternalContent);
@@ -816,7 +831,7 @@ export function useTabs(options?: {
   );
 
   const saveFileAt = useCallback(
-    (path: string, content: string) => {
+    (path: string, content: string, { requireBase = false }: { requireBase?: boolean } = {}) => {
       // Queue saves so rapid edits don't race: each save waits for the
       // previous one to finish. Saves to different files share the queue, so
       // a save can wait behind another file's, and the file can change on
@@ -848,6 +863,15 @@ export function useTabs(options?: {
           currentMtime = moves!.get(currentMtime);
         }
         try {
+          // Held: the reader is choosing between this text and the disk's.
+          // Unchecked: a write with no version to check could go over
+          // anything, so a caller that must not (edit mode, whose tab may have
+          // closed since the keystroke) does not send one. Inside the try, so
+          // the finally still takes it off the pending count.
+          if (isWriteHeldRef.current?.(path) || (requireBase && baseMtime == null)) {
+            countFailure();
+            return;
+          }
           const res = await fetch('/api/file', {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
@@ -880,7 +904,8 @@ export function useTabs(options?: {
           // text this one did not carry: it stays dirty until that write
           // lands. Clearing it here let a failure of the newer write read as
           // saved, since a failure only sets `error`.
-          const newerWriteQueued = (pending.get(path) ?? 0) > 1;
+          const newerWriteQueued =
+            (pending.get(path) ?? 0) > 1 || hasPendingEditRef.current?.(path) === true;
           if (data.mtime != null) noteOwnWrite(path, currentMtime, data.mtime);
           updateOwnTab({
             lastSaved: new Date(),

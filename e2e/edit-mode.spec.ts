@@ -217,37 +217,70 @@ test('an agent write during unsaved typing can be taken instead', async ({ page 
   await expect(editor(page)).not.toContainText('xxxx');
   await expect(conflictNotice(page)).toHaveCount(0);
   // The editor now builds on the agent's version.
-  await page.keyboard.type('z');
-  await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toContain('z');
-  expect(readFileSync(FIXTURE, 'utf-8')).toContain('Overview by the agent');
+  await editor(page).locator('.cm-line', { hasText: 'Overview by the agent' }).first().click();
+  await page.keyboard.press('End');
+  await page.keyboard.type(' plus mine');
+  await expect
+    .poll(() => readFileSync(FIXTURE, 'utf-8'))
+    .toBe(AGENT_TEXT.replace('by the agent', 'by the agent plus mine'));
 });
 
-test('an agent write landing while a save is in flight is a conflict, not an overwrite', async ({
-  page,
-}) => {
-  await openFixture(page);
-  await pencil(page).click();
+/** Holds the first PUT of the file until `release` is called. */
+async function holdFirstSave(page: Page) {
   let release!: () => void;
   const held = new Promise<void>((r) => (release = r));
-  let heldOne = false;
+  const state = { held: false };
   await page.route('**/api/file', async (route) => {
-    if (route.request().method() === 'PUT' && !heldOne) {
-      heldOne = true;
+    if (route.request().method() === 'PUT' && !state.held) {
+      state.held = true;
       await held;
     }
     await route.continue();
   });
+  return { release, state };
+}
+
+test('a save refused because the file changed is held as a conflict, not an overwrite', async ({
+  page,
+}) => {
+  // No watcher: the refused save alone has to find the conflict.
+  await page.route('**/api/watch**', (route) => route.abort());
+  await openFixture(page);
+  await pencil(page).click();
+  const { release, state } = await holdFirstSave(page);
   const line = editor(page).locator('.cm-line', { hasText: 'Overview' }).first();
   await line.click();
   await page.keyboard.press('End');
   await page.keyboard.type('Q');
-  await expect.poll(() => heldOne).toBe(true);
+  await expect.poll(() => state.held).toBe(true);
+  writeFileSync(FIXTURE, AGENT_TEXT);
+  release();
+  await expect(conflictNotice(page)).toBeVisible();
+  await page.waitForTimeout(600);
+  expect(readFileSync(FIXTURE, 'utf-8')).toBe(AGENT_TEXT);
+  await expect(editor(page)).toContainText('OverviewQ');
+});
+
+test('typing whose save is still out when the reader switches to Read is held the same way', async ({
+  page,
+}) => {
+  await openFixture(page);
+  await pencil(page).click();
+  const { release, state } = await holdFirstSave(page);
+  const line = editor(page).locator('.cm-line', { hasText: 'Overview' }).first();
+  await line.click();
+  await page.keyboard.press('End');
+  await page.keyboard.type('Q');
+  // The switch flushes the typing; its save is held out above.
+  await pencil(page).click();
+  await expect(editor(page)).toHaveCount(0);
+  await expect.poll(() => state.held).toBe(true);
   writeFileSync(FIXTURE, AGENT_TEXT);
   await expect(conflictNotice(page)).toBeVisible();
   release();
-  await page.waitForTimeout(800);
+  await page.waitForTimeout(600);
   expect(readFileSync(FIXTURE, 'utf-8')).toBe(AGENT_TEXT);
-  await expect(editor(page)).toContainText('OverviewQ');
+  await expect(page.getByRole('heading', { name: 'OverviewQ' })).toBeVisible();
 });
 
 test("an agent write right after the typing stops does not go under the typing's save", async ({

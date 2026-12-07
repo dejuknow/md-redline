@@ -94,6 +94,9 @@ export function useHandoff({
   const handOff = useCallback(
     async (filePaths: string[]): Promise<boolean> => {
       if (filePaths.length === 0) return false;
+      // Edit mode's debounced keystrokes join the save queue first, so the
+      // clipboard path below sees their save as out.
+      flushPendingEdits?.();
       // Read before waiting: the text at the click is what is being handed
       // off, and the pending write is that same text on its way to disk.
       const atClick = contentsOf(filePaths);
@@ -116,7 +119,15 @@ export function useHandoff({
       captureReferences(atClick, 'handoff');
       return true;
     },
-    [ensureSaved, contentsOf, getSaveState, copyAgentPrompt, captureReferences, draftCountFor],
+    [
+      flushPendingEdits,
+      ensureSaved,
+      contentsOf,
+      getSaveState,
+      copyAgentPrompt,
+      captureReferences,
+      draftCountFor,
+    ],
   );
 
   /**
