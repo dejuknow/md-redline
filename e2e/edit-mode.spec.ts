@@ -11,6 +11,7 @@ import {
   measureReadingBlocks,
 } from './helpers/layout-parity';
 import { clearPersistedPreferences, resetTestAppState } from './helpers/test-state';
+import { withMod } from './helpers/shortcuts';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const FIXTURE = resolve(__dirname, 'fixtures/edit-mode-doc.md');
@@ -714,6 +715,34 @@ for (const proseSize of ['default', 'large', 'small'] as const) {
     expect(report.shifted, JSON.stringify(report.shifted, null, 1)).toEqual([]);
   });
 }
+
+test('body text sets at the same width in both views on a dark theme', async ({ page }) => {
+  await openFixture(page);
+  // Dark themes thin body copy to 350; the editor's lines must follow, or
+  // every line sets about 1% wider than in Read.
+  await page.keyboard.press(withMod('k'));
+  await page.getByPlaceholder('Type a command...').fill('Theme: Dark');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('[data-theme="dark"]')).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  const width = (root: string) =>
+    page.evaluate((root) => {
+      const walker = document.createTreeWalker(document.querySelector(root)!, NodeFilter.SHOW_TEXT);
+      let n: Node | null;
+      while ((n = walker.nextNode())) {
+        if (!n.textContent!.includes('User provides email')) continue;
+        const r = document.createRange();
+        r.selectNodeContents(n);
+        return r.getBoundingClientRect().width;
+      }
+      return 0;
+    }, root);
+  const reading = await width('[data-doc-page]');
+  expect(reading).toBeGreaterThan(100);
+  await pencil(page).click();
+  await expect(editor(page)).toBeVisible();
+  expect(Math.abs((await width('[data-live-editor]')) - reading)).toBeLessThan(0.5);
+});
 
 // At a window height a person actually uses, so CodeMirror draws only a
 // window of lines and sizes the rest from measurements it keeps or from

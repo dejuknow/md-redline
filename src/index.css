@@ -1757,6 +1757,10 @@ body {
 }
 .mdr-live-editor .cm-line {
   padding: 0;
+  /* The rendered view's body weight, which dark themes drop to 350 (see the
+     .prose rule). Left at 400, every line set about 1% wider than in Read.
+     Headings, quotes and code set their own weights below. */
+  font-weight: var(--theme-prose-body-weight, 400);
 }
 .mdr-live-editor .cm-cursor {
   border-left-color: var(--theme-accent);
@@ -1789,6 +1793,7 @@ body {
 .mdr-live-editor .cm-md-strike { text-decoration: line-through; }
 .mdr-live-editor .cm-md-inline-code {
   font-family: var(--font-mono);
+  font-weight: 400;
   font-size: 0.875rem;
   background: var(--theme-bg-inset);
   border-radius: 0.25rem;
@@ -1925,6 +1930,7 @@ body {
 /* Fenced code keeps its source; the lines share one inset slab. */
 .mdr-live-editor .cm-md-code {
   font-family: var(--font-mono);
+  font-weight: 400;
   font-size: 0.875em;
   /* The typography plugin's exact ratio: it lands on a whole 27px at the
      prose size, where 1.714 falls a hair short and Chrome floors the
