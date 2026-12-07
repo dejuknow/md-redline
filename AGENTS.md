@@ -4154,14 +4154,20 @@ nothing, and a change can only cover a marker whole, reaching past it on at
 least one side. An edit never takes a comment with it: when a change covers
 a marker (typing over a sentence, replacing a cell, deleting a paragraph), a
 transaction filter (`keepComments`) puts the marker back where the change
-starts, in the same transaction, so one Undo restores both. The comment then
+starts, in the same transaction, so one Undo restores both (at a line's
+start, after its heading, list, quote or table syntax, where the parser
+writes markers, and on its own line before a code fence; a line opening
+with `<!--` would otherwise parse as an HTML comment). The comment then
 loses its words as it does when only they are deleted: recovery re-anchors it
 to what replaced them (the card's `Re-anchored` badge), or it goes to the
 orphan stack, and the reader decides what to do with it. Markers are matched
 by id, so a table command that rewrites the whole table with its markers in
 it is not a loss. Copying text copies its markers: a paste of cut text moves
-the comment (the marker the cut kept behind goes, once), and any other paste
-drops its copy of a marker whose id the document already holds. Deleting a
+the comment (the marker the cut kept behind goes, once; a later cut that
+takes no comment ends that), any other paste drops its copy of a marker whose
+id the document already holds, and a pasted marker the document never held
+came from another file and is dropped, so a comment never lives in two
+files. Deleting a
 comment from its card is a host sync and is not kept. A comment follows the text it is on: when a user
 edit lands inside an anchored range, a transaction filter (`anchorSync`)
 appends a rewrite of that comment's marker to the same transaction, with the
@@ -4240,6 +4246,10 @@ line only ever marks it and never moves it; the rows follow every keystroke
 through the same `useDiffLines` recompute. Chunks are numbered as
 `useDiffLines` counts them, so the toolbar count, prev/next (`diffNext` /
 `diffPrev` on `LiveEditorHandle`) and Mark reviewed work unchanged. The
+scroll strip's change marks come from the editor too (`diffMarkPieces`,
+passed to `useDiffMarks` as its measurer): CodeMirror draws only the lines
+near its viewport, so the rows' tops are read from its line blocks, labelled
+without markers or leading block syntax, and a mark jumps with `diffGoTo`. The
 comments rail stays while editing with the diff on (the editor paints its
 anchors; the reading overlay has none, so it hides there). Switching modes
 with the diff on keeps the reader's place: `RenderedDiffView` shifts each
