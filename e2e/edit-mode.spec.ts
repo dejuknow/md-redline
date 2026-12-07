@@ -165,6 +165,124 @@ test('typing saves byte-exactly', async ({ page }) => {
     .toBe(EDIT_MODE_DOC_BASELINE.replace('## Overview', '## Overview (edited)'));
 });
 
+/**
+ * An agent writing the file while the reader types: one key every 100ms keeps
+ * the 300ms save debounce from ever firing, so the watcher's change lands
+ * while the typing is still unsaved.
+ */
+async function typeThroughAgentWrite(page: Page, agentText: string) {
+  const line = editor(page).locator('.cm-line', { hasText: 'Overview' }).first();
+  await line.click();
+  await page.keyboard.press('End');
+  for (let i = 0; i < 20; i++) {
+    await page.keyboard.type('x');
+    if (i === 3) writeFileSync(FIXTURE, agentText);
+    await page.waitForTimeout(100);
+  }
+}
+
+const AGENT_TEXT = EDIT_MODE_DOC_BASELINE.replace('## Overview', '## Overview by the agent');
+const MINE = EDIT_MODE_DOC_BASELINE.replace('## Overview', `## Overview${'x'.repeat(20)}`);
+const conflictNotice = (page: Page) => page.getByTestId('edit-conflict');
+
+test('an agent write during unsaved typing keeps both versions until the reader picks', async ({
+  page,
+}) => {
+  await openFixture(page);
+  await pencil(page).click();
+  await typeThroughAgentWrite(page, AGENT_TEXT);
+  await expect(conflictNotice(page)).toBeVisible();
+  // Neither side is lost: the agent's text stays on disk, the typing in the editor.
+  await page.waitForTimeout(800);
+  expect(readFileSync(FIXTURE, 'utf-8')).toBe(AGENT_TEXT);
+  await expect(editor(page)).toContainText(`Overview${'x'.repeat(20)}`);
+  await expect(page.getByTestId('save-state').filter({ hasText: 'Saved' })).toHaveCount(0);
+  // More typing while the conflict stands is kept, not saved.
+  await page.keyboard.type('y');
+  await page.waitForTimeout(600);
+  expect(readFileSync(FIXTURE, 'utf-8')).toBe(AGENT_TEXT);
+  await conflictNotice(page).getByRole('button', { name: 'Keep my edits' }).click();
+  await expect
+    .poll(() => readFileSync(FIXTURE, 'utf-8'))
+    .toBe(MINE.replace('x'.repeat(20), `${'x'.repeat(20)}y`));
+  await expect(conflictNotice(page)).toHaveCount(0);
+});
+
+test('an agent write during unsaved typing can be taken instead', async ({ page }) => {
+  await openFixture(page);
+  await pencil(page).click();
+  await typeThroughAgentWrite(page, AGENT_TEXT);
+  await conflictNotice(page).getByRole('button', { name: 'Use the file on disk' }).click();
+  await expect(editor(page)).toContainText('Overview by the agent');
+  await expect(editor(page)).not.toContainText('xxxx');
+  await expect(conflictNotice(page)).toHaveCount(0);
+  // The editor now builds on the agent's version.
+  await page.keyboard.type('z');
+  await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toContain('z');
+  expect(readFileSync(FIXTURE, 'utf-8')).toContain('Overview by the agent');
+});
+
+test('an agent write landing while a save is in flight is a conflict, not an overwrite', async ({
+  page,
+}) => {
+  await openFixture(page);
+  await pencil(page).click();
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  let heldOne = false;
+  await page.route('**/api/file', async (route) => {
+    if (route.request().method() === 'PUT' && !heldOne) {
+      heldOne = true;
+      await held;
+    }
+    await route.continue();
+  });
+  const line = editor(page).locator('.cm-line', { hasText: 'Overview' }).first();
+  await line.click();
+  await page.keyboard.press('End');
+  await page.keyboard.type('Q');
+  await expect.poll(() => heldOne).toBe(true);
+  writeFileSync(FIXTURE, AGENT_TEXT);
+  await expect(conflictNotice(page)).toBeVisible();
+  release();
+  await page.waitForTimeout(800);
+  expect(readFileSync(FIXTURE, 'utf-8')).toBe(AGENT_TEXT);
+  await expect(editor(page)).toContainText('OverviewQ');
+});
+
+test("an agent write right after the typing stops does not go under the typing's save", async ({
+  page,
+}) => {
+  await openFixture(page);
+  await pencil(page).click();
+  const line = editor(page).locator('.cm-line', { hasText: 'Overview' }).first();
+  await line.click();
+  await page.keyboard.press('End');
+  await page.keyboard.type('xxxxx');
+  // Inside the save debounce: the watcher's change lands before the save.
+  writeFileSync(FIXTURE, AGENT_TEXT);
+  await expect(conflictNotice(page)).toBeVisible();
+  await page.waitForTimeout(800);
+  expect(readFileSync(FIXTURE, 'utf-8')).toBe(AGENT_TEXT);
+  await expect(editor(page)).toContainText('Overviewxxxxx');
+});
+
+test('Saved shows only once the write has landed', async ({ page }) => {
+  await openFixture(page);
+  await pencil(page).click();
+  await page.route('**/api/file', (route) =>
+    route.request().method() === 'PUT'
+      ? route.fulfill({ status: 500, body: '{"error":"disk full"}' })
+      : route.continue(),
+  );
+  const line = editor(page).locator('.cm-line', { hasText: 'Overview' }).first();
+  await line.click();
+  await page.keyboard.press('End');
+  await page.keyboard.type('Q');
+  await page.waitForTimeout(1000);
+  await expect(page.getByTestId('save-state').filter({ hasText: 'Saved' })).toHaveCount(0);
+});
+
 test('typing in a file written with \\r\\n keeps its line endings', async ({ page }) => {
   const crlf = EDIT_MODE_DOC_BASELINE.replace(/\n/g, '\r\n');
   writeFileSync(FIXTURE, crlf);

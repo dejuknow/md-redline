@@ -244,8 +244,17 @@ export function useTabs(options?: {
    * path, so state keyed by the requested path can move with the tab.
    */
   onPathResolved?: (requestedPath: string, loadedPath: string) => void;
+  /**
+   * Offered a save the server refused because the file changed on disk, with
+   * the file's current text and mtime. Returning true takes it over: the tab
+   * still records the failure (a hand-off refuses on it), but no error toast
+   * is raised. Edit mode uses it to hold both versions for the reader.
+   */
+  onSaveConflict?: (path: string, disk: { content: string; mtime: number }) => boolean;
 }) {
   const onSaveError = options?.onSaveError;
+  const onSaveConflictRef = useRef(options?.onSaveConflict);
+  onSaveConflictRef.current = options?.onSaveConflict;
   // Held in refs so a caller passing inline callbacks doesn't churn the
   // identity of every callback below them.
   const onExternalContentRef = useRef(options?.onExternalContent);
@@ -853,7 +862,14 @@ export function useTabs(options?: {
             const msg = conflict?.error || 'File was modified externally. Reload to see changes.';
             countFailure();
             updateOwnTab({ error: msg });
-            onSaveError?.(msg);
+            const taken =
+              typeof conflict?.currentContent === 'string' &&
+              typeof conflict.mtime === 'number' &&
+              onSaveConflictRef.current?.(path, {
+                content: conflict.currentContent,
+                mtime: conflict.mtime,
+              });
+            if (!taken) onSaveError?.(msg);
             return;
           }
           const data = await readJsonResponse<SaveFileResponse>(res);

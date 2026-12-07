@@ -34,6 +34,27 @@ describe('useEditMode', () => {
     expect(saveFileAt).toHaveBeenCalledWith('/doc.md', 'a');
   });
 
+  it('keeps typing in a held file in the tab but sends no save', () => {
+    const updateTab = vi.fn();
+    const saveFileAt = vi.fn();
+    const rawMarkdownRef = { current: 'orig' };
+    const hook = renderHook(() =>
+      useEditMode({
+        activeFilePath: '/doc.md',
+        updateTab,
+        saveFileAt,
+        rawMarkdownRef,
+        isHeld: (path) => path === '/doc.md',
+      }),
+    );
+    act(() => hook.result.current.handleEditorChange('a'));
+    expect(hook.result.current.hasPending('/doc.md')).toBe(true);
+    act(() => vi.advanceTimersByTime(300));
+    expect(updateTab).toHaveBeenLastCalledWith('/doc.md', { rawMarkdown: 'a', dirty: true });
+    expect(saveFileAt).not.toHaveBeenCalled();
+    expect(hook.result.current.hasPending('/doc.md')).toBe(false);
+  });
+
   it('does not re-mark dirty for every keystroke within the same burst', () => {
     const { hook, updateTab } = setup();
     act(() => {

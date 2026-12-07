@@ -59,6 +59,27 @@ describe('useHandoff', () => {
     );
   });
 
+  it("sends edit mode's debounced keystrokes to the save queue and waits for them", async () => {
+    // The keystrokes are not queued until the flush; once they are, the file
+    // reads as saving until they land.
+    let queued = false;
+    let landed = false;
+    const flushPendingEdits = vi.fn(() => {
+      queued = true;
+    });
+    const getSaveState = (): SaveState => (queued && !landed ? 'saving' : 'saved');
+    const whenSaved = vi.fn(async () => {
+      landed = true;
+    });
+    const { params, result } = setup({ flushPendingEdits, getSaveState, whenSaved });
+
+    await act(() => result.current.handOff(['/a.md']));
+
+    expect(flushPendingEdits).toHaveBeenCalled();
+    expect(whenSaved).toHaveBeenCalled();
+    expect(params.captureReferences).toHaveBeenCalled();
+  });
+
   it('leaves every reference alone when the copy fails', async () => {
     const { params, result } = setup({ copyAgentPrompt: vi.fn(() => Promise.resolve(false)) });
 

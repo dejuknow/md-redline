@@ -1,5 +1,6 @@
 import {
   forwardRef,
+  useCallback,
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
@@ -145,6 +146,10 @@ interface Props {
 }
 
 export interface LiveEditorHandle {
+  /** Put text from outside (an agent's write) into the buffer now, the way a
+   *  new `rawMarkdown` would on the next render: a keystroke landing in
+   *  between would otherwise be typed into the old text. */
+  syncText: (text: string) => void;
   /** The line at the top of the scroll container, as a clean-markdown offset
    *  plus its pixel offset from the container's top edge. */
   viewportAnchor: (scrollEl: HTMLElement) => ScrollAnchor | null;
@@ -990,16 +995,17 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
   // The change carries externalSync (lets it touch a marker the change filter
   // would otherwise protect) and is excluded from history, so Undo never
   // walks back an agent rewrite or a comment insertion.
-  useEffect(() => {
+  const syncText = useCallback((text: string) => {
     const view = viewRef.current;
     if (!view) return;
-    const change = minimalReplace(view.state.doc.toString(), rawMarkdown);
+    const change = minimalReplace(view.state.doc.toString(), text);
     if (!change) return;
     view.dispatch({
       changes: change,
       annotations: [externalSync.of(true), Transaction.addToHistory.of(false)],
     });
-  }, [rawMarkdown]);
+  }, []);
+  useEffect(() => syncText(rawMarkdown), [rawMarkdown, syncText]);
 
   useEffect(() => {
     viewRef.current?.dispatch({
@@ -1113,6 +1119,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
   }, [activeCommentId]);
 
   useImperativeHandle(ref, () => ({
+    syncText,
     format: (cmd) => {
       const view = viewRef.current;
       if (!view) return;

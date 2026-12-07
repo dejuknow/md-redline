@@ -3881,9 +3881,10 @@ field such as the search box already holds focus. The page does not move.
 Coming back to a tab left in edit mode does not take focus (a keystroke
 meant for the page would land in the file); the reader clicks into the text.
 The save note sits beside the Read | Edit control
-(`data-testid="save-state"`): "Saving…" from a keystroke until its debounced
-save is handed to the file layer (`useEditMode` exposes `saving`), then
-"Saved" for two seconds, then nothing. (A toolbar edit cluster next to the
+(`data-testid="save-state"`): "Saving…" from a keystroke until its save has
+landed (`useEditMode`'s `saving` for the debounce, then `getSaveState` while
+the write is queued or out), then "Saved" for two seconds, then nothing. A
+write that was refused or failed shows no "Saved"; the page notice reports it. (A toolbar edit cluster next to the
 mode control was tried and dropped as cluttered and redundant with the
 pill; the toolbar carries no formatting controls.)
 
@@ -4287,7 +4288,29 @@ file would rewrite every line ending in it. External changes (a comment inserted
 an agent rewrite landing on disk) apply as the smallest single-range replace
 that turns the buffer into the new text (`sync.ts`), tagged to bypass the
 marker filter and excluded from undo history, so the cursor stays put and
-Undo never walks back someone else's edit.
+Undo never walks back someone else's edit. A change the watcher installs
+goes into the editor at once (`LiveEditorHandle.syncText`), not on the next
+render, so a keystroke in between is never typed into the old text.
+
+**An agent writing while the reader types.** Typing not yet on disk (inside
+the debounce, or its save still out, i.e. the tab is dirty) is never
+replaced by a change from the watcher, and its save never goes over that
+change. `onExternalChange` instead records a held conflict
+(`editConflicts` in `App.tsx`: the disk's text and mtime) and leaves the tab
+as it is: the typing stays in the editor, its mtime stays the one the typing
+was based on, and `useEditMode` (`isHeld`) keeps further typing in the tab
+without saving it. A save the server refuses with a 409 becomes the same
+conflict (`useTabs`' `onSaveConflict`), unless the disk already holds exactly
+the tab's text. The page notice then reads "Changed on disk while you were
+editing" with **Keep my edits** (saves the buffer against the disk's mtime,
+so a newer change since is refused and held again) and **Use the file on
+disk** (drops the typing and takes the disk's text in as the agent's change
+it is, with its toast and reply marks). The tab reads as a failed save while
+held, so Hand off refuses it; a conflict ends when the tab closes or takes
+the disk's version or a later one (a reload). Hand off also flushes the
+debounced keystrokes first (`flushPendingEdits`), so the agent reads them.
+Known limit: the server's own conflict check is a stat, then a write; an
+agent writing the file in the instant between the two is not caught.
 
 **Diff overlay while editing.** The diff toggle works in edit mode and does
 not leave it. The reading view redraws the document as removed and added

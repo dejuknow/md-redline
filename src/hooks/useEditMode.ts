@@ -32,6 +32,12 @@ interface Args {
   saveFileAt: (path: string, content: string) => void;
   /** Mirrors the active document; comment insertion and the handoff prompt read it. */
   rawMarkdownRef: MutableRefObject<string>;
+  /**
+   * True while the file's text on disk and the editor's both changed and the
+   * reader has not picked one. Typing then still reaches the tab, but no save
+   * goes out: it would be refused, or, worse, land over the other version.
+   */
+  isHeld?: (path: string) => boolean;
 }
 
 /**
@@ -44,7 +50,15 @@ interface Args {
  * The pending save remembers the path it belongs to, so a flush after a tab
  * switch still writes the right file.
  */
-export function useEditMode({ activeFilePath, updateTab, saveFileAt, rawMarkdownRef }: Args) {
+export function useEditMode({
+  activeFilePath,
+  updateTab,
+  saveFileAt,
+  rawMarkdownRef,
+  isHeld,
+}: Args) {
+  const isHeldRef = useRef(isHeld);
+  isHeldRef.current = isHeld;
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pending = useRef<{ path: string; content: string } | null>(null);
   // True from a keystroke until its save is handed to the file layer, for
@@ -63,7 +77,7 @@ export function useEditMode({ activeFilePath, updateTab, saveFileAt, rawMarkdown
     if (!p) return;
     pending.current = null;
     updateTab(p.path, { rawMarkdown: p.content, dirty: true });
-    saveFileAt(p.path, p.content);
+    if (!isHeldRef.current?.(p.path)) saveFileAt(p.path, p.content);
     setSaving(false);
   }, [updateTab, saveFileAt]);
 
@@ -116,5 +130,8 @@ export function useEditMode({ activeFilePath, updateTab, saveFileAt, rawMarkdown
     };
   }, [flush]);
 
-  return { handleEditorChange, flush, discardPending, saving };
+  /** Whether a keystroke in `path` is still waiting out the save debounce. */
+  const hasPending = useCallback((path: string) => pending.current?.path === path, []);
+
+  return { handleEditorChange, flush, discardPending, hasPending, saving };
 }

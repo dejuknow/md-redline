@@ -224,6 +224,8 @@ const PENDING_LINK_JUMP_MS = 10_000;
 
 /** Shared empty result for the "no replies arrived" case. */
 const NO_REPLY_IDS: ReadonlySet<string> = new Set<string>();
+/** A tab's save error while edit mode holds both versions of its file. */
+const EDIT_CONFLICT_MESSAGE = 'Changed on disk while you were editing';
 
 /** Shared empty result for when the rendered viewer's highlight pass is not
  * the thing currently on screen (raw view, the diff overlay). */
@@ -388,6 +390,10 @@ export default function App() {
 
   // useTabs runs before the reply-tracking state below it exists, so the two
   // hooks it needs are handed over through refs assigned later in this render.
+  // Set once edit mode's state exists, further down; see takeEditConflict.
+  const takeEditConflictRef = useRef<
+    ((path: string, disk: { content: string; mtime: number }) => boolean) | null
+  >(null);
   const applyExternalContentRef = useRef<
     ((path: string, priorContent: string, content: string, mtime?: number) => string) | null
   >(null);
@@ -478,7 +484,12 @@ export default function App() {
     readSettled,
     retryAllAccessDenied,
     retryLoad,
-  } = useTabs({ onSaveError, onExternalContent: onReloadedContent, onPathResolved });
+  } = useTabs({
+    onSaveError,
+    onExternalContent: onReloadedContent,
+    onPathResolved,
+    onSaveConflict: (path, disk) => takeEditConflictRef.current?.(path, disk) ?? false,
+  });
   useEffect(() => {
     const open = new Set(tabs.map((t) => t.filePath));
     openTabPathsRef.current = open;
@@ -1315,29 +1326,57 @@ export default function App() {
     () => (editAvailable ? tabs : tabs.map((t) => (t.editMode ? { ...t, editMode: false } : t))),
     [editAvailable, tabs],
   );
+  // Files whose text changed on disk while edit mode held unsaved typing in
+  // them, with the disk's text and mtime. Neither version is written over
+  // until the reader picks one: the tab keeps the typing (and its saves are
+  // held), the disk keeps the other text, and the tab's mtime stays the one
+  // the typing was based on, so any save that slips out is refused.
+  const [editConflicts, setEditConflicts] = useState<
+    ReadonlyMap<string, { content: string; mtime: number }>
+  >(() => new Map());
+  const editConflictsRef = useRef(editConflicts);
+  const setEditConflict = useCallback(
+    (path: string, disk: { content: string; mtime: number } | null) => {
+      const next = new Map(editConflictsRef.current);
+      if (disk) next.set(path, disk);
+      else next.delete(path);
+      editConflictsRef.current = next;
+      setEditConflicts(next);
+    },
+    [],
+  );
+  const isEditHeld = useCallback((path: string) => editConflictsRef.current.has(path), []);
   const {
     handleEditorChange,
     flush: flushEditorSave,
     discardPending: discardPendingEditorSave,
+    hasPending: hasPendingEditorSave,
     saving: editorSaving,
   } = useEditMode({
     activeFilePath,
     updateTab,
     saveFileAt,
     rawMarkdownRef,
+    isHeld: isEditHeld,
   });
-  // "Saved" shows for a moment after a pending save lands, then goes quiet.
+  // "Saving…" until the write has landed, then "Saved" for a moment, and
+  // only when it did land: a refused or failed write says nothing here (the
+  // page notice reports it).
+  const fileSaveState = activeFilePath ? getSaveState(activeFilePath) : 'saved';
+  const editPersisting = editorSaving || fileSaveState === 'saving';
   const [savedFlash, setSavedFlash] = useState(false);
   const wasSavingRef = useRef(false);
   useEffect(() => {
-    if (wasSavingRef.current && !editorSaving) {
+    if (wasSavingRef.current && !editPersisting) {
+      wasSavingRef.current = false;
+      if (fileSaveState !== 'saved') return;
       setSavedFlash(true);
       const t = setTimeout(() => setSavedFlash(false), 2000);
-      wasSavingRef.current = false;
       return () => clearTimeout(t);
     }
-    wasSavingRef.current = editorSaving;
-  }, [editorSaving]);
+    if (editPersisting) setSavedFlash(false);
+    wasSavingRef.current = editPersisting;
+  }, [editPersisting, fileSaveState]);
   // The block at the top of the viewport, captured just before a toggle and
   // restored in the other view once it has mounted.
   const scrollAnchorRef = useRef<ScrollAnchor | null>(null);
@@ -2577,6 +2616,7 @@ export default function App() {
     prepareSend: prepareBannerSend,
     ensureSaved,
   } = useHandoff({
+    flushPendingEdits: flushEditorSave,
     activeFilePath,
     rawMarkdownRef,
     tabs,
@@ -4520,6 +4560,27 @@ export default function App() {
         if (!snapshot.isLoading) reportAgentFileChange(path, snapshot.rawMarkdown, content);
         return;
       }
+      // The same rule for the tab being typed in: typing not yet on disk
+      // (waiting out the debounce, or its save still out) is never replaced,
+      // and its save never goes over this text. Both are kept until the
+      // reader picks one; see editConflicts.
+      if (
+        isActiveTab &&
+        editMode &&
+        content !== rawMarkdownRef.current &&
+        (snapshot?.dirty === true ||
+          hasPendingEditorSave(path) ||
+          editConflictsRef.current.has(path))
+      ) {
+        if (mtime == null) return;
+        if (snapshot && !snapshot.isLoading) {
+          reportAgentFileChange(path, rawMarkdownRef.current, content);
+        }
+        setEditConflict(path, { content, mtime });
+        flushEditorSave();
+        updateTab(path, { error: EDIT_CONFLICT_MESSAGE });
+        return;
+      }
       // The active tab's live content lives in the ref, which is ahead of the
       // snapshot; a background tab has only its snapshot. Either way, content
       // that hasn't loaded yet is not a baseline to diff against.
@@ -4605,6 +4666,9 @@ export default function App() {
       // (e.g. add-comment right after SSE) read the latest content, not stale state.
       if (isActiveTab) {
         rawMarkdownRef.current = nextContent;
+        // Into the editor now, not on the next render: a keystroke landing
+        // in between would be typed into the old text and saved over this.
+        if (editMode) liveEditorRef.current?.syncText(nextContent);
       }
       updateTab(path, {
         rawMarkdown: nextContent,
@@ -4627,14 +4691,74 @@ export default function App() {
       activeFilePath,
       applyExternalContent,
       closeViewerMenu,
+      editMode,
+      flushEditorSave,
       getTabSnapshot,
+      hasPendingEditorSave,
       reportAgentFileChange,
       scheduleBackfillWrite,
       setDiffEnabled,
+      setEditConflict,
       showToast,
       updateTab,
     ],
   );
+
+  // A save of edit mode's typing the server refused (the watcher missed the
+  // change, or it landed while the save was out) becomes the same held
+  // conflict. A refused save whose text is what the disk now holds lost
+  // nothing: the tab only takes the disk's mtime.
+  takeEditConflictRef.current = (path, disk) => {
+    const held = editConflictsRef.current.has(path);
+    if (!held && !(editMode && path === activeFilePath)) return false;
+    const text =
+      path === activeFilePath ? rawMarkdownRef.current : getTabSnapshot(path)?.rawMarkdown;
+    if (!held && text === disk.content) {
+      updateTab(path, { mtime: disk.mtime, error: null, dirty: false });
+      return true;
+    }
+    setEditConflict(path, disk);
+    updateTab(path, { error: EDIT_CONFLICT_MESSAGE });
+    return true;
+  };
+
+  // A held conflict ends when its tab closes or the tab takes in the disk's
+  // version or a later one some other way (a reload). Until then the tab
+  // keeps reading as unsaved: a save of the typing that the server took just
+  // before the agent wrote over it still left the typing off the disk.
+  useEffect(() => {
+    for (const [path, disk] of editConflicts) {
+      const tab = getTabSnapshot(path);
+      if (!tab || (tab.mtime ?? 0) >= disk.mtime) setEditConflict(path, null);
+      else if (!tab.dirty || tab.error !== EDIT_CONFLICT_MESSAGE) {
+        updateTab(path, { dirty: true, error: EDIT_CONFLICT_MESSAGE });
+      }
+    }
+  }, [editConflicts, tabs, getTabSnapshot, setEditConflict, updateTab]);
+
+  const keepEditsOverDisk = useCallback(() => {
+    const path = activeFilePath;
+    const disk = path ? editConflictsRef.current.get(path) : undefined;
+    if (!path || !disk) return;
+    setEditConflict(path, null);
+    discardPendingEditorSave();
+    const text = rawMarkdownRef.current;
+    // Saved against the disk's version, so it goes over exactly that text;
+    // a newer change since is refused and held again.
+    updateTab(path, { rawMarkdown: text, mtime: disk.mtime, error: null, dirty: true });
+    saveFileAt(path, text);
+  }, [activeFilePath, discardPendingEditorSave, saveFileAt, setEditConflict, updateTab]);
+
+  const takeDiskOverEdits = useCallback(() => {
+    const path = activeFilePath;
+    const disk = path ? editConflictsRef.current.get(path) : undefined;
+    if (!path || !disk) return;
+    setEditConflict(path, null);
+    discardPendingEditorSave();
+    updateTab(path, { dirty: false, error: null });
+    // Taken in as the agent's change it is, with its toast and reply marks.
+    onExternalChange(disk.content, disk.mtime, path);
+  }, [activeFilePath, discardPendingEditorSave, onExternalChange, setEditConflict, updateTab]);
 
   // Keep a stable ref so the visibility-restore effect can call it without
   // adding it to its dependency array (which would cause reconnect churn).
@@ -6971,7 +7095,7 @@ export default function App() {
                         : undefined
                   }
                   onLiveEditToggle={editAvailable ? toggleEditMode : undefined}
-                  editSaveState={editorSaving ? 'saving' : savedFlash ? 'saved' : null}
+                  editSaveState={editPersisting ? 'saving' : savedFlash ? 'saved' : null}
                   onViewModeChange={(mode) => {
                     setViewMode(mode);
                     if (mode === 'raw') {
@@ -7044,6 +7168,9 @@ export default function App() {
                       radius follows the card's (squared when a tab is flush). */}
                   <div className="flex-1 min-h-0 flex flex-col overflow-clip rounded-[inherit]">
                     <PageNotice
+                      editConflict={!!activeFilePath && editConflicts.has(activeFilePath)}
+                      onKeepEdits={keepEditsOverDisk}
+                      onTakeDisk={takeDiskOverEdits}
                       error={error}
                       errorKind={errorKind}
                       accessRequestShown={showAccessRequest}
