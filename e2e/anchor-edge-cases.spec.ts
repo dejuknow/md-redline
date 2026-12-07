@@ -379,3 +379,79 @@ test.describe('A form the keyboard opened', () => {
     await expect(input).toHaveCount(0);
   });
 });
+
+async function toggleSetting(page: Page, settingName: string) {
+  await page.locator('button[title*="Settings"]').click();
+  const panel = page.locator('.fixed.inset-0');
+  await expect(panel.getByText('Settings').first()).toBeVisible({ timeout: 5000 });
+  await panel.locator('label', { hasText: settingName }).locator('button[role="switch"]').click();
+  await page.keyboard.press('Escape');
+  await expect(panel).not.toBeVisible();
+}
+
+test.describe('A selection the file changes around', () => {
+  test('keeps its pill when an edit lands elsewhere, and posts on its words', async ({ page }) => {
+    const original =
+      '# Anchor Edge Cases\n\nAn opening paragraph the agent will rewrite while the reader looks.\n\n' +
+      'Ship the blue release today, once the checklist is signed off.\n\n' +
+      'A closing paragraph that nobody touches during this test.\n';
+    writeFileSync(fixturePath, original);
+    await openFixture(page);
+    await selectSingleText(page, 'blue release');
+
+    const form = page.locator('[data-comment-form]');
+    await expect(form.getByRole('button', { name: 'Comment' })).toBeVisible({ timeout: 5000 });
+
+    // The agent rewrites the paragraph above: the selected words move down
+    // the page, untouched.
+    const changed = original.replace(
+      'An opening paragraph the agent will rewrite',
+      'An opening paragraph, now much longer, that the agent rewrote',
+    );
+    writeFileSync(fixturePath, changed);
+    await expect(page.locator('.prose')).toContainText('now much longer', { timeout: 15_000 });
+
+    await expect(form.getByRole('status')).not.toContainText('The file changed');
+    await expect.poll(() => pendingSelectionText(page)).toBe('blue release');
+    await form.getByRole('button', { name: 'Comment' }).click();
+    await page.getByPlaceholder('Add your comment...').fill('Still the right words');
+    await page.getByPlaceholder('Add your comment...').press(withMod('Enter'));
+    await expect
+      .poll(() => readFileSync(fixturePath, 'utf8'), { timeout: 5000 })
+      .toMatch(/<!-- @comment\{[^\n]*Still the right words[^\n]*\} -->blue release/);
+    expect(readFileSync(fixturePath, 'utf8')).toContain('now much longer');
+  });
+
+  test('is refused at once when its words move but the source can no longer place them', async ({
+    page,
+  }) => {
+    const original =
+      '# Anchor Edge Cases\n\nAn opening paragraph the agent will lengthen.\n\n' +
+      'Ship the blue release today, once the checklist is signed off.\n';
+    writeFileSync(fixturePath, original);
+    await openFixture(page);
+    // Hidden HTML comments leave the page's text alone, so the words still
+    // read the same while the source has something between them.
+    await toggleSetting(page, 'Render HTML comments');
+    await selectSingleText(page, 'blue release');
+
+    const form = page.locator('[data-comment-form]');
+    await form.getByRole('button', { name: 'Comment' }).click();
+    const draft = 'Typed before the agent edited the source';
+    await page.getByPlaceholder('Add your comment...').fill(draft);
+
+    const changed = original
+      .replace('An opening paragraph', 'An opening paragraph, now much longer,')
+      .replace('blue release', 'blue <!-- hidden -->release');
+    writeFileSync(fixturePath, changed);
+    await expect(page.locator('.prose')).toContainText('now much longer', { timeout: 15_000 });
+
+    await expect(form.getByRole('alert')).toContainText(
+      'The file changed since you selected this text',
+      { timeout: 5000 },
+    );
+    await expect(form.getByRole('button', { name: 'Comment' })).toBeDisabled();
+    await expect(page.getByPlaceholder('Add your comment...')).toHaveValue(draft);
+    expect(readFileSync(fixturePath, 'utf8')).toBe(changed);
+  });
+});
