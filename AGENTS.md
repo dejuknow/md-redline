@@ -3911,6 +3911,34 @@ lines alone, and an ordered list numbers only the lines that take a marker.
 The pill's block picker lists the kinds
 in shortcut order, numbered before bulleted, with the chord beside each.
 
+**Soft line breaks** (`src/editor/softBreaks.ts`). With Keep line breaks
+off, the reading view draws a single newline inside a paragraph as a space,
+so a file wrapped at a fixed width flows as whole paragraphs. The editor is
+line based, so a `softBreaks()` StateField replaces each such newline (with
+the spaces before it and the next line's indent or `>` marks) by one space
+widget, which joins the two source lines into one visual line; the ranges
+are atomic, so the caret steps over the join as over a space, and Backspace
+or Delete there removes the newline. Paragraph nodes from the syntax tree
+decide what joins; a hard break (two trailing spaces, a backslash) stays a
+break, and with Keep line breaks on nothing joins. CodeMirror only takes
+decorations that replace a line break from a field, not a view plugin. A
+joined line counts as part of the line before it for block spacing
+(`joinedLines`, read by `addContextClasses` in richMarkdown.ts), so a list
+item or quote ends where its visual line does. Enter inside a paragraph
+(`insertParagraphBreak`, above the markdown keymap) adds a blank line of the
+same prefix when the plain Enter would leave the caret on a line that
+continues the paragraph, so it starts a new paragraph instead of an
+invisible soft break; lists keep the markdown keymap's Enter. The editor's
+markdown parser is patched once (`keepMarkerLinesInParagraphs`) so a line
+that starts with one of mdr's markers followed by text (where
+`insertComment` puts a marker for an anchor at a wrapped line's start) stays
+in its paragraph: CommonMark otherwise lets the HTML comment start an HTML
+block there, which split the paragraph and drew the rest of the line as raw
+HTML. A marker alone on a line inside a paragraph still splits it (the
+reading view, which strips the whole line, does not). A list that follows a
+paragraph line with no blank line between gets the paragraph gap on its
+first item (`cm-md-li-after-text`).
+
 The code and revealed-table slabs (`cm-md-code`, `cm-md-source`) paint their
 background on a `::before` pseudo-element at `z-index: -3`, not on the line:
 CodeMirror draws the selection on a layer at `z-index: -2` under the

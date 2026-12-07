@@ -19,6 +19,7 @@ import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
 import type { SyntaxNode } from '@lezer/common';
 import { setFocus, focusField } from './focus';
 import { blockWidgetsField, richContext } from './blockWidgets';
+import { joinedLines } from './softBreaks';
 import { createCommentMarkerRegex } from '../lib/comment-parser';
 
 export { setFocus, focusField };
@@ -513,6 +514,17 @@ export const MARKER_ONLY_LINE = new RegExp(`^\\s*${createCommentMarkerRegex().so
  * that window has no previous sibling in the DOM. A line that is only a
  * comment marker (drawn at zero height) is transparent to its neighbours.
  */
+/** Whether line `n`'s text sits in a list item or a quote. */
+function inContainer(state: EditorState, n: number): boolean {
+  if (n < 1 || n > state.doc.lines) return false;
+  const line = state.doc.line(n);
+  const at = line.from + (/^\s*/.exec(line.text)?.[0].length ?? 0);
+  for (let p: SyntaxNode | null = syntaxTree(state).resolveInner(at, 1); p; p = p.parent) {
+    if (p.name === 'ListItem' || p.name === 'Blockquote') return true;
+  }
+  return false;
+}
+
 function addContextClasses(
   state: EditorState,
   ranges: readonly { from: number; to: number }[],
@@ -522,6 +534,10 @@ function addContextClasses(
 ) {
   const { doc } = state;
   const kinds = new Map<number, LineKind>();
+  // A line a soft break joined to the one before it is part of that visual
+  // line, so, like a marker-only line, it is stepped over: the block ends (or
+  // goes on) where the visual line does.
+  const joined = joinedLines(state);
   // Which block widget, if any, covers each line: looked up per line, not
   // scanned per line (that made the rebuild O(lines x widgets)).
   const replacedByLine = new Map<number, { from: number; to: number; kind: string }>();
@@ -538,7 +554,8 @@ function addContextClasses(
     const rep = replacedByLine.get(n);
     const classes = lineDecos.get(line.from) ?? [];
     const heading = classes.map((c) => /^cm-md-h(\d)$/.exec(c)).find(Boolean);
-    if (rep) kind = { t: rep.kind as 'table' | 'image' | 'mermaid' | 'block' };
+    if (joined.has(n)) kind = { t: 'marker' };
+    else if (rep) kind = { t: rep.kind as 'table' | 'image' | 'mermaid' | 'block' };
     else if (heading) kind = { t: 'h', level: Number(heading[1]) };
     else if (classes.includes('cm-md-li')) {
       const indent = classes.map((c) => /^cm-md-indent-(\d)$/.exec(c)).find(Boolean);
@@ -603,6 +620,11 @@ function addContextClasses(
         const prev = step(n, -1).kind;
         const next = step(n, 1).kind;
         if (prev.t !== 'li') addLineClass(line.from, 'cm-md-li-first');
+        // A list straight after a paragraph line, with no blank line between
+        // (a list may interrupt a paragraph): the rendered view still puts
+        // the paragraph gap there, which a blank line would otherwise draw.
+        if (prev.t === 'text' && k.depth === 0 && !inContainer(state, step(n, -1).n))
+          addLineClass(line.from, 'cm-md-li-after-text');
         if (next.t !== 'li') addLineClass(line.from, 'cm-md-li-last');
         if (k.depth > 0 && prev.t === 'li' && prev.depth === 0)
           addLineClass(line.from, 'cm-md-li-nest-in');

@@ -79,6 +79,7 @@ import { externalSync, minimalReplace } from './sync';
 import { liveEditorTheme } from './theme';
 import { extractHeadings, activeHeadingAt, type EditorHeading } from './headings';
 import { SELECTION_MARK_CLASS } from '../lib/selection-mark';
+import { keepMarkerLinesInParagraphs, softBreaks } from './softBreaks';
 import type { MermaidResult } from '../hooks/useMermaidRenderer';
 import { createCommentMarkerRegex, parseComments } from '../lib/comment-parser';
 import { pageHeightOf, type ScrollAnchor } from '../lib/scroll-anchor';
@@ -641,6 +642,12 @@ interface DocViewLike {
   tile?: { blockTiles?: (f: (t: unknown) => unknown) => unknown };
 }
 
+/** The editor's markdown language, with comment markers kept inside the
+ *  paragraphs they start lines of (see softBreaks.ts). Shared by every
+ *  editor: the patch is to its parser, made once. */
+const markdownSupport = markdown({ base: markdownLanguage, codeLanguages: languages });
+keepMarkerLinesInParagraphs(markdownSupport.language);
+
 /**
  * The whole document as one CodeMirror 6 editor drawn as rendered prose. The
  * buffer is the raw markdown; syntax shows on the cursor's line and hides
@@ -759,7 +766,8 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
           history(),
           drawSelection(),
           keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
-          markdown({ base: markdownLanguage, codeLanguages: languages }),
+          markdownSupport,
+          softBreaks(),
           syntaxHighlighting(codeHighlight),
           contextCompartment.current.of(richContext.of(ctx)),
           activeCompartment.current.of(activeCommentFacet.of(activeCommentId)),

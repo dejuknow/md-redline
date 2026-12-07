@@ -2178,6 +2178,9 @@ body {
    neighbours stays one blank line. */
 .mdr-live-editor .cm-md-li { line-height: 1.75; }
 .mdr-live-editor .cm-md-li-first { padding-top: 0; }
+/* A list right after a paragraph line with no blank line between: the gap
+   the blank line would have drawn (the rendered paragraph's margin). */
+.mdr-live-editor .cm-md-li-first.cm-md-li-after-text { padding-top: var(--mdr-gap, 1.25em); }
 .mdr-live-editor .cm-md-li-last { padding-bottom: 0; }
 /* A nested list carries 0.75em margins inside its parent item. */
 .mdr-live-editor .cm-md-li-nest-in { padding-top: 0.5em; }

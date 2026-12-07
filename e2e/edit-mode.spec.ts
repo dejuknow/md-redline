@@ -1135,6 +1135,83 @@ for (const [proseSize, docWidth, width, height] of [
   });
 }
 
+/** Where each text run starts on the page, keyed by its first words. */
+async function textTops(page: Page, root: string) {
+  return page.evaluate((sel) => {
+    const out: Record<string, number> = {};
+    const host = document.querySelector(sel)!;
+    const walk = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+      const text = n.textContent ?? '';
+      const words = text.trim().split('\n')[0].slice(0, 16);
+      if (words.length < 3 || words in out) continue;
+      const at = text.indexOf(words[0]);
+      const range = document.createRange();
+      range.setStart(n, at);
+      range.setEnd(n, at + 1);
+      out[words] = range.getBoundingClientRect().top;
+    }
+    return out;
+  }, root);
+}
+
+test('a paragraph wrapped in the file flows the same in both views', async ({ page }) => {
+  // The reading view draws a single newline inside a paragraph as a space;
+  // the editor joins those lines, including a list item's and a quote's, and
+  // a line that starts with a comment marker.
+  const marker =
+    '<!-- @comment{"id":"wrap-1","text":"Check","author":"Reviewer","timestamp":"2026-12-07T10:00:00.000Z","anchor":"the second line"} -->';
+  writeFileSync(
+    FIXTURE,
+    [
+      '# Product Specification',
+      '',
+      'This paragraph is wrapped at a fixed width the way agents often',
+      'write files, so each sentence runs over several lines in the',
+      'source but reads as one paragraph.',
+      `${marker}the second line carries a marker and **keeps its bold**.`,
+      '',
+      '- A list item that also wraps onto',
+      '  a second line in the source.',
+      '- A short item.',
+      '',
+      '> A quote that wraps onto',
+      '> a second line as well.',
+      '',
+      'Hard break here  ',
+      'stays on its own line.',
+      '',
+      'A paragraph with a list',
+      'straight after it',
+      '- and no blank line between',
+      '',
+    ].join('\n'),
+  );
+  await openFixture(page);
+  await page.mouse.move(2, 2);
+  const reading = await textTops(page, '[data-doc-page]');
+  await pencil(page).click();
+  await expect(editor(page)).toBeVisible();
+  await page.mouse.move(2, 2);
+  await page.waitForTimeout(300);
+  const editing = await textTops(page, '[data-live-editor]');
+  // Runs in both (the reading view's page also holds the comment cards).
+  const shared = Object.keys(editing).filter((words) => words in reading);
+  expect(shared.length).toBeGreaterThan(10);
+  const moved = shared
+    .filter((words) => Math.abs(editing[words] - reading[words]) > 0.5)
+    .map((words) => ({ words, reading: reading[words], editing: editing[words] }));
+  expect(moved).toEqual([]);
+  // Enter at the end of a paragraph starts a new one, not an invisible line.
+  await page.getByText('stays on its own line.').click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('Next paragraph.');
+  await expect
+    .poll(() => readFileSync(FIXTURE, 'utf8'))
+    .toContain('stays on its own line.\n\nNext paragraph.');
+});
+
 test('undo after a save selects the restored text without refusing a comment', async ({ page }) => {
   await openFixture(page);
   await pencil(page).click();
