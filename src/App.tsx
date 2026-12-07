@@ -3549,6 +3549,7 @@ export default function App() {
   // failed or unplaceable draft), so its box opens beside the card.
   draftRectForRef.current = (id) =>
     viewerRef.current?.getDraftRect(id) ??
+    liveEditorRef.current?.getDraftRect(id) ??
     (() => {
       for (const el of document.querySelectorAll<HTMLElement>('[data-draft-card]')) {
         if (el.dataset.draftCard === id) return el.getBoundingClientRect();
@@ -3587,7 +3588,10 @@ export default function App() {
     widenedFrom,
     clearSelection,
     rectFor: (id) => draftRectForRef.current(id),
-    revealDraft: (id) => viewerRef.current?.revealDraft(id),
+    revealDraft: (id) =>
+      viewerRef.current
+        ? viewerRef.current.revealDraft(id)
+        : liveEditorRef.current?.revealDraft(id),
     addComment: (sel, text, commentId, { fromCard }) =>
       handleAddComment(
         sel.text,
@@ -3746,7 +3750,10 @@ export default function App() {
     const top = pageRef.current ? composerAnchorViewportTop(pageRef.current) : null;
     if (top !== null) return toPageTop(top, pageRect);
     const editing = draftSession.editingId;
-    const draftRect = editing !== null ? viewerRef.current?.getDraftRect(editing) : null;
+    const draftRect =
+      editing !== null
+        ? (viewerRef.current?.getDraftRect(editing) ?? liveEditorRef.current?.getDraftRect(editing))
+        : null;
     if (draftRect) return toPageTop(draftRect.top, pageRect);
     if (!commentSelection) return null;
     const snap = selectionScrollRef.current;
@@ -7310,6 +7317,9 @@ export default function App() {
                                           sentCommentIds={sentCommentIdSet}
                                           mermaidSvgMap={mermaidSvgMap}
                                           onHighlightsPainted={handleHighlightsPainted}
+                                          drafts={paintedDrafts}
+                                          onDraftClick={draftSession.resume}
+                                          onDraftsUnpainted={setUnpaintedDraftIds}
                                           onOpenMermaidFullscreen={handleOpenMermaidFullscreen}
                                           keepLineBreaks={settings.keepLineBreaks}
                                           searchQuery={showSearch ? searchQuery : undefined}

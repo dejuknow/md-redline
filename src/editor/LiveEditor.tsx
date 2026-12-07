@@ -76,6 +76,8 @@ import { parseComments } from '../lib/comment-parser';
 import { pageHeightOf, type ScrollAnchor } from '../lib/scroll-anchor';
 import type { TocHeading, ViewerContextMenuInfo } from '../components/MarkdownViewer';
 import { isSecondaryClick } from '../lib/platform';
+import { DRAFT_MARK, draftField, locateDraft, setDraftSpans } from './drafts';
+import type { PaintedDraft } from '../hooks/usePaintedDrafts';
 
 interface Props {
   /** Full raw markdown, markers included. The editor buffer IS this text. */
@@ -124,6 +126,12 @@ interface Props {
   diffLines?: DiffLine[] | null;
   /** `useDiffLines`'s clean-to-raw line map, for placing the diff rows. */
   newCleanToRawLine?: number[];
+  /** Parked comment drafts to paint, as the reading view paints them. */
+  drafts?: readonly PaintedDraft[];
+  /** A draft's mark was clicked. */
+  onDraftClick?: (id: string) => void;
+  /** The drafts that could not be placed, after each new set is located. */
+  onDraftsUnpainted?: (ids: ReadonlySet<string>) => void;
 }
 
 export interface LiveEditorHandle {
@@ -152,6 +160,10 @@ export interface LiveEditorHandle {
   /** Step through the diff overlay's chunks (the toolbar's prev/next). */
   diffNext: () => void;
   diffPrev: () => void;
+  /** The screen rect of a draft's painted mark, null when it is not drawn. */
+  getDraftRect: (id: string) => DOMRect | null;
+  /** Bring a draft's words into view. */
+  revealDraft: (id: string) => void;
 }
 
 // Paints the mouse selection the App-level comment form is anchored to, so it
@@ -647,6 +659,9 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
     onContextMenu,
     diffLines,
     newCleanToRawLine,
+    drafts,
+    onDraftClick,
+    onDraftsUnpainted,
   }: Props,
   ref,
 ) {
@@ -697,6 +712,10 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
   paintedRef.current = onHighlightsPainted;
   const clickRef = useRef(onHighlightClick);
   clickRef.current = onHighlightClick;
+  const draftClickRef = useRef(onDraftClick);
+  draftClickRef.current = onDraftClick;
+  const draftsUnpaintedRef = useRef(onDraftsUnpainted);
+  draftsUnpaintedRef.current = onDraftsUnpainted;
   const searchCountRef = useRef(onSearchCount);
   searchCountRef.current = onSearchCount;
   const lastCountRef = useRef(-1);
@@ -757,6 +776,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
           tableHighlights,
           tableCommentClick.of((id) => clickRef.current?.(id)),
           commentLayer(),
+          draftField,
           paintedSelectionField,
           searchExtension(),
           liveEditorTheme,
@@ -842,7 +862,16 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
           }),
           EditorView.domEventHandlers({
             click: (e) => {
-              const el = (e.target as HTMLElement).closest<HTMLElement>('[data-comment-ids]');
+              const target = e.target as HTMLElement;
+              const el = target.closest<HTMLElement>('[data-comment-ids]');
+              // The innermost of the two wins, as in the reading view: a
+              // draft inside a comment's mark opens the draft.
+              const draft = target.closest<HTMLElement>(`[${DRAFT_MARK}]`);
+              const draftId = draft?.getAttribute(DRAFT_MARK)?.split(',')[0];
+              if (draftId && (!el || el.contains(draft))) {
+                draftClickRef.current?.(draftId);
+                return false;
+              }
               const id = el?.dataset.commentIds?.split(',')[0];
               if (id) clickRef.current?.(id);
               return false;
@@ -1016,6 +1045,25 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
     view.dispatch({ effects: paintedSelection.of(span) });
   }, [selectionText, selectionOffset]);
 
+  // Parked drafts: located once per new set (the caller keeps the array's
+  // identity until a placement changes), then mapped through edits.
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    const text = view.state.doc.toString();
+    const spans = new Map<string, Span>();
+    const unpainted = new Set<string>();
+    for (const d of drafts ?? []) {
+      const span = locateDraft(text, d.selection);
+      if (span) spans.set(d.id, span);
+      else unpainted.add(d.id);
+    }
+    view.dispatch({ effects: setDraftSpans.of(spans) });
+    draftsUnpaintedRef.current?.(unpainted);
+    const raf = requestAnimationFrame(() => paintedRef.current?.(null));
+    return () => cancelAnimationFrame(raf);
+  }, [drafts]);
+
   // The active comment's anchor is painted on every change; the page moves
   // to it only when the comment changes after mount, and then only as far as
   // needed (see scrollToComment). On mount the restore has already put the
@@ -1084,7 +1132,37 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
           view.documentTop + view.lineBlockAt(from).top + (offsets.get(id) ?? 0);
         out.set(id, top - pageTop);
       }
+      for (const [id, { from }] of view.state.field(draftField)) {
+        const top = view.coordsAtPos(from)?.top ?? view.documentTop + view.lineBlockAt(from).top;
+        out.set(id, top - pageTop);
+      }
       return out;
+    },
+    getDraftRect: (id) => {
+      const view = viewRef.current;
+      if (!view) return null;
+      let rect: DOMRect | null = null;
+      for (const el of view.contentDOM.querySelectorAll<HTMLElement>(`[${DRAFT_MARK}]`)) {
+        if (!el.getAttribute(DRAFT_MARK)?.split(',').includes(id)) continue;
+        const r = el.getBoundingClientRect();
+        rect = rect
+          ? new DOMRect(
+              Math.min(rect.left, r.left),
+              Math.min(rect.top, r.top),
+              Math.max(rect.right, r.right) - Math.min(rect.left, r.left),
+              Math.max(rect.bottom, r.bottom) - Math.min(rect.top, r.top),
+            )
+          : r;
+      }
+      return rect;
+    },
+    revealDraft: (id) => {
+      const view = viewRef.current;
+      const span = view?.state.field(draftField).get(id);
+      if (view && span)
+        view.dispatch({
+          effects: EditorView.scrollIntoView(span.from, { y: 'nearest', yMargin: 96 }),
+        });
     },
     scrollToComment: (id) => {
       const view = viewRef.current;

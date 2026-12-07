@@ -4195,7 +4195,14 @@ the last one). A comment anchored in a diagram's source is painted on its
 label the way the rendered view does (the SVG `<text>` gets
 `mermaid-comment-highlight` plus `data-diagram-comment`, and a highlight
 rect); a click on the label opens the comment, and its card is placed by
-the label. Find-in-document and the outline/breadcrumb
+the label. A parked comment draft is painted in the editor as in the
+reading view (`src/editor/drafts.ts`: `locateDraft` resolves its words with
+`resolveAnchorOffset`, the place its comment would be written, and the spans
+then map through edits; `mark.comment-highlight-draft` carries the id in
+`data-draft-ids`, apart from `data-comment-ids`), so its card stays beside
+its words, a click on it resumes it (`onDraftClick`), and one that cannot be
+placed is reported through `onDraftsUnpainted`. Typing makes a parked draft
+stale like any other change to the file. Find-in-document and the outline/breadcrumb
 both work in edit mode, reading through the same `LiveEditorHandle`. The
 editor searches the markdown **source**, though, so the count can differ from
 reading mode for text that exists only in syntax (a link URL, an image path,

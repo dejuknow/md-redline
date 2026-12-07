@@ -2,7 +2,7 @@ import { test, expect, type BrowserContext, type Locator, type Page } from '@pla
 import { readFileSync, writeFileSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
-import { addComment } from './helpers/comments';
+import { addComment, selectText } from './helpers/comments';
 import { EDIT_MODE_DOC_BASELINE } from './helpers/fixture-baselines';
 import {
   compareBlocks,
@@ -155,6 +155,30 @@ test('typing in a file written with \\r\\n keeps its line endings', async ({ pag
   await expect
     .poll(() => readFileSync(FIXTURE, 'utf-8'))
     .toBe(crlf.replace('## Overview', '## Overview (edited)'));
+});
+
+test('a parked draft keeps its highlight and card in edit mode, and a click resumes it', async ({
+  page,
+}) => {
+  await openFixture(page);
+  await selectText(page, 'verification email within 30 seconds');
+  await page.locator('[data-comment-form]').getByRole('button', { name: 'Comment' }).click();
+  await page.getByPlaceholder('Add your comment...').fill('Parked note');
+  await page.keyboard.press('Escape');
+  const card = page.locator('[data-draft-card]');
+  await expect(card).toBeVisible();
+  await pencil(page).click();
+  const mark = page.locator('[data-live-editor] mark.comment-highlight-draft');
+  await expect(mark).toHaveText('verification email within 30 seconds');
+  await expect(card).toBeVisible();
+  await expect
+    .poll(async () => {
+      const [m, c] = [await mark.boundingBox(), await card.boundingBox()];
+      return m && c ? Math.abs(m.y - c.y) : Infinity;
+    })
+    .toBeLessThan(2);
+  await mark.click();
+  await expect(page.getByPlaceholder('Add your comment...')).toHaveValue('Parked note');
 });
 
 test('a comment added in edit mode lands on disk with an aligned card', async ({ page }) => {
