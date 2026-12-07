@@ -233,6 +233,29 @@ describe('atomicWriteFile', () => {
     expect(fault.rename.attempts).toBe(4);
   });
 
+  it('checks before every rename attempt and abandons the write when the check throws', async () => {
+    await writeFile(docPath, 'old\n');
+    fault.rename.failuresLeft = 2;
+    let checks = 0;
+    await atomicWriteFile(docPath, 'new\n', {
+      beforeRename: async () => {
+        checks++;
+      },
+    });
+    expect(checks).toBe(3);
+    expect(await readFile(docPath, 'utf-8')).toBe('new\n');
+
+    await expect(
+      atomicWriteFile(docPath, 'newer\n', {
+        beforeRename: async () => {
+          throw new Error('changed');
+        },
+      }),
+    ).rejects.toThrow('changed');
+    expect(await readFile(docPath, 'utf-8')).toBe('new\n');
+    expect((await readdir(testDir)).filter((e) => e.endsWith('.tmp'))).toEqual([]);
+  });
+
   it('removes the temp file when the rename never succeeds', async () => {
     await writeFile(docPath, 'old\n');
     fault.rename.failuresLeft = Number.MAX_SAFE_INTEGER;

@@ -22,6 +22,7 @@ import {
   utimes,
   writeFile,
 } from 'fs/promises';
+import { createHash } from 'crypto';
 import { dirname, join } from 'path';
 import { tmpdir } from 'os';
 import { readdirSync, rmSync, writeFileSync } from 'fs';
@@ -1071,6 +1072,84 @@ describe('PUT /api/file', () => {
     await expect(readFile(writtenFile, 'utf-8')).resolves.toBe(content2);
   });
 
+  describe('versions (expectedRev)', () => {
+    const sha = (text: string) => createHash('sha256').update(text).digest('hex');
+    type Version = { content: string; rev: string; seq: number; boot: string; code?: string };
+    const put = async (content: string, expectedRev?: string) => {
+      const r = await requestJson(app, '/api/file', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          path: writtenFile,
+          content,
+          ...(expectedRev ? { expectedRev } : {}),
+        }),
+      });
+      return { ...r, body: r.body as unknown as Version };
+    };
+    const get = async () => {
+      const r = await requestJson(app, `/api/file?path=${encodeURIComponent(writtenFile)}`);
+      return { ...r, body: r.body as unknown as Version };
+    };
+
+    it('names each version by its bytes and stamps every answer in order', async () => {
+      await writeFile(writtenFile, '# One\n', 'utf-8');
+      const read = await get();
+      expect(read.body).toMatchObject({ content: '# One\n', rev: sha('# One\n') });
+      expect(typeof read.body.boot).toBe('string');
+
+      const saved = await put('# Two\n', read.body.rev);
+      expect(saved.response.status).toBe(200);
+      expect(saved.body).toMatchObject({ rev: sha('# Two\n'), boot: read.body.boot });
+      expect(saved.body.seq).toBeGreaterThan(read.body.seq);
+
+      const again = await get();
+      expect(again.body.rev).toBe(sha('# Two\n'));
+      expect(again.body.seq).toBeGreaterThan(saved.body.seq);
+    });
+
+    it('refuses a save built on another version, even when the mtime was put back', async () => {
+      await writeFile(writtenFile, '# Base\n', 'utf-8');
+      const read = await get();
+      const before = await stat(writtenFile);
+      await writeFile(writtenFile, '# Agent\n', 'utf-8');
+      await utimes(writtenFile, before.atime, before.mtime);
+
+      const { response, body } = await put('# Mine\n', read.body.rev);
+      expect(response.status).toBe(409);
+      expect(body).toMatchObject({
+        code: 'CONFLICT',
+        currentContent: '# Agent\n',
+        rev: sha('# Agent\n'),
+        boot: read.body.boot,
+      });
+      expect(body.seq).toBeGreaterThan(read.body.seq);
+      await expect(readFile(writtenFile, 'utf-8')).resolves.toBe('# Agent\n');
+      expect((await readdir(dirname(writtenFile))).filter((e) => e.endsWith('.tmp'))).toEqual([]);
+    });
+
+    it('takes a save whose text the file already holds', async () => {
+      await writeFile(writtenFile, '# Base\n', 'utf-8');
+      const read = await get();
+      await writeFile(writtenFile, '# Same\n', 'utf-8');
+      const { response, body } = await put('# Same\n', read.body.rev);
+      expect(response.status).toBe(200);
+      expect(body.rev).toBe(sha('# Same\n'));
+    });
+
+    it('does not recreate a file deleted since the version the save was built on', async () => {
+      await writeFile(writtenFile, '# Base\n', 'utf-8');
+      const read = await get();
+      await rm(writtenFile);
+      // Later suites list this folder and expect the file there.
+      onTestFinished(() => writeFile(writtenFile, '# Restored\n', 'utf-8'));
+      const { response, body } = await put('# Mine\n', read.body.rev);
+      expect(response.status).toBe(409);
+      expect(body).toMatchObject({ code: 'CONFLICT', gone: true });
+      await expect(stat(writtenFile)).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+  });
+
   it('rejects new files under symlinked directories that point outside allowed roots', async () => {
     const targetFile = join(outsideSymlinkDir, 'new.md');
     const { response, body } = await requestJson(app, '/api/file', {
@@ -1650,6 +1729,44 @@ describe('/api/watch', () => {
       if (t.only) expect(frames()).toEqual([{ content: final, mtime: mtimeOf(final) }]);
     } finally {
       stream.cancel();
+    }
+  });
+
+  it('stamps frames in order and still sends a text a save replaced when it comes back', async () => {
+    const file = join(docsDir, 'watched-restore.md');
+    await writeFile(file, 'v0\n');
+    const response = await app.request(
+      `http://localhost/api/watch?path=${encodeURIComponent(file)}`,
+    );
+    const { changes, waitFor, nextChange, cancel } = followChanges(response);
+    const framesOf = () => changes() as unknown as { content: string; rev: string; seq: number }[];
+
+    try {
+      await new Promise((r) => setTimeout(r, 300));
+      await writeFile(file, 'agent\n');
+      await nextChange('agent\n');
+      // The tab saves over it, and the agent then puts its text back: the
+      // watcher last sent that text, but the file held the save's in between.
+      const saved = await requestJson(app, '/api/file', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: file, content: 'mine\n' }),
+      });
+      expect(saved.response.status).toBe(200);
+      await new Promise((r) => setTimeout(r, 300));
+      await writeFile(file, 'agent\n');
+      await waitFor(
+        (cs) => cs.filter((c) => c.content === 'agent\n').length === 2,
+        'with the restored text',
+      );
+      const frames = framesOf();
+      expect(frames.some((f) => f.content === 'mine\n')).toBe(false);
+      const [first, second] = frames.filter((f) => f.content === 'agent\n');
+      expect(first.seq).toBeLessThan(saved.body.seq as number);
+      expect(second.seq).toBeGreaterThan(saved.body.seq as number);
+      expect(second.rev).toBe(createHash('sha256').update('agent\n').digest('hex'));
+    } finally {
+      cancel();
     }
   });
 

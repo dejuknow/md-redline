@@ -23,6 +23,7 @@ import {
 // frame. For agent writes the browser IS the consumer of the SSE, so the user
 // needs to see the marker arrive; the user-edit handler sets the entry inline.
 import { atomicWriteFile } from './fs-retry';
+import { createVersionClock, revOf, VersionConflict } from './file-version';
 import { followFile, type FollowedFile, type WatchLogEntry } from './file-watch';
 import { injectSvgDimensions } from './svg-dimensions';
 import { ReviewSessionStore, type PendingAsk, type PersistedStoreState } from './review-sessions';
@@ -566,6 +567,8 @@ export function createAppFull(options: CreateAppOptions = {}) {
 
   const lastWrittenContent = new Map<string, string>();
   const writeLocks = new Map<string, Promise<void>>();
+  // See createVersionClock. Stamps are taken inside the file's lock.
+  const versionClock = createVersionClock();
   const fileWatchers = new Map<
     string,
     {
@@ -580,6 +583,8 @@ export function createAppFull(options: CreateAppOptions = {}) {
        * triggered by an internal write the server initiated itself.
        */
       broadcast: (opts?: { internal?: boolean }) => Promise<void>;
+      /** The text a save just wrote: the watcher's last-sent text from now on. */
+      noteWritten: (content: string) => void;
     }
   >();
 
@@ -773,7 +778,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
   function sweepStrandedAskMarkers(
     resolved: string,
     content: string,
-  ): Promise<{ content: string; mtime: number } | null> {
+  ): Promise<{ content: string; mtime: number; rev: string; seq: number } | null> {
     let foundStranded = false;
     try {
       const { comments } = parseComments(content);
@@ -797,7 +802,13 @@ export function createAppFull(options: CreateAppOptions = {}) {
         const fd = await open(resolved, 'r');
         try {
           const { mtimeMs } = await fd.stat();
-          return { content: await fd.readFile('utf-8'), mtime: mtimeMs };
+          const bytes = await fd.readFile();
+          return {
+            content: bytes.toString('utf-8'),
+            mtime: mtimeMs,
+            rev: revOf(bytes),
+            seq: versionClock.next(),
+          };
         } finally {
           await fd.close();
         }
@@ -995,25 +1006,33 @@ export function createAppFull(options: CreateAppOptions = {}) {
       }
       // Use a file descriptor so content and mtime are read from the
       // same inode, preventing a TOCTOU race where an external write
-      // between readFile and stat yields mismatched content/mtime.
-      const fd = await open(resolved, 'r');
-      let content: string;
-      let mtime: number;
-      try {
-        const fileStat = await fd.stat();
-        if (fileStat.size > maxFileBytes) {
-          return c.json(
-            {
-              error: `File too large to open (${fileStat.size} bytes; limit ${maxFileBytes})`,
-            },
-            413,
-          );
+      // between readFile and stat yields mismatched content/mtime. Read
+      // under the file's lock so the version stamp orders it against saves
+      // and watcher frames (see createVersionClock).
+      const read = await withFileLock(resolved, async () => {
+        const fd = await open(resolved, 'r');
+        try {
+          const fileStat = await fd.stat();
+          if (fileStat.size > maxFileBytes) return { tooLarge: fileStat.size } as const;
+          const bytes = await fd.readFile();
+          return {
+            content: bytes.toString('utf-8'),
+            mtime: fileStat.mtimeMs,
+            rev: revOf(bytes),
+            seq: versionClock.next(),
+          };
+        } finally {
+          await fd.close();
         }
-        content = await fd.readFile('utf-8');
-        mtime = fileStat.mtimeMs;
-      } finally {
-        await fd.close();
+      });
+      if ('tooLarge' in read) {
+        return c.json(
+          { error: `File too large to open (${read.tooLarge} bytes; limit ${maxFileBytes})` },
+          413,
+        );
       }
+      const { content, mtime, rev, seq } = read;
+      const boot = versionClock.boot;
       // A tab reads the file when it suspects it missed a change (window
       // focus, a dropped connection). If the watcher it relies on is still
       // bound to a file an atomic save replaced, reattach it now so later
@@ -1025,8 +1044,8 @@ export function createAppFull(options: CreateAppOptions = {}) {
       // the cleared content when there was something to clear. After the
       // descriptor is closed: Windows refuses to replace a file that is open.
       const swept = await sweepStrandedAskMarkers(resolved, content);
-      if (swept) return c.json({ content: swept.content, path: resolved, mtime: swept.mtime });
-      return c.json({ content, path: resolved, mtime });
+      if (swept) return c.json({ ...swept, path: resolved, boot });
+      return c.json({ content, path: resolved, mtime, rev, seq, boot });
     } catch (err) {
       if (err instanceof Error && err.message.startsWith('Access denied')) {
         return c.json({ error: err.message }, 403);
@@ -1039,9 +1058,14 @@ export function createAppFull(options: CreateAppOptions = {}) {
   });
 
   app.put('/api/file', async (c) => {
-    let body: { path: string; content: string; expectedMtime?: number };
+    let body: { path: string; content: string; expectedMtime?: number; expectedRev?: string };
     try {
-      body = await c.req.json<{ path: string; content: string; expectedMtime?: number }>();
+      body = await c.req.json<{
+        path: string;
+        content: string;
+        expectedMtime?: number;
+        expectedRev?: string;
+      }>();
     } catch {
       return c.json({ error: 'Invalid JSON body' }, 400);
     }
@@ -1059,6 +1083,8 @@ export function createAppFull(options: CreateAppOptions = {}) {
       const prevLock = writeLocks.get(resolved) ?? Promise.resolve();
       let conflictResponse: Response | null = null;
       let writtenMtime = 0;
+      let writtenSeq = 0;
+      const writtenRev = revOf(body.content);
       const currentWrite = prevLock
         // Settle, don't succeed. See withFileLock. A save that queued behind
         // a failing one used to inherit its rejection and answer 500 without
@@ -1069,17 +1095,21 @@ export function createAppFull(options: CreateAppOptions = {}) {
         .then(async () => {
           // Conflict detection: if the client sent an expectedMtime, verify the
           // file hasn't been modified externally since the client last loaded it.
-          if (body.expectedMtime != null) {
+          // The older check, by mtime, for a client that sends no version.
+          if (body.expectedMtime != null && body.expectedRev == null) {
             try {
               const currentStat = await stat(resolved);
               if (Math.abs(currentStat.mtimeMs - body.expectedMtime) > 1) {
-                const currentContent = await readFile(resolved, 'utf-8');
+                const currentBytes = await readFile(resolved);
                 conflictResponse = c.json(
                   {
                     error: 'File was modified externally. Reload to see the latest version.',
                     code: 'CONFLICT',
-                    currentContent,
+                    currentContent: currentBytes.toString('utf-8'),
                     mtime: currentStat.mtimeMs,
+                    rev: revOf(currentBytes),
+                    seq: versionClock.next(),
+                    boot: versionClock.boot,
                   },
                   409,
                 );
@@ -1090,13 +1120,74 @@ export function createAppFull(options: CreateAppOptions = {}) {
             }
           }
 
-          await atomicWriteFile(resolved, body.content);
+          // The version check, when the client sent one: the file must still
+          // hold the text the client's was built on. Made after the new text
+          // is staged and again before any rename retry, so the gap a writer
+          // outside the server could land in is only the check and the
+          // rename. A file already holding this exact text passes too (a
+          // retry after a rename that landed, or the same edit made twice).
+          const expectedRev = typeof body.expectedRev === 'string' ? body.expectedRev : null;
+          const beforeRename =
+            expectedRev == null
+              ? undefined
+              : async () => {
+                  let bytes: Buffer;
+                  let mtime: number;
+                  try {
+                    const fd = await open(resolved, 'r');
+                    try {
+                      mtime = (await fd.stat()).mtimeMs;
+                      bytes = await fd.readFile();
+                    } finally {
+                      await fd.close();
+                    }
+                  } catch (err) {
+                    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+                      throw new VersionConflict(null);
+                    }
+                    throw err;
+                  }
+                  const rev = revOf(bytes);
+                  if (rev === expectedRev || rev === writtenRev) return;
+                  throw new VersionConflict({ content: bytes.toString('utf-8'), rev, mtime });
+                };
+          try {
+            await atomicWriteFile(resolved, body.content, { beforeRename });
+          } catch (err) {
+            if (!(err instanceof VersionConflict)) throw err;
+            const seq = versionClock.next();
+            conflictResponse = c.json(
+              err.current
+                ? {
+                    error: err.message,
+                    code: 'CONFLICT',
+                    currentContent: err.current.content,
+                    mtime: err.current.mtime,
+                    rev: err.current.rev,
+                    seq,
+                    boot: versionClock.boot,
+                  }
+                : {
+                    error: 'File was deleted or moved on disk.',
+                    code: 'CONFLICT',
+                    gone: true,
+                    seq,
+                    boot: versionClock.boot,
+                  },
+              409,
+            );
+            return;
+          }
           // Read inside the lock, before anything else can write the file.
           // The editor checks its next queued save against this mtime, so
           // one taken after the lock could be another writer's, and that
           // save would then overwrite the other write without a conflict.
           writtenMtime = (await stat(resolved)).mtimeMs;
+          writtenSeq = versionClock.next();
           lastWrittenContent.set(resolved, body.content);
+          // The watcher's last-sent text is now this save's, so an outside
+          // write that puts back the text it last sent is still a change.
+          fileWatchers.get(resolved)?.noteWritten(body.content);
           // LRU eviction: cap cache size to prevent unbounded memory growth
           if (lastWrittenContent.size > MAX_WRITTEN_CACHE) {
             const oldest = lastWrittenContent.keys().next().value!;
@@ -1144,7 +1235,14 @@ export function createAppFull(options: CreateAppOptions = {}) {
       } catch (err) {
         console.warn(`[review-session] inline-reply sweep after save failed for ${resolved}:`, err);
       }
-      return c.json({ success: true, path: resolved, mtime: writtenMtime });
+      return c.json({
+        success: true,
+        path: resolved,
+        mtime: writtenMtime,
+        rev: writtenRev,
+        seq: writtenSeq,
+        boot: versionClock.boot,
+      });
     } catch (err) {
       if (err instanceof Error && err.message.startsWith('Access denied')) {
         return c.json({ error: err.message }, 403);
@@ -1567,21 +1665,27 @@ export function createAppFull(options: CreateAppOptions = {}) {
         const readWatchedVersion = async (): Promise<{
           content: string | null;
           mtime: number;
+          rev: string;
           settled: boolean;
         }> => {
           const fd = await open(resolved, 'r');
           try {
             const before = await fd.stat();
             if (before.size > maxFileBytes) {
-              return { content: null, mtime: before.mtimeMs, settled: true };
+              return { content: null, mtime: before.mtimeMs, rev: '', settled: true };
             }
-            const content = await fd.readFile('utf-8');
+            const bytes = await fd.readFile();
             const after = await fd.stat();
             const settled =
               after.mtimeMs === before.mtimeMs &&
               after.ctimeMs === before.ctimeMs &&
               after.size === before.size;
-            return { content, mtime: before.mtimeMs, settled };
+            return {
+              content: bytes.toString('utf-8'),
+              mtime: before.mtimeMs,
+              rev: revOf(bytes),
+              settled,
+            };
           } finally {
             // The content is already read; a failed close is no reason to
             // tell every tab the file is gone.
@@ -1592,7 +1696,11 @@ export function createAppFull(options: CreateAppOptions = {}) {
         const broadcastChange = async (opts?: { internal?: boolean }) => {
           if (disposed) return;
           try {
-            const { content, mtime, settled } = await readWatchedVersion();
+            // Under the file's lock, stamped there: see createVersionClock.
+            const { content, mtime, rev, settled, seq } = await withFileLock(
+              resolved,
+              async () => ({ ...(await readWatchedVersion()), seq: versionClock.next() }),
+            );
             if (disposed) return;
             if (content === null) {
               // Don't load gigabyte-scale files into memory on every fs
@@ -1640,7 +1748,10 @@ export function createAppFull(options: CreateAppOptions = {}) {
             lastWrittenContent.delete(resolved);
             lastBroadcast = content;
             noteWatch(resolved, 'broadcast', `${clients.size} client(s)`);
-            const frame = sseFrame('change', JSON.stringify({ content, path: resolved, mtime }));
+            const frame = sseFrame(
+              'change',
+              JSON.stringify({ content, path: resolved, mtime, rev, seq, boot: versionClock.boot }),
+            );
             for (const client of clients) {
               client.write(frame).catch(() => {
                 clients.delete(client);
@@ -1691,6 +1802,9 @@ export function createAppFull(options: CreateAppOptions = {}) {
           clients,
           cleanup: cleanUpWatcher,
           broadcast: broadcastChange,
+          noteWritten: (content: string) => {
+            lastBroadcast = content;
+          },
         });
       }
 

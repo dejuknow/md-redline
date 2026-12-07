@@ -201,13 +201,17 @@ async function writeTempFile(tmpPath, content) {
  * @param {string} tmpPath
  * @param {string} path
  * @param {string} content
+ * @param {(() => Promise<void>) | undefined} beforeRename
  * @returns {Promise<void>}
  */
-async function renameIntoPlace(tmpPath, path, content) {
+async function renameIntoPlace(tmpPath, path, content, beforeRename) {
   let attempted = false;
   await retryTransient(async () => {
     const firstAttempt = !attempted;
     attempted = true;
+    // Checked again before every attempt, so a retry does not replace a
+    // version written while the earlier attempt bounced.
+    if (beforeRename) await beforeRename();
     try {
       await rename(tmpPath, path);
     } catch (err) {
@@ -273,16 +277,22 @@ async function inheritMode(tmpPath, path) {
 }
 
 /**
+ * `beforeRename` runs after the replacement is staged and right before each
+ * rename attempt; throwing from it abandons the write (the temp file is
+ * removed). A caller checking what the file holds does it there, so the gap
+ * between that check and the replace is as short as it can be.
+ *
  * @param {string} path
  * @param {string} content
+ * @param {{ beforeRename?: () => Promise<void> }} [options]
  * @returns {Promise<void>}
  */
-export async function atomicWriteFile(path, content) {
+export async function atomicWriteFile(path, content, options = {}) {
   const tmpPath = `${path}.${randomBytes(6).toString('hex')}.tmp`;
   try {
     await writeTempFile(tmpPath, content);
     await inheritMode(tmpPath, path);
-    await renameIntoPlace(tmpPath, path, content);
+    await renameIntoPlace(tmpPath, path, content, options.beforeRename);
   } catch (err) {
     await unlink(tmpPath).catch(() => {});
     throw err;
