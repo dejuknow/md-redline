@@ -9,7 +9,7 @@ import {
 import { Decoration, type DecorationSet, EditorView } from '@codemirror/view';
 import { createCommentMarkerRegex, findAnchorSpans, parseComments } from '../lib/comment-parser';
 import { externalSync } from './sync';
-import { displayAnchor } from '../types';
+import { displayAnchor, getEffectiveStatus } from '../types';
 
 export const activeCommentFacet = Facet.define<string | null, string | null>({
   combine: (v) => v[0] ?? null,
@@ -55,12 +55,18 @@ export function commentAnchorRanges(text: string): Map<string, Span> {
   return locateAnchors(text).anchors;
 }
 
-function locateAnchors(text: string): { anchors: Map<string, Span>; frozen: Set<string> } {
+function locateAnchors(text: string): {
+  anchors: Map<string, Span>;
+  frozen: Set<string>;
+  resolved: Set<string>;
+} {
   const { comments, cleanMarkdown, cleanToRawOffset } = parseComments(text);
   const out = new Map<string, Span>();
   const frozen = new Set<string>();
+  const resolved = new Set<string>();
   for (const c of comments) {
     if (c.recoveredAnchor) frozen.add(c.id);
+    if (getEffectiveStatus(c) === 'resolved') resolved.add(c.id);
     const anchor = displayAnchor(c);
     const hint = c.cleanOffset ?? 0;
     let span: { start: number; end: number } | null = null;
@@ -83,7 +89,7 @@ function locateAnchors(text: string): { anchors: Map<string, Span>; frozen: Set<
     const to = cleanToRawOffset(span.end);
     if (to > from) out.set(c.id, { from, to });
   }
-  return { anchors: out, frozen };
+  return { anchors: out, frozen, resolved };
 }
 
 /** Clean-markdown offset for a raw position: the raw offset minus every
@@ -110,24 +116,52 @@ interface Layer {
    *  until the reader keeps the new text), or across lines with list or
    *  quote syntax between them. anchorSync leaves their markers alone. */
   frozen: Set<string>;
+  /** Resolved comments: drawn as the rendered view's faint trace, and not
+   *  at all where an open comment marks the same words. */
+  resolved: Set<string>;
   markerDecos: DecorationSet;
   anchorDecos: DecorationSet;
 }
 
+/**
+ * The classes an anchor is painted with, as the rendered view paints it: a
+ * live comment's highlight, or a resolved one's trace. Null for a resolved
+ * comment on the same words as an open one, which owns the mark there.
+ */
+function anchorClass(
+  id: string,
+  span: Span,
+  layer: Pick<Layer, 'anchors' | 'resolved'>,
+  activeId: string | null,
+  sent: ReadonlySet<string>,
+): string | null {
+  if (layer.resolved.has(id)) {
+    for (const [other, s] of layer.anchors) {
+      if (!layer.resolved.has(other) && s.from === span.from && s.to === span.to) return null;
+    }
+    return id === activeId
+      ? 'comment-highlight-resolved comment-highlight-resolved-active'
+      : 'comment-highlight-resolved';
+  }
+  const cls = ['comment-highlight', 'cm-comment-anchor'];
+  if (id === activeId) cls.push('comment-highlight-active');
+  if (sent.has(id)) cls.push('comment-highlight-sent');
+  return cls.join(' ');
+}
+
 function buildAnchorDecos(
-  anchors: Map<string, Span>,
+  layer: Pick<Layer, 'anchors' | 'resolved'>,
   activeId: string | null,
   sent: ReadonlySet<string>,
 ): DecorationSet {
   const ranges = [];
-  for (const [id, { from, to }] of anchors) {
-    const cls = ['comment-highlight', 'cm-comment-anchor'];
-    if (id === activeId) cls.push('comment-highlight-active');
-    if (sent.has(id)) cls.push('comment-highlight-sent');
+  for (const [id, { from, to }] of layer.anchors) {
+    const cls = anchorClass(id, { from, to }, layer, activeId, sent);
+    if (!cls) continue;
     ranges.push(
       Decoration.mark({
         tagName: 'mark',
-        class: cls.join(' '),
+        class: cls,
         attributes: { 'data-comment-ids': id },
       }).range(from, to),
     );
@@ -139,13 +173,14 @@ function build(state: EditorState, prev?: Layer, docChanged = true): Layer {
   let markers: Span[];
   let anchors: Map<string, Span>;
   let frozen: Set<string>;
+  let resolved: Set<string>;
   let markerDecos: DecorationSet;
   // A facet-only rebuild (active/sent id changed) only needs anchorDecos
   // below, so the whole-document toString() and its two scans are skipped.
   if (docChanged || !prev) {
     const text = state.doc.toString();
     markers = markerRanges(text);
-    ({ anchors, frozen } = locateAnchors(text));
+    ({ anchors, frozen, resolved } = locateAnchors(text));
     // A marker that owns its whole line (the parser's placement for a bullet
     // or a fence) would otherwise draw as an empty line the rendered view
     // never shows; the line class lets the stylesheet collapse it.
@@ -161,15 +196,17 @@ function build(state: EditorState, prev?: Layer, docChanged = true): Layer {
     markers = prev.markers;
     anchors = prev.anchors;
     frozen = prev.frozen;
+    resolved = prev.resolved;
     markerDecos = prev.markerDecos;
   }
   return {
     markers,
     anchors,
     frozen,
+    resolved,
     markerDecos,
     anchorDecos: buildAnchorDecos(
-      anchors,
+      { anchors, resolved },
       state.facet(activeCommentFacet),
       state.facet(sentCommentsFacet),
     ),
@@ -344,10 +381,8 @@ export function commentAnchorsIn(
   const out = [];
   for (const [id, span] of layer.anchors) {
     if (span.to <= from || span.from >= to) continue;
-    const cls = ['comment-highlight', 'cm-comment-anchor'];
-    if (id === active) cls.push('comment-highlight-active');
-    if (sent.has(id)) cls.push('comment-highlight-sent');
-    out.push({ id, from: span.from, to: span.to, className: cls.join(' ') });
+    const className = anchorClass(id, span, layer, active, sent);
+    if (className) out.push({ id, from: span.from, to: span.to, className });
   }
   return out;
 }

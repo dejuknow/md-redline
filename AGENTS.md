@@ -4098,7 +4098,10 @@ anchor stays the original until the reader keeps the new text from the card.
 Each comment's anchor text paints as
 `mark.comment-highlight[data-comment-ids]`, the same class and attribute the
 rendered view uses, with `comment-highlight-active` / `comment-highlight-sent`
-added for the active and already-handed-off states. A table, a Mermaid
+added for the active and already-handed-off states. A resolved comment
+paints as the rendered view's faint trace (`mark.comment-highlight-resolved`),
+not at all where an open comment marks the same words, and never on a
+diagram label. A table, a Mermaid
 diagram, or a paragraph that is only an image renders as a block widget
 (`cm-md-block-table` / `cm-md-block-mermaid` / `cm-md-block-image`) through
 the app's own markdown pipeline; the selection entering the block's source

@@ -263,6 +263,9 @@ function paintDiagram(view: EditorView, dom: HTMLElement) {
   const labels = Array.from(svg.querySelectorAll<SVGElement>('text'));
   const texts = labels.map((el) => el.textContent ?? '');
   for (const an of anchors) {
+    // A trace would have to be a rect over the label, which is not faint by
+    // any reading: resolved comments stay unpainted in diagrams, as in Read.
+    if (an.className.includes('comment-highlight-resolved')) continue;
     const words = view.state.sliceDoc(an.from, an.to);
     const found = matchLabel(texts, view.state.sliceDoc(fence.from, an.from), words);
     if (!found) continue;

@@ -353,6 +353,25 @@ test('a comment on a diagram label shows on the label in edit mode, as it does i
   await expect(page.locator('[data-live-editor] .cm-md-block-mermaid')).toHaveCount(1);
 });
 
+test('a resolved comment shows as the same faint trace in edit mode', async ({ page }) => {
+  writeFileSync(
+    FIXTURE,
+    EDIT_MODE_DOC_BASELINE.replace(
+      '"anchor":"Each link can only be used once"',
+      '"anchor":"Each link can only be used once","status":"resolved"',
+    ),
+  );
+  await openFixture(page);
+  await pencil(page).click();
+  await jumpToHeading(page, 'US-003: Magic Link Authentication');
+  const trace = page.locator('[data-live-editor] mark[data-comment-ids="demo-comment-2"]');
+  await expect(trace).toHaveClass('comment-highlight-resolved');
+  await expect(trace).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  // A click opens the resolved thread, as it does in read mode.
+  await trace.click();
+  await expect(page.getByRole('button', { name: 'Reopen' })).toBeVisible();
+});
+
 test('edit mode is per tab', async ({ page }) => {
   await openFixture(page);
   await pencil(page).click();

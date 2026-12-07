@@ -124,6 +124,36 @@ describe('decorations', () => {
   });
 });
 
+describe('resolved comments', () => {
+  const resolved = (id: string, anchor: string) =>
+    `<!-- @comment{"id":"${id}","anchor":"${anchor}","text":"t","author":"A","timestamp":"2026-01-01T00:00:00.000Z","status":"resolved"} -->`;
+
+  it('draws a resolved comment as a trace, not a highlight', () => {
+    const doc = `Some text\n${resolved('r1', 'used once')}\n- Each link can only be used once`;
+    const view = new EditorView({ parent: document.body, state: state(doc) });
+    try {
+      const mark = view.contentDOM.querySelector('mark[data-comment-ids="r1"]');
+      expect(mark?.className).toBe('comment-highlight-resolved');
+      expect(mark?.textContent).toBe('used once');
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it('leaves the mark to an open comment on the same words', () => {
+    const doc = `${MARKER}\n${resolved('r1', 'used once')}\n- Each link can only be used once`;
+    const view = new EditorView({ parent: document.body, state: state(doc) });
+    try {
+      expect(view.contentDOM.querySelector('mark[data-comment-ids="r1"]')).toBeNull();
+      expect(view.contentDOM.querySelector('mark[data-comment-ids="c1"]')?.className).toContain(
+        'comment-highlight',
+      );
+    } finally {
+      view.destroy();
+    }
+  });
+});
+
 describe('anchorSync', () => {
   const anchorOf = (s: EditorState) => {
     const r = commentAnchorRanges(s.doc.toString()).get('c1');
