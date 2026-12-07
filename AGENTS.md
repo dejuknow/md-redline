@@ -4229,7 +4229,11 @@ views go through `handleSidebarActivate` (`useComments.ts`), which calls the
 active view's `scrollToComment`.
 
 Saves are debounced 300ms (`useEditMode.ts`) after every buffer change, and
-flushed early on toggle-off, on switching tabs, and when
+flushed early on toggle-off, on switching tabs, when a selection forms while
+one is pending (App's layout effect before `useCommentDrafts`: the app's copy
+of the document trails the editor until the save, and a selection made in
+that window, such as the one Undo leaves on the text it restored, was judged
+against the older text and briefly refused a comment), and when
 the App unmounts or the page unloads (the editor unmounting on its own, e.g.
 the remount-per-tab in `App.tsx`, leaves the 300ms timer to fire on its own
 schedule), so a reload or a tab switch never loses the last stretch of

@@ -3493,6 +3493,15 @@ export default function App() {
   // selects again.
   // Built once per document, not on every render: both halves are the size
   // of the document.
+  // While editing, the document React holds trails the editor by the save
+  // debounce. A selection made inside that window (undo selects the text it
+  // restores) would be judged against the older text and refused until the
+  // save landed, so the pending save lands first. Declared before
+  // useCommentDrafts so its layout effect records the selection on the
+  // current text.
+  useLayoutEffect(() => {
+    if (editMode && editorSaving && (selection || pendingSelection)) flushEditorSave();
+  }, [editMode, editorSaving, selection, pendingSelection, flushEditorSave]);
   const draftDocText = useMemo(() => draftDocKey(cleanMarkdown, html), [cleanMarkdown, html]);
   const composerSurfaceReady = viewMode === 'rendered' && !firstLoadInProgress;
   const {

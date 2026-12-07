@@ -1134,3 +1134,32 @@ for (const [proseSize, docWidth, width, height] of [
     }
   });
 }
+
+test('undo after a save selects the restored text without refusing a comment', async ({ page }) => {
+  await openFixture(page);
+  await pencil(page).click();
+  await expect(editor(page)).toBeVisible();
+  const line = page.locator('.cm-line', { hasText: 'This document outlines' });
+  const box = await line.evaluate((el) => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const rects = range.getClientRects();
+    const a = rects[0];
+    const z = rects[rects.length - 1];
+    return { x0: a.left + 1, y0: a.top + a.height / 2, x1: z.right - 1, y1: z.top + z.height / 2 };
+  });
+  await page.mouse.move(box.x0, box.y0);
+  await page.mouse.down();
+  await page.mouse.move(box.x1, box.y1, { steps: 8 });
+  await page.mouse.up();
+  await page.keyboard.type('abc');
+  // Past the save debounce, so the app's copy of the file is the edited one.
+  await expect(page.getByTestId('save-state')).toHaveText('Saved');
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(line).toBeVisible();
+  // Undo selects what it restored while the app's copy still trails it.
+  for (let i = 0; i < 12; i++) {
+    await expect(page.getByText('Can’t comment on this text.')).toHaveCount(0);
+    await page.waitForTimeout(40);
+  }
+});
