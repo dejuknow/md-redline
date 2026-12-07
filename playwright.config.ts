@@ -57,6 +57,10 @@ export default defineConfig({
         // The catch-up on focus: the desktop app keeps its watchers open
         // while hidden, so coming back to the window is when it checks.
         'file-watcher-catch-up.spec.ts',
+        // Edit mode: a contentEditable editor and editable table cells, where
+        // WebKit's selection and layout differ most, and the desktop app
+        // runs it in WebKit.
+        'edit-mode.spec.ts',
       ],
     },
   ],
