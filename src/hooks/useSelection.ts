@@ -108,6 +108,8 @@ export function useSelection(
   // widened. A draft bound to the word a double-click committed follows its
   // triple-click to the line instead of reading it as a new selection.
   const widenedRef = useRef(new WeakMap<SelectionInfo, SelectionInfo>());
+  // Each selection moveSelection committed, mapped to the one it replaced.
+  const movedRef = useRef(new WeakMap<SelectionInfo, SelectionInfo>());
 
   // `selection` and `pendingSelection` are mutually exclusive by construction.
   // These two functions are the ONLY writers, and each clears the other, which
@@ -152,6 +154,12 @@ export function useSelection(
     [commitSelection],
   );
 
+  /** The selection `info` was put in place of by moveSelection, if any. */
+  const movedFrom = useCallback(
+    (info: SelectionInfo): SelectionInfo | null => movedRef.current.get(info) ?? null,
+    [],
+  );
+
   /** The selection `info` widened, when the next press of its multi-click committed it. */
   const widenedFrom = useCallback(
     (info: SelectionInfo): SelectionInfo | null => widenedRef.current.get(info) ?? null,
@@ -183,6 +191,21 @@ export function useSelection(
     commitPendingSelection();
     lockedRef.current = true;
   }, [commitPendingSelection]);
+
+  /**
+   * Put `to` in place of the committed selection `from`: the same words, which
+   * an edit elsewhere in the file moved. Nothing else changes: the lock
+   * carries over, and no gesture is superseded. Does nothing, and says so,
+   * when `from` is no longer the committed selection. Writes the committed slot
+   * alone, never the pending one, so the two writers' exclusion above holds.
+   */
+  const moveSelection = useCallback((from: SelectionInfo, to: SelectionInfo): boolean => {
+    if (committedRef.current !== from) return false;
+    movedRef.current.set(to, from);
+    committedRef.current = to;
+    setSelection(to);
+    return true;
+  }, []);
 
   /**
    * Release the lock and leave the selection where it is. For a composer that
@@ -587,6 +610,8 @@ export function useSelection(
     lockSelection,
     unlockSelection,
     adoptSelection,
+    moveSelection,
+    movedFrom,
     commitPendingSelection,
     widenedFrom,
   };

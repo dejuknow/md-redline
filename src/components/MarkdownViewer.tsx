@@ -597,6 +597,10 @@ export const MarkdownViewer = memo(
           // painter's search space like any other paragraph.
           if (extractableMermaidSources.has(source)) {
             mermaidLoading = true;
+            // Its text is the source for now and the diagram's labels later,
+            // so the page's text is not final: a selection is not moved
+            // across an edit against it (useCommentDrafts).
+            pre.setAttribute(MERMAID_PENDING_ATTR, '');
           }
         }
       }
@@ -1546,6 +1550,9 @@ function groupWrapsByBlock(wraps: readonly TextWrap[]): TextWrap[][] {
  * same text; `onSvgText` is called the same way. Returns null for a miss, and
  * an empty list for a match that lies entirely in SVG <text>.
  */
+/** Marks a Mermaid fence whose diagram has not been drawn yet. */
+export const MERMAID_PENDING_ATTR = 'data-mermaid-pending';
+
 export function rangesForText(
   container: HTMLElement,
   text: string,

@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { remapSelection } from '../lib/selection-remap';
 import type { SelectionInfo } from '../types';
 
 interface Params {
@@ -29,7 +30,30 @@ interface Params {
    * not hold in the plain viewer.
    */
   underDiff: boolean;
+  /**
+   * The page's visible text as the viewer shows it now, which a selection's
+   * offset and context are read from. Read when a selection is made and again
+   * when the file changes, so a selection the edit did not reach moves with
+   * its words instead of being refused. Without it, any change refuses the
+   * selection.
+   */
+  readPageText?: () => string | null;
+  /**
+   * Called before paint with the committed selection and where it sits on the
+   * changed page, for the caller to commit in its place. Returns false when it
+   * could not, which refuses the selection. Without it, any change refuses
+   * the selection.
+   */
+  onSelectionMoved?: (from: SelectionInfo, to: SelectionInfo) => boolean;
   clearSelection: () => void;
+}
+
+interface MadeOn {
+  selection: SelectionInfo | null;
+  docText: string;
+  underDiff: boolean;
+  /** The page's visible text when the selection was made, if it could be read. */
+  pageText: string | null;
 }
 
 /**
@@ -37,9 +61,11 @@ interface Params {
  *
  * A selection is only placeable on the markdown it was made on. If the file
  * changed meanwhile, the selection may now point at other words, or at a copy
- * of the same words the reader never chose, and nothing on the page can prove
- * which. An edit landing while the reader types makes the selection
- * unplaceable, and the form says so. Comments added, resolved or replied to do
+ * of the same words the reader never chose, and the words alone cannot prove
+ * which. Their position can: when the diff between the page before the edit
+ * and after it shows the edit left the selected words alone, the selection is
+ * moved to where they are now, before paint, and nothing tells the reader.
+ * Otherwise it is unplaceable, and the form says so. Comments added, resolved or replied to do
  * not count as a change, since they leave the markdown the reader selects in
  * alone.
  *
@@ -53,16 +79,19 @@ export function useCommentDrafts({
   pendingSelection = null,
   docText,
   underDiff,
+  readPageText,
+  onSelectionMoved,
   clearSelection,
 }: Params) {
+  const readPageTextRef = useRef(readPageText);
+  readPageTextRef.current = readPageText;
+  const onSelectionMovedRef = useRef(onSelectionMoved);
+  onSelectionMovedRef.current = onSelectionMoved;
+
   // The markdown and the view each selection was made on, read when the
   // selection first shows up here. Recorded from committed renders only, in a
   // layout effect, which runs before the form's report.
-  const selectionDocRef = useRef<{
-    selection: SelectionInfo | null;
-    docText: string;
-    underDiff: boolean;
-  }>({ selection: null, docText, underDiff });
+  const selectionDocRef = useRef<MadeOn>({ selection: null, docText, underDiff, pageText: null });
   // The file, markdown and view the committed selection was made in, as state
   // so a render can tell a selection that is still another file's, or one
   // whose file has changed under an open form (#212).
@@ -71,30 +100,36 @@ export function useCommentDrafts({
     file: string | null;
     doc: string;
     underDiff: boolean;
-  }>({ selection: null, file: null, doc: docText, underDiff });
+    pageText: string | null;
+  }>({ selection: null, file: null, doc: docText, underDiff, pageText: null });
   // The markdown and view a pending selection was made on, for when it is
   // committed.
-  const pendingDocRef = useRef<{
-    selection: SelectionInfo | null;
-    docText: string;
-    underDiff: boolean;
-  }>({ selection: null, docText, underDiff });
+  const pendingDocRef = useRef<MadeOn>({ selection: null, docText, underDiff, pageText: null });
   useLayoutEffect(() => {
+    // After the viewer's own layout effect, so the page read is the one the
+    // selection was made on.
+    const pageText = () => readPageTextRef.current?.() ?? null;
     if (pendingSelection !== null && pendingDocRef.current.selection !== pendingSelection) {
-      pendingDocRef.current = { selection: pendingSelection, docText, underDiff };
+      pendingDocRef.current = {
+        selection: pendingSelection,
+        docText,
+        underDiff,
+        pageText: pageText(),
+      };
     }
     if (selectionDocRef.current.selection !== selection) {
       const pending = pendingDocRef.current;
       const madeOn =
         selection !== null && pending.selection === selection
           ? pending
-          : { selection, docText, underDiff };
+          : { selection, docText, underDiff, pageText: selection !== null ? pageText() : null };
       selectionDocRef.current = madeOn;
       setOwner({
         selection,
         file: surfaceFile,
         doc: madeOn.docText,
         underDiff: madeOn.underDiff,
+        pageText: madeOn.pageText,
       });
     }
   }, [selection, pendingSelection, docText, underDiff, surfaceFile]);
@@ -116,15 +151,42 @@ export function useCommentDrafts({
       ? owner
       : null;
 
+  // The file changed under the committed selection, which may yet move with
+  // its words: decided before paint, from the page the viewer has just built,
+  // and until then neither refused nor painted. Not across the diff overlay,
+  // whose page text has the deleted blocks in it.
+  const [refused, setRefused] = useState<{ selection: SelectionInfo; doc: string } | null>(null);
+  const moving =
+    madeOn !== null &&
+    madeOn.doc !== docText &&
+    madeOn.pageText !== null &&
+    !madeOn.underDiff &&
+    !underDiff &&
+    !(refused !== null && refused.selection === madeOn.selection && refused.doc === docText);
+  const movingFrom = moving ? madeOn.selection : null;
+  const movingFromPage = moving ? madeOn.pageText : null;
+  useLayoutEffect(() => {
+    if (movingFrom === null || movingFromPage === null) return;
+    const page = readPageTextRef.current?.() ?? null;
+    const moved = page !== null ? remapSelection(movingFrom, movingFromPage, page) : null;
+    const onMoved = onSelectionMovedRef.current;
+    // Committed in place of the old one; the layout effect above then records
+    // it as made on the page shown now.
+    if (moved === null || !onMoved?.(movingFrom, { ...movingFrom, ...moved })) {
+      setRefused({ selection: movingFrom, doc: docText });
+    }
+  }, [movingFrom, movingFromPage, docText]);
+
   const reason: 'changed' | 'diff' | null =
     madeOn === null
       ? null
       : madeOn.doc !== docText
-        ? 'changed'
+        ? moving
+          ? null
+          : 'changed'
         : madeOn.underDiff && !underDiff
           ? 'diff'
           : null;
-
   return {
     /**
      * The markdown the committed selection was made on, to check the file
@@ -150,5 +212,11 @@ export function useCommentDrafts({
      */
     selectionStale:
       selection !== null && owner.selection === selection && owner.file !== surfaceFile,
+    /**
+     * The file changed under the committed selection, and whether it moves
+     * with its words is decided before this render paints. Not painted
+     * meanwhile: its offset is the old page's.
+     */
+    selectionMoving: moving,
   };
 }

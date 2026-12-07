@@ -1897,9 +1897,11 @@ The pieces:
   one draft at a time, and owns set aside, resume, post, discard and
   retargeting. Its `views` (one `DraftView` per draft of the active file:
   stale reason, editing, retargeting, `waitingForSave`) feed every surface.
-- `src/hooks/useCommentDrafts.ts`: records which markdown and view the
-  committed selection was made on (`selectionDoc`, `selectionStale`), which
-  the stale rule and the composer's own submit check read.
+- `src/hooks/useCommentDrafts.ts`: records which markdown, view and page
+  text the committed selection was made on (`selectionDoc`, `selectionStale`),
+  which the stale rule and the composer's own submit check read, and moves the
+  selection across an edit that left its words alone (`selectionMoving`,
+  `src/lib/selection-remap.ts`).
 - `src/components/DraftCard.tsx`: the card, used in the margin, the List
   density and the drawer. `src/hooks/usePaintedDrafts.ts`: the drafts the
   viewer paints.
@@ -2017,11 +2019,12 @@ fullscreen view's own form is not covered.
 made on (#196, #212). Each draft stores a fingerprint, `docHash`: a hash of
 `draftDocKey(cleanMarkdown, html)`, the file without its comment markers plus
 the page rendered from it (which also changes with render settings such as
-showing HTML comments). After any change, even one far from the selected
-words, the offset and context may point at other words or at a copy the reader
-never chose, and nothing on the page can prove which. An earlier version
-re-found the selection by its surrounding text and was dropped: an identical
-paragraph elsewhere passes for one that was deleted.
+showing HTML comments). After a change, the offset and context may point at
+other words or at a copy the reader never chose, and the words alone cannot
+prove which. An earlier version re-found the selection by its surrounding text
+and was dropped: an identical paragraph elsewhere passes for one that was
+deleted. A stored draft is judged by its fingerprint alone; the composer's
+live selection can move instead (below).
 
 - A draft whose fingerprint differs from the file's now is stale
   (`'changed'`). One made in the diff overlay is stale (`'diff'`) whenever the
@@ -2036,10 +2039,27 @@ draft is about`, with Cancel; Escape cancels too unless an overlay owns it).
   the composer opens on it with the text. Cancelling leaves it stale.
 - Comments being added, resolved or replied to change neither part of the key,
   so posting one draft never makes its siblings stale.
-- The composer applies the same rule to a selection with nothing stored yet:
-  an edit landing while the reader types makes it not postable (the inline
-  alert says "The file changed since you selected this text." or "This text
-  was selected in the diff view."), and the file going back makes it postable
+- The composer applies the same rule to its committed selection, typed draft
+  or not, with one difference: it can move with its words. `useCommentDrafts`
+  keeps the page's visible text from when the selection was made, and when the
+  file changes it diffs that against the page the viewer has just built, before
+  paint (`remapSelection`). The selection moves when no edit reached into its
+  words or touches either end of them; its context is then read again from the
+  new page. Where the words appear more than once on either page, the 40
+  characters of context on each side must also have come through unchanged,
+  since deleting one of two identical lines can be read as deleting either.
+  `App` measures the words' new place for the pill, `useSelection.moveSelection`
+  commits the moved selection with its lock, `useDraftSession.selectionMoved`
+  keeps the composer's draft bound to it (record, fingerprint, retarget
+  origin), and the form treats it as the same selection (`movedFrom`), keeping
+  its text and state. Nothing paints the selection, and its placeability does
+  not change, until the move is settled. Not moved, and so not postable: an
+  edit that reached the words, a page that cannot be read the way the
+  selection was (a Mermaid diagram still being drawn, `data-mermaid-pending`),
+  a selection across the diff overlay, edits on both sides of the words inside
+  one paragraph, or a diff too large to compute. There the inline alert says
+  "The file changed since you selected this text." (or "This text was
+  selected in the diff view."), and the file going back makes it postable
   again. Submit also checks the file's current source (`rawMarkdownRef`,
   through `draftDocKey`) against `selectionDoc`, since a file-watcher update
   can reach the source before the screen.

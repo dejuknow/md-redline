@@ -189,16 +189,17 @@ test.describe('An unsent comment draft', () => {
     await expect(draftMarks(page)).toHaveCount(0);
   });
 
-  test('is refused when the file changes after it came back', async ({ page }) => {
+  test('is posted on its words when the file changes elsewhere after it came back', async ({
+    page,
+  }) => {
     await openFixture(page);
-    const draft = 'Ready to post until the agent edited the file';
+    const draft = 'Still on its words after the agent edited another section';
     await startDraft(page, 'brute force attacks', draft);
     await roundTripThroughRawView(page);
     await expectDraftBack(page, 'brute force attacks', draft);
-    await expect(form(page).getByRole('button', { name: 'Comment' })).toBeEnabled();
 
-    // Even away from the selected words: after any change, nothing on the
-    // page proves which words the selection points at.
+    // An edit after the selected words, well clear of them: the selection
+    // stays where it is and nothing asks the reader to select again.
     const edited = TEST_DOC_BASELINE.replace('## Section Three', '## Section Three, revised');
     await expect(async () => {
       writeFileSync(FIXTURE_1, edited);
@@ -206,31 +207,68 @@ test.describe('An unsent comment draft', () => {
         timeout: 2000,
       });
     }).toPass({ timeout: 15_000 });
-    await expectNoPendingSelection(page);
+    await expect.poll(() => pendingSelectionText(page)).toBe('brute force attacks');
+    await expect(form(page).getByRole('alert')).toHaveCount(0);
 
-    await draftField(page).press(withMod('Enter'));
-    await expect(form(page).getByRole('alert')).toContainText(
-      'The file changed since you selected this text',
-      {
-        timeout: 5000,
-      },
-    );
-    await expect(draftField(page)).toHaveValue(draft);
-    await expect(form(page).getByRole('button', { name: 'Comment' })).toBeDisabled();
-    expect(readFileSync(FIXTURE_1, 'utf8')).toBe(edited);
+    await form(page).getByRole('button', { name: 'Comment' }).click();
+    await expect(draftField(page)).toBeHidden({ timeout: 5000 });
+    await expect
+      .poll(() => readFileSync(FIXTURE_1, 'utf8'), { timeout: 5000 })
+      .toMatch(/<!-- @comment\{[^\n]*Still on its words[^\n]*\} -->brute force attacks/);
+    expect(readFileSync(FIXTURE_1, 'utf8')).toContain('## Section Three, revised');
   });
 
-  // #212: a form that never left gets the same check as one handed back.
-  test('is refused when the file changes while the form stays open', async ({ page }) => {
+  // #212: a form that never left is judged like one handed back. An edit
+  // elsewhere moves its selection with the words instead of refusing it.
+  test('moves with its words when the file changes above it while the form stays open', async ({
+    page,
+  }) => {
     await openFixture(page);
-    const draft = 'Typed while the agent edited the file';
+    const draft = 'Typed while the agent rewrote the overview';
     await startDraft(page, 'brute force attacks', draft);
     await expect(form(page).getByRole('button', { name: 'Comment' })).toBeEnabled();
 
-    const edited = TEST_DOC_BASELINE.replace('## Section Three', '## Section Three, revised');
+    // Text added before the selection moves its words down the page.
+    const edited = TEST_DOC_BASELINE.replace(
+      'It contains multiple paragraphs',
+      'It was rewritten by an agent while the reader typed, and it contains multiple paragraphs',
+    );
     await expect(async () => {
       writeFileSync(FIXTURE_1, edited);
-      await expect(page.locator('.prose')).toContainText('Section Three, revised', {
+      await expect(page.locator('.prose')).toContainText('rewritten by an agent', {
+        timeout: 2000,
+      });
+    }).toPass({ timeout: 15_000 });
+
+    await expect.poll(() => pendingSelectionText(page)).toBe('brute force attacks');
+    await expect(form(page).getByRole('alert')).toHaveCount(0);
+    await expect(draftField(page)).toHaveValue(draft);
+    await expect(form(page).getByRole('button', { name: 'Comment' })).toBeEnabled();
+
+    await draftField(page).press(withMod('Enter'));
+    await expect(draftField(page)).toBeHidden({ timeout: 5000 });
+    await expect
+      .poll(() => readFileSync(FIXTURE_1, 'utf8'), { timeout: 5000 })
+      .toMatch(/<!-- @comment\{[^\n]*Typed while the agent[^\n]*\} -->brute force attacks/);
+    expect(readFileSync(FIXTURE_1, 'utf8')).toContain('rewritten by an agent');
+  });
+
+  test('is refused when an edit touches its words while the form stays open', async ({ page }) => {
+    await openFixture(page);
+    const draft = 'Typed while the agent edited this very sentence';
+    await startDraft(page, 'brute force attacks', draft);
+    await expect(form(page).getByRole('button', { name: 'Comment' })).toBeEnabled();
+
+    // The words survive, but the edit runs on from their last one: whether
+    // the selection still says what the reader meant is not for the page to
+    // decide.
+    const edited = TEST_DOC_BASELINE.replace(
+      'prevents brute force attacks.',
+      'prevents brute force attacks and abuse.',
+    );
+    await expect(async () => {
+      writeFileSync(FIXTURE_1, edited);
+      await expect(page.locator('.prose')).toContainText('attacks and abuse', {
         timeout: 2000,
       });
     }).toPass({ timeout: 15_000 });

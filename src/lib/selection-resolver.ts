@@ -48,6 +48,9 @@ function clampToContainer(range: Range, containerEl: HTMLElement): Range | null 
   return clamped.collapsed ? null : clamped;
 }
 
+/** How much of the page a selection reads on each side of its words, as context. */
+export const SELECTION_CONTEXT_LENGTH = 40;
+
 export function resolveSelection(containerEl: HTMLElement): SelectionInfo | null {
   const sel = window.getSelection();
   if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null;
@@ -84,8 +87,11 @@ export function resolveSelection(containerEl: HTMLElement): SelectionInfo | null
   const adjustedStart = selStart + leadingTrim;
   const selEnd = adjustedStart + text.length;
 
-  const contextBefore = fullText.slice(Math.max(0, adjustedStart - 40), adjustedStart);
-  const contextAfter = fullText.slice(selEnd, selEnd + 40);
+  const contextBefore = fullText.slice(
+    Math.max(0, adjustedStart - SELECTION_CONTEXT_LENGTH),
+    adjustedStart,
+  );
+  const contextAfter = fullText.slice(selEnd, selEnd + SELECTION_CONTEXT_LENGTH);
 
   const rect = range.getBoundingClientRect();
 

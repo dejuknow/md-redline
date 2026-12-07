@@ -85,6 +85,12 @@ interface Props {
    */
   failedReason?: 'changed' | 'diff';
   /**
+   * The selection `s` was put in place of, when an edit elsewhere in the file
+   * moved its words (useSelection's movedFrom). A moved selection is the same
+   * one: the form keeps its state and only follows it on the page.
+   */
+  movedFrom?: (s: SelectionInfo) => SelectionInfo | null;
+  /**
    * Escape with text worth keeping calls this instead of onCancel, so the
    * draft is set aside rather than thrown away. Without it Escape cancels.
    */
@@ -112,6 +118,24 @@ interface Props {
 
 const noop = () => {};
 
+/** What tells one selection from another for the form: its words and where they show. */
+function selectionKeyOf(s: SelectionInfo): string {
+  return `${s.text}:${s.rect.top}:${s.rect.left}`;
+}
+
+/** `s` is the selection keyed `prevKey`, carried across one or more edits. */
+function wasMovedFrom(
+  s: SelectionInfo,
+  prevKey: string,
+  movedFrom: ((s: SelectionInfo) => SelectionInfo | null) | undefined,
+): boolean {
+  if (!movedFrom) return false;
+  for (let at = movedFrom(s), hops = 0; at !== null && hops < 50; at = movedFrom(at), hops++) {
+    if (selectionKeyOf(at) === prevKey) return true;
+  }
+  return false;
+}
+
 const getDocScroller = () =>
   (document.querySelector('[data-doc-page]')?.parentElement as HTMLElement | null) ?? null;
 const getDocPage = () => document.querySelector<HTMLElement>('[data-doc-page]');
@@ -133,6 +157,7 @@ export function CommentForm({
   onCancel,
   onLock,
   onUnlock = noop,
+  movedFrom,
   initialDraft,
   onDraftChange,
   failedReason,
@@ -316,11 +341,20 @@ export function CommentForm({
   }, [isExpanded, text, onCancel]);
 
   // Reset expanded state when selection changes
-  const selectionKey = `${selection.text}:${selection.rect.top}:${selection.rect.left}`;
+  const selectionKey = selectionKeyOf(selection);
   const prevSelectionKeyRef = useRef(selectionKey);
   useEffect(() => {
     if (prevSelectionKeyRef.current !== selectionKey) {
+      const prevKey = prevSelectionKeyRef.current;
       prevSelectionKeyRef.current = selectionKey;
+      // The same words, moved by an edit elsewhere (more than once, when the
+      // markdown and the page land in separate renders): only where the form
+      // sits changes.
+      if (wasMovedFrom(selection, prevKey, movedFrom)) {
+        setLiveRect(null);
+        scrollBaselineRef.current = getDocScroller()?.scrollTop ?? null;
+        return;
+      }
       // A form that stays open over a typed draft keeps the draft.
       let keepsDraft = false;
       if (isExpanded && !placeable && !text.trim()) {
@@ -352,7 +386,9 @@ export function CommentForm({
       setFormSize(null);
     }
   }, [
+    selection,
     selectionKey,
+    movedFrom,
     settings.quickComment,
     settings.showTemplatesByDefault,
     placeable,

@@ -23,6 +23,8 @@ interface Props {
   /** The diff overlay is showing the file; defaults to false. */
   underDiff?: boolean;
   pendingSelection?: SelectionInfo | null;
+  readPageText?: () => string | null;
+  onSelectionMoved?: (from: SelectionInfo, to: SelectionInfo) => boolean;
 }
 
 /**
@@ -205,6 +207,152 @@ describe('useCommentDrafts', () => {
       h.rerender({ surfaceFile: '/a.md', selection: sel, docText: ORIGINAL, underDiff: false });
 
       expect(h.result.current.unplaceableReason).toBe('diff');
+    });
+  });
+
+  describe('when the file changes under a selection', () => {
+    const before = [
+      'An opening paragraph, long enough to hold forty characters of context.',
+      'The reader selected the target phrase in this sentence of the page.',
+      'A closing paragraph, long enough to hold forty characters of context.',
+    ].join('\n');
+    function selectionOn(page: string, text: string): SelectionInfo {
+      const offset = page.indexOf(text);
+      return {
+        text,
+        rect: new DOMRect(0, 0, 10, 10),
+        contextBefore: page.slice(Math.max(0, offset - 40), offset),
+        contextAfter: page.slice(offset + text.length, offset + text.length + 40),
+        offset,
+      };
+    }
+    /** The page the viewer shows, which a test swaps as the file changes. */
+    function pageReader(initial: string) {
+      const page = { text: initial };
+      return { page, read: () => page.text };
+    }
+
+    it('moves the selection with its words when the edit is elsewhere', () => {
+      const sel = selectionOn(before, 'target phrase');
+      const { page, read } = pageReader(before);
+      const onSelectionMoved = vi.fn<(from: SelectionInfo, to: SelectionInfo) => boolean>(
+        () => true,
+      );
+      const props = { surfaceFile: '/a.md', readPageText: read, onSelectionMoved };
+      const h = setup({ ...props, selection: sel, docText: 'v1' });
+
+      const after = before.replace('An opening paragraph', 'A much longer opening paragraph');
+      page.text = after;
+      h.rerender({ ...props, selection: sel, docText: 'v2' });
+
+      expect(onSelectionMoved).toHaveBeenCalledTimes(1);
+      const [from, to] = onSelectionMoved.mock.calls[0];
+      expect(from).toBe(sel);
+      expect(to).toMatchObject(selectionOn(after, 'target phrase'));
+      expect(to.rect).toBe(sel.rect);
+      // Never refused while it moves.
+      expect(h.result.current.unplaceableReason).toBeNull();
+      expect(h.result.current.selectionMoving).toBe(true);
+
+      // The caller commits it; it is then made on the page shown now.
+      h.rerender({ ...props, selection: to, docText: 'v2' });
+      expect(h.result.current.selectionMoving).toBe(false);
+      expect(h.result.current.selectionUnplaceable).toBe(false);
+      expect(h.result.current.selectionDoc).toBe('v2');
+    });
+
+    it('refuses the selection when the edit reaches its words', () => {
+      const sel = selectionOn(before, 'target phrase');
+      const { page, read } = pageReader(before);
+      const onSelectionMoved = vi.fn<(from: SelectionInfo, to: SelectionInfo) => boolean>(
+        () => true,
+      );
+      const props = { surfaceFile: '/a.md', readPageText: read, onSelectionMoved };
+      const h = setup({ ...props, selection: sel, docText: 'v1' });
+
+      page.text = before.replace('target phrase', 'other phrase');
+      h.rerender({ ...props, selection: sel, docText: 'v2' });
+
+      expect(onSelectionMoved).not.toHaveBeenCalled();
+      expect(h.result.current.unplaceableReason).toBe('changed');
+      expect(h.result.current.selectionMoving).toBe(false);
+
+      // The words coming back makes it placeable again, as before.
+      page.text = before;
+      h.rerender({ ...props, selection: sel, docText: 'v1' });
+      expect(h.result.current.unplaceableReason).toBeNull();
+    });
+
+    it('tries again on the next change after a refusal', () => {
+      const sel = selectionOn(before, 'target phrase');
+      const { page, read } = pageReader(before);
+      const onSelectionMoved = vi.fn<(from: SelectionInfo, to: SelectionInfo) => boolean>(
+        () => true,
+      );
+      const props = { surfaceFile: '/a.md', readPageText: read, onSelectionMoved };
+      const h = setup({ ...props, selection: sel, docText: 'v1' });
+
+      page.text = before.replace('target phrase', 'other phrase');
+      h.rerender({ ...props, selection: sel, docText: 'v2' });
+      expect(h.result.current.unplaceableReason).toBe('changed');
+
+      page.text = before.replace('A closing', 'One closing');
+      h.rerender({ ...props, selection: sel, docText: 'v3' });
+      expect(onSelectionMoved).toHaveBeenCalledTimes(1);
+    });
+
+    it('refuses the selection when the caller could not commit the move', () => {
+      const sel = selectionOn(before, 'target phrase');
+      const { page, read } = pageReader(before);
+      const onSelectionMoved = vi.fn<(from: SelectionInfo, to: SelectionInfo) => boolean>(
+        () => false,
+      );
+      const props = { surfaceFile: '/a.md', readPageText: read, onSelectionMoved };
+      const h = setup({ ...props, selection: sel, docText: 'v1' });
+
+      page.text = before.replace('A closing', 'One closing');
+      h.rerender({ ...props, selection: sel, docText: 'v2' });
+
+      expect(onSelectionMoved).toHaveBeenCalledTimes(1);
+      expect(h.result.current.unplaceableReason).toBe('changed');
+    });
+
+    it('refuses the selection when the changed page cannot be read', () => {
+      const sel = selectionOn(before, 'target phrase');
+      const page: { text: string | null } = { text: before };
+      const onSelectionMoved = vi.fn<(from: SelectionInfo, to: SelectionInfo) => boolean>(
+        () => true,
+      );
+      const props = { surfaceFile: '/a.md', readPageText: () => page.text, onSelectionMoved };
+      const h = setup({ ...props, selection: sel, docText: 'v1' });
+
+      // A diagram is still being drawn, say.
+      page.text = null;
+      h.rerender({ ...props, selection: sel, docText: 'v2' });
+
+      expect(onSelectionMoved).not.toHaveBeenCalled();
+      expect(h.result.current.unplaceableReason).toBe('changed');
+    });
+
+    it('refuses any change without a page to read', () => {
+      const sel = selectionOn(before, 'target phrase');
+      const h = setup({ surfaceFile: '/a.md', selection: sel, docText: 'v1' });
+      h.rerender({ surfaceFile: '/a.md', selection: sel, docText: 'v2' });
+      expect(h.result.current.unplaceableReason).toBe('changed');
+    });
+
+    it('does not move a selection across the diff view', () => {
+      const sel = selectionOn(before, 'target phrase');
+      const { page, read } = pageReader(before);
+      const onSelectionMoved = vi.fn<(from: SelectionInfo, to: SelectionInfo) => boolean>(
+        () => true,
+      );
+      const props = { surfaceFile: '/a.md', readPageText: read, onSelectionMoved, underDiff: true };
+      const h = setup({ ...props, selection: sel, docText: 'v1' });
+      page.text = before.replace('An opening', 'One opening');
+      h.rerender({ ...props, selection: sel, docText: 'v2' });
+      expect(onSelectionMoved).not.toHaveBeenCalled();
+      expect(h.result.current.unplaceableReason).toBe('changed');
     });
   });
 });
