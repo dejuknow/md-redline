@@ -238,6 +238,18 @@ describe('an edit keeps its comments', () => {
     expect(out.doc.toString()).toBe(`one\n\n${MARKER}fresh new words here`);
   });
 
+  it('draws a comment across list items over their numbers, and leaves its marker alone', () => {
+    const marker =
+      '<!-- @comment{"id":"c3","anchor":"one more\\nTwo items","text":"t","author":"A","timestamp":"2026-01-01T00:00:00.000Z"} -->';
+    const doc = `1. Step one more\n2. ${marker}Two items here`;
+    const span = commentAnchorRanges(doc).get('c3')!;
+    expect(span).toBeDefined();
+    expect(doc.slice(span.from, span.to)).toBe(`one more\n2. ${marker}Two items`);
+    const at = doc.lastIndexOf('items');
+    const out = state(doc).update({ changes: { from: at, insert: 'big ' } }).state;
+    expect(out.doc.toString()).toBe(`1. Step one more\n2. ${marker}Two big items here`);
+  });
+
   it('lets a host sync remove a comment', () => {
     const s = state().update({
       changes: { from: m.from - 1, to: m.to },

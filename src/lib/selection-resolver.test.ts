@@ -218,4 +218,20 @@ describe('resolveSelection', () => {
     expect(result!.offset).toBe(0);
     expect(result!.contextAfter).toBe('');
   });
+
+  it("leaves an ordered item's number out, as the rendered view's counter is", () => {
+    document.body.innerHTML =
+      '<div id="root"><div class="cm-content">' +
+      '<div class="cm-line"><span class="cm-md-num">1.</span>Step one</div>' +
+      '<div class="cm-line"><span class="cm-md-num">2.</span>Step two</div>' +
+      '</div></div>';
+    const container = document.getElementById('root')!;
+    const lines = container.querySelectorAll('.cm-line');
+    const range = document.createRange();
+    range.setStart(lines[0].lastChild!, 5);
+    range.setEnd(lines[1].lastChild!, 4);
+    mockSelection({ text: 'one\n2.Step', range });
+
+    expect(resolveSelection(container)!.text).toBe('one\nStep');
+  });
 });

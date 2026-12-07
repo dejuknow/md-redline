@@ -587,6 +587,32 @@ test('a cell holding a comment edits in place and the comment stays on its words
   ).toBeVisible();
 });
 
+test('a selection across numbered items comments without their numbers', async ({ page }) => {
+  await openFixture(page);
+  await pencil(page).click();
+  await jumpToHeading(page, 'Identity Linking Rules');
+  const first = editor(page).locator('.cm-line', { hasText: 'User submits credentials' });
+  const third = editor(page).locator('.cm-line', { hasText: 'On success, server issues' });
+  await first.scrollIntoViewIfNeeded();
+  const a = (await first.boundingBox())!;
+  const b = (await third.boundingBox())!;
+  await page.mouse.move(a.x + a.width * 0.6, a.y + 12);
+  await page.mouse.down();
+  await page.mouse.move(b.x + b.width * 0.5, b.y + 12, { steps: 8 });
+  await page.mouse.up();
+  // The numbers are source text drawn where the reading view puts its
+  // counters; read into the anchor they matched neither view.
+  await page.getByTestId('pending-selection-commit').click();
+  await page.getByPlaceholder('Add your comment...').fill('Across the steps');
+  await page.locator('[data-comment-form]').getByRole('button', { name: 'Comment' }).click();
+  await expect
+    .poll(() => readFileSync(FIXTURE, 'utf-8'))
+    .toMatch(/"anchor":"[^"]*request\)\\nServer validates[^"]*\\nOn success[^"]*"/);
+  await expect(
+    editor(page).locator('mark[data-comment-ids]', { hasText: 'Server validates' }),
+  ).toBeVisible();
+});
+
 test('typing over a cell holding a comment keeps the comment', async ({ page }) => {
   await openFixture(page);
   await pencil(page).click();

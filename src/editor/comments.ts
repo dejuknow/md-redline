@@ -7,7 +7,7 @@ import {
   type Extension,
 } from '@codemirror/state';
 import { Decoration, type DecorationSet, EditorView } from '@codemirror/view';
-import { createCommentMarkerRegex, parseComments } from '../lib/comment-parser';
+import { createCommentMarkerRegex, findAnchorSpans, parseComments } from '../lib/comment-parser';
 import { externalSync } from './sync';
 import { displayAnchor } from '../types';
 
@@ -55,20 +55,35 @@ export function commentAnchorRanges(text: string): Map<string, Span> {
   return locateAnchors(text).anchors;
 }
 
-function locateAnchors(text: string): { anchors: Map<string, Span>; recovered: Set<string> } {
+function locateAnchors(text: string): { anchors: Map<string, Span>; frozen: Set<string> } {
   const { comments, cleanMarkdown, cleanToRawOffset } = parseComments(text);
   const out = new Map<string, Span>();
-  const recovered = new Set<string>();
+  const frozen = new Set<string>();
   for (const c of comments) {
-    if (c.recoveredAnchor) recovered.add(c.id);
+    if (c.recoveredAnchor) frozen.add(c.id);
     const anchor = displayAnchor(c);
-    const at = locateAnchor(cleanMarkdown, anchor, c.cleanOffset ?? 0);
-    if (at == null) continue;
-    const from = cleanToRawOffset(at);
-    const to = cleanToRawOffset(at + anchor.length);
+    const hint = c.cleanOffset ?? 0;
+    let span: { start: number; end: number } | null = null;
+    const at = locateAnchor(cleanMarkdown, anchor, hint);
+    if (at != null) span = { start: at, end: at + anchor.length };
+    else {
+      // An anchor across list items or quote lines is stored as the reader
+      // saw it, without the syntax between its lines; find it line by line.
+      // Its text is not the source's, so anchorSync must not rewrite it.
+      const spans = findAnchorSpans(cleanMarkdown, anchor);
+      if (spans.length > 0) {
+        span = spans.reduce((a, b) =>
+          Math.abs(b.start - hint) < Math.abs(a.start - hint) ? b : a,
+        );
+        frozen.add(c.id);
+      }
+    }
+    if (!span) continue;
+    const from = cleanToRawOffset(span.start);
+    const to = cleanToRawOffset(span.end);
     if (to > from) out.set(c.id, { from, to });
   }
-  return { anchors: out, recovered };
+  return { anchors: out, frozen };
 }
 
 /** Clean-markdown offset for a raw position: the raw offset minus every
@@ -90,9 +105,11 @@ export function anchorRange(text: string, id: string): Span | null {
 interface Layer {
   markers: Span[];
   anchors: Map<string, Span>;
-  /** Comments drawn on the text recovery found for them. Their stored
-   *  anchor is the original one until the reader keeps the new text. */
-  recovered: Set<string>;
+  /** Comments whose stored anchor is not their source text: drawn on the
+   *  text recovery found for them (the stored anchor stays the original
+   *  until the reader keeps the new text), or across lines with list or
+   *  quote syntax between them. anchorSync leaves their markers alone. */
+  frozen: Set<string>;
   markerDecos: DecorationSet;
   anchorDecos: DecorationSet;
 }
@@ -121,14 +138,14 @@ function buildAnchorDecos(
 function build(state: EditorState, prev?: Layer, docChanged = true): Layer {
   let markers: Span[];
   let anchors: Map<string, Span>;
-  let recovered: Set<string>;
+  let frozen: Set<string>;
   let markerDecos: DecorationSet;
   // A facet-only rebuild (active/sent id changed) only needs anchorDecos
   // below, so the whole-document toString() and its two scans are skipped.
   if (docChanged || !prev) {
     const text = state.doc.toString();
     markers = markerRanges(text);
-    ({ anchors, recovered } = locateAnchors(text));
+    ({ anchors, frozen } = locateAnchors(text));
     // A marker that owns its whole line (the parser's placement for a bullet
     // or a fence) would otherwise draw as an empty line the rendered view
     // never shows; the line class lets the stylesheet collapse it.
@@ -143,13 +160,13 @@ function build(state: EditorState, prev?: Layer, docChanged = true): Layer {
   } else {
     markers = prev.markers;
     anchors = prev.anchors;
-    recovered = prev.recovered;
+    frozen = prev.frozen;
     markerDecos = prev.markerDecos;
   }
   return {
     markers,
     anchors,
-    recovered,
+    frozen,
     markerDecos,
     anchorDecos: buildAnchorDecos(
       anchors,
@@ -269,8 +286,9 @@ const anchorSync = EditorState.transactionFilter.of((tr) => {
   const touched: Array<[string, Span]> = [];
   for (const [id, span] of layer.anchors) {
     // An edit to recovered text leaves the stored anchor alone, so the card
-    // still says what the comment was on and still offers to keep the new text.
-    if (layer.recovered.has(id)) continue;
+    // still says what the comment was on and still offers to keep the new
+    // text; one across list items keeps the text the reader selected.
+    if (layer.frozen.has(id)) continue;
     let hit = false;
     tr.changes.iterChangedRanges((fromA, toA) => {
       if (fromA <= span.to && toA >= span.from) hit = true;

@@ -9,14 +9,16 @@ const HIDDEN_TEXT_ANCESTOR_TAGS = new Set([
   'METADATA',
 ]);
 
-/** The live editor's margin marks: source text drawn outside the line. */
-export const EDITOR_MARGIN_MARK_SELECTOR = '.cm-md-mark-margin, .cm-md-bullet-source';
+/** The live editor's margin marks: source text drawn outside the line,
+ *  including an ordered item's number, which sits where the rendered view
+ *  draws its counter. */
+export const EDITOR_MARGIN_MARK_SELECTOR = '.cm-md-mark-margin, .cm-md-bullet-source, .cm-md-num';
 
 function isHiddenTextContainer(el: Element): boolean {
   // SVG tag names keep their case (`desc`, `defs`), HTML ones are upper case.
   if (HIDDEN_TEXT_ANCESTOR_TAGS.has(el.tagName.toUpperCase())) return true;
   // The editor's margin marks (a heading's hashes, a quote's chevron, a
-  // bullet's dash) are the document's own text drawn out of the line's
+  // bullet's dash, an ordered item's number) are the document's own text drawn out of the line's
   // flow; the rendered view never shows them, so neither does the
   // visible text a selection is resolved against.
   return el.matches(EDITOR_MARGIN_MARK_SELECTOR);

@@ -1973,6 +1973,24 @@ function findSegments(
   return firstStart === -1 ? null : { start: firstStart, end: lastEnd };
 }
 
+/**
+ * The spans in `cleanMarkdown` that an anchor running across lines covers:
+ * each line of the anchor found in order, with whatever syntax the source
+ * has between them (a list item's `2. `, a quote's `> `). Empty when the
+ * anchor is one line or is not there.
+ */
+export function findAnchorSpans(
+  cleanMarkdown: string,
+  anchor: string,
+): { start: number; end: number }[] {
+  const segments = anchor
+    .split(/[\n\t]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (segments.length < 2) return [];
+  return findAllSegments(cleanMarkdown, segments);
+}
+
 /** Find ALL occurrences of ordered segments in text. */
 function findAllSegments(text: string, segments: string[]): { start: number; end: number }[] {
   const results: { start: number; end: number }[] = [];
