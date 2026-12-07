@@ -42,6 +42,12 @@ describe('richMarkdown', () => {
     expect(v.contentDOM.textContent).toContain('# not a heading');
     v.destroy();
   });
+  it('decorates the document after frontmatter', () => {
+    const v = make('---\ntitle: x\nowner: y\n---\n\n# Title\n\ntext');
+    expect(v.contentDOM.querySelector('.cm-md-h1')?.textContent).toBe('Title');
+    expect(v.contentDOM.textContent).toContain('owner: y');
+    v.destroy();
+  });
   it('classes frontmatter lines', () => {
     const doc = (str: string) => Text.of(str.split('\n'));
     expect(frontmatterLines(doc('---\na: 1\n---\n# H'))).toEqual({ from: 1, to: 3 });

@@ -277,7 +277,10 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
         const node = n.node;
         const name = n.name;
 
-        if (fmRange && n.from >= fmRange.from && n.from < fmRange.to) return false;
+        // Skip what lies inside the frontmatter, but still walk a node that
+        // only starts there (the Document itself), or nothing after the
+        // frontmatter would be decorated.
+        if (fmRange && n.from >= fmRange.from && n.to <= fmRange.to) return false;
         if (inReplaced(n.from)) return false;
 
         if (name === 'Table') {
