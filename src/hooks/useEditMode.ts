@@ -3,6 +3,20 @@ import type { TabState } from './useTabs';
 
 const SAVE_DEBOUNCE_MS = 300;
 
+/**
+ * `text` with the line endings `like` uses. CodeMirror keeps every line
+ * break as \n, so without this one edit to a file written with \r\n (a
+ * Windows editor, git's autocrlf) rewrites every line ending in it. Mixed
+ * files go with the majority.
+ */
+export function matchLineEndings(text: string, like: string): string {
+  const crlf = like.match(/\r\n/g)?.length ?? 0;
+  if (crlf === 0) return text;
+  const lf = (like.match(/\n/g)?.length ?? 0) - crlf;
+  if (crlf < lf) return text;
+  return text.replace(/\r?\n/g, '\r\n');
+}
+
 interface Args {
   activeFilePath: string | null;
   updateTab: (path: string, updates: Partial<TabState>) => void;
@@ -58,8 +72,9 @@ export function useEditMode({ activeFilePath, updateTab, saveFileAt, rawMarkdown
   }, []);
 
   const handleEditorChange = useCallback(
-    (next: string) => {
+    (edited: string) => {
       if (!activeFilePath) return;
+      const next = matchLineEndings(edited, rawMarkdownRef.current);
       rawMarkdownRef.current = next;
       // Only the keystroke that opens a fresh debounce window marks the tab
       // dirty here; flush() marks it again once the save lands, but that is

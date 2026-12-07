@@ -143,6 +143,20 @@ test('typing saves byte-exactly', async ({ page }) => {
     .toBe(EDIT_MODE_DOC_BASELINE.replace('## Overview', '## Overview (edited)'));
 });
 
+test('typing in a file written with \\r\\n keeps its line endings', async ({ page }) => {
+  const crlf = EDIT_MODE_DOC_BASELINE.replace(/\n/g, '\r\n');
+  writeFileSync(FIXTURE, crlf);
+  await openFixture(page);
+  await pencil(page).click();
+  const line = editor(page).locator('.cm-line', { hasText: 'Overview' }).first();
+  await line.click();
+  await page.keyboard.press('End');
+  await page.keyboard.type(' (edited)');
+  await expect
+    .poll(() => readFileSync(FIXTURE, 'utf-8'))
+    .toBe(crlf.replace('## Overview', '## Overview (edited)'));
+});
+
 test('a comment added in edit mode lands on disk with an aligned card', async ({ page }) => {
   await openFixture(page);
   await pencil(page).click();

@@ -2,7 +2,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
-import { useEditMode } from './useEditMode';
+import { matchLineEndings, useEditMode } from './useEditMode';
 
 describe('useEditMode', () => {
   beforeEach(() => vi.useFakeTimers());
@@ -100,5 +100,32 @@ describe('useEditMode', () => {
     act(() => vi.advanceTimersByTime(300));
     expect(updateTab).not.toHaveBeenCalled();
     expect(saveFileAt).not.toHaveBeenCalled();
+  });
+});
+
+describe('matchLineEndings', () => {
+  it('gives an edit back the \\r\\n line endings its file was written with', () => {
+    expect(matchLineEndings('a\nb\n', 'x\r\ny\r\n')).toBe('a\r\nb\r\n');
+  });
+  it('leaves an \\n file alone', () => {
+    expect(matchLineEndings('a\nb', 'x\ny')).toBe('a\nb');
+  });
+  it('goes with the majority in a mixed file', () => {
+    expect(matchLineEndings('a\nb', 'x\r\ny\nz\n')).toBe('a\nb');
+    expect(matchLineEndings('a\nb', 'x\r\ny\r\nz\n')).toBe('a\r\nb');
+  });
+  it('saves an edit to a \\r\\n file with its line endings', () => {
+    vi.useFakeTimers();
+    const updateTab = vi.fn();
+    const saveFileAt = vi.fn();
+    const rawMarkdownRef = { current: '# T\r\n\r\nBody\r\n' };
+    const hook = renderHook(() =>
+      useEditMode({ activeFilePath: '/doc.md', updateTab, saveFileAt, rawMarkdownRef }),
+    );
+    act(() => hook.result.current.handleEditorChange('# T\n\nBody!\n'));
+    act(() => vi.advanceTimersByTime(300));
+    expect(saveFileAt).toHaveBeenCalledWith('/doc.md', '# T\r\n\r\nBody!\r\n');
+    expect(rawMarkdownRef.current).toBe('# T\r\n\r\nBody!\r\n');
+    vi.useRealTimers();
   });
 });

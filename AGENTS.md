@@ -4209,7 +4209,10 @@ flushed early on toggle-off, on switching tabs, and when
 the App unmounts or the page unloads (the editor unmounting on its own, e.g.
 the remount-per-tab in `App.tsx`, leaves the 300ms timer to fire on its own
 schedule), so a reload or a tab switch never loses the last stretch of
-typing. External changes (a comment inserted while editing,
+typing. CodeMirror keeps every line break as `\n`, so each change is given
+back the line endings the file was written with (`matchLineEndings`; a mixed
+file goes with the majority) before it is saved, or one edit to a `\r\n`
+file would rewrite every line ending in it. External changes (a comment inserted while editing,
 an agent rewrite landing on disk) apply as the smallest single-range replace
 that turns the buffer into the new text (`sync.ts`), tagged to bypass the
 marker filter and excluded from undo history, so the cursor stays put and
