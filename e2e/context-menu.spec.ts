@@ -6,6 +6,14 @@ import { fileURLToPath } from 'url';
 import { TEST_DOC_2_BASELINE, TEST_DOC_BASELINE } from './helpers/fixture-baselines';
 import { clearPersistedPreferences, resetTestAppState } from './helpers/test-state';
 import { withMod } from './helpers/shortcuts';
+import {
+  clickPendingSelection,
+  dispatchContextMenuOnPendingSelection,
+  expectNoPendingSelection,
+  expectPendingSelection,
+  pendingSelectionPoint,
+  pendingSelectionTexts,
+} from './helpers/pending-selection';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const FIXTURE_1 = resolve(__dirname, 'fixtures/test-doc.md');
@@ -67,14 +75,12 @@ async function selectText(page: Page, text: string) {
 }
 
 /**
- * Select `text` and right-click the mark the viewer paints over it, which is
- * what a reader's right-click actually lands on. Returns the open menu.
+ * Select `text` and right-click the selection the viewer paints over it, which
+ * is what a reader's right-click actually lands on. Returns the open menu.
  */
 async function openSelectionMenu(page: Page, text: string) {
   await selectText(page, text);
-  const highlight = page.locator('mark.selection-highlight').first();
-  await expect(highlight).toBeVisible({ timeout: 5000 });
-  await highlight.click({ button: 'right' });
+  await clickPendingSelection(page, { button: 'right' });
   return page.locator('.context-menu-enter');
 }
 
@@ -180,7 +186,7 @@ test.describe('Context menu on a text selection', () => {
     // The painted mark is the evidence here: the pill is deliberately hidden
     // while the menu is up (see the one-surface test below), so its absence
     // would prove nothing either way.
-    await expect(page.locator('mark.selection-highlight').first()).toBeVisible();
+    await expectPendingSelection(page);
   });
 
   test('Comment in the selection menu opens the composer on that selection', async ({ page }) => {
@@ -225,6 +231,8 @@ test.describe('Context menu on a text selection', () => {
       });
     });
 
+    // The mark form the viewer falls back to where the browser has no Custom
+    // Highlight API, which every reader of the selection still accepts.
     await page.locator('mark.selection-highlight').last().click({ button: 'right' });
 
     await expect(page.locator('.context-menu-enter')).toHaveCount(0);
@@ -236,14 +244,14 @@ test.describe('Context menu on a text selection', () => {
   test('right-clicking away from the selection clears it, as any click does', async ({ page }) => {
     await openFixture(page);
     await selectText(page, 'valid credentials');
-    await expect(page.locator('mark.selection-highlight').first()).toBeVisible({ timeout: 5000 });
+    await expectPendingSelection(page);
 
     // Sparing every secondary button everywhere would leave this selection
     // committed while its pill floats over unrelated text, and the next menu
     // would build on it instead of on what the reader just pointed at.
     await page.locator('.prose h1').first().click({ button: 'right' });
 
-    await expect(page.locator('mark.selection-highlight')).toHaveCount(0);
+    await expectNoPendingSelection(page);
     await expect(page.locator('[data-comment-form]')).toHaveCount(0);
   });
 
@@ -256,12 +264,12 @@ test.describe('Context menu on a text selection', () => {
       });
     });
     await selectText(page, 'valid credentials');
-    await expect(page.locator('mark.selection-highlight').first()).toBeVisible({ timeout: 5000 });
+    await expectPendingSelection(page);
 
-    await page
-      .locator('mark.selection-highlight')
-      .first()
-      .click({ button: 'right', modifiers: ['Shift'] });
+    const point = await pendingSelectionPoint(page);
+    await page.keyboard.down('Shift');
+    await page.mouse.click(point.x, point.y, { button: 'right' });
+    await page.keyboard.up('Shift');
 
     await expect(page.locator('.context-menu-enter')).toHaveCount(0);
     expect(
@@ -280,7 +288,7 @@ test.describe('Context menu on a text selection', () => {
     await menu.getByText('Comment', { exact: true }).click();
 
     await expect(page.getByPlaceholder('Add your comment...')).toBeVisible({ timeout: 5000 });
-    await expect(page.locator('mark.selection-highlight').first()).toBeVisible();
+    await expectPendingSelection(page);
 
     // And the next selection still works: a lock taken on a cleared selection
     // is never released, so everything after it is silently ignored.
@@ -300,7 +308,7 @@ test.describe('Context menu on a text selection', () => {
     await expect(page.locator('[data-comment-form]')).toBeVisible({ timeout: 5000 });
 
     const menu = page.locator('.context-menu-enter');
-    await page.locator('mark.selection-highlight').first().click({ button: 'right' });
+    await clickPendingSelection(page, { button: 'right' });
 
     // One surface at a time: both carry Comment and the same templates, and the
     // submenu opens straight over the pill's own template row.
@@ -327,7 +335,7 @@ test.describe('Context menu on a text selection', () => {
     await draft.fill('half a thought');
 
     const menu = page.locator('.context-menu-enter');
-    await page.locator('mark.selection-highlight').first().click({ button: 'right' });
+    await clickPendingSelection(page, { button: 'right' });
     await expect(menu).toBeVisible();
     await expect(page.locator('[data-comment-form]')).toBeHidden();
 
@@ -378,24 +386,20 @@ test.describe('Context menu on a text selection', () => {
     test.skip(process.platform !== 'darwin', 'ctrl+click is the secondary click on macOS only');
     await openFixture(page);
     await selectText(page, 'valid credentials');
-    const mark = page.locator('mark.selection-highlight').first();
-    await expect(mark).toBeVisible({ timeout: 5000 });
+    await expectPendingSelection(page);
     // The first line box, not the bounding box: when the selection wraps, the
     // bounding box's center lands on the paragraph between the two lines, and
     // a click off the selection correctly opens no selection menu.
-    const box = await mark.evaluate((el) => {
-      const r = el.getClientRects()[0];
-      return { x: r.left, y: r.top, width: r.width, height: r.height };
-    });
+    const point = await pendingSelectionPoint(page);
 
     // macOS sends contextmenu with button 0 and ctrlKey set, so a guard that
     // tests the button alone misses the platform's own secondary click.
     await page.keyboard.down('Control');
-    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.click(point.x, point.y);
     await page.keyboard.up('Control');
 
     await expect(page.locator('.context-menu-enter')).toBeVisible();
-    await expect(page.locator('mark.selection-highlight').first()).toBeVisible();
+    await expectPendingSelection(page);
   });
 
   test('a multi-line draft keeps its size and caret through the menu', async ({
@@ -417,10 +421,7 @@ test.describe('Context menu on a text selection', () => {
     // Dispatched rather than clicked: a draft this tall grows the composer over
     // its own anchor, so a real click cannot reach the mark and the test would
     // be measuring layout rather than the hide-and-restore it exists for.
-    await page
-      .locator('mark.selection-highlight')
-      .first()
-      .dispatchEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 });
+    await dispatchContextMenuOnPendingSelection(page);
     await expect(menu).toBeVisible();
     await menu.getByText('Copy', { exact: true }).click();
     await expect(menu).toHaveCount(0);
@@ -457,7 +458,7 @@ test.describe('Context menu on a text selection', () => {
     await grantClipboard(context, browserName);
     await openFixture(page);
     await selectText(page, 'valid credentials');
-    await expect(page.locator('mark.selection-highlight').first()).toBeVisible({ timeout: 5000 });
+    await expectPendingSelection(page);
     await page.keyboard.press(withMod('Shift+m')); // lock it
     await page.waitForTimeout(200);
 
@@ -493,9 +494,7 @@ test.describe('Context menu on a text selection', () => {
     // The precondition this test exists for: the committed selection is still
     // the first passage. Without asserting it, a range that had been committed
     // would make this test pass for no reason.
-    expect(await page.locator('mark.selection-highlight').first().textContent()).toContain(
-      'valid credentials',
-    );
+    expect((await pendingSelectionTexts(page))[0]).toContain('valid credentials');
 
     await page.mouse.click(box.x + box.w / 2, box.y, { button: 'right' });
     await page.waitForTimeout(300);
@@ -549,11 +548,11 @@ test.describe('Context menu on a text selection', () => {
     await page.mouse.move(geom.x + 150, releaseY, { steps: 12 });
     await page.mouse.up();
 
-    await expect(page.locator('mark.selection-highlight').first()).toBeVisible({ timeout: 5000 });
+    await expectPendingSelection(page);
     await expect(page.locator('[data-comment-form]')).toBeVisible();
 
     const menu = page.locator('.context-menu-enter');
-    await page.locator('mark.selection-highlight').first().click({ button: 'right' });
+    await clickPendingSelection(page, { button: 'right' });
     await expect(menu).toBeVisible();
   });
 
@@ -578,7 +577,7 @@ test.describe('Context menu on a text selection', () => {
       document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
     });
     const menu = page.locator('.context-menu-enter');
-    await page.locator('mark.selection-highlight').first().click({ button: 'right' });
+    await clickPendingSelection(page, { button: 'right' });
     await menu.getByText('Copy as Markdown', { exact: true }).click();
 
     await expect
@@ -728,11 +727,11 @@ test.describe('Context menu over a stale selection (#87)', () => {
   test('no menu of ours opens over search that is already open', async ({ page }) => {
     await openFixture(page);
     await selectText(page, 'valid credentials');
-    await expect(page.locator('mark.selection-highlight').first()).toBeVisible({ timeout: 5000 });
+    await expectPendingSelection(page);
     await page.keyboard.press(withMod('f'));
     await expect(page.getByPlaceholder('Find...')).toBeVisible();
 
-    await page.locator('mark.selection-highlight').first().click({ button: 'right' });
+    await clickPendingSelection(page, { button: 'right' });
 
     await expect(page.locator('.context-menu-enter')).toHaveCount(0);
   });

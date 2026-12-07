@@ -5,7 +5,7 @@ import { BLOCK_LABEL, BlockPickerMenu } from './BlockPickerMenu';
 import { useAutoResize } from '../hooks/useAutoResize';
 import { useSettings } from '../contexts/SettingsContext';
 import { getPrimaryModifierLabel } from '../lib/platform';
-import { SELECTION_MARK_SELECTOR } from '../lib/selection-mark';
+import { isOnPendingSelection } from '../lib/selection-mark';
 import { isMeaningfulDraftText } from '../lib/comment-drafts';
 import { getAuthorColor } from '../hooks/useAuthor';
 
@@ -87,6 +87,12 @@ interface Props {
    */
   failedReason?: 'changed' | 'diff';
   /**
+   * The selection `s` was put in place of, when an edit elsewhere in the file
+   * moved its words (useSelection's movedFrom). A moved selection is the same
+   * one: the form keeps its state and only follows it on the page.
+   */
+  movedFrom?: (s: SelectionInfo) => SelectionInfo | null;
+  /**
    * Escape with text worth keeping calls this instead of onCancel, so the
    * draft is set aside rather than thrown away. Without it Escape cancels.
    */
@@ -126,6 +132,24 @@ export interface EditTools {
 
 const noop = () => {};
 
+/** What tells one selection from another for the form: its words and where they show. */
+function selectionKeyOf(s: SelectionInfo): string {
+  return `${s.text}:${s.rect.top}:${s.rect.left}`;
+}
+
+/** `s` is the selection keyed `prevKey`, carried across one or more edits. */
+function wasMovedFrom(
+  s: SelectionInfo,
+  prevKey: string,
+  movedFrom: ((s: SelectionInfo) => SelectionInfo | null) | undefined,
+): boolean {
+  if (!movedFrom) return false;
+  for (let at = movedFrom(s), hops = 0; at !== null && hops < 50; at = movedFrom(at), hops++) {
+    if (selectionKeyOf(at) === prevKey) return true;
+  }
+  return false;
+}
+
 const getDocScroller = () =>
   (document.querySelector('[data-doc-page]')?.parentElement as HTMLElement | null) ?? null;
 const getDocPage = () => document.querySelector<HTMLElement>('[data-doc-page]');
@@ -148,6 +172,7 @@ export function CommentForm({
   onLock,
   editTools,
   onUnlock = noop,
+  movedFrom,
   initialDraft,
   onDraftChange,
   failedReason,
@@ -306,11 +331,12 @@ export function CommentForm({
       if (!formRef.current || formRef.current.contains(target) || text.trim()) return;
       // A press on the text you selected is engagement, not dismissal: it is
       // how the viewer's context menu is opened, and cancelling here would
-      // clear the selection that menu acts on. Tested by target rather than by
-      // button, because a touch long-press opens the same menu and its
-      // compatibility mousedown reports button 0, indistinguishable from a
-      // left-click. Presses anywhere else still dismiss, whatever the button.
-      if (target?.closest?.(SELECTION_MARK_SELECTOR)) return;
+      // clear the selection that menu acts on. Tested by where the press
+      // lands rather than by button, because a touch long-press opens the same
+      // menu and its compatibility mousedown reports button 0,
+      // indistinguishable from a left-click. Presses anywhere else still
+      // dismiss, whatever the button.
+      if (isOnPendingSelection(e)) return;
       // Nor is a press inside a surface that exists to keep the selection
       // alive. The viewer's context menu carries this attribute and its items
       // act on the selection, so cancelling here would clear the selection out
@@ -335,11 +361,23 @@ export function CommentForm({
   }, [showBlockMenu]);
 
   // Reset expanded state when selection changes
-  const selectionKey = `${selection.text}:${selection.rect.top}:${selection.rect.left}`;
+  const selectionKey = selectionKeyOf(selection);
+  // The shortcut or the menu's Comment asked for the form on this selection
+  // (the auto-expand effect below opens it).
+  const wantsAutoExpand = !!autoExpand && !isPending && placeable;
   const prevSelectionKeyRef = useRef(selectionKey);
   useEffect(() => {
     if (prevSelectionKeyRef.current !== selectionKey) {
+      const prevKey = prevSelectionKeyRef.current;
       prevSelectionKeyRef.current = selectionKey;
+      // The same words, moved by an edit elsewhere (more than once, when the
+      // markdown and the page land in separate renders): only where the form
+      // sits changes.
+      if (wasMovedFrom(selection, prevKey, movedFrom)) {
+        setLiveRect(null);
+        scrollBaselineRef.current = getDocScroller()?.scrollTop ?? null;
+        return;
+      }
       // A form that stays open over a typed draft keeps the draft.
       let keepsDraft = false;
       if (isExpanded && !placeable && !text.trim()) {
@@ -350,7 +388,7 @@ export function CommentForm({
         setIsExpanded(false);
         onUnlock();
       } else if (!settings.quickComment) {
-        setIsExpanded(false);
+        if (!wantsAutoExpand) setIsExpanded(false);
       } else if (!isExpanded && !isPending && placeable) {
         // The pill on a selection the file could not place is never locked,
         // so the next drag lands here. Quick comment opens it as on mount.
@@ -372,13 +410,16 @@ export function CommentForm({
       setFormSize(null);
     }
   }, [
+    selection,
     selectionKey,
+    movedFrom,
     settings.quickComment,
     settings.showTemplatesByDefault,
     placeable,
     isExpanded,
     isPending,
     text,
+    wantsAutoExpand,
     onLock,
     onUnlock,
   ]);
@@ -386,11 +427,16 @@ export function CommentForm({
   // Auto-expand when triggered by keyboard shortcut or the context menu.
   // Guarded on isPending for the same reason as the quick-comment effect
   // above: onLock commits, and a pending selection must stay collapsed and
-  // adjustable until the user says otherwise. Declared after the
-  // selection-change effect so it runs after it: the menu's Comment can adopt
-  // a new selection in the same render that asks for the form, and the
-  // selection change collapsing the form must not have the last word.
-  useEffect(() => {
+  // adjustable until the user says otherwise.
+  //
+  // A layout effect, so the form opens in the same commit as the key press and
+  // takes focus before the next key arrives. From a passive effect the expand
+  // could land a render later, and keys typed right after Cmd+Enter went to
+  // the page and were lost. It runs before the selection-change effect above
+  // (a passive one) whatever the order they are declared in, so that effect
+  // leaves the form open when this one asked for it: the menu's Comment can
+  // adopt a new selection in the same render that asks for the form.
+  useLayoutEffect(() => {
     if (autoExpand && !isExpanded && !isPending && placeable) {
       onLock();
       setIsExpanded(true);

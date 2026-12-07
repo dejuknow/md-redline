@@ -5,6 +5,7 @@ import { fileURLToPath } from 'url';
 import { addComment, selectText } from './helpers/comments';
 import { grantClipboard } from './helpers/clipboard';
 import { resetTestAppState } from './helpers/test-state';
+import { pendingSelectionText } from './helpers/pending-selection';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const TEMP_FIXTURE_DIR = resolve(__dirname, '..', 'node_modules', '.md-redline-e2e');
@@ -94,7 +95,7 @@ test('copying keeps the reader’s selection and its comment pill', async ({ pag
   await expect.poll(() => clipboard(page)).toBe('npm install\nnpm run dev -- --port 4000');
 
   await expect(page.locator('[data-comment-form]')).toBeVisible();
-  await expect(page.locator('mark.selection-highlight')).toContainText('dependencies');
+  await expect.poll(() => pendingSelectionText(page)).toContain('dependencies');
 });
 
 test('a drag through code that ends where the button was still opens the composer', async ({

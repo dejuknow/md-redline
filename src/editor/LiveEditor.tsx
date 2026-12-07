@@ -70,7 +70,7 @@ import type { DiffLine } from '../lib/diff';
 import { externalSync, minimalReplace } from './sync';
 import { liveEditorTheme } from './theme';
 import { extractHeadings, activeHeadingAt, type EditorHeading } from './headings';
-import { SELECTION_MARK_CLASS } from '../lib/selection-mark';
+import { SELECTION_MARK_CLASS, isWebKitEngine } from '../lib/selection-mark';
 import type { MermaidResult } from '../hooks/useMermaidRenderer';
 import { parseComments } from '../lib/comment-parser';
 import { pageHeightOf, type ScrollAnchor } from '../lib/scroll-anchor';
@@ -615,10 +615,7 @@ interface DocViewLike {
  * numbers sit a space further from their text than in Chromium; the
  * stylesheet widens the editor's drawn numbers to match there.
  */
-const IS_WEBKIT =
-  typeof navigator !== 'undefined' &&
-  /AppleWebKit/.test(navigator.userAgent) &&
-  !/Chrome\/|Chromium\/|Edg\//.test(navigator.userAgent);
+const IS_WEBKIT = isWebKitEngine();
 
 /**
  * The whole document as one CodeMirror 6 editor drawn as rendered prose. The

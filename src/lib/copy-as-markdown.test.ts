@@ -6,6 +6,7 @@ import {
   rangeFromPaintedSelection,
   resolveSelectionMarkdown,
 } from './copy-as-markdown';
+import { clearPendingSelection, setPendingSelection } from './selection-mark';
 
 beforeEach(() => {
   document.body.innerHTML = '';
@@ -165,7 +166,42 @@ describe('resolveSelectionMarkdown', () => {
   });
 });
 
+describe('resolveSelectionMarkdown with blank formatting', () => {
+  it('copies whitespace-only emphasis as the whitespace, not as delimiters', () => {
+    const container = mount('<p>foo <em> </em>bar baz.</p>');
+    const p = container.querySelector('p')!;
+    const range = document.createRange();
+    range.setStart(p.firstChild!, 0);
+    range.setEnd(p.lastChild!, 3); // through "bar"
+
+    const result = resolveSelectionMarkdown(range, container, 'foo * *bar baz.\n');
+    expect(result!.markdown).toBe('foo bar');
+  });
+});
+
 describe('rangeFromPaintedSelection', () => {
+  it('spans the painted highlight ranges, first to last', () => {
+    const container = mount('<p>The migration runs here now.</p><p>Second block.</p>');
+    const [first, second] = Array.from(
+      container.querySelectorAll('p'),
+      (p) => p.firstChild as Text,
+    );
+    const a = document.createRange();
+    a.setStart(first, 4);
+    a.setEnd(first, first.data.length);
+    const b = document.createRange();
+    b.setStart(second, 0);
+    b.setEnd(second, 6);
+    setPendingSelection(container, [a, b]);
+    try {
+      expect(rangeFromPaintedSelection(container)!.toString()).toBe(
+        'migration runs here now.Second',
+      );
+    } finally {
+      clearPendingSelection(container);
+    }
+  });
+
   it('spans from the first painted mark to the last', () => {
     const container = mount(
       '<p data-src-start="0" data-src-end="52">The <mark class="selection-highlight">migration</mark> runs ' +

@@ -6,6 +6,11 @@ import { fileURLToPath } from 'url';
 import { EMPHASIS_DOC_BASELINE } from './helpers/fixture-baselines';
 import { resetTestAppState } from './helpers/test-state';
 import { withMod } from './helpers/shortcuts';
+import {
+  dispatchContextMenuOnPendingSelection,
+  expectNoPendingSelection,
+  expectPendingSelection,
+} from './helpers/pending-selection';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const FIXTURE = resolve(__dirname, 'fixtures/emphasis-doc.md');
@@ -38,16 +43,13 @@ async function selectBlock(page: Page, selector: string) {
     selection.addRange(range);
     document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
   }, selector);
-  await expect(page.locator('mark.selection-highlight').first()).toBeVisible({ timeout: 5000 });
+  await expectPendingSelection(page);
 }
 
 async function copyAsMarkdown(page: Page) {
   // Dispatched rather than clicked: with a composer open the pill can cover its
   // own anchor, and this test is about what lands on the clipboard.
-  await page
-    .locator('mark.selection-highlight')
-    .first()
-    .dispatchEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 });
+  await dispatchContextMenuOnPendingSelection(page);
   await page
     .locator('.context-menu-enter')
     .getByText('Copy as Markdown', { exact: true })
@@ -108,7 +110,7 @@ test.describe('Copy as Markdown', () => {
         selection.addRange(range);
       }, pointerType);
       await expect(page.getByTestId('pending-selection-commit')).toBeVisible({ timeout: 5000 });
-      await expect(page.locator('mark.selection-highlight')).toHaveCount(0);
+      await expectNoPendingSelection(page);
 
       await page
         .locator('.prose ul li')
@@ -174,7 +176,7 @@ test.describe('Copy selection as markdown from the palette', () => {
         selection.addRange(range);
       }, pointerType);
       await expect(page.getByTestId('pending-selection-commit')).toBeVisible({ timeout: 5000 });
-      await expect(page.locator('mark.selection-highlight')).toHaveCount(0);
+      await expectNoPendingSelection(page);
 
       await copyFromPalette(page);
 

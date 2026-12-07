@@ -18,6 +18,7 @@ import { useDraftDiscardUndo } from './hooks/useDraftDiscardUndo';
 import { DraftSaveNotice } from './components/DraftSaveNotice';
 import { sameDraftRailViews } from './lib/draft-rail-views';
 import { smoothScrollTo } from './lib/smooth-scroll';
+import { composerAnchorViewportTop } from './lib/anchor-measure';
 import { usePaintedDrafts } from './hooks/usePaintedDrafts';
 import { countUnpostedDrafts, hashDocKey, isDraftId } from './lib/comment-drafts';
 import { useCardDrafts } from './hooks/useCardDrafts';
@@ -55,6 +56,8 @@ import {
 } from './lib/decisions';
 import {
   MarkdownViewer,
+  MERMAID_PENDING_ATTR,
+  rangesForText,
   type MarkdownViewerHandle,
   type ViewerContextMenuInfo,
 } from './components/MarkdownViewer';
@@ -190,7 +193,9 @@ import { useMarginLayout, type ComposerSlotRequest } from './hooks/useMarginLayo
 import { LinkDestinationBubble } from './components/LinkDestinationBubble';
 import { CodeCopyButton } from './components/CodeCopyButton';
 import { DensityStrip } from './components/DensityStrip';
+import { DiffStrip } from './components/DiffStrip';
 import { useCommentTicks } from './hooks/useCommentTicks';
+import { useDiffMarks } from './hooks/useDiffMarks';
 import { SectionBreadcrumb } from './components/SectionBreadcrumb';
 import { headingChain } from './lib/heading-chain';
 import { usePageGeometry } from './hooks/usePageGeometry';
@@ -1670,6 +1675,10 @@ export default function App() {
   // Filled in from the draft session once it exists, further down: a new
   // selection over an open composer keeps its text as a draft and takes over.
   const replaceLockedRef = useRef<((next: SelectionInfo) => boolean) | null>(null);
+  // Set once the draft session exists, below; called from a layout effect.
+  const selectionMovedRef = useRef<(from: SelectionInfo, to: SelectionInfo) => boolean>(
+    () => false,
+  );
   // Likewise: a plain click away from an open composer sets its draft aside.
   const clickAwayLockedRef = useRef<((event: MouseEvent) => void) | null>(null);
   const {
@@ -1681,6 +1690,8 @@ export default function App() {
     lockSelection,
     unlockSelection,
     adoptSelection,
+    moveSelection,
+    movedFrom,
     widenedFrom,
   } = useSelection(proseRef as RefObject<HTMLElement | null>, escapeOwnedElsewhereRef, {
     replaceLocked: replaceLockedRef,
@@ -2498,6 +2509,19 @@ export default function App() {
     highlightPaintTick,
     measureEditorAnchors,
     pageRef as RefObject<HTMLElement | null>,
+  );
+  // In diff mode the strip shows the changes instead of the comments.
+  const diffMarks = useDiffMarks(
+    containerRef,
+    diffEnabled && currentSnapshot != null ? viewMode : null,
+    diffLines,
+  );
+  const handleDiffMarkJump = useCallback(
+    (index: number) => {
+      if (viewMode === 'raw') rawViewRef.current?.diffGoTo(index);
+      else renderedDiffRef.current?.goTo(index);
+    },
+    [viewMode],
   );
 
   // Toast when an agent rewrite (or any edit) orphans comments. Debounce so
@@ -3448,9 +3472,11 @@ export default function App() {
   // to do. A file still on its first load is not on screen yet.
   //
   // A selection is placeable only on the markdown it was made on (comments
-  // aside, which leave the text alone). If the file changed meanwhile,
-  // nothing on the page can prove which words the selection now points at,
-  // so the form says so and the reader selects again.
+  // aside, which leave the text alone). If the file changed meanwhile, the
+  // selection moves with its words when the edit left them and their context
+  // alone (handleSelectionMoved, below); otherwise nothing on the page can
+  // prove which words it now points at, so the form says so and the reader
+  // selects again.
   // Built once per document, not on every render: both halves are the size
   // of the document.
   const draftDocText = useMemo(() => draftDocKey(cleanMarkdown, html), [cleanMarkdown, html]);
@@ -3461,12 +3487,20 @@ export default function App() {
     selectionUnplaceable,
     unplaceableReason,
     selectionStale,
+    selectionMoving,
   } = useCommentDrafts({
     surfaceFile: composerSurfaceReady ? activeFilePath : null,
     selection,
     pendingSelection,
     docText: draftDocText,
     underDiff: renderedDiffVisible,
+    // Not while a diagram is still being drawn: its text changes when it lands.
+    readPageText: () => {
+      const container = proseRef.current;
+      if (!container || container.querySelector(`[${MERMAID_PENDING_ATTR}]`)) return null;
+      return getVisibleTextContent(container);
+    },
+    onSelectionMoved: (from, to) => selectionMovedRef.current(from, to),
     clearSelection,
   });
 
@@ -3581,6 +3615,28 @@ export default function App() {
     onDiscard: offerDraftUndo,
   });
   replaceLockedRef.current = draftSession.replaceLocked;
+  // An edit elsewhere in the file moved the committed selection. Runs before
+  // paint, after the viewer has built the changed page, so the pill is placed
+  // by where the words are now.
+  selectionMovedRef.current = (from, to) => {
+    const container = proseRef.current;
+    const ranges = container ? rangesForText(container, to.text, to.offset, undefined, true) : null;
+    let rect = to.rect;
+    if (ranges && ranges.length > 0) {
+      const span = document.createRange();
+      span.setStart(ranges[0].startContainer, ranges[0].startOffset);
+      const last = ranges[ranges.length - 1];
+      span.setEnd(last.endContainer, last.endOffset);
+      rect = span.getBoundingClientRect();
+    }
+    const next: SelectionInfo = { ...to, rect };
+    // The page kept the words, but the source must still place them (an
+    // HTML comment hidden inside them, say): otherwise refused at once.
+    if (!canPlaceRenderedSelection(cleanMarkdown, next)) return false;
+    if (!moveSelection(from, next)) return false;
+    draftSession.selectionMoved(from, next, draftDocText);
+    return true;
+  };
   // Delete all, from any of its entry points: the file's drafts go with its
   // comments, and so does the open comment box.
   const sessionDiscardAll = draftSession.discardAll;
@@ -3683,15 +3739,11 @@ export default function App() {
     };
   }, [commentSelection]);
   // The page-relative top the box's passage is at now: the selection's first
-  // mark, else the resumed draft's mark, else the stored selection rect moved
-  // by how far the page has scrolled since it was taken.
+  // painted line, else the resumed draft's mark, else the stored selection
+  // rect moved by how far the page has scrolled since it was taken.
   const composerAnchorNowRef = useRef<(pageRect: DOMRect) => number | null>(() => null);
   composerAnchorNowRef.current = (pageRect) => {
-    let top: number | null = null;
-    for (const el of pageRef.current?.querySelectorAll('[data-composer-anchor]') ?? []) {
-      const t = el.getBoundingClientRect().top;
-      if (top === null || t < top) top = t;
-    }
+    const top = pageRef.current ? composerAnchorViewportTop(pageRef.current) : null;
     if (top !== null) return toPageTop(top, pageRect);
     const editing = draftSession.editingId;
     const draftRect = editing !== null ? viewerRef.current?.getDraftRect(editing) : null;
@@ -3830,7 +3882,10 @@ export default function App() {
   // somewhere else, and "re-anchor to selection" would move a comment there.
   // Nor another file's, for the one commit that switches files before the
   // selection is cleared.
-  const paintedSelection = selectionUnplaceable || selectionStale ? null : selection;
+  // Nor one an edit is moving: its offset is the old page's until it is
+  // committed where its words are now, before paint.
+  const paintedSelection =
+    selectionUnplaceable || selectionStale || selectionMoving ? null : selection;
   const mermaidRendererEnabled = mermaidFullscreen.isOpen || renderedViewerActive;
   const mermaidSvgMap = useMermaidRenderer(
     cleanMarkdown,
@@ -5283,11 +5338,20 @@ export default function App() {
   // Whether the file can place a comment on the selection, checked when it is
   // captured (pending or committed) and again whenever the file changes. The
   // pill says so up front, and every way into the form is closed for it.
+  // Unchanged while an edit is moving the selection: whether it moved is
+  // settled before paint, and the form reads the outcome as one change.
   const selectionPlaceable = useMemo(
     () =>
       !commentSelection ||
+      selectionMoving ||
       (!selectionUnplaceable && canPlaceRenderedSelection(cleanMarkdown, commentSelection)),
-    [cleanMarkdown, commentSelection, canPlaceRenderedSelection, selectionUnplaceable],
+    [
+      cleanMarkdown,
+      commentSelection,
+      canPlaceRenderedSelection,
+      selectionUnplaceable,
+      selectionMoving,
+    ],
   );
   // For the keyboard shortcuts, which read refs rather than re-subscribing.
   // The form gave way on its own; the keyboard's request to open it is spent,
@@ -7140,6 +7204,7 @@ export default function App() {
                               diffLines={diffLines}
                               oldCleanToRawLine={oldCleanToRawLine}
                               newCleanToRawLine={newCleanToRawLine}
+                              overlay={<DiffStrip marks={diffMarks} onJump={handleDiffMarkJump} />}
                             />
                           ) : (
                             <div className="relative flex-1 min-h-0">
@@ -7402,6 +7467,7 @@ export default function App() {
                                 </div>
                               </div>
                               <DensityStrip ticks={commentTicks} onJump={handleDensityJump} />
+                              <DiffStrip marks={diffMarks} onJump={handleDiffMarkJump} />
                               <LinkDestinationBubble containerRef={proseRef} homeDir={homeDir} />
                               <CodeCopyButton containerRef={proseRef} />
                             </div>
@@ -7488,6 +7554,7 @@ export default function App() {
                   clipRect={composerClipRect}
                   authorName={author}
                   failedReason={unplaceableReason ?? undefined}
+                  movedFrom={movedFrom}
                   placeable={selectionPlaceable}
                   hidden={viewerCtxMenu.isOpen}
                   overlayOpen={activeModal !== null || drawerOpen}

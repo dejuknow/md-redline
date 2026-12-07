@@ -7,6 +7,7 @@ import { withMod } from './helpers/shortcuts';
 import { TEST_DOC_BASELINE } from './helpers/fixture-baselines';
 import { resetTestAppState } from './helpers/test-state';
 import { switchView } from './helpers/strip';
+import { expectPendingSelection } from './helpers/pending-selection';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const TEMP_FIXTURE_ROOT = resolve(__dirname, '..', 'node_modules', '.md-redline-e2e');
@@ -659,7 +660,7 @@ async function paintSelection(page: Page, text: string) {
     selection.addRange(range);
     document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
   }, text);
-  await expect(page.locator('mark.selection-highlight').first()).toBeVisible({ timeout: 5000 });
+  await expectPendingSelection(page);
 }
 
 test.describe('Menus, Escape and copy', () => {
@@ -693,7 +694,6 @@ test.describe('Menus, Escape and copy', () => {
       await expect(banner).toBeVisible({ timeout: 12_000 });
       await page.locator('.prose').waitFor({ timeout: 10_000 });
       await paintSelection(page, 'authentication system');
-      const painted = page.locator('mark.selection-highlight');
 
       // Opened from the keyboard: a press outside the document drops the
       // selection by design, which is not what this pins.
@@ -702,14 +702,14 @@ test.describe('Menus, Escape and copy', () => {
       await expect(page.getByRole('menu')).toBeVisible();
       await page.keyboard.press('Escape');
       await expect(page.getByRole('menu')).toHaveCount(0);
-      await expect(painted.first()).toBeVisible();
+      await expectPendingSelection(page);
 
       await banner.getByRole('button', { name: 'More review actions' }).focus();
       await page.keyboard.press('Enter');
       await expect(page.getByRole('menu', { name: 'More review actions' })).toBeVisible();
       await page.keyboard.press('Escape');
       await expect(page.getByRole('menu')).toHaveCount(0);
-      await expect(painted.first()).toBeVisible();
+      await expectPendingSelection(page);
     } finally {
       await abortSession(request, baseURL!, sessionId);
     }

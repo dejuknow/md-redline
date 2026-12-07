@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { flushSync } from 'react-dom';
 import { resolveSelection } from '../lib/selection-resolver';
-import { SELECTION_MARK_SELECTOR } from '../lib/selection-mark';
+import { isOnPendingSelection } from '../lib/selection-mark';
 import { isSecondaryClick } from '../lib/platform';
 import type { SelectionInfo } from '../types';
 
@@ -120,6 +120,8 @@ export function useSelection(
   // widened. A draft bound to the word a double-click committed follows its
   // triple-click to the line instead of reading it as a new selection.
   const widenedRef = useRef(new WeakMap<SelectionInfo, SelectionInfo>());
+  // Each selection moveSelection committed, mapped to the one it replaced.
+  const movedRef = useRef(new WeakMap<SelectionInfo, SelectionInfo>());
 
   // `selection` and `pendingSelection` are mutually exclusive by construction.
   // These two functions are the ONLY writers, and each clears the other, which
@@ -164,6 +166,12 @@ export function useSelection(
     [commitSelection],
   );
 
+  /** The selection `info` was put in place of by moveSelection, if any. */
+  const movedFrom = useCallback(
+    (info: SelectionInfo): SelectionInfo | null => movedRef.current.get(info) ?? null,
+    [],
+  );
+
   /** The selection `info` widened, when the next press of its multi-click committed it. */
   const widenedFrom = useCallback(
     (info: SelectionInfo): SelectionInfo | null => widenedRef.current.get(info) ?? null,
@@ -195,6 +203,21 @@ export function useSelection(
     commitPendingSelection();
     lockedRef.current = true;
   }, [commitPendingSelection]);
+
+  /**
+   * Put `to` in place of the committed selection `from`: the same words, which
+   * an edit elsewhere in the file moved. Nothing else changes: the lock
+   * carries over, and no gesture is superseded. Does nothing, and says so,
+   * when `from` is no longer the committed selection. Writes the committed slot
+   * alone, never the pending one, so the two writers' exclusion above holds.
+   */
+  const moveSelection = useCallback((from: SelectionInfo, to: SelectionInfo): boolean => {
+    if (committedRef.current !== from) return false;
+    movedRef.current.set(to, from);
+    committedRef.current = to;
+    setSelection(to);
+    return true;
+  }, []);
 
   /**
    * Release the lock and leave the selection where it is. For a composer that
@@ -293,16 +316,17 @@ export function useSelection(
       // A secondary press ON the selection is spared, and only there. That
       // gesture opens the viewer's context menu, whose items act on the
       // selection, and resolveSelection below would return null for it: the
-      // viewer has painted the selection as a mark, which collapses the native
-      // range. So this handler would destroy the selection the menu was opened
-      // on. It also decouples that from event ordering, since Windows fires
-      // contextmenu after mouseup rather than before it.
+      // viewer paints the committed selection itself, after a rebuild that
+      // collapses the native range. So this handler would destroy the
+      // selection the menu was opened on. It also decouples that from event
+      // ordering, since Windows fires contextmenu after mouseup rather than
+      // before it.
       //
       // Anywhere else a secondary press clears like any other click. Sparing
       // it everywhere leaves a stale selection committed with its pill floating
       // over unrelated text, and the next menu builds on that stale selection
       // rather than on what the reader pointed at.
-      if (isSecondaryClick(e) && (e.target as HTMLElement)?.closest?.(SELECTION_MARK_SELECTOR)) {
+      if (isSecondaryClick(e) && isOnPendingSelection(e)) {
         return;
       }
       // A secondary press with a live native range under it keeps that range:
@@ -351,7 +375,7 @@ export function useSelection(
           !isSecondaryClick(e) &&
           !pointerInPreserved &&
           window.getSelection()?.isCollapsed !== false;
-        if (replacing && plainClick && !(e.target as Element)?.closest?.(SELECTION_MARK_SELECTOR)) {
+        if (replacing && plainClick && !isOnPendingSelection(e)) {
           clickAwayLockedRef?.current?.(e);
         }
         return;
@@ -618,6 +642,8 @@ export function useSelection(
     lockSelection,
     unlockSelection,
     adoptSelection,
+    moveSelection,
+    movedFrom,
     commitPendingSelection,
     widenedFrom,
   };

@@ -16,6 +16,7 @@ import { grantClipboard } from './helpers/clipboard';
 import { openCommentOptions, setRailDensity } from './helpers/strip';
 import { withMod } from './helpers/shortcuts';
 import { persistedDraftsFile, resetTestAppState } from './helpers/test-state';
+import { pendingSelectionText, pendingSelectionTexts } from './helpers/pending-selection';
 
 /**
  * Several unsent comment drafts per file: set aside on a new selection or
@@ -176,7 +177,7 @@ test.describe('Multiple comment drafts', () => {
 
     await expect(draftCard(page, 'First thought, from a drag')).toBeVisible();
     await expect(draftMarks(page)).toHaveText(['valid credentials']);
-    await expect(page.locator('mark.selection-highlight')).toHaveText('end-to-end testing');
+    await expect.poll(() => pendingSelectionText(page)).toBe('end-to-end testing');
     await expandComposer(page);
     await expect(draftField(page)).toHaveValue('');
     await draftField(page).fill('Second thought, before a double-click');
@@ -185,7 +186,7 @@ test.describe('Multiple comment drafts', () => {
     const word = await textEnds(page, 'hashed');
     await page.mouse.dblclick(word.middle.x, word.middle.y);
     await expect(draftCard(page, 'Second thought, before a double-click')).toBeVisible();
-    await expect(page.locator('mark.selection-highlight')).toHaveText('hashed');
+    await expect.poll(() => pendingSelectionText(page)).toBe('hashed');
     await expandComposer(page);
     await expect(draftField(page)).toHaveValue('');
     await draftField(page).fill('Third thought, before a triple-click');
@@ -194,9 +195,9 @@ test.describe('Multiple comment drafts', () => {
     const para = await textEnds(page, 'Failed login attempts');
     await page.mouse.click(para.middle.x, para.middle.y, { clickCount: 3 });
     await expect(draftCard(page, 'Third thought, before a triple-click')).toBeVisible();
-    await expect(page.locator('mark.selection-highlight').first()).toContainText(
-      'Rate limiting prevents',
-    );
+    await expect
+      .poll(async () => (await pendingSelectionTexts(page))[0] ?? '')
+      .toContain('Rate limiting prevents');
     await expect(draftMarks(page)).toHaveText([
       'end-to-end testing',
       'valid credentials',

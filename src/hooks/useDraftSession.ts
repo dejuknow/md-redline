@@ -65,6 +65,12 @@ export interface DraftSession {
   onComposerChange(formKey: number, d: CommentDraft): void;
   /** For useSelection: keeps the composer's draft and lets the new selection in. */
   replaceLocked(next: SelectionInfo): boolean;
+  /**
+   * An edit elsewhere moved the committed selection `from` to `to`, on the
+   * markdown `doc` (useCommentDrafts). Call once `to` is committed, before
+   * the render that shows it.
+   */
+  selectionMoved(from: SelectionInfo, to: SelectionInfo, doc: string): void;
   /** The composer's onSetAside (Escape with typed text). */
   setAside(): void;
   /** The composer's onCancel: keeps a draft with text, deletes one emptied. */
@@ -679,6 +685,31 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
       if (next !== null && retargetIdRef.current === null) resumeRemembered(next);
     };
 
+    /**
+     * An edit elsewhere in the file moved the committed selection `from`: the
+     * same words, now at `to`, on the markdown `doc`. The composer's draft stays
+     * on it, its record taking the new place and fingerprint, and retargeting
+     * does not read the move as the reader's new passage.
+     */
+    const selectionMoved = (from: SelectionInfo, to: SelectionInfo, doc: string) => {
+      if (retargetFromRef.current === from) retargetFromRef.current = to;
+      if (composerRef.current?.selection === from) {
+        composerRef.current = { ...composerRef.current, selection: to };
+      }
+      if (boundRef.current !== from) return;
+      boundRef.current = to;
+      const { store } = pRef.current;
+      const id = editingIdRef.current;
+      const rec = id ? store.get(id) : undefined;
+      if (!rec) return;
+      // Not quiet: the draft list reads each draft's fingerprint for whether
+      // the file still holds its passage.
+      store.upsert(
+        { ...fields(rec), selection: toDraftSelection(to), docHash: hashDocKey(doc) },
+        { immediate: true },
+      );
+    };
+
     /** The committed selection went by some way this hook was not told of. */
     const selectionGone = () => {
       if (editingIdRef.current === null) return;
@@ -723,6 +754,7 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
       resumePending,
       takeRetarget,
       followWidened,
+      selectionMoved,
       surfaceChanged,
       selectionGone,
       reconcile,
@@ -820,6 +852,7 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
     initialDraft,
     onComposerChange: actions.onComposerChange,
     replaceLocked: actions.replaceLocked,
+    selectionMoved: actions.selectionMoved,
     setAside: actions.setAside,
     cancelEmpty: actions.cancelEmpty,
     resume: actions.resume,
