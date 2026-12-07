@@ -1817,10 +1817,13 @@ body {
 /* The h1's line height is text-2xl's own unitless ratio, as in the rendered
    view: 1.3333... of 24px is 31.99999px, which WebKit rounds down to 31 and
    Chromium up to 32. A length (2rem) was a pixel taller than the rendered
-   view in WebKit. Its margin hashes take a length instead (below). */
+   view in WebKit. Its margin hashes take a length instead (below). The h2
+   and h3 take text-xl's and text-lg's ratios for the same reason: at 110%
+   page zoom in Chrome, 1.75rem rounds to a layout unit more than the ratio
+   does, and the lines below drift until one lands a pixel lower. */
 .mdr-live-editor .cm-md-h1 { font-size: 1.5rem; font-weight: 700; line-height: calc(2 / 1.5); padding-top: 0; padding-bottom: 0; letter-spacing: -0.025em; }
-.mdr-live-editor .cm-md-h2 { font-size: 1.25rem; font-weight: 600; line-height: 1.75rem; padding-top: calc(2rem - 1.25 * var(--mdr-prose)); padding-bottom: 0; letter-spacing: -0.025em; }
-.mdr-live-editor .cm-md-h3 { font-size: 1.125rem; font-weight: 500; line-height: 1.75rem; padding-top: calc(1.8rem - 1.25 * var(--mdr-prose)); padding-bottom: 0; letter-spacing: -0.025em; }
+.mdr-live-editor .cm-md-h2 { font-size: 1.25rem; font-weight: 600; line-height: calc(1.75 / 1.25); padding-top: calc(2rem - 1.25 * var(--mdr-prose)); padding-bottom: 0; letter-spacing: -0.025em; }
+.mdr-live-editor .cm-md-h3 { font-size: 1.125rem; font-weight: 500; line-height: calc(1.75 / 1.125); padding-top: calc(1.8rem - 1.25 * var(--mdr-prose)); padding-bottom: 0; letter-spacing: -0.025em; }
 /* line-height as a length, not the scroller's unitless 1.625, on purpose:
    the margin mark inherits it. A unitless value would re-resolve against the
    mark's smaller font and float the hashes above the text (h1 to h3 already
@@ -1891,7 +1894,7 @@ body {
   color: var(--tw-prose-quotes);
 }
 /* Wrapped list items hang under their text, not under the bullet. */
-.mdr-live-editor .cm-md-li { padding: 0.25em 0 0.25em 2em; text-indent: -2em; }
+.mdr-live-editor .cm-md-li { padding: 0.5em 0 0 2em; text-indent: -2em; }
 .mdr-live-editor .cm-md-bullet {
   display: inline-block;
   width: 2em;
@@ -1940,17 +1943,17 @@ body {
 .mdr-live-editor .cm-md-mark-n5 { letter-spacing: -0.05em; }
 .mdr-live-editor .cm-md-mark-n6 { letter-spacing: -0.14em; }
 .mdr-live-editor .cm-md-mark-quote { left: 0.45em; }
-/* A real list marker rather than a drawn circle: Blink then paints the same
-   pixel-snapped disc, from the same font metrics, as the rendered li's
-   ::marker. An inside marker sits at the pseudo-element's content edge, so
-   the margin places it where the rendered outside marker lands. Measured, not
-   derived: with the bundled Inter, 0.5875em puts the disc on the rendered
-   one's pixel at every prose size (the old 0.5556em fell 1px short at large). */
+/* A real list marker rather than a drawn circle, and an outside one, as the
+   rendered li's: the browser then places and paints it the same way, with
+   the same rounding at every page zoom. The rendered marker hangs off the
+   li's border edge, 0.375em (its padding) left of the text, so the
+   pseudo-element starts there. An inside marker nudged by a measured margin
+   matched at 100% only, and fell up to 3 device pixels left at 150%. */
 .mdr-live-editor .cm-md-bullet::before {
   content: '';
   display: list-item;
-  list-style: disc inside;
-  margin-left: 0.5875em;
+  list-style: disc outside;
+  margin-left: 1.625em;
 }
 /* The rendered view's task checkbox is a disabled native input on the
    baseline with no margin (the source's own space follows it); same here. */
@@ -2173,18 +2176,21 @@ body {
    margin. Declared after cm-md-blank so it wins at equal specificity. */
 .mdr-live-editor .cm-md-gap-table { --mdr-gap: 1.5rem; }
 .mdr-live-editor .cm-md-h3-flush { padding-top: 0; }
-/* List items keep the plugin's 1.75 line height and 0.5em between items; the
-   first and last item drop the outer half so the list's gap to its
-   neighbours stays one blank line. */
+/* List items keep the plugin's 1.75 line height and 0.5em between items,
+   all of it above the item (the rendered items' margins collapse into one
+   0.5em): split into two halves, each rounds on its own at page zooms like
+   110%, and every item came out a layout unit short. The first item drops
+   it, so the list's gap to its neighbours stays one blank line. */
 .mdr-live-editor .cm-md-li { line-height: 1.75; }
 .mdr-live-editor .cm-md-li-first { padding-top: 0; }
 /* A list right after a paragraph line with no blank line between: the gap
    the blank line would have drawn (the rendered paragraph's margin). */
 .mdr-live-editor .cm-md-li-first.cm-md-li-after-text { padding-top: var(--mdr-gap, 1.25em); }
 .mdr-live-editor .cm-md-li-last { padding-bottom: 0; }
-/* A nested list carries 0.75em margins inside its parent item. */
-.mdr-live-editor .cm-md-li-nest-in { padding-top: 0.5em; }
-.mdr-live-editor .cm-md-li-nest-out { padding-bottom: 0.5em; }
+/* A nested list carries 0.75em margins inside its parent item: above its
+   first item, and above the parent-level item after it. */
+.mdr-live-editor .cm-md-li-nest-in,
+.mdr-live-editor .cm-md-li-after-nest { padding-top: 0.75em; }
 .mdr-live-editor .cm-md-li .cm-md-bullet { text-indent: 0; }
 .mdr-live-editor .cm-md-frontmatter {
   font-family: var(--font-mono);

@@ -1,6 +1,14 @@
-import { test, expect, type BrowserContext, type Locator, type Page } from '@playwright/test';
-import { readFileSync, writeFileSync } from 'fs';
-import { resolve, dirname } from 'path';
+import {
+  chromium,
+  test,
+  expect,
+  type BrowserContext,
+  type Locator,
+  type Page,
+} from '@playwright/test';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join, resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { addComment, selectText } from './helpers/comments';
 import { EDIT_MODE_DOC_BASELINE } from './helpers/fixture-baselines';
@@ -1285,4 +1293,85 @@ test('undo after a save selects the restored text without refusing a comment', a
   // And the restored text takes a comment.
   await page.locator('[data-comment-form]').getByRole('button', { name: 'Comment' }).click();
   await expect(page.getByPlaceholder('Add your comment...')).toBeVisible();
+});
+
+test('the switch moves nothing at Chrome page zoom', async ({ browserName }) => {
+  // Page zoom rounds every length to a layout unit at the zoomed size, so
+  // two layouts that agree at 100% can drift apart by a layout unit a line
+  // until a line lands a pixel off, and a list marker placed by a measured
+  // margin lands pixels away from the rendered one. Neither an emulated
+  // scale factor nor CSS zoom rounds this way: only Chrome's own page zoom,
+  // set here per host in a throwaway profile. Skipped without Chrome.
+  test.skip(browserName !== 'chromium', 'page zoom is a Chrome setting');
+  const baseURL = test.info().project.use.baseURL!;
+  for (const zoom of [1.1, 1.25]) {
+    const dir = mkdtempSync(join(tmpdir(), 'mdr-zoom-'));
+    mkdirSync(join(dir, 'Default'));
+    writeFileSync(
+      join(dir, 'Default', 'Preferences'),
+      JSON.stringify({
+        partition: {
+          per_host_zoom_levels: {
+            x: { [new URL(baseURL).hostname]: { zoom_level: Math.log(zoom) / Math.log(1.2) } },
+          },
+        },
+      }),
+    );
+    let context: BrowserContext;
+    try {
+      context = await chromium.launchPersistentContext(dir, {
+        channel: 'chrome',
+        viewport: { width: 1400, height: 1000 },
+      });
+    } catch {
+      rmSync(dir, { recursive: true, force: true });
+      test.skip(true, 'Chrome is not installed');
+      return;
+    }
+    try {
+      const page = context.pages()[0] ?? (await context.newPage());
+      await page.goto(`${baseURL}/?file=${FIXTURE}`);
+      await expect(page.getByRole('heading', { name: /Product Specification/ })).toBeVisible({
+        timeout: 10_000,
+      });
+      expect(await page.evaluate(() => devicePixelRatio)).toBeCloseTo(zoom, 2);
+      await page.mouse.move(2, 2);
+      await page.waitForTimeout(500);
+      // The bullet column beside the first list, in device pixels.
+      const clip = await page.evaluate(() => {
+        const li = document.querySelector('[data-doc-page] li')!;
+        li.scrollIntoView({ block: 'center' });
+        const r = li.getBoundingClientRect();
+        const z = devicePixelRatio;
+        return {
+          x: Math.round((r.left - 28) * z),
+          y: Math.round(r.top * z),
+          width: Math.round(24 * z),
+          height: Math.round(150 * z),
+        };
+      });
+      await page.waitForTimeout(300);
+      const reading = await textTops(page, '[data-doc-page]');
+      const readingBullets = await page.screenshot({ clip });
+      await pencil(page).click();
+      await expect(page.locator('[data-live-editor] .cm-content')).toBeVisible();
+      await page.mouse.move(2, 2);
+      await page.waitForTimeout(500);
+      const editing = await textTops(page, '[data-live-editor]');
+      const shared = Object.keys(editing).filter((words) => words in reading);
+      expect(shared.length).toBeGreaterThan(5);
+      // A layout unit is 1/64 of a zoomed pixel; anything near one is drift.
+      const drifted = shared
+        .filter((words) => Math.abs(editing[words] - reading[words]) > 0.005)
+        .map((words) => ({ words, reading: reading[words], editing: editing[words] }));
+      expect(drifted, `drift at ${Math.round(zoom * 100)}%`).toEqual([]);
+      expect(
+        (await page.screenshot({ clip })).equals(readingBullets),
+        `bullets at ${Math.round(zoom * 100)}%`,
+      ).toBe(true);
+    } finally {
+      await context.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
 });

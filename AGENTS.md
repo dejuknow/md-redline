@@ -4349,7 +4349,19 @@ Architecture, all under `src/editor/`:
   numbers a space further from their text than real Safari (27) and the
   desktop app do (those match Chromium, so the editor draws one space
   everywhere), and snaps its own markers to the pixel grid, so the pixel
-  test excuses differences in the marker gutter in WebKit only. The
+  test excuses differences in the marker gutter in WebKit only. Page zoom
+  is a third axis: Chrome rounds every length to a layout unit (1/64 px)
+  at the zoomed size, so a gap split into two halves (an item's 0.25em
+  above and below), a heading line height written as `1.75rem` where the
+  rendered heading has text-lg's unitless ratio, or a list marker placed
+  by a measured margin each round differently from the rendered view and
+  drift a line a pixel off at 110% or move a bullet at 125%. So each
+  editor gap is one length on one side, as the rendered collapsed margin
+  is, heading line heights repeat Tailwind's ratios, and the bullet is an
+  outside marker like the rendered one. "the switch moves nothing at
+  Chrome page zoom" checks this at 110% and 125% in installed Chrome with
+  a per-host zoom preference (an emulated scale factor and CSS zoom do not
+  round this way); it skips where Chrome is not installed. The
   plugin decorates the whole document, not a window around the viewport:
   CodeMirror drops a line's measured height when the decorations on it
   change, and a window that follows the viewport changed them on every

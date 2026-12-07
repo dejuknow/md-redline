@@ -626,10 +626,10 @@ function addContextClasses(
         if (prev.t === 'text' && k.depth === 0 && !inContainer(state, step(n, -1).n))
           addLineClass(line.from, 'cm-md-li-after-text');
         if (next.t !== 'li') addLineClass(line.from, 'cm-md-li-last');
-        if (k.depth > 0 && prev.t === 'li' && prev.depth === 0)
-          addLineClass(line.from, 'cm-md-li-nest-in');
-        if (k.depth > 0 && next.t === 'li' && next.depth === 0)
-          addLineClass(line.from, 'cm-md-li-nest-out');
+        // Into a nested list, or back out of one, at any depth.
+        if (prev.t === 'li' && k.depth > prev.depth) addLineClass(line.from, 'cm-md-li-nest-in');
+        if (prev.t === 'li' && k.depth < prev.depth)
+          addLineClass(line.from, 'cm-md-li-after-nest');
       }
     }
   }
