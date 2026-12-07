@@ -38,7 +38,13 @@ import {
   type FormatCommand,
   type FormatState,
 } from './blockCommands';
-import { blockWidgets, blockWidgetsField, richContext, type RichContext } from './blockWidgets';
+import {
+  blockWidgets,
+  blockWidgetsField,
+  DIAGRAM_MARK,
+  richContext,
+  type RichContext,
+} from './blockWidgets';
 import { flushTableFormat, tableAutoFormat, tableKeymap } from './tableCommands';
 import {
   flushTableGrids,
@@ -373,11 +379,13 @@ function installLineHandle(
  */
 const anchorTextOffsets = new WeakMap<EditorView, Map<string, number>>();
 
-/** The top of an anchor painted inside a table's grid, which the editor
- *  itself can only place at the top of the table. */
+/** The top of an anchor painted inside a table's grid or on a diagram's
+ *  label, which the editor itself can only place at the block's top. */
 function gridAnchorTop(view: EditorView, id: string): number | null {
-  for (const mark of view.contentDOM.querySelectorAll<HTMLElement>('mark[data-grid-comment]')) {
-    if (mark.dataset.commentIds === id) return mark.getBoundingClientRect().top;
+  for (const mark of view.contentDOM.querySelectorAll<HTMLElement>(
+    `mark[data-grid-comment], [${DIAGRAM_MARK}]`,
+  )) {
+    if (mark.dataset.commentIds?.split(',').includes(id)) return mark.getBoundingClientRect().top;
   }
   return null;
 }

@@ -4103,8 +4103,17 @@ diagram, or a paragraph that is only an image renders as a block widget
 (`cm-md-block-table` / `cm-md-block-mermaid` / `cm-md-block-image`) through
 the app's own markdown pipeline; the selection entering the block's source
 range, while focused or while an active search hit lands there, opens it as
-plain text (`cm-md-source` marks a table's source lines) and clicking a
-widget moves the cursor into it. Find-in-document and the outline/breadcrumb
+plain text (`cm-md-source` marks a table's source lines) and clicking an
+image widget moves the cursor into it. A Mermaid diagram stays drawn on a
+click: its source opens from the **Edit diagram** button beside the
+fullscreen one (keyboard-focusable; both buttons show on hover, on keyboard
+focus, and always on a touch screen), a double-click, or arrowing onto it
+from the line above or below (caret on the first source line, or the end of
+the last one). A comment anchored in a diagram's source is painted on its
+label the way the rendered view does (the SVG `<text>` gets
+`mermaid-comment-highlight` plus `data-diagram-comment`, and a highlight
+rect); a click on the label opens the comment, and its card is placed by
+the label. Find-in-document and the outline/breadcrumb
 both work in edit mode, reading through the same `LiveEditorHandle`. The
 editor searches the markdown **source**, though, so the count can differ from
 reading mode for text that exists only in syntax (a link URL, an image path,
@@ -4192,7 +4201,10 @@ Architecture, all under `src/editor/`:
   bullet; only a three-backtick Mermaid fence, the one `collectMermaidBlocks`
   indexes, gets a diagram widget), drawn until the selection (or an active
   search hit) opens them to source. A table's widget is wired as a grid by
-  `tableCells.ts`.
+  `tableCells.ts`. A diagram's widget paints its comments on the labels
+  (`matchLabel` picks the same copy of repeated words as the source has),
+  and carries the Edit diagram button, the double-click and the arrow keys
+  that open its source.
 - `tableCells.ts`: editing a rendered table in place, cell by cell (the open
   field, keys, grip and right-click menu, drag selections for comments, the
   grid's comment highlights, and the redirect and keymap that bring the

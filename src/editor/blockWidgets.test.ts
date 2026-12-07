@@ -3,7 +3,7 @@ import { describe, it, expect } from 'vitest';
 import { type Extension, EditorState } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
-import { blockWidgets, blockWidgetsField, richContext } from './blockWidgets';
+import { blockWidgets, blockWidgetsField, matchLabel, richContext } from './blockWidgets';
 import { focusField, setFocus } from './richMarkdown';
 import { commentLayer } from './comments';
 import { searchConfig } from './search';
@@ -123,5 +123,29 @@ describe('blockWidgets', () => {
     expect((btns[1] as HTMLElement).dataset.mermaidBlockIndex).toBe('1');
     expect((btns[1] as HTMLElement).dataset.mermaidSource).toBe('graph TD; A-->B');
     v.destroy();
+  });
+});
+
+describe('matchLabel', () => {
+  it('finds words a long label splits across rows with no space between', () => {
+    expect(
+      matchLabel(['Admin navigates toKnowledge Vaults'], 'A[Admin navigates ', 'to Knowledge'),
+    ).toEqual({
+      label: 0,
+      from: 16,
+      to: 27,
+    });
+  });
+
+  it('takes the same copy of repeated words as the anchor is in the source', () => {
+    const labels = ['Submit credentials', 'Validate credentials'];
+    const source = 'U->>C: Submit credentials\nS->>DB: Validate ';
+    expect(matchLabel(labels, source, 'credentials')?.label).toBe(1);
+    expect(matchLabel(labels, 'U->>C: Submit ', 'credentials')?.label).toBe(0);
+  });
+
+  it('falls back to the last copy, and to nothing when no label has the words', () => {
+    expect(matchLabel(['Login'], 'Login Login Login ', 'Login')?.label).toBe(0);
+    expect(matchLabel(['Login'], '', 'Logout')).toBeNull();
   });
 });

@@ -1,12 +1,34 @@
-import { type EditorState, Facet, type Extension, type Range, StateField } from '@codemirror/state';
-import { Decoration, type DecorationSet, EditorView, WidgetType } from '@codemirror/view';
+import {
+  type EditorState,
+  Facet,
+  type Extension,
+  Prec,
+  type Range,
+  StateField,
+} from '@codemirror/state';
+import {
+  Decoration,
+  type DecorationSet,
+  EditorView,
+  keymap,
+  ViewPlugin,
+  type ViewUpdate,
+  WidgetType,
+} from '@codemirror/view';
 import { syntaxTree, ensureSyntaxTree } from '@codemirror/language';
+import type { SyntaxNode } from '@lezer/common';
 import { tableCellRange, tableSourceField } from './tableCommands';
 import { renderMarkdown } from '../markdown/pipeline';
 import type { MermaidResult } from '../hooks/useMermaidRenderer';
 import { focusField, setFocus } from './focus';
 import { searchConfig } from './search';
-import { cellSelection, installTableCells, syncTableCells } from './tableCells';
+import { cellSelection, installTableCells, syncTableCells, tableCommentClick } from './tableCells';
+import { activeCommentFacet, commentAnchorsIn, sentCommentsFacet } from './comments';
+import {
+  applyMermaidSvgTextHighlight,
+  getMermaidHighlightTheme,
+  MERMAID_SVG_HIGHLIGHT_BG_CLASS,
+} from '../lib/mermaid-highlights';
 
 /**
  * Block-level widgets: a table, a Mermaid diagram, or a lone image is drawn
@@ -156,10 +178,167 @@ class HtmlBlockWidget extends WidgetType {
   }
 }
 
+/** Marks a diagram label painted with a comment, as a table cell's mark
+ *  carries data-grid-comment; LiveEditor measures card positions from it. */
+export const DIAGRAM_MARK = 'data-diagram-comment';
+
+/** The Mermaid fence a widget's DOM stands for, resolved live: CodeMirror
+ *  reuses the DOM across edits, so a position captured earlier goes stale. */
+function fenceAt(view: EditorView, dom: HTMLElement): { from: number; to: number } | null {
+  let pos: number;
+  try {
+    pos = view.posAtDOM(dom);
+  } catch {
+    return null;
+  }
+  let n: SyntaxNode | null = syntaxTree(view.state).resolveInner(pos, 1);
+  while (n && n.name !== 'FencedCode') n = n.parent;
+  return n && n.from === pos ? { from: n.from, to: n.to } : null;
+}
+
+/** Every place `words` occurs in `text`, ignoring whitespace: Mermaid splits
+ *  a long label into rows whose text runs together with no space between. */
+function findIgnoringSpace(text: string, words: string): Array<[number, number]> {
+  const idx: number[] = [];
+  let flat = '';
+  for (let i = 0; i < text.length; i++) {
+    if (!/\s/.test(text[i])) {
+      flat += text[i];
+      idx.push(i);
+    }
+  }
+  const needle = words.replace(/\s+/g, '');
+  const out: Array<[number, number]> = [];
+  if (!needle) return out;
+  for (let i = flat.indexOf(needle); i !== -1; i = flat.indexOf(needle, i + needle.length)) {
+    out.push([idx[i], idx[i + needle.length - 1] + 1]);
+  }
+  return out;
+}
+
+/**
+ * Which label shows the anchored `words`, and where in its text: the same
+ * copy of the words as the anchor is in the diagram's source (`before` is
+ * the source up to the anchor), or the last copy when the labels have fewer.
+ */
+export function matchLabel(
+  labels: string[],
+  before: string,
+  words: string,
+): { label: number; from: number; to: number } | null {
+  const copy = findIgnoringSpace(before, words).length;
+  const hits = labels.flatMap((text, label) =>
+    findIgnoringSpace(text, words).map(([from, to]) => ({ label, from, to })),
+  );
+  return hits[Math.min(copy, hits.length - 1)] ?? null;
+}
+
+/**
+ * Paint the comments anchored in a diagram's source onto its labels, the
+ * way the rendered view does (an SVG <text> holds no <mark>, so each gets a
+ * highlight rect). A label used more than once is matched by which copy of
+ * the words the anchor is in the source. Skips the work when nothing it
+ * paints from has changed.
+ */
+function paintDiagram(view: EditorView, dom: HTMLElement) {
+  if (!dom.isConnected) return;
+  const fence = fenceAt(view, dom);
+  const svg = dom.querySelector<SVGSVGElement>('.mermaid-svg svg');
+  if (!fence || !svg) return;
+  const anchors = commentAnchorsIn(view.state, fence.from, fence.to);
+  const key = anchors
+    .map((a) => `${a.id}:${a.from - fence.from}:${a.to - fence.from}:${a.className}`)
+    .join('|');
+  if ((dom.dataset.paintedComments ?? '') === key) return;
+  dom.dataset.paintedComments = key;
+  for (const r of svg.querySelectorAll(`.${MERMAID_SVG_HIGHLIGHT_BG_CLASS}`)) r.remove();
+  for (const el of svg.querySelectorAll<SVGElement>(`[${DIAGRAM_MARK}]`)) {
+    el.removeAttribute(DIAGRAM_MARK);
+    delete el.dataset.commentIds;
+    el.classList.remove('mermaid-comment-highlight', 'mermaid-comment-highlight-active');
+    el.style.cursor = '';
+  }
+  if (anchors.length === 0) return;
+  const theme = getMermaidHighlightTheme(getComputedStyle(document.documentElement));
+  const labels = Array.from(svg.querySelectorAll<SVGElement>('text'));
+  const texts = labels.map((el) => el.textContent ?? '');
+  for (const an of anchors) {
+    const words = view.state.sliceDoc(an.from, an.to);
+    const found = matchLabel(texts, view.state.sliceDoc(fence.from, an.from), words);
+    if (!found) continue;
+    const hit = { el: labels[found.label], a: found.from, b: found.to };
+    const active = an.className.includes('comment-highlight-active');
+    const ids = hit.el.dataset.commentIds ? hit.el.dataset.commentIds.split(',') : [];
+    if (!ids.includes(an.id)) ids.push(an.id);
+    hit.el.dataset.commentIds = ids.join(',');
+    hit.el.setAttribute(DIAGRAM_MARK, '');
+    hit.el.classList.add('mermaid-comment-highlight');
+    if (active) hit.el.classList.add('mermaid-comment-highlight-active');
+    applyMermaidSvgTextHighlight(hit.el, theme, active, hit.a, hit.b, an.id);
+  }
+}
+
+/**
+ * Open a diagram's source for editing, with the caret on its first source
+ * line (or the end of its last, coming up from below), focused, in the one
+ * transaction that reveals it: a caret placed first and focused after would
+ * land on the widget. The source takes the diagram's place, so only what is
+ * below it moves.
+ */
+function openDiagramSource(
+  view: EditorView,
+  fence: { from: number; to: number },
+  fromBelow = false,
+) {
+  const doc = view.state.doc;
+  const open = doc.lineAt(fence.from).number;
+  const close = doc.lineAt(fence.to).number;
+  const caret = fromBelow
+    ? doc.line(Math.max(open, close - 1)).to
+    : doc.line(Math.min(close, open + 1)).from;
+  view.focus();
+  view.dispatch({
+    selection: { anchor: caret },
+    effects: setFocus.of(true),
+    scrollIntoView: true,
+  });
+}
+
+/**
+ * Arrowing up or down onto a drawn diagram opens its source, as arrowing
+ * onto a table steps into its grid, instead of jumping over it, which is
+ * what the editor does with a block it draws as one piece.
+ */
+function stepIntoDiagram(forward: boolean) {
+  return (view: EditorView): boolean => {
+    const sel = view.state.selection.main;
+    if (!sel.empty) return false;
+    const { doc } = view.state;
+    const line = doc.lineAt(sel.head);
+    const n = forward ? line.number + 1 : line.number - 1;
+    if (n < 1 || n > doc.lines) return false;
+    const next = doc.line(n);
+    let fence: { from: number; to: number } | null = null;
+    view.state.field(blockWidgetsField).between(next.from, next.to, (from, to, deco) => {
+      if (!(deco.spec.widget instanceof MermaidWidget)) return;
+      if (forward ? from === next.from : to === next.to) fence = { from, to };
+    });
+    if (!fence) return false;
+    // Still inside a wrapped line: the arrow moves within it first.
+    if (doc.lineAt(view.moveVertically(sel, forward).head).number === line.number) return false;
+    openDiagramSource(view, fence, !forward);
+    return true;
+  };
+}
+
 /**
  * A rendered Mermaid diagram. Carries the same fullscreen-expand button as
  * the rendered view's widget (MarkdownViewer.tsx), keyed by source text and
  * source-order index so the host can look the diagram back up.
+ *
+ * A click leaves the picture where it is (a click on a commented label
+ * opens that comment); the source opens on purpose, with the Edit diagram
+ * button, a double-click, or arrowing in from the line above or below.
  */
 class MermaidWidget extends WidgetType {
   /** Same discriminator HtmlBlockWidget carries; richMarkdown.ts reads it. */
@@ -190,28 +369,56 @@ class MermaidWidget extends WidgetType {
     svgDiv.innerHTML = this.svg;
     d.appendChild(svgDiv);
     d.addEventListener('mousedown', (e) => {
+      // No caret placement and no native selection: the picture stays.
       e.preventDefault();
-      // Same reuse hazard as HtmlBlockWidget: resolve the position live.
-      const pos = view.posAtDOM(d);
-      view.dispatch({ selection: { anchor: pos } });
-      view.focus();
+      const label = (e.target as Element | null)?.closest?.<SVGElement>(`[${DIAGRAM_MARK}]`);
+      const id = label?.dataset.commentIds?.split(',')[0];
+      if (id) view.state.facet(tableCommentClick)?.(id);
     });
-    const expandBtn = document.createElement('button');
-    expandBtn.className = 'mermaid-block-expand';
-    expandBtn.type = 'button';
-    expandBtn.setAttribute('aria-label', 'Open in fullscreen');
-    expandBtn.title = 'Open in fullscreen';
+    const openSource = () => {
+      const fence = fenceAt(view, d);
+      if (fence) openDiagramSource(view, fence);
+    };
+    d.addEventListener('dblclick', (e) => {
+      e.preventDefault();
+      openSource();
+    });
+    // The buttons act on their own click (Enter or Space from the keyboard
+    // too), never on the wrapper's mousedown.
+    const button = (cls: string, label: string, icon: string, act: () => void) => {
+      const b = document.createElement('button');
+      b.className = cls;
+      b.type = 'button';
+      b.setAttribute('aria-label', label);
+      b.title = label;
+      b.innerHTML = icon;
+      b.addEventListener('mousedown', (e) => e.stopPropagation());
+      b.addEventListener('dblclick', (e) => e.stopPropagation());
+      b.addEventListener('click', (e) => {
+        e.stopPropagation();
+        act();
+      });
+      return b;
+    };
+    d.appendChild(
+      button(
+        'mermaid-block-edit',
+        'Edit diagram',
+        `<svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="m16.862 4.487 1.687-1.688a1.875 1.875 0 1 1 2.652 2.652L10.582 16.07a4.5 4.5 0 0 1-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 0 1 1.13-1.897l8.932-8.931Zm0 0L19.5 7.125"/></svg>`,
+        openSource,
+      ),
+    );
+    const expandBtn = button(
+      'mermaid-block-expand',
+      'Open in fullscreen',
+      `<svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M3.75 3.75v4.5m0-4.5h4.5m-4.5 0L9 9M3.75 20.25v-4.5m0 4.5h4.5m-4.5 0L9 15M20.25 3.75h-4.5m4.5 0v4.5m0-4.5L15 9m5.25 11.25h-4.5m4.5 0v-4.5m0 4.5L15 15"/></svg>`,
+      () => this.onExpand?.(this.source, this.blockIndex),
+    );
     expandBtn.dataset.mermaidSource = this.source;
     expandBtn.dataset.mermaidBlockIndex = String(this.blockIndex);
-    expandBtn.innerHTML = `<svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M3.75 3.75v4.5m0-4.5h4.5m-4.5 0L9 9M3.75 20.25v-4.5m0 4.5h4.5m-4.5 0L9 15M20.25 3.75h-4.5m4.5 0v4.5m0-4.5L15 9m5.25 11.25h-4.5m4.5 0v-4.5m0 4.5L15 15"/></svg>`;
-    // The wrapper's own mousedown moves the cursor into the fence; the
-    // button must not trigger that, only its own click (open fullscreen).
-    expandBtn.addEventListener('mousedown', (e) => e.stopPropagation());
-    expandBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.onExpand?.(this.source, this.blockIndex);
-    });
     d.appendChild(expandBtn);
+    // The label rects are measured from the laid-out SVG.
+    requestAnimationFrame(() => paintDiagram(view, d));
     return d;
   }
   eq(other: MermaidWidget) {
@@ -223,6 +430,27 @@ class MermaidWidget extends WidgetType {
     return true;
   }
 }
+
+/**
+ * Keeps the diagrams' label highlights current after an edit and when the
+ * active or sent comment changes, as tableHighlights does for the grids.
+ */
+const diagramHighlights = ViewPlugin.fromClass(
+  class {
+    update(u: ViewUpdate) {
+      const facets =
+        u.startState.facet(activeCommentFacet) !== u.state.facet(activeCommentFacet) ||
+        u.startState.facet(sentCommentsFacet) !== u.state.facet(sentCommentsFacet);
+      if (!u.docChanged && !facets && !u.viewportChanged) return;
+      const view = u.view;
+      queueMicrotask(() => {
+        for (const d of view.contentDOM.querySelectorAll<HTMLElement>('.cm-md-block-mermaid')) {
+          paintDiagram(view, d);
+        }
+      });
+    }
+  },
+);
 
 /**
  * Block widgets: a table, a Mermaid diagram, or a lone image is drawn as its
@@ -331,5 +559,16 @@ export function blockWidgets(): Extension {
   // blockWidgets() works stand-alone, without richMarkdown() also installed.
   // CodeMirror dedupes a StateField by identity, so when both extensions are
   // present (the normal case, in LiveEditor.tsx) this is a no-op.
-  return [focusField, tableSourceField, blockWidgetsField];
+  return [
+    focusField,
+    tableSourceField,
+    blockWidgetsField,
+    diagramHighlights,
+    Prec.high(
+      keymap.of([
+        { key: 'ArrowDown', run: stepIntoDiagram(true) },
+        { key: 'ArrowUp', run: stepIntoDiagram(false) },
+      ]),
+    ),
+  ];
 }

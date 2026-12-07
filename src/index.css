@@ -1366,7 +1366,8 @@ body {
   overflow: visible;
 }
 
-.mermaid-block-expand {
+.mermaid-block-expand,
+.mermaid-block-edit {
   position: absolute;
   top: 6px;
   right: 6px;
@@ -1386,15 +1387,26 @@ body {
   z-index: 1;
 }
 
-.mermaid-block-expand svg {
+/* Edit mode only: opens the diagram's source, beside the expand button. */
+.mermaid-block-edit { right: 40px; }
+
+.mermaid-block-expand svg,
+.mermaid-block-edit svg {
   width: 100%;
   height: 100%;
 }
 
-.mermaid-block:hover .mermaid-block-expand,
-.mermaid-block-expand:focus-visible { opacity: 1; }
+.mermaid-block:hover :is(.mermaid-block-expand, .mermaid-block-edit),
+.mermaid-block:has(:focus-visible) :is(.mermaid-block-expand, .mermaid-block-edit) { opacity: 1; }
 
-.mermaid-block-expand:hover {
+/* No hover on a touch screen, so the buttons stay in sight there. */
+@media (hover: none) {
+  .mermaid-block-expand,
+  .mermaid-block-edit { opacity: 1; }
+}
+
+.mermaid-block-expand:hover,
+.mermaid-block-edit:hover {
   background: var(--theme-bg-inset, #edeae2);
   color: var(--theme-text, #24211c);
 }

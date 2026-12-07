@@ -1,4 +1,4 @@
-import { test, expect, type BrowserContext, type Page } from '@playwright/test';
+import { test, expect, type BrowserContext, type Locator, type Page } from '@playwright/test';
 import { readFileSync, writeFileSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
@@ -243,6 +243,114 @@ test('tables and diagrams render as widgets, and a click edits the table cell in
   // .first(): the block also carries the fullscreen-expand button's own
   // (tiny) icon svg, appended after the diagram's svg in the DOM.
   await expect(mermaid.locator('svg').first()).toBeVisible();
+});
+
+/** The text of the line holding the editor's caret. */
+function caretLineText(page: Page) {
+  return page.evaluate(() => {
+    const n = getSelection()?.focusNode;
+    const el = n instanceof Element ? n : n?.parentElement;
+    return el?.closest('.cm-line')?.textContent ?? null;
+  });
+}
+
+test('a click leaves a diagram drawn; Edit diagram, a double-click or arrowing in opens its source', async ({
+  page,
+}) => {
+  await openFixture(page);
+  await pencil(page).click();
+  await jumpToHeading(page, 'Authentication Flow');
+  const diagram = page.locator('[data-live-editor] .cm-md-block-mermaid');
+  await expect(diagram.locator('.mermaid-svg svg')).toBeVisible();
+  await settled(diagram);
+
+  await diagram.click({ position: { x: 30, y: 30 } });
+  await expect(diagram).toHaveCount(1);
+  await expect(page.getByText('sequenceDiagram')).toHaveCount(0);
+
+  // A real button: reachable from the keyboard, opened with Enter. The
+  // caret waits on the first source line.
+  await diagram.getByRole('button', { name: 'Edit diagram' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(diagram).toHaveCount(0);
+  await expect.poll(() => caretLineText(page)).toBe('sequenceDiagram');
+
+  // Leaving the source draws the diagram again; arrowing back in opens it.
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.press('ArrowUp');
+  await expect(diagram).toHaveCount(1);
+  await page.keyboard.press('ArrowDown');
+  await expect(diagram).toHaveCount(0);
+  await expect.poll(() => caretLineText(page)).toBe('sequenceDiagram');
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.press('ArrowUp');
+  await expect(diagram).toHaveCount(1);
+  // From below, the caret lands at the end of the last source line.
+  await editor(page).getByText('User submits credentials (email/password').click();
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.press('ArrowUp');
+  await expect(diagram).toHaveCount(0);
+  await expect.poll(() => caretLineText(page)).toBe('    S-->>C: New JWT + rotated refresh token');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowDown');
+  await expect(diagram).toHaveCount(1);
+
+  await diagram.dblclick({ position: { x: 30, y: 30 } });
+  await expect(diagram).toHaveCount(0);
+  await expect.poll(() => caretLineText(page)).toBe('sequenceDiagram');
+});
+
+/** How far below `label` the card's text sits, once the cards have stopped
+ *  moving into place. */
+async function settledGap(note: Locator, label: Locator): Promise<number> {
+  let last = NaN;
+  let gap = NaN;
+  await expect
+    .poll(async () => {
+      gap = (await note.boundingBox())!.y - (await label.boundingBox())!.y;
+      const still = gap === last;
+      last = gap;
+      return still;
+    })
+    .toBe(true);
+  return gap;
+}
+
+test('a comment on a diagram label shows on the label in edit mode, as it does in read mode', async ({
+  page,
+  browserName,
+}) => {
+  const marker =
+    '<!-- @comment{"id":"diagram-note","text":"Which store does this read?","author":"Dennis","timestamp":"2026-04-04T10:05:00.000Z","anchor":"Validate credentials"} -->\n';
+  writeFileSync(
+    FIXTURE,
+    EDIT_MODE_DOC_BASELINE.replace('```mermaid\n', `${marker}\`\`\`mermaid\n`),
+  );
+  await openFixture(page);
+  const note = page.getByText('Which store does this read?', { exact: true });
+  const readLabel = page.locator('.mermaid-block svg text', { hasText: 'Validate credentials' });
+  await expect(readLabel).toHaveClass(/mermaid-comment-highlight/);
+  await readLabel.scrollIntoViewIfNeeded();
+  const readGap = await settledGap(note, readLabel);
+
+  await pencil(page).click();
+  const label = page.locator('[data-live-editor] .cm-md-block-mermaid svg text', {
+    hasText: 'Validate credentials',
+  });
+  await expect(label).toHaveClass(/mermaid-comment-highlight/);
+  await expect(
+    page.locator('[data-live-editor] .cm-md-block-mermaid rect.mermaid-svg-text-highlight-bg'),
+  ).toHaveCount(2);
+  // The card sits by the label, where the reading view put it.
+  expect(await settledGap(note, label)).toBeCloseTo(readGap, 0);
+
+  // A click on the label opens its comment and leaves the diagram drawn.
+  // Not in WebKit: its hit test inside a sequence diagram returns the
+  // top-left actor box wherever the pointer is, in read mode as well.
+  if (browserName === 'webkit') return;
+  await label.click();
+  await expect(label).toHaveClass(/mermaid-comment-highlight-active/);
+  await expect(page.locator('[data-live-editor] .cm-md-block-mermaid')).toHaveCount(1);
 });
 
 test('edit mode is per tab', async ({ page }) => {
