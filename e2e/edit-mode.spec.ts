@@ -345,8 +345,9 @@ test('a comment on a diagram label shows on the label in edit mode, as it does i
   expect(await settledGap(note, label)).toBeCloseTo(readGap, 0);
 
   // A click on the label opens its comment and leaves the diagram drawn.
-  // Not in WebKit: its hit test inside a sequence diagram returns the
-  // top-left actor box wherever the pointer is, in read mode as well.
+  // Not in Playwright's WebKit: its hit test inside a sequence diagram
+  // returns the top-left actor box wherever the pointer is, in read mode as
+  // well. Real Safari hits the label and opens the comment in both modes.
   if (browserName === 'webkit') return;
   await label.click();
   await expect(label).toHaveClass(/mermaid-comment-highlight-active/);
