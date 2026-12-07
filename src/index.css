@@ -2048,6 +2048,9 @@ body {
    whatever that font is, then the li's 0.375em padding. */
 .mdr-live-editor .cm-md-num { display: inline-block; width: 2em; padding-right: 0.375em; box-sizing: border-box; text-align: right; text-indent: 0; vertical-align: baseline; color: var(--tw-prose-counters); font-variant-numeric: tabular-nums; white-space: pre; }
 .mdr-live-editor .cm-md-num::after { content: ' '; }
+/* WebKit sets its rendered marker a space further out (measured: bullets
+   match, numbers do not), so the editor draws two spaces there. */
+.mdr-live-editor[data-webkit] .cm-md-num::after { content: '  '; }
 .mdr-live-editor .cm-md-block > :first-child { margin-top: 0; }
 .mdr-live-editor .cm-md-block > :last-child { margin-bottom: 0; }
 /* A table's row grip comes after the table in its block, so the table is

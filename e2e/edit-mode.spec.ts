@@ -934,11 +934,6 @@ for (const [proseSize, docWidth, width, height] of [
     page,
     browserName,
   }) => {
-    // WebKit draws a list's native markers about 5px left of where Chromium
-    // does; the editor's numbers and bullets sit where Chromium's do, so the
-    // gutter glyphs differ in WebKit. Block positions still match (the test
-    // above). Pending a call on drawing the rendered view's markers itself.
-    test.fixme(browserName === 'webkit', 'list markers sit differently in WebKit');
     await resetTestAppState(page, { enableEditMode: true, proseSize, docWidth });
     await page.setViewportSize({ width, height });
     await openFixture(page);
@@ -1032,9 +1027,24 @@ for (const [proseSize, docWidth, width, height] of [
       await page.waitForTimeout(300);
       const editing = await shot();
       const caret = await caretRows();
+      // The clip's 2px lead plus the list's 1.625em padding, in device pixels.
+      // That excuse would also hide WebKit's wider number gap, which the
+      // editor matches only when it knows it is in WebKit.
+      const root = page.locator('[data-live-editor]');
+      if (browserName === 'webkit') await expect(root).toHaveAttribute('data-webkit', 'true');
+      else await expect(root).not.toHaveAttribute('data-webkit');
+      const gutter = await page.evaluate(() => {
+        const li = document.querySelector('[data-live-editor] .cm-md-li')!;
+        return (2 + parseFloat(getComputedStyle(li).fontSize) * 1.625) * devicePixelRatio;
+      });
       const moved = (await differingRows(page, reading, editing, (await clip()).width)).filter(
-        ({ top, bottom }) =>
-          bottom >= firstWhole && !(caret && bottom >= caret[0] - 2 && top <= caret[1] + 2),
+        ({ top, bottom, right }) =>
+          bottom >= firstWhole &&
+          !(caret && bottom >= caret[0] - 2 && top <= caret[1] + 2) &&
+          // WebKit snaps its own list markers to the pixel grid, so the
+          // editor's (laid out as text) land up to a pixel apart there; only
+          // the marker gutter, left of the list's padding edge, is excused.
+          !(browserName === 'webkit' && right < gutter),
       );
       expect(
         moved,

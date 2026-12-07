@@ -611,6 +611,16 @@ interface DocViewLike {
 }
 
 /**
+ * Safari and the desktop app (WebKit), where the rendered view's list
+ * numbers sit a space further from their text than in Chromium; the
+ * stylesheet widens the editor's drawn numbers to match there.
+ */
+const IS_WEBKIT =
+  typeof navigator !== 'undefined' &&
+  /AppleWebKit/.test(navigator.userAgent) &&
+  !/Chrome\/|Chromium\/|Edg\//.test(navigator.userAgent);
+
+/**
  * The whole document as one CodeMirror 6 editor drawn as rendered prose. The
  * buffer is the raw markdown; syntax shows on the cursor's line and hides
  * elsewhere, comment markers are hidden atomic ranges, and their anchors are
@@ -1165,5 +1175,12 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
     });
   }
 
-  return <div ref={hostRef} className="mdr-live-editor" data-live-editor />;
+  return (
+    <div
+      ref={hostRef}
+      className="mdr-live-editor"
+      data-live-editor
+      data-webkit={IS_WEBKIT || undefined}
+    />
+  );
 });
