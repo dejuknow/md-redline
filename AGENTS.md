@@ -4156,15 +4156,20 @@ a marker (typing over a sentence, replacing a cell, deleting a paragraph), a
 transaction filter (`keepComments`) puts the marker back where the change
 starts, in the same transaction, so one Undo restores both (at a line's
 start, after its heading, list, quote or table syntax, where the parser
-writes markers, and on its own line before a code fence; a line opening
-with `<!--` would otherwise parse as an HTML comment). The comment then
+writes markers, on its own line before a code fence, and after leading
+frontmatter; a line opening with `<!--` would otherwise parse as an HTML
+comment). Only markers the parser reads count: one inside a code block is an
+example and is never put back, moved or dropped. The comment then
 loses its words as it does when only they are deleted: recovery re-anchors it
 to what replaced them (the card's `Re-anchored` badge), or it goes to the
 orphan stack, and the reader decides what to do with it. Markers are matched
 by id, so a table command that rewrites the whole table with its markers in
 it is not a loss. Copying text copies its markers: a paste of cut text moves
 the comment (the marker the cut kept behind goes, once; a later cut that
-takes no comment ends that), any other paste drops its copy of a marker whose
+takes no comment, a copy, or an Undo or Redo ends that, the last two in
+`cutIdsField` since history applies them unfiltered), a pasted marker that
+survives carries the thread as it is now, not as it was copied (a reply added
+since is never rolled back), any other paste drops its copy of a marker whose
 id the document already holds, and a pasted marker the document never held
 came from another file and is dropped, so a comment never lives in two
 files. Deleting a
@@ -4206,7 +4211,9 @@ reading view (`src/editor/drafts.ts`: `locateDraft` resolves its words with
 `resolveAnchorOffset`, the place its comment would be written, and the spans
 then map through edits; `mark.comment-highlight-draft` carries the id in
 `data-draft-ids`, apart from `data-comment-ids`), so its card stays beside
-its words, a click on it resumes it (`onDraftClick`), and one that cannot be
+its words, a click on it resumes it (`onDraftClick`; one in a table cell is
+drawn in the grid by `tableCells.ts` and routed through `tableCommentClick`
+by its draft id), and one that cannot be
 placed is reported through `onDraftsUnpainted`. Typing makes a parked draft
 stale like any other change to the file. Find-in-document and the outline/breadcrumb
 both work in edit mode, reading through the same `LiveEditorHandle`. The
@@ -4223,7 +4230,7 @@ the App unmounts or the page unloads (the editor unmounting on its own, e.g.
 the remount-per-tab in `App.tsx`, leaves the 300ms timer to fire on its own
 schedule), so a reload or a tab switch never loses the last stretch of
 typing. CodeMirror keeps every line break as `\n`, so each change is given
-back the line endings the file was written with (`matchLineEndings`; a mixed
+back the line endings the file was written with (`lineEndingOf`, kept per file while an edit leaves it one line, and `withLineEnding`; \r\n and a lone \r both survive; a mixed
 file goes with the majority) before it is saved, or one edit to a `\r\n`
 file would rewrite every line ending in it. External changes (a comment inserted while editing,
 an agent rewrite landing on disk) apply as the smallest single-range replace

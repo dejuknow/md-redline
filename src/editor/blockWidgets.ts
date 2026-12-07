@@ -227,7 +227,9 @@ export function matchLabel(
   before: string,
   words: string,
 ): { label: number; from: number; to: number } | null {
-  const copy = findIgnoringSpace(before, words).length;
+  // A `%%` line is a Mermaid comment: it draws no label, so a copy of the
+  // words there is not one the labels have.
+  const copy = findIgnoringSpace(before.replace(/^[ \t]*%%.*$/gm, ''), words).length;
   const hits = labels.flatMap((text, label) =>
     findIgnoringSpace(text, words).map(([from, to]) => ({ label, from, to })),
   );

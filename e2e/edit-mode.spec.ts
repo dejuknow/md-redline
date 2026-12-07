@@ -195,6 +195,25 @@ test('a parked draft keeps its highlight and card in edit mode, and a click resu
   await expect(page.getByPlaceholder('Add your comment...')).toHaveValue('Parked note');
 });
 
+test('a draft parked on a table cell is drawn in the grid beside its card', async ({ page }) => {
+  await openFixture(page);
+  await selectText(page, 'Active refresh token sessions');
+  await page.locator('[data-comment-form]').getByRole('button', { name: 'Comment' }).click();
+  await page.getByPlaceholder('Add your comment...').fill('Table draft');
+  await page.keyboard.press('Escape');
+  const card = page.locator('[data-draft-card]');
+  await expect(card).toBeVisible();
+  await pencil(page).click();
+  const mark = page.locator('[data-live-editor] .cm-md-block-table mark.comment-highlight-draft');
+  await expect(mark).toHaveText('Active refresh token sessions');
+  await expect
+    .poll(async () => {
+      const [m, c] = [await mark.boundingBox(), await card.boundingBox()];
+      return m && c ? Math.abs(m.y - c.y) : Infinity;
+    })
+    .toBeLessThan(24);
+});
+
 test('a comment added in edit mode lands on disk with an aligned card', async ({ page }) => {
   await openFixture(page);
   await pencil(page).click();
@@ -797,6 +816,9 @@ test('a selection across numbered items comments without their numbers', async (
   // The numbers are source text drawn where the reading view puts its
   // counters; read into the anchor they matched neither view.
   await page.getByTestId('pending-selection-commit').click();
+  // The selection stays drawn while the comment box has the keyboard.
+  await expect(page.getByPlaceholder('Add your comment...')).toBeFocused();
+  await expect(editor(page).locator('mark.selection-highlight').first()).toBeVisible();
   await page.getByPlaceholder('Add your comment...').fill('Across the steps');
   await page.locator('[data-comment-form]').getByRole('button', { name: 'Comment' }).click();
   await expect

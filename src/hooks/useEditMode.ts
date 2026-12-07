@@ -3,18 +3,27 @@ import type { TabState } from './useTabs';
 
 const SAVE_DEBOUNCE_MS = 300;
 
+export type LineEnding = '\r\n' | '\n' | '\r';
+
 /**
- * `text` with the line endings `like` uses. CodeMirror keeps every line
- * break as \n, so without this one edit to a file written with \r\n (a
- * Windows editor, git's autocrlf) rewrites every line ending in it. Mixed
- * files go with the majority.
+ * The line ending `text` mostly uses, or null when it has no line break.
+ * CodeMirror keeps every line break as \n, so without giving an edit back
+ * its file's endings, one edit to a file written with \r\n (a Windows
+ * editor, git's autocrlf) or a lone \r rewrites every line ending in it.
+ * Mixed files go with the majority.
  */
-export function matchLineEndings(text: string, like: string): string {
-  const crlf = like.match(/\r\n/g)?.length ?? 0;
-  if (crlf === 0) return text;
-  const lf = (like.match(/\n/g)?.length ?? 0) - crlf;
-  if (crlf < lf) return text;
-  return text.replace(/\r?\n/g, '\r\n');
+export function lineEndingOf(text: string): LineEnding | null {
+  const crlf = text.match(/\r\n/g)?.length ?? 0;
+  const cr = text.match(/\r(?!\n)/g)?.length ?? 0;
+  const lf = (text.match(/\n/g)?.length ?? 0) - crlf;
+  if (crlf + cr + lf === 0) return null;
+  if (crlf >= lf && crlf >= cr) return '\r\n';
+  return cr > lf ? '\r' : '\n';
+}
+
+/** An editor buffer (\n breaks only) with `eol` line endings. */
+export function withLineEnding(text: string, eol: LineEnding): string {
+  return eol === '\n' ? text : text.replace(/\n/g, eol);
 }
 
 interface Args {
@@ -41,6 +50,9 @@ export function useEditMode({ activeFilePath, updateTab, saveFileAt, rawMarkdown
   // True from a keystroke until its save is handed to the file layer, for
   // the toolbar's Saving / Saved note.
   const [saving, setSaving] = useState(false);
+  // The file's line ending, kept while an edit leaves it without a line
+  // break, so the next break it gets is written the file's way.
+  const eolRef = useRef<{ path: string; eol: LineEnding } | null>(null);
 
   const flush = useCallback(() => {
     if (timer.current) {
@@ -74,7 +86,10 @@ export function useEditMode({ activeFilePath, updateTab, saveFileAt, rawMarkdown
   const handleEditorChange = useCallback(
     (edited: string) => {
       if (!activeFilePath) return;
-      const next = matchLineEndings(edited, rawMarkdownRef.current);
+      const seen = lineEndingOf(rawMarkdownRef.current);
+      if (seen) eolRef.current = { path: activeFilePath, eol: seen };
+      const eol = eolRef.current?.path === activeFilePath ? eolRef.current.eol : '\n';
+      const next = withLineEnding(edited, eol);
       rawMarkdownRef.current = next;
       // Only the keystroke that opens a fresh debounce window marks the tab
       // dirty here; flush() marks it again once the save lands, but that is

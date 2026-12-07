@@ -4,6 +4,7 @@ import { undo, redo } from '@codemirror/commands';
 import { tableAt, tableCellRange, rewriteTableAt, tableSourceField } from './tableCommands';
 import { searchConfig } from './search';
 import { isApplePlatform } from '../lib/platform';
+import { DRAFT_MARK, draftField, draftSpansIn } from './drafts';
 import { activeCommentFacet, commentAnchorsIn, markerRanges, sentCommentsFacet } from './comments';
 
 /**
@@ -273,7 +274,14 @@ function selectOffsets(el: HTMLElement, start: number, end: number) {
 
 /** Wrap `el`'s text from `start` to `end` in highlight marks, one per text
  *  node it crosses. */
-function wrapOffsets(el: HTMLElement, start: number, end: number, id: string, className: string) {
+function wrapOffsets(
+  el: HTMLElement,
+  start: number,
+  end: number,
+  id: string,
+  className: string,
+  draft = false,
+) {
   const walker = el.ownerDocument.createTreeWalker(el, NodeFilter.SHOW_TEXT);
   const nodes: Text[] = [];
   for (let n = walker.nextNode(); n; n = walker.nextNode()) nodes.push(n as Text);
@@ -289,7 +297,10 @@ function wrapOffsets(el: HTMLElement, start: number, end: number, id: string, cl
     if (b - a < target.data.length) target.splitText(b - a);
     const mark = el.ownerDocument.createElement('mark');
     mark.className = className;
-    mark.dataset.commentIds = id;
+    // A parked draft's id goes in its own attribute, as in the editor's
+    // text, so nothing that acts on comments takes it for one.
+    if (draft) mark.setAttribute(DRAFT_MARK, id);
+    else mark.dataset.commentIds = id;
     mark.setAttribute(GRID_MARK, '');
     target.replaceWith(mark);
     mark.appendChild(target);
@@ -520,7 +531,14 @@ export function installTableCells(
     }
     const t = tableAt(state, pos);
     if (!t) return;
-    const anchors = commentAnchorsIn(state, t.from, t.to);
+    const anchors = [
+      ...commentAnchorsIn(state, t.from, t.to).map((a) => ({ ...a, draft: false })),
+      ...draftSpansIn(state, t.from, t.to).map((d) => ({
+        ...d,
+        className: 'comment-highlight-draft',
+        draft: true,
+      })),
+    ];
     // Nothing anchored here and nothing painted before: no cell to visit.
     if (anchors.length === 0 && !dom.querySelector(`mark[${GRID_MARK}]`)) return;
     t.rows.forEach((cells, r) => {
@@ -529,14 +547,20 @@ export function installTableCells(
         const range = tableCellRange(state, t.from, r, c);
         if (!el || !range) return;
         const ct = cellText(state.sliceDoc(range.from, range.to));
-        const here: Array<{ id: string; a: number; b: number; className: string }> = [];
+        const here: Array<{
+          id: string;
+          a: number;
+          b: number;
+          className: string;
+          draft: boolean;
+        }> = [];
         for (const an of anchors) {
           const from = Math.max(an.from, range.from) - range.from;
           const to = Math.min(an.to, range.to) - range.from;
           if (to <= from) continue;
           const a = textOffset(ct, from);
           const b = textOffset(ct, to);
-          if (b > a) here.push({ id: an.id, a, b, className: an.className });
+          if (b > a) here.push({ id: an.id, a, b, className: an.className, draft: an.draft });
         }
         const editing = el.hasAttribute(EDITING);
         const key = here.map((h) => `${h.id}:${h.a}:${h.b}:${h.className}`).join('|');
@@ -553,7 +577,7 @@ export function installTableCells(
           // Spaces typed at the start are not in the source yet (the cell's
           // padding takes them), so the offsets shift past them.
           const lead = text.length - text.trimStart().length;
-          for (const h of here) wrapOffsets(el, h.a + lead, h.b + lead, h.id, h.className);
+          for (const h of here) wrapOffsets(el, h.a + lead, h.b + lead, h.id, h.className, h.draft);
           el.dataset[PAINTED] = `${key}#${text}`;
           if (sel) selectOffsets(el, sel[0], sel[1]);
           return;
@@ -572,7 +596,7 @@ export function installTableCells(
           const hint = ct.text.length ? (h.a / ct.text.length) * shown.length : 0;
           const found =
             nearest(shown, words, hint) ?? nearest(shown, words.replace(/[`*_~]/g, ''), hint);
-          if (found) wrapOffsets(el, found[0], found[1], h.id, h.className);
+          if (found) wrapOffsets(el, found[0], found[1], h.id, h.className, h.draft);
         }
       });
     });
@@ -879,9 +903,12 @@ export function installTableCells(
     const raw = rawCell(row, col);
     if (raw === null || !cellEditableInPlace(raw)) return false;
     if (!tableCellRange(view.state, tablePos(), row, col)) return false;
-    const markId = (e.target as HTMLElement | null)
-      ?.closest?.<HTMLElement>('mark[data-comment-ids]')
-      ?.dataset.commentIds?.split(',')[0];
+    // A comment's mark or a parked draft's: the click handler tells them
+    // apart by id.
+    const mark = (e.target as HTMLElement | null)?.closest?.<HTMLElement>(
+      `mark[data-comment-ids], mark[${DRAFT_MARK}]`,
+    );
+    const markId = (mark?.dataset.commentIds ?? mark?.getAttribute(DRAFT_MARK))?.split(',')[0];
     const start = caretFromPoint(e.clientX, e.clientY);
     const x0 = e.clientX;
     const y0 = e.clientY;
@@ -967,7 +994,8 @@ export const tableHighlights = ViewPlugin.fromClass(
     update(u: ViewUpdate) {
       const facets =
         u.startState.facet(activeCommentFacet) !== u.state.facet(activeCommentFacet) ||
-        u.startState.facet(sentCommentsFacet) !== u.state.facet(sentCommentsFacet);
+        u.startState.facet(sentCommentsFacet) !== u.state.facet(sentCommentsFacet) ||
+        u.startState.field(draftField, false) !== u.state.field(draftField, false);
       if (!u.docChanged && !facets && !u.viewportChanged) return;
       const view = u.view;
       queueMicrotask(() => {

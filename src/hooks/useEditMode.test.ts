@@ -2,7 +2,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
-import { matchLineEndings, useEditMode } from './useEditMode';
+import { lineEndingOf, useEditMode, withLineEnding } from './useEditMode';
 
 describe('useEditMode', () => {
   beforeEach(() => vi.useFakeTimers());
@@ -103,16 +103,32 @@ describe('useEditMode', () => {
   });
 });
 
-describe('matchLineEndings', () => {
-  it('gives an edit back the \\r\\n line endings its file was written with', () => {
-    expect(matchLineEndings('a\nb\n', 'x\r\ny\r\n')).toBe('a\r\nb\r\n');
+describe('line endings', () => {
+  it('reads the line ending a file mostly uses', () => {
+    expect(lineEndingOf('x\r\ny\r\n')).toBe('\r\n');
+    expect(lineEndingOf('x\ny')).toBe('\n');
+    expect(lineEndingOf('x\ry\r')).toBe('\r');
+    expect(lineEndingOf('x\r\ny\nz\n')).toBe('\n');
+    expect(lineEndingOf('x\r\ny\r\nz\n')).toBe('\r\n');
+    expect(lineEndingOf('one line')).toBeNull();
   });
-  it('leaves an \\n file alone', () => {
-    expect(matchLineEndings('a\nb', 'x\ny')).toBe('a\nb');
+  it('gives an editor buffer the line ending asked for', () => {
+    expect(withLineEnding('a\nb\n', '\r\n')).toBe('a\r\nb\r\n');
+    expect(withLineEnding('a\nb', '\r')).toBe('a\rb');
+    expect(withLineEnding('a\nb', '\n')).toBe('a\nb');
   });
-  it('goes with the majority in a mixed file', () => {
-    expect(matchLineEndings('a\nb', 'x\r\ny\nz\n')).toBe('a\nb');
-    expect(matchLineEndings('a\nb', 'x\r\ny\r\nz\n')).toBe('a\r\nb');
+  it("keeps a \\r\\n file's ending through an edit that leaves it one line", () => {
+    vi.useFakeTimers();
+    const saveFileAt = vi.fn();
+    const rawMarkdownRef = { current: 'a\r\nb' };
+    const hook = renderHook(() =>
+      useEditMode({ activeFilePath: '/doc.md', updateTab: vi.fn(), saveFileAt, rawMarkdownRef }),
+    );
+    act(() => hook.result.current.handleEditorChange('ab'));
+    act(() => hook.result.current.handleEditorChange('a\nb'));
+    act(() => vi.advanceTimersByTime(300));
+    expect(saveFileAt).toHaveBeenLastCalledWith('/doc.md', 'a\r\nb');
+    vi.useRealTimers();
   });
   it('saves an edit to a \\r\\n file with its line endings', () => {
     vi.useFakeTimers();

@@ -323,6 +323,84 @@ describe('an edit keeps its comments', () => {
     expect(s.doc.toString()).toBe(`${DOC} pasted`);
   });
 
+  it('keeps the thread as it is now when an older copy is pasted over its words', () => {
+    const replied = MARKER.replace(
+      '"text":"t"',
+      '"text":"t","replies":[{"id":"r1","text":"later","author":"B","timestamp":"t"}]',
+    );
+    const doc = `one ${replied}two three`;
+    const copied = ` ${MARKER}two`;
+    const from = doc.indexOf(' ' + replied);
+    const to = doc.indexOf('two') + 3;
+    const s = state(doc).update({
+      changes: { from, to, insert: copied },
+      userEvent: 'input.paste',
+    }).state;
+    expect(s.doc.toString()).toBe(`one ${replied}two three`);
+  });
+
+  it('moves a cut comment with the replies added since the cut', () => {
+    const doc = `one ${MARKER}two three`;
+    const at = doc.indexOf('two') + 3;
+    const clip = doc.slice(3, at);
+    let s = state(doc).update({ changes: { from: 3, to: at }, userEvent: 'delete.cut' }).state;
+    const replied = MARKER.replace('"text":"t"', '"text":"t2"');
+    const m = s.doc.toString().indexOf(MARKER);
+    s = s.update({
+      changes: { from: m, to: m + MARKER.length, insert: replied },
+      annotations: externalSync.of(true),
+    }).state;
+    s = s.update({ changes: { from: s.doc.length, insert: clip }, userEvent: 'input.paste' }).state;
+    expect(s.doc.toString()).toBe(`one three ${replied}two`);
+  });
+
+  it('keeps a pasted comment marker inside a code block as the example it is', () => {
+    const example = '\n```md\n' + MARKER2 + 'Next\n```\n';
+    const s = state().update({
+      changes: { from: DOC.length, insert: example },
+      userEvent: 'input.paste',
+    }).state;
+    expect(s.doc.toString()).toBe(DOC + example);
+  });
+
+  it('leaves a cut comment in place when its text is pasted into a code block', () => {
+    const doc = `one ${MARKER}two three\n\n\`\`\`\n\`\`\`\n`;
+    const at = doc.indexOf('two') + 3;
+    const clip = doc.slice(3, at);
+    let s = state(doc).update({ changes: { from: 3, to: at }, userEvent: 'delete.cut' }).state;
+    const inFence = s.doc.toString().lastIndexOf('```');
+    s = s.update({
+      changes: { from: inFence, insert: clip + '\n' },
+      userEvent: 'input.paste',
+    }).state;
+    expect(s.doc.toString()).toBe(`one${MARKER} three\n\n\`\`\`\n${clip}\n\`\`\`\n`);
+  });
+
+  it('puts a marker back after frontmatter, never before it', () => {
+    const doc = `${MARKER}old text\n`;
+    const fm = '---\ntitle: New\n---\nBody';
+    const out = state(doc).update({ changes: { from: 0, to: doc.length - 1, insert: fm } }).state;
+    expect(out.doc.toString()).toBe(`---\ntitle: New\n---\n${MARKER}\nBody\n`);
+  });
+
+  it('copies rather than moves once the cut is undone', () => {
+    const doc = `one ${MARKER}two three`;
+    const at = doc.indexOf('two') + 3;
+    const clip = doc.slice(3, at);
+    const view = new EditorView({
+      state: EditorState.create({ doc, extensions: [commentLayer(), history()] }),
+    });
+    view.dispatch({ changes: { from: 3, to: at }, userEvent: 'delete.cut' });
+    undo(view);
+    expect(view.state.doc.toString()).toBe(doc);
+    view.dispatch({
+      changes: { from: view.state.doc.length, insert: clip },
+      userEvent: 'input.paste',
+    });
+    expect(view.state.doc.toString()).toBe(`${doc} two`);
+    view.destroy();
+  });
+
   it('lets a host sync remove a comment', () => {
     const s = state().update({
       changes: { from: m.from - 1, to: m.to },

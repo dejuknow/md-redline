@@ -7,7 +7,14 @@ import {
   type Extension,
 } from '@codemirror/state';
 import { Decoration, type DecorationSet, EditorView } from '@codemirror/view';
-import { createCommentMarkerRegex, findAnchorSpans, parseComments } from '../lib/comment-parser';
+import {
+  createCommentMarkerRegex,
+  findAnchorSpans,
+  getCodeBlockRanges,
+  getFrontmatterRange,
+  isInsideCodeBlock,
+  parseComments,
+} from '../lib/comment-parser';
 import { externalSync } from './sync';
 import { displayAnchor, getEffectiveStatus } from '../types';
 
@@ -394,6 +401,9 @@ const cutIdsField = StateField.define<ReadonlySet<string>>({
   create: () => new Set(),
   update(value, tr) {
     for (const e of tr.effects) if (e.is(setCutIds)) return e.value;
+    // Undo and redo run with filters off, so keepComments never sees them:
+    // reversing a cut (or redoing past one) ends its move here.
+    if (value.size > 0 && (tr.isUserEvent('undo') || tr.isUserEvent('redo'))) return new Set();
     return value;
   },
 });
@@ -433,6 +443,30 @@ const BLOCK_PREFIX =
   /^(?:#{1,6}[ \t]+|[ \t]*(?:>[ \t]?)*(?:[-*+]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?|[ \t]*(?:>[ \t]?)+|[ \t]*\|[ \t]*)/;
 const FENCE_LINE = /^[ \t]*(?:```|~~~)/;
 
+/** The comment markers the parser reads in `text`: none inside a code
+ *  block, where `<!-- @comment ... -->` is literal text. */
+function liveMarkers(text: string, all = markerRanges(text)): Span[] {
+  if (all.length === 0) return all;
+  const code = getCodeBlockRanges(text);
+  return code.length === 0 ? all : all.filter((m) => !isInsideCodeBlock(m.from, code));
+}
+
+/** Where a marker put back at `at` (a position in `text`) goes, and what
+ *  goes around it. */
+function restorePoint(text: string, at: number): { at: number; lead: string; tail: string } {
+  if (at === 0) {
+    const fm = getFrontmatterRange(text);
+    if (fm) return { at: fm.end, lead: text[fm.end - 1] === '\n' ? '' : '\n', tail: '\n' };
+  }
+  if (at === 0 || text[at - 1] === '\n') {
+    const end = text.indexOf('\n', at);
+    const line = text.slice(at, end === -1 ? undefined : end);
+    if (FENCE_LINE.test(line)) return { at, lead: '', tail: '\n' };
+    return { at: at + (BLOCK_PREFIX.exec(line)?.[0].length ?? 0), lead: '', tail: '' };
+  }
+  return { at, lead: '', tail: '' };
+}
+
 const keepComments = EditorState.transactionFilter.of((tr) => {
   if (!tr.docChanged || tr.annotation(externalSync)) return tr;
   const old = tr.startState.field(layerField, false)?.markers ?? [];
@@ -446,18 +480,25 @@ const keepComments = EditorState.transactionFilter.of((tr) => {
   tr.changes.iterChanges((_fa, _ta, fromB, toB, text) => {
     if (text.toString().includes(MARKER_HEAD)) inserted.push({ from: fromB, to: toB });
   });
+  const cut = tr.startState.field(cutIdsField, false) ?? new Set<string>();
+  // A later cut that takes no comment ends the last cut's move: pasting its
+  // text again is a copy. (Undo and redo end it in cutIdsField.)
+  const disarm = cut.size > 0 && tr.isUserEvent('delete.cut');
   if (covered.length === 0 && inserted.length === 0) {
-    // A cut that takes no comment still replaces the clipboard, so a later
-    // paste of an earlier cut's comment is a copy, not that cut's move.
-    if (tr.isUserEvent('delete.cut') && (tr.startState.field(cutIdsField, false)?.size ?? 0) > 0)
-      return [tr, { effects: setCutIds.of(new Set()) }];
-    return tr;
+    return disarm ? [tr, { effects: setCutIds.of(new Set()) }] : tr;
   }
 
   const oldText = tr.startState.doc.toString();
   const newText = tr.newDoc.toString();
+  // Only markers the parser reads count: one in a code block is an example.
+  const oldLive = liveMarkers(oldText, old);
+  const current = new Map<string, string>();
+  for (const m of oldLive) {
+    const id = markerId(oldText, m);
+    if (id !== null && !current.has(id)) current.set(id, oldText.slice(m.from, m.to));
+  }
   const now = new Map<string, Span[]>();
-  for (const m of markerRanges(newText)) {
+  for (const m of liveMarkers(newText)) {
     const id = markerId(newText, m);
     if (id !== null) now.set(id, [...(now.get(id) ?? []), m]);
   }
@@ -468,39 +509,37 @@ const keepComments = EditorState.transactionFilter.of((tr) => {
   const restore = new Map<number, string>();
   for (const m of covered) {
     const id = markerId(oldText, m);
-    if (id === null || now.has(id)) continue;
+    if (id === null || !current.has(id) || now.has(id)) continue;
     lost.push(id);
-    let at = tr.changes.mapPos(m.from, -1);
-    let tail = '';
-    if (at === 0 || newText[at - 1] === '\n') {
-      const end = newText.indexOf('\n', at);
-      const line = newText.slice(at, end === -1 ? undefined : end);
-      if (FENCE_LINE.test(line)) tail = '\n';
-      else at += BLOCK_PREFIX.exec(line)?.[0].length ?? 0;
-    }
-    restore.set(at, (restore.get(at) ?? '') + oldText.slice(m.from, m.to) + tail);
+    const { at, lead, tail } = restorePoint(newText, tr.changes.mapPos(m.from, -1));
+    restore.set(at, (restore.get(at) ?? '') + lead + oldText.slice(m.from, m.to) + tail);
   }
   for (const [at, insert] of restore) changes.push({ from: at, to: at, insert });
 
   // A pasted marker whose id the document already holds.
   // A cut comment moves once; a second paste of the same text is a copy.
-  const cut = tr.startState.field(cutIdsField, false) ?? new Set<string>();
   const moved = new Set<string>();
   const isNew = (m: Span) => inserted.some((r) => m.from >= r.from && m.to <= r.to);
   const pasted = tr.isUserEvent('input.paste') || tr.isUserEvent('input.drop');
-  const held = pasted ? new Set(old.map((m) => markerId(oldText, m))) : null;
   for (const [id, spans] of now) {
     const fresh = spans.filter(isNew);
-    if (held && !held.has(id)) {
+    if (fresh.length === 0) continue;
+    if (pasted && !current.has(id)) {
       for (const m of fresh) changes.push({ from: m.from, to: m.to, insert: '' });
       continue;
     }
-    if (spans.length < 2) continue;
     const before = spans.filter((m) => !isNew(m));
-    if (fresh.length === 0 || before.length === 0) continue;
-    if (cut.has(id) && fresh.length === 1) moved.add(id);
-    for (const m of moved.has(id) ? before : fresh) {
-      changes.push({ from: m.from, to: m.to, insert: '' });
+    if (before.length > 0 && cut.has(id) && fresh.length === 1) moved.add(id);
+    const dropped = before.length === 0 ? [] : moved.has(id) ? before : fresh;
+    for (const m of dropped) changes.push({ from: m.from, to: m.to, insert: '' });
+    // A pasted copy that survives (a move, or a paste over the comment's own
+    // words) carries the thread as it is now, not as it was copied: a reply
+    // added since must not be rolled back.
+    const payload = current.get(id);
+    if (!pasted || payload === undefined) continue;
+    for (const m of fresh) {
+      if (!dropped.includes(m) && newText.slice(m.from, m.to) !== payload)
+        changes.push({ from: m.from, to: m.to, insert: payload });
     }
   }
 
@@ -513,6 +552,16 @@ const keepComments = EditorState.transactionFilter.of((tr) => {
   return [tr, { changes, effects, sequential: true }];
 });
 
+/** A copy replaces the clipboard, so the last cut's text is no longer what
+ *  a paste brings in. */
+const disarmOnCopy = EditorView.domEventHandlers({
+  copy: (_e, view) => {
+    if (view.state.field(cutIdsField, false)?.size)
+      view.dispatch({ effects: setCutIds.of(new Set()) });
+    return false;
+  },
+});
+
 export function commentLayer(): Extension {
-  return [layerField, markerFilter, anchorSync, cutIdsField, keepComments];
+  return [layerField, markerFilter, anchorSync, cutIdsField, keepComments, disarmOnCopy];
 }

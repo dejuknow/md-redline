@@ -1,4 +1,4 @@
-import { StateEffect, StateField } from '@codemirror/state';
+import { type EditorState, StateEffect, StateField } from '@codemirror/state';
 import { Decoration, EditorView } from '@codemirror/view';
 import {
   findAnchorSpans,
@@ -53,6 +53,20 @@ export function locateDraft(text: string, sel: DraftSelection): Span | null {
 }
 
 export const setDraftSpans = StateEffect.define<Map<string, Span>>();
+
+/** The painted drafts whose words overlap `from`..`to`, for a widget that
+ *  draws them itself (a table's grid). */
+export function draftSpansIn(
+  state: EditorState,
+  from: number,
+  to: number,
+): Array<{ id: string; from: number; to: number }> {
+  const out = [];
+  for (const [id, span] of state.field(draftField, false) ?? []) {
+    if (span.to > from && span.from < to) out.push({ id, ...span });
+  }
+  return out;
+}
 
 /** Each painted draft's span, mapped through edits until the caller sends a
  *  new set. A draft whose words are deleted outright drops out. */

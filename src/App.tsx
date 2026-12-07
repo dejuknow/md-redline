@@ -2428,9 +2428,12 @@ export default function App() {
   // CodeMirror renders only its viewport, so a comment anchored off-screen
   // has no painted mark for the DOM measurer to find; the editor itself
   // knows every anchor's position from its line blocks, rendered or not.
+  // The raw view keeps the tab's edit flag but unmounts the editor, so the
+  // editor measures only while it is the view on screen.
+  const liveEditorShown = editMode && viewMode !== 'raw';
   const measureEditorAnchors = useMemo(
     () =>
-      editMode
+      liveEditorShown
         ? () => {
             const page = pageRef.current;
             return page && liveEditorRef.current
@@ -2438,7 +2441,7 @@ export default function App() {
               : new Map<string, number>();
           }
         : undefined,
-    [editMode],
+    [liveEditorShown],
   );
   // Comments and drafts share one stack, so a card never lands on another.
   const railDraftIdSig = railDraftViews.map((v) => v.draft.id).join('|');
@@ -2515,10 +2518,10 @@ export default function App() {
   // every change is itself.
   const measureEditorDiff = useMemo(
     () =>
-      editMode
+      liveEditorShown
         ? (scrollEl: HTMLElement) => liveEditorRef.current?.diffMarkPieces(scrollEl) ?? []
         : undefined,
-    [editMode],
+    [liveEditorShown],
   );
   const diffMarks = useDiffMarks(
     containerRef,

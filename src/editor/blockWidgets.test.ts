@@ -144,6 +144,13 @@ describe('matchLabel', () => {
     expect(matchLabel(labels, 'U->>C: Submit ', 'credentials')?.label).toBe(0);
   });
 
+  it('does not count the words in a Mermaid comment line as a copy', () => {
+    const labels = ['Ready now', 'Done'];
+    expect(
+      matchLabel(labels, 'sequenceDiagram\n  %% Ready now\n  A->>B: ', 'Ready now')?.label,
+    ).toBe(0);
+  });
+
   it('falls back to the last copy, and to nothing when no label has the words', () => {
     expect(matchLabel(['Login'], 'Login Login Login ', 'Login')?.label).toBe(0);
     expect(matchLabel(['Login'], '', 'Logout')).toBeNull();

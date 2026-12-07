@@ -86,6 +86,7 @@ import type { TocHeading, ViewerContextMenuInfo } from '../components/MarkdownVi
 import { isSecondaryClick } from '../lib/platform';
 import { DRAFT_MARK, draftField, locateDraft, setDraftSpans } from './drafts';
 import type { PaintedDraft } from '../hooks/usePaintedDrafts';
+import { isDraftId } from '../lib/comment-drafts';
 
 interface Props {
   /** Full raw markdown, markers included. The editor buffer IS this text. */
@@ -208,6 +209,11 @@ const paintedSelectionField = StateField.define<DecorationSet>({
  * compared against `selectionText`: the App-level selection is read from
  * rendered text, where marker bytes never appear.
  */
+/** Block syntax at the start of a line: what the editor draws in the
+ *  margin, outside the text a selection reports. */
+const LINE_SYNTAX =
+  /^[ \t]*(?:#{1,6}[ \t]+|>[ \t]?|[-*+][ \t]+(?:\[[ xX]\][ \t]+)?|\d{1,9}[.)][ \t]+)/gm;
+
 function visibleText(doc: string, span: Span): string {
   let out = '';
   let pos = span.from;
@@ -787,7 +793,9 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
           tableGridKeymap(),
           tableMenu.of((rect) => onBlockMenuRef.current?.(rect)),
           tableHighlights,
-          tableCommentClick.of((id) => clickRef.current?.(id)),
+          tableCommentClick.of((id) =>
+            isDraftId(id) ? draftClickRef.current?.(id) : clickRef.current?.(id),
+          ),
           commentLayer(),
           draftField,
           paintedSelectionField,
@@ -1051,7 +1059,13 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
     let span: Span | null = null;
     if (selectionText) {
       const candidate = lastMouseSelection.current;
-      if (candidate && visibleText(view.state.doc.toString(), candidate) === selectionText) {
+      // The selection's text has no line syntax drawn in the margin (a list
+      // number, a bullet, a heading's hashes); the source slice does.
+      const plain = (text: string) => text.replace(LINE_SYNTAX, '');
+      if (
+        candidate &&
+        plain(visibleText(view.state.doc.toString(), candidate)) === plain(selectionText)
+      ) {
         span = candidate;
       }
     }
@@ -1146,7 +1160,14 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
         out.set(id, top - pageTop);
       }
       for (const [id, { from }] of view.state.field(draftField)) {
-        const top = view.coordsAtPos(from)?.top ?? view.documentTop + view.lineBlockAt(from).top;
+        // A draft drawn in a table's grid is measured on its mark there.
+        const mark = [...view.contentDOM.querySelectorAll<HTMLElement>(`[${DRAFT_MARK}]`)].find(
+          (el) => el.getAttribute(DRAFT_MARK)?.split(',').includes(id),
+        );
+        const top =
+          mark?.getBoundingClientRect().top ??
+          view.coordsAtPos(from)?.top ??
+          view.documentTop + view.lineBlockAt(from).top;
         out.set(id, top - pageTop);
       }
       return out;
@@ -1262,9 +1283,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
           height: piece.height,
           // As the page reads: no markers, and no heading, list or quote
           // syntax at the start of a line.
-          text: row.text
-            .replace(createCommentMarkerRegex(), '')
-            .replace(/^[ \t]*(?:#{1,6}[ \t]+|>[ \t]?|[-*+][ \t]+|\d{1,9}[.)][ \t]+)/gm, ''),
+          text: row.text.replace(createCommentMarkerRegex(), '').replace(LINE_SYNTAX, ''),
         };
       });
     },

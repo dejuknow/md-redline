@@ -56,7 +56,7 @@ type CommentTransform =
   | { type: 'remove' }
   | { type: 'replace'; comment: MdComment };
 
-function getCodeBlockRanges(rawMarkdown: string): CodeBlockRange[] {
+export function getCodeBlockRanges(rawMarkdown: string): CodeBlockRange[] {
   const codeBlockRanges: CodeBlockRange[] = [];
   const fenceRegex = /^ {0,3}(`{3,}|~{3,}).*$/gm;
   let fenceMatch: RegExpExecArray | null;
@@ -162,7 +162,7 @@ function getHtmlCommentRanges(
   return ranges;
 }
 
-function isInsideCodeBlock(offset: number, codeBlockRanges: CodeBlockRange[]): boolean {
+export function isInsideCodeBlock(offset: number, codeBlockRanges: CodeBlockRange[]): boolean {
   for (const range of codeBlockRanges) {
     if (offset >= range.start && offset < range.end) return true;
   }
