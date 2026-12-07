@@ -1178,10 +1178,8 @@ export function createAppFull(options: CreateAppOptions = {}) {
             );
             return;
           }
-          // Read inside the lock, before anything else can write the file.
-          // The editor checks its next queued save against this mtime, so
-          // one taken after the lock could be another writer's, and that
-          // save would then overwrite the other write without a conflict.
+          // Read and stamped inside the lock, before anything else can write
+          // the file, so the version this answer names is this save's own.
           writtenMtime = (await stat(resolved)).mtimeMs;
           writtenSeq = versionClock.next();
           lastWrittenContent.set(resolved, body.content);
@@ -1225,7 +1223,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
           requireComplete: true,
         });
         // The hand-back can rewrite the file just saved. The answer keeps the
-        // mtime of this save on purpose: the editor's text lacks the
+        // version of this save on purpose: the editor's text lacks the
         // hand-back, so a save queued behind this one must get a conflict,
         // not overwrite it. The change broadcast brings the editor up to date.
         await releaseAskMarkers(

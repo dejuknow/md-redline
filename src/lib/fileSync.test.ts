@@ -273,6 +273,35 @@ describe('FileSync.observe', () => {
     await tick(300);
     expect(calls).toHaveLength(0);
   });
+
+  it('a deletion found by a derived write is held once the reader types', async () => {
+    const { sync, calls, holds } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'A stamped', { user: false });
+    await tick();
+    await calls[0].answer({ ok: false, conflict: { gone: true, seq: ++seq, boot: BOOT } });
+    expect(sync.heldOf(P)).toBeNull();
+    sync.edit(P, 'A stamped mine', { user: true, delay: 300 });
+    expect(heldKey(sync.heldOf(P)!)).toBe('gone');
+    expect(holds).toHaveLength(1);
+    expect(sync.saveState(P)).toBe('failed');
+    await tick(300);
+    expect(calls).toHaveLength(1);
+  });
+
+  it('a file recreated after a deletion is taken in as usual', async () => {
+    const { sync, calls, installs } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'A stamped', { user: false });
+    await tick();
+    await calls[0].answer({ ok: false, conflict: { gone: true, seq: ++seq, boot: BOOT } });
+    expect(sync.observe(P, v('B'))).toBe('install');
+    expect(installs.at(-1)).toMatchObject({ content: 'B' });
+    sync.edit(P, 'B mine', { user: true, delay: 300 });
+    expect(sync.heldOf(P)).toBeNull();
+    await tick(300);
+    expect(calls[1]).toMatchObject({ content: 'B mine', expectedRev: 'rev:B' });
+  });
 });
 
 describe('FileSync reader choices', () => {

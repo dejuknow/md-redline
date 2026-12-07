@@ -6,7 +6,15 @@ import {
   type Locator,
   type Page,
 } from '@playwright/test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from 'fs';
 import { tmpdir } from 'os';
 import { join, resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
@@ -298,6 +306,103 @@ test("an agent write right after the typing stops does not go under the typing's
   await page.waitForTimeout(800);
   expect(readFileSync(FIXTURE, 'utf-8')).toBe(AGENT_TEXT);
   await expect(editor(page)).toContainText('Overviewxxxxx');
+});
+
+test('a save is refused when an agent write kept the file mtime', async ({ page }) => {
+  // No watcher: only the save's version check can see the change, and the
+  // mtime it would once have compared is put back as it was.
+  await page.route('**/api/watch**', (route) => route.abort());
+  await openFixture(page);
+  await pencil(page).click();
+  const { release, state } = await holdFirstSave(page);
+  const before = statSync(FIXTURE);
+  const line = editor(page).locator('.cm-line', { hasText: 'Overview' }).first();
+  await line.click();
+  await page.keyboard.press('End');
+  await page.keyboard.type('Q');
+  await expect.poll(() => state.held).toBe(true);
+  writeFileSync(FIXTURE, AGENT_TEXT);
+  utimesSync(FIXTURE, before.atime, before.mtime);
+  release();
+  await expect(conflictNotice(page)).toBeVisible();
+  await page.waitForTimeout(600);
+  expect(readFileSync(FIXTURE, 'utf-8')).toBe(AGENT_TEXT);
+});
+
+test('a comment refused in Read mode says it was the comment that did not save', async ({
+  page,
+}) => {
+  await page.route('**/api/watch**', (route) => route.abort());
+  await openFixture(page);
+  const { release, state } = await holdFirstSave(page);
+  await addComment(page, 'verification email', 'Read mode note');
+  await expect.poll(() => state.held).toBe(true);
+  writeFileSync(FIXTURE, AGENT_TEXT);
+  release();
+  await expect(conflictNotice(page)).toContainText('Changed on disk before your comment saved');
+  await page.waitForTimeout(600);
+  expect(readFileSync(FIXTURE, 'utf-8')).toBe(AGENT_TEXT);
+  await conflictNotice(page).getByRole('button', { name: 'Keep my edits' }).click();
+  await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toContain('"text":"Read mode note"');
+  await expect(conflictNotice(page)).toHaveCount(0);
+});
+
+test('typing while Use the file on disk reads the file keeps the typing', async ({ page }) => {
+  await openFixture(page);
+  await pencil(page).click();
+  await typeThroughAgentWrite(page, AGENT_TEXT);
+  await expect(conflictNotice(page)).toBeVisible();
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  const reading = { started: false };
+  await page.route('**/api/file?**', async (route) => {
+    if (route.request().method() === 'GET' && !reading.started) {
+      reading.started = true;
+      await held;
+    }
+    await route.continue();
+  });
+  await conflictNotice(page).getByRole('button', { name: 'Use the file on disk' }).click();
+  await expect.poll(() => reading.started).toBe(true);
+  // The click moved focus to the notice; back into the line being typed.
+  await editor(page).locator('.cm-line', { hasText: 'Overview' }).first().click();
+  await page.keyboard.press('End');
+  await page.keyboard.type('Z');
+  release();
+  // The disk's text did not replace the new typing; it is held beside it.
+  await expect(editor(page)).toContainText('Z');
+  await expect(conflictNotice(page)).toBeVisible();
+  await page.waitForTimeout(600);
+  expect(readFileSync(FIXTURE, 'utf-8')).toBe(AGENT_TEXT);
+});
+
+test('typing while an arriving reply is restamped saves both, with no conflict', async ({
+  page,
+}) => {
+  await openFixture(page);
+  await pencil(page).click();
+  await expect(editor(page)).toBeFocused();
+  const withReply = EDIT_MODE_DOC_BASELINE.replace(
+    '"text":"Too aggressive. Change to exponential backoff.",',
+    '"text":"Too aggressive. Change to exponential backoff.","replies":[{"id":"r-sync","text":"Switched to backoff","author":"Agent","timestamp":"2020-01-01T00:00:00.000Z","agent":true}],',
+  );
+  expect(withReply).not.toBe(EDIT_MODE_DOC_BASELINE);
+  writeFileSync(FIXTURE, withReply);
+  // The reply arrives and is restamped; its write waits 2s for the agent.
+  await expect(page.getByText('1 reply added externally')).toBeVisible();
+  const line = editor(page).locator('.cm-line', { hasText: 'Overview' }).first();
+  await line.click();
+  await page.keyboard.press('End');
+  await page.keyboard.type(' (mine)');
+  await expect
+    .poll(() => readFileSync(FIXTURE, 'utf-8'), { timeout: 8_000 })
+    .toContain('## Overview (mine)');
+  await expect
+    .poll(() => readFileSync(FIXTURE, 'utf-8'), { timeout: 8_000 })
+    .not.toContain('2020-01-01T00:00:00.000Z');
+  expect(readFileSync(FIXTURE, 'utf-8')).toContain('Switched to backoff');
+  await page.waitForTimeout(2500);
+  await expect(conflictNotice(page)).toHaveCount(0);
 });
 
 test('Saved shows only once the write has landed', async ({ page }) => {

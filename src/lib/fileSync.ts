@@ -91,6 +91,8 @@ interface FileRecord {
   inFlight: InFlight | null;
   timer: ReturnType<typeof setTimeout> | null;
   held: Observation | null;
+  /** The file went while nothing of the reader's was off disk; the next edit holds it. */
+  goneSeen: GoneVersion | null;
   failed: string | null;
   /** Writes wait while the reader's "take the disk" read is out. */
   paused: number;
@@ -184,6 +186,7 @@ export class FileSync {
       inFlight: null,
       timer: null,
       held: null,
+      goneSeen: null,
       failed: null,
       paused: 0,
       open: true,
@@ -242,6 +245,12 @@ export class FileSync {
     if (!r || !r.open) return;
     r.local = text;
     if (user) r.userGen++;
+    // Typing into a file already known to be gone: show that now, since no
+    // write will be sent to find it out.
+    if (user && !r.base && r.goneSeen && !r.held) {
+      r.held = r.goneSeen;
+      this.hooks.hold(path, r.held);
+    }
     if (r.timer) clearTimeout(r.timer);
     r.timer = setTimeout(() => {
       r.timer = null;
@@ -317,6 +326,7 @@ export class FileSync {
       // The base moves to this write unless a newer version already came in.
       const fresh = this.take(r, v);
       if (fresh || !r.base || r.base.recreate || this.after(r, v, r.base)) r.base = v;
+      r.goneSeen = null;
       if (live && r.open) this.hooks.saved?.(path);
       // A version held while this write was out may now be plain news: no
       // edit of the reader's is off disk any more.
@@ -365,6 +375,7 @@ export class FileSync {
     if (!r?.held || heldKey(r.held) !== shownKey) return false;
     const held = r.held;
     r.held = null;
+    r.goneSeen = null;
     r.failed = null;
     r.base = isGone(held)
       ? { content: '', rev: GONE_KEY, seq: held.seq, boot: held.boot, recreate: true }
@@ -432,10 +443,12 @@ export class FileSync {
     if (isGone(v)) {
       r.held = null;
       r.base = null;
+      r.goneSeen = v;
       r.savedGen = r.userGen;
       return finish('gone');
     }
     r.base = v;
+    r.goneSeen = null;
     r.local = v.content;
     r.savedGen = r.userGen;
     r.held = null;
@@ -475,12 +488,15 @@ export class FileSync {
         this.notify(path);
         return 'hold';
       }
-      // Nothing of the reader's to keep: stop writing (the watcher reports
-      // the file gone).
+      // Nothing of the reader's to keep: stop writing, and hold the
+      // deletion if the reader types.
       r.base = null;
+      r.goneSeen = v;
       this.notify(path);
       return 'ignore';
     }
+    // The file is there again.
+    r.goneSeen = null;
     // Our own write, seen landing before its answer came back.
     if (r.inFlight && v.content === r.inFlight.text) {
       r.base = v;
