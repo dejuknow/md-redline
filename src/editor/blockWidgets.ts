@@ -16,6 +16,7 @@ import {
   WidgetType,
 } from '@codemirror/view';
 import { syntaxTree, ensureSyntaxTree } from '@codemirror/language';
+import { isSecondaryClick } from '../lib/platform';
 import type { SyntaxNode } from '@lezer/common';
 import { tableCellRange, tableSourceField } from './tableCommands';
 import { renderMarkdown } from '../markdown/pipeline';
@@ -250,7 +251,14 @@ function paintDiagram(view: EditorView, dom: HTMLElement) {
     .map((a) => `${a.id}:${a.from - fence.from}:${a.to - fence.from}:${a.className}`)
     .join('|');
   if ((dom.dataset.paintedComments ?? '') === key) return;
-  dom.dataset.paintedComments = key;
+  // The rects are sized from the labels' boxes, so the key is kept only once
+  // they measure true: not while hidden (no layout) or while a typeface is
+  // still loading, which repaints when it lands.
+  if (dom.getClientRects().length === 0) return;
+  if (document.fonts?.status === 'loading') {
+    delete dom.dataset.paintedComments;
+    void document.fonts.ready.then(() => requestAnimationFrame(() => paintDiagram(view, dom)));
+  } else dom.dataset.paintedComments = key;
   for (const r of svg.querySelectorAll(`.${MERMAID_SVG_HIGHLIGHT_BG_CLASS}`)) r.remove();
   for (const el of svg.querySelectorAll<SVGElement>(`[${DIAGRAM_MARK}]`)) {
     el.removeAttribute(DIAGRAM_MARK);
@@ -374,6 +382,10 @@ class MermaidWidget extends WidgetType {
     d.addEventListener('mousedown', (e) => {
       // No caret placement and no native selection: the picture stays.
       e.preventDefault();
+      // Only a plain primary press opens a label's comment: not the menu's
+      // click, and not the first press of a double-click, which opens the
+      // source.
+      if (e.button !== 0 || e.detail > 1 || isSecondaryClick(e)) return;
       const label = (e.target as Element | null)?.closest?.<SVGElement>(`[${DIAGRAM_MARK}]`);
       const id = label?.dataset.commentIds?.split(',')[0];
       if (id) view.state.facet(tableCommentClick)?.(id);

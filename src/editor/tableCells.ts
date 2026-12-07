@@ -3,6 +3,7 @@ import { type EditorView, keymap, ViewPlugin, type ViewUpdate } from '@codemirro
 import { undo, redo } from '@codemirror/commands';
 import { tableAt, tableCellRange, rewriteTableAt, tableSourceField } from './tableCommands';
 import { searchConfig } from './search';
+import { isApplePlatform } from '../lib/platform';
 import { activeCommentFacet, commentAnchorsIn, markerRanges, sentCommentsFacet } from './comments';
 
 /**
@@ -787,7 +788,9 @@ export function installTableCells(
     // Select all is the cell's text. Left to the editor, it read the DOM
     // selection back as a stretch of the document around the table, and
     // the next keystroke replaced that stretch.
-    if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'a') {
+    // Cmd on a Mac, where Ctrl+A goes to the line's start as in any field.
+    const selectAll = isApplePlatform() ? e.metaKey && !e.ctrlKey : e.ctrlKey;
+    if (selectAll && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'a') {
       handled();
       cell.ownerDocument.getSelection()?.selectAllChildren(cell);
       return;
