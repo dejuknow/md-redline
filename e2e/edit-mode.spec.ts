@@ -1323,8 +1323,10 @@ test('the switch moves nothing at Chrome page zoom', async ({ browserName }) => 
         channel: 'chrome',
         viewport: { width: 1400, height: 1000 },
       });
-    } catch {
+    } catch (error) {
       rmSync(dir, { recursive: true, force: true });
+      // Only a missing Chrome skips; any other launch failure is a failure.
+      if (!/is not found|not installed/i.test(String(error))) throw error;
       test.skip(true, 'Chrome is not installed');
       return;
     }
@@ -1396,9 +1398,9 @@ function blockPairsDoc(): string {
       case 'H4':
         return [`#### Head ${k}`];
       case 'UL':
-        return [`- Bullet ${k} one`, '- Bullet two'];
+        return [`- Bullet ${k} one`, `- Bullet ${k}b two`];
       case 'OL':
-        return [`1. Number ${k} one`, '2. Number two'];
+        return [`1. Number ${k} one`, `2. Number ${k}b two`];
       case 'Q':
         return [`> Quote ${k} words.`];
       case 'CODE':
@@ -1432,6 +1434,19 @@ function blockPairsDoc(): string {
     '#### Head k908 here',
     'Body k909 straight after an h4.',
     '',
+    '```',
+    'Code k910 line',
+    '```',
+    '> Quote k911 straight after code.',
+    '',
+    'Setext k912 heading',
+    '------------------',
+    '',
+    'Para k913 after a setext heading.',
+    '',
+    // Not here: a heading as a list item's text. Its spacing is modelled,
+    // but at large prose the rendered item's marker line is taller than the
+    // heading's and pushes it down 2px, which the editor does not copy.
   );
   return out.join('\n');
 }
@@ -1455,17 +1470,24 @@ for (const proseSize of ['small', 'default', 'large'] as const) {
     await page.evaluate(() => document.fonts.ready);
     const tops = (root: string) =>
       page.evaluate((sel) => {
-        const out: Record<string, number> = {};
-        const base = document.querySelector('[data-doc-page]')!.getBoundingClientRect().top;
+        const out: Record<string, { top: number; left: number }> = {};
+        const base = document.querySelector('[data-doc-page]')!.getBoundingClientRect();
         const walk = document.createTreeWalker(document.querySelector(sel)!, NodeFilter.SHOW_TEXT);
         for (let n = walk.nextNode(); n; n = walk.nextNode()) {
-          const m = /k\d{3}/.exec(n.textContent ?? '');
+          const m = /k\d{3}b?/.exec(n.textContent ?? '');
           if (!m || m[0] in out) continue;
           const range = document.createRange();
           range.setStart(n, m.index);
           range.setEnd(n, m.index + 1);
-          out[m[0]] = range.getBoundingClientRect().top - base;
+          const r = range.getBoundingClientRect();
+          out[m[0]] = { top: r.top - base.top, left: r.left - base.left };
         }
+        // The drawn rules, in document order.
+        const rules = sel.includes('live') ? '.cm-md-hr' : 'hr';
+        document.querySelectorAll(sel + ' ' + rules).forEach((hr, i) => {
+          const r = hr.getBoundingClientRect();
+          out[`rule${i}`] = { top: r.top + r.height / 2 - base.top, left: r.left - base.left };
+        });
         return out;
       }, root);
     await page.mouse.move(2, 2);
@@ -1479,14 +1501,29 @@ for (const proseSize of ['small', 'default', 'large'] as const) {
     await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
     await page.waitForTimeout(500);
     const editing = await tops('[data-live-editor]');
-    const kinds = ['TITLE', ...BLOCK_WALK.split(' ')];
-    const keys = Object.keys(reading).sort();
-    expect(keys.length).toBeGreaterThan(110);
-    const moved = keys
-      .filter((k) => !(k in editing) || Math.abs(editing[k] - reading[k]) > 0.5)
+    const walk = BLOCK_WALK.split(' ');
+    const key = (i: number) => `k${String(i).padStart(3, '0')}`;
+    const expected = [
+      ...walk.flatMap((kind, i) =>
+        kind === 'HR' ? [] : kind === 'UL' || kind === 'OL' ? [key(i), `${key(i)}b`] : [key(i)],
+      ),
+      ...Array.from({ length: 14 }, (_, i) => key(900 + i)),
+      ...walk.filter((kind) => kind === 'HR').map((_, i) => `rule${i}`),
+    ];
+    expect(Object.keys(reading).sort()).toEqual([...expected].sort());
+    expect(Object.keys(editing).sort()).toEqual([...expected].sort());
+    const moved = expected
+      .filter(
+        (k) =>
+          Math.abs(editing[k].top - reading[k].top) > 0.5 ||
+          // WebKit snaps a rendered list item's box before placing its text,
+          // which one padded editor line cannot copy: up to 0.75px at small
+          // prose. Anything wider is a real indent difference.
+          Math.abs(editing[k].left - reading[k].left) > 1,
+      )
       .map((k) => ({
         block: k,
-        kind: kinds[Number(k.slice(1)) + 1] ?? 'tight',
+        kind: walk[Number(k.slice(1, 4))] ?? k,
         reading: reading[k],
         editing: editing[k],
       }));

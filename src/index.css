@@ -1830,7 +1830,8 @@ body {
    carry lengths). 1.625em is the same height the line had. */
 .mdr-live-editor .cm-md-h4,
 .mdr-live-editor .cm-md-h5,
-.mdr-live-editor .cm-md-h6 { font-weight: 600; padding-top: 0.25em; line-height: 1.625em; }
+/* Rendered headings are all tracking-tight (prose-headings:tracking-tight). */
+.mdr-live-editor .cm-md-h6 { font-weight: 600; padding-top: 0.25em; line-height: 1.625em; letter-spacing: -0.025em; }
 /* The rendered h4 has the typography plugin's 1.5 line height. */
 .mdr-live-editor .cm-md-h4 { line-height: 1.5em; }
 /* Revealed syntax on the active line is drawn quiet. */
@@ -2176,6 +2177,20 @@ body {
 .mdr-live-editor .cm-md-li-nest-in,
 .mdr-live-editor .cm-md-li-after-nest { padding-top: 0.75em; }
 .mdr-live-editor .cm-md-li .cm-md-bullet { text-indent: 0; }
+/* A heading as a list item's text: the list's indent and marker stay in
+   prose ems, the line keeps the heading's own line height. */
+.mdr-live-editor .cm-line.cm-md-li:is(.cm-md-h1, .cm-md-h2, .cm-md-h3, .cm-md-h4, .cm-md-h5, .cm-md-h6) {
+  padding-left: calc(2 * var(--mdr-prose));
+  text-indent: calc(-2 * var(--mdr-prose));
+}
+.mdr-live-editor .cm-md-li:is(.cm-md-h1, .cm-md-h2, .cm-md-h3, .cm-md-h4, .cm-md-h5, .cm-md-h6) .cm-md-bullet {
+  font-size: var(--mdr-prose);
+  letter-spacing: normal;
+}
+.mdr-live-editor .cm-line.cm-md-li.cm-md-h1 { line-height: calc(2 / 1.5); }
+.mdr-live-editor .cm-line.cm-md-li.cm-md-h2 { line-height: calc(1.75 / 1.25); }
+.mdr-live-editor .cm-line.cm-md-li.cm-md-h3 { line-height: calc(1.75 / 1.125); }
+.mdr-live-editor .cm-line.cm-md-li.cm-md-h4 { line-height: 1.5em; }
 .mdr-live-editor .cm-md-frontmatter {
   font-family: var(--font-mono);
   font-size: 0.8125em;

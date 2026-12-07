@@ -326,6 +326,15 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
         // ---- Line-level classes ----
         const h = /^ATXHeading(\d)$/.exec(name) ?? /^SetextHeading(\d)$/.exec(name);
         if (h) addLineClass(n.from, `cm-md-h${h[1]}`);
+        // A setext heading's underline is part of the heading: spacing steps
+        // over it, and it takes no room unless the caret is on it.
+        if (h && name.startsWith('Setext')) {
+          const under = state.doc.lineAt(n.to);
+          if (under.from > n.from) {
+            addLineClass(under.from, 'cm-md-setext-under');
+            if (!onActiveLine(under.from)) addLineClass(under.from, 'cm-md-marker-line');
+          }
+        }
         if (name === 'Blockquote') {
           addLineClassRange(n.from, n.to, 'cm-md-quote');
           // The rendered quote opens and closes with curly quotes. Marking
@@ -375,9 +384,11 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
           }
         }
         if (name === 'HorizontalRule') {
+          // A rule is a rule for spacing whether or not its source shows.
+          addLineClass(n.from, 'cm-md-hr-line');
           if (!onActiveLine(n.from)) {
             decos.push(Decoration.replace({ widget: new HrWidget() }).range(n.from, n.to));
-            addLineClass(n.from, 'cm-md-hr-line');
+            addLineClass(n.from, 'cm-md-hr-drawn');
           }
           return false;
         }
@@ -505,8 +516,15 @@ const P = 'var(--mdr-prose)';
  */
 function blockMargins(k: LineKind): { top: string; bottom: string } | null {
   switch (k.t) {
+    case 'li': {
+      // A heading as an item's text: its margins collapse through the item's.
+      const h = k.h ? blockMargins({ t: 'h', level: k.h }) : null;
+      const own = `calc(1.25 * ${P})`;
+      return h
+        ? { top: `max(${own}, ${h.top})`, bottom: `max(${own}, ${h.bottom})` }
+        : { top: own, bottom: own };
+    }
     case 'text':
-    case 'li':
     case 'image':
       return { top: `calc(1.25 * ${P})`, bottom: `calc(1.25 * ${P})` };
     case 'quote':
@@ -558,6 +576,9 @@ function edgeExtra(k: LineKind, classes: readonly string[], side: 'top' | 'botto
     case 'code':
       return classes.includes('cm-md-fence-hidden') ? `calc(0.25 * ${P})` : '0px';
     case 'hr':
+      // The drawn rule's line carries its margin as padding; the source
+      // line, shown while the caret is on it, carries none.
+      if (!classes.includes('cm-md-hr-drawn')) return '0px';
       return side === 'top' && classes.includes('cm-md-hr-flush') ? '0px' : `calc(1.75 * ${P})`;
     case 'h':
       if (side === 'bottom' || classes.includes('cm-md-h-flush')) return '0px';
@@ -597,8 +618,9 @@ function blankGap(
 /**
  * The gap between two blocks with no blank line between them, as a style
  * for one of the two edge lines: padding below the block above when that is
- * text or a heading (nothing drawn at its edge), else padding above the
- * block below when that is. Null within one block (a paragraph's lines, a
+ * text, a heading or a rule (nothing drawn at its edge), the transparent
+ * border below a hidden closing fence, else padding above the block below
+ * when that is text or a heading. Null within one block (a paragraph's lines, a
  * quote's, a fence's), after a list or between text and a list (their own
  * classes space them) and for blocks the editor leaves alone.
  */
@@ -616,10 +638,17 @@ function tightGap(
   if (!above || !below) return null;
   const gap = `max(${above.bottom}, ${topMarginAfter(prev, next, below.top)})`;
   const flush = dropsNextMargin(prev) && ((next.t === 'h' && next.level >= 3) || next.t === 'hr');
-  if (prev.t === 'text' || prev.t === 'h') {
-    const extraBelow = flush ? '0px' : edgeExtra(next, nextClasses, 'top');
-    return { side: 'above', style: `padding-bottom: max(0px, calc(${gap} - ${extraBelow}))` };
-  }
+  const extraBelow = flush ? '0px' : edgeExtra(next, nextClasses, 'top');
+  const rest = `max(0px, calc(${gap} - ${extraBelow}))`;
+  if (prev.t === 'text' || prev.t === 'h' || prev.t === 'hr')
+    return { side: 'above', style: `padding-bottom: ${rest}` };
+  // A hidden closing fence's transparent border is outside the code slab.
+  if (prev.t === 'code' && prevClasses.includes('cm-md-fence-hidden'))
+    // The line's height is fixed (border-box): 0.75P of slab plus the border.
+    return {
+      side: 'above',
+      style: `border-bottom-width: ${rest}; height: calc(0.75 * ${P} + ${rest})`,
+    };
   if (next.t === 'text' || next.t === 'h') {
     const extraAbove = edgeExtra(prev, prevClasses, 'bottom');
     return { side: 'below', style: `padding-top: max(0px, calc(${gap} - ${extraAbove}))` };
@@ -631,7 +660,7 @@ function tightGap(
 type LineKind =
   | { t: 'edge' }
   | { t: 'h'; level: number }
-  | { t: 'li'; depth: number }
+  | { t: 'li'; depth: number; h?: number }
   | {
       t:
         | 'quote'
@@ -703,13 +732,19 @@ function addContextClasses(
     const rep = replacedByLine.get(n);
     const classes = lineDecos.get(line.from) ?? [];
     const heading = classes.map((c) => /^cm-md-h(\d)$/.exec(c)).find(Boolean);
-    if (joined.has(n)) kind = { t: 'marker' };
+    if (joined.has(n) || classes.includes('cm-md-setext-under')) kind = { t: 'marker' };
     else if (rep) kind = { t: rep.kind as 'table' | 'image' | 'mermaid' | 'block' };
-    else if (heading) kind = { t: 'h', level: Number(heading[1]) };
+    // A heading inside a list item belongs to the list, as far as the
+    // spacing between blocks goes.
     else if (classes.includes('cm-md-li')) {
       const indent = classes.map((c) => /^cm-md-indent-(\d)$/.exec(c)).find(Boolean);
-      kind = { t: 'li', depth: indent ? Number(indent[1]) : 0 };
-    } else if (classes.includes('cm-md-quote')) kind = { t: 'quote' };
+      kind = {
+        t: 'li',
+        depth: indent ? Number(indent[1]) : 0,
+        h: heading ? Number(heading[1]) : undefined,
+      };
+    } else if (heading) kind = { t: 'h', level: Number(heading[1]) };
+    else if (classes.includes('cm-md-quote')) kind = { t: 'quote' };
     else if (classes.includes('cm-md-mermaid')) kind = { t: 'mermaid' };
     else if (classes.includes('cm-md-code')) kind = { t: 'code' };
     else if (classes.includes('cm-md-source')) kind = { t: 'table' };

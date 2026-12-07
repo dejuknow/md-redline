@@ -4342,12 +4342,25 @@ Architecture, all under `src/editor/`:
   and `blankGap` sets a blank line's `--mdr-gap` inline to the gap less
   both extras. Blocks with no blank line between them (a heading straight
   after text, text straight after a fence) get the same gap from `tightGap`
-  as padding on whichever edge line draws nothing there. Two or more blank
+  as padding on whichever edge line draws nothing there, or, below a hidden
+  closing fence, as that fence's transparent border (its line has a fixed
+  border-box height, so the style sets the height too). A rule is kind `hr`
+  whether or not its source shows, but only the drawn widget's line
+  (`cm-md-hr-drawn`) carries the rule's padding. A heading as a list item's
+  text is kind `li` with the heading's level, so its margins collapse with
+  the list's and it never takes `cm-md-h-flush`. A setext heading's
+  underline is stepped over like a hidden comment marker and takes no room
+  unless the caret is on it. Two or more blank
   lines in a row still each draw a paragraph gap, where the rendered view
   collapses them (a zero-height line would hide the caret). "every pair of
   blocks is spaced as in the reading view" walks every ordered pair of
   block kinds, plus the no-blank-line cases, at all three prose sizes in
-  both engines. The spacing itself is derived from the rendered view's: headings and tables carry rem margins there and
+  both engines, checking every block's first and second line (a list's
+  second item too) for top and left, and every rule's position. Known
+  limits it leaves out: at large prose the rendered marker of a list item
+  whose text is a heading pushes the heading 2px down, and WebKit snaps a
+  rendered list item's box before placing its text (list text up to 0.75px
+  left at small prose, so left is checked to 1px). The spacing itself is derived from the rendered view's: headings and tables carry rem margins there and
   paragraphs, lists, quotes and code em margins, so an editor rule that
   stands in for a rem margin minus a blank source line (1.25em of prose)
   is written as `calc(2rem - 1.25 * var(--mdr-prose))`, with `--mdr-prose`
