@@ -78,7 +78,7 @@ import type { DiffLine } from '../lib/diff';
 import { externalSync, minimalReplace } from './sync';
 import { liveEditorTheme } from './theme';
 import { extractHeadings, activeHeadingAt, type EditorHeading } from './headings';
-import { SELECTION_MARK_CLASS, isWebKitEngine } from '../lib/selection-mark';
+import { SELECTION_MARK_CLASS } from '../lib/selection-mark';
 import type { MermaidResult } from '../hooks/useMermaidRenderer';
 import { createCommentMarkerRegex, parseComments } from '../lib/comment-parser';
 import { pageHeightOf, type ScrollAnchor } from '../lib/scroll-anchor';
@@ -640,13 +640,6 @@ interface DocViewLike {
   measureTextSize: () => unknown;
   tile?: { blockTiles?: (f: (t: unknown) => unknown) => unknown };
 }
-
-/**
- * Safari and the desktop app (WebKit), where the rendered view's list
- * numbers sit a space further from their text than in Chromium; the
- * stylesheet widens the editor's drawn numbers to match there.
- */
-const IS_WEBKIT = isWebKitEngine();
 
 /**
  * The whole document as one CodeMirror 6 editor drawn as rendered prose. The
@@ -1314,12 +1307,5 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
     });
   }
 
-  return (
-    <div
-      ref={hostRef}
-      className="mdr-live-editor"
-      data-live-editor
-      data-webkit={IS_WEBKIT || undefined}
-    />
-  );
+  return <div ref={hostRef} className="mdr-live-editor" data-live-editor />;
 });

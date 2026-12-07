@@ -4298,11 +4298,11 @@ Architecture, all under `src/editor/`:
   screenshots of the column pixel by pixel ("the switch is pixel-identical
   at a normal window height"), since a line height CodeMirror re-estimates
   off-screen never shows at a viewport tall enough to draw everything. Both
-  run in WebKit too. WebKit sets the rendered view's list numbers a space
-  further from their text than Chromium does, so `LiveEditor` marks its
-  root `data-webkit` there and the editor draws two trailing spaces after
-  each number; WebKit also snaps its own markers to the pixel grid, so the
-  pixel test excuses differences in the marker gutter in WebKit only. The
+  run in WebKit too. Playwright's WebKit sets the rendered view's list
+  numbers a space further from their text than real Safari (27) and the
+  desktop app do (those match Chromium, so the editor draws one space
+  everywhere), and snaps its own markers to the pixel grid, so the pixel
+  test excuses differences in the marker gutter in WebKit only. The
   plugin decorates the whole document, not a window around the viewport:
   CodeMirror drops a line's measured height when the decorations on it
   change, and a window that follows the viewport changed them on every

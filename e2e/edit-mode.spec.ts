@@ -1103,11 +1103,6 @@ for (const [proseSize, docWidth, width, height] of [
       const editing = await shot();
       const caret = await caretRows();
       // The clip's 2px lead plus the list's 1.625em padding, in device pixels.
-      // That excuse would also hide WebKit's wider number gap, which the
-      // editor matches only when it knows it is in WebKit.
-      const root = page.locator('[data-live-editor]');
-      if (browserName === 'webkit') await expect(root).toHaveAttribute('data-webkit', 'true');
-      else await expect(root).not.toHaveAttribute('data-webkit');
       const gutter = await page.evaluate(() => {
         const li = document.querySelector('[data-live-editor] .cm-md-li')!;
         return (2 + parseFloat(getComputedStyle(li).fontSize) * 1.625) * devicePixelRatio;
@@ -1116,9 +1111,11 @@ for (const [proseSize, docWidth, width, height] of [
         ({ top, bottom, right }) =>
           bottom >= firstWhole &&
           !(caret && bottom >= caret[0] - 2 && top <= caret[1] + 2) &&
-          // WebKit snaps its own list markers to the pixel grid, so the
-          // editor's (laid out as text) land up to a pixel apart there; only
-          // the marker gutter, left of the list's padding edge, is excused.
+          // Playwright's WebKit sets list numbers a space further from their
+          // text than Safari and the desktop app do (measured in Safari 27,
+          // which matches Chromium), and snaps its markers to the pixel grid;
+          // only the marker gutter, left of the list's padding edge, is
+          // excused, and only there.
           !(browserName === 'webkit' && right < gutter),
       );
       expect(
