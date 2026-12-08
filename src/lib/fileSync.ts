@@ -8,7 +8,9 @@
  * write goes through the record's one writer, so the rules live in one place.
  *
  * Versions are named by content (`rev`, from the server) and ordered by the
- * server's stamps (`seq` within one server `boot`), never by mtime.
+ * server's stamps, never by mtime: `seq` within one server process, and
+ * `boot` across processes (a later process's boot sorts after an earlier
+ * one's as text, see the server's createVersionClock).
  */
 
 export interface DiskVersion {
@@ -130,12 +132,11 @@ export class FileSync {
    */
   private early = new Map<string, Observation>();
   /**
-   * The server process answering now, and the ones it replaced. One server
-   * serves every file, so this is the store's, not a file's: a tab closed and
-   * reopened across a restart still drops a late answer from the old one.
+   * The newest server process seen. One server serves every file, so this
+   * is the store's, not a file's: a tab closed and reopened across a restart
+   * still drops a late answer from the old process.
    */
   private boot: string | null = null;
-  private retiredBoots = new Set<string>();
   private readonly put: FileSyncOptions['put'];
   private readonly hooks: FileSyncHooks;
 
@@ -202,7 +203,7 @@ export class FileSync {
     const prior = this.records.get(path);
     if (prior?.timer) clearTimeout(prior.timer);
     if (prior) this.release(prior);
-    this.noteBoot(version.boot);
+    if (this.boot === null || version.boot > this.boot) this.boot = version.boot;
     const early = this.early.get(path);
     this.early.delete(path);
     this.records.set(path, {
@@ -334,6 +335,7 @@ export class FileSync {
       return;
     }
     const flight: InFlight = { text: r.local, gen: r.userGen };
+    const sentOver = r.base;
     r.inFlight = flight;
     this.notify(path);
     let result: PutResult;
@@ -362,6 +364,10 @@ export class FileSync {
       if (fresh) r.latest = v;
       if (fresh || !r.base || r.base.recreate || this.after(v, r.base)) r.base = v;
       r.goneSeen = null;
+      // The newest version settles first: a version held from before this
+      // write landed is no longer the disk's, so it is dropped before the
+      // reader's text is compared with anything.
+      if (r.held && r.base && this.after(r.base, r.held)) r.held = null;
       this.reconcileText(r);
       if (live && r.open) this.hooks.saved?.(path);
       const newest = r.latest;
@@ -375,10 +381,32 @@ export class FileSync {
       } else if (live && r.held && r.userGen === r.savedGen) {
         // A version held while this write was out may now be plain news: no
         // edit of the reader's is off disk any more.
-        this.decide(path, r, r.held);
+        this.releaseHeld(path, r);
       }
     } else if ('conflict' in result) {
+      // The newest version settles first here too: the refusal's version is
+      // placed (held against the reader's edits, or taken), and only then is
+      // the reader's text compared with what the disk holds. Typing undone
+      // back to the base while the write was out then leaves nothing to save,
+      // and a hold it leaves behind is plain news.
       if (live) this.observe(path, result.conflict);
+      this.reconcileText(r);
+      if (live && r.held && r.userGen === r.savedGen) this.releaseHeld(path, r);
+      // A refusal that moved nothing on (its version was dropped as not
+      // newer, which a server clock set back can cause) would only send the
+      // same write again: it stops here as a failed save instead.
+      if (
+        live &&
+        r.base === sentOver &&
+        !r.held &&
+        r.base &&
+        (r.local !== r.base.content || r.base.recreate)
+      ) {
+        r.failed =
+          'The file changed on disk and this save was refused. Reload the page to continue.';
+        r.failures++;
+        if (r.open) this.hooks.failed?.(path, r.failed);
+      }
     } else {
       r.failed = result.error;
       r.failures++;
@@ -412,8 +440,12 @@ export class FileSync {
   observe(path: string, v: Observation): 'ignore' | 'adopt' | 'install' | 'hold' {
     const r = this.records.get(path);
     if (!r) {
+      // Every file shares one server process: a newer one seen here retires
+      // the older one's versions for the others too.
+      if (this.boot !== null && v.boot < this.boot) return 'ignore';
+      this.boot = v.boot;
       const prior = this.early.get(path);
-      if (!prior || prior.boot !== v.boot || v.seq > prior.seq) {
+      if (!prior || this.after(v, prior)) {
         this.early.delete(path);
         this.early.set(path, v);
         if (this.early.size > EARLY_LIMIT) {
@@ -524,26 +556,37 @@ export class FileSync {
 
   /** Takes `v`'s stamp if it is newer than any seen; false when it is older. */
   private take(r: FileRecord, v: Observation): boolean {
-    if (this.retiredBoots.has(v.boot)) return false;
-    this.noteBoot(v.boot);
+    // From a server process older than one already seen: stale.
+    if (this.boot !== null && v.boot < this.boot) return false;
+    this.boot = v.boot;
     const head = r.head;
-    if (head && head.boot === v.boot && v.seq <= head.seq) return false;
+    if (head && !this.after(v, head)) return false;
     r.head = { seq: v.seq, boot: v.boot };
     r.latest = v;
     return true;
   }
 
-  /** A stamp from a server not seen before: it replaced the current one. */
-  private noteBoot(boot: string): void {
-    if (this.boot === boot || this.retiredBoots.has(boot)) return;
-    if (this.boot) this.retiredBoots.add(this.boot);
-    this.boot = boot;
+  /** Whether `a` was stamped after `b`: a later seq, or a later server process. */
+  private after(a: { seq: number; boot: string }, b: { seq: number; boot: string }): boolean {
+    if (a.boot === b.boot) return a.seq > b.seq;
+    return a.boot > b.boot;
   }
 
-  /** Whether `a` was stamped after `b`: a later seq, or a boot that replaced b's. */
-  private after(a: Observation, b: Observation): boolean {
-    if (a.boot === b.boot) return a.seq > b.seq;
-    return this.retiredBoots.has(b.boot) && !this.retiredBoots.has(a.boot);
+  /**
+   * A held version once no edit of the reader's is off disk: decided again as
+   * news (a deletion then only noted), unless it came from a server process
+   * since replaced, when it is dropped and the newer process's versions
+   * decide.
+   */
+  private releaseHeld(path: string, r: FileRecord): void {
+    const held = r.held;
+    if (!held) return;
+    r.held = null;
+    if (this.boot !== null && held.boot < this.boot) {
+      this.notify(path);
+      return;
+    }
+    this.decide(path, r, held);
   }
 
   private decide(

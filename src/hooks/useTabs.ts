@@ -255,7 +255,7 @@ export function applyLoadedTabState(
   loadedPath: string,
   content: string,
   savedAt: Date,
-  /** The loaded path's tab holds a live sync record (edits, a failed save, a hold). */
+  /** The loaded path's tab holds a live sync record (it loaded before this answer came). */
   liveRecord = false,
 ): LoadedTabUpdate {
   const nextData = new Map(prevData);
@@ -269,6 +269,21 @@ export function applyLoadedTabState(
   };
 
   if (requestedPath === loadedPath) {
+    const existing = nextData.get(loadedPath);
+    // The tab filled in while this read was out (a symlink to it answered
+    // first) and its record now holds the reader's edits or a failed save.
+    // This older read only counts as a sighting of the file.
+    if (liveRecord && existing) {
+      if (existing.isLoading) {
+        nextData.set(loadedPath, { ...existing, isLoading: false, error: null, errorKind: null });
+      }
+      return {
+        tabData: nextData,
+        tabOrder: prevOrder,
+        activeFilePath: prevActiveFilePath,
+        keptExisting: true,
+      };
+    }
     nextData.set(loadedPath, loadedTabState);
     return {
       tabData: nextData,
@@ -524,7 +539,7 @@ export function useTabs(options?: {
         loadedPath,
         content,
         new Date(),
-        requestedPath !== loadedPath && sync.has(loadedPath),
+        sync.has(loadedPath),
       );
       setTabDataState(next.tabData);
       setTabOrderState(next.tabOrder);
@@ -591,6 +606,13 @@ export function useTabs(options?: {
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') return;
         if (!isCurrentLoadRequest(path, requestId)) return;
+        // The tab filled in meanwhile (a symlink to it answered first): a late
+        // failure of this read must not cover it, or a failed save's notice,
+        // with a load error.
+        if (sync.has(path)) {
+          finishLoadRequest(path, requestId);
+          return;
+        }
         const errorKind: TabState['errorKind'] = isAccessDeniedError(err)
           ? 'access-denied'
           : 'generic';
@@ -620,6 +642,7 @@ export function useTabs(options?: {
     [
       applyLoadedResponse,
       finishLoadRequest,
+      sync,
       forgetClosedTab,
       isCurrentLoadRequest,
       loadedVersion,
@@ -665,6 +688,13 @@ export function useTabs(options?: {
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') return;
         if (!isCurrentLoadRequest(path, requestId)) return;
+        // The tab filled in meanwhile (a symlink to it answered first): a late
+        // failure of this read must not cover it, or a failed save's notice,
+        // with a load error.
+        if (sync.has(path)) {
+          finishLoadRequest(path, requestId);
+          return;
+        }
         const errorKind: TabState['errorKind'] = isAccessDeniedError(err)
           ? 'access-denied'
           : 'generic';
@@ -691,6 +721,7 @@ export function useTabs(options?: {
     [
       applyLoadedResponse,
       finishLoadRequest,
+      sync,
       forgetClosedTab,
       isCurrentLoadRequest,
       loadedVersion,

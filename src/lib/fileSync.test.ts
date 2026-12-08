@@ -258,9 +258,10 @@ describe('FileSync.observe', () => {
 
   it('drops answers from a server process that has been replaced', async () => {
     const { sync } = setup();
-    sync.load(P, v('A', 'old'));
-    expect(sync.observe(P, v('B', 'new'))).toBe('install');
-    expect(sync.observe(P, { ...v('C', 'old'), seq: 9999 })).toBe('ignore');
+    // Boots sort by when their process started (see createVersionClock).
+    sync.load(P, v('A', '1-old'));
+    expect(sync.observe(P, v('B', '2-new'))).toBe('install');
+    expect(sync.observe(P, { ...v('C', '1-old'), seq: 9999 })).toBe('ignore');
     expect(sync.textOf(P)).toBe('B');
   });
 
@@ -706,5 +707,159 @@ describe('FileSync: combinations a second review found', () => {
     sync.load(P, v('A'));
     sync.observe(P, v('B'));
     expect(priors).toEqual(['A']);
+  });
+});
+
+describe('FileSync: settling the newest version first (third review)', () => {
+  it('a write landing after a held version drops that hold before comparing texts', async () => {
+    const { sync, calls } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'B', { user: true });
+    await tick();
+    expect(sync.observe(P, v('C'))).toBe('hold');
+    sync.edit(P, 'C', { user: true, delay: 300 }); // the reader types the held text
+    const landed = v('B'); // the agent put A back and the write then landed B
+    await calls[0].answer({ ok: true, rev: landed.rev, seq: landed.seq, boot: BOOT });
+    expect(sync.heldOf(P)).toBeNull();
+    expect(sync.isDirty(P)).toBe(true); // C is not on disk: B is
+    await tick(300);
+    expect(calls[1]).toMatchObject({ content: 'C', expectedRev: 'rev:B' });
+  });
+
+  it('typing undone while a write is out lets its refusal install the disk version', async () => {
+    const { sync, calls, installs } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'B', { user: true });
+    await tick();
+    sync.edit(P, 'A', { user: true, delay: 300 });
+    await calls[0].answer({ ok: false, conflict: v('C') });
+    expect(sync.heldOf(P)).toBeNull();
+    expect(sync.textOf(P)).toBe('C');
+    expect(installs.at(-1)).toMatchObject({ content: 'C' });
+  });
+
+  it('orders server processes by start, not by which answer arrives first', () => {
+    const { sync, installs } = setup();
+    sync.load(P, v('A', '1-old'));
+    expect(sync.observe(P, v('B', '2-new'))).toBe('install');
+    // A late answer from the old process, the first this store sees of it
+    // after the new one: stale, and the new process stays current.
+    expect(sync.observe(P, v('stale', '1-old'))).toBe('ignore');
+    expect(sync.observe(P, v('C', '2-new'))).toBe('install');
+    expect(installs.map((i) => i.content)).toEqual(['B', 'C']);
+  });
+
+  it('drops a late answer from an older process once any file saw the newer one', () => {
+    const { sync } = setup();
+    const Q = '/docs/q.md';
+    sync.load(P, v('A', '1-old'));
+    sync.load(Q, v('q', '2-new')); // another file learned of the restart
+    expect(sync.observe(P, v('stale', '1-old'))).toBe('ignore');
+    expect(sync.textOf(P)).toBe('A');
+  });
+
+  it('a first load from an older process takes a newer sighting buffered for it', () => {
+    const { sync } = setup();
+    sync.observe(P, v('B', '2-new')); // the first evidence of the restart
+    sync.load(P, v('A', '1-old'));
+    expect(sync.textOf(P)).toBe('B');
+  });
+});
+
+describe('FileSync: refusals and process order (fourth review)', () => {
+  it('holds a refusal against typing that matches an older held version', async () => {
+    const { sync, calls, installs } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'B', { user: true, delay: 0 });
+    await tick();
+    expect(sync.observe(P, v('C'))).toBe('hold');
+    sync.edit(P, 'C', { user: true, delay: 0 });
+    await tick();
+    await calls[0].answer({ ok: false, conflict: v('D') });
+    expect(sync.heldOf(P)).toMatchObject({ content: 'D' });
+    expect(sync.textOf(P)).toBe('C');
+    expect(installs.map((i) => i.content)).not.toContain('D');
+    expect(sync.isDirty(P)).toBe(true);
+  });
+
+  it('puts in a held version once a stale refusal finds the typing undone', async () => {
+    const { sync, calls } = setup();
+    const stale = v('X');
+    sync.load(P, v('A'));
+    sync.edit(P, 'B', { user: true, delay: 0 });
+    await tick();
+    expect(sync.observe(P, v('C'))).toBe('hold');
+    sync.edit(P, 'A', { user: true, delay: 0 });
+    await tick();
+    await calls[0].answer({ ok: false, conflict: stale });
+    expect(sync.heldOf(P)).toBeNull();
+    expect(sync.textOf(P)).toBe('C');
+    expect(sync.isDirty(P)).toBe(false);
+  });
+
+  it('stops as a failed save when a refusal places nothing, instead of sending it again', async () => {
+    const { sync, calls, failures } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'B', { user: true, delay: 0 });
+    await tick();
+    // Not newer than what the record has: dropped (a server clock set back).
+    await calls[0].answer({ ok: false, conflict: { ...v('Z'), seq: 0 } });
+    await tick();
+    expect(calls).toHaveLength(1);
+    expect(sync.saveState(P)).toBe('failed');
+    expect(failures).toHaveLength(1);
+    expect(sync.textOf(P)).toBe('B');
+  });
+
+  it('only notes a deletion refused against typing that was undone meanwhile', async () => {
+    const { sync, calls } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'B', { user: true, delay: 0 });
+    await tick();
+    sync.edit(P, 'A', { user: true, delay: 0 });
+    await tick();
+    await calls[0].answer({ ok: false, conflict: { gone: true, seq: ++seq, boot: BOOT } });
+    expect(sync.heldOf(P)).toBeNull();
+    expect(sync.isDirty(P)).toBe(false);
+    expect(sync.saveState(P)).toBe('saved');
+  });
+
+  it('drops a held version from a replaced process instead of putting it in', async () => {
+    const { sync, calls, installs } = setup();
+    sync.load(P, v('A', '1-old'));
+    sync.edit(P, 'B', { user: true, delay: 0 });
+    await tick();
+    expect(sync.observe(P, v('C', '1-old'))).toBe('hold');
+    sync.edit(P, 'A', { user: true, delay: 0 });
+    await tick();
+    sync.observe('/docs/q.md', v('q', '2-new'));
+    await calls[0].answer({ ok: false, conflict: v('D', '1-old') });
+    expect(sync.heldOf(P)).toBeNull();
+    expect(sync.textOf(P)).toBe('A');
+    expect(installs.map((i) => i.content)).not.toContain('C');
+  });
+
+  it('shows a refused recreation of an emptied file as failed, not saved', async () => {
+    const { sync, calls } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, '', { user: true, delay: 0 });
+    await tick();
+    await calls[0].answer({ ok: false, conflict: { gone: true, seq: ++seq, boot: BOOT } });
+    const held = sync.heldOf(P)!;
+    expect(sync.keepMine(P, heldKey(held))).toBe(true);
+    await tick();
+    expect(calls).toHaveLength(2);
+    await calls[1].answer({ ok: false, conflict: { ...v('Z'), seq: 0 } });
+    await tick();
+    expect(calls).toHaveLength(2);
+    expect(sync.saveState(P)).toBe('failed');
+  });
+
+  it('retires an older process once a file with no record yet saw a newer one', () => {
+    const { sync } = setup();
+    sync.load(P, v('A', '1-old'));
+    expect(sync.observe('/docs/q.md', v('q', '2-new'))).toBe('ignore');
+    expect(sync.observe(P, v('late', '1-old'))).toBe('ignore');
+    expect(sync.textOf(P)).toBe('A');
   });
 });

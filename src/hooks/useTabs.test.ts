@@ -709,9 +709,10 @@ describe('useTabs: saves and the file on disk', () => {
         gets.push(asked);
         const path = aliases.get(asked) ?? asked;
         const found = disk.get(path);
-        if (!found) return json(404, { error: 'File not found', code: 'NOT_FOUND' });
-        const answer = { path, ...found, ...stamp(found.content) };
+        // Read at once, answered (found or not) only after the gate.
+        const answer = found ? { path, ...found, ...stamp(found.content) } : null;
         if (asked === slowGetPath) await getGate;
+        if (!answer) return json(404, { error: 'File not found', code: 'NOT_FOUND' });
         return json(200, answer);
       }),
     );
@@ -1138,6 +1139,61 @@ describe('useTabs: saves and the file on disk', () => {
     expect(result.current.fileSync.textOf(A)).toBe('# A\nmine\n');
     expect(result.current.isTabDirty(A)).toBe(true);
     expect(disk.get(A)!.content).toBe('# A\n');
+  });
+
+  it('keeps the edits made after a link filled the tab when its own first read lands late', async () => {
+    const { disk, aliases, holdGet, releaseGet, failPuts } = stubDisk('');
+    const onSaveError = vi.fn();
+    const { result } = renderHook(() => useTabs({ onSaveError }));
+    const link = '/tmp/link-to-a.md';
+    aliases.set(link, A);
+    holdGet(A);
+    let opening: Promise<void> = Promise.resolve();
+    act(() => {
+      opening = result.current.openTab(A);
+    });
+    await act(() => result.current.openTabInBackground(link));
+    expect(result.current.getTabSnapshot(A)?.rawMarkdown).toBe('# A\n');
+    failPuts(true);
+    await act(async () => {
+      result.current.updateTab(A, { rawMarkdown: '# A\nmine\n', dirty: true });
+      result.current.saveFileAt(A, '# A\nmine\n');
+      await result.current.whenSaved();
+    });
+    expect(onSaveError).toHaveBeenCalled();
+
+    await act(async () => {
+      releaseGet();
+      await opening;
+    });
+    expect(result.current.getTabSnapshot(A)?.rawMarkdown).toBe('# A\nmine\n');
+    expect(result.current.getTabSnapshot(A)?.isLoading).toBe(false);
+    expect(result.current.fileSync.textOf(A)).toBe('# A\nmine\n');
+    expect(result.current.isTabDirty(A)).toBe(true);
+    expect(disk.get(A)!.content).toBe('# A\n');
+  });
+
+  it('keeps a tab a link filled when its own first read fails late', async () => {
+    const { disk, aliases, holdGet, releaseGet } = stubDisk('');
+    const { result } = renderHook(() => useTabs());
+    const link = '/tmp/link-to-a.md';
+    aliases.set(link, A);
+    const a = disk.get(A)!;
+    disk.delete(A);
+    holdGet(A);
+    let opening: Promise<void> = Promise.resolve();
+    act(() => {
+      opening = result.current.openTab(A); // reads "not found", answers later
+    });
+    disk.set(A, a);
+    await act(() => result.current.openTabInBackground(link));
+    expect(result.current.getTabSnapshot(A)?.rawMarkdown).toBe('# A\n');
+    await act(async () => {
+      releaseGet();
+      await opening;
+    });
+    expect(result.current.getTabSnapshot(A)?.error).toBeNull();
+    expect(result.current.getTabSnapshot(A)?.rawMarkdown).toBe('# A\n');
   });
 
   it('keeps the edits of a reloading tab when a link to it answers meanwhile', async () => {

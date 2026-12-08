@@ -1678,9 +1678,15 @@ describe('/api/watch', () => {
       parseSseEvents(buffered)
         .filter((e) => e.event === 'error')
         .map((e) => JSON.parse(e.data));
+    // Paths named by `connected` frames so far, in order.
+    const connected = (): string[] =>
+      parseSseEvents(buffered)
+        .filter((e) => e.event === 'connected')
+        .map((e) => JSON.parse(e.data).path);
     return {
       changes,
       errors,
+      connected,
       waitFor,
       nextChange,
       cancel: () => reader.cancel().catch(() => {}),
@@ -1886,6 +1892,188 @@ describe('/api/watch', () => {
       await new Promise((r) => setTimeout(r, 300));
       await writeFile(kept, 'k1\n');
       await nextChange('k1\n');
+    } finally {
+      cancel();
+    }
+  });
+
+  it('watches a deleted file again once it comes back, on a stream watching several', async () => {
+    const back = join(docsDir, 'watched-multi-back.md');
+    const kept = join(docsDir, 'watched-multi-back-kept.md');
+    await writeFile(back, 'b0\n');
+    await writeFile(kept, 'k0\n');
+    const response = await app.request(
+      `http://localhost/api/watch?path=${encodeURIComponent(back)}&path=${encodeURIComponent(kept)}`,
+    );
+    const { errors, connected, waitFor, nextChange, cancel } = followChanges(response);
+    try {
+      await new Promise((r) => setTimeout(r, 300));
+      await rm(back);
+      await waitFor(() => errors().some((e) => e.path === back), 'with the deletion');
+      await writeFile(back, 'b1\n');
+      // "connected" again has the tab read the file.
+      await waitFor(
+        () => connected().filter((p) => p === back).length === 2,
+        'with the file watched again',
+      );
+      await new Promise((r) => setTimeout(r, 300));
+      await writeFile(back, 'b2\n');
+      await nextChange('b2\n');
+    } finally {
+      cancel();
+    }
+  });
+
+  it('keeps a stream watching one file open when it is deleted, and watches it again', async () => {
+    const file = join(docsDir, 'watched-single-back.md');
+    await writeFile(file, 'v0\n');
+    const response = await app.request(
+      `http://localhost/api/watch?path=${encodeURIComponent(file)}`,
+    );
+    const { errors, connected, waitFor, nextChange, cancel } = followChanges(response);
+    try {
+      await new Promise((r) => setTimeout(r, 300));
+      await rm(file);
+      await waitFor(() => errors().some((e) => e.path === file), 'with the deletion');
+      await writeFile(file, 'v1\n');
+      await waitFor(() => connected().length === 2, 'with the file watched again');
+      await new Promise((r) => setTimeout(r, 300));
+      await writeFile(file, 'v2\n');
+      await nextChange('v2\n');
+    } finally {
+      cancel();
+    }
+  });
+
+  it('reports a file whose folder is missing, and watches it once the folder is back', async () => {
+    const folder = join(docsDir, 'watched-folder-later');
+    const file = join(folder, 'inside.md');
+    const kept = join(docsDir, 'watched-folder-later-kept.md');
+    await writeFile(kept, 'k0\n');
+    const response = await app.request(
+      `http://localhost/api/watch?path=${encodeURIComponent(file)}&path=${encodeURIComponent(kept)}`,
+    );
+    expect(response.status).toBe(200);
+    const { errors, connected, waitFor, nextChange, cancel } = followChanges(response);
+    try {
+      await waitFor(
+        () => errors().some((e) => e.path === file && typeof e.seq === 'number'),
+        'with the missing file',
+      );
+      await mkdir(folder);
+      await writeFile(file, 'f1\n');
+      await waitFor(() => connected().includes(file), 'with the file watched');
+      await new Promise((r) => setTimeout(r, 300));
+      await writeFile(file, 'f2\n');
+      await nextChange('f2\n');
+    } finally {
+      cancel();
+      await rm(folder, { recursive: true, force: true });
+    }
+  });
+
+  it('does not watch a missing file again when it comes back outside the allowed roots', async () => {
+    const folder = join(docsDir, 'watched-folder-escape');
+    const file = join(folder, 'inside.md');
+    const response = await app.request(
+      `http://localhost/api/watch?path=${encodeURIComponent(file)}`,
+    );
+    const { errors, connected, waitFor, cancel } = followChanges(response);
+    try {
+      await waitFor(() => errors().some((e) => e.path === file), 'with the missing file');
+      // The folder comes back as a link to a folder outside every root.
+      await writeFile(join(externalDir, 'inside.md'), 'outside\n');
+      await symlink(externalDir, folder);
+      await new Promise((r) => setTimeout(r, 2500));
+      expect(connected()).not.toContain(file);
+      const { body: raw } = await requestJson(app, '/api/diagnostics/watch');
+      const body = raw as unknown as { watchers: { path: string }[] };
+      expect(body.watchers.map((w) => w.path)).not.toContain(file);
+    } finally {
+      cancel();
+      await rm(folder, { force: true });
+      await rm(join(externalDir, 'inside.md'), { force: true });
+    }
+  });
+
+  it('keeps looking for a missing file that came back for a while as a link elsewhere', async () => {
+    const file = join(docsDir, 'watched-briefly-linked.md');
+    const other = join(docsDir, 'watched-briefly-target.md');
+    await writeFile(other, 'other\n');
+    const response = await app.request(
+      `http://localhost/api/watch?path=${encodeURIComponent(file)}`,
+    );
+    const { errors, connected, waitFor, cancel } = followChanges(response);
+    try {
+      await waitFor(() => errors().some((e) => e.path === file), 'with the missing file');
+      await symlink(other, file);
+      await new Promise((r) => setTimeout(r, 1800));
+      expect(connected()).not.toContain(file);
+      await rm(file);
+      await writeFile(file, 'itself\n');
+      await waitFor(() => connected().includes(file), 'with the file watched as itself');
+    } finally {
+      cancel();
+      await rm(file, { force: true });
+      await rm(other, { force: true });
+    }
+  });
+
+  it('stops looking for a missing file once its stream is cancelled', async () => {
+    const file = join(docsDir, 'watched-cancelled-wait.md');
+    const response = await app.request(
+      `http://localhost/api/watch?path=${encodeURIComponent(file)}`,
+    );
+    const { errors, waitFor, cancel } = followChanges(response);
+    try {
+      await waitFor(() => errors().some((e) => e.path === file), 'with the missing file');
+    } finally {
+      // The body cancelled, with no abort of the request.
+      await cancel();
+    }
+    await new Promise((r) => setTimeout(r, 100));
+    await writeFile(file, 'back\n');
+    try {
+      await new Promise((r) => setTimeout(r, 2500));
+      const { body: raw } = await requestJson(app, '/api/diagnostics/watch');
+      const body = raw as unknown as {
+        watchers: { path: string }[];
+        log: { path: string; kind: string }[];
+      };
+      expect(body.watchers.map((w) => w.path)).not.toContain(file);
+      expect(body.log.filter((e) => e.path === file).map((e) => e.kind)).not.toContain('rewatch');
+    } finally {
+      await rm(file, { force: true });
+    }
+  });
+
+  it('tells a tab about a file back after a save was refused because it was gone', async () => {
+    const file = join(docsDir, 'watched-refused-gone.md');
+    await writeFile(file, 'v0\n');
+    const response = await app.request(
+      `http://localhost/api/watch?path=${encodeURIComponent(file)}`,
+    );
+    const { changes, connected, waitFor, nextChange, cancel } = followChanges(response);
+    try {
+      await new Promise((r) => setTimeout(r, 300));
+      await writeFile(file, 'A\n');
+      await nextChange('A\n');
+      // Deleted and written back with the same text, a save refused between.
+      await rm(file);
+      const refused = await requestJson(app, '/api/file', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: file, content: 'mine\n', expectedRev: 'not-the-rev' }),
+      });
+      expect(refused.response.status).toBe(409);
+      expect(refused.body).toMatchObject({ gone: true });
+      await writeFile(file, 'A\n');
+      // Either the same text again, or the watcher lost the file and has the
+      // tab read it: never silence.
+      await waitFor(
+        () => changes().filter((c) => c.content === 'A\n').length === 2 || connected().length === 2,
+        'telling the tab the file is back',
+      );
     } finally {
       cancel();
     }

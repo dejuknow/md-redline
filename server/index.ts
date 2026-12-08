@@ -240,6 +240,9 @@ const MAX_FILE_BYTES = 25 * 1024 * 1024;
 // How long the watcher waits to read a file again after a write landed during
 // its read. The same pause as followFile's debounce.
 const UNSETTLED_REREAD_MS = 150;
+// How often a watch stream looks for a file it lost (deleted, or its folder
+// removed) to come back.
+const REWATCH_POLL_MS = 1000;
 
 export function createAppFull(options: CreateAppOptions = {}) {
   const cwd = options.cwd ? resolve(options.cwd) : process.cwd();
@@ -562,24 +565,25 @@ export function createAppFull(options: CreateAppOptions = {}) {
   const writeLocks = new Map<string, Promise<void>>();
   // See createVersionClock. Stamps are taken inside the file's lock.
   const versionClock = createVersionClock();
-  const fileWatchers = new Map<
-    string,
-    {
-      followed: FollowedFile;
-      clients: Set<WritableStreamDefaultWriter>;
-      cleanup: () => void;
-      /**
-       * Run the broadcast pipeline (read file, push SSE frames) once.
-       * Called from the real watcher event listener and from
-       * `notifyFileChanged` after agent writes. The `internal` flag
-       * suppresses the [EXTERNAL CHANGE] warn log when the broadcast was
-       * triggered by an internal write the server initiated itself.
-       */
-      broadcast: (opts?: { internal?: boolean }) => Promise<void>;
-      /** The text a save just wrote: the watcher's last-sent text from now on. */
-      noteServed: (content: string) => void;
-    }
-  >();
+  type WatchEntry = {
+    followed: FollowedFile;
+    clients: Set<WritableStreamDefaultWriter>;
+    cleanup: () => void;
+    /**
+     * Run the broadcast pipeline (read file, push SSE frames) once.
+     * Called from the real watcher event listener and from
+     * `notifyFileChanged` after agent writes. The `internal` flag
+     * suppresses the [EXTERNAL CHANGE] warn log when the broadcast was
+     * triggered by an internal write the server initiated itself.
+     */
+    broadcast: (opts?: { internal?: boolean }) => Promise<void>;
+    /**
+     * A read or save handed a tab a version of the file (its text, or that it
+     * is gone), so the next frame goes out even if it repeats the last one.
+     */
+    noteServed: (content?: string) => void;
+  };
+  const fileWatchers = new Map<string, WatchEntry>();
 
   // The last few hundred watcher events, for diagnosing a tab that missed an
   // external change (GET /api/diagnostics/watch). Paths and counts only,
@@ -1191,8 +1195,9 @@ export function createAppFull(options: CreateAppOptions = {}) {
             await atomicWriteFile(resolved, body.content, { beforeRename });
           } catch (err) {
             if (!(err instanceof VersionConflict)) throw err;
-            // The refusal hands the tab the file's text: see noteServed.
-            if (err.current) fileWatchers.get(resolved)?.noteServed(err.current.content);
+            // The refusal hands the tab the file's text, or that it is gone:
+            // see noteServed.
+            fileWatchers.get(resolved)?.noteServed(err.current?.content);
             const seq = versionClock.next();
             conflictResponse = c.json(
               err.current
@@ -1635,12 +1640,232 @@ export function createAppFull(options: CreateAppOptions = {}) {
     }
   });
 
+  /**
+   * Starts watching one file for every stream that subscribes to it, or
+   * returns null when there is nothing to watch (the file is missing).
+   */
+  function createWatcher(resolved: string): WatchEntry | null {
+    const clients = new Set<WritableStreamDefaultWriter>();
+    let lastBroadcast: string | null = null;
+    // A GET or PUT handed a tab the file's text since the last frame.
+    let servedSince = false;
+    // That text, so the watcher does not log a save's own echo as an
+    // outside change.
+    let lastServed: string | null = null;
+    // Set once this watcher is cleaned up. A read it started before then
+    // can answer after a new watcher for the same path took its place,
+    // and must not act on that one's state.
+    let disposed = false;
+
+    // The file's text and the mtime of that same version. The tab saves
+    // against this mtime, so a pair from two versions would let its next
+    // save overwrite a version it never saw (#267). One descriptor keeps
+    // an atomic replace from splitting them. A second fstat after the read
+    // catches a write that landed during it: then the read is not settled,
+    // and the caller sends nothing, since that write's own event reads the
+    // file again. ctime and size count as well as mtime, since a write
+    // within one mtime tick (or one that restores the mtime) still moves
+    // them. Content is null when the file is too large to load. The
+    // descriptor is closed before anything else runs: Windows refuses to
+    // replace an open file.
+    const readWatchedVersion = async (): Promise<{
+      content: string | null;
+      mtime: number;
+      rev: string;
+      settled: boolean;
+    }> => {
+      const fd = await open(resolved, 'r');
+      try {
+        const before = await fd.stat();
+        if (before.size > maxFileBytes) {
+          return { content: null, mtime: before.mtimeMs, rev: '', settled: true };
+        }
+        const bytes = await fd.readFile();
+        const after = await fd.stat();
+        const settled =
+          after.mtimeMs === before.mtimeMs &&
+          after.ctimeMs === before.ctimeMs &&
+          after.size === before.size;
+        return {
+          content: bytes.toString('utf-8'),
+          mtime: before.mtimeMs,
+          rev: revOf(bytes),
+          settled,
+        };
+      } finally {
+        // The content is already read; a failed close is no reason to
+        // tell every tab the file is gone.
+        await fd.close().catch(() => {});
+      }
+    };
+
+    const broadcastChange = async (opts?: { internal?: boolean }) => {
+      if (disposed) return;
+      try {
+        // Under the file's lock, stamped there: see createVersionClock.
+        const { content, mtime, rev, settled, seq } = await withFileLock(resolved, async () => ({
+          ...(await readWatchedVersion()),
+          seq: versionClock.next(),
+        }));
+        if (disposed) return;
+        if (content === null) {
+          // Don't load gigabyte-scale files into memory on every fs
+          // event. Surface the same "file_gone" channel so the client
+          // shows an error rather than silently stalling.
+          noteWatch(resolved, 'too-large');
+          const frame = sseFrame('error', JSON.stringify({ path: resolved, reason: 'too_large' }));
+          for (const client of clients) {
+            client.write(frame).catch(() => {
+              clients.delete(client);
+            });
+          }
+          return;
+        }
+        if (!settled) {
+          // That write's own event normally reads the file again, but not
+          // every mount reports one, so read again after the same pause
+          // the watcher's debounce takes. Nothing changed means no frame.
+          noteWatch(resolved, 'skip', 'written during the read');
+          setTimeout(() => void broadcastChange(opts), UNSETTLED_REREAD_MS);
+          return;
+        }
+        // Nothing new to any tab: the watcher sent this text last, and no
+        // read or save has handed a tab other text since. After one has,
+        // the frame goes out even when it repeats the last one (the tab
+        // may hold what that read or save gave it), and a tab ignores a
+        // version it already has.
+        if (content === lastBroadcast && !servedSince) {
+          noteWatch(resolved, 'skip', 'unchanged');
+          return;
+        }
+        // Suppress the EXTERNAL CHANGE warn log when the broadcast came
+        // from an internal write (notifyFileChanged after agent-comments
+        // writes). The browser still receives the SSE frame — the log
+        // is only meant to surface out-of-band editor edits.
+        if (!opts?.internal && content !== lastServed) {
+          const extComments = (content.match(/@comment\{/g) ?? []).length;
+          const prevComments = (lastBroadcast?.match(/@comment\{/g) ?? []).length;
+          console.warn(
+            `[EXTERNAL CHANGE] ${resolved} — ${extComments} comment(s) (was ${prevComments})`,
+          );
+        }
+        lastBroadcast = content;
+        servedSince = false;
+        noteWatch(resolved, 'broadcast', `${clients.size} client(s)`);
+        const frame = sseFrame(
+          'change',
+          JSON.stringify({ content, path: resolved, mtime, rev, seq, boot: versionClock.boot }),
+        );
+        for (const client of clients) {
+          client.write(frame).catch(() => {
+            clients.delete(client);
+          });
+        }
+      } catch {
+        if (!disposed) fileGone();
+      }
+    };
+
+    // Tell every tab the file is gone, then stop watching it. Also what
+    // the watcher reports when it cannot reattach, so its subscribers get
+    // the same error rather than a bare disconnect.
+    let goneReported = false;
+    const fileGone = () => {
+      if (goneReported || disposed) return;
+      goneReported = true;
+      noteWatch(resolved, 'file-gone');
+      void (async () => {
+        // Stamped like a change only when the file really is missing, so
+        // a tab can place the deletion in order. A watcher that failed
+        // for another reason (a read error, a failed reattach) sends the
+        // bare error: the file may still be there.
+        let missing = false;
+        try {
+          await stat(resolved);
+        } catch (err) {
+          missing = (err as NodeJS.ErrnoException)?.code === 'ENOENT';
+        }
+        const frame = sseFrame(
+          'error',
+          JSON.stringify({
+            path: resolved,
+            reason: 'file_gone',
+            ...(missing ? { seq: versionClock.next(), boot: versionClock.boot } : {}),
+          }),
+        );
+        for (const client of clients) {
+          client.write(frame).catch(() => {
+            clients.delete(client);
+          });
+        }
+        cleanUpWatcher();
+      })();
+    };
+
+    const cleanUpWatcher = () => {
+      if (disposed) return;
+      disposed = true;
+      // Each stream stays open and watches for the file to come back (see
+      // rewatchers): one stream can watch several files (the background
+      // tabs'), and a deleted file can be written again.
+      for (const client of clients) {
+        const rewatch = rewatchers.get(client);
+        if (rewatch) rewatch(resolved);
+        else client.close().catch(() => {});
+      }
+      clients.clear();
+      followed.close();
+      // Only this watcher's own entry: a newer one may hold the path now.
+      if (fileWatchers.get(resolved)?.followed === followed) {
+        fileWatchers.delete(resolved);
+      }
+    };
+
+    let followed: FollowedFile;
+    try {
+      followed = followFile(
+        resolved,
+        { onSettled: () => broadcastChange(), onGone: fileGone },
+        { log: logWatch },
+      );
+    } catch {
+      // Nothing to watch (the file is missing, say).
+      return null;
+    }
+
+    const entry: WatchEntry = {
+      followed,
+      clients,
+      cleanup: cleanUpWatcher,
+      broadcast: broadcastChange,
+      noteServed: (content?: string) => {
+        servedSince = true;
+        if (content !== undefined) lastServed = content;
+      },
+    };
+    fileWatchers.set(resolved, entry);
+    return entry;
+  }
+
+  /**
+   * Each open watch stream, by its writer, with what it does when a file it
+   * watched stops being watchable: wait for the file to come back. See the
+   * /api/watch route.
+   */
+  const rewatchers = new Map<WritableStreamDefaultWriter, (resolved: string) => void>();
+
   app.get('/api/watch', async (c) => {
+    // Taken before any await: a disconnect during the path checks below
+    // aborts it before a listener could be added (see teardown).
+    const signal = c.req.raw.signal;
     // Accept one or many paths: ?path=a&path=b (single SSE for all)
     const paths = c.req.queries('path') ?? [];
     if (paths.length === 0) return c.json({ error: 'path query parameter is required' }, 400);
 
     const resolvedPaths: string[] = [];
+    // Under an allowed root but with its folder gone: watched for coming
+    // back, like a missing file.
+    const missingPaths: string[] = [];
     for (const p of paths) {
       try {
         const resolved = await resolveAndValidate(p);
@@ -1651,6 +1876,10 @@ export function createAppFull(options: CreateAppOptions = {}) {
         }
         resolvedPaths.push(resolved);
       } catch (err) {
+        if (err instanceof PathMissingError && isMdFile(err.path)) {
+          missingPaths.push(err.path);
+          continue;
+        }
         if (paths.length === 1) {
           if (err instanceof Error && err.message.startsWith('Access denied')) {
             return c.json({ error: err.message }, 403);
@@ -1660,228 +1889,76 @@ export function createAppFull(options: CreateAppOptions = {}) {
       }
     }
 
-    if (resolvedPaths.length === 0) {
+    if (resolvedPaths.length === 0 && missingPaths.length === 0) {
       return c.json({ error: 'No valid markdown files to watch' }, 400);
     }
 
     const stream = new TransformStream();
     const writer = stream.writable.getWriter();
-    const unwatchable: string[] = [];
+    let closed = false;
+    const unwatchable: string[] = [...missingPaths];
 
-    for (const resolved of resolvedPaths) {
+    const subscribe = (resolved: string): boolean => {
       // A reconnecting tab joins the watcher it left behind. If that watcher
       // lost track of the file, this is a moment to notice. A repair that
-      // fails removes the watcher, and a fresh one is made below.
+      // fails removes the watcher, and a fresh one is made here.
       fileWatchers.get(resolved)?.followed.ensureCurrent();
-      if (!fileWatchers.has(resolved)) {
-        const clients = new Set<WritableStreamDefaultWriter>();
-        let lastBroadcast: string | null = null;
-        // A GET or PUT handed a tab the file's text since the last frame.
-        let servedSince = false;
-        // That text, so the watcher does not log a save's own echo as an
-        // outside change.
-        let lastServed: string | null = null;
-        // Set once this watcher is cleaned up. A read it started before then
-        // can answer after a new watcher for the same path took its place,
-        // and must not act on that one's state.
-        let disposed = false;
-
-        // The file's text and the mtime of that same version. The tab saves
-        // against this mtime, so a pair from two versions would let its next
-        // save overwrite a version it never saw (#267). One descriptor keeps
-        // an atomic replace from splitting them. A second fstat after the read
-        // catches a write that landed during it: then the read is not settled,
-        // and the caller sends nothing, since that write's own event reads the
-        // file again. ctime and size count as well as mtime, since a write
-        // within one mtime tick (or one that restores the mtime) still moves
-        // them. Content is null when the file is too large to load. The
-        // descriptor is closed before anything else runs: Windows refuses to
-        // replace an open file.
-        const readWatchedVersion = async (): Promise<{
-          content: string | null;
-          mtime: number;
-          rev: string;
-          settled: boolean;
-        }> => {
-          const fd = await open(resolved, 'r');
-          try {
-            const before = await fd.stat();
-            if (before.size > maxFileBytes) {
-              return { content: null, mtime: before.mtimeMs, rev: '', settled: true };
-            }
-            const bytes = await fd.readFile();
-            const after = await fd.stat();
-            const settled =
-              after.mtimeMs === before.mtimeMs &&
-              after.ctimeMs === before.ctimeMs &&
-              after.size === before.size;
-            return {
-              content: bytes.toString('utf-8'),
-              mtime: before.mtimeMs,
-              rev: revOf(bytes),
-              settled,
-            };
-          } finally {
-            // The content is already read; a failed close is no reason to
-            // tell every tab the file is gone.
-            await fd.close().catch(() => {});
-          }
-        };
-
-        const broadcastChange = async (opts?: { internal?: boolean }) => {
-          if (disposed) return;
-          try {
-            // Under the file's lock, stamped there: see createVersionClock.
-            const { content, mtime, rev, settled, seq } = await withFileLock(
-              resolved,
-              async () => ({ ...(await readWatchedVersion()), seq: versionClock.next() }),
-            );
-            if (disposed) return;
-            if (content === null) {
-              // Don't load gigabyte-scale files into memory on every fs
-              // event. Surface the same "file_gone" channel so the client
-              // shows an error rather than silently stalling.
-              noteWatch(resolved, 'too-large');
-              const frame = sseFrame(
-                'error',
-                JSON.stringify({ path: resolved, reason: 'too_large' }),
-              );
-              for (const client of clients) {
-                client.write(frame).catch(() => {
-                  clients.delete(client);
-                });
-              }
-              return;
-            }
-            if (!settled) {
-              // That write's own event normally reads the file again, but not
-              // every mount reports one, so read again after the same pause
-              // the watcher's debounce takes. Nothing changed means no frame.
-              noteWatch(resolved, 'skip', 'written during the read');
-              setTimeout(() => void broadcastChange(opts), UNSETTLED_REREAD_MS);
-              return;
-            }
-            // Nothing new to any tab: the watcher sent this text last, and no
-            // read or save has handed a tab other text since. After one has,
-            // the frame goes out even when it repeats the last one (the tab
-            // may hold what that read or save gave it), and a tab ignores a
-            // version it already has.
-            if (content === lastBroadcast && !servedSince) {
-              noteWatch(resolved, 'skip', 'unchanged');
-              return;
-            }
-            // Suppress the EXTERNAL CHANGE warn log when the broadcast came
-            // from an internal write (notifyFileChanged after agent-comments
-            // writes). The browser still receives the SSE frame — the log
-            // is only meant to surface out-of-band editor edits.
-            if (!opts?.internal && content !== lastServed) {
-              const extComments = (content.match(/@comment\{/g) ?? []).length;
-              const prevComments = (lastBroadcast?.match(/@comment\{/g) ?? []).length;
-              console.warn(
-                `[EXTERNAL CHANGE] ${resolved} — ${extComments} comment(s) (was ${prevComments})`,
-              );
-            }
-            lastBroadcast = content;
-            servedSince = false;
-            noteWatch(resolved, 'broadcast', `${clients.size} client(s)`);
-            const frame = sseFrame(
-              'change',
-              JSON.stringify({ content, path: resolved, mtime, rev, seq, boot: versionClock.boot }),
-            );
-            for (const client of clients) {
-              client.write(frame).catch(() => {
-                clients.delete(client);
-              });
-            }
-          } catch {
-            if (!disposed) fileGone();
-          }
-        };
-
-        // Tell every tab the file is gone, then stop watching it. Also what
-        // the watcher reports when it cannot reattach, so its subscribers get
-        // the same error rather than a bare disconnect.
-        let goneReported = false;
-        const fileGone = () => {
-          if (goneReported || disposed) return;
-          goneReported = true;
-          noteWatch(resolved, 'file-gone');
-          void (async () => {
-            // Stamped like a change only when the file really is missing, so
-            // a tab can place the deletion in order. A watcher that failed
-            // for another reason (a read error, a failed reattach) sends the
-            // bare error: the file may still be there.
-            let missing = false;
-            try {
-              await stat(resolved);
-            } catch (err) {
-              missing = (err as NodeJS.ErrnoException)?.code === 'ENOENT';
-            }
-            const frame = sseFrame(
-              'error',
-              JSON.stringify({
-                path: resolved,
-                reason: 'file_gone',
-                ...(missing ? { seq: versionClock.next(), boot: versionClock.boot } : {}),
-              }),
-            );
-            for (const client of clients) {
-              client.write(frame).catch(() => {
-                clients.delete(client);
-              });
-            }
-            cleanUpWatcher();
-          })();
-        };
-
-        const cleanUpWatcher = () => {
-          if (disposed) return;
-          disposed = true;
-          for (const client of clients) {
-            // One stream can watch several files (the background tabs'): it
-            // stays open for the others.
-            const elsewhere = [...fileWatchers.values()].some(
-              (w) => w.clients !== clients && w.clients.has(client),
-            );
-            if (!elsewhere) client.close().catch(() => {});
-          }
-          clients.clear();
-          followed.close();
-          // Only this watcher's own entry: a newer one may hold the path now.
-          if (fileWatchers.get(resolved)?.followed === followed) {
-            fileWatchers.delete(resolved);
-          }
-        };
-
-        let followed: FollowedFile;
-        try {
-          followed = followFile(
-            resolved,
-            { onSettled: () => broadcastChange(), onGone: fileGone },
-            { log: logWatch },
-          );
-        } catch {
-          // Nothing to watch (the file is missing, say): the stream goes on
-          // for the other files, and this one is reported gone below.
-          unwatchable.push(resolved);
-          continue;
-        }
-
-        fileWatchers.set(resolved, {
-          followed,
-          clients,
-          cleanup: cleanUpWatcher,
-          broadcast: broadcastChange,
-          noteServed: (content: string) => {
-            servedSince = true;
-            lastServed = content;
-          },
-        });
-      }
-
-      const entry = fileWatchers.get(resolved)!;
+      const entry = fileWatchers.get(resolved) ?? createWatcher(resolved);
+      if (!entry) return false;
       entry.clients.add(writer);
       noteWatch(resolved, 'subscribe', `${entry.clients.size} client(s)`);
+      return true;
+    };
+
+    // A file this stream watched is gone (or its watcher failed): look for
+    // it again every so often, and once it is there, watch it again and say
+    // "connected", which has the tab read it. Ends with the stream.
+    const waiting = new Set<string>();
+    const refusedOnce = new Set<string>();
+    const rewatch = (resolved: string) => {
+      if (closed || waiting.has(resolved)) return;
+      waiting.add(resolved);
+      const look = async () => {
+        if (closed) return;
+        try {
+          await stat(resolved);
+        } catch {
+          setTimeout(() => void look(), REWATCH_POLL_MS).unref?.();
+          return;
+        }
+        // Checked again as a read would be: the path may now lead outside the
+        // allowed roots (a folder put back as a symlink), or to another file.
+        let again: string | null = null;
+        try {
+          again = await resolveAndValidate(resolved);
+        } catch {
+          again = null;
+        }
+        if (closed) return;
+        if (again !== resolved) {
+          // Not this file, or not allowed, for now: it may still come back as
+          // itself, so the looking goes on (logged once).
+          if (!refusedOnce.has(resolved)) noteWatch(resolved, 'rewatch-refused');
+          refusedOnce.add(resolved);
+          setTimeout(() => void look(), REWATCH_POLL_MS).unref?.();
+          return;
+        }
+        if (!subscribe(resolved)) {
+          setTimeout(() => void look(), REWATCH_POLL_MS).unref?.();
+          return;
+        }
+        waiting.delete(resolved);
+        noteWatch(resolved, 'rewatch');
+        writer.write(sseFrame('connected', JSON.stringify({ path: resolved }))).catch(() => {});
+      };
+      setTimeout(() => void look(), REWATCH_POLL_MS).unref?.();
+    };
+    rewatchers.set(writer, rewatch);
+
+    for (const resolved of resolvedPaths) {
+      // Nothing to watch (the file is missing, say): the stream goes on for
+      // the other files, and this one is reported gone below.
+      if (!subscribe(resolved)) unwatchable.push(resolved);
     }
 
     const watched = resolvedPaths.filter((p) => !unwatchable.includes(p));
@@ -1905,21 +1982,30 @@ export function createAppFull(options: CreateAppOptions = {}) {
               }),
             ),
         )
-        .then((frame) => writer.write(frame).catch(() => {}));
+        .then((frame) => writer.write(frame).catch(() => {}))
+        .then(() => rewatch(resolved));
     }
 
-    c.req.raw.signal.addEventListener('abort', () => {
-      for (const resolved of watched) {
-        const entry = fileWatchers.get(resolved);
-        if (!entry) continue;
-        entry.clients.delete(writer);
+    // One way out, however the stream ends: the request aborted (also before
+    // this point), or the response body cancelled or failed.
+    const teardown = () => {
+      if (closed) return;
+      closed = true;
+      rewatchers.delete(writer);
+      // Every file this stream watches now, which includes any it picked up
+      // again after they came back.
+      for (const [resolved, entry] of [...fileWatchers.entries()]) {
+        if (!entry.clients.delete(writer)) continue;
         noteWatch(resolved, 'unsubscribe', `${entry.clients.size} client(s)`);
         if (entry.clients.size === 0) {
           entry.cleanup();
         }
       }
       writer.close().catch(() => {});
-    });
+    };
+    if (signal.aborted) teardown();
+    else signal.addEventListener('abort', teardown, { once: true });
+    writer.closed.then(teardown, teardown);
 
     return new Response(stream.readable, {
       headers: {

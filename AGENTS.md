@@ -281,7 +281,7 @@ insertion knows about and detection does not, is what silently loses comments.
 - `GET /api/files?dir=` — list markdown files in a directory
 - `GET /api/browse?dir=` — browse directory structure (files + folders), with `parent` and `ancestors` (the allowed folders above `dir`, outermost first, stopping at the first one outside the allowed roots) and `otherFiles` (`{ name, path }`, the visible non-markdown files, sorted by name; dotfiles are left out)
 - `GET /api/asset?path=` — serve image assets (PNG, JPG, SVG, etc.)
-- `GET /api/watch?path=` — SSE stream of external file changes. A `change` frame is `{ content, path, mtime, rev, seq, boot }`, read and stamped under the file's write lock. A frame repeating the last one is skipped only while no GET, PUT or refused PUT has handed a tab the file's text since (that tab may hold other text by now); a save's own echo is sent and the tab ignores it by its rev. A deleted file gets an `error` frame `{ path, reason: 'file_gone' }`, stamped with `seq` and `boot` when a stat confirms the file is missing (another watcher failure sends it unstamped). A file that cannot be watched when the stream opens (missing) gets the same frame. One stream can watch several files (the background tabs' `?path=a&path=b`): losing one of them leaves the stream open for the rest
+- `GET /api/watch?path=` — SSE stream of external file changes. A `change` frame is `{ content, path, mtime, rev, seq, boot }`, read and stamped under the file's write lock. A frame repeating the last one is skipped only while no GET, PUT or refused PUT has handed a tab a version since, its text or that it is gone (that tab may hold other text by now); a save's own echo is sent and the tab ignores it by its rev. A deleted file gets an `error` frame `{ path, reason: 'file_gone' }`, stamped with `seq` and `boot` when a stat confirms the file is missing (another watcher failure sends it unstamped). A file that cannot be watched when the stream opens (missing, or its folder missing under an allowed root, a `PathMissingError`) gets the same frame. The stream stays open after either: it looks for the file every second (`REWATCH_POLL_MS`) and, once it is back and still passes the same path check a read does (it may now lead outside the allowed roots, or to another file, through a symlink; until it passes, the looking goes on), watches it again and sends `connected`, which has the tab read it. A cancelled response body ends the looking as an aborted request does. One stream can watch several files (the background tabs' `?path=a&path=b`): losing one of them leaves the stream open for the rest
 - `GET /api/diagnostics/watch` — the file watchers' state, for diagnosing a tab that missed an external change: per watched file the subscriber count and the watched vs on-disk inode, plus the last 500 watcher events (subscribe, fs event, reattach, stale repair, broadcast with client count, skip reason). Paths and counts only, never content; in memory, since the CLI and the desktop app discard the server's output
 - `POST /api/pick-file` — native file picker (macOS/Linux/Windows). A cancel (including an empty pick on Windows) is `{ cancelled: true }`; a picker that cannot start (command missing or not executable, unsupported platform) is a 500 `Could not open the system file picker`; a refused pick is a 400 with the reason, which the file opener shows as an error toast after closing
 - `POST /api/pick-folder` — native folder picker
@@ -1472,7 +1472,7 @@ worktree a tab was left on), it throws `PathMissingError`
 Allow card no grant could satisfy. Anything else stays `Access denied: cannot
 resolve path` (403), as before. Statuses for `PathMissingError`: 404 from
 `/api/file` (read and write), `/api/asset`, `/api/files`, `/api/browse`,
-single-path `/api/watch`, `/api/reveal`, `/api/baselines` and its content
+`/api/reveal`, `/api/baselines` and its content
 route; 400 with a `Not found:` message from the review-session and
 comment-draft routes, whose status rule maps anything but an `Access denied`
 error to 400 (they still answer 403 for a refused path; a 404 there would
@@ -4303,9 +4303,10 @@ in Read mode too (a comment saved while an agent writes), not only to typing.
 - _Versions are named by content and ordered by the server._ A version's
   `rev` is the sha256 of its bytes; every read, watcher frame and save answer
   also carries `seq`, a counter the server stamps inside the file's write
-  lock, and `boot`, which names the server process (a restarted server's
-  `seq` starts again, so a new `boot` is taken as newer, and the boots it
-  replaced are dropped from then on, across every file). Mtimes decide
+  lock, and `boot`, which names the server process and sorts by its start
+  time (a restarted server's `seq` starts again, so a later `boot` is taken
+  as newer, and once any file has seen it, every version from an older
+  process is dropped, for every file). Mtimes decide
   nothing: an agent write that keeps the mtime, or lands in the same
   millisecond, is still a different version.
 - _One record per file, one writer._ The record holds the disk version the
@@ -4329,7 +4330,14 @@ in Read mode too (a comment saved while an agent writes), not only to typing.
   someone else's write. `install` hands App the text it replaces, from the
   store, since a render may not have caught up with it. A save's answer that comes
   back after a newer sighting puts that sighting in against the save
-  (installed, or held if the reader typed since). Edits that end on text the
+  (installed, or held if the reader typed since): a completion settles the
+  newest version first, dropping a held version older than the save, and
+  only then looks at the tab's text. A refused save does the same: its
+  version is placed first (held against the reader's edits), then typing
+  undone back to the base leaves nothing to save and a hold left behind is
+  plain news. A refusal that places nothing (its version is not newer than
+  the record's, which a server clock set back can cause) stops as a failed
+  save rather than sending the same write again. Edits that end on text the
   disk already holds (typing undone, typing that matches the held version or
   a save just landed) leave nothing to save. Then it decides: the text of its own write in flight moves `base` along;
   the version it is already built on changes nothing (and clears a hold
@@ -4362,7 +4370,8 @@ edits are kept." Reload file from the palette takes the disk the same way,
 except that a save which is refused or fails while it waits for it keeps
 the edit (the reader had not seen that yet), and a reload whose tab closed
 meanwhile does nothing more. A link to a file already open (a symlink)
-keeps that tab and its edits, even after a failed save. A
+keeps that tab and its edits, even after a failed save, and so does the
+tab's own first read when the link answered before it. A
 held version ends only on one of those, when the disk goes back to the
 tab's base, or when its tab closes; the tab reads as a failed save until
 then, so Hand off refuses it. A comment saved while Edit mode is open goes
@@ -4383,7 +4392,14 @@ caught (agents write files directly, not through the server), and the other
 server-side rewrites (`transformFile`) do not check the version yet. A tab
 showing a file deleted on disk with nothing unsaved shows no notice until
 the reader types into it, and the deleted-file notice offers only Keep my
-edits (closing the tab discards).
+edits (closing the tab discards). A server whose clock was set back by more
+than the time it took to restart sorts below its predecessor, so an open page
+drops its versions until reloaded (a save shows as failed meanwhile). A GET
+still reading a file through an open descriptor can stamp its text after a
+watcher stamped the file gone. A file replaced by one over the size limit
+sends a `too_large` frame that the tab does not act on, so it keeps the old
+text without a notice. A watch that comes back checks the path and then
+attaches as two steps, so a symlink swapped in between is not caught.
 
 **Diff overlay while editing.** The diff toggle works in edit mode and does
 not leave it. The reading view redraws the document as removed and added
