@@ -105,6 +105,31 @@ body {
   font-size: var(--mdr-prose);
 }
 
+/* Block spacing, one table for both document surfaces: the margin a
+   top-level block of each kind has in the reading view. The editor builds
+   its collapsed gaps from these (blockMargins in src/editor/richMarkdown.ts)
+   and the reading view's own rules use them (the h2's top, tables, Mermaid).
+   The rest still come from the typography plugin's em values, noted beside
+   each, which these mirror at the prose size; the edit-mode layout-parity
+   e2e fails if the two drift. Declared again where the prose size is set,
+   so they follow it. */
+:root,
+[data-prose-size] {
+  --mdr-space-text: calc(1.25 * var(--mdr-prose)); /* p 1.25em; also a blank source line */
+  --mdr-space-quote: calc(1.6 * var(--mdr-prose)); /* blockquote 1.6em */
+  --mdr-space-code: calc(1.5 * var(--mdr-prose)); /* pre 1.71429em at 0.875em */
+  --mdr-space-hr: calc(3 * var(--mdr-prose)); /* hr 3em */
+  --mdr-space-table: 1.5rem;
+  --mdr-space-mermaid: 1rem;
+  --mdr-space-h1-bottom: 1.3333rem; /* 0.888889em at text-2xl */
+  --mdr-space-h2-top: 2rem;
+  --mdr-space-h2-bottom: 1.25rem; /* 1em at text-xl */
+  --mdr-space-h3-top: 1.8rem; /* 1.6em at text-lg */
+  --mdr-space-h3-bottom: 0.675rem; /* 0.6em at text-lg */
+  --mdr-space-h4-top: calc(1.5 * var(--mdr-prose)); /* 1.5em */
+  --mdr-space-h4-bottom: calc(0.5 * var(--mdr-prose)); /* 0.5em */
+}
+
 /* ========== Light Theme (default) ========== */
 :root, [data-theme="light"] {
   color-scheme: light;
@@ -906,7 +931,7 @@ body {
    so a fade only shows on the side that has more content. */
 .prose .table-scroll {
   position: relative;
-  margin-block: 1.5rem;
+  margin-block: var(--mdr-space-table);
 }
 .prose .table-scroll__viewport {
   overflow-x: auto;
@@ -1368,7 +1393,7 @@ body {
 /* ========== Mermaid Block Styles ========== */
 .mermaid-block {
   position: relative;
-  margin: 1rem 0;
+  margin: var(--mdr-space-mermaid) 0;
 }
 
 .mermaid-block .mermaid-svg {
@@ -1822,8 +1847,8 @@ body {
    page zoom in Chrome, 1.75rem rounds to a layout unit more than the ratio
    does, and the lines below drift until one lands a pixel lower. */
 .mdr-live-editor .cm-md-h1 { font-size: 1.5rem; font-weight: 700; line-height: calc(2 / 1.5); padding-top: 0; padding-bottom: 0; letter-spacing: -0.025em; }
-.mdr-live-editor .cm-md-h2 { font-size: 1.25rem; font-weight: 600; line-height: calc(1.75 / 1.25); padding-top: calc(2rem - 1.25 * var(--mdr-prose)); padding-bottom: 0; letter-spacing: -0.025em; }
-.mdr-live-editor .cm-md-h3 { font-size: 1.125rem; font-weight: 500; line-height: calc(1.75 / 1.125); padding-top: calc(1.8rem - 1.25 * var(--mdr-prose)); padding-bottom: 0; letter-spacing: -0.025em; }
+.mdr-live-editor .cm-md-h2 { font-size: 1.25rem; font-weight: 600; line-height: calc(1.75 / 1.25); padding-top: calc(var(--mdr-space-h2-top) - var(--mdr-space-text)); padding-bottom: 0; letter-spacing: -0.025em; }
+.mdr-live-editor .cm-md-h3 { font-size: 1.125rem; font-weight: 500; line-height: calc(1.75 / 1.125); padding-top: calc(var(--mdr-space-h3-top) - var(--mdr-space-text)); padding-bottom: 0; letter-spacing: -0.025em; }
 /* line-height as a length, not the scroller's unitless 1.625, on purpose:
    the margin mark inherits it. A unitless value would re-resolve against the
    mark's smaller font and float the hashes above the text (h1 to h3 already
@@ -2023,7 +2048,7 @@ body {
 .mdr-live-editor .cm-md-block { cursor: text; padding: 0; white-space: normal; }
 /* Widgets carry no vertical padding of their own (a fractional pad puts a
    table on a half pixel): the blank lines on either side are the rendered
-   table's 1.5rem and the mermaid panel's 1rem margins, collapsed with their
+   table's and the mermaid panel's margins (--mdr-space-*), collapsed with their
    neighbours' (blankGap in richMarkdown.ts). */
 .mdr-live-editor .cm-md-block-table { padding: 0; position: relative; }
 /* The table cell being edited in place: its markdown in a plain field. */
@@ -2148,7 +2173,7 @@ body {
 /* An empty source line between blocks is a paragraph gap, not a full line
    of text. (Blank lines inside a fence or a quote keep their block's own
    line height; richMarkdown.ts only tags the ones between blocks.) */
-.mdr-live-editor .cm-md-blank { --mdr-gap: 1.25em; line-height: var(--mdr-gap); height: var(--mdr-gap); }
+.mdr-live-editor .cm-md-blank { --mdr-gap: var(--mdr-space-text); line-height: var(--mdr-gap); height: var(--mdr-gap); }
 /* The height repeats the line height because WebKit rounds an empty line's
    box down to a whole pixel: a 10.8px gap came out 10px, and the page drifted
    a little further from the rendered view at every heading. */
@@ -2170,7 +2195,7 @@ body {
 .mdr-live-editor .cm-md-li-first { padding-top: 0; }
 /* A list right after a paragraph line with no blank line between: the gap
    the blank line would have drawn (the rendered paragraph's margin). */
-.mdr-live-editor .cm-md-li-first.cm-md-li-after-text { padding-top: var(--mdr-gap, 1.25em); }
+.mdr-live-editor .cm-md-li-first.cm-md-li-after-text { padding-top: var(--mdr-gap, var(--mdr-space-text)); }
 .mdr-live-editor .cm-md-li-last { padding-bottom: 0; }
 /* A nested list carries 0.75em margins inside its parent item: above its
    first item, and above the parent-level item after it. */

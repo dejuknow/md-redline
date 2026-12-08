@@ -539,7 +539,7 @@ export const RenderedDiffView = forwardRef<RenderedDiffViewHandle, Props>(functi
       }}
       className="prose max-w-none prose-headings:scroll-mt-4 prose-headings:tracking-tight
           prose-h1:text-2xl prose-h1:font-bold
-          prose-h2:text-xl prose-h2:font-semibold prose-h2:mt-8
+          prose-h2:text-xl prose-h2:font-semibold prose-h2:mt-[var(--mdr-space-h2-top)]
           prose-h3:text-lg prose-h3:font-medium
           prose-p:leading-relaxed
           prose-table:text-sm

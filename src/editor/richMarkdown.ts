@@ -505,43 +505,46 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
   };
 }
 
-/** The prose size, as a length: the em of body text, which the rendered
- *  view's paragraph, list, quote, code and rule margins scale with. */
+/** The prose size, as a length: the em of body text, which the editor's
+ *  own drawing (quote padding, fences, rules) scales with. */
 const P = 'var(--mdr-prose)';
 
+/** A block spacing from the shared table in index.css (`--mdr-space-*`). */
+const S = (name: string) => `var(--mdr-space-${name})`;
+
 /**
- * A block's rendered top and bottom margins, as the typography plugin and
- * the app's heading overrides set them, or null for a block whose spacing
- * the editor leaves alone (frontmatter, raw HTML, the document's edges).
+ * A block's rendered top and bottom margins, from the spacing table the
+ * reading view shares (index.css), or null for a block whose spacing the
+ * editor leaves alone (frontmatter, raw HTML, the document's edges).
  */
 function blockMargins(k: LineKind): { top: string; bottom: string } | null {
   switch (k.t) {
     case 'li': {
       // A heading as an item's text: its margins collapse through the item's.
       const h = k.h ? blockMargins({ t: 'h', level: k.h }) : null;
-      const own = `calc(1.25 * ${P})`;
+      const own = S('text');
       return h
         ? { top: `max(${own}, ${h.top})`, bottom: `max(${own}, ${h.bottom})` }
         : { top: own, bottom: own };
     }
     case 'text':
     case 'image':
-      return { top: `calc(1.25 * ${P})`, bottom: `calc(1.25 * ${P})` };
+      return { top: S('text'), bottom: S('text') };
     case 'quote':
-      return { top: `calc(1.6 * ${P})`, bottom: `calc(1.6 * ${P})` };
+      return { top: S('quote'), bottom: S('quote') };
     case 'code':
-      return { top: `calc(1.5 * ${P})`, bottom: `calc(1.5 * ${P})` };
+      return { top: S('code'), bottom: S('code') };
     case 'table':
-      return { top: '1.5rem', bottom: '1.5rem' };
+      return { top: S('table'), bottom: S('table') };
     case 'mermaid':
-      return { top: '1rem', bottom: '1rem' };
+      return { top: S('mermaid'), bottom: S('mermaid') };
     case 'hr':
-      return { top: `calc(3 * ${P})`, bottom: `calc(3 * ${P})` };
+      return { top: S('hr'), bottom: S('hr') };
     case 'h':
-      if (k.level === 1) return { top: '0px', bottom: '1.3333rem' };
-      if (k.level === 2) return { top: '2rem', bottom: '1.25rem' };
-      if (k.level === 3) return { top: '1.8rem', bottom: '0.675rem' };
-      if (k.level === 4) return { top: `calc(1.5 * ${P})`, bottom: `calc(0.5 * ${P})` };
+      if (k.level === 1) return { top: '0px', bottom: S('h1-bottom') };
+      if (k.level >= 2 && k.level <= 4) {
+        return { top: S(`h${k.level}-top`), bottom: S(`h${k.level}-bottom`) };
+      }
       return null;
     default:
       return null;
@@ -562,7 +565,7 @@ function dropsNextMargin(k: LineKind): boolean {
 function topMarginAfter(prev: LineKind, k: LineKind, own: string): string {
   if (!dropsNextMargin(prev)) return own;
   if (k.t === 'h' && k.level === 2) return own;
-  if (k.t === 'quote') return `calc(1.25 * ${P})`;
+  if (k.t === 'quote') return S('text');
   if (k.t === 'table' || k.t === 'mermaid') return own;
   return '0px';
 }
@@ -582,8 +585,8 @@ function edgeExtra(k: LineKind, classes: readonly string[], side: 'top' | 'botto
       return side === 'top' && classes.includes('cm-md-hr-flush') ? '0px' : `calc(1.75 * ${P})`;
     case 'h':
       if (side === 'bottom' || classes.includes('cm-md-h-flush')) return '0px';
-      if (k.level === 2) return `calc(2rem - 1.25 * ${P})`;
-      if (k.level === 3) return `calc(1.8rem - 1.25 * ${P})`;
+      if (k.level === 2) return `calc(${S('h2-top')} - ${S('text')})`;
+      if (k.level === 3) return `calc(${S('h3-top')} - ${S('text')})`;
       if (k.level >= 4) return `calc(0.25 * ${P})`;
       return '0px';
     default:

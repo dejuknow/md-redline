@@ -4449,7 +4449,13 @@ Architecture, all under `src/editor/`:
   own top margin (the typography plugin's `h2 + *`; an h2 keeps its own, and
   a quote's paragraph, a table's or a diagram's wrapper margin still
   collapses through). `blockMargins` lists each kind's rendered margins,
-  `edgeExtra` what a block's edge line already draws (a heading's top
+  read from the block spacing table both surfaces share (`--mdr-space-*` in
+  `src/index.css`, declared on `:root` and again on `[data-prose-size]` so
+  it follows the prose size). The reading view takes the h2's top
+  (`prose-h2:mt-[var(--mdr-space-h2-top)]` in `PROSE_CLASS` and the diff
+  view), the table wrapper's and the Mermaid panel's margins from the same
+  table; its other margins still come from the typography plugin, which the
+  table mirrors, and the layout-parity e2e catches a drift. `edgeExtra` what a block's edge line already draws (a heading's top
   padding, a quote's 0.35em, a hidden fence's border, a rule's padding),
   and `blankGap` sets a blank line's `--mdr-gap` inline to the gap less
   both extras. Blocks with no blank line between them (a heading straight
