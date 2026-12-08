@@ -4353,11 +4353,26 @@ in Read mode too (a comment saved while an agent writes), not only to typing.
   above. While a version is held, nothing is sent for the file. A versioned
   save never recreates a deleted file: the server answers `gone`.
 
-A held version shows as a page notice with **Keep my edits** and **Use the
-file on disk**. In Edit mode it reads "Changed on disk while you were
-editing"; in Read mode, where the edit was a comment, "Changed on disk before
-your comment saved"; for a deleted file, "Deleted on disk while you were
-editing", without Use the file on disk. Both buttons act on the version the
+When everything the reader changed since the tab's base sits inside comment
+markers (`isCommentOnlyChange`, `src/lib/comment-yield.ts`: a comment added,
+replied to, edited, resolved or deleted, and no prose), the held version is
+taken in at once (`yieldCommentsToDisk` in App, run from the hold hook) and
+no notice offers to keep the reader's text: Keep my edits would write an
+older copy of the prose over someone else's. A new comment's draft record
+outlives its refused post (it is removed only once a save carrying the
+comment lands), so it comes back as a draft; for the active file it is moved
+onto the new text before paint when the diff between the page before and
+after shows its words came through (`remapSelection`), and otherwise stays
+to be placed again. A toast says so (`commentYieldMessage`), and names any
+other comment change (reply, resolve, delete) to make again. Only when that
+read fails does the notice show, reading "Changed on disk before your
+comment saved", with Use the file on disk alone.
+
+Otherwise a held version shows as a page notice with **Keep my edits** and
+**Use the file on disk**, reading "Changed on disk while you were editing"
+(in Read mode too, when the unsaved change includes prose typed in Edit
+mode); for a deleted file, "Deleted on disk while you were editing", without
+Use the file on disk. Both buttons act on the version the
 notice showed when clicked (`heldKey`): one replaced meanwhile by a newer
 change does nothing, and the notice then shows the newer one. Keep my edits
 (`keepMine`) builds on the held version (recreating a deleted file) and saves

@@ -329,7 +329,7 @@ test('a save is refused when an agent write kept the file mtime', async ({ page 
   expect(readFileSync(FIXTURE, 'utf-8')).toBe(AGENT_TEXT);
 });
 
-test('a comment refused in Read mode says it was the comment that did not save', async ({
+test("a comment refused in Read mode comes back as a draft and never goes over the agent's text", async ({
   page,
 }) => {
   await page.route('**/api/watch**', (route) => route.abort());
@@ -339,12 +339,35 @@ test('a comment refused in Read mode says it was the comment that did not save',
   await expect.poll(() => state.held).toBe(true);
   writeFileSync(FIXTURE, AGENT_TEXT);
   release();
-  await expect(conflictNotice(page)).toContainText('Changed on disk before your comment saved');
+  // The agent's version is taken in at once: nothing offers to write the
+  // reader's older copy over it.
+  await expect(page.getByText("It's back as a draft.")).toBeVisible();
+  await expect(conflictNotice(page)).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Overview by the agent' })).toBeVisible();
   await page.waitForTimeout(600);
   expect(readFileSync(FIXTURE, 'utf-8')).toBe(AGENT_TEXT);
-  await conflictNotice(page).getByRole('button', { name: 'Keep my edits' }).click();
-  await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toContain('"text":"Read mode note"');
+  // Its words came through the agent's edit, so the draft sits on them again.
+  await expect(page.locator('[data-draft-card]', { hasText: 'Read mode note' })).toBeVisible();
+  await expect(page.locator('mark.comment-highlight-draft')).toContainText('verification email');
+});
+
+test('a refused comment whose words the agent rewrote comes back as a draft to place again', async ({
+  page,
+}) => {
+  await page.route('**/api/watch**', (route) => route.abort());
+  await openFixture(page);
+  const { release, state } = await holdFirstSave(page);
+  await addComment(page, 'verification email', 'Read mode note');
+  await expect.poll(() => state.held).toBe(true);
+  const rewritten = EDIT_MODE_DOC_BASELINE.replace('verification email', 'confirmation message');
+  writeFileSync(FIXTURE, rewritten);
+  release();
+  await expect(page.getByText("It's back as a draft.")).toBeVisible();
   await expect(conflictNotice(page)).toHaveCount(0);
+  await page.waitForTimeout(600);
+  expect(readFileSync(FIXTURE, 'utf-8')).toBe(rewritten);
+  await expect(page.locator('[data-draft-card]', { hasText: 'Read mode note' })).toBeVisible();
+  await expect(page.locator('mark.comment-highlight-draft')).toHaveCount(0);
 });
 
 test('typing while Use the file on disk reads the file keeps the typing', async ({ page }) => {

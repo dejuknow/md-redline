@@ -22,6 +22,8 @@ import { smoothScrollTo } from './lib/smooth-scroll';
 import { composerAnchorViewportTop } from './lib/anchor-measure';
 import { usePaintedDrafts } from './hooks/usePaintedDrafts';
 import { countUnpostedDrafts, hashDocKey, isDraftId } from './lib/comment-drafts';
+import { commentLoss, isCommentOnlyChange, type CommentLoss } from './lib/comment-yield';
+import { remapSelection } from './lib/selection-remap';
 import { useCardDrafts } from './hooks/useCardDrafts';
 import { CardDraftsContext } from './contexts/CardDraftsContext';
 import { CardDraftNotice } from './components/CardDraftNotice';
@@ -354,6 +356,23 @@ const reopenTabShortcut = desktopApp ? `${modKey}+Shift+T` : undefined;
  * shown or hidden) change the page's text, which a selection's offset and
  * context were read from, without changing the markdown.
  */
+/** What the toast says when a newer version of the file took the place of the reader's comment work. */
+function commentYieldMessage({ newIds, otherChanges }: CommentLoss): string {
+  const n = newIds.length;
+  if (n > 0 && otherChanges > 0) {
+    return `The file changed on disk before your changes saved. Your new ${n === 1 ? 'comment is' : 'comments are'} back as ${n === 1 ? 'a draft' : 'drafts'}. Make the rest again.`;
+  }
+  if (n > 0) {
+    return n === 1
+      ? "The file changed on disk before your comment saved. It's back as a draft."
+      : "The file changed on disk before your comments saved. They're back as drafts.";
+  }
+  if (otherChanges > 0) {
+    return `The file changed on disk before your ${otherChanges === 1 ? 'change' : 'changes'} saved. Make ${otherChanges === 1 ? 'it' : 'them'} again on the new version.`;
+  }
+  return 'The file changed on disk. Showing the new version.';
+}
+
 function draftDocKey(cleanMarkdown: string, html: string) {
   return `${cleanMarkdown}\u0000${html}`;
 }
@@ -3498,6 +3517,13 @@ export default function App() {
   }, [editMode, editorSaving, selection, pendingSelection, flushEditorSave]);
   const draftDocText = useMemo(() => draftDocKey(cleanMarkdown, html), [cleanMarkdown, html]);
   const composerSurfaceReady = viewMode === 'rendered' && !firstLoadInProgress;
+  // The page's visible text, which a selection's offset and context are read
+  // from. Not while a diagram is still being drawn: its text changes when it lands.
+  const readActivePageText = useCallback(() => {
+    const container = proseRef.current;
+    if (!container || container.querySelector(`[${MERMAID_PENDING_ATTR}]`)) return null;
+    return getVisibleTextContent(container);
+  }, []);
   const {
     selectionDoc,
     selectionUnderDiff,
@@ -3512,12 +3538,7 @@ export default function App() {
     docText: draftDocText,
     docPending: editMode && editorSaving,
     underDiff: renderedDiffVisible,
-    // Not while a diagram is still being drawn: its text changes when it lands.
-    readPageText: () => {
-      const container = proseRef.current;
-      if (!container || container.querySelector(`[${MERMAID_PENDING_ATTR}]`)) return null;
-      return getVisibleTextContent(container);
-    },
+    readPageText: readActivePageText,
     onSelectionMoved: (from, to) => selectionMovedRef.current(from, to),
     clearSelection,
   });
@@ -3540,6 +3561,58 @@ export default function App() {
     showToast,
   });
   const draftDocHash = useMemo(() => hashDocKey(draftDocText), [draftDocText]);
+  const draftDocHashRef = useRef(draftDocHash);
+  draftDocHashRef.current = draftDocHash;
+  // Comments the reader added that a newer version of the file took the place
+  // of (yieldCommentsToDisk below). Their drafts are moved onto the new text
+  // when the diff between the two pages shows their words came through, from
+  // the page the viewer has just built and before paint; otherwise they stay
+  // where they were, and the reader selects again.
+  const reanchorRef = useRef<{
+    path: string;
+    oldPage: string | null;
+    oldDocHash: string;
+    ids: ReadonlySet<string>;
+  } | null>(null);
+  useLayoutEffect(() => {
+    const pending = reanchorRef.current;
+    if (!pending) return;
+    if (pending.path !== activeFilePath) {
+      reanchorRef.current = null;
+      return;
+    }
+    if (draftDocHash === pending.oldDocHash) return;
+    reanchorRef.current = null;
+    if (viewMode !== 'rendered' || renderedDiffVisible || pending.oldPage === null) return;
+    const newPage = readActivePageText();
+    if (newPage === null) return;
+    for (const d of draftStore.draftsFor(pending.path)) {
+      if (!pending.ids.has(d.commentId) || d.docHash !== pending.oldDocHash) continue;
+      const moved = remapSelection(d.selection, pending.oldPage, newPage);
+      if (!moved) continue;
+      draftStore.upsert(
+        {
+          id: d.id,
+          commentId: d.commentId,
+          file: d.file,
+          author: d.author,
+          text: d.text,
+          prefillPristine: d.prefillPristine,
+          failed: d.failed,
+          underDiff: d.underDiff,
+          createdAt: d.createdAt,
+          selection: {
+            text: moved.text,
+            contextBefore: moved.contextBefore,
+            contextAfter: moved.contextAfter,
+            offset: moved.offset,
+          },
+          docHash: draftDocHash,
+        },
+        { immediate: true },
+      );
+    }
+  }, [activeFilePath, draftDocHash, draftStore, readActivePageText, renderedDiffVisible, viewMode]);
   // Comment ids in the tab's content now, saved or not.
   const contentCommentIds = useMemo(() => new Set(comments.map((c) => c.id)), [comments]);
   // Comment ids in the file as saved: the content's while the tab has nothing
@@ -4608,11 +4681,64 @@ export default function App() {
   diskInstallRef.current = installFromDisk;
   // A change on disk held beside the reader's edits: the tab keeps them, the
   // notice offers both. An agent's reply in it still notifies (#244).
+  //
+  // When all the reader changed is comment work, nothing of theirs has to go
+  // over the newer version, and offering to (Keep my edits) would write an
+  // older copy of the prose over someone else's: the new version is taken in
+  // at once instead, a new comment comes back as its draft, and a toast says
+  // what else to make again.
   diskHoldRef.current = (path, version) => {
     const snapshot = getTabSnapshot(path);
     if (!snapshot || snapshot.isLoading || isGone(version)) return;
     reportAgentFileChange(path, fileSync.textOf(path) ?? snapshot.rawMarkdown, version.content);
+    if (heldCommentWork(path)) queueMicrotask(() => void yieldCommentsToDiskRef.current(path));
   };
+  const yieldingRef = useRef(new Set<string>());
+  const yieldCommentsToDiskRef = useRef<(path: string) => Promise<void>>(async () => {});
+  yieldCommentsToDiskRef.current = async (path) => {
+    if (yieldingRef.current.has(path)) return;
+    yieldingRef.current.add(path);
+    try {
+      // A newer version can come in while one is being taken: it is held in
+      // its place, and taken the same way while the change is still comments.
+      for (let tries = 0; tries < 3; tries++) {
+        const work = heldCommentWork(path);
+        if (!work) return;
+        const loss = commentLoss(work.base, work.local, work.disk);
+        reanchorRef.current =
+          path === activeFilePathRef.current && loss.newIds.length > 0
+            ? {
+                path,
+                oldPage: readActivePageText(),
+                oldDocHash: draftDocHashRef.current,
+                ids: new Set(loss.newIds),
+              }
+            : null;
+        const result = await takeDisk(path, work.key);
+        if (result === 'installed') {
+          showToast(commentYieldMessage(loss), 'info');
+          return;
+        }
+        reanchorRef.current = null;
+        if (result === 'read-failed' || result === 'save-failed') {
+          showToast("Couldn't read the file on disk. Use the file on disk to try again.", 'error');
+          return;
+        }
+        if (result !== 'held' && result !== 'stale-choice') return;
+      }
+    } finally {
+      yieldingRef.current.delete(path);
+    }
+  };
+  /** The held version and the reader's text, when all they changed is comment work. */
+  function heldCommentWork(path: string) {
+    const held = fileSync.heldOf(path);
+    if (!held || isGone(held)) return null;
+    const base = fileSync.baseTextOf(path);
+    const local = fileSync.textOf(path);
+    if (base === undefined || local === undefined || !isCommentOnlyChange(base, local)) return null;
+    return { key: heldKey(held), base, local, disk: held.content };
+  }
 
   // A watcher frame: a version of the file for the store to place.
   const onWatchedChange = useCallback(
@@ -6964,9 +7090,9 @@ export default function App() {
                           ? null
                           : isGone(activeHeld)
                             ? 'gone'
-                            : editMode
-                              ? 'edit'
-                              : 'read'
+                            : activeFilePath && heldCommentWork(activeFilePath)
+                              ? 'read'
+                              : 'edit'
                       }
                       onKeepEdits={keepEditsOverDisk}
                       onTakeDisk={takeDiskOverEdits}

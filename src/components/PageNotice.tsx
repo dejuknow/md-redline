@@ -14,9 +14,13 @@ const CONFLICT_COPY: Record<EditConflictKind, { line: string; title: string }> =
     line: 'Changed on disk while you were editing',
     title: 'The file changed on disk while you were editing. Your edits are not saved.',
   },
+  // Only comment work is unsaved. It is never written over the newer version:
+  // taking that version in brings a new comment back as a draft. Shown only
+  // when taking it in at once failed.
   read: {
     line: 'Changed on disk before your comment saved',
-    title: 'The file changed on disk before your comment saved. Your comment is not saved.',
+    title:
+      'The file changed on disk before your comment saved. Use the file on disk to get your comment back as a draft.',
   },
   gone: {
     line: 'Deleted on disk while you were editing',
@@ -106,9 +110,11 @@ export function PageNotice({
               >
                 {CONFLICT_COPY[editConflict].line}
               </span>
-              <button type="button" onClick={onKeepEdits} className={NOTICE_BUTTON}>
-                Keep my edits
-              </button>
+              {editConflict !== 'read' && (
+                <button type="button" onClick={onKeepEdits} className={NOTICE_BUTTON}>
+                  Keep my edits
+                </button>
+              )}
               {editConflict !== 'gone' && (
                 <button type="button" onClick={onTakeDisk} className={NOTICE_BUTTON}>
                   Use the file on disk

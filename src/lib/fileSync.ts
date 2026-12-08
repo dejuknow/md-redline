@@ -155,6 +155,12 @@ export class FileSync {
     return this.records.get(path)?.local;
   }
 
+  /** The disk text the tab's text was built on, or undefined with none (or a deleted file). */
+  baseTextOf(path: string): string | undefined {
+    const base = this.records.get(path)?.base;
+    return base && !base.recreate ? base.content : undefined;
+  }
+
   heldOf(path: string): Observation | null {
     return this.records.get(path)?.held ?? null;
   }
