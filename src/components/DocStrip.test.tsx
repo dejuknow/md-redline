@@ -103,20 +103,19 @@ describe('DocStrip', () => {
     expect(onSearch).toHaveBeenCalledTimes(1);
   });
 
-  it('copy keeps data-testid "copy-button", sits in the menu and titles "Copied!" while copyFeedback', () => {
+  it('copy keeps data-testid "copy-button", is its own button and titles "Copied!" while copyFeedback', () => {
     const onCopyDocument = vi.fn();
     const { rerender, props } = renderStrip({ onCopyDocument });
-    expect(screen.queryByTestId('copy-button')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'View options' }));
     const copy = screen.getByTestId('copy-button');
+    expect(copy.getAttribute('role')).toBeNull();
+    expect(copy.closest('[role="menu"]')).toBeNull();
     expect(copy.getAttribute('title')).toBe('Copy document (comment markers stripped)');
     expect(copy.getAttribute('aria-label')).toBe('Copy document without comment markers');
     fireEvent.click(copy);
-    // The menu closes on the click, so App confirms with a toast.
+    // App confirms with a toast that says what was copied.
     expect(onCopyDocument).toHaveBeenCalledWith(true);
 
     rerender(<DocStrip {...props} copyFeedback />);
-    fireEvent.click(screen.getByRole('button', { name: 'View options' }));
     expect(screen.getByTestId('copy-button').getAttribute('title')).toBe('Copied!');
   });
 
@@ -137,12 +136,12 @@ describe('DocStrip', () => {
     expect(within(group).getByRole('button', { name: 'View options' })).toBeTruthy();
   });
 
-  it('when its measured width is under 600px, view, diff and copy move into a "View" menu button (aria-label "View options") and search plus comments stay visible', () => {
+  it('when its measured width is under 600px, view and diff sit behind a "View" menu button (aria-label "View options") and search, copy and comments stay visible', () => {
     measuredWidth = 599;
     renderStrip();
     expect(screen.queryByTitle('View raw markdown')).toBeNull();
     expect(screen.queryByTitle('Show diff')).toBeNull();
-    expect(screen.queryByTestId('copy-button')).toBeNull();
+    expect(screen.getByTestId('copy-button')).toBeTruthy();
     expect(screen.getByTitle(`Find in document (${mod}+F)`)).toBeTruthy();
     expect(screen.getByTestId('comments-slot')).toBeTruthy();
 
@@ -153,7 +152,7 @@ describe('DocStrip', () => {
     const menu = screen.getByRole('menu');
     expect(within(menu).getByTitle('View raw markdown')).toBeTruthy();
     expect(within(menu).getByTitle('Show diff')).toBeTruthy();
-    expect(within(menu).getByTestId('copy-button')).toBeTruthy();
+    expect(within(menu).queryByTestId('copy-button')).toBeNull();
   });
 
   it('Escape closes the View menu and goes no further, so the find bar stays open', () => {
@@ -198,7 +197,6 @@ describe('DocStrip', () => {
         'Rendered view',
         'View raw markdown',
         'Show diff',
-        'Copy document without comment markers',
       ]);
       expect(document.activeElement).toBe(all[0]);
       const menu = screen.getByRole('menu');
@@ -206,11 +204,11 @@ describe('DocStrip', () => {
       expect(document.activeElement).toBe(all[1]);
       fireEvent.keyDown(menu, { key: 'ArrowUp' });
       fireEvent.keyDown(menu, { key: 'ArrowUp' });
-      expect(document.activeElement).toBe(all[3]);
+      expect(document.activeElement).toBe(all[2]);
       fireEvent.keyDown(menu, { key: 'ArrowDown' });
       expect(document.activeElement).toBe(all[0]);
       fireEvent.keyDown(menu, { key: 'End' });
-      expect(document.activeElement).toBe(all[3]);
+      expect(document.activeElement).toBe(all[2]);
       fireEvent.keyDown(menu, { key: 'Home' });
       expect(document.activeElement).toBe(all[0]);
     });
@@ -218,12 +216,9 @@ describe('DocStrip', () => {
     it('skips a disabled item', () => {
       renderStrip({ hasDiffSnapshot: false });
       openByKeyboard();
-      const menu = screen.getByRole('menu');
-      fireEvent.keyDown(menu, { key: 'ArrowDown' });
-      fireEvent.keyDown(menu, { key: 'ArrowDown' });
-      expect(document.activeElement?.getAttribute('aria-label')).toBe(
-        'Copy document without comment markers',
-      );
+      // Up from the first item wraps past the disabled Show diff at the end.
+      fireEvent.keyDown(screen.getByRole('menu'), { key: 'ArrowUp' });
+      expect(document.activeElement?.getAttribute('aria-label')).toBe('View raw markdown');
     });
 
     it('ArrowDown on the button opens on the first item, ArrowUp on the last', () => {
@@ -333,7 +328,7 @@ describe('DocStrip', () => {
     const menu = screen.getByRole('menu');
     expect(within(menu).getByTitle('View raw markdown')).toBeTruthy();
     expect(within(menu).getByTitle('Show diff')).toBeTruthy();
-    expect(within(menu).getByTestId('copy-button')).toBeTruthy();
+    expect(within(menu).queryByTestId('copy-button')).toBeNull();
   });
 
   it('puts Critique between the comments button and Hand off, labelled, with its count and its title', () => {

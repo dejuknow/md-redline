@@ -17,8 +17,9 @@ export interface DocStripProps {
   onDiffToggle: () => void;
   searchActive: boolean;
   onSearch: () => void;
-  /** `announce` asks App to confirm with a toast: the View menu closes on
-   * the click, so the copy item's own checkmark is never seen. */
+  /** `announce` asks App to confirm with a toast, which says what was copied
+   * (the document without its comment markers); the button's checkmark only
+   * says that something was. */
   onCopyDocument: (announce?: boolean) => void;
   copyFeedback: boolean;
   /** The comments split button (see CommentsButton). */
@@ -71,7 +72,7 @@ const critiqueIcon = (
   </svg>
 );
 
-/** Under this strip width, the view switch folds into the menu with diff and copy. */
+/** Under this strip width, the View menu's button reads "View" instead of the current view's icon. */
 const NARROW_STRIP_WIDTH = 600;
 
 const iconButtonClass = (pressed: boolean) =>
@@ -159,7 +160,7 @@ function CopyIcon({ done }: { done: boolean }) {
  * The document panel's top row, on the frame: the open tabs on the left, the
  * active one attached to the page below like a folder tab (it is drawn over
  * the page's top edge, hence z-10), and the document's controls on the right:
- * find, a View menu (rendered or raw, diff, copy), the comments split button,
+ * find, Copy document, a View menu (rendered or raw, diff), the comments split button,
  * Critique, then Hand off. The controls stay few so the tabs keep the width,
  * and stay in this one row so reading keeps the height; the tabs scroll in
  * their own region, so the controls never cover a tab.
@@ -380,6 +381,21 @@ export function DocStrip({
     </button>
   );
 
+  // Its own button, not an item in the View menu: copying is not a way of
+  // viewing, and a menu that reads "View" made it hard to find.
+  const copyButton = (
+    <button
+      type="button"
+      data-testid="copy-button"
+      className={iconButtonClass(false)}
+      onClick={() => onCopyDocument(true)}
+      aria-label="Copy document without comment markers"
+      title={copyLabel}
+    >
+      <CopyIcon done={copyFeedback} />
+    </button>
+  );
+
   const viewMenu = (
     <div ref={viewMenuRef} className="relative">
       <button
@@ -406,8 +422,8 @@ export function DocStrip({
           narrow
             ? 'View options'
             : isRaw
-              ? 'Raw markdown. View, diff and copy'
-              : 'Rendered. View, diff and copy'
+              ? 'Raw markdown. View and diff'
+              : 'Rendered. View and diff'
         }
         aria-haspopup="menu"
         aria-expanded={viewMenuOpen}
@@ -503,21 +519,6 @@ export function DocStrip({
             <span className="flex-1">{diffEnabled ? 'Hide diff' : 'Show diff'}</span>
             {diffCount}
           </button>
-          <button
-            type="button"
-            role="menuitem"
-            data-testid="copy-button"
-            className={menuItemClass}
-            onClick={() => {
-              onCopyDocument(true);
-              closeViewMenuToButton();
-            }}
-            aria-label="Copy document without comment markers"
-            title={copyLabel}
-          >
-            <CopyIcon done={copyFeedback} />
-            <span className="flex-1">Copy document</span>
-          </button>
         </div>
       )}
     </div>
@@ -569,10 +570,12 @@ export function DocStrip({
                 <>
                   {viewMenu}
                   {searchButton}
+                  {copyButton}
                 </>
               ) : (
                 <>
                   {searchButton}
+                  {copyButton}
                   {viewMenu}
                 </>
               )}
