@@ -5793,6 +5793,79 @@ describe('rollback path when addAsk throws after marker write', () => {
     expect(after).not.toMatch(/"text":"q2"/);
   });
 
+  it('works a marker write out again on the new text when an agent writes the file under it', async () => {
+    const tmp = await realpath(await mkdtemp(join(tmpdir(), 'mdr-transform-race-')));
+    const filePath = join(tmp, 'spec.md');
+    await writeFile(filePath, '# Title\n\nFirst anchor. Second anchor.\n', 'utf8');
+    const { app: testApp } = await buildTestApp({ allowedRoots: [tmp] });
+    const create = await testApp.request('/api/review-sessions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ filePaths: [filePath], origin: 'agent' }),
+    });
+    const { sessionId } = (await create.json()) as { sessionId: string };
+    // The agent's version lands right after the server reads the file for
+    // the write, so the write was worked out on text that is no longer there.
+    const agentText = '# Title\n\nFirst anchor. Second anchor.\n\nAn agent added this.\n';
+    onTestFinished(() => {
+      readRaceGate.target = null;
+      readRaceGate.versions = [];
+    });
+    readRaceGate.mode = 'replace-after-read';
+    readRaceGate.versions = [{ content: agentText, mtimeMs: Date.now() - 60_000 }];
+    readRaceGate.target = filePath;
+    const res = await testApp.request(`/api/review-sessions/${sessionId}/agent-comments`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        mode: 'ask',
+        questions: [{ filePath, anchor: 'First anchor', text: 'q1' }],
+      }),
+    });
+    expect(res.status).toBe(201);
+    expect(readRaceGate.versions).toEqual([]);
+    const after = await readFile(filePath, 'utf8');
+    expect(after).toContain('An agent added this.');
+    expect(after).toMatch(/"text":"q1"/);
+  });
+
+  it('gives up without writing when the file keeps changing under a marker write', async () => {
+    const tmp = await realpath(await mkdtemp(join(tmpdir(), 'mdr-transform-busy-')));
+    const filePath = join(tmp, 'spec.md');
+    await writeFile(filePath, '# Title\n\nFirst anchor.\n', 'utf8');
+    const { app: testApp } = await buildTestApp({ allowedRoots: [tmp] });
+    const create = await testApp.request('/api/review-sessions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ filePaths: [filePath], origin: 'agent' }),
+    });
+    const { sessionId } = (await create.json()) as { sessionId: string };
+    // A new version after every read: each attempt's check finds another.
+    const versions = [1, 2, 3, 4, 5, 6].map((n) => ({
+      content: `# Title\n\nFirst anchor.\n\nAgent edit ${n}.\n`,
+      mtimeMs: Date.now() - 60_000 + n * 1000,
+    }));
+    onTestFinished(() => {
+      readRaceGate.target = null;
+      readRaceGate.versions = [];
+    });
+    const last = versions[versions.length - 1].content;
+    readRaceGate.mode = 'replace-after-read';
+    readRaceGate.versions = [...versions];
+    readRaceGate.target = filePath;
+    const res = await testApp.request(`/api/review-sessions/${sessionId}/agent-comments`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        mode: 'ask',
+        questions: [{ filePath, anchor: 'First anchor', text: 'q1' }],
+      }),
+    });
+    expect(res.status).toBeGreaterThanOrEqual(400);
+    expect(readRaceGate.versions).toEqual([]);
+    expect(await readFile(filePath, 'utf8')).toBe(last);
+  });
+
   it('preserves markers that already received a user reply during the rollback window', async () => {
     // Race scenario: agent posts an ask marker. Before addAsk fires, a user
     // adds a reply to that marker via a separate write. Then addAsk fails

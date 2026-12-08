@@ -4400,11 +4400,15 @@ each rename retry, and the save's answer names its own text, so an ask
 hand-back written right after it is a newer version to the next save. The
 read-time stranded-marker sweep checks the file still holds the version it
 read before its rename, and drops its rewrite otherwise; the cleanup of an
-ended agent question checks the same way and works its rewrite out again on
-the new text (up to three tries). Known limits: an
-agent writing the file in the instant between a check and its rename is not
-caught (agents write files directly, not through the server), and the other
-server-side rewrites (`transformFile`) do not check the version yet. A tab
+ended agent question and every other server-side rewrite (`transformFile`:
+agent comments and questions, a Critique deck's send, hand-backs) check the
+same way and work their rewrite out again on the new text, up to three tries
+(`TRANSFORM_ATTEMPTS`), after which `transformFile` fails with
+`VersionConflict` and writes nothing. Its callback may therefore run more
+than once and resets what it records on each run (the deck send records its
+result again). Known limit: an agent writing the file in the instant between
+a check and its rename is not caught (agents write files directly, not
+through the server). A tab
 showing a file deleted on disk with nothing unsaved shows no notice until
 the reader types into it, and the deleted-file notice offers only Keep my
 edits (closing the tab discards). A server whose clock was set back by more

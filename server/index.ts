@@ -237,6 +237,9 @@ const MAX_ALLOWED_ROOTS = 50;
 // adversarial trusted-root content) from OOMing the server on /api/file
 // or repeated watcher reads.
 const MAX_FILE_BYTES = 25 * 1024 * 1024;
+
+/** How many times a server rewrite (transformFile) is worked out again when the file changed under it. */
+const TRANSFORM_ATTEMPTS = 3;
 // How long the watcher waits to read a file again after a write landed during
 // its read. The same pause as followFile's debounce.
 const UNSETTLED_REREAD_MS = 150;
@@ -872,27 +875,47 @@ export function createAppFull(options: CreateAppOptions = {}) {
   // route registration below so there is one write path to reason about.
   // A session's file may sit outside the folders this server trusts now
   // (#255), so every write checks it first and works on the real path.
+  //
+  // A writer outside the server (an agent) can change the file while the
+  // rewrite is staged: the rewrite is then worked out again on the new text
+  // rather than put over it, so `transform` may run more than once and must
+  // reset anything it records on each run. After TRANSFORM_ATTEMPTS refusals
+  // it fails with VersionConflict and nothing is written.
   const transformFile = async (
     resolved: string,
     transform: (current: string) => string | null | Promise<string | null>,
   ) => {
     const real = await checkSessionFile(resolved);
     return withFileLock(real, async () => {
-      const beforeMs = (await stat(real)).mtimeMs;
-      const original = await fsPromises.readFile(real, 'utf8');
-      let updated: string | null;
-      try {
-        updated = await transform(original);
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        throw new Error(`transformFile callback failed for ${resolved}: ${msg}`);
-      }
-      if (updated !== null && updated !== original) {
-        await atomicWriteFile(real, updated);
+      for (let attempt = 1; ; attempt++) {
+        const beforeMs = (await stat(real)).mtimeMs;
+        const bytes = await readFile(real);
+        const original = bytes.toString('utf8');
+        const readRev = revOf(bytes);
+        let updated: string | null;
+        try {
+          updated = await transform(original);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          throw new Error(`transformFile callback failed for ${resolved}: ${msg}`);
+        }
+        if (updated === null || updated === original) return { original, updated };
+        try {
+          await atomicWriteFile(real, updated, {
+            beforeRename: async () => {
+              if (revOf(await readFile(real)) !== readRev) {
+                throw new VersionConflict(null);
+              }
+            },
+          });
+        } catch (err) {
+          if (err instanceof VersionConflict && attempt < TRANSFORM_ATTEMPTS) continue;
+          throw err;
+        }
         // An editor holding the version before must see this one as newer.
         await ensureMtimeMoved(real, beforeMs);
+        return { original, updated };
       }
-      return { original, updated };
     });
   };
 
