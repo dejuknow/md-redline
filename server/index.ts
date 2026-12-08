@@ -657,23 +657,39 @@ export function createAppFull(options: CreateAppOptions = {}) {
         // route. Without this, a Done-while-ask cleanup can clobber a user
         // edit landed via PUT /api/file under writeLocks.
         const result = await withFileLock(real, async () => {
-          const original = await fsPromises.readFile(real, 'utf8');
-          // This runs after the ask ended, so another session may have asked
-          // on the marker since. Leave one another live question holds, or
-          // one whose session is no longer the ended ask's.
-          const sessions = new Map(
-            parseComments(original).comments.map((c) => [c.id, c.sessionId]),
-          );
-          let updated = original;
-          for (const [id, askSessionId] of commentIds) {
-            if (sessions.get(id) !== askSessionId) continue;
-            if (reviewSessions.isThreadAsked(filePath, id)) continue;
-            updated = removeComment(updated, id);
+          // A writer outside the server (an agent) can change the file while
+          // the rewrite is staged; then the cleanup is worked out again on
+          // the new text rather than put over it.
+          for (let attempt = 0; ; attempt++) {
+            const bytes = await fsPromises.readFile(real);
+            const original = bytes.toString('utf8');
+            const readRev = revOf(bytes);
+            // This runs after the ask ended, so another session may have asked
+            // on the marker since. Leave one another live question holds, or
+            // one whose session is no longer the ended ask's.
+            const sessions = new Map(
+              parseComments(original).comments.map((c) => [c.id, c.sessionId]),
+            );
+            let updated = original;
+            for (const [id, askSessionId] of commentIds) {
+              if (sessions.get(id) !== askSessionId) continue;
+              if (reviewSessions.isThreadAsked(filePath, id)) continue;
+              updated = removeComment(updated, id);
+            }
+            if (updated === original) return { original, updated };
+            try {
+              await atomicWriteFile(real, updated, {
+                beforeRename: async () => {
+                  if (revOf(await fsPromises.readFile(real)) !== readRev) {
+                    throw new VersionConflict(null);
+                  }
+                },
+              });
+              return { original, updated };
+            } catch (err) {
+              if (!(err instanceof VersionConflict) || attempt >= 2) throw err;
+            }
           }
-          if (updated !== original) {
-            await atomicWriteFile(real, updated);
-          }
-          return { original, updated };
         });
         // Broadcast SSE only if the file actually changed and the browser
         // is still present (Done path). For abort paths the SSE channel is
@@ -1175,6 +1191,8 @@ export function createAppFull(options: CreateAppOptions = {}) {
             await atomicWriteFile(resolved, body.content, { beforeRename });
           } catch (err) {
             if (!(err instanceof VersionConflict)) throw err;
+            // The refusal hands the tab the file's text: see noteServed.
+            if (err.current) fileWatchers.get(resolved)?.noteServed(err.current.content);
             const seq = versionClock.next();
             conflictResponse = c.json(
               err.current
@@ -1648,6 +1666,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
 
     const stream = new TransformStream();
     const writer = stream.writable.getWriter();
+    const unwatchable: string[] = [];
 
     for (const resolved of resolvedPaths) {
       // A reconnecting tab joins the watcher it left behind. If that watcher
@@ -1819,7 +1838,12 @@ export function createAppFull(options: CreateAppOptions = {}) {
           if (disposed) return;
           disposed = true;
           for (const client of clients) {
-            client.close().catch(() => {});
+            // One stream can watch several files (the background tabs'): it
+            // stays open for the others.
+            const elsewhere = [...fileWatchers.values()].some(
+              (w) => w.clients !== clients && w.clients.has(client),
+            );
+            if (!elsewhere) client.close().catch(() => {});
           }
           clients.clear();
           followed.close();
@@ -1829,11 +1853,19 @@ export function createAppFull(options: CreateAppOptions = {}) {
           }
         };
 
-        const followed: FollowedFile = followFile(
-          resolved,
-          { onSettled: () => broadcastChange(), onGone: fileGone },
-          { log: logWatch },
-        );
+        let followed: FollowedFile;
+        try {
+          followed = followFile(
+            resolved,
+            { onSettled: () => broadcastChange(), onGone: fileGone },
+            { log: logWatch },
+          );
+        } catch {
+          // Nothing to watch (the file is missing, say): the stream goes on
+          // for the other files, and this one is reported gone below.
+          unwatchable.push(resolved);
+          continue;
+        }
 
         fileWatchers.set(resolved, {
           followed,
@@ -1852,12 +1884,32 @@ export function createAppFull(options: CreateAppOptions = {}) {
       noteWatch(resolved, 'subscribe', `${entry.clients.size} client(s)`);
     }
 
-    for (const resolved of resolvedPaths) {
+    const watched = resolvedPaths.filter((p) => !unwatchable.includes(p));
+    for (const resolved of watched) {
       writer.write(sseFrame('connected', JSON.stringify({ path: resolved }))).catch(() => {});
+    }
+    for (const resolved of unwatchable) {
+      // Stamped only when the file is confirmed missing, as fileGone does.
+      void stat(resolved)
+        .then(
+          () => sseFrame('error', JSON.stringify({ path: resolved, reason: 'file_gone' })),
+          (err: NodeJS.ErrnoException) =>
+            sseFrame(
+              'error',
+              JSON.stringify({
+                path: resolved,
+                reason: 'file_gone',
+                ...(err?.code === 'ENOENT'
+                  ? { seq: versionClock.next(), boot: versionClock.boot }
+                  : {}),
+              }),
+            ),
+        )
+        .then((frame) => writer.write(frame).catch(() => {}));
     }
 
     c.req.raw.signal.addEventListener('abort', () => {
-      for (const resolved of resolvedPaths) {
+      for (const resolved of watched) {
         const entry = fileWatchers.get(resolved);
         if (!entry) continue;
         entry.clients.delete(writer);

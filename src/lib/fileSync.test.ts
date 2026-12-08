@@ -640,3 +640,71 @@ describe('FileSync text that ends where the disk is', () => {
     expect(calls).toHaveLength(1);
   });
 });
+
+describe('FileSync: combinations a second review found', () => {
+  it('a version taken in while a write is out makes a later copy of that write news, not an echo', async () => {
+    const { sync, calls, installs } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'B', { user: true });
+    await tick();
+    const landed = v('B');
+    sync.edit(P, 'C', { user: true, delay: 300 });
+    expect(sync.observe(P, v('C'))).toBe('adopt'); // the agent wrote C too
+    expect(sync.observe(P, v('B'))).toBe('install'); // then the agent wrote B
+    await calls[0].answer({ ok: true, rev: landed.rev, seq: landed.seq, boot: BOOT });
+    await tick(300);
+    expect(calls).toHaveLength(1); // C is never sent over the agent's B
+    expect(sync.textOf(P)).toBe('B');
+    expect(installs.at(-1)).toMatchObject({ content: 'B' });
+  });
+
+  it("a derived write's own echo is still a landing while the reader types", async () => {
+    const { sync, calls } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'A stamped', { user: false });
+    await tick();
+    sync.edit(P, 'A stamped mine', { user: true, delay: 300 });
+    expect(sync.observe(P, v('A stamped'))).toBe('ignore');
+    expect(sync.heldOf(P)).toBeNull();
+    await calls[0].land();
+    await tick(300);
+    expect(calls[1]).toMatchObject({ content: 'A stamped mine', expectedRev: 'rev:A stamped' });
+  });
+
+  it('typing undone to the bytes of a write that lands under a newer hold takes that version in', async () => {
+    const { sync, calls } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'B', { user: true });
+    await tick();
+    sync.edit(P, 'Bx', { user: true, delay: 300 });
+    sync.edit(P, 'B', { user: true, delay: 300 });
+    const landed = v('B');
+    expect(sync.observe(P, v('C'))).toBe('hold');
+    await calls[0].answer({ ok: true, rev: landed.rev, seq: landed.seq, boot: BOOT });
+    expect(sync.heldOf(P)).toBeNull();
+    expect(sync.textOf(P)).toBe('C');
+    expect(sync.isDirty(P)).toBe(false);
+  });
+
+  it('a first load answered by a replaced server takes the newer sighting buffered for it', () => {
+    const { sync } = setup();
+    const Q = '/docs/q.md';
+    sync.load(Q, v('q', 'boot1'));
+    const stale = v('A', 'boot1');
+    sync.load('/docs/r.md', v('r', 'boot2')); // the server restarted
+    sync.observe(P, v('B', 'boot2'));
+    sync.load(P, stale);
+    expect(sync.textOf(P)).toBe('B');
+  });
+
+  it('install hands over the text it replaces', () => {
+    const priors: string[] = [];
+    const sync = new FileSync({
+      put: async () => ({ ok: false, error: 'unused' }),
+      hooks: { install: (_p, _v, prior) => priors.push(prior), hold: () => {}, changed: () => {} },
+    });
+    sync.load(P, v('A'));
+    sync.observe(P, v('B'));
+    expect(priors).toEqual(['A']);
+  });
+});

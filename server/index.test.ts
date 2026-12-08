@@ -1673,7 +1673,18 @@ describe('/api/watch', () => {
     // Waits for a `change` frame carrying `content`.
     const nextChange = (content: string) =>
       waitFor((cs) => cs.some((c) => c.content === content), `with ${JSON.stringify(content)}`);
-    return { changes, waitFor, nextChange, cancel: () => reader.cancel().catch(() => {}) };
+    // `error` frames so far (file_gone and the like).
+    const errors = (): { path?: string; reason?: string; seq?: number; boot?: string }[] =>
+      parseSseEvents(buffered)
+        .filter((e) => e.event === 'error')
+        .map((e) => JSON.parse(e.data));
+    return {
+      changes,
+      errors,
+      waitFor,
+      nextChange,
+      cancel: () => reader.cancel().catch(() => {}),
+    };
   }
 
   // #267: a change event's text and mtime must come from one version of the
@@ -1825,6 +1836,81 @@ describe('/api/watch', () => {
       expect(read.response.status).toBe(200);
       await writeFile(file, 'A\n');
       await waitFor(() => count('A\n') === 2, 'repeating A after the read');
+    } finally {
+      cancel();
+    }
+  });
+
+  it('repeats the last frame after a refused save handed a tab the file', async () => {
+    const file = join(docsDir, 'watched-refused.md');
+    await writeFile(file, 'v0\n');
+    const response = await app.request(
+      `http://localhost/api/watch?path=${encodeURIComponent(file)}`,
+    );
+    const { changes, waitFor, nextChange, cancel } = followChanges(response);
+    const count = (text: string) => changes().filter((c) => c.content === text).length;
+    try {
+      await new Promise((r) => setTimeout(r, 300));
+      await writeFile(file, 'A\n');
+      await nextChange('A\n');
+      const refused = await requestJson(app, '/api/file', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: file, content: 'mine\n', expectedRev: 'not-the-rev' }),
+      });
+      expect(refused.response.status).toBe(409);
+      await new Promise((r) => setTimeout(r, 300));
+      await writeFile(file, 'A\n');
+      await waitFor(() => count('A\n') === 2, 'repeating A after the refusal');
+    } finally {
+      cancel();
+    }
+  });
+
+  it('keeps a stream watching several files open when one of them is deleted', async () => {
+    const gone = join(docsDir, 'watched-multi-gone.md');
+    const kept = join(docsDir, 'watched-multi-kept.md');
+    await writeFile(gone, 'g0\n');
+    await writeFile(kept, 'k0\n');
+    const response = await app.request(
+      `http://localhost/api/watch?path=${encodeURIComponent(gone)}&path=${encodeURIComponent(kept)}`,
+    );
+    const { errors, waitFor, nextChange, cancel } = followChanges(response);
+    try {
+      await new Promise((r) => setTimeout(r, 300));
+      await rm(gone);
+      await waitFor(
+        () => errors().some((e) => e.path === gone && typeof e.seq === 'number'),
+        'with the deletion',
+      );
+      await new Promise((r) => setTimeout(r, 300));
+      await writeFile(kept, 'k1\n');
+      await nextChange('k1\n');
+    } finally {
+      cancel();
+    }
+  });
+
+  it('reports a file missing when the stream opens, and watches the rest', async () => {
+    const missing = join(docsDir, 'watched-never-there.md');
+    const kept = join(docsDir, 'watched-with-missing.md');
+    await writeFile(kept, 'k0\n');
+    const response = await app.request(
+      `http://localhost/api/watch?path=${encodeURIComponent(missing)}&path=${encodeURIComponent(kept)}`,
+    );
+    expect(response.status).toBe(200);
+    const { errors, waitFor, nextChange, cancel } = followChanges(response);
+    try {
+      await waitFor(
+        () =>
+          errors().some(
+            (e) => e.path === missing && e.reason === 'file_gone' && typeof e.seq === 'number',
+          ),
+        'with the missing file',
+      );
+      await new Promise((r) => setTimeout(r, 300));
+      await writeFile(kept, 'k1\n');
+      await nextChange('k1\n');
     } finally {
       cancel();
     }

@@ -449,6 +449,7 @@ describe('useTabs: external content hooks', () => {
     expect(onDiskInstall).toHaveBeenCalledWith(
       '/notes.md',
       expect.objectContaining({ content: '# after\n', rev: 'r:# after\n' }),
+      '# before\n',
     );
   });
 
@@ -1133,6 +1134,40 @@ describe('useTabs: saves and the file on disk', () => {
     expect(result.current.getTabSnapshot(A)?.error).toBeTruthy();
 
     await act(() => result.current.openTab(link));
+    expect(result.current.getTabSnapshot(A)?.rawMarkdown).toBe('# A\nmine\n');
+    expect(result.current.fileSync.textOf(A)).toBe('# A\nmine\n');
+    expect(result.current.isTabDirty(A)).toBe(true);
+    expect(disk.get(A)!.content).toBe('# A\n');
+  });
+
+  it('keeps the edits of a reloading tab when a link to it answers meanwhile', async () => {
+    const { disk, aliases, release, holdGet, releaseGet, failPuts } = stubDisk(A);
+    const { result } = await openBoth();
+    const link = '/tmp/link-to-a.md';
+    aliases.set(link, A);
+    holdGet(link);
+    let linking: Promise<void> = Promise.resolve();
+    act(() => {
+      linking = result.current.openTabInBackground(link);
+    });
+    act(() => {
+      result.current.updateTab(A, { rawMarkdown: '# A\nmine\n', dirty: true });
+      result.current.saveFileAt(A, '# A\nmine\n');
+    });
+    await waitFor(() => expect(result.current.fileSync.isBusy(A)).toBe(true));
+    let reloading: Promise<void> = Promise.resolve();
+    act(() => {
+      reloading = result.current.reloadFile();
+    });
+    await act(async () => {
+      releaseGet();
+      await linking;
+    });
+    failPuts(true);
+    await act(async () => {
+      release();
+      await reloading;
+    });
     expect(result.current.getTabSnapshot(A)?.rawMarkdown).toBe('# A\nmine\n');
     expect(result.current.fileSync.textOf(A)).toBe('# A\nmine\n');
     expect(result.current.isTabDirty(A)).toBe(true);

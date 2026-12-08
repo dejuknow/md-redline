@@ -398,7 +398,9 @@ export default function App() {
   // Text from disk reaching a tab, and a disk change held beside the
   // reader's edits (see FileSync). Set further down, once the state they use
   // exists; useTabs calls them only after a load.
-  const diskInstallRef = useRef<((path: string, version: DiskVersion) => void) | null>(null);
+  const diskInstallRef = useRef<
+    ((path: string, version: DiskVersion, prior: string) => void) | null
+  >(null);
   const diskHoldRef = useRef<((path: string, version: Observation) => void) | null>(null);
   // Sends edit mode's debounced keystrokes to the save queue; the tab-close
   // wrappers below run before edit mode's state exists.
@@ -490,7 +492,7 @@ export default function App() {
   } = useTabs({
     onSaveError,
     onPathResolved,
-    onDiskInstall: (path, version) => diskInstallRef.current?.(path, version),
+    onDiskInstall: (path, version, prior) => diskInstallRef.current?.(path, version, prior),
     onDiskHold: (path, version) => diskHoldRef.current?.(path, version),
   });
   useEffect(() => {
@@ -4476,17 +4478,17 @@ export default function App() {
    * takes the text at once.
    */
   const installFromDisk = useCallback(
-    (path: string, version: DiskVersion) => {
+    (path: string, version: DiskVersion, prior: string) => {
       const { content, mtime } = version;
       const snapshot = getTabSnapshot(path);
       if (!snapshot) return;
       // The store calls this from inside an event, so the active tab is read
       // live rather than from this render.
       const isActiveTab = path === activeFilePathRef.current;
-      // The active tab's live content lives in the ref, which is ahead of the
-      // snapshot; a background tab has only its snapshot. Either way, content
-      // that hasn't loaded yet is not a baseline to diff against.
-      const priorContent = isActiveTab ? rawMarkdownRef.current : snapshot.rawMarkdown;
+      // The text being replaced, as the store held it: the render may not
+      // have caught up (the tab's ref and snapshot lag a load that just
+      // landed), and a stale baseline would make old replies look new.
+      const priorContent = prior;
       // An open menu holds a selection captured in the text being replaced, so
       // it would act on words that may have moved or gone (#87). A tab switch
       // closes it for the same reason.

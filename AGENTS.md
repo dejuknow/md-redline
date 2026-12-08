@@ -281,7 +281,7 @@ insertion knows about and detection does not, is what silently loses comments.
 - `GET /api/files?dir=` — list markdown files in a directory
 - `GET /api/browse?dir=` — browse directory structure (files + folders), with `parent` and `ancestors` (the allowed folders above `dir`, outermost first, stopping at the first one outside the allowed roots) and `otherFiles` (`{ name, path }`, the visible non-markdown files, sorted by name; dotfiles are left out)
 - `GET /api/asset?path=` — serve image assets (PNG, JPG, SVG, etc.)
-- `GET /api/watch?path=` — SSE stream of external file changes. A `change` frame is `{ content, path, mtime, rev, seq, boot }`, read and stamped under the file's write lock. A frame repeating the last one is skipped only while no GET or PUT has handed a tab the file's text since (that tab may hold other text by now); a save's own echo is sent and the tab ignores it by its rev. A deleted file gets an `error` frame `{ path, reason: 'file_gone' }`, stamped with `seq` and `boot` when a stat confirms the file is missing (another watcher failure sends it unstamped)
+- `GET /api/watch?path=` — SSE stream of external file changes. A `change` frame is `{ content, path, mtime, rev, seq, boot }`, read and stamped under the file's write lock. A frame repeating the last one is skipped only while no GET, PUT or refused PUT has handed a tab the file's text since (that tab may hold other text by now); a save's own echo is sent and the tab ignores it by its rev. A deleted file gets an `error` frame `{ path, reason: 'file_gone' }`, stamped with `seq` and `boot` when a stat confirms the file is missing (another watcher failure sends it unstamped). A file that cannot be watched when the stream opens (missing) gets the same frame. One stream can watch several files (the background tabs' `?path=a&path=b`): losing one of them leaves the stream open for the rest
 - `GET /api/diagnostics/watch` — the file watchers' state, for diagnosing a tab that missed an external change: per watched file the subscriber count and the watched vs on-disk inode, plus the last 500 watcher events (subscribe, fs event, reattach, stale repair, broadcast with client count, skip reason). Paths and counts only, never content; in memory, since the CLI and the desktop app discard the server's output
 - `POST /api/pick-file` — native file picker (macOS/Linux/Windows). A cancel (including an empty pick on Windows) is `{ cancelled: true }`; a picker that cannot start (command missing or not executable, unsupported platform) is a 500 `Could not open the system file picker`; a refused pick is a 400 with the reason, which the file opener shows as an error toast after closing
 - `POST /api/pick-folder` — native folder picker
@@ -4322,7 +4322,12 @@ in Read mode too (a comment saved while an agent writes), not only to typing.
   window gains focus or the page becomes visible, `catchUpWithDisk`), and a
   refused save all hand the version to the store, which drops anything not
   newer than what it has seen. A sighting of a file whose first load has not
-  answered yet is kept and placed once it does. A save's answer that comes
+  answered yet is kept and placed once it does (also when that load came
+  from a server process since replaced). A sighting with the text of the
+  store's own write in flight counts as that write landing only while no
+  other version was taken in since it went out; after one was, it is
+  someone else's write. `install` hands App the text it replaces, from the
+  store, since a render may not have caught up with it. A save's answer that comes
   back after a newer sighting puts that sighting in against the save
   (installed, or held if the reader typed since). Edits that end on text the
   disk already holds (typing undone, typing that matches the held version or
@@ -4370,7 +4375,9 @@ On the server, a PUT is checked after its text is staged and again before
 each rename retry, and the save's answer names its own text, so an ask
 hand-back written right after it is a newer version to the next save. The
 read-time stranded-marker sweep checks the file still holds the version it
-read before its rename, and drops its rewrite otherwise. Known limits: an
+read before its rename, and drops its rewrite otherwise; the cleanup of an
+ended agent question checks the same way and works its rewrite out again on
+the new text (up to three tries). Known limits: an
 agent writing the file in the instant between a check and its rename is not
 caught (agents write files directly, not through the server), and the other
 server-side rewrites (`transformFile`) do not check the version yet. A tab

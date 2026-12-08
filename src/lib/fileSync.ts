@@ -41,11 +41,12 @@ export type PutResult =
 export interface FileSyncHooks {
   /**
    * Text from disk replaces the tab's: the tab had nothing of the reader's
-   * off disk. Runs synchronously inside the decision, so nothing can type into
+   * off disk. `prior` is the text it replaces, as the store held it (a
+   * render may not have caught up with it yet). Runs synchronously inside the decision, so nothing can type into
    * the old text in between. The caller may derive text from it (reply
    * timestamps) and hand that back with `edit(..., { user: false })`.
    */
-  install(path: string, version: DiskVersion): void;
+  install(path: string, version: DiskVersion, prior: string): void;
   /** Both sides changed: the tab keeps its text, `version` waits for the reader. */
   hold(path: string, version: Observation): void;
   /** Anything about the record changed (save state, hold, failure). */
@@ -81,6 +82,8 @@ export type TakeDiskResult =
 interface InFlight {
   text: string;
   gen: number;
+  /** Another version was taken in (adopted or installed) after it went out. */
+  superseded?: boolean;
 }
 
 interface FileRecord {
@@ -223,7 +226,7 @@ export class FileSync {
     });
     this.notify(path);
     // Seen by a read that answered before this load did: newer, so placed now.
-    if (early && early.boot === version.boot && early.seq > version.seq) this.observe(path, early);
+    if (early && this.after(early, version)) this.observe(path, early);
   }
 
   /** A tab under `from` turned out to be `to` (a symlink, a case variant). */
@@ -506,13 +509,14 @@ export class FileSync {
       r.savedGen = r.userGen;
       return finish('gone');
     }
+    const prior = r.local;
     r.base = v;
     r.goneSeen = null;
     r.local = v.content;
     r.savedGen = r.userGen;
     r.held = null;
     r.failed = null;
-    this.hooks.install(path, v);
+    this.hooks.install(path, v, prior);
     return finish('installed');
   }
 
@@ -564,8 +568,10 @@ export class FileSync {
     }
     // The file is there again.
     r.goneSeen = null;
-    // Our own write, seen landing before its answer came back.
-    if (r.inFlight && v.content === r.inFlight.text) {
+    // Our own write, seen landing before its answer came back. Only while no
+    // other version was taken in since it went out: after one was, the same
+    // text again is someone else's write, decided below like any other.
+    if (r.inFlight && v.content === r.inFlight.text && !r.inFlight.superseded) {
       r.base = v;
       r.savedGen = Math.max(r.savedGen, r.inFlight.gen);
       // `v` is the newest sighting, so a version held before it is older
@@ -584,6 +590,7 @@ export class FileSync {
       return 'ignore';
     }
     if (v.content === r.local) {
+      if (r.inFlight) r.inFlight.superseded = true;
       r.base = v;
       r.savedGen = r.userGen;
       r.held = null;
@@ -593,11 +600,13 @@ export class FileSync {
       return 'adopt';
     }
     if (!userDirty) {
+      if (r.inFlight) r.inFlight.superseded = true;
+      const prior = r.local;
       r.base = v;
       r.local = v.content;
       r.held = null;
       r.failed = null;
-      this.hooks.install(path, v);
+      this.hooks.install(path, v, prior);
       this.notify(path);
       return 'install';
     }
@@ -640,7 +649,10 @@ export class FileSync {
       r.held = null;
       r.goneSeen = null;
     }
-    if (r.base && !r.base.recreate && r.local === r.base.content && !r.held) {
+    // With a version held too: the reader's text is the base's, so nothing
+    // of theirs is off disk, and the held version is plain news (taken in
+    // once a write answers or the reader picks).
+    if (r.base && !r.base.recreate && r.local === r.base.content) {
       r.savedGen = r.userGen;
       r.failed = null;
     }

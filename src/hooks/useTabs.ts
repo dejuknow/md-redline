@@ -288,7 +288,7 @@ export function applyLoadedTabState(
   // any later change from disk. A tab whose save failed shows an error but
   // still holds the reader's edits, so it is kept too.
   const keptExisting =
-    hasLoadedPath && !existing.isLoading && (existing.error === null || liveRecord);
+    hasLoadedPath && (liveRecord || (!existing.isLoading && existing.error === null));
 
   nextData.delete(requestedPath);
   if (!keptExisting) {
@@ -315,7 +315,7 @@ export function useTabs(options?: {
    * had nothing of the reader's off disk. Runs synchronously. Without it the
    * text goes into the tab as is.
    */
-  onDiskInstall?: (path: string, version: DiskVersion) => void;
+  onDiskInstall?: (path: string, version: DiskVersion, prior: string) => void;
   /** The file changed on disk while the reader's edits were off it. */
   onDiskHold?: (path: string, version: Observation) => void;
   /**
@@ -368,8 +368,8 @@ export function useTabs(options?: {
   syncRef.current ??= new FileSync({
     put: putFile,
     hooks: {
-      install: (path, version) => {
-        if (onDiskInstallRef.current) onDiskInstallRef.current(path, version);
+      install: (path, version, prior) => {
+        if (onDiskInstallRef.current) onDiskInstallRef.current(path, version, prior);
         else syncHooksRef.current?.installed(path, version);
       },
       hold: (path, version) => onDiskHoldRef.current?.(path, version),
