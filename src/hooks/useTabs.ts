@@ -170,7 +170,7 @@ export function versionOf(data: FileResponse | null | undefined): DiskVersion | 
   };
 }
 
-/** PUT /api/file against the version the text was built on (none: create). */
+/** PUT /api/file against the version the text was built on (null: the file must not exist). */
 async function putFile(
   path: string,
   content: string,
@@ -180,7 +180,11 @@ async function putFile(
     const res = await fetch('/api/file', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ path, content, ...(expectedRev != null ? { expectedRev } : {}) }),
+      body: JSON.stringify({
+        path,
+        content,
+        ...(expectedRev != null ? { expectedRev } : { expectedAbsent: true }),
+      }),
     });
     if (res.status === 409) {
       const c = await readJsonResponse<ConflictResponse>(res);
@@ -251,6 +255,8 @@ export function applyLoadedTabState(
   loadedPath: string,
   content: string,
   savedAt: Date,
+  /** The loaded path's tab holds a live sync record (edits, a failed save, a hold). */
+  liveRecord = false,
 ): LoadedTabUpdate {
   const nextData = new Map(prevData);
   const loadedTabState: TabState = {
@@ -279,8 +285,10 @@ export function applyLoadedTabState(
   // only drops its own provisional tab. The open tab's content may be newer
   // than this response, read while a save was on its way (the tab stays on
   // screen and editable while a background open loads); the watcher brings
-  // any later change from disk.
-  const keptExisting = hasLoadedPath && !existing.isLoading && existing.error === null;
+  // any later change from disk. A tab whose save failed shows an error but
+  // still holds the reader's edits, so it is kept too.
+  const keptExisting =
+    hasLoadedPath && !existing.isLoading && (existing.error === null || liveRecord);
 
   nextData.delete(requestedPath);
   if (!keptExisting) {
@@ -516,20 +524,29 @@ export function useTabs(options?: {
         loadedPath,
         content,
         new Date(),
+        requestedPath !== loadedPath && sync.has(loadedPath),
       );
       setTabDataState(next.tabData);
       setTabOrderState(next.tabOrder);
       setActiveFilePathState(next.activeFilePath);
       return next.keptExisting;
     },
-    [forgetClosedTab, setActiveFilePathState, setTabDataState, setTabOrderState],
+    [forgetClosedTab, setActiveFilePathState, setTabDataState, setTabOrderState, sync],
   );
 
-  /** A first load's answer starts the file's sync record. */
+  /**
+   * A first load's answer starts the file's sync record. One that turned out
+   * to be a tab already open (a symlink to it) is only a sighting of the
+   * file for that tab's record.
+   */
   const loadedVersion = useCallback(
-    (data: FileResponse) => {
-      if (data.mtime != null) updateTab(data.path, { mtime: data.mtime });
+    (data: FileResponse, kept: boolean) => {
       const version = versionOf(data);
+      if (kept) {
+        if (version) sync.observe(data.path, version);
+        return;
+      }
+      if (data.mtime != null) updateTab(data.path, { mtime: data.mtime });
       if (version) sync.load(data.path, version);
     },
     [sync, updateTab],
@@ -569,7 +586,7 @@ export function useTabs(options?: {
         }
         if (!isCurrentLoadRequest(path, requestId)) return;
         const kept = applyLoadedResponse(path, data.path, data.content);
-        if (!kept) loadedVersion(data);
+        loadedVersion(data, kept);
         finishLoadRequest(path, requestId);
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') return;
@@ -643,7 +660,7 @@ export function useTabs(options?: {
         }
         if (!isCurrentLoadRequest(path, requestId)) return;
         const kept = applyLoadedResponse(path, data.path, data.content);
-        if (!kept) loadedVersion(data);
+        loadedVersion(data, kept);
         finishLoadRequest(path, requestId);
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') return;
@@ -1003,7 +1020,7 @@ export function useTabs(options?: {
         }
         if (!isCurrentLoadRequest(path, requestId)) return;
         const kept = applyLoadedResponse(path, data.path, data.content);
-        if (!kept) loadedVersion(data);
+        loadedVersion(data, kept);
         finishLoadRequest(path, requestId);
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') return;
@@ -1065,8 +1082,10 @@ export function useTabs(options?: {
     }
     updateTab(path, { isLoading: true, error: null });
     const result = await takeDisk(path);
+    // The tab closed meanwhile (and may be open again, loading on its own):
+    // this reload has nothing left to act on.
+    if (result === 'stale-choice') return;
     updateTab(path, { isLoading: false });
-    if (result === 'stale-choice') await refetchTab(path, { keepError: true });
   }, [activeFilePath, sync, takeDisk, updateTab, refetchTab]);
 
   const retryAllAccessDenied = useCallback(async () => {

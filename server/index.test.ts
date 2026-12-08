@@ -1148,6 +1148,38 @@ describe('PUT /api/file', () => {
       expect(body).toMatchObject({ code: 'CONFLICT', gone: true });
       await expect(stat(writtenFile)).rejects.toMatchObject({ code: 'ENOENT' });
     });
+
+    const putAbsent = async (content: string) => {
+      const r = await requestJson(app, '/api/file', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: writtenFile, content, expectedAbsent: true }),
+      });
+      return { ...r, body: r.body as unknown as Version };
+    };
+
+    it('recreates a deleted file only while it is still missing', async () => {
+      await rm(writtenFile, { force: true });
+      onTestFinished(() => writeFile(writtenFile, '# Restored\n', 'utf-8'));
+      const created = await putAbsent('# Mine\n');
+      expect(created.response.status).toBe(200);
+      await expect(readFile(writtenFile, 'utf-8')).resolves.toBe('# Mine\n');
+
+      // Someone else made the file meanwhile: refused, with their text.
+      await writeFile(writtenFile, '# Agent made it\n', 'utf-8');
+      const refused = await putAbsent('# Mine again\n');
+      expect(refused.response.status).toBe(409);
+      expect(refused.body).toMatchObject({
+        code: 'CONFLICT',
+        currentContent: '# Agent made it\n',
+        rev: sha('# Agent made it\n'),
+      });
+      await expect(readFile(writtenFile, 'utf-8')).resolves.toBe('# Agent made it\n');
+
+      // A file already holding exactly this text passes.
+      const same = await putAbsent('# Agent made it\n');
+      expect(same.response.status).toBe(200);
+    });
   });
 
   it('rejects new files under symlinked directories that point outside allowed roots', async () => {
@@ -1760,13 +1792,75 @@ describe('/api/watch', () => {
         'with the restored text',
       );
       const frames = framesOf();
-      expect(frames.some((f) => f.content === 'mine\n')).toBe(false);
       const [first, second] = frames.filter((f) => f.content === 'agent\n');
       expect(first.seq).toBeLessThan(saved.body.seq as number);
       expect(second.seq).toBeGreaterThan(saved.body.seq as number);
       expect(second.rev).toBe(createHash('sha256').update('agent\n').digest('hex'));
     } finally {
       cancel();
+    }
+  });
+
+  it('repeats the last frame only after a read handed a tab the file since', async () => {
+    const file = join(docsDir, 'watched-served.md');
+    await writeFile(file, 'v0\n');
+    const response = await app.request(
+      `http://localhost/api/watch?path=${encodeURIComponent(file)}`,
+    );
+    const { changes, waitFor, nextChange, cancel } = followChanges(response);
+    const count = (text: string) => changes().filter((c) => c.content === text).length;
+
+    try {
+      await new Promise((r) => setTimeout(r, 300));
+      await writeFile(file, 'A\n');
+      await nextChange('A\n');
+      // The same text written again, with no read in between: nothing new.
+      await new Promise((r) => setTimeout(r, 300));
+      await writeFile(file, 'A\n');
+      await new Promise((r) => setTimeout(r, 600));
+      expect(count('A\n')).toBe(1);
+      // A read hands a tab the file (as an agent's B might have been), so
+      // the next frame goes out even though it repeats the last one.
+      const read = await requestJson(app, `/api/file?path=${encodeURIComponent(file)}`);
+      expect(read.response.status).toBe(200);
+      await writeFile(file, 'A\n');
+      await waitFor(() => count('A\n') === 2, 'repeating A after the read');
+    } finally {
+      cancel();
+    }
+  });
+
+  it('stamps a deletion so a tab can place it', async () => {
+    const file = join(docsDir, 'watched-deleted.md');
+    await writeFile(file, 'v0\n');
+    const response = await app.request(
+      `http://localhost/api/watch?path=${encodeURIComponent(file)}`,
+    );
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+    let buffered = '';
+    try {
+      await new Promise((r) => setTimeout(r, 300));
+      await rm(file);
+      const deadline = Date.now() + 4000;
+      let gone: { reason?: string; seq?: number; boot?: string } | undefined;
+      while (Date.now() < deadline && !gone) {
+        const result = await Promise.race([
+          reader.read(),
+          new Promise<null>((r) => setTimeout(() => r(null), 4000)),
+        ]);
+        if (!result || result.done) break;
+        buffered += decoder.decode(result.value, { stream: true });
+        gone = parseSseEvents(buffered)
+          .filter((e) => e.event === 'error')
+          .map((e) => JSON.parse(e.data))
+          .find((d) => d.reason === 'file_gone');
+      }
+      expect(gone).toMatchObject({ reason: 'file_gone' });
+      expect(typeof gone!.seq).toBe('number');
+      expect(typeof gone!.boot).toBe('string');
+    } finally {
+      await reader.cancel().catch(() => {});
     }
   });
 

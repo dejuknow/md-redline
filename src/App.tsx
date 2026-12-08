@@ -26,7 +26,12 @@ import { useCardDrafts } from './hooks/useCardDrafts';
 import { CardDraftsContext } from './contexts/CardDraftsContext';
 import { CardDraftNotice } from './components/CardDraftNotice';
 import { useRecentFiles } from './hooks/useRecentFiles';
-import { useFileWatcher, type WatchedChange } from './hooks/useFileWatcher';
+import {
+  goneOf,
+  useFileWatcher,
+  type WatchedChange,
+  type WatchedGone,
+} from './hooks/useFileWatcher';
 import { useUnreadReplies } from './hooks/useUnreadReplies';
 import { usePageVisible } from './hooks/usePageVisible';
 import { useResizablePanel } from './hooks/useResizablePanel';
@@ -4486,7 +4491,10 @@ export default function App() {
       // it would act on words that may have moved or gone (#87). A tab switch
       // closes it for the same reason.
       if (isActiveTab && content !== priorContent) closeViewerMenu();
-      const priorLoaded = !snapshot.isLoading;
+      // Every tab the store installs into has loaded once (a first load
+      // starts its record), so a reload's spinner is no reason to treat the
+      // text on screen as unknown: arriving replies are still found against it.
+      const priorLoaded = !snapshot.isLoading || snapshot.lastSaved != null;
 
       // Detect comment changes before updating so we can show toast/diff hints.
       let cleanContentChanged = false;
@@ -4624,6 +4632,13 @@ export default function App() {
       }),
     [observeDisk, readVersion],
   );
+  // The watcher found the file missing: a sighting of the deletion.
+  const onWatchedGone = useCallback(
+    (event: WatchedGone) => {
+      observeDisk(event.path, { gone: true, seq: event.seq, boot: event.boot });
+    },
+    [observeDisk],
+  );
   const onWatcherConnected = useCallback(
     (path: string) => {
       readIntoSync(path).catch(() => {});
@@ -4664,6 +4679,7 @@ export default function App() {
     filePath: activeFilePath,
     onChange: onWatchedChange,
     onConnected: onWatcherConnected,
+    onGone: onWatchedGone,
     keepWhileHidden: agentNotificationsOn,
   });
 
@@ -4709,8 +4725,12 @@ export default function App() {
         // ignore malformed events
       }
     });
+    es.addEventListener('error', (e) => {
+      const gone = goneOf(e);
+      if (gone) onWatchedGone(gone);
+    });
     return () => es.close();
-  }, [backgroundPathsKey, onWatchedChange, onWatcherConnected, watchBackgroundTabs]);
+  }, [backgroundPathsKey, onWatchedChange, onWatchedGone, onWatcherConnected, watchBackgroundTabs]);
 
   /**
    * Reads the active file and hands it to the store, the way a watcher event

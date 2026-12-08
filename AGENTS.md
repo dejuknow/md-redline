@@ -277,11 +277,11 @@ insertion knows about and detection does not, is what silently loses comments.
 **Files**
 
 - `GET /api/file?path=` — read markdown file (`.md` or `.markdown`, any case; anything else is a 400 `Only markdown files (.md, .markdown) are supported`). The rule lives in `src/lib/markdown-path.ts` (`isMarkdownExtension` for the server with Node's `extname`, `isMarkdownPath` for the SPA, `isMarkdownUrlPath` for classifying a decoded link path, where a backslash is part of the name); `vite.config.ts` imports the helper, and only `bin/cli.js` and `src-tauri/src/main.rs` (`is_markdown_ext`) keep their own copy of the list with a pointer to it. Also repairs the file's watcher if it is still bound to a file an atomic save replaced (`ensureCurrent`), so later changes reach it. It does not broadcast: the read catches its caller up, and a broadcast would reach a tab holding unsaved edits that the read deliberately leaves alone. Answers `{ content, path, mtime, rev, seq, boot }`, read under the file's write lock (see "Keeping a tab and its file in step")
-- `PUT /api/file` — write markdown file. With `expectedRev`, the write is refused unless the file still holds that version (or already holds the text being written): 409 `{ code: 'CONFLICT', currentContent, mtime, rev, seq, boot }`, or `{ code: 'CONFLICT', gone: true, seq, boot }` when the file is missing (a versioned save never recreates a deleted file). The check runs after the new text is staged and again before each rename retry (`atomicWriteFile`'s `beforeRename`). Success answers `{ success, path, mtime, rev, seq, boot }`. The older `expectedMtime` check runs only when `expectedRev` is absent; no client in the repo sends it any more
+- `PUT /api/file` — write markdown file. With `expectedRev`, the write is refused unless the file still holds that version (or already holds the text being written): 409 `{ code: 'CONFLICT', currentContent, mtime, rev, seq, boot }`, or `{ code: 'CONFLICT', gone: true, seq, boot }` when the file is missing (a versioned save never recreates a deleted file). With `expectedAbsent: true` instead (Keep my edits over a deleted file), the write goes through only while the file is still missing, or already holds exactly this text; a file someone else created meanwhile answers the 409 with its text. The check runs after the new text is staged and again before each rename retry (`atomicWriteFile`'s `beforeRename`). Success answers `{ success, path, mtime, rev, seq, boot }`. The older `expectedMtime` check runs only when `expectedRev` is absent; no client in the repo sends it any more
 - `GET /api/files?dir=` — list markdown files in a directory
 - `GET /api/browse?dir=` — browse directory structure (files + folders), with `parent` and `ancestors` (the allowed folders above `dir`, outermost first, stopping at the first one outside the allowed roots) and `otherFiles` (`{ name, path }`, the visible non-markdown files, sorted by name; dotfiles are left out)
 - `GET /api/asset?path=` — serve image assets (PNG, JPG, SVG, etc.)
-- `GET /api/watch?path=` — SSE stream of external file changes. A `change` frame is `{ content, path, mtime, rev, seq, boot }`, read and stamped under the file's write lock
+- `GET /api/watch?path=` — SSE stream of external file changes. A `change` frame is `{ content, path, mtime, rev, seq, boot }`, read and stamped under the file's write lock. A frame repeating the last one is skipped only while no GET or PUT has handed a tab the file's text since (that tab may hold other text by now); a save's own echo is sent and the tab ignores it by its rev. A deleted file gets an `error` frame `{ path, reason: 'file_gone' }`, stamped with `seq` and `boot` when a stat confirms the file is missing (another watcher failure sends it unstamped)
 - `GET /api/diagnostics/watch` — the file watchers' state, for diagnosing a tab that missed an external change: per watched file the subscriber count and the watched vs on-disk inode, plus the last 500 watcher events (subscribe, fs event, reattach, stale repair, broadcast with client count, skip reason). Paths and counts only, never content; in memory, since the CLI and the desktop app discard the server's output
 - `POST /api/pick-file` — native file picker (macOS/Linux/Windows). A cancel (including an empty pick on Windows) is `{ cancelled: true }`; a picker that cannot start (command missing or not executable, unsupported platform) is a 500 `Could not open the system file picker`; a refused pick is a 400 with the reason, which the file opener shows as an error toast after closing
 - `POST /api/pick-folder` — native folder picker
@@ -4304,7 +4304,8 @@ in Read mode too (a comment saved while an agent writes), not only to typing.
   `rev` is the sha256 of its bytes; every read, watcher frame and save answer
   also carries `seq`, a counter the server stamps inside the file's write
   lock, and `boot`, which names the server process (a restarted server's
-  `seq` starts again, so a new `boot` is taken as newer). Mtimes decide
+  `seq` starts again, so a new `boot` is taken as newer, and the boots it
+  replaced are dropped from then on, across every file). Mtimes decide
   nothing: an agent write that keeps the mtime, or lands in the same
   millisecond, is still a different version.
 - _One record per file, one writer._ The record holds the disk version the
@@ -4316,11 +4317,16 @@ in Read mode too (a comment saved while an agent writes), not only to typing.
   when it goes out, checked against `base.rev` (`expectedRev`). Edit mode's
   typing waits 300 ms; other edits go at once. Edits the app derives itself
   (reply timestamps) are `{ user: false }` and never count as the reader's.
-- _Every sighting goes through `observe`._ A watcher frame, a read (after a
-  watcher connects or reconnects, when the window gains focus or the page
-  becomes visible, `catchUpWithDisk`), and a refused save all hand the
-  version to the store, which drops anything not newer than what it has seen
-  and then decides: the text of its own write in flight moves `base` along;
+- _Every sighting goes through `observe`._ A watcher frame (a stamped
+  `file_gone` too), a read (after a watcher connects or reconnects, when the
+  window gains focus or the page becomes visible, `catchUpWithDisk`), and a
+  refused save all hand the version to the store, which drops anything not
+  newer than what it has seen. A sighting of a file whose first load has not
+  answered yet is kept and placed once it does. A save's answer that comes
+  back after a newer sighting puts that sighting in against the save
+  (installed, or held if the reader typed since). Edits that end on text the
+  disk already holds (typing undone, typing that matches the held version or
+  a save just landed) leave nothing to save. Then it decides: the text of its own write in flight moves `base` along;
   the version it is already built on changes nothing (and clears a hold
   when the disk went back to it); text equal to the tab's is adopted; a tab
   with no unsaved edits of the reader's takes the text (`installFromDisk` in
@@ -4347,7 +4353,11 @@ Use the file on disk (`takeDisk`) sends any typing that is due, waits for the
 write in flight, reads the file, and installs it; typing done while that read
 is out is kept, and the read is decided like any other sighting. A failed
 read keeps the edits, with the toast "Couldn't read the file on disk. Your
-edits are kept." Reload file from the palette takes the disk the same way. A
+edits are kept." Reload file from the palette takes the disk the same way,
+except that a save which is refused or fails while it waits for it keeps
+the edit (the reader had not seen that yet), and a reload whose tab closed
+meanwhile does nothing more. A link to a file already open (a symlink)
+keeps that tab and its edits, even after a failed save. A
 held version ends only on one of those, when the disk goes back to the
 tab's base, or when its tab closes; the tab reads as a failed save until
 then, so Hand off refuses it. A comment saved while Edit mode is open goes
@@ -4359,10 +4369,14 @@ starts inside the click (#226).
 On the server, a PUT is checked after its text is staged and again before
 each rename retry, and the save's answer names its own text, so an ask
 hand-back written right after it is a newer version to the next save. The
-watcher records each save's text as the last one it sent (`noteWritten`), so
-an agent putting back the text from before the save is still broadcast. Known
-limit: an agent writing the file in the instant between the check and the
-rename is not caught; agents write files directly, not through the server.
+read-time stranded-marker sweep checks the file still holds the version it
+read before its rename, and drops its rewrite otherwise. Known limits: an
+agent writing the file in the instant between a check and its rename is not
+caught (agents write files directly, not through the server), and the other
+server-side rewrites (`transformFile`) do not check the version yet. A tab
+showing a file deleted on disk with nothing unsaved shows no notice until
+the reader types into it, and the deleted-file notice offers only Keep my
+edits (closing the tab discards).
 
 **Diff overlay while editing.** The diff toggle works in edit mode and does
 not leave it. The reading view redraws the document as removed and added

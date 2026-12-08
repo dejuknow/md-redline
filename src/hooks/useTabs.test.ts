@@ -667,6 +667,7 @@ describe('useTabs: saves and the file on disk', () => {
       releaseGet = resolve;
     });
     const gets: string[] = [];
+    let failPuts = false;
     // Other spellings of a path, which the server answers under the real one.
     const aliases = new Map<string, string>();
     const json = (status: number, body: unknown) =>
@@ -685,6 +686,7 @@ describe('useTabs: saves and the file on disk', () => {
           };
           puts.push(body);
           if (body.path === slowPath) await slowGate;
+          if (failPuts) return json(500, { error: 'disk full' });
           const file = disk.get(body.path);
           if (!file) return json(409, { code: 'CONFLICT', gone: true, seq: ++testSeq, boot: 'b' });
           if (body.expectedRev != null && body.expectedRev !== `r:${file.content}`) {
@@ -722,6 +724,9 @@ describe('useTabs: saves and the file on disk', () => {
         slowGetPath = path;
       },
       releaseGet: () => releaseGet(),
+      failPuts: (on: boolean) => {
+        failPuts = on;
+      },
     };
   }
 
@@ -1110,6 +1115,73 @@ describe('useTabs: saves and the file on disk', () => {
     });
     expect(disk.get(A)!.content).toBe('# A\nfirst\nsecond\n');
     expect(onSaveError).not.toHaveBeenCalled();
+  });
+
+  it('keeps the edits of a tab whose save failed when a link to it opens', async () => {
+    const { disk, aliases, failPuts } = stubDisk('');
+    const onSaveError = vi.fn();
+    const { result } = await openBoth(onSaveError);
+    const link = '/tmp/link-to-a.md';
+    aliases.set(link, A);
+    failPuts(true);
+    await act(async () => {
+      result.current.updateTab(A, { rawMarkdown: '# A\nmine\n', dirty: true });
+      result.current.saveFileAt(A, '# A\nmine\n');
+      await result.current.whenSaved();
+    });
+    expect(onSaveError).toHaveBeenCalled();
+    expect(result.current.getTabSnapshot(A)?.error).toBeTruthy();
+
+    await act(() => result.current.openTab(link));
+    expect(result.current.getTabSnapshot(A)?.rawMarkdown).toBe('# A\nmine\n');
+    expect(result.current.fileSync.textOf(A)).toBe('# A\nmine\n');
+    expect(result.current.isTabDirty(A)).toBe(true);
+    expect(disk.get(A)!.content).toBe('# A\n');
+  });
+
+  it('Reload keeps an edit whose save failed while the reload waited for it', async () => {
+    const { disk, release, failPuts } = stubDisk(A);
+    const { result } = await openBoth();
+    act(() => {
+      result.current.updateTab(A, { rawMarkdown: '# A\nmine\n', dirty: true });
+      result.current.saveFileAt(A, '# A\nmine\n');
+    });
+    await waitFor(() => expect(result.current.fileSync.isBusy(A)).toBe(true));
+    let reloading: Promise<void> = Promise.resolve();
+    act(() => {
+      reloading = result.current.reloadFile();
+    });
+    failPuts(true);
+    await act(async () => {
+      release();
+      await reloading;
+    });
+    expect(result.current.getTabSnapshot(A)).toMatchObject({
+      rawMarkdown: '# A\nmine\n',
+      isLoading: false,
+    });
+    expect(result.current.getTabSnapshot(A)?.error).toBeTruthy();
+    expect(result.current.isTabDirty(A)).toBe(true);
+    expect(disk.get(A)!.content).toBe('# A\n');
+  });
+
+  it('a reload whose tab closed while it read does nothing more', async () => {
+    const { gets, holdGet, releaseGet } = stubDisk('');
+    const { result } = await openBoth();
+    holdGet(A);
+    gets.length = 0;
+    let reloading: Promise<void> = Promise.resolve();
+    act(() => {
+      reloading = result.current.reloadFile();
+    });
+    await waitFor(() => expect(gets).toEqual([A]));
+    act(() => result.current.closeTab(A));
+    await act(async () => {
+      releaseGet();
+      await reloading;
+    });
+    expect(gets).toEqual([A]);
+    expect(result.current.tabs.map((t) => t.filePath)).toEqual([B]);
   });
 
   it('opens a link to a file already open without waiting for its saves', async () => {

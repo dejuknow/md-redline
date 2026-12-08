@@ -515,3 +515,128 @@ describe('FileSync settling (hand off, decks, drafts)', () => {
     expect(sync.textOf(P)).toBeUndefined();
   });
 });
+
+describe('FileSync ordering against late answers', () => {
+  it('a write answered after a newer sighting puts that sighting in, not the write', async () => {
+    const { sync, calls, installs } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'B', { user: true });
+    await tick();
+    const landed = v('B'); // the write lands
+    const restored = v('A'); // then the agent puts A back, seen before the answer
+    expect(sync.observe(P, restored)).toBe('ignore');
+    await calls[0].answer({ ok: true, rev: landed.rev, seq: landed.seq, boot: BOOT });
+    expect(sync.textOf(P)).toBe('A');
+    expect(installs.at(-1)).toMatchObject({ content: 'A' });
+    expect(sync.isDirty(P)).toBe(false);
+  });
+
+  it('holds that newer sighting instead when the reader typed after the write', async () => {
+    const { sync, calls, holds } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'B', { user: true });
+    await tick();
+    const landed = v('B');
+    sync.observe(P, v('A'));
+    sync.edit(P, 'B more', { user: true, delay: 300 });
+    await calls[0].answer({ ok: true, rev: landed.rev, seq: landed.seq, boot: BOOT });
+    expect(holds.at(-1)).toMatchObject({ content: 'A' });
+    expect(sync.textOf(P)).toBe('B more');
+  });
+
+  it('a sighting of its own write drops a hold that is older than it', async () => {
+    const { sync, calls, installs } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'B', { user: true });
+    await tick();
+    const landed = v('B');
+    expect(sync.observe(P, v('C'))).toBe('hold');
+    expect(sync.observe(P, v('B'))).toBe('ignore');
+    expect(sync.heldOf(P)).toBeNull();
+    await calls[0].answer({ ok: true, rev: landed.rev, seq: landed.seq, boot: BOOT });
+    expect(sync.heldOf(P)).toBeNull();
+    expect(installs).toHaveLength(0);
+    expect(sync.textOf(P)).toBe('B');
+  });
+
+  it('a read answering before the first load is placed once the load arrives', () => {
+    const { sync, installs } = setup();
+    const loaded = v('A');
+    expect(sync.observe(P, v('B'))).toBe('ignore');
+    sync.load(P, loaded);
+    expect(sync.textOf(P)).toBe('B');
+    expect(installs.map((i) => i.content)).toEqual(['B']);
+  });
+
+  it('an older read answering before the first load is dropped', () => {
+    const { sync, installs } = setup();
+    const early = v('old');
+    sync.observe(P, early);
+    sync.load(P, v('A'));
+    expect(sync.textOf(P)).toBe('A');
+    expect(installs).toHaveLength(0);
+  });
+
+  it('drops a late answer from the server a reopened tab loaded before a restart', () => {
+    const { sync } = setup();
+    sync.load(P, v('A', 'boot1'));
+    sync.close(P);
+    sync.load(P, v('A', 'boot2'));
+    expect(sync.observe(P, { ...v('stale', 'boot1'), seq: 9999 })).toBe('ignore');
+    expect(sync.observe(P, v('B', 'boot2'))).toBe('install');
+  });
+
+  it('Reload keeps an edit whose write failed while it waited', async () => {
+    const { sync, calls, installs } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'A comment', { user: true });
+    await tick();
+    const result = sync.takeDisk(P, async () => v('A'));
+    await calls[0].answer({ ok: false, error: 'disk full' });
+    await expect(result).resolves.toBe('save-failed');
+    expect(installs).toHaveLength(0);
+    expect(sync.textOf(P)).toBe('A comment');
+    expect(sync.isDirty(P)).toBe(true);
+  });
+});
+
+describe('FileSync text that ends where the disk is', () => {
+  it('typing undone back to the base raises no conflict with a later change', async () => {
+    const { sync, calls } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'Ax', { user: true, delay: 300 });
+    sync.edit(P, 'A', { user: true, delay: 300 });
+    expect(sync.isDirty(P)).toBe(false);
+    expect(sync.observe(P, v('B'))).toBe('install');
+    await tick(300);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('typing that ends on the held version takes it as the base', async () => {
+    const { sync, calls } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'mine', { user: true, delay: 300 });
+    sync.observe(P, v('B'));
+    sync.edit(P, 'B', { user: true, delay: 300 });
+    expect(sync.heldOf(P)).toBeNull();
+    expect(sync.isDirty(P)).toBe(false);
+    sync.edit(P, 'B mine', { user: true, delay: 300 });
+    await tick(300);
+    expect(calls[0]).toMatchObject({ content: 'B mine', expectedRev: 'rev:B' });
+  });
+
+  it('typing that ends on the bytes of the write out is saved once that write lands', async () => {
+    const { sync, calls } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'B', { user: true });
+    await tick();
+    sync.edit(P, 'BC', { user: true, delay: 300 });
+    sync.edit(P, 'B', { user: true, delay: 300 });
+    await tick(300);
+    await calls[0].land();
+    expect(sync.isDirty(P)).toBe(false);
+    expect(sync.saveState(P)).toBe('saved');
+    await expect(sync.flushAndCheck(P)).resolves.toEqual({ ok: true });
+    expect(calls).toHaveLength(1);
+  });
+});

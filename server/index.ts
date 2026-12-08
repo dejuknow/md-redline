@@ -17,11 +17,6 @@ import {
   readPreferencesSyncResult,
   writePreferences,
 } from './preferences';
-// Note for every caller below: atomicWriteFile intentionally does NOT update
-// `lastWrittenContent`. That dedupe map exists to suppress the SSE echo when
-// the client that just wrote a file would otherwise receive its own change
-// frame. For agent writes the browser IS the consumer of the SSE, so the user
-// needs to see the marker arrive; the user-edit handler sets the entry inline.
 import { atomicWriteFile } from './fs-retry';
 import { createVersionClock, revOf, VersionConflict } from './file-version';
 import { followFile, type FollowedFile, type WatchLogEntry } from './file-watch';
@@ -236,7 +231,6 @@ function sseFrame(event: string, data: string): Uint8Array {
 const sseEncoder = new TextEncoder();
 
 const MAX_ALLOWED_ROOTS = 50;
-const MAX_WRITTEN_CACHE = 100;
 // Hard cap on file sizes the server is willing to load fully into memory.
 // Markdown files in real review workflows are far below this; the cap
 // exists to keep a runaway file (gigabyte log accidentally renamed to .md,
@@ -565,7 +559,6 @@ export function createAppFull(options: CreateAppOptions = {}) {
     return fsPromises.readFile(await checkSessionFile(path), 'utf8');
   }
 
-  const lastWrittenContent = new Map<string, string>();
   const writeLocks = new Map<string, Promise<void>>();
   // See createVersionClock. Stamps are taken inside the file's lock.
   const versionClock = createVersionClock();
@@ -584,7 +577,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
        */
       broadcast: (opts?: { internal?: boolean }) => Promise<void>;
       /** The text a save just wrote: the watcher's last-sent text from now on. */
-      noteWritten: (content: string) => void;
+      noteServed: (content: string) => void;
     }
   >();
 
@@ -825,7 +818,21 @@ export function createAppFull(options: CreateAppOptions = {}) {
         return { type: 'replace', comment: cleared };
       });
       if (updated === current.content) return current;
-      await atomicWriteFile(resolved, updated);
+      // A writer outside the server (an agent) can change the file while
+      // this rewrite is staged: then the rewrite is dropped rather than put
+      // over that change, and the read answers with the file as it is now.
+      // The marker is cleared on a later read.
+      try {
+        await atomicWriteFile(resolved, updated, {
+          beforeRename: async () => {
+            const now = await fsPromises.readFile(resolved);
+            if (revOf(now) !== current.rev) throw new VersionConflict(null);
+          },
+        });
+      } catch (err) {
+        if (err instanceof VersionConflict) return readVersion();
+        throw err;
+      }
       notifyFileChanged(resolved);
       console.log(`[review-session] cleared stranded expectsReply marker(s) in ${resolved}`);
       // Read back rather than pairing `updated` with a stat: a write from
@@ -1044,6 +1051,8 @@ export function createAppFull(options: CreateAppOptions = {}) {
       // the cleared content when there was something to clear. After the
       // descriptor is closed: Windows refuses to replace a file that is open.
       const swept = await sweepStrandedAskMarkers(resolved, content);
+      // The tab now holds text the watcher may not have sent; see noteServed.
+      fileWatchers.get(resolved)?.noteServed(swept ? swept.content : content);
       if (swept) return c.json({ ...swept, path: resolved, boot });
       return c.json({ content, path: resolved, mtime, rev, seq, boot });
     } catch (err) {
@@ -1058,13 +1067,20 @@ export function createAppFull(options: CreateAppOptions = {}) {
   });
 
   app.put('/api/file', async (c) => {
-    let body: { path: string; content: string; expectedMtime?: number; expectedRev?: string };
+    let body: {
+      path: string;
+      content: string;
+      expectedMtime?: number;
+      expectedRev?: string;
+      expectedAbsent?: boolean;
+    };
     try {
       body = await c.req.json<{
         path: string;
         content: string;
         expectedMtime?: number;
         expectedRev?: string;
+        expectedAbsent?: boolean;
       }>();
     } catch {
       return c.json({ error: 'Invalid JSON body' }, 400);
@@ -1096,7 +1112,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
           // Conflict detection: if the client sent an expectedMtime, verify the
           // file hasn't been modified externally since the client last loaded it.
           // The older check, by mtime, for a client that sends no version.
-          if (body.expectedMtime != null && body.expectedRev == null) {
+          if (body.expectedMtime != null && body.expectedRev == null && !body.expectedAbsent) {
             try {
               const currentStat = await stat(resolved);
               if (Math.abs(currentStat.mtimeMs - body.expectedMtime) > 1) {
@@ -1126,9 +1142,12 @@ export function createAppFull(options: CreateAppOptions = {}) {
           // outside the server could land in is only the check and the
           // rename. A file already holding this exact text passes too (a
           // retry after a rename that landed, or the same edit made twice).
+          // `expectedAbsent` is the version check for recreating a deleted
+          // file: it must still be missing, not created by someone else.
           const expectedRev = typeof body.expectedRev === 'string' ? body.expectedRev : null;
+          const expectAbsent = expectedRev == null && body.expectedAbsent === true;
           const beforeRename =
-            expectedRev == null
+            expectedRev == null && !expectAbsent
               ? undefined
               : async () => {
                   let bytes: Buffer;
@@ -1143,12 +1162,13 @@ export function createAppFull(options: CreateAppOptions = {}) {
                     }
                   } catch (err) {
                     if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+                      if (expectAbsent) return;
                       throw new VersionConflict(null);
                     }
                     throw err;
                   }
                   const rev = revOf(bytes);
-                  if (rev === expectedRev || rev === writtenRev) return;
+                  if ((!expectAbsent && rev === expectedRev) || rev === writtenRev) return;
                   throw new VersionConflict({ content: bytes.toString('utf-8'), rev, mtime });
                 };
           try {
@@ -1182,15 +1202,8 @@ export function createAppFull(options: CreateAppOptions = {}) {
           // the file, so the version this answer names is this save's own.
           writtenMtime = (await stat(resolved)).mtimeMs;
           writtenSeq = versionClock.next();
-          lastWrittenContent.set(resolved, body.content);
-          // The watcher's last-sent text is now this save's, so an outside
-          // write that puts back the text it last sent is still a change.
-          fileWatchers.get(resolved)?.noteWritten(body.content);
-          // LRU eviction: cap cache size to prevent unbounded memory growth
-          if (lastWrittenContent.size > MAX_WRITTEN_CACHE) {
-            const oldest = lastWrittenContent.keys().next().value!;
-            lastWrittenContent.delete(oldest);
-          }
+          // A tab now holds this text, which the watcher never sent.
+          fileWatchers.get(resolved)?.noteServed(body.content);
           console.log(
             `[SAVE OK] ${resolved} — ${commentCount} comment(s), ${body.content.length} bytes`,
           );
@@ -1644,6 +1657,11 @@ export function createAppFull(options: CreateAppOptions = {}) {
       if (!fileWatchers.has(resolved)) {
         const clients = new Set<WritableStreamDefaultWriter>();
         let lastBroadcast: string | null = null;
+        // A GET or PUT handed a tab the file's text since the last frame.
+        let servedSince = false;
+        // That text, so the watcher does not log a save's own echo as an
+        // outside change.
+        let lastServed: string | null = null;
         // Set once this watcher is cleaned up. A read it started before then
         // can answer after a new watcher for the same path took its place,
         // and must not act on that one's state.
@@ -1724,11 +1742,12 @@ export function createAppFull(options: CreateAppOptions = {}) {
               setTimeout(() => void broadcastChange(opts), UNSETTLED_REREAD_MS);
               return;
             }
-            if (lastWrittenContent.get(resolved) === content) {
-              noteWatch(resolved, 'skip', 'own write');
-              return;
-            }
-            if (content === lastBroadcast) {
+            // Nothing new to any tab: the watcher sent this text last, and no
+            // read or save has handed a tab other text since. After one has,
+            // the frame goes out even when it repeats the last one (the tab
+            // may hold what that read or save gave it), and a tab ignores a
+            // version it already has.
+            if (content === lastBroadcast && !servedSince) {
               noteWatch(resolved, 'skip', 'unchanged');
               return;
             }
@@ -1736,15 +1755,15 @@ export function createAppFull(options: CreateAppOptions = {}) {
             // from an internal write (notifyFileChanged after agent-comments
             // writes). The browser still receives the SSE frame — the log
             // is only meant to surface out-of-band editor edits.
-            if (!opts?.internal) {
+            if (!opts?.internal && content !== lastServed) {
               const extComments = (content.match(/@comment\{/g) ?? []).length;
               const prevComments = (lastBroadcast?.match(/@comment\{/g) ?? []).length;
               console.warn(
                 `[EXTERNAL CHANGE] ${resolved} — ${extComments} comment(s) (was ${prevComments})`,
               );
             }
-            lastWrittenContent.delete(resolved);
             lastBroadcast = content;
+            servedSince = false;
             noteWatch(resolved, 'broadcast', `${clients.size} client(s)`);
             const frame = sseFrame(
               'change',
@@ -1763,15 +1782,37 @@ export function createAppFull(options: CreateAppOptions = {}) {
         // Tell every tab the file is gone, then stop watching it. Also what
         // the watcher reports when it cannot reattach, so its subscribers get
         // the same error rather than a bare disconnect.
+        let goneReported = false;
         const fileGone = () => {
+          if (goneReported || disposed) return;
+          goneReported = true;
           noteWatch(resolved, 'file-gone');
-          const frame = sseFrame('error', JSON.stringify({ path: resolved, reason: 'file_gone' }));
-          for (const client of clients) {
-            client.write(frame).catch(() => {
-              clients.delete(client);
-            });
-          }
-          cleanUpWatcher();
+          void (async () => {
+            // Stamped like a change only when the file really is missing, so
+            // a tab can place the deletion in order. A watcher that failed
+            // for another reason (a read error, a failed reattach) sends the
+            // bare error: the file may still be there.
+            let missing = false;
+            try {
+              await stat(resolved);
+            } catch (err) {
+              missing = (err as NodeJS.ErrnoException)?.code === 'ENOENT';
+            }
+            const frame = sseFrame(
+              'error',
+              JSON.stringify({
+                path: resolved,
+                reason: 'file_gone',
+                ...(missing ? { seq: versionClock.next(), boot: versionClock.boot } : {}),
+              }),
+            );
+            for (const client of clients) {
+              client.write(frame).catch(() => {
+                clients.delete(client);
+              });
+            }
+            cleanUpWatcher();
+          })();
         };
 
         const cleanUpWatcher = () => {
@@ -1785,7 +1826,6 @@ export function createAppFull(options: CreateAppOptions = {}) {
           // Only this watcher's own entry: a newer one may hold the path now.
           if (fileWatchers.get(resolved)?.followed === followed) {
             fileWatchers.delete(resolved);
-            lastWrittenContent.delete(resolved);
           }
         };
 
@@ -1800,8 +1840,9 @@ export function createAppFull(options: CreateAppOptions = {}) {
           clients,
           cleanup: cleanUpWatcher,
           broadcast: broadcastChange,
-          noteWritten: (content: string) => {
-            lastBroadcast = content;
+          noteServed: (content: string) => {
+            servedSince = true;
+            lastServed = content;
           },
         });
       }

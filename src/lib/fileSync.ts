@@ -57,6 +57,11 @@ export interface FileSyncHooks {
 }
 
 export interface FileSyncOptions {
+  /**
+   * Writes `content` if the file still holds `expectedRev`; null means the
+   * file must not exist (Keep my edits over a deletion recreates it, and must
+   * not go over a file someone else created meanwhile).
+   */
   put(path: string, content: string, expectedRev: string | null): Promise<PutResult>;
   hooks: FileSyncHooks;
 }
@@ -70,7 +75,8 @@ export type TakeDiskResult =
   | 'stale-choice'
   | 'typing'
   | 'superseded'
-  | 'read-failed';
+  | 'read-failed'
+  | 'save-failed';
 
 interface InFlight {
   text: string;
@@ -80,9 +86,10 @@ interface InFlight {
 interface FileRecord {
   /** The disk version `local` was built on. Null: nothing to save against. */
   base: (DiskVersion & { recreate?: boolean }) | null;
-  /** The newest stamp taken in, and boots seen before the current one. */
+  /** The newest stamp taken in. */
   head: { seq: number; boot: string } | null;
-  retiredBoots: Set<string>;
+  /** The newest sighting taken in, kept so a late write answer can be placed against it. */
+  latest: Observation | null;
   /** The text the tab wants on disk. */
   local: string;
   /** Bumped by every edit of the reader's; `savedGen` is the newest on disk. */
@@ -94,6 +101,8 @@ interface FileRecord {
   /** The file went while nothing of the reader's was off disk; the next edit holds it. */
   goneSeen: GoneVersion | null;
   failed: string | null;
+  /** Counts failed writes, so a reload can tell one failed while it waited. */
+  failures: number;
   /** Writes wait while the reader's "take the disk" read is out. */
   paused: number;
   /** False once the tab closed: the record lives until its write settles. */
@@ -108,8 +117,22 @@ interface FileRecord {
 
 const GONE_KEY = 'gone';
 
+const EARLY_LIMIT = 64;
+
 export class FileSync {
   private records = new Map<string, FileRecord>();
+  /**
+   * Sightings of a path with no record yet: a watcher's read can answer
+   * before the first load does, and must not be lost to it.
+   */
+  private early = new Map<string, Observation>();
+  /**
+   * The server process answering now, and the ones it replaced. One server
+   * serves every file, so this is the store's, not a file's: a tab closed and
+   * reopened across a restart still drops a late answer from the old one.
+   */
+  private boot: string | null = null;
+  private retiredBoots = new Set<string>();
   private readonly put: FileSyncOptions['put'];
   private readonly hooks: FileSyncHooks;
 
@@ -176,10 +199,13 @@ export class FileSync {
     const prior = this.records.get(path);
     if (prior?.timer) clearTimeout(prior.timer);
     if (prior) this.release(prior);
+    this.noteBoot(version.boot);
+    const early = this.early.get(path);
+    this.early.delete(path);
     this.records.set(path, {
       base: version,
       head: { seq: version.seq, boot: version.boot },
-      retiredBoots: new Set(prior?.retiredBoots),
+      latest: version,
       local: version.content,
       userGen: 0,
       savedGen: 0,
@@ -188,6 +214,7 @@ export class FileSync {
       held: null,
       goneSeen: null,
       failed: null,
+      failures: 0,
       paused: 0,
       open: true,
       waiters: [],
@@ -195,6 +222,8 @@ export class FileSync {
       summary: '',
     });
     this.notify(path);
+    // Seen by a read that answered before this load did: newer, so placed now.
+    if (early && early.boot === version.boot && early.seq > version.seq) this.observe(path, early);
   }
 
   /** A tab under `from` turned out to be `to` (a symlink, a case variant). */
@@ -211,6 +240,7 @@ export class FileSync {
    * closing without them.
    */
   close(path: string, { discard = false }: { discard?: boolean } = {}): void {
+    this.early.delete(path);
     const r = this.records.get(path);
     if (!r) return;
     r.open = false;
@@ -251,6 +281,7 @@ export class FileSync {
       r.held = r.goneSeen;
       this.hooks.hold(path, r.held);
     }
+    this.reconcileText(r);
     if (r.timer) clearTimeout(r.timer);
     r.timer = setTimeout(() => {
       r.timer = null;
@@ -325,16 +356,29 @@ export class FileSync {
       };
       // The base moves to this write unless a newer version already came in.
       const fresh = this.take(r, v);
-      if (fresh || !r.base || r.base.recreate || this.after(r, v, r.base)) r.base = v;
+      if (fresh) r.latest = v;
+      if (fresh || !r.base || r.base.recreate || this.after(v, r.base)) r.base = v;
       r.goneSeen = null;
+      this.reconcileText(r);
       if (live && r.open) this.hooks.saved?.(path);
-      // A version held while this write was out may now be plain news: no
-      // edit of the reader's is off disk any more.
-      if (live && r.held && r.userGen === r.savedGen) this.decide(path, r, r.held);
+      const newest = r.latest;
+      if (live && !fresh && newest && newest !== v && this.after(newest, v)) {
+        // The file changed again after this write landed, and that sighting
+        // came in before this answer (it was passed over then, since it
+        // matched the old base or this write was still out). Placed now
+        // against this write: a later version is news, held if the reader
+        // has typed since.
+        this.decide(path, r, newest);
+      } else if (live && r.held && r.userGen === r.savedGen) {
+        // A version held while this write was out may now be plain news: no
+        // edit of the reader's is off disk any more.
+        this.decide(path, r, r.held);
+      }
     } else if ('conflict' in result) {
       if (live) this.observe(path, result.conflict);
     } else {
       r.failed = result.error;
+      r.failures++;
       if (live && r.open) this.hooks.failed?.(path, result.error);
     }
     if (!live) {
@@ -364,7 +408,18 @@ export class FileSync {
    */
   observe(path: string, v: Observation): 'ignore' | 'adopt' | 'install' | 'hold' {
     const r = this.records.get(path);
-    if (!r || !r.open) return 'ignore';
+    if (!r) {
+      const prior = this.early.get(path);
+      if (!prior || prior.boot !== v.boot || v.seq > prior.seq) {
+        this.early.delete(path);
+        this.early.set(path, v);
+        if (this.early.size > EARLY_LIMIT) {
+          this.early.delete(this.early.keys().next().value!);
+        }
+      }
+      return 'ignore';
+    }
+    if (!r.open) return 'ignore';
     if (!this.take(r, v)) return 'ignore';
     return this.decide(path, r, v);
   }
@@ -412,6 +467,7 @@ export class FileSync {
     }
     const gen = r.userGen;
     const heldBefore = r.held;
+    const failuresBefore = r.failures;
     r.paused++;
     this.notify(path);
     let v: Observation | null = null;
@@ -432,6 +488,9 @@ export class FileSync {
     // A plain reload asked for before a write still out was refused: the
     // reader did not know about that conflict, so it is shown, not resolved.
     if (shownKey === undefined && r.held && r.held !== heldBefore) return finish('held');
+    // Likewise a write that failed while the reload waited for it: the
+    // reader has not seen that failure, so the edit it carried is kept.
+    if (shownKey === undefined && r.failures !== failuresBefore) return finish('save-failed');
     if (!v) return finish('read-failed');
     if (!this.take(r, v)) return finish('superseded');
     if (r.userGen !== gen) {
@@ -461,18 +520,26 @@ export class FileSync {
 
   /** Takes `v`'s stamp if it is newer than any seen; false when it is older. */
   private take(r: FileRecord, v: Observation): boolean {
-    if (r.retiredBoots.has(v.boot)) return false;
+    if (this.retiredBoots.has(v.boot)) return false;
+    this.noteBoot(v.boot);
     const head = r.head;
     if (head && head.boot === v.boot && v.seq <= head.seq) return false;
-    if (head && head.boot !== v.boot) r.retiredBoots.add(head.boot);
     r.head = { seq: v.seq, boot: v.boot };
+    r.latest = v;
     return true;
   }
 
+  /** A stamp from a server not seen before: it replaced the current one. */
+  private noteBoot(boot: string): void {
+    if (this.boot === boot || this.retiredBoots.has(boot)) return;
+    if (this.boot) this.retiredBoots.add(this.boot);
+    this.boot = boot;
+  }
+
   /** Whether `a` was stamped after `b`: a later seq, or a boot that replaced b's. */
-  private after(r: FileRecord, a: Observation, b: Observation): boolean {
+  private after(a: Observation, b: Observation): boolean {
     if (a.boot === b.boot) return a.seq > b.seq;
-    return r.retiredBoots.has(b.boot) && !r.retiredBoots.has(a.boot);
+    return this.retiredBoots.has(b.boot) && !this.retiredBoots.has(a.boot);
   }
 
   private decide(
@@ -501,7 +568,9 @@ export class FileSync {
     if (r.inFlight && v.content === r.inFlight.text) {
       r.base = v;
       r.savedGen = Math.max(r.savedGen, r.inFlight.gen);
-      if (r.held && r.userGen === r.savedGen) return this.decide(path, r, r.held);
+      // `v` is the newest sighting, so a version held before it is older
+      // than what the file now holds: it is no longer the disk's.
+      r.held = null;
       this.notify(path);
       return 'ignore';
     }
@@ -555,6 +624,26 @@ export class FileSync {
     if (summary === r.summary) return;
     r.summary = summary;
     this.hooks.changed(path);
+  }
+
+  /**
+   * Edits that end on text the disk already holds leave nothing of the
+   * reader's off disk: typing undone back to the base, typing that ends on
+   * the bytes a write just landed, or on the held version's text (which is
+   * then simply the base). Only with no write out, whose text would still
+   * land after this.
+   */
+  private reconcileText(r: FileRecord): void {
+    if (r.inFlight) return;
+    if (r.held && !isGone(r.held) && r.local === r.held.content) {
+      r.base = r.held;
+      r.held = null;
+      r.goneSeen = null;
+    }
+    if (r.base && !r.base.recreate && r.local === r.base.content && !r.held) {
+      r.savedGen = r.userGen;
+      r.failed = null;
+    }
   }
 
   private busy(r: FileRecord): boolean {

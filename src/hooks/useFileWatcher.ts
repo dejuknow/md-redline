@@ -11,6 +11,32 @@ export interface WatchedChange {
   boot?: string;
 }
 
+/** The watcher's word that the file is missing, stamped like a change. */
+export interface WatchedGone {
+  path: string;
+  seq: number;
+  boot: string;
+}
+
+/**
+ * Reads a watcher `error` frame as a confirmed deletion, or null: a
+ * connection error (no data), another reason, or a frame without a stamp
+ * (the server could not confirm the file is missing).
+ */
+export function goneOf(e: Event, fallbackPath?: string): WatchedGone | null {
+  if (!(e instanceof MessageEvent) || typeof e.data !== 'string') return null;
+  try {
+    const d = JSON.parse(e.data) as Partial<WatchedGone> & { reason?: string };
+    if (d.reason !== 'file_gone' || typeof d.seq !== 'number' || typeof d.boot !== 'string') {
+      return null;
+    }
+    const path = typeof d.path === 'string' ? d.path : fallbackPath;
+    return path ? { path, seq: d.seq, boot: d.boot } : null;
+  } catch {
+    return null;
+  }
+}
+
 interface Options {
   filePath: string | null;
   /**
@@ -32,6 +58,8 @@ interface Options {
    * the tab's load and the subscription, or in the gap) has to be read.
    */
   onConnected?: (path: string) => void;
+  /** The file was deleted or moved away. */
+  onGone?: (event: WatchedGone) => void;
 }
 
 /**
@@ -47,11 +75,14 @@ export function useFileWatcher({
   onChange,
   keepWhileHidden = false,
   onConnected,
+  onGone,
 }: Options) {
   const callbackRef = useRef(onChange);
   callbackRef.current = onChange;
   const connectedRef = useRef(onConnected);
   connectedRef.current = onConnected;
+  const goneRef = useRef(onGone);
+  goneRef.current = onGone;
 
   const visible = usePageVisible();
   const connected = visible || keepWhileHidden;
@@ -86,6 +117,11 @@ export function useFileWatcher({
 
     es.addEventListener('connected', () => {
       connectedRef.current?.(filePath);
+    });
+
+    es.addEventListener('error', (e) => {
+      const gone = goneOf(e, filePath);
+      if (gone) goneRef.current?.(gone);
     });
 
     return () => {

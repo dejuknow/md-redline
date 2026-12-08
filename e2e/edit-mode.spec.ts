@@ -405,6 +405,25 @@ test('typing while an arriving reply is restamped saves both, with no conflict',
   await expect(conflictNotice(page)).toHaveCount(0);
 });
 
+test('a reply that arrives through Reload file is marked and restamped', async ({ page }) => {
+  // No watcher: the reload is the only way the reply reaches the tab.
+  await page.route('**/api/watch**', (route) => route.abort());
+  await openFixture(page);
+  const withReply = EDIT_MODE_DOC_BASELINE.replace(
+    '"text":"Too aggressive. Change to exponential backoff.",',
+    '"text":"Too aggressive. Change to exponential backoff.","replies":[{"id":"r-reload","text":"Switched to backoff","author":"Agent","timestamp":"2020-01-01T00:00:00.000Z","agent":true}],',
+  );
+  expect(withReply).not.toBe(EDIT_MODE_DOC_BASELINE);
+  writeFileSync(FIXTURE, withReply);
+  await page.keyboard.press(withMod('k'));
+  await page.getByPlaceholder('Type a command...').fill('Reload file');
+  await page.keyboard.press('Enter');
+  await expect(page.getByText('1 reply added externally')).toBeVisible();
+  await expect
+    .poll(() => readFileSync(FIXTURE, 'utf-8'), { timeout: 8_000 })
+    .not.toContain('2020-01-01T00:00:00.000Z');
+});
+
 test('Saved shows only once the write has landed', async ({ page }) => {
   await openFixture(page);
   await pencil(page).click();
