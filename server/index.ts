@@ -34,6 +34,8 @@ import { BaselineStore } from './baselines';
 import { registerBaselineRoutes } from './routes/baselines';
 import { PathMissingError } from './path-missing';
 import { registerCommentDraftRoutes } from './routes/comment-drafts';
+import { registerFileActionRoutes, type FileActionDeps } from './routes/file-actions';
+import { trashFile } from './trash';
 import {
   baselinesDirPath,
   createBaselinePersister,
@@ -125,6 +127,12 @@ export interface CreateAppOptions {
   allowedHosts?: string[];
   /** Test seam: the largest file the server reads, and the largest a critique deck may leave. */
   maxFileBytes?: number;
+  /** Test hook (e2e): Move to Trash renames files into this folder instead of
+   * the OS Trash. Set from MD_REDLINE_INTERNAL_TEST_TRASH_DIR in the boot path
+   * only. */
+  testTrashDir?: string;
+  /** Test seams for the file-action routes. */
+  fileActionSeams?: Partial<Pick<FileActionDeps, 'trash' | 'linkImpl'>>;
 }
 
 function canonicalize(p: string): string {
@@ -603,6 +611,9 @@ export function createAppFull(options: CreateAppOptions = {}) {
 
   const reviewSessions = new ReviewSessionStore();
   const baselines = new BaselineStore();
+  // Files a rename or Move to Trash is working on. Review admission refuses
+  // them, so a review is never opened on a file mid-action.
+  const fileActionsInFlight = new Set<string>();
 
   // A session can end while asks are still open (heartbeat sweep, abort,
   // finish). Plain asks are throwaway questions, so their markers go. A
@@ -921,6 +932,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
 
   registerReviewSessionRoutes(app, reviewSessions, {
     resolveAndValidate,
+    isFileActionPending: (p) => fileActionsInFlight.has(p),
     // The reader's saved setting, so an agent that does not name a mode is
     // instructed in the one the reader is actually looking at. Falls back to
     // the shipped default if preferences cannot be read; a session still has
@@ -946,6 +958,35 @@ export function createAppFull(options: CreateAppOptions = {}) {
 
   registerBaselineRoutes(app, baselines, { resolveAndValidate });
   registerCommentDraftRoutes(app, { homeDir, resolveAndValidate });
+
+  registerFileActionRoutes(app, {
+    resolveAndValidate,
+    rawPath: (p) => resolve(cwd, expandHomePath(p, homeDir)),
+    withFileLock,
+    isEditingEnabled: async () =>
+      (await readPreferences(homeDir)).settings?.enableEditMode === true,
+    isInOpenReview: (p) => reviewSessions.listOpenSessions().some((s) => s.filePaths.includes(p)),
+    inFlight: fileActionsInFlight,
+    baselines,
+    homeDir,
+    trash:
+      options.fileActionSeams?.trash ??
+      ((p) =>
+        trashFile(p, {
+          execFileImpl,
+          platformName,
+          exists: async (target) => {
+            try {
+              await lstat(target);
+              return true;
+            } catch {
+              return false;
+            }
+          },
+          testTrashDir: options.testTrashDir,
+        })),
+    linkImpl: options.fileActionSeams?.linkImpl,
+  });
 
   registerFocusRoutes(app, reviewSessions, {
     resolveAndValidate,
@@ -2066,7 +2107,11 @@ export function createAppFull(options: CreateAppOptions = {}) {
   });
 
   app.get('/api/platform', (c) => {
-    return c.json({ platform: platformName });
+    // Windows is refused by trashFile (its recycle APIs can delete for good),
+    // so the page hides Move to Trash there. The e2e trash folder works anywhere.
+    const testTrash = Boolean(options.testTrashDir);
+    const canTrash = testTrash || platformName === 'darwin' || platformName === 'linux';
+    return c.json({ platform: platformName, canTrash, ...(testTrash ? { testTrash: true } : {}) });
   });
 
   app.post('/api/reveal', async (c) => {
@@ -2397,6 +2442,7 @@ const { app, reviewSessions, baselines, sweepRestoredFollowUps, restoreReviewSes
     staticDir: detectStaticDir(),
     defaultTrustHome: true,
     trustCwd: process.env.MD_REDLINE_INTERNAL_NO_CWD_TRUST !== '1',
+    testTrashDir: process.env.MD_REDLINE_INTERNAL_TEST_TRASH_DIR || undefined,
     getLatestVersion: updatesEnabled ? updateChecker.getLatest : undefined,
     isUpdateCheckPending: updatesEnabled ? updateChecker.isPending : undefined,
   });

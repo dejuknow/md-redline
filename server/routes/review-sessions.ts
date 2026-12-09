@@ -260,6 +260,11 @@ export async function deliverInlineAskReplies(opts: {
 export interface ReviewSessionRoutesDeps {
   resolveAndValidate: (path: string) => Promise<string>;
   /**
+   * True while a rename or Move to Trash holds this canonical path. A review
+   * is not admitted onto a file mid-action. Absent means never.
+   */
+  isFileActionPending?: (resolvedPath: string) => boolean;
+  /**
    * Resolve mode for a session whose creator did not specify one. Reads the
    * reader's saved preference, so the mode the agent is instructed in matches
    * the mode the reader is looking at. They used to be independent: the UI
@@ -418,6 +423,9 @@ export function registerReviewSessionRoutes(
         const r = await resolveAndValidate(p);
         if (!isMarkdownExtension(extname(r))) {
           return { ok: false, error: `Not a markdown file (.md, .markdown): ${p}`, status: 400 };
+        }
+        if (deps.isFileActionPending?.(r)) {
+          return { ok: false, error: `${p} is being renamed or moved to the Trash.`, status: 400 };
         }
         resolved.push(r);
       } catch (err) {
