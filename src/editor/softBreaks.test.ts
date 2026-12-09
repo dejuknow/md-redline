@@ -13,6 +13,7 @@ import {
   softBreaks,
 } from './softBreaks';
 import { blockGaps } from './blockGaps';
+import { openLine } from './richMarkdown';
 import { richContext } from './blockWidgets';
 import { commentLayer } from './comments';
 import { diffConfig } from './diffOverlay';
@@ -236,6 +237,51 @@ describe('blockGaps', () => {
   it('has no gap between lines that touch', () => {
     expect(gaps('One.\n- item\n')).toEqual(['\n']);
     expect(gaps('One.')).toEqual([]);
+  });
+});
+
+describe('an empty line opened to type into', () => {
+  /** The document after putting the caret at `at`, then moving it to `to`. */
+  function leave(doc: string, at: number, to = 0) {
+    const s = state(doc).update({ selection: { anchor: at } }).state;
+    return s.update({ selection: { anchor: to }, userEvent: 'select' }).state.doc.toString();
+  }
+
+  it('is drawn as a paragraph line only where Enter or Shift+Enter opens one', () => {
+    const open = (doc: string, at: number) =>
+      openLine(state(doc).update({ selection: { anchor: at } }).state)?.afterBreak ?? null;
+    expect(open('One.\n\n\n\nTwo.\n', 6)).toBe(false);
+    expect(open('One.  \n\n\nTwo.\n', 7)).toBe(true);
+    // One of two blank lines between blocks is not one Enter opened.
+    expect(open('One.\n\n\nTwo.\n', 6)).toBeNull();
+    expect(open('One.\n\n\nTwo.\n', 5)).toBeNull();
+  });
+
+  it('closes back up when the caret leaves it empty', () => {
+    expect(leave('One.\n\n\n\nTwo.\n', 6)).toBe('One.\n\nTwo.\n');
+    expect(leave('One.\n\n\n\nTwo.\n', 6, 13)).toBe('One.\n\nTwo.\n');
+    // At the end of the document no blank line is left after the last block.
+    expect(leave('One.\n\n\n', 6)).toBe('One.\n');
+  });
+
+  it('takes the line break Shift+Enter left with it', () => {
+    expect(leave('One.  \n\n\nTwo.\n', 7)).toBe('One.\n\nTwo.\n');
+    expect(leave('- one  \n  \n- two\n', 9)).toBe('- one\n- two\n');
+    expect(leave('One.  \n', 7)).toBe('One.');
+  });
+
+  it('leaves blank lines the caret only stands on alone', () => {
+    expect(leave('One.\n\n\nTwo.\n', 6)).toBe('One.\n\n\nTwo.\n');
+  });
+
+  it('stays when the move also edits it', () => {
+    const s = state('One.\n\n\n\nTwo.\n').update({ selection: { anchor: 6 } }).state;
+    const tr = s.update({
+      changes: { from: 6, insert: 'a' },
+      selection: { anchor: 7 },
+      userEvent: 'select',
+    });
+    expect(tr.state.doc.toString()).toBe('One.\n\na\n\nTwo.\n');
   });
 });
 

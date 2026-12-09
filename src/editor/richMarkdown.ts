@@ -189,6 +189,30 @@ export function frontmatterLines(doc: Text): { from: number; to: number } | null
   return null;
 }
 
+/** A line ending in a hard line break (two spaces, or a backslash). */
+export const HARD_BREAK = / {2,}$|\\$/;
+
+/**
+ * The empty line the caret was just put on to type into: the one Enter opens
+ * between blocks (blank lines on both sides of it, or the end of the
+ * document below), or the one Shift+Enter opens under a line ending in a
+ * line break. It is drawn as the line it becomes once typed in, so the first
+ * keystroke moves nothing below it, and it is tidied away if left empty
+ * (blockGaps.ts). `afterBreak` tells the two apart.
+ */
+export function openLine(state: EditorState): { line: Line; afterBreak: boolean } | null {
+  const sel = state.selection;
+  if (sel.ranges.length > 1 || !sel.main.empty) return null;
+  const { doc } = state;
+  const line = doc.lineAt(sel.main.head);
+  if (line.text.trim() || line.number === 1) return null;
+  const prev = doc.line(line.number - 1);
+  if (prev.text.trim() && HARD_BREAK.test(prev.text)) return { line, afterBreak: true };
+  const next = line.number < doc.lines ? doc.line(line.number + 1) : null;
+  if (!prev.text.trim() && (!next || !next.text.trim())) return { line, afterBreak: false };
+  return null;
+}
+
 function lineClass(cls: string) {
   return Decoration.line({ class: cls });
 }
@@ -500,8 +524,28 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
     });
   }
 
+  // The empty line the caret was just put on is drawn as the line it becomes
+  // once typed in: a list item's next line under a list item, a paragraph
+  // line anywhere else (see openLine).
+  const open = openLine(state);
+  let openText = 0;
+  if (open && !inReplaced(open.line.from)) {
+    const above = lineDecos.get(state.doc.line(open.line.number - 1).from) ?? [];
+    const inItem = above.includes('cm-md-li') || above.includes('cm-md-li-cont');
+    if (open.afterBreak && inItem) {
+      addLineClass(open.line.from, 'cm-md-li-cont');
+      const indent = above.find((c) => c.startsWith('cm-md-indent-'));
+      if (indent) addLineClass(open.line.from, indent);
+      if (open.line.length > 0) {
+        const deco = Decoration.replace({}).range(open.line.from, open.line.to);
+        decos.push(deco);
+        atomic.push(deco);
+      }
+    } else if (!lineDecos.has(open.line.from)) openText = open.line.number;
+  }
+
   const lineStyles = new Map<number, string>();
-  addContextClasses(state, merged, replaced, lineDecos, addLineClass, (pos, style) => {
+  addContextClasses(state, merged, replaced, lineDecos, openText, addLineClass, (pos, style) => {
     const from = state.doc.lineAt(pos).from;
     const had = lineStyles.get(from);
     lineStyles.set(from, had ? `${had}; ${style}` : style);
@@ -732,6 +776,8 @@ function addContextClasses(
   ranges: readonly { from: number; to: number }[],
   replaced: readonly { from: number; to: number; kind: string }[],
   lineDecos: ReadonlyMap<number, string[]>,
+  /** The empty line the caret was put on to type a paragraph (openLine). */
+  openText: number,
   addLineClass: (pos: number, cls: string) => void,
   addLineStyle: (pos: number, style: string) => void,
 ) {
@@ -781,6 +827,7 @@ function addContextClasses(
     else if (classes.includes('cm-md-frontmatter')) kind = { t: 'frontmatter' };
     else if (classes.includes('cm-md-hr-line')) kind = { t: 'hr' };
     else if (MARKER_ONLY_LINE.test(line.text)) kind = { t: 'marker' };
+    else if (n === openText) kind = { t: 'text' };
     else if (line.text.trim() === '') kind = { t: 'blank' };
     kinds.set(n, kind);
     return kind;

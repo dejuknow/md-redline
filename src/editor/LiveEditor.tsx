@@ -81,6 +81,7 @@ import { liveEditorTheme } from './theme';
 import { extractHeadings, activeHeadingAt, type EditorHeading } from './headings';
 import { SELECTION_MARK_CLASS } from '../lib/selection-mark';
 import { keepMarkerLinesInParagraphs, softBreaks } from './softBreaks';
+import { tidyOpenLine } from './blockGaps';
 import type { MermaidResult } from '../hooks/useMermaidRenderer';
 import { createCommentMarkerRegex, parseComments } from '../lib/comment-parser';
 import { pageHeightOf, type ScrollAnchor } from '../lib/scroll-anchor';
@@ -812,7 +813,13 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
             if (u.focusChanged) {
               // Deferred: dispatching inside an update is not allowed.
               const focused = u.view.hasFocus;
-              queueMicrotask(() => u.view.dispatch({ effects: setFocus.of(focused) }));
+              queueMicrotask(() => {
+                // An empty line opened to type into and left empty is
+                // tidied when the reader moves on to something else on the
+                // page, not when they switch to another window and back.
+                if (!focused && document.hasFocus()) tidyOpenLine(u.view);
+                u.view.dispatch({ effects: setFocus.of(focused) });
+              });
             }
             // External syncs (a comment inserted, an agent rewrite, a prop-driven
             // reload) carry externalSync and must not be reported as a user edit,
@@ -983,6 +990,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
       // onChange and the save that follows the switch to the reading view.
       flushTableGrids(view);
       flushTableFormat(view);
+      tidyOpenLine(view);
       view.destroy();
       viewRef.current = null;
     };

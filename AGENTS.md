@@ -4023,6 +4023,16 @@ markdown the reading view cannot show (`enterKey`, `joinAcrossGap`,
   as in the rendered view.
 - More than one blank line in a gap draws as one, as the reading view
   closes them up (`foldExtraBlanks`), except in the gap the caret is in.
+- The empty line Enter or Shift+Enter puts the caret on (`openLine` in
+  richMarkdown.ts: blank lines on both sides, or a line break above) is
+  drawn as the line it becomes once typed in, a paragraph line or a list
+  item's next line, so the first keystroke moves nothing below it. Left
+  empty, it is tidied away by the same rule as `deleteEmptyLine` (its line
+  break too): when the caret moves off it (`tidyOnLeave`, a transaction
+  filter on `select` moves that do not edit it), when the editor loses
+  focus to something else on the page, and when edit mode ends
+  (`tidyOpenLine`, from LiveEditor.tsx). Switching to another window does
+  not tidy it.
 
 The caret can still sit on a
 blank line Enter just made, or one a range move crosses: typing there

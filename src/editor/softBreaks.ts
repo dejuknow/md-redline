@@ -21,7 +21,7 @@ import { insertNewlineAndIndent } from '@codemirror/commands';
 import type { SyntaxNode, Tree } from '@lezer/common';
 import { richContext } from './blockWidgets';
 import { diffConfig, diffRows } from './diffOverlay';
-import { frontmatterLines } from './richMarkdown';
+import { HARD_BREAK, frontmatterLines } from './richMarkdown';
 import {
   TAKES_NEXT_LINE,
   blockGapNav,
@@ -435,9 +435,6 @@ const separateTyping = EditorState.transactionFilter.of((tr) => {
     scrollIntoView: true,
   };
 });
-
-/** A line that ends in a hard line break: two spaces or a backslash. */
-const HARD_BREAK = / {2,}$|\\$/;
 
 /**
  * Shift+Enter in a paragraph, list item or quote breaks the line without

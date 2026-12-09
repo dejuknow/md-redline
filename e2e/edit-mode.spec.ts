@@ -1626,6 +1626,47 @@ test('the space between blocks is not a place to type', async ({ page }) => {
     );
 });
 
+test('an empty line opened to type into keeps its height and goes if left empty', async ({
+  page,
+}) => {
+  const doc = '# Product Specification\n\nMore text here.\n\nThe last paragraph.\n\n- one\n- two\n';
+  writeFileSync(FIXTURE, doc);
+  await openFixture(page);
+  await pencil(page).click();
+  const line = (text: string) => editor(page).locator('.cm-line', { hasText: text }).first();
+  const top = async (text: string) => (await line(text).boundingBox())!.y;
+  // The first keystroke on the line Enter opens moves nothing below it.
+  await line('More text here.').click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Enter');
+  const before = await top('The last paragraph.');
+  await page.keyboard.type('X');
+  await expect.poll(() => top('The last paragraph.')).toBe(before);
+  // Emptied and left (a click elsewhere), it closes back up.
+  await page.keyboard.press('Backspace');
+  await line('two').click();
+  await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toBe(doc);
+  // So does one Shift+Enter opens in a list item, line break and all, and
+  // the item below does not move while it is open.
+  await line('one').click();
+  await page.keyboard.press('End');
+  const item = await top('two');
+  await page.keyboard.press('Shift+Enter');
+  const open = await top('two');
+  await page.keyboard.type('X');
+  await expect.poll(() => top('two')).toBe(open);
+  expect(open).toBeGreaterThan(item);
+  await page.keyboard.press('Backspace');
+  await page.keyboard.press('ArrowDown');
+  await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toBe(doc);
+  // Leaving edit mode tidies a line still open.
+  await line('More text here.').click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Enter');
+  await pencil(page).click();
+  await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toBe(doc);
+});
+
 test('Shift+Enter breaks the line, and Enter, Delete, Home and Tab keep blocks whole', async ({
   page,
 }) => {

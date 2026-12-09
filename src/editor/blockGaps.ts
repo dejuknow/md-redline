@@ -2,7 +2,7 @@ import { EditorSelection, EditorState, StateField, type Line, type Range } from 
 import { Decoration, EditorView, type Command, type DecorationSet } from '@codemirror/view';
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
 import type { SyntaxNode, Tree } from '@lezer/common';
-import { frontmatterLines } from './richMarkdown';
+import { HARD_BREAK, frontmatterLines, openLine } from './richMarkdown';
 
 /** Blocks that take a line typed right after them in (a lazy continuation). */
 export const TAKES_NEXT_LINE = new Set([
@@ -212,6 +212,28 @@ export function arrowLine(state: EditorState, line: Line, forward: boolean): Lin
 }
 
 /**
+ * The change that closes an emptied gap back up. Enter opens an empty line
+ * with a blank line of its own, so the gap loses two blank lines (the empty
+ * line and its pair); a block emptied in place loses just its own line, so a
+ * cleared item in a tight list leaves one list. One blank line stays where
+ * there was more than one, and wherever the block below would otherwise join
+ * the one above. A line break (Shift+Enter) left with nothing after it goes
+ * too.
+ */
+function closeGap(state: EditorState, gap: { from: number; to: number }) {
+  const doc = state.doc;
+  const last = gap.to === doc.length && !doc.lineAt(gap.to).text.trim();
+  const blanks = doc.lineAt(gap.to).number - doc.lineAt(gap.from).number - 1;
+  const tree = syntaxTree(state);
+  const above = topBlock(tree, gap.from, -1);
+  const below = topBlock(tree, gap.to, 1);
+  const joins = !!above && TAKES_NEXT_LINE.has(above) && !!below && JOINS_ABOVE.has(below);
+  const keep = last ? 0 : Math.max(blanks - 2, joins || blanks > 1 ? 1 : 0);
+  const hard = HARD_BREAK.exec(doc.lineAt(gap.from).text)?.[0].length ?? 0;
+  return { from: gap.from - hard, to: gap.to, insert: '\n'.repeat(keep + 1), last };
+}
+
+/**
  * Backspace or Delete on an empty line between blocks (the one Enter opened,
  * emptied again, or a block whose text was cleared) removes that empty line
  * whole in one press, as a word processor does, and puts the caret at the
@@ -228,39 +250,77 @@ export function deleteEmptyLine(forward: boolean) {
     if (line.text.trim()) return false;
     const gap = gapAt(state, range.head);
     if (!gap) return false;
-    const doc = state.doc;
-    const last = gap.to === doc.length && !doc.lineAt(gap.to).text.trim();
-    // Enter opens an empty line with a blank line of its own, so the gap
-    // loses two blank lines (the empty line and its pair); a block emptied
-    // in place loses just its own line, so a cleared item in a tight list
-    // leaves one list. One blank line stays where there was more than one,
-    // and wherever the block below would otherwise join the one above.
-    const blanks = doc.lineAt(gap.to).number - doc.lineAt(gap.from).number - 1;
-    const tree = syntaxTree(state);
-    const above = topBlock(tree, gap.from, -1);
-    const below = topBlock(tree, gap.to, 1);
-    const joins = !!above && TAKES_NEXT_LINE.has(above) && !!below && JOINS_ABOVE.has(below);
-    const keep = last ? 0 : Math.max(blanks - 2, joins || blanks > 1 ? 1 : 0);
-    const sep = '\n'.repeat(keep + 1);
-    let anchor = gap.from;
-    if (forward && !last) {
-      const next = doc.lineAt(gap.to);
+    const change = closeGap(state, gap);
+    let anchor = change.from;
+    if (forward && !change.last) {
+      const next = state.doc.lineAt(gap.to);
       const marker = BLOCK_MARKER.exec(next.text)?.[0].length ?? 0;
-      // Mapped into the new text: the gap shrinks to `sep`.
-      anchor = gap.from + sep.length + Math.min(marker, next.length);
+      // Mapped into the new text: the gap shrinks to the kept newlines.
+      anchor = change.from + change.insert.length + Math.min(marker, next.length);
     }
-    // A line break (Shift+Enter) left with nothing after it goes too.
-    const upper = doc.lineAt(gap.from);
-    const hard = / {2,}$|\\$/.exec(upper.text)?.[0].length ?? 0;
     view.dispatch({
-      changes: { from: gap.from - hard, to: gap.to, insert: sep },
-      selection: { anchor: anchor - hard },
+      changes: { from: change.from, to: change.to, insert: change.insert },
+      selection: { anchor },
       scrollIntoView: true,
       userEvent: forward ? 'delete.forward' : 'delete.backward',
     });
     return true;
   };
 }
+
+/**
+ * What tidies the empty line the caret was put on to type into (openLine),
+ * once the caret leaves it with nothing typed: the gap Enter opened closes
+ * back up, and the line Shift+Enter opened goes with its line break. Null
+ * when the caret is on no such line.
+ */
+function tidyChange(state: EditorState): { from: number; to: number; insert: string } | null {
+  const open = openLine(state);
+  if (!open) return null;
+  const { line } = open;
+  if (open.afterBreak) {
+    const prev = state.doc.line(line.number - 1);
+    const hard = HARD_BREAK.exec(prev.text)![0].length;
+    return { from: prev.to - hard, to: line.to, insert: '' };
+  }
+  const gap = gapAt(state, line.from);
+  if (!gap) return null;
+  const { from, to, insert } = closeGap(state, gap);
+  return { from, to, insert };
+}
+
+/** Tidies the open line now (the editor losing focus, edit mode ending). */
+export function tidyOpenLine(view: EditorView): void {
+  const change = tidyChange(view.state);
+  if (change) view.dispatch({ changes: change, userEvent: 'delete' });
+}
+
+/**
+ * The caret leaving the open line by any move (a click, an arrow key) tidies
+ * it in the same step. A move that also edits it (typing, Backspace) leaves
+ * it to that edit, and undo and redo put back exactly what they recorded.
+ */
+const tidyOnLeave = EditorState.transactionFilter.of((tr) => {
+  if (!tr.selection || !tr.isUserEvent('select')) return tr;
+  const start = tr.startState;
+  const change = tidyChange(start);
+  if (!change) return tr;
+  let touched = false;
+  tr.changes.iterChangedRanges((from, to) => {
+    if (from <= change.to && to >= change.from) touched = true;
+  });
+  if (touched) return tr;
+  const line = start.doc.lineAt(start.selection.main.head);
+  const sel = tr.selection;
+  const head = sel.main.head;
+  if (
+    sel.ranges.length === 1 &&
+    head >= tr.changes.mapPos(line.from, -1) &&
+    head <= tr.changes.mapPos(line.to, 1)
+  )
+    return tr;
+  return [tr, { changes: change }];
+});
 
 /** How far the block marker opening `line` runs (`## `, `- `, `> `, `1. `),
  *  or its indent, for a line of a heading, list or quote; 0 for any other
@@ -444,5 +504,5 @@ const foldExtraBlanks = EditorView.decorations.compute(
 /** The gap model: the field, its atomic ranges and folds, the click that
  *  lands in one, and the caret kept out of block markers. */
 export function blockGapNav() {
-  return [blockGapField, blockGapAtoms, foldExtraBlanks, gapClick, caretPlacement];
+  return [blockGapField, blockGapAtoms, foldExtraBlanks, gapClick, caretPlacement, tidyOnLeave];
 }
