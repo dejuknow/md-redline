@@ -372,6 +372,69 @@ function onlyMarkers(text: string): boolean {
   return at === text.length;
 }
 
+/** Blocks that take a line typed right after them in (a lazy continuation). */
+const TAKES_NEXT_LINE = new Set(['Paragraph', 'Blockquote', 'BulletList', 'OrderedList', 'Table']);
+
+/** The top-level block at `pos`, or null between blocks. */
+function topBlock(tree: Tree, pos: number, side: -1 | 1): string | null {
+  let node: SyntaxNode | null = tree.resolve(pos, side);
+  while (node?.parent && node.parent.parent) node = node.parent;
+  return node && node.parent ? node.name : null;
+}
+
+/**
+ * Typing on the blank line between two blocks starts a paragraph of its own.
+ * The editor draws that blank line as the gap between the blocks, so text
+ * typed there reads as a new paragraph; in the markdown it would be one more
+ * line of the paragraph above (or join the one below), and the next draw
+ * would fold it into that paragraph. So the first keystroke on such a line
+ * also adds the blank line(s) that keep it apart, on the side(s) that would
+ * take it in, in the same transaction (one undo step). Only for typing, only
+ * between top-level blocks (a blank line inside a list, quote or code block
+ * is the block's own), and only while soft breaks are joined. A keystroke
+ * composed by an input method is left alone: changing the document under a
+ * composition breaks it.
+ */
+const separateTyping = EditorState.transactionFilter.of((tr) => {
+  if (!tr.docChanged || !tr.isUserEvent('input.type') || tr.isUserEvent('input.type.compose'))
+    return tr;
+  const start = tr.startState;
+  if (start.facet(richContext).keepLineBreaks || start.selection.ranges.length > 1) return tr;
+  let edit: { from: number; to: number; text: string } | null = null;
+  let count = 0;
+  tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
+    count++;
+    edit = { from: fromA, to: toA, text: inserted.toString() };
+  });
+  const e = edit as { from: number; to: number; text: string } | null;
+  if (count !== 1 || !e || e.from !== e.to || !/\S/.test(e.text) || e.text.includes('\n'))
+    return tr;
+  const doc = start.doc;
+  const line = doc.lineAt(e.from);
+  if (line.text.trim() !== '' || line.number === 1) return tr;
+  const fm = frontmatterLines(doc);
+  if (fm && line.number <= fm.to) return tr;
+  const tree = ensureSyntaxTree(start, line.to, 50) ?? syntaxTree(start);
+  if (topBlock(tree, line.from, 1) !== null) return tr;
+  const prev = doc.line(line.number - 1);
+  const next = line.number < doc.lines ? doc.line(line.number + 1) : null;
+  const before =
+    prev.text.trim() !== '' && TAKES_NEXT_LINE.has(topBlock(tree, prev.to, -1) ?? '') ? '\n' : '';
+  const after =
+    next && next.text.trim() !== '' && topBlock(tree, next.from, 1) === 'Paragraph' ? '\n' : '';
+  if (!before && !after) return tr;
+  return {
+    changes: { from: line.from, to: line.to, insert: before + e.text + after },
+    selection: { anchor: line.from + before.length + e.text.length },
+    userEvent: 'input.type',
+    scrollIntoView: true,
+  };
+});
+
 export function softBreaks(): Extension {
-  return [softBreakField, Prec.highest(keymap.of([{ key: 'Enter', run: insertParagraphBreak }]))];
+  return [
+    softBreakField,
+    separateTyping,
+    Prec.highest(keymap.of([{ key: 'Enter', run: insertParagraphBreak }])),
+  ];
 }

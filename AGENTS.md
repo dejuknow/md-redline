@@ -3963,7 +3963,15 @@ invisible soft break; lists keep the markdown keymap's Enter. Enter at a
 join splits there, and Enter over a selection takes it out first. Each step
 is built as its own transaction without dispatching, so the comment filters
 see it as typed (a comment anchor the edit lands in is rewritten), and the
-steps go out as one unfiltered transaction, one undo step. The editor's
+steps go out as one unfiltered transaction, one undo step. Typing on the
+blank line between two top-level blocks (the line the editor draws as their
+gap) starts a paragraph of its own (`separateTyping`, a transaction filter):
+the first keystroke also adds a blank line on each side that would take the
+line in (a paragraph, quote, list or table above; a paragraph below), so the
+text does not fold into the paragraph next to it on the next draw, and a
+lone `-` does not turn the paragraph above into a heading. One undo step;
+only typed input (not paste or IME composition), not inside a list, quote
+or code block, not in frontmatter, and not with Keep line breaks on. The editor's
 markdown parser is patched once (`keepMarkerLinesInParagraphs`) so a line
 that starts with one of mdr's markers followed by text (where
 `insertComment` puts a marker for an anchor at a wrapped line's start) stays

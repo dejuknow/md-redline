@@ -207,3 +207,85 @@ describe('Backspace and Delete at a join', () => {
     expect(del('first\nsecond', 8, false).handled).toBe(false);
   });
 });
+
+describe('typing on a blank line between blocks', () => {
+  /** Types `text` at `at` as one keystroke would, and returns the document and caret. */
+  function typeAt(doc: string, at: number, text: string, keep = false, userEvent = 'input.type') {
+    const s = state(doc, keep);
+    const tr = s.update({
+      changes: { from: at, insert: text },
+      selection: { anchor: at + text.length },
+      userEvent,
+    });
+    return { doc: tr.state.doc.toString(), caret: tr.state.selection.main.head };
+  }
+  const DOC = 'More text here.\n\nNext paragraph.\n';
+  const GAP = DOC.indexOf('\n\n') + 1;
+
+  it('starts a paragraph of its own between two paragraphs', () => {
+    const r = typeAt(DOC, GAP, 'a');
+    expect(r.doc).toBe('More text here.\n\na\n\nNext paragraph.\n');
+    expect(r.doc.slice(0, r.caret)).toBe('More text here.\n\na');
+  });
+
+  it('keeps typing on that line in the new paragraph', () => {
+    const first = typeAt(DOC, GAP, 'a');
+    const next = typeAt(first.doc, first.caret, 'b');
+    expect(next.doc).toBe('More text here.\n\nab\n\nNext paragraph.\n');
+  });
+
+  it('separates only the side that would join', () => {
+    // A heading above does not take the line in; the paragraph below would.
+    const doc = '## Heading\n\nNext paragraph.\n';
+    const r = typeAt(doc, doc.indexOf('\n\n') + 1, 'a');
+    expect(r.doc).toBe('## Heading\na\n\nNext paragraph.\n');
+    // A paragraph above would; a heading below would not.
+    const doc2 = 'Text above.\n\n## Heading\n';
+    const r2 = typeAt(doc2, doc2.indexOf('\n\n') + 1, 'a');
+    expect(r2.doc).toBe('Text above.\n\na\n## Heading\n');
+  });
+
+  it('a lone dash after a paragraph stays a dash, not a heading underline', () => {
+    const r = typeAt(DOC, GAP, '-');
+    expect(r.doc).toBe('More text here.\n\n-\n\nNext paragraph.\n');
+  });
+
+  it('drops the spaces of a blank line made of spaces', () => {
+    const doc = 'More text here.\n    \nNext paragraph.\n';
+    const r = typeAt(doc, doc.indexOf('    ') + 4, 'a');
+    expect(r.doc).toBe('More text here.\n\na\n\nNext paragraph.\n');
+  });
+
+  it('leaves blank lines inside lists, quotes and code alone', () => {
+    const list = '- one\n\n- two\n';
+    expect(typeAt(list, list.indexOf('\n\n') + 1, 'a').doc).toBe('- one\na\n- two\n');
+    const code = '```\nx\n\ny\n```\n';
+    expect(typeAt(code, code.indexOf('\n\n') + 1, 'a').doc).toBe('```\nx\na\ny\n```\n');
+  });
+
+  it('leaves other edits alone: a paste, a line with text, kept line breaks', () => {
+    expect(typeAt(DOC, GAP, 'a', false, 'input.paste').doc).toBe(
+      'More text here.\na\nNext paragraph.\n',
+    );
+    expect(typeAt(DOC, GAP, 'a', true).doc).toBe('More text here.\na\nNext paragraph.\n');
+    expect(typeAt(DOC, 4, 'a').doc).toBe('Morea text here.\n\nNext paragraph.\n');
+  });
+
+  it('is one undo step', () => {
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: DOC,
+        extensions: [support, richContext.of({ keepLineBreaks: false }), softBreaks(), history()],
+      }),
+    });
+    view.dispatch({
+      changes: { from: GAP, insert: 'a' },
+      selection: { anchor: GAP + 1 },
+      userEvent: 'input.type',
+    });
+    expect(view.state.doc.toString()).toBe('More text here.\n\na\n\nNext paragraph.\n');
+    undo(view);
+    expect(view.state.doc.toString()).toBe(DOC);
+    view.destroy();
+  });
+});

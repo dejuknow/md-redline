@@ -1560,6 +1560,22 @@ async function phraseAt(page: Page, root: string, phrase: string) {
   );
 }
 
+test('typing in the gap between two paragraphs starts a paragraph of its own', async ({ page }) => {
+  writeFileSync(FIXTURE, '# Product Specification\n\nMore text here.\n\nThe next paragraph.\n');
+  await openFixture(page);
+  await pencil(page).click();
+  await editor(page).getByText('More text here.').click();
+  await page.keyboard.press('End');
+  // Down from the paragraph's end lands on the blank line drawn as the gap.
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.type('abc');
+  await expect
+    .poll(() => readFileSync(FIXTURE, 'utf-8'))
+    .toBe('# Product Specification\n\nMore text here.\n\nabc\n\nThe next paragraph.\n');
+  // Three paragraphs on three lines, not one joined line.
+  await expect(editor(page).locator('.cm-line', { hasText: 'abc' })).toHaveText('abc');
+});
+
 test('a paragraph wrapped in the file flows the same in both views', async ({ page }) => {
   // The reading view draws a single newline inside a paragraph as a space;
   // the editor joins those lines, including a list item's and a quote's, and
