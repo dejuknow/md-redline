@@ -350,6 +350,11 @@ const newTabShortcut = desktopApp ? `${modKey}+T` : undefined;
 const closeTabShortcut = desktopApp ? `${modKey}+W` : undefined;
 const reopenTabShortcut = desktopApp ? `${modKey}+Shift+T` : undefined;
 
+/** How long typing stays unsaved before the toolbar shows a clock. */
+const SAVE_SHOWN_AFTER_MS = 400;
+/** How long the check stays once a save the clock showed has landed. */
+const SAVED_SHOWN_FOR_MS = 2000;
+
 /** What the toast says when a newer version of the file took the place of the reader's comment work. */
 function commentYieldMessage({ newIds, otherChanges }: CommentLoss, fileName?: string): string {
   const body = yieldBody({ newIds, otherChanges });
@@ -1419,24 +1424,32 @@ export default function App() {
   // A version on disk held beside the reader's edits to the active file,
   // shown with Keep my edits / Use the file on disk (see FileSync).
   const activeHeld = activeFilePath ? fileSync.heldOf(activeFilePath) : null;
-  // "Saving…" until the write has landed, then "Saved" for a moment, and
-  // only when it did land: a refused or failed write says nothing here (the
-  // page notice reports it).
+  // The toolbar's save icon. A save that lands quickly shows nothing; typing
+  // that stays unsaved past SAVE_SHOWN_AFTER_MS shows a clock, and once that
+  // lands, a check for SAVED_SHOWN_FOR_MS. Only a save that did land gets the
+  // check: a refused or failed write clears the icon (the page notice
+  // reports it).
   const fileSaveState = activeFilePath ? getSaveState(activeFilePath) : 'saved';
   const editPersisting = editorSaving || fileSaveState === 'saving';
-  const [savedFlash, setSavedFlash] = useState(false);
-  const wasSavingRef = useRef(false);
+  const fileSaveStateRef = useRef(fileSaveState);
+  fileSaveStateRef.current = fileSaveState;
+  const [saveIndicator, setSaveIndicator] = useState<'saving' | 'saved' | null>(null);
   useEffect(() => {
-    if (wasSavingRef.current && !editPersisting) {
-      wasSavingRef.current = false;
-      if (fileSaveState !== 'saved') return;
-      setSavedFlash(true);
-      const t = setTimeout(() => setSavedFlash(false), 2000);
+    if (editPersisting) {
+      const t = setTimeout(() => setSaveIndicator('saving'), SAVE_SHOWN_AFTER_MS);
       return () => clearTimeout(t);
     }
-    if (editPersisting) setSavedFlash(false);
-    wasSavingRef.current = editPersisting;
-  }, [editPersisting, fileSaveState]);
+    setSaveIndicator((shown) =>
+      shown === 'saving' && fileSaveStateRef.current === 'saved' ? 'saved' : null,
+    );
+  }, [editPersisting]);
+  useEffect(() => {
+    if (saveIndicator !== 'saved') return;
+    const t = setTimeout(() => setSaveIndicator(null), SAVED_SHOWN_FOR_MS);
+    return () => clearTimeout(t);
+  }, [saveIndicator]);
+  // Another tab's save is not this one's.
+  useEffect(() => setSaveIndicator(null), [activeFilePath]);
   // The block at the top of the viewport, captured just before a toggle and
   // restored in the other view once it has mounted.
   const scrollAnchorRef = useRef<ScrollAnchor | null>(null);
@@ -6196,7 +6209,7 @@ export default function App() {
         ? [
             {
               id: 'toggle-edit-mode',
-              label: editMode ? 'Stop editing' : 'Edit document',
+              label: editMode ? 'Done editing' : 'Edit document',
               shortcut: `${modKey}+Shift+E`,
               section: 'View',
               onExecute: () => toggleEditMode(),
@@ -7073,7 +7086,7 @@ export default function App() {
                         : undefined
                   }
                   onLiveEditToggle={editAvailable ? toggleEditMode : undefined}
-                  editSaveState={editPersisting ? 'saving' : savedFlash ? 'saved' : null}
+                  editSaveState={saveIndicator}
                   onViewModeChange={(mode) => {
                     setViewMode(mode);
                     if (mode === 'raw') {

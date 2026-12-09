@@ -3858,15 +3858,15 @@ preserves full commenting parity (read, create, reply, resolve).
 ### Edit mode
 
 **Edit mode is a beta behind the `enableEditMode` setting** ("Edit mode
-(beta)", off by default). While it is off there is no Read | Edit control,
+(beta)", off by default). While it is off there is no Edit button,
 `Cmd+Shift+E` and the palette's "Edit document" do nothing (`canEdit` and
 `editAvailable` in `App.tsx`), and a tab left in edit mode opens for reading
 with no pencil in the tab strip (`tabBarTabs`); turning it off while editing
 flushes the pending save first.
 
-A per-tab toggle (the Read | Edit control on the toolbar's left, its Edit
-segment `data-testid="live-edit-toggle"`; `Cmd+Shift+E`; palette "Edit
-document" / "Stop editing") swaps the rendered view for one CodeMirror 6
+A per-tab toggle (the Edit button on the toolbar's left,
+`data-testid="live-edit-toggle"`; `Cmd+Shift+E`; palette "Edit
+document" / "Done editing") swaps the rendered view for one CodeMirror 6
 editor drawn over the raw markdown; the buffer IS the file's raw text, byte
 for byte. The control stays mounted in both views (`DocStrip.tsx`) so the
 layout never reflows on a view switch, and is disabled in the raw view,
@@ -3879,8 +3879,9 @@ an input: it works from inside the text (plain `E` would type), while other
 inputs such as the search box or a comment box keep the chord.
 
 The editor draws the document exactly like the rendered view, so the mode is
-said rather than shown: the Edit segment fills in the pen's red while editing
-(Read fills neutral in the reading view), the tab carries its pencil, and
+said rather than shown: the button keeps its pencil and reads "Done" while
+editing, filled with the neutral tint every pressed toolbar button uses (no
+crimson: that is for the review actions), the tab carries its pencil, and
 there is a caret; nothing on the page moves or recolours. Entering edit mode
 focuses the editor and puts the caret
 at the start of the first line fully inside the viewport (skipping blank
@@ -3890,11 +3891,19 @@ shows; when nothing below qualifies, the nearest line above), unless a text
 field such as the search box already holds focus. The page does not move.
 Coming back to a tab left in edit mode does not take focus (a keystroke
 meant for the page would land in the file); the reader clicks into the text.
-The save note sits beside the Read | Edit control
-(`data-testid="save-state"`): "Saving…" from a keystroke until its save has
-landed (`useEditMode`'s `saving` for the debounce, then `getSaveState` while
-the write is pending or out), then "Saved" for two seconds, then nothing. A
-write that was refused or failed shows no "Saved"; the page notice reports it. (A toolbar edit cluster next to the
+The button is one fixed width for both words, and it is an action button,
+not a pressed toggle (its words change, so its accessible name does:
+"Edit document" / "Done editing"). While editing, a 16px save slot sits left
+of it (`data-testid="save-state"`, `data-state` idle / saving / saved): a
+save that lands within `SAVE_SHOWN_AFTER_MS` (400ms) of the keystroke shows
+nothing; typing still unsaved by then (`useEditMode`'s `saving` for the
+debounce, then `getSaveState` while the write is pending or out) shows a
+clock, and once that save lands, a check for `SAVED_SHOWN_FOR_MS` (2s). The
+slot is left of the button in a row aligned right, so neither it nor its
+icons move anything: an earlier "Saving…" / "Saved" label there shifted
+every control to its left. The words go to an always-mounted polite live
+region (`data-testid="save-status"`). A write that was refused or failed
+clears the icon and never shows the check; the page notice reports it. (A toolbar edit cluster next to the
 mode control was tried and dropped as cluttered and redundant with the
 pill; the toolbar carries no formatting controls.)
 
@@ -4124,7 +4133,7 @@ the pill follows the native selection so it goes away when that collapses.
 `Cmd+Shift+M` opens the form on the selection; with no selection it first
 selects the sentence at the caret (`LiveEditorHandle.selectSentence`). Two
 accents keep the two surfaces apart: red is the pen (the editor's caret,
-selection, the Edit segment, the canvas cast and the status bar's Editing),
+selection, the canvas cast and the status bar's Editing),
 amber is the conversation, so the
 comment form, the rail's textareas, the popover, the active card and the
 active anchor in the editor all focus and ring in the comment ink, and the
@@ -4367,11 +4376,17 @@ taken in at once (`yieldCommentsToDisk` in App, run from the hold hook) and
 no notice offers to keep the reader's text: Keep my edits would write an
 older copy of the prose over someone else's. A new comment's draft record
 outlives its refused post (it is removed only once a save carrying the
-comment lands), so it comes back as a draft; for the active file it is moved
+comment lands), so it comes back as a draft (only comments with such a
+record count as coming back; one put back by an undo has none and is named
+as a change to make again); for the active file it is moved
 onto the new text before paint when the diff between the page before and
 after shows its words came through (`remapSelection`), and otherwise stays
-to be placed again. A toast says so (`commentYieldMessage`), and names any
-other comment change (reply, resolve, delete) to make again. Only when that
+to be placed again. A toast says so (`commentYieldMessage`, prefixed with the file's name for a
+background tab), and names any other comment change (reply, resolve, delete)
+to make again. The yield also runs when the tab loads with a version already
+held and when the reader's edits are undone back to the base, keeps going
+(up to three tries) while newer versions or more edits arrive, and Use the
+file on disk takes the same path while the change is comment work only. Only when that
 read fails does the notice show, reading "Changed on disk before your
 comment saved", with Use the file on disk alone.
 
@@ -5242,7 +5257,7 @@ stable. The active tab's top lines up with the sidebar's, with or without a revi
 - **Author name** — name attached to comments and replies. Also editable in place from the expanded sidebar's footer; with the sidebar collapsed it is edited here only
 - **Enable resolve workflow** — adds the Resolve action and the open/resolved split, and has agents mark addressed comments resolved instead of removing them (off for AI agent workflows). Reopen and the resolved display work in both modes (#159)
 - **Critique (beta)**: boolean `enableFocus`, default `false`. Lets your agent critique a document and hand you the decisions to make, one card at a time, with `mdr_critique`. Agents see the tool after their next restart (see the `mdr_critique` gate paragraph above).
-- **Edit mode (beta)**: boolean `enableEditMode`, default `false`. Adds the Read | Edit control, `Cmd+Shift+E` and the palette's "Edit document" (see Edit mode above).
+- **Edit mode (beta)**: boolean `enableEditMode`, default `false`. Adds the Edit button, `Cmd+Shift+E` and the palette's "Edit document" (see Edit mode above).
 - **Quick comment**: skip the selection pill and open the comment form immediately on text selection
 - **Comment max length** — character limit per comment (long markers confuse AI parsers)
 - **Show templates by default** — when Quick comment opens the form immediately, also show the template picker. When the selection pill is used, the form opens with the grid hidden; toggle it with the footer button to show templates.

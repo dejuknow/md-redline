@@ -55,7 +55,7 @@ export interface DocStripProps {
   /** Edit mode is on for this tab. Only pressed in the rendered view. */
   liveEdit?: boolean;
   /**
-   * Present when the Read | Edit control should render at all. It stays
+   * Present when the edit toggle should render at all. It stays
    * mounted in both views and is disabled (with a reason) in the raw view, so
    * the strip never reflows on a view switch.
    */
@@ -92,16 +92,52 @@ const iconButtonClass = (pressed: boolean) =>
     pressed ? 'bg-tint text-content' : 'text-content-muted hover:text-content hover:bg-tint'
   }`;
 
-// The Read | Edit control. The Edit segment fills in the pen's red when it is
-// on, so the mode reads at a glance; Read fills neutral.
-const segmentClass = (active: boolean, isEdit: boolean) =>
-  `h-full px-2 text-[13px] font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
-    active
-      ? isEdit
-        ? 'bg-primary text-on-primary'
-        : 'bg-tint text-content'
-      : 'text-content-muted hover:text-content hover:bg-tint'
+// The edit toggle: one outlined button, neutral in both states (crimson is
+// for the review actions). Pressed, it fills with the tint every pressed
+// toolbar button uses. A fixed width holds "Edit" and "Done" alike, so the
+// row never moves when it flips.
+const editToggleClass = (pressed: boolean) =>
+  `h-6 w-[4.25rem] flex items-center justify-center gap-1.5 rounded-md border border-border text-[13px] font-medium whitespace-nowrap transition-colors disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
+    pressed ? 'bg-tint text-content' : 'text-content-secondary hover:text-content hover:bg-tint'
   }`;
+
+const pencilIcon = (
+  <svg
+    className="h-3.5 w-3.5 shrink-0"
+    fill="none"
+    viewBox="0 0 24 24"
+    stroke="currentColor"
+    strokeWidth={2}
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+  >
+    <path d="M21.17 6.81a1 1 0 0 0-3.98-3.99L3.84 16.17a2 2 0 0 0-.5.83l-1.32 4.35a.5.5 0 0 0 .62.62l4.35-1.32a2 2 0 0 0 .83-.5z" />
+    <path d="m15 5 4 4" />
+  </svg>
+);
+
+const saveIcon = (state: 'saving' | 'saved') => (
+  <svg
+    className="h-3.5 w-3.5"
+    fill="none"
+    viewBox="0 0 24 24"
+    stroke="currentColor"
+    strokeWidth={2}
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+  >
+    {state === 'saving' ? (
+      <>
+        <circle cx="12" cy="12" r="9" />
+        <path d="M12 7v5l3 2" />
+      </>
+    ) : (
+      <path d="M20 6 9 17l-5-5" />
+    )}
+  </svg>
+);
 
 const menuItemClass =
   'w-full flex items-center gap-2 px-3 py-1.5 text-left text-[13px] text-content transition-colors hover:bg-tint disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent';
@@ -380,50 +416,48 @@ export function DocStrip({
   // so the tooltip explains the one thing the reader can act on: switch views.
   const liveEditReason = isRaw ? 'Switch to the rendered view to edit' : liveEditDisabledReason;
   const liveEditTitle =
-    liveEditReason ?? `${liveEdit ? 'Stop editing' : 'Edit document'} (${modLabel}+Shift+E)`;
-  // A labelled two-state control rather than an icon: the editor draws the
-  // document exactly like the rendered view, so the control is what says which
-  // mode is on. The Edit segment is the toggle in both states.
+    liveEditReason ?? `${liveEdit ? 'Done editing' : 'Edit document'} (${modLabel}+Shift+E)`;
+  // A labelled button rather than an icon: the editor draws the document
+  // exactly like the rendered view, so the button is what says which mode is
+  // on. The pencil stays in both states; the word says what a click does.
   const liveEditControl = onLiveEditToggle && (
-    <div
-      className="h-6 inline-flex rounded-md border border-border overflow-hidden"
-      role="group"
-      aria-label="Document mode"
+    <button
+      type="button"
+      data-testid="live-edit-toggle"
+      className={editToggleClass(liveEditPressed)}
+      onClick={onLiveEditToggle}
+      disabled={Boolean(liveEditReason)}
+      // Its words change with the state, so it is an action, not a pressed
+      // toggle (a toggle keeps one name); the names hold the visible word.
+      aria-label={liveEditPressed ? 'Done editing' : 'Edit document'}
+      data-editing={liveEditPressed || undefined}
       title={liveEditTitle}
     >
-      <button
-        type="button"
-        data-testid="read-mode-segment"
-        className={segmentClass(!liveEditPressed, false)}
-        onClick={() => liveEditPressed && onLiveEditToggle()}
-        disabled={Boolean(liveEditReason)}
-        aria-pressed={!liveEditPressed}
-      >
-        Read
-      </button>
-      <button
-        type="button"
-        data-testid="live-edit-toggle"
-        className={segmentClass(liveEditPressed, true)}
-        onClick={onLiveEditToggle}
-        disabled={Boolean(liveEditReason)}
-        aria-pressed={liveEditPressed}
-        aria-label={liveEdit ? 'Stop editing' : 'Edit document'}
-        title={liveEditReason ?? (liveEdit ? 'Stop editing' : 'Edit document')}
-      >
-        Edit
-      </button>
-    </div>
+      {pencilIcon}
+      <span>{liveEditPressed ? 'Done' : 'Edit'}</span>
+    </button>
   );
-  // Only while a save is in flight or has just landed, so editing adds no
-  // lasting text to the strip.
-  const saveState = liveEditPressed && editSaveState && (
+  // While editing, a fixed 16px slot left of the toggle: empty for a quick
+  // save, a clock once one takes a while, a check for a moment once it lands.
+  // Left of the toggle, in a row aligned right, so neither its coming and
+  // going nor its icons move anything else. The words go to a live region
+  // that is always there, so screen readers hear each change.
+  const saveLabel =
+    editSaveState === 'saving' ? 'Saving…' : editSaveState === 'saved' ? 'Saved' : '';
+  const saveState = liveEditPressed && (
     <span
       data-testid="save-state"
-      aria-live="polite"
-      className="px-1 text-[12px] text-content-muted whitespace-nowrap"
+      data-state={editSaveState ?? 'idle'}
+      className="h-6 w-4 flex items-center justify-center text-content-muted"
+      title={saveLabel || undefined}
+      aria-hidden="true"
     >
-      {editSaveState === 'saving' ? 'Saving…' : 'Saved'}
+      {editSaveState && saveIcon(editSaveState)}
+    </span>
+  );
+  const saveAnnouncer = onLiveEditToggle && (
+    <span data-testid="save-status" className="sr-only" aria-live="polite">
+      {liveEditPressed ? saveLabel : ''}
     </span>
   );
 
@@ -645,8 +679,9 @@ export function DocStrip({
               className="min-w-0 max-w-full flex flex-wrap items-center justify-end gap-1 pl-2"
               data-testid="panel-toolbar"
             >
-              {liveEditControl}
+              {saveAnnouncer}
               {saveState}
+              {liveEditControl}
               {narrow ? (
                 <>
                   {viewMenu}

@@ -52,6 +52,10 @@ async function openFixture(page: Page) {
 }
 
 const pencil = (page: Page) => page.getByTestId('live-edit-toggle');
+/** Back to reading; a no-op when the tab is not being edited. */
+async function toReading(page: Page) {
+  if ((await pencil(page).textContent()) === 'Done') await pencil(page).click();
+}
 const editor = (page: Page) => page.locator('[data-live-editor] .cm-content');
 
 /**
@@ -86,11 +90,11 @@ test('edit mode is off until its beta setting is turned on', async ({ page }) =>
   await expect(editor(page)).toBeVisible();
 });
 
-test('the Edit segment and Cmd+Shift+E toggle edit mode', async ({ page }) => {
+test('the Edit button and Cmd+Shift+E toggle edit mode', async ({ page }) => {
   await openFixture(page);
   await pencil(page).click();
   await expect(editor(page)).toBeVisible();
-  await expect(pencil(page)).toHaveAttribute('aria-pressed', 'true');
+  await expect(pencil(page)).toHaveText('Done');
   await page.keyboard.press('Escape');
   await page.locator('body').click({ position: { x: 5, y: 5 } });
   await page.keyboard.press('ControlOrMeta+Shift+e');
@@ -204,7 +208,7 @@ test('an agent write during unsaved typing keeps both versions until the reader 
   await page.waitForTimeout(800);
   expect(readFileSync(FIXTURE, 'utf-8')).toBe(AGENT_TEXT);
   await expect(editor(page)).toContainText(`Overview${'x'.repeat(20)}`);
-  await expect(page.getByTestId('save-state').filter({ hasText: 'Saved' })).toHaveCount(0);
+  await expect(page.getByTestId('save-status')).not.toHaveText('Saved');
   // More typing while the conflict stands is kept, not saved.
   await page.keyboard.type('y');
   await page.waitForTimeout(600);
@@ -247,6 +251,39 @@ async function holdFirstSave(page: Page) {
   });
   return { release, state };
 }
+
+test('a slow save shows a clock then a check beside the toggle, and nothing in the row moves', async ({
+  page,
+}) => {
+  await openFixture(page);
+  const x = async () => (await pencil(page).boundingBox())!.x;
+  const atRest = await x();
+  await pencil(page).click();
+  await expect(pencil(page)).toHaveText('Done');
+  expect(await x()).toBe(atRest);
+  const slot = page.getByTestId('save-state');
+  await expect(slot).toHaveAttribute('data-state', 'idle');
+  const { release, state } = await holdFirstSave(page);
+  const line = editor(page).locator('.cm-line', { hasText: 'Overview' }).first();
+  await line.click();
+  await page.keyboard.press('End');
+  await page.keyboard.type('Q');
+  await expect.poll(() => state.held).toBe(true);
+  await expect(slot).toHaveAttribute('data-state', 'saving');
+  await expect(page.getByTestId('save-status')).toHaveText('Saving…');
+  expect(await x()).toBe(atRest);
+  release();
+  await expect(slot).toHaveAttribute('data-state', 'saved');
+  await expect(page.getByTestId('save-status')).toHaveText('Saved');
+  expect(await x()).toBe(atRest);
+  await expect(slot).toHaveAttribute('data-state', 'idle', { timeout: 4000 });
+  expect(await x()).toBe(atRest);
+  // A quick save shows nothing at all.
+  await page.keyboard.type('R');
+  await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toContain('OverviewQR');
+  await page.waitForTimeout(300);
+  await expect(slot).toHaveAttribute('data-state', 'idle');
+});
 
 test('a save refused because the file changed is held as a conflict, not an overwrite', async ({
   page,
@@ -487,7 +524,7 @@ test('Saved shows only once the write has landed', async ({ page }) => {
   await page.keyboard.press('End');
   await page.keyboard.type('Q');
   await page.waitForTimeout(1000);
-  await expect(page.getByTestId('save-state').filter({ hasText: 'Saved' })).toHaveCount(0);
+  await expect(page.getByTestId('save-status')).not.toHaveText('Saved');
 });
 
 test('typing in a file written with \\r\\n keeps its line endings', async ({ page }) => {
@@ -866,7 +903,7 @@ test('the line handle opens the block picker for the caret line', async ({ page 
   await page.getByRole('menuitemradio', { name: /Heading 3/ }).click();
   await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toContain('### Overview');
   await expect(editor(page)).toBeFocused();
-  await expect(page.getByTestId('live-edit-toggle')).toHaveAttribute('aria-pressed', 'true');
+  await expect(pencil(page)).toHaveText('Done');
 });
 
 /** The fixture's first table as it stands on disk, one string per line. */
@@ -1455,7 +1492,7 @@ for (const [proseSize, docWidth, width, height] of [
         moved,
         `rows that differ at scrollTop ${scrollTop} (outside the caret line ${JSON.stringify(caret)}, first whole block at ${firstWhole}, focus on ${await page.evaluate(() => document.activeElement?.className.slice(0, 40))})`,
       ).toEqual([]);
-      await page.getByTestId('read-mode-segment').click();
+      await toReading(page);
       await page.mouse.move(2, 2);
       await expect(page.locator('[data-doc-page] h1')).toBeVisible();
       await page.waitForTimeout(500);
@@ -1560,7 +1597,7 @@ test('a paragraph wrapped in the file flows the same in both views', async ({ pa
     'straight after',
   ];
   for (const phrase of phrases) {
-    await page.getByTestId('read-mode-segment').click();
+    await toReading(page);
     await expect(page.locator('[data-doc-page] h1')).toBeVisible();
     await page.mouse.move(2, 2);
     await page.waitForTimeout(200);
@@ -1605,9 +1642,13 @@ test('undo after a save selects the restored text without refusing a comment', a
   await page.mouse.down();
   await page.mouse.move(box.x1, box.y1, { steps: 8 });
   await page.mouse.up();
+  const saved = page.waitForResponse(
+    (r) => r.url().includes('/api/file') && r.request().method() === 'PUT' && r.ok(),
+  );
   await page.keyboard.type('abc');
   // Past the save debounce, so the app's copy of the file is the edited one.
-  await expect(page.getByTestId('save-state')).toHaveText('Saved');
+  await saved;
+  await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toContain('abc');
   await page.keyboard.press('ControlOrMeta+z');
   await expect(line).toBeVisible();
   // Undo selects what it restored while the app's copy still trails it.
