@@ -107,7 +107,7 @@ describe('HandOffButton look', () => {
     const button = screen.getByTestId('handoff-button');
     expect((button as HTMLButtonElement).disabled).toBe(true);
     expect(button.className).not.toMatch(/\bbg-primary\b/);
-    expect(button.className).toMatch(/\bring-border\b/);
+    expect(button.className).toMatch(/\bring-control-border\b/);
     expect(button.className).toMatch(/\btext-content-muted\b/);
     expect(button.className).toMatch(/\bopacity-40\b/);
     // The visible label, with no count: the "1" belongs to the hidden width copy.
