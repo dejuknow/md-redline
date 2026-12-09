@@ -220,6 +220,20 @@ test('an agent write during unsaved typing keeps both versions until the reader 
   await expect(conflictNotice(page)).toHaveCount(0);
 });
 
+test('edits undone back to the file as it was take the agent version by themselves', async ({
+  page,
+}) => {
+  await openFixture(page);
+  await pencil(page).click();
+  await typeThroughAgentWrite(page, AGENT_TEXT);
+  await expect(conflictNotice(page)).toBeVisible();
+  for (let i = 0; i < 25; i++) await page.keyboard.press('ControlOrMeta+z');
+  await expect(editor(page)).toContainText('Overview by the agent');
+  await expect(conflictNotice(page)).toHaveCount(0);
+  await page.waitForTimeout(800);
+  expect(readFileSync(FIXTURE, 'utf-8')).toBe(AGENT_TEXT);
+});
+
 test('an agent write during unsaved typing can be taken instead', async ({ page }) => {
   await openFixture(page);
   await pencil(page).click();

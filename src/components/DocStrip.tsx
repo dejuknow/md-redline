@@ -437,27 +437,28 @@ export function DocStrip({
       <span>{liveEditPressed ? 'Done' : 'Edit'}</span>
     </button>
   );
-  // While editing, a fixed 16px slot left of the toggle: empty for a quick
-  // save, a clock once one takes a while, a check for a moment once it lands.
-  // Left of the toggle, in a row aligned right, so neither its coming and
-  // going nor its icons move anything else. The words go to a live region
-  // that is always there, so screen readers hear each change.
-  const saveLabel =
-    editSaveState === 'saving' ? 'Saving…' : editSaveState === 'saved' ? 'Saved' : '';
-  const saveState = liveEditPressed && (
+  // A fixed 16px slot left of the toggle, there whenever the toggle is, so
+  // entering edit mode adds no width (a row that wraps would wrap there).
+  // While editing it is empty for a quick save, a clock once one takes a
+  // while, and a check for a moment once it lands. Left of the toggle, in a
+  // row aligned right, so its icons move nothing. The words go to a live
+  // region that is always there, so screen readers hear each change.
+  const shownSave = liveEditPressed ? (editSaveState ?? null) : null;
+  const saveLabel = shownSave === 'saving' ? 'Saving…' : shownSave === 'saved' ? 'Saved' : '';
+  const saveState = onLiveEditToggle && (
     <span
       data-testid="save-state"
-      data-state={editSaveState ?? 'idle'}
+      data-state={shownSave ?? 'idle'}
       className="h-6 w-4 flex items-center justify-center text-content-muted"
       title={saveLabel || undefined}
       aria-hidden="true"
     >
-      {editSaveState && saveIcon(editSaveState)}
+      {shownSave && saveIcon(shownSave)}
     </span>
   );
   const saveAnnouncer = onLiveEditToggle && (
     <span data-testid="save-status" className="sr-only" aria-live="polite">
-      {liveEditPressed ? saveLabel : ''}
+      {saveLabel}
     </span>
   );
 

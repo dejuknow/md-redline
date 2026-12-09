@@ -1434,22 +1434,27 @@ export default function App() {
   const fileSaveStateRef = useRef(fileSaveState);
   fileSaveStateRef.current = fileSaveState;
   const [saveIndicator, setSaveIndicator] = useState<'saving' | 'saved' | null>(null);
+  const indicatorPathRef = useRef(activeFilePath);
   useEffect(() => {
+    // Another tab's save is not this one's: a switch starts over, its clock
+    // timed from the switch even when both tabs are saving.
+    const switched = indicatorPathRef.current !== activeFilePath;
+    indicatorPathRef.current = activeFilePath;
+    if (switched) setSaveIndicator(null);
     if (editPersisting) {
       const t = setTimeout(() => setSaveIndicator('saving'), SAVE_SHOWN_AFTER_MS);
       return () => clearTimeout(t);
     }
+    if (switched) return;
     setSaveIndicator((shown) =>
       shown === 'saving' && fileSaveStateRef.current === 'saved' ? 'saved' : null,
     );
-  }, [editPersisting]);
+  }, [editPersisting, activeFilePath]);
   useEffect(() => {
     if (saveIndicator !== 'saved') return;
     const t = setTimeout(() => setSaveIndicator(null), SAVED_SHOWN_FOR_MS);
     return () => clearTimeout(t);
   }, [saveIndicator]);
-  // Another tab's save is not this one's.
-  useEffect(() => setSaveIndicator(null), [activeFilePath]);
   // The block at the top of the viewport, captured just before a toggle and
   // restored in the other view once it has mounted.
   const scrollAnchorRef = useRef<ScrollAnchor | null>(null);
@@ -3708,14 +3713,17 @@ export default function App() {
     selection,
     commentIds: fileCommentIds,
     inMemoryCommentIds: contentCommentIds,
-    // Read once per settled post, so another tab's markdown is parsed only
-    // then. Every comment counts here, resolved and agent ones included.
+    // Read once per settled post, so the markdown is parsed only then. Every
+    // comment counts here, resolved and agent ones included. The store's text,
+    // not the last render's: a version taken from disk since that render has
+    // replaced the text a refused comment was in, and reading the render
+    // would count the comment as saved and drop its draft.
     contentCommentIdsFor: (path) => {
-      if (path === activeFilePath) return contentCommentIds;
-      const tab = tabsRef.current.find((t) => t.filePath === path);
-      if (!tab) return EMPTY_ID_SET;
+      const text =
+        fileSync.textOf(path) ?? tabsRef.current.find((t) => t.filePath === path)?.rawMarkdown;
+      if (text === undefined) return EMPTY_ID_SET;
       try {
-        return new Set(parseComments(tab.rawMarkdown).comments.map((c) => c.id));
+        return new Set(parseComments(text).comments.map((c) => c.id));
       } catch {
         return EMPTY_ID_SET;
       }
@@ -4760,22 +4768,26 @@ export default function App() {
           newIds,
           otherChanges: found.otherChanges + found.newIds.length - newIds.length,
         };
-        reanchorRef.current =
-          path === activeFilePathRef.current && loss.newIds.length > 0
-            ? {
-                path,
-                oldPage: readActivePageText(),
-                oldDocHash: draftDocHashRef.current,
-                ids: new Set(loss.newIds),
-              }
-            : null;
+        // Only the active file's yield touches the one pending re-anchor: a
+        // background tab's must not clear the active tab's while it waits.
+        if (path === activeFilePathRef.current) {
+          reanchorRef.current =
+            loss.newIds.length > 0
+              ? {
+                  path,
+                  oldPage: readActivePageText(),
+                  oldDocHash: draftDocHashRef.current,
+                  ids: new Set(loss.newIds),
+                }
+              : null;
+        }
         const result = await takeDisk(path, work.key);
         if (result === 'installed') {
           const name = path === activeFilePathRef.current ? undefined : path.split(/[\\/]/).pop();
           showToast(commentYieldMessage(loss, name), 'info');
           return;
         }
-        reanchorRef.current = null;
+        if (reanchorRef.current?.path === path) reanchorRef.current = null;
         if (result === 'read-failed' || result === 'save-failed') {
           showToast("Couldn't read the file on disk. Use the file on disk to try again.", 'error');
           return;
@@ -4806,9 +4818,13 @@ export default function App() {
     const path = activeFilePathRef.current;
     if (path && heldCommentWork(path)) void yieldCommentsToDiskRef.current(path);
   };
+  // Keyed on the store's text, not the tab's: typing reaches the store only
+  // when its debounce sends it, and that is when an undo back to the base
+  // leaves nothing to keep.
+  const activeSyncText = activeFilePath ? fileSync.textOf(activeFilePath) : undefined;
   useEffect(() => {
     if (activeHeldKey) yieldIfCommentWorkRef.current();
-  }, [activeFilePath, activeHeldKey, rawMarkdown]);
+  }, [activeFilePath, activeHeldKey, activeSyncText]);
 
   // A watcher frame: a version of the file for the store to place.
   const onWatchedChange = useCallback(
@@ -4852,6 +4868,13 @@ export default function App() {
     const path = activeFilePathRef.current;
     if (!path || !shownHeldKey) return;
     flushEditorSave();
+    // The notice may predate the typing just sent: edits undone back to the
+    // base, or only comment work left, have no prose to keep, and keeping
+    // them would write an older copy over the version on disk.
+    if (heldCommentWorkRef.current(path)) {
+      void yieldCommentsToDiskRef.current(path);
+      return;
+    }
     fileSync.keepMine(path, shownHeldKey);
   }, [fileSync, flushEditorSave, shownHeldKey]);
 
@@ -7742,12 +7765,18 @@ export default function App() {
                     ) {
                       return false;
                     }
-                    // A draft posts through the session, which checks it the
-                    // same way a card's Post does and keeps it until the save
-                    // lands.
-                    if (draftSession.editingId !== null) {
-                      return draftSession.post(draftSession.editingId);
-                    }
+                    // Posted through the composer's draft, which the session
+                    // checks the same way a card's Post does and keeps until
+                    // the save lands, so a post the file refuses comes back
+                    // as a draft. Made now when the form has not reported its
+                    // text yet: a quick click can beat the form's effect.
+                    const posted = draftSession.submitComposer(draftFormKey, {
+                      selection: commentSelection,
+                      text,
+                      prefillPristine: false,
+                      failed: false,
+                    });
+                    if (posted !== null) return posted;
                     return handleAddComment(anchor, text, ctxBefore, ctxAfter, hintOffset);
                   }}
                   onSetAside={handleComposerSetAside}

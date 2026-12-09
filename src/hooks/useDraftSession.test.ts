@@ -136,7 +136,7 @@ function deferred() {
 function setup(
   initialProps: Props = {},
   initialDrafts: StoredDraft[] = [],
-  envOverrides: { saveState?: SaveState } = {},
+  envOverrides: { saveState?: SaveState; activeContent?: ReadonlySet<string> } = {},
 ) {
   const fake = createFakeStore(initialDrafts);
   const calls: string[] = fake.log;
@@ -161,6 +161,8 @@ function setup(
     escapeOwned: false,
     /** Another open tab's content comment ids; the active tab's are the props'. */
     contentIds: new Map<string, ReadonlySet<string>>(),
+    /** The active tab's content as the store holds it now, when it has moved on from the render's. */
+    activeContent: undefined as ReadonlySet<string> | undefined,
     /** What useSelection's widenedFrom answers: widened selection to the one it widened. */
     widened: new Map<SelectionInfo, SelectionInfo>(),
     ...envOverrides,
@@ -184,7 +186,7 @@ function setup(
         ...props,
         contentCommentIdsFor: (f) =>
           f === (props.file ?? '/a.md')
-            ? (props.inMemoryCommentIds ?? new Set())
+            ? (env.activeContent ?? props.inMemoryCommentIds ?? new Set())
             : (env.contentIds.get(f) ?? new Set()),
         store,
         author: 'Tester',
@@ -910,6 +912,54 @@ describe('useDraftSession', () => {
       expect(h.result.current.views).toEqual([]);
     });
 
+    it('a submit the form has not reported yet makes its record first and posts through it', () => {
+      // A quick click on Comment can beat the form's effect that reports the
+      // text: the post must still carry a record, or a refused one is lost.
+      const sel = makeSelection('words');
+      const h = setup({ selection: sel });
+      expect(h.result.current.editingId).toBeNull();
+      let ok: boolean | null = null;
+      act(() => {
+        ok = h.result.current.submitComposer(h.result.current.formKey, report(sel, 'quick note'));
+      });
+      expect(ok).toBe(true);
+      const [rec] = [...h.fake.map.values()];
+      expect(rec).toMatchObject({ text: 'quick note', file: '/a.md' });
+      expect(h.addComment).toHaveBeenCalledWith(rec.selection, 'quick note', rec.commentId, {
+        fromCard: false,
+      });
+    });
+
+    it('an untouched template submitted as is still gets a record', () => {
+      const sel = makeSelection('words');
+      const h = setup({ selection: sel });
+      h.type(sel, 'Template text', { prefillPristine: true });
+      expect(h.fake.map.size).toBe(0);
+      act(() => {
+        h.result.current.submitComposer(
+          h.result.current.formKey,
+          report(sel, 'Template text', { prefillPristine: true }),
+        );
+      });
+      const [rec] = [...h.fake.map.values()];
+      expect(rec).toMatchObject({ text: 'Template text', prefillPristine: false });
+      expect(h.addComment).toHaveBeenCalledWith(rec.selection, 'Template text', rec.commentId, {
+        fromCard: false,
+      });
+    });
+
+    it('a submit from a form no longer current makes nothing', () => {
+      const sel = makeSelection('words');
+      const h = setup({ selection: sel });
+      let ok: boolean | null = false;
+      act(() => {
+        ok = h.result.current.submitComposer(h.result.current.formKey + 1, report(sel, 'x'));
+      });
+      expect(ok).toBeNull();
+      expect(h.fake.map.size).toBe(0);
+      expect(h.addComment).not.toHaveBeenCalled();
+    });
+
     it('a card post leaves the draft open in the composer alone', () => {
       const sel = makeSelection('words');
       const other = storedDraft({ id: 'draft:other', commentId: 'c-other' });
@@ -1163,6 +1213,19 @@ describe('useDraftSession', () => {
       const h = setup({ commentIds: new Set(['c-one']) }, [landed, other]);
       expect(h.fake.map.has(landed.id)).toBe(false);
       expect(h.result.current.views.map((v) => v.draft.id)).toEqual(['draft:two']);
+    });
+
+    it('keeps a draft whose comment the render still shows but the content has lost', () => {
+      // A version taken from disk replaced the text the comment was in, and
+      // the save state already reads saved before the render catches up.
+      const d = storedDraft();
+      const h = setup({ inMemoryCommentIds: new Set(['c-one']) }, [d], {
+        activeContent: new Set(),
+      });
+      expect(h.fake.map.has(d.id)).toBe(true);
+      h.env.activeContent = undefined;
+      h.rerender({ inMemoryCommentIds: new Set(['c-one']), highlightPaintTick: 1 });
+      expect(h.fake.map.has(d.id)).toBe(false);
     });
 
     it("lists the active file's drafts with their state", () => {

@@ -3893,8 +3893,10 @@ Coming back to a tab left in edit mode does not take focus (a keystroke
 meant for the page would land in the file); the reader clicks into the text.
 The button is one fixed width for both words, and it is an action button,
 not a pressed toggle (its words change, so its accessible name does:
-"Edit document" / "Done editing"). While editing, a 16px save slot sits left
-of it (`data-testid="save-state"`, `data-state` idle / saving / saved): a
+"Edit document" / "Done editing"). A 16px save slot sits left of it
+whenever it is there, empty while reading, so entering edit mode adds no
+width to a row that may wrap (`data-testid="save-state"`, `data-state` idle /
+saving / saved). While editing, a
 save that lands within `SAVE_SHOWN_AFTER_MS` (400ms) of the keystroke shows
 nothing; typing still unsaved by then (`useEditMode`'s `saving` for the
 debounce, then `getSaveState` while the write is pending or out) shows a
@@ -3903,7 +3905,9 @@ slot is left of the button in a row aligned right, so neither it nor its
 icons move anything: an earlier "Saving…" / "Saved" label there shifted
 every control to its left. The words go to an always-mounted polite live
 region (`data-testid="save-status"`). A write that was refused or failed
-clears the icon and never shows the check; the page notice reports it. (A toolbar edit cluster next to the
+clears the icon and never shows the check; the page notice reports it. A tab
+switch clears the icon and times the clock afresh, even when both tabs are
+saving. (A toolbar edit cluster next to the
 mode control was tried and dropped as cluttered and redundant with the
 pill; the toolbar carries no formatting controls.)
 
@@ -4376,7 +4380,11 @@ taken in at once (`yieldCommentsToDisk` in App, run from the hold hook) and
 no notice offers to keep the reader's text: Keep my edits would write an
 older copy of the prose over someone else's. A new comment's draft record
 outlives its refused post (it is removed only once a save carrying the
-comment lands), so it comes back as a draft (only comments with such a
+comment lands, read against FileSync's text rather than the last render,
+which a version just taken from disk has not reached yet), so it comes back
+as a draft. Comment in the composer always posts through such a record
+(`submitComposer` in `useDraftSession`), made at that moment when the form
+has not reported its text yet or held an untouched template (only comments with such a
 record count as coming back; one put back by an undo has none and is named
 as a change to make again); for the active file it is moved
 onto the new text before paint when the diff between the page before and
@@ -4384,9 +4392,13 @@ after shows its words came through (`remapSelection`), and otherwise stays
 to be placed again. A toast says so (`commentYieldMessage`, prefixed with the file's name for a
 background tab), and names any other comment change (reply, resolve, delete)
 to make again. The yield also runs when the tab loads with a version already
-held and when the reader's edits are undone back to the base, keeps going
+held and when the reader's edits are undone back to the base (keyed on
+FileSync's text, which typing reaches when its debounce sends it), keeps going
 (up to three tries) while newer versions or more edits arrive, and Use the
-file on disk takes the same path while the change is comment work only. Only when that
+file on disk takes the same path while the change is comment work only, as
+does Keep my edits when, once the typing it sends is in, only comment work
+or no change is left. Only one pending re-anchor is kept, the active file's;
+a background tab's yield never clears it. Only when that
 read fails does the notice show, reading "Changed on disk before your
 comment saved", with Use the file on disk alone.
 
@@ -4428,7 +4440,11 @@ same way and work their rewrite out again on the new text, up to three tries
 (`TRANSFORM_ATTEMPTS`), after which `transformFile` fails with
 `VersionConflict` and writes nothing. Its callback may therefore run more
 than once and resets what it records on each run (the deck send records its
-result again). Known limit: an agent writing the file in the instant between
+result again). A rename retry first checks whether the earlier attempt
+landed after all (temp file gone, destination holding the staged bytes,
+`landed` in `bin/fs-atomic.js`) and stops there, so the version check never
+reads the write's own bytes as someone else's and the rewrite is not made
+twice. Known limit: an agent writing the file in the instant between
 a check and its rename is not caught (agents write files directly, not
 through the server). A tab
 showing a file deleted on disk with nothing unsaved shows no notice until

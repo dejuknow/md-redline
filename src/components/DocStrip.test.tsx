@@ -404,12 +404,16 @@ describe('DocStrip edit toggle', () => {
     expect((toggle() as HTMLButtonElement).disabled).toBe(true);
     expect(toggle().textContent).toBe('Edit');
     expect(toggle().getAttribute('title')).toBe('Switch to the rendered view to edit');
-    expect(screen.queryByTestId('save-state')).toBeNull();
+    expect(screen.getByTestId('save-state').getAttribute('data-state')).toBe('idle');
   });
 
-  it('keeps the save slot only while editing, left of the toggle, with a clock, a check or nothing', () => {
-    const { props, rerender } = renderStrip({ onLiveEditToggle: vi.fn() });
-    expect(screen.queryByTestId('save-state')).toBeNull();
+  it('keeps the save slot left of the toggle in both states, with a clock, a check or nothing', () => {
+    const { props, rerender } = renderStrip({ onLiveEditToggle: vi.fn(), editSaveState: 'saving' });
+    // Reserved while reading too, so entering edit mode adds no width; empty
+    // there whatever a stale save state says.
+    expect(screen.getByTestId('save-state').getAttribute('data-state')).toBe('idle');
+    expect(screen.getByTestId('save-state').querySelector('svg')).toBeNull();
+    expect(screen.queryByTestId('save-state')!.nextElementSibling).toBe(toggle());
     rerender(<DocStrip {...props} liveEdit editSaveState={null} />);
     const slot = screen.getByTestId('save-state');
     expect(slot.getAttribute('data-state')).toBe('idle');
