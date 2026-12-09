@@ -11,11 +11,14 @@ import {
   symlink,
   writeFile,
 } from 'fs/promises';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'fs';
 import { basename, join } from 'path';
 import { tmpdir } from 'os';
+import { Hono } from 'hono';
 import { createAppFull, type CreateAppOptions } from './index';
 import { copyName, isSpellingAlias, normalizeNewName } from './routes/file-actions';
+import { registerReviewSessionRoutes } from './routes/review-sessions';
+import { ReviewSessionStore } from './review-sessions';
 import { listDrafts, upsertDraft, type StoredDraft } from './comment-drafts';
 import { TrashError, TrashUnavailableError } from './trash';
 
@@ -123,6 +126,15 @@ describe('normalizeNewName', () => {
 
   it.each(['', '   ', '.', '..', 'a/b', 'a\\b', 'a\u0000b', 'a\u001fb', 'a'.repeat(300)])(
     'refuses %j',
+    (input) => {
+      expect(normalizeNewName(input)).toEqual({ ok: false });
+    },
+  );
+
+  // Windows reserved characters, refused everywhere: on NTFS `spec.md:x`
+  // would write an alternate data stream inside an existing spec.md.
+  it.each(['spec.md:x', 'a<b', 'a>b', 'a"b', 'a|b', 'a?b', 'a*b', ':', 'notes:'])(
+    'refuses the Windows reserved character in %j',
     (input) => {
       expect(normalizeNewName(input)).toEqual({ ok: false });
     },
@@ -443,6 +455,75 @@ describe('POST /api/files/rename', () => {
     expect(await readFile(join(root, 'c.md'), 'utf8')).toBe('C');
   });
 
+  it('never removes a destination that a save replaced during the copy fallback', async () => {
+    const src = join(root, 'a.md');
+    const dst = join(root, 'b.md');
+    await writeFile(src, 'A bytes');
+    // The moment the copy creates b.md, an outside save replaces it (and the
+    // source changes too, so the byte check fails and the rollback runs).
+    // Sync calls, so the swap lands between two of the route's awaits.
+    let stop = false;
+    let swapped = false;
+    const watch = () => {
+      if (stop) return;
+      if (existsSync(dst)) {
+        const tmp = join(outside, 'outside-save');
+        writeFileSync(tmp, 'saved by someone else');
+        renameSync(tmp, dst);
+        const tmpSrc = join(outside, 'outside-src');
+        writeFileSync(tmpSrc, 'new source');
+        renameSync(tmpSrc, src);
+        swapped = true;
+        return;
+      }
+      setImmediate(watch);
+    };
+    const { app } = makeApp({
+      linkImpl: async () => {
+        setImmediate(watch);
+        throw errnoError('EPERM');
+      },
+    });
+    const res = await post(app, '/api/files/rename', { path: src, name: 'b' });
+    stop = true;
+    expect(swapped).toBe(true);
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('CHANGED');
+    expect(await readFile(dst, 'utf8')).toBe('saved by someone else');
+    expect(await readFile(src, 'utf8')).toBe('new source');
+  });
+
+  it('never unlinks the source when the copy fallback lost the new name', async () => {
+    const src = join(root, 'a.md');
+    const dst = join(root, 'b.md');
+    await writeFile(src, 'A bytes');
+    // Only the destination is replaced: the bytes still match, but b.md is no
+    // longer the copy, so the source must stay.
+    let stop = false;
+    const watch = () => {
+      if (stop) return;
+      if (existsSync(dst)) {
+        const tmp = join(outside, 'outside-save');
+        writeFileSync(tmp, 'saved by someone else');
+        renameSync(tmp, dst);
+        return;
+      }
+      setImmediate(watch);
+    };
+    const { app } = makeApp({
+      linkImpl: async () => {
+        setImmediate(watch);
+        throw errnoError('EPERM');
+      },
+    });
+    const res = await post(app, '/api/files/rename', { path: src, name: 'b' });
+    stop = true;
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('CHANGED');
+    expect(await readFile(dst, 'utf8')).toBe('saved by someone else');
+    expect(await readFile(src, 'utf8')).toBe('A bytes');
+  });
+
   it('answers success with a warning when the drafts cannot follow', async () => {
     const src = join(root, 'a.md');
     await writeFile(src, 'A');
@@ -606,6 +687,102 @@ describe('review admission during a file action', () => {
     expect(reviewSessions.getSession(session.id)?.filePaths).toEqual([other]);
     release();
     expect((await trashing).status).toBe(200);
+  });
+});
+
+describe('review admission across the awaits before the session write', () => {
+  const busyCopy = (p: string) => `${p} is being renamed or moved to the Trash.`;
+
+  function deferred() {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let entered!: () => void;
+    const inside = new Promise<void>((r) => (entered = r));
+    return { gate, release, inside, entered };
+  }
+
+  /** The review routes alone, with the seams these races need. */
+  function reviewApp(opts: {
+    resolveAndValidate?: (p: string) => Promise<string>;
+    getDefaultEnableResolve?: () => Promise<boolean>;
+  }) {
+    const app = new Hono();
+    const store = new ReviewSessionStore();
+    const pending = new Set<string>();
+    registerReviewSessionRoutes(app, store, {
+      resolveAndValidate: opts.resolveAndValidate ?? (async (p) => p),
+      isFileActionPending: (p) => pending.has(p),
+      getDefaultEnableResolve: opts.getDefaultEnableResolve ?? (async () => true),
+      readFileText: async () => '',
+      writeFileText: async () => undefined,
+      transformFile: async () => ({ original: '', updated: null }),
+      notifyFileChanged: () => undefined,
+    });
+    return { app: app as unknown as App, store, pending };
+  }
+
+  it('refuses a create when the action starts while the resolve mode is read', async () => {
+    const hold = deferred();
+    const { app, store, pending } = reviewApp({
+      getDefaultEnableResolve: async () => {
+        hold.entered();
+        await hold.gate;
+        return true;
+      },
+    });
+    const creating = post(app, '/api/review-sessions', { filePaths: ['/docs/a.md'] });
+    await hold.inside;
+    pending.add('/docs/a.md');
+    hold.release();
+    const res = await creating;
+    expect(res).toEqual({ status: 400, body: { error: busyCopy('/docs/a.md') } });
+    expect(store.listOpenSessions()).toEqual([]);
+  });
+
+  it('refuses a create when the action starts while a later path is checked', async () => {
+    const hold = deferred();
+    const { app, store, pending } = reviewApp({
+      resolveAndValidate: async (p) => {
+        if (p === '/docs/b.md') {
+          hold.entered();
+          await hold.gate;
+        }
+        return p;
+      },
+    });
+    const creating = post(app, '/api/review-sessions', {
+      filePaths: ['/docs/a.md', '/docs/b.md'],
+      enableResolve: true,
+    });
+    await hold.inside;
+    pending.add('/docs/a.md');
+    hold.release();
+    const res = await creating;
+    expect(res).toEqual({ status: 400, body: { error: busyCopy('/docs/a.md') } });
+    expect(store.listOpenSessions()).toEqual([]);
+  });
+
+  it('refuses adding files when the action starts while a later path is checked', async () => {
+    const hold = deferred();
+    const { app, store, pending } = reviewApp({
+      resolveAndValidate: async (p) => {
+        if (p === '/docs/b.md') {
+          hold.entered();
+          await hold.gate;
+        }
+        return p;
+      },
+    });
+    const session = store.createSession({ filePaths: ['/docs/other.md'], enableResolve: true });
+    const adding = post(app, `/api/review-sessions/${session.id}/files`, {
+      filePaths: ['/docs/a.md', '/docs/b.md'],
+    });
+    await hold.inside;
+    pending.add('/docs/a.md');
+    hold.release();
+    const res = await adding;
+    expect(res).toEqual({ status: 400, body: { error: busyCopy('/docs/a.md') } });
+    expect(store.getSession(session.id)?.filePaths).toEqual(['/docs/other.md']);
   });
 });
 

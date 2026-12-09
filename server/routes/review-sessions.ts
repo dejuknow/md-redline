@@ -410,7 +410,10 @@ export function registerReviewSessionRoutes(
    */
   async function resolveReviewPaths(
     filePaths: unknown,
-  ): Promise<{ ok: true; resolved: string[] } | { ok: false; error: string; status: 400 | 403 }> {
+  ): Promise<
+    | { ok: true; resolved: string[]; inputs: string[] }
+    | { ok: false; error: string; status: 400 | 403 }
+  > {
     if (!Array.isArray(filePaths) || filePaths.length === 0) {
       return { ok: false, error: 'filePaths must be a non-empty array', status: 400 };
     }
@@ -424,16 +427,30 @@ export function registerReviewSessionRoutes(
         if (!isMarkdownExtension(extname(r))) {
           return { ok: false, error: `Not a markdown file (.md, .markdown): ${p}`, status: 400 };
         }
-        if (deps.isFileActionPending?.(r)) {
-          return { ok: false, error: `${p} is being renamed or moved to the Trash.`, status: 400 };
-        }
+        if (deps.isFileActionPending?.(r)) return { ok: false, error: busyCopy(p), status: 400 };
         resolved.push(r);
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'invalid path';
         return { ok: false, error: msg, status: msg.startsWith('Access denied') ? 403 : 400 };
       }
     }
-    return { ok: true, resolved };
+    return { ok: true, resolved, inputs: filePaths as string[] };
+  }
+
+  function busyCopy(input: string): string {
+    return `${input} is being renamed or moved to the Trash.`;
+  }
+
+  /**
+   * The check above runs before later awaits (the next path's validation,
+   * reading the resolve mode), and a rename or Move to Trash can start in
+   * that gap: its own review check passes while no session holds the file
+   * yet. So the caller repeats this check right before the session write,
+   * with no await between the two. Returns the busy copy, or null.
+   */
+  function pendingActionError(resolved: string[], inputs: string[]): string | null {
+    const i = resolved.findIndex((r) => deps.isFileActionPending?.(r) === true);
+    return i === -1 ? null : busyCopy(inputs[i]);
   }
 
   const MAX_ADD_FILES_PER_CALL = 64;
@@ -465,6 +482,9 @@ export function registerReviewSessionRoutes(
         400,
       );
     }
+    // No await from here to the write: see pendingActionError.
+    const busy = pendingActionError(resolution.resolved, resolution.inputs);
+    if (busy) return c.json({ error: busy }, 400);
     const result = reviewSessions.addFiles(id, resolution.resolved, MAX_SESSION_FILES);
     if (result === 'too_many') {
       return c.json({ error: `a session can cover at most ${MAX_SESSION_FILES} files` }, 400);
@@ -540,10 +560,14 @@ export function registerReviewSessionRoutes(
       });
     }
 
+    const resolveMode =
+      typeof enableResolve === 'boolean' ? enableResolve : await getDefaultEnableResolve();
+    // No await from here to the write: see pendingActionError.
+    const busy = pendingActionError(resolved, resolution.inputs);
+    if (busy) return c.json({ error: busy }, 400);
     const session = reviewSessions.createSession({
       filePaths: resolved,
-      enableResolve:
-        typeof enableResolve === 'boolean' ? enableResolve : await getDefaultEnableResolve(),
+      enableResolve: resolveMode,
       origin,
       clientId,
     });

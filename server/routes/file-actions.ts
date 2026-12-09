@@ -1,6 +1,7 @@
 import type { Context, Hono } from 'hono';
 import { constants as fsConstants } from 'fs';
 import { copyFile, link, lstat, open, readFile, readdir, rename, stat, unlink } from 'fs/promises';
+import type { FileHandle } from 'fs/promises';
 import type { Stats } from 'fs';
 import { basename, dirname, extname, join } from 'path';
 import { isMarkdownExtension } from '../../src/lib/markdown-path';
@@ -58,6 +59,10 @@ function hasControlChar(name: string): boolean {
   return false;
 }
 const MARKDOWN_SUFFIX = /\.(md|markdown)$/i;
+// Separators, plus the characters Windows reserves, refused on every platform
+// so a name means the same file everywhere. On NTFS `spec.md:x` would write
+// an alternate data stream inside an existing spec.md.
+const FORBIDDEN_NAME_CHARS = /[/\\<>:"|?*]/;
 // Finder's rule: "spec copy" and "spec copy 3" both duplicate as copies of "spec".
 const COPY_SUFFIX = / copy(?: \d+)?$/;
 // Errors from `link` that mean the volume has no hard links: fall back to a copy.
@@ -79,13 +84,14 @@ const COPY = {
 /**
  * A name typed for a new or renamed file, trimmed and given `.md` unless it
  * already ends in a Markdown extension. Refuses anything that is not one plain
- * file name: empty, `.` or `..`, a separator, NUL or another control character,
- * or more than 255 UTF-8 bytes once the extension is on.
+ * file name: empty, `.` or `..`, a separator, a character Windows reserves
+ * (`< > : " | ? *`), NUL or another control character, or more than 255 UTF-8
+ * bytes once the extension is on.
  */
 export function normalizeNewName(input: string): { ok: true; name: string } | { ok: false } {
   const trimmed = input.trim();
   if (trimmed === '' || trimmed === '.' || trimmed === '..') return { ok: false };
-  if (/[/\\]/.test(trimmed) || hasControlChar(trimmed)) return { ok: false };
+  if (FORBIDDEN_NAME_CHARS.test(trimmed) || hasControlChar(trimmed)) return { ok: false };
   const name = MARKDOWN_SUFFIX.test(trimmed) ? trimmed : `${trimmed}.md`;
   if (Buffer.byteLength(name, 'utf8') > MAX_NAME_BYTES) return { ok: false };
   return { ok: true, name };
@@ -381,25 +387,55 @@ export function registerFileActionRoutes(app: Hono, deps: FileActionDeps): void 
     }
   }
 
-  /** For a volume without hard links: an exclusive copy, checked, then the unlink. */
+  /**
+   * For a volume without hard links: an exclusive copy, checked, then the
+   * unlink. The copy is written through the handle that created `dst`, so the
+   * action knows exactly which inode is its own, and a rollback never removes
+   * a `dst` that someone else's save put there.
+   */
   async function copyThenUnlink(src: string, dst: string): Promise<void> {
     const srcName = basename(src);
+    const bytes = await readFile(src);
+    let fh: FileHandle;
     try {
-      await copyFile(src, dst, fsConstants.COPYFILE_EXCL);
+      // O_EXCL: fails on any existing name, a link included.
+      fh = await open(dst, 'wx');
     } catch (err) {
       if (errnoOf(err) === 'EEXIST') return renameAlias(src, dst);
       if (isBadNameError(err)) fail(400, COPY.badName, 'BAD_NAME');
       throw err;
     }
-    const ours = await lstat(dst);
+    let ours: Stats;
+    try {
+      ours = await fh.stat();
+    } catch (err) {
+      // Without the identity there is no safe rollback: leave the empty file.
+      await fh.close().catch(() => undefined);
+      throw err;
+    }
+    try {
+      await fh.writeFile(bytes);
+    } catch (err) {
+      await fh.close().catch(() => undefined);
+      await unlinkIfStill(dst, ours);
+      throw err;
+    }
+    try {
+      await fh.close();
+    } catch (err) {
+      await unlinkIfStill(dst, ours);
+      throw err;
+    }
+    // The source must still hold the bytes written, and `dst` must still be
+    // the file written; otherwise back out and keep the source.
     let same = false;
     try {
-      const [a, b] = await Promise.all([readFile(src), readFile(dst)]);
-      same = a.equals(b);
+      same = (await readFile(src)).equals(bytes);
     } catch {
       same = false;
     }
-    if (!same) {
+    const now = same ? await lstatOrNull(dst) : null;
+    if (!now || !sameInode(now, ours)) {
       await unlinkIfStill(dst, ours);
       fail(409, COPY.changed(srcName), 'CHANGED');
     }
