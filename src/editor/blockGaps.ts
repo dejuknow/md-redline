@@ -1,8 +1,23 @@
-import { EditorSelection, EditorState, StateField, type Line, type Range } from '@codemirror/state';
+import {
+  EditorSelection,
+  EditorState,
+  StateEffect,
+  StateField,
+  type Line,
+  type Range,
+} from '@codemirror/state';
 import { Decoration, EditorView, type Command, type DecorationSet } from '@codemirror/view';
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
+import { invertedEffects } from '@codemirror/commands';
 import type { SyntaxNode, Tree } from '@lezer/common';
-import { frontmatterLines, markOpenLine, openLine, openLineField } from './richMarkdown';
+import {
+  frontmatterLines,
+  markOpenLine,
+  openLine,
+  openLineField,
+  openLineUndo,
+} from './richMarkdown';
+import { anchorRewrite } from './comments';
 
 /** Blocks that take a line typed right after them in (a lazy continuation). */
 export const TAKES_NEXT_LINE = new Set([
@@ -264,9 +279,36 @@ export function deleteEmptyLine(forward: boolean) {
     const range = state.selection.main;
     if (state.selection.ranges.length > 1 || !range.empty) return false;
     const line = state.doc.lineAt(range.head);
-    if (line.text.trim()) return false;
     const gap = gapAt(state, range.head);
-    if (!gap) return false;
+    // A line a key just opened goes the way it came: the key is undone
+    // exactly, so nothing that was there before changes.
+    const undo = openLineUndo(state);
+    if (undo) {
+      let anchor = undo.mapPos(line.from, -1);
+      if (gap) {
+        // As below: the end of the block above, or the start of the one below.
+        const doc = undo.apply(state.doc);
+        const at = doc.lineAt(anchor);
+        const starts = anchor === at.from && !!at.text.trim();
+        let n = forward ? (starts ? at.number : at.number + 1) : starts ? at.number - 1 : 0;
+        while (n >= 1 && n <= doc.lines && !doc.line(n).text.trim()) n += forward ? 1 : -1;
+        if (n >= 1 && n <= doc.lines) {
+          const t = doc.line(n);
+          anchor = forward
+            ? t.from + Math.min(BLOCK_MARKER.exec(t.text)?.[0].length ?? 0, t.length)
+            : t.to;
+        }
+      }
+      view.dispatch({
+        changes: undo,
+        selection: { anchor },
+        scrollIntoView: true,
+        annotations: anchorRewrite.of(true),
+        userEvent: forward ? 'delete.forward' : 'delete.backward',
+      });
+      return true;
+    }
+    if (line.text.trim() || !gap) return false;
     const change = closeGap(state, gap);
     let anchor = change.from;
     if (forward && !change.last) {
@@ -286,65 +328,47 @@ export function deleteEmptyLine(forward: boolean) {
 }
 
 /**
- * What tidies the empty line the caret was put on to type into (openLine),
- * once the caret leaves it with nothing typed: the gap Enter opened closes
- * back up, and the line Shift+Enter opened goes with its line break. Null
- * when the caret is on no such line.
+ * Tidies the open line now (the editor losing focus, edit mode ending): the
+ * key that opened it is undone exactly (openLineUndo). The change already
+ * carries any comment marker it restores, so the comment filters leave it be.
  */
-function tidyChange(state: EditorState): { from: number; to: number; insert: string } | null {
-  const open = openLine(state);
-  if (!open) return null;
-  const { line } = open;
-  const doc = state.doc;
-  if (open.afterBreak) {
-    const prev = doc.line(line.number - 1);
-    const hard = / {2,}$/.exec(prev.text)![0].length;
-    return { from: prev.to - hard, to: line.to, insert: '' };
-  }
-  const gap = gapAt(state, line.from);
-  if (!gap) {
-    // Opened above the first block: the blank lines before it go.
-    for (let n = 1; n < line.number; n++) if (doc.line(n).text.trim()) return null;
-    let next = line.number;
-    while (next < doc.lines && !doc.line(next).text.trim()) next++;
-    const to = doc.line(next).text.trim() ? doc.line(next).from : doc.length;
-    return to > 0 ? { from: 0, to, insert: '' } : null;
-  }
-  const { from, to, insert } = closeGap(state, gap);
-  return { from, to, insert };
-}
-
-/** Tidies the open line now (the editor losing focus, edit mode ending). */
 export function tidyOpenLine(view: EditorView): void {
-  const change = tidyChange(view.state);
-  if (change) view.dispatch({ changes: change, userEvent: 'delete' });
+  const changes = openLineUndo(view.state);
+  if (changes) view.dispatch({ changes, userEvent: 'delete', annotations: anchorRewrite.of(true) });
 }
 
 /**
  * The caret leaving the open line by any move (a click, an arrow key) tidies
- * it in the same step. A move that also edits it (typing, Backspace) leaves
- * it to that edit, and undo and redo put back exactly what they recorded.
+ * it in the same step. A move that also edits the document leaves it to that
+ * edit.
  */
 const tidyOnLeave = EditorState.transactionFilter.of((tr) => {
-  if (!tr.selection || !tr.isUserEvent('select')) return tr;
+  if (!tr.selection || tr.docChanged || !tr.isUserEvent('select')) return tr;
   const start = tr.startState;
-  const change = tidyChange(start);
-  if (!change) return tr;
-  let touched = false;
-  tr.changes.iterChangedRanges((from, to) => {
-    if (from <= change.to && to >= change.from) touched = true;
-  });
-  if (touched) return tr;
+  const changes = openLineUndo(start);
+  if (!changes) return tr;
   const line = start.doc.lineAt(start.selection.main.head);
   const sel = tr.selection;
   const head = sel.main.head;
-  if (
-    sel.ranges.length === 1 &&
-    head >= tr.changes.mapPos(line.from, -1) &&
-    head <= tr.changes.mapPos(line.to, 1)
-  )
-    return tr;
-  return [tr, { changes: change }];
+  if (sel.ranges.length === 1 && head >= line.from && head <= line.to) return tr;
+  return [tr, { changes, annotations: anchorRewrite.of(true) }];
+});
+
+/** Carried by the undo of a key that opened a line, so its redo opens it again. */
+const reopenOnRedo = StateEffect.define<{ afterBreak: boolean }>();
+
+/**
+ * Undo and redo keep the open line's record: redoing the key that opened it
+ * records it again, so a redone empty line is still tidied when left, as the
+ * history keeps only changes, not the field.
+ */
+const openLineHistory = invertedEffects.of((tr) => {
+  const out: StateEffect<{ afterBreak: boolean }>[] = [];
+  for (const e of tr.effects) {
+    if (e.is(markOpenLine)) out.push(reopenOnRedo.of(e.value));
+    else if (e.is(reopenOnRedo)) out.push(markOpenLine.of(e.value));
+  }
+  return out;
 });
 
 /** How far the block marker opening `line` runs (`## `, `- `, `> `, `1. `),
@@ -437,24 +461,46 @@ export function joinAcrossGap(forward: boolean): Command {
     if (state.selection.ranges.length > 1 || !r.empty) return false;
     const doc = state.doc;
     const line = doc.lineAt(r.head);
-    const gap = forward
-      ? r.head === line.to && line.text.trim()
-        ? gapAt(state, line.to + 1)
-        : null
-      : r.head === line.from && line.text.trim() && line.number > 1
-        ? gapAt(state, line.from - 1)
-        : null;
-    if (!gap || (forward ? gap.from !== line.to : gap.to !== line.from)) return false;
+    if (!line.text.trim()) return false;
+    if (forward ? r.head !== line.to : r.head !== line.from || line.number === 1) return false;
+    const tree = syntaxTree(state);
+    let gap = forward ? gapAt(state, line.to + 1) : gapAt(state, line.from - 1);
+    if (gap && (forward ? gap.from !== line.to : gap.to !== line.from)) gap = null;
+    if (!gap) {
+      // Two blocks that touch, with no blank line between, follow the same
+      // rules over the bare line break: left to the plain commands, a fence
+      // or a list marker would run onto the line above.
+      if (forward && line.number === doc.lines) return false;
+      const upper = forward ? line : doc.line(line.number - 1);
+      const lower = forward ? doc.line(line.number + 1) : line;
+      if (!upper.text.trim() || !lower.text.trim()) return false;
+      const a = topNode(tree, upper.to, -1);
+      const b = topNode(tree, lower.from, 1);
+      if (!a || !b || a.from === b.from) return false;
+      gap = { from: upper.to, to: lower.from };
+    }
     // Nothing below the last block to join.
     if (gap.to === doc.length && !doc.lineAt(gap.to).text.trim()) return true;
-    const tree = syntaxTree(state);
+    // Frontmatter is not markdown, and its closing line takes no text.
+    if (inFrontmatter(state, doc.lineAt(gap.from))) return true;
     const above = topBlock(tree, gap.from, -1) ?? '';
     const below = topBlock(tree, gap.to, 1) ?? '';
     if (!JOINABLE.test(above) || !JOINABLE.test(below)) return true;
     const target = doc.lineAt(gap.to);
     const strip = forward ? markerEnd(tree, target) : 0;
+    const changes = [{ from: gap.from, to: target.from + strip, insert: '' }];
+    // A list gives up only its first item. The rest stays a list with a blank
+    // line above it: some lists (one numbered from 2, say) cannot start
+    // right under a paragraph, and would run into it as text.
+    const list = /List$/.test(below) ? topNode(tree, gap.to, 1) : null;
+    const second = list?.firstChild?.nextSibling;
+    if (second?.name === 'ListItem') {
+      const at = doc.lineAt(second.from);
+      if (doc.line(at.number - 1).text.trim())
+        changes.push({ from: at.from, to: at.from, insert: '\n' });
+    }
     view.dispatch({
-      changes: { from: gap.from, to: target.from + strip },
+      changes,
       selection: { anchor: gap.from },
       scrollIntoView: true,
       userEvent: forward ? 'delete.forward' : 'delete.backward',
@@ -548,5 +594,6 @@ export function blockGapNav() {
     gapClick,
     caretPlacement,
     tidyOnLeave,
+    openLineHistory,
   ];
 }

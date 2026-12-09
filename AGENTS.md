@@ -4010,7 +4010,11 @@ markdown the reading view cannot show (`enterKey`, `joinAcrossGap`,
 - Delete at a block's end, or Backspace at a paragraph's start, joins the
   two blocks across the gap, the block below giving up its marker
   (`First paragraph.Heading`, not `First paragraph.## Heading`). Next to a
-  code block, table, diagram or rule it does nothing.
+  code block, table, diagram, rule or frontmatter it does nothing. Two
+  blocks that touch (no blank line between) follow the same rules over the
+  bare line break, so a fence never runs onto a heading. A list gives up
+  only its first item, and the rest keeps a blank line above it so it stays
+  a list (`2. second` cannot start right under a paragraph).
 - Tab in a paragraph or heading does nothing (four spaces would turn it
   into code); lists and code still indent.
 - A caret the reader moves (click, Home, Cmd+Left, an arrow, Cmd+Up) never
@@ -4030,15 +4034,21 @@ markdown the reading view cannot show (`enterKey`, `joinAcrossGap`,
   list, under a line ending in a backslash) is never taken for one. It is
   drawn as the line it becomes once typed in, a paragraph line or a list
   item's next line, so the first keystroke moves nothing below it. Left
-  empty, it is tidied away by the same rule as `deleteEmptyLine` (with
-  Shift+Enter's two spaces; a trailing backslash is text and stays): when
-  the caret moves off it (`tidyOnLeave`, a transaction filter on `select`
-  moves that do not edit it), when the editor loses focus to something
-  else on the page, and when edit mode ends (`tidyOpenLine`, from
-  LiveEditor.tsx). Switching to another window does not tidy it. Up and
-  Down from it step to the block beyond, a click in its gap stays on it,
-  and one opened above the first block takes the blank lines before that
-  block with it.
+  empty, it is tidied away by undoing the key exactly: the record keeps the
+  key's inverse change and the document it left (`openLineUndo`), so what
+  was there before comes back byte for byte (a hard break the line already
+  had, the file's own ending, a quote's prefix, a comment marker whose
+  stored anchor Enter rewrote). Only while the document is still what the
+  key left (typing on the line and deleting it again counts); after any
+  other change the empty line simply stays. It is tidied when the caret
+  moves off it (`tidyOnLeave`, a transaction filter on `select` moves that
+  change nothing), when the editor loses focus to something else on the
+  page, when edit mode ends (`tidyOpenLine`, from LiveEditor.tsx), and by
+  one Backspace or Delete on it (`deleteEmptyLine`). Switching to another
+  window does not tidy it. Undo of the key carries an effect that makes its
+  redo record the line again (`openLineHistory`, via `invertedEffects`).
+  Up and Down from it step to the block beyond, and a click in its gap
+  stays on it.
 - Shift+Enter at a join (a hard-wrapped line drawn as one) turns the join
   itself into the line break.
 

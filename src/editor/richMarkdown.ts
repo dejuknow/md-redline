@@ -1,4 +1,5 @@
 import {
+  type ChangeSet,
   type EditorState,
   type Extension,
   type Line,
@@ -205,13 +206,25 @@ export const markOpenLine = StateEffect.define<{ afterBreak: boolean }>();
  * loose list, under a line ending in a backslash) is never taken for one and
  * tidied away.
  */
-export const openLineField = StateField.define<{ from: number; afterBreak: boolean } | null>({
+export const openLineField = StateField.define<{
+  from: number;
+  afterBreak: boolean;
+  /** The change that puts back exactly what the key replaced, comment
+   *  markers included, and the document it applies to. */
+  undo: ChangeSet;
+  after: Text;
+} | null>({
   create: () => null,
   update(value, tr) {
     const head = tr.state.selection.main.head;
     for (const e of tr.effects)
       if (e.is(markOpenLine))
-        return { from: tr.state.doc.lineAt(head).from, afterBreak: e.value.afterBreak };
+        return {
+          from: tr.state.doc.lineAt(head).from,
+          afterBreak: e.value.afterBreak,
+          undo: tr.changes.invert(tr.startState.doc),
+          after: tr.state.doc,
+        };
     if (!value) return null;
     const from = tr.changes.mapPos(value.from, -1);
     if (tr.state.selection.ranges.length > 1 || tr.state.doc.lineAt(head).from !== from)
@@ -239,6 +252,24 @@ export function openLine(state: EditorState): { line: Line; afterBreak: boolean 
     if (!prev || !prev.text.trim() || !/ {2,}$/.test(prev.text)) return null;
   }
   return { line, afterBreak: mark.afterBreak };
+}
+
+/**
+ * The change that takes the open line away again: the exact inverse of the
+ * key that opened it, so whatever was there before (a hard break, the file's
+ * own ending, a quote's prefix, a comment's stored anchor) comes back byte
+ * for byte. Only while the document is still what that key left (typing on
+ * the line and deleting it again counts) and the caret is on that line;
+ * otherwise null, and the empty line simply stays.
+ */
+export function openLineUndo(state: EditorState): ChangeSet | null {
+  const mark = state.field(openLineField, false);
+  if (!mark || mark.undo.empty) return null;
+  const sel = state.selection;
+  if (sel.ranges.length > 1 || !sel.main.empty) return null;
+  if (state.doc.lineAt(sel.main.head).from !== mark.from) return null;
+  if (state.doc !== mark.after && !state.doc.eq(mark.after)) return null;
+  return mark.undo;
 }
 
 function lineClass(cls: string) {
