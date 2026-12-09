@@ -102,6 +102,19 @@ export function useRecentFiles() {
     [commit],
   );
 
+  /** A file was renamed: same place in the list, new path and name. */
+  const renameRecentFile = useCallback(
+    (from: string, to: string) =>
+      commit((prev) =>
+        prev.some((f) => f.path === from)
+          ? prev.map((f) =>
+              f.path === from ? { ...f, path: to, name: getPathBasename(to) || to } : f,
+            )
+          : prev,
+      ),
+    [commit],
+  );
+
   /** Empties the list and returns what it held, for an Undo. */
   const clearRecentFiles = useCallback((): RecentFile[] => {
     const removed = listRef.current;
@@ -129,6 +142,7 @@ export function useRecentFiles() {
     addRecentFile,
     addRecentFiles,
     removeRecentFile,
+    renameRecentFile,
     clearRecentFiles,
     restoreRecentFiles,
   };

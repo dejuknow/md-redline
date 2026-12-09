@@ -52,7 +52,7 @@ test.use({
 
 test.beforeEach(async ({ page }) => {
   writeFileSync(FIXTURE, EDIT_MODE_DOC_BASELINE);
-  // Edit mode is a beta behind "Edit mode (beta)" in Settings.
+  // Edit mode is a beta behind "Editing (beta)" in Settings.
   await resetTestAppState(page, { enableEditMode: true });
 });
 test.afterAll(() => {
@@ -100,7 +100,7 @@ test('edit mode is off until its beta setting is turned on', async ({ page }) =>
   await expect(page.locator('.fixed.inset-0').getByText('Edit document')).toHaveCount(0);
   await page.keyboard.press('Escape');
   await page.locator('button[title*="Settings"]').click();
-  await page.getByRole('switch', { name: 'Edit mode (beta)' }).click();
+  await page.getByRole('switch', { name: 'Editing (beta)' }).click();
   await page.keyboard.press('Escape');
   await pencil(page).click();
   await expect(editor(page)).toBeVisible();

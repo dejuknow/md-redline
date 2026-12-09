@@ -137,6 +137,31 @@ export function nextNavEntry(
   return null;
 }
 
+/** A file was renamed: every entry and the run follow it to its new path. */
+export function renameNavPath(history: NavHistory, from: string, to: string): NavHistory {
+  const touched =
+    history.run?.path === from || history.entries.some((e) => e !== null && e.path === from);
+  if (!touched) return history;
+  return {
+    ...history,
+    entries: history.entries.map((e) => (e && e.path === from ? { ...e, path: to } : e)),
+    run: history.run && history.run.path === from ? { ...history.run, path: to } : history.run,
+  };
+}
+
+/** A file went to the Trash: its entries have no place to return to (Back
+ *  passes over them), and a run in it ends. */
+export function forgetNavPath(history: NavHistory, path: string): NavHistory {
+  const touched =
+    history.run?.path === path || history.entries.some((e) => e !== null && e.path === path);
+  if (!touched) return history;
+  return {
+    ...history,
+    entries: history.entries.map((e) => (e && e.path === path ? null : e)),
+    run: history.run && history.run.path === path ? null : history.run,
+  };
+}
+
 /** Entries kept when the history is saved for a reload; older ones are
  *  dropped (their browser entries stay, and do nothing). */
 export const NAV_HISTORY_SAVED_LIMIT = 200;
