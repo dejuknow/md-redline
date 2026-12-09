@@ -85,10 +85,10 @@ export interface DraftSession {
    * The composer's Comment, with what it shows at that moment. Posts through
    * the composer's draft record, made now if the composer has not reported
    * its text yet (or held only an untouched template), so a post the file
-   * refuses still has a draft to come back as. Null when no record can be
-   * made (the composer is stale or nothing is open).
+   * refuses still has a draft to come back as. The one way the composer
+   * posts: false when it cannot post now, a form already replaced included.
    */
-  submitComposer(key: number, d: CommentDraft): boolean | null;
+  submitComposer(key: number, d: CommentDraft): boolean;
   discard(id: string): void;
   /**
    * Delete all: every draft on the open file goes, with no undo, and the
@@ -541,13 +541,21 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
       return true;
     };
 
-    const submitComposer = (key: number, d: CommentDraft): boolean | null => {
-      if (key !== formKeyRef.current) return null;
+    const submitComposer = (key: number, d: CommentDraft): boolean => {
+      // A form already replaced posts nothing: its text is the draft's, kept.
+      if (key !== formKeyRef.current) return false;
+      const editing = editingIdRef.current;
+      // Handed another selection without the lock giving way: the text was
+      // written for the draft's own passage, and posts there, as it did
+      // before the form reported submits itself.
+      if (editing !== null && boundRef.current !== null && d.selection !== boundRef.current) {
+        return post(editing);
+      }
       // Reported here rather than waiting for the form's effect, and never as
       // an untouched template: submitting it is the reader's choice of text.
       onComposerChange(key, { ...d, prefillPristine: false });
       const id = editingIdRef.current;
-      return id === null ? null : post(id);
+      return id === null ? false : post(id);
     };
 
     /**

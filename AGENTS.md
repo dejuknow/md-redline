@@ -4382,9 +4382,13 @@ older copy of the prose over someone else's. A new comment's draft record
 outlives its refused post (it is removed only once a save carrying the
 comment lands, read against FileSync's text rather than the last render,
 which a version just taken from disk has not reached yet), so it comes back
-as a draft. Comment in the composer always posts through such a record
+as a draft. Comment in the composer posts only through such a record
 (`submitComposer` in `useDraftSession`), made at that moment when the form
-has not reported its text yet or held an untouched template (only comments with such a
+has not reported its text yet or held an untouched template; a form already
+replaced posts nothing, and one handed another selection without the lock
+giving way posts on its draft's own passage. Known limit: a posted comment an
+agent removes while another tab's save is still out can come back as a
+draft, since a post settles once every tab's writes have (only comments with such a
 record count as coming back; one put back by an undo has none and is named
 as a change to make again); for the active file it is moved
 onto the new text before paint when the diff between the page before and
@@ -4442,7 +4446,8 @@ same way and work their rewrite out again on the new text, up to three tries
 than once and resets what it records on each run (the deck send records its
 result again). A rename retry first checks whether the earlier attempt
 landed after all (temp file gone, destination holding the staged bytes,
-`landed` in `bin/fs-atomic.js`) and stops there, so the version check never
+`landed` in `bin/fs-atomic.js`, its probes retried like every other call)
+and stops there, so the version check never
 reads the write's own bytes as someone else's and the rewrite is not made
 twice. Known limit: an agent writing the file in the instant between
 a check and its rename is not caught (agents write files directly, not

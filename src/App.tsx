@@ -7748,7 +7748,7 @@ export default function App() {
                   placeable={selectionPlaceable}
                   hidden={viewerCtxMenu.isOpen}
                   overlayOpen={activeModal !== null || drawerOpen}
-                  onSubmit={(anchor, text, ctxBefore, ctxAfter, hintOffset) => {
+                  onSubmit={(_anchor, text) => {
                     // A selection on markdown that has changed since it was
                     // made: the anchor search would settle for other words,
                     // so it is refused the way an unplaceable one is.
@@ -7770,14 +7770,12 @@ export default function App() {
                     // the save lands, so a post the file refuses comes back
                     // as a draft. Made now when the form has not reported its
                     // text yet: a quick click can beat the form's effect.
-                    const posted = draftSession.submitComposer(draftFormKey, {
+                    return draftSession.submitComposer(draftFormKey, {
                       selection: commentSelection,
                       text,
                       prefillPristine: false,
                       failed: false,
                     });
-                    if (posted !== null) return posted;
-                    return handleAddComment(anchor, text, ctxBefore, ctxAfter, hintOffset);
                   }}
                   onSetAside={handleComposerSetAside}
                   onCancel={() => {

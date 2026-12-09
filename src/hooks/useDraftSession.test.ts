@@ -948,16 +948,37 @@ describe('useDraftSession', () => {
       });
     });
 
-    it('a submit from a form no longer current makes nothing', () => {
+    it('a submit from a form no longer current posts nothing', () => {
       const sel = makeSelection('words');
       const h = setup({ selection: sel });
-      let ok: boolean | null = false;
+      let ok = true;
       act(() => {
         ok = h.result.current.submitComposer(h.result.current.formKey + 1, report(sel, 'x'));
       });
-      expect(ok).toBeNull();
+      expect(ok).toBe(false);
       expect(h.fake.map.size).toBe(0);
       expect(h.addComment).not.toHaveBeenCalled();
+    });
+
+    it('a submit on a selection handed over without the lock giving way posts on the draft passage', () => {
+      // A context menu's Comment item can hand the form other words before
+      // the form reports them: the text was written for the draft's passage.
+      const first = makeSelection('first words');
+      const h = setup({ selection: first });
+      h.type(first, 'about the first');
+      const id = h.result.current.editingId!;
+      const rec = h.fake.map.get(id)!;
+      act(() => {
+        h.result.current.submitComposer(
+          h.result.current.formKey,
+          report(makeSelection('other words'), 'about the first'),
+        );
+      });
+      expect(h.addComment).toHaveBeenCalledTimes(1);
+      expect(h.addComment).toHaveBeenCalledWith(rec.selection, 'about the first', rec.commentId, {
+        fromCard: false,
+      });
+      expect(rec.selection.text).toBe('first words');
     });
 
     it('a card post leaves the draft open in the composer alone', () => {
