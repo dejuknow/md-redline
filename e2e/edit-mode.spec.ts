@@ -1667,6 +1667,33 @@ test('an empty line opened to type into keeps its height and goes if left empty'
   await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toBe(doc);
 });
 
+test('moving through blank lines already in the file never changes it', async ({ page }) => {
+  // A code line ending in a backslash and a loose list item ending in a line
+  // break both sit above a blank line that is the file's own, not one a key
+  // opened: the caret passing over them must leave them alone.
+  const doc =
+    '# Product Specification\n\nIntro.\n\n```sh\ndocker run \\\n\n  --rm\n```\n\n- one  \n\n- two\n\nP one.\n\nQ two.\n';
+  writeFileSync(FIXTURE, doc);
+  await openFixture(page);
+  await pencil(page).click();
+  const line = (text: string) => editor(page).locator('.cm-line', { hasText: text }).first();
+  await line('Intro.').click();
+  for (let i = 0; i < 10; i++) await page.keyboard.press('ArrowDown');
+  await line('Intro.').click();
+  await page.keyboard.press('End');
+  await page.keyboard.type('X');
+  await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toBe(doc.replace('Intro.', 'Intro.X'));
+  // Down from a line Enter opened goes on to the block below.
+  await line('P one.').click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.type('Y');
+  await expect
+    .poll(() => readFileSync(FIXTURE, 'utf-8'))
+    .toBe(doc.replace('Intro.', 'Intro.X').replace('Q two.', 'YQ two.'));
+});
+
 test('Shift+Enter breaks the line, and Enter, Delete, Home and Tab keep blocks whole', async ({
   page,
 }) => {

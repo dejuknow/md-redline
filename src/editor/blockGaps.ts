@@ -2,7 +2,7 @@ import { EditorSelection, EditorState, StateField, type Line, type Range } from 
 import { Decoration, EditorView, type Command, type DecorationSet } from '@codemirror/view';
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
 import type { SyntaxNode, Tree } from '@lezer/common';
-import { HARD_BREAK, frontmatterLines, openLine } from './richMarkdown';
+import { frontmatterLines, markOpenLine, openLine, openLineField } from './richMarkdown';
 
 /** Blocks that take a line typed right after them in (a lazy continuation). */
 export const TAKES_NEXT_LINE = new Set([
@@ -108,7 +108,11 @@ const gapClick = EditorView.domEventHandlers({
     const gap = gapAt(view.state, pos);
     if (!gap) return false;
     e.preventDefault();
-    view.dispatch({ selection: { anchor: gap.from }, userEvent: 'select.pointer' });
+    // A click in the gap around a line opened to type into stays on it.
+    const open = openLine(view.state);
+    const anchor =
+      open && open.line.from > gap.from && open.line.from <= gap.to ? open.line.from : gap.from;
+    view.dispatch({ selection: { anchor }, userEvent: 'select.pointer' });
     view.focus();
     return true;
   },
@@ -132,12 +136,18 @@ export function moveOverGap(forward: boolean) {
     const range = state.selection.main;
     if (state.selection.ranges.length > 1 || !range.empty) return false;
     const here = doc.lineAt(range.head);
-    // Only a move that leaves the line: Down on the first row of a wrapped
-    // line stays inside it.
-    const moved = view.moveVertically(range, forward);
-    if (forward ? moved.head <= here.to : moved.head >= here.from) return false;
-    const gap = forward ? gapAt(state, here.to + 1) : gapAt(state, here.from - 1);
-    if (!gap || (forward ? gap.from !== here.to : gap.to !== here.from)) return false;
+    // From a line opened to type into, the step is to the block beyond the
+    // blank line on that side, whose line the tidy then takes away.
+    const open = openLine(state);
+    let gap = open && !open.afterBreak ? gapAt(state, here.from) : null;
+    if (!gap) {
+      // Only a move that leaves the line: Down on the first row of a wrapped
+      // line stays inside it.
+      const moved = view.moveVertically(range, forward);
+      if (forward ? moved.head <= here.to : moved.head >= here.from) return false;
+      gap = forward ? gapAt(state, here.to + 1) : gapAt(state, here.from - 1);
+      if (!gap || (forward ? gap.from !== here.to : gap.to !== here.from)) return false;
+    }
     // Below the last block there is no line to go to: stay at its end.
     if (forward && gap.to === doc.length && !doc.lineAt(gap.to).text.trim()) {
       if (range.head !== gap.from)
@@ -162,8 +172,14 @@ export function moveOverGap(forward: boolean) {
     )
       return false;
     // A code block is entered on its code, not on its fence.
-    if (topBlock(tree, target.from, 1) === 'FencedCode' && /^\s*(`{3,}|~{3,})/.test(target.text)) {
-      const inner = doc.line(target.number + (forward ? 1 : -1));
+    const innerN = target.number + (forward ? 1 : -1);
+    if (
+      innerN >= 1 &&
+      innerN <= doc.lines &&
+      topBlock(tree, target.from, 1) === 'FencedCode' &&
+      /^\s*(`{3,}|~{3,})/.test(target.text)
+    ) {
+      const inner = doc.line(innerN);
       if (topBlock(tree, inner.from, 1) === 'FencedCode' && !/^\s*(`{3,}|~{3,})/.test(inner.text))
         target = inner;
     }
@@ -229,7 +245,8 @@ function closeGap(state: EditorState, gap: { from: number; to: number }) {
   const below = topBlock(tree, gap.to, 1);
   const joins = !!above && TAKES_NEXT_LINE.has(above) && !!below && JOINS_ABOVE.has(below);
   const keep = last ? 0 : Math.max(blanks - 2, joins || blanks > 1 ? 1 : 0);
-  const hard = HARD_BREAK.exec(doc.lineAt(gap.from).text)?.[0].length ?? 0;
+  // Only spaces: a backslash at the end of a paragraph is its text.
+  const hard = / {2,}$/.exec(doc.lineAt(gap.from).text)?.[0].length ?? 0;
   return { from: gap.from - hard, to: gap.to, insert: '\n'.repeat(keep + 1), last };
 }
 
@@ -278,13 +295,21 @@ function tidyChange(state: EditorState): { from: number; to: number; insert: str
   const open = openLine(state);
   if (!open) return null;
   const { line } = open;
+  const doc = state.doc;
   if (open.afterBreak) {
-    const prev = state.doc.line(line.number - 1);
-    const hard = HARD_BREAK.exec(prev.text)![0].length;
+    const prev = doc.line(line.number - 1);
+    const hard = / {2,}$/.exec(prev.text)![0].length;
     return { from: prev.to - hard, to: line.to, insert: '' };
   }
   const gap = gapAt(state, line.from);
-  if (!gap) return null;
+  if (!gap) {
+    // Opened above the first block: the blank lines before it go.
+    for (let n = 1; n < line.number; n++) if (doc.line(n).text.trim()) return null;
+    let next = line.number;
+    while (next < doc.lines && !doc.line(next).text.trim()) next++;
+    const to = doc.line(next).text.trim() ? doc.line(next).from : doc.length;
+    return to > 0 ? { from: 0, to, insert: '' } : null;
+  }
   const { from, to, insert } = closeGap(state, gap);
   return { from, to, insert };
 }
@@ -335,6 +360,13 @@ function markerEnd(tree: Tree, line: Line): number {
 
 const HEADING = /^(ATX|Setext)Heading/;
 
+/** Whether `line` is in the document's frontmatter, which is YAML, not
+ *  markdown: Enter and Tab there are a code editor's. */
+function inFrontmatter(state: EditorState, line: Line): boolean {
+  const fm = frontmatterLines(state.doc);
+  return !!fm && line.number >= fm.from && line.number <= fm.to;
+}
+
 /**
  * Enter where markdown has no room for what a word processor does:
  * - on the empty line between blocks it does nothing, since a second empty
@@ -351,6 +383,7 @@ export const enterKey: Command = (view) => {
   if (state.selection.ranges.length > 1 || !r.empty) return false;
   const doc = state.doc;
   const line = doc.lineAt(r.head);
+  if (inFrontmatter(state, line)) return false;
   if (!line.text.trim()) return !!gapAt(state, r.head);
   const tree = syntaxTree(state);
   const node = topNode(tree, line.from, 1);
@@ -365,6 +398,7 @@ export const enterKey: Command = (view) => {
     view.dispatch({
       changes: { from: line.from, insert: pre + '\n\n' },
       selection: { anchor: line.from + pre.length },
+      effects: markOpenLine.of({ afterBreak: false }),
       scrollIntoView: true,
       userEvent: 'input',
     });
@@ -376,6 +410,7 @@ export const enterKey: Command = (view) => {
     view.dispatch({
       changes: { from: line.to, insert: '\n\n' + post },
       selection: { anchor: line.to + 2 },
+      effects: markOpenLine.of({ afterBreak: false }),
       scrollIntoView: true,
       userEvent: 'input',
     });
@@ -438,6 +473,7 @@ export const tabInProse: Command = (view) => {
   const tree = syntaxTree(state);
   for (const r of state.selection.ranges) {
     for (let n = state.doc.lineAt(r.from).number; n <= state.doc.lineAt(r.to).number; n++) {
+      if (inFrontmatter(state, state.doc.line(n))) return false;
       const block = topBlock(tree, state.doc.line(n).from, 1);
       if (block && block !== 'Paragraph' && !HEADING.test(block)) return false;
     }
@@ -504,5 +540,13 @@ const foldExtraBlanks = EditorView.decorations.compute(
 /** The gap model: the field, its atomic ranges and folds, the click that
  *  lands in one, and the caret kept out of block markers. */
 export function blockGapNav() {
-  return [blockGapField, blockGapAtoms, foldExtraBlanks, gapClick, caretPlacement, tidyOnLeave];
+  return [
+    openLineField,
+    blockGapField,
+    blockGapAtoms,
+    foldExtraBlanks,
+    gapClick,
+    caretPlacement,
+    tidyOnLeave,
+  ];
 }

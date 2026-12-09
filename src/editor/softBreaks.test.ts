@@ -13,7 +13,7 @@ import {
   softBreaks,
 } from './softBreaks';
 import { blockGaps } from './blockGaps';
-import { openLine } from './richMarkdown';
+import { markOpenLine, openLine } from './richMarkdown';
 import { richContext } from './blockWidgets';
 import { commentLayer } from './comments';
 import { diffConfig } from './diffOverlay';
@@ -241,20 +241,30 @@ describe('blockGaps', () => {
 });
 
 describe('an empty line opened to type into', () => {
-  /** The document after putting the caret at `at`, then moving it to `to`. */
-  function leave(doc: string, at: number, to = 0) {
+  /** The state with the caret at `at`, on a line a key just opened. */
+  function opened(doc: string, at: number, afterBreak = false) {
+    return state(doc).update({
+      selection: { anchor: at },
+      effects: markOpenLine.of({ afterBreak }),
+    }).state;
+  }
+  /** The document after opening the line at `at`, then moving the caret to `to`. */
+  function leave(doc: string, at: number, to = 0, afterBreak = false) {
+    const s = opened(doc, at, afterBreak);
+    return s.update({ selection: { anchor: to }, userEvent: 'select' }).state.doc.toString();
+  }
+  /** The document after the caret, put on an existing blank line, leaves it. */
+  function pass(doc: string, at: number, to = 0) {
     const s = state(doc).update({ selection: { anchor: at } }).state;
     return s.update({ selection: { anchor: to }, userEvent: 'select' }).state.doc.toString();
   }
 
-  it('is drawn as a paragraph line only where Enter or Shift+Enter opens one', () => {
-    const open = (doc: string, at: number) =>
-      openLine(state(doc).update({ selection: { anchor: at } }).state)?.afterBreak ?? null;
-    expect(open('One.\n\n\n\nTwo.\n', 6)).toBe(false);
-    expect(open('One.  \n\n\nTwo.\n', 7)).toBe(true);
-    // One of two blank lines between blocks is not one Enter opened.
-    expect(open('One.\n\n\nTwo.\n', 6)).toBeNull();
-    expect(open('One.\n\n\nTwo.\n', 5)).toBeNull();
+  it('is only a line a key opened', () => {
+    expect(openLine(opened('One.\n\n\n\nTwo.\n', 6))?.afterBreak).toBe(false);
+    expect(openLine(opened('One.  \n\n\nTwo.\n', 7, true))?.afterBreak).toBe(true);
+    // The same blank lines, already in the file.
+    const s = state('One.\n\n\n\nTwo.\n').update({ selection: { anchor: 6 } }).state;
+    expect(openLine(s)).toBeNull();
   });
 
   it('closes back up when the caret leaves it empty', () => {
@@ -262,21 +272,29 @@ describe('an empty line opened to type into', () => {
     expect(leave('One.\n\n\n\nTwo.\n', 6, 13)).toBe('One.\n\nTwo.\n');
     // At the end of the document no blank line is left after the last block.
     expect(leave('One.\n\n\n', 6)).toBe('One.\n');
+    // Above the first block, the blank lines before it go.
+    expect(leave('\n\n# Title\n', 0, 5)).toBe('# Title\n');
   });
 
   it('takes the line break Shift+Enter left with it', () => {
-    expect(leave('One.  \n\n\nTwo.\n', 7)).toBe('One.\n\nTwo.\n');
-    expect(leave('- one  \n  \n- two\n', 9)).toBe('- one\n- two\n');
-    expect(leave('One.  \n', 7)).toBe('One.');
+    expect(leave('One.  \n\n\nTwo.\n', 7, 0, true)).toBe('One.\n\nTwo.\n');
+    expect(leave('- one  \n  \n- two\n', 9, 0, true)).toBe('- one\n- two\n');
+    expect(leave('One.  \n', 7, 0, true)).toBe('One.');
   });
 
-  it('leaves blank lines the caret only stands on alone', () => {
-    expect(leave('One.\n\n\nTwo.\n', 6)).toBe('One.\n\n\nTwo.\n');
+  it('never touches blank lines that were already in the file', () => {
+    const code = '```sh\ndocker run \\\n\n  --rm\n```\n';
+    expect(pass(code, code.indexOf('\n\n') + 1)).toBe(code);
+    expect(pass('- one  \n\n- two\n', 8)).toBe('- one  \n\n- two\n');
+    expect(pass('One.\n\n\n\nTwo.\n', 6)).toBe('One.\n\n\n\nTwo.\n');
+  });
+
+  it('keeps a backslash ending the paragraph above, which is its text', () => {
+    expect(leave('C:\\temp\\\n\n\n\nNext.\n', 10)).toBe('C:\\temp\\\n\nNext.\n');
   });
 
   it('stays when the move also edits it', () => {
-    const s = state('One.\n\n\n\nTwo.\n').update({ selection: { anchor: 6 } }).state;
-    const tr = s.update({
+    const tr = opened('One.\n\n\n\nTwo.\n', 6).update({
       changes: { from: 6, insert: 'a' },
       selection: { anchor: 7 },
       userEvent: 'select',

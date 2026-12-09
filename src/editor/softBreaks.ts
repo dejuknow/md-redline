@@ -21,7 +21,7 @@ import { insertNewlineAndIndent } from '@codemirror/commands';
 import type { SyntaxNode, Tree } from '@lezer/common';
 import { richContext } from './blockWidgets';
 import { diffConfig, diffRows } from './diffOverlay';
-import { HARD_BREAK, frontmatterLines } from './richMarkdown';
+import { HARD_BREAK, frontmatterLines, markOpenLine } from './richMarkdown';
 import {
   TAKES_NEXT_LINE,
   blockGapNav,
@@ -333,6 +333,7 @@ export const insertParagraphBreak: Command = (view) => {
   view.dispatch({
     changes,
     selection: state.selection,
+    effects: markOpenLine.of({ afterBreak: false }),
     filter: false,
     scrollIntoView: true,
     userEvent: 'input',
@@ -454,14 +455,32 @@ export const insertLineBreak: Command = (view) => {
   const line = state.doc.lineAt(sel.from);
   if (state.doc.lineAt(sel.to).number !== line.number) return false;
   const prefix = /^[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)?/.exec(line.text)![0];
+  const cont = prefix.replace(/[-*+]|\d{1,9}[.)]|\[[ xX]\]/g, (m) => ' '.repeat(m.length));
+  // At a join (a hard-wrapped line drawn as one), the join itself becomes
+  // the line break: a break added beside it would leave an empty line there,
+  // which ends the paragraph.
+  const join = sel.empty ? joinAt(state, sel.head) : null;
+  if (join) {
+    const lead = state.doc.lineAt(join.from);
+    const trail = /[ \t]*$/.exec(state.sliceDoc(lead.from, join.from))![0].length;
+    const text = state.sliceDoc(join.from, join.to).replace(/^\n/, '');
+    const insert = '  \n' + (text.trim() ? text : cont);
+    view.dispatch({
+      changes: { from: join.from - trail, to: join.to, insert },
+      selection: { anchor: join.from - trail + insert.length },
+      scrollIntoView: true,
+      userEvent: 'input',
+    });
+    return true;
+  }
   const before = state.sliceDoc(line.from + prefix.length, sel.from);
   if (!before.trim()) return false;
-  const cont = prefix.replace(/[-*+]|\d{1,9}[.)]|\[[ xX]\]/g, (m) => ' '.repeat(m.length));
   const from = sel.from - (/[ \t]*$/.exec(before)?.[0].length ?? 0);
   const insert = '  \n' + cont;
   view.dispatch({
     changes: { from, to: sel.to, insert },
     selection: { anchor: from + insert.length },
+    effects: markOpenLine.of({ afterBreak: true }),
     scrollIntoView: true,
     userEvent: 'input',
   });

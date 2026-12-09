@@ -4,6 +4,8 @@ import {
   type Line,
   Prec,
   type Range,
+  StateEffect,
+  StateField,
   type Text,
 } from '@codemirror/state';
 import {
@@ -192,25 +194,51 @@ export function frontmatterLines(doc: Text): { from: number; to: number } | null
 /** A line ending in a hard line break (two spaces, or a backslash). */
 export const HARD_BREAK = / {2,}$|\\$/;
 
+/** Marks the line the caret lands on as one a key just opened to type into
+ *  (Enter, Shift+Enter); `afterBreak` when Shift+Enter made it. */
+export const markOpenLine = StateEffect.define<{ afterBreak: boolean }>();
+
 /**
- * The empty line the caret was just put on to type into: the one Enter opens
- * between blocks (blank lines on both sides of it, or the end of the
- * document below), or the one Shift+Enter opens under a line ending in a
- * line break. It is drawn as the line it becomes once typed in, so the first
- * keystroke moves nothing below it, and it is tidied away if left empty
- * (blockGaps.ts). `afterBreak` tells the two apart.
+ * The line a key opened to type into, by its start, for as long as the caret
+ * stays on it. Recorded rather than read off the blank lines around the
+ * caret, so a blank line that was already in the file (in a code block, a
+ * loose list, under a line ending in a backslash) is never taken for one and
+ * tidied away.
+ */
+export const openLineField = StateField.define<{ from: number; afterBreak: boolean } | null>({
+  create: () => null,
+  update(value, tr) {
+    const head = tr.state.selection.main.head;
+    for (const e of tr.effects)
+      if (e.is(markOpenLine))
+        return { from: tr.state.doc.lineAt(head).from, afterBreak: e.value.afterBreak };
+    if (!value) return null;
+    const from = tr.changes.mapPos(value.from, -1);
+    if (tr.state.selection.ranges.length > 1 || tr.state.doc.lineAt(head).from !== from)
+      return null;
+    return from === value.from ? value : { ...value, from };
+  },
+});
+
+/**
+ * The empty line the caret was just put on to type into (openLineField),
+ * while it is still empty and the caret on it. It is drawn as the line it
+ * becomes once typed in, so the first keystroke moves nothing below it, and
+ * it is tidied away if left empty (blockGaps.ts).
  */
 export function openLine(state: EditorState): { line: Line; afterBreak: boolean } | null {
+  const mark = state.field(openLineField, false);
+  if (!mark) return null;
   const sel = state.selection;
   if (sel.ranges.length > 1 || !sel.main.empty) return null;
   const { doc } = state;
   const line = doc.lineAt(sel.main.head);
-  if (line.text.trim() || line.number === 1) return null;
-  const prev = doc.line(line.number - 1);
-  if (prev.text.trim() && HARD_BREAK.test(prev.text)) return { line, afterBreak: true };
-  const next = line.number < doc.lines ? doc.line(line.number + 1) : null;
-  if (!prev.text.trim() && (!next || !next.text.trim())) return { line, afterBreak: false };
-  return null;
+  if (line.from !== mark.from || line.text.trim()) return null;
+  if (mark.afterBreak) {
+    const prev = line.number > 1 ? doc.line(line.number - 1) : null;
+    if (!prev || !prev.text.trim() || !/ {2,}$/.test(prev.text)) return null;
+  }
+  return { line, afterBreak: mark.afterBreak };
 }
 
 function lineClass(cls: string) {
@@ -410,7 +438,8 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
             // the text, as in the rendered view, whatever its source indent.
             const firstLine = state.doc.lineAt(n.from).number;
             for (let c = node.firstChild; c; c = c.nextSibling) {
-              if (c.name !== 'Paragraph') continue;
+              // A task item's text is a Task node, not a Paragraph.
+              if (c.name !== 'Paragraph' && c.name !== 'Task') continue;
               for (
                 let ln = Math.max(firstLine + 1, state.doc.lineAt(c.from).number);
                 ln <= state.doc.lineAt(c.to).number;
@@ -530,7 +559,8 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
   const open = openLine(state);
   let openText = 0;
   if (open && !inReplaced(open.line.from)) {
-    const above = lineDecos.get(state.doc.line(open.line.number - 1).from) ?? [];
+    const above =
+      open.line.number > 1 ? (lineDecos.get(state.doc.line(open.line.number - 1).from) ?? []) : [];
     const inItem = above.includes('cm-md-li') || above.includes('cm-md-li-cont');
     if (open.afterBreak && inItem) {
       addLineClass(open.line.from, 'cm-md-li-cont');

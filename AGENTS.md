@@ -4023,16 +4023,24 @@ markdown the reading view cannot show (`enterKey`, `joinAcrossGap`,
   as in the rendered view.
 - More than one blank line in a gap draws as one, as the reading view
   closes them up (`foldExtraBlanks`), except in the gap the caret is in.
-- The empty line Enter or Shift+Enter puts the caret on (`openLine` in
-  richMarkdown.ts: blank lines on both sides, or a line break above) is
+- The empty line Enter or Shift+Enter puts the caret on is recorded when
+  the key makes it (`markOpenLine` / `openLineField` in richMarkdown.ts,
+  read through `openLine`), never guessed from the blank lines around the
+  caret, so a blank line already in the file (in a code block, a loose
+  list, under a line ending in a backslash) is never taken for one. It is
   drawn as the line it becomes once typed in, a paragraph line or a list
   item's next line, so the first keystroke moves nothing below it. Left
-  empty, it is tidied away by the same rule as `deleteEmptyLine` (its line
-  break too): when the caret moves off it (`tidyOnLeave`, a transaction
-  filter on `select` moves that do not edit it), when the editor loses
-  focus to something else on the page, and when edit mode ends
-  (`tidyOpenLine`, from LiveEditor.tsx). Switching to another window does
-  not tidy it.
+  empty, it is tidied away by the same rule as `deleteEmptyLine` (with
+  Shift+Enter's two spaces; a trailing backslash is text and stays): when
+  the caret moves off it (`tidyOnLeave`, a transaction filter on `select`
+  moves that do not edit it), when the editor loses focus to something
+  else on the page, and when edit mode ends (`tidyOpenLine`, from
+  LiveEditor.tsx). Switching to another window does not tidy it. Up and
+  Down from it step to the block beyond, a click in its gap stays on it,
+  and one opened above the first block takes the blank lines before that
+  block with it.
+- Shift+Enter at a join (a hard-wrapped line drawn as one) turns the join
+  itself into the line break.
 
 The caret can still sit on a
 blank line Enter just made, or one a range move crosses: typing there
