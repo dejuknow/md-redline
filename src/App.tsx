@@ -350,14 +350,13 @@ const newTabShortcut = desktopApp ? `${modKey}+T` : undefined;
 const closeTabShortcut = desktopApp ? `${modKey}+W` : undefined;
 const reopenTabShortcut = desktopApp ? `${modKey}+Shift+T` : undefined;
 
-/**
- * What an unsent draft's selection reads against: the file's markdown without
- * comments, and the page rendered from it. Render settings (HTML comments
- * shown or hidden) change the page's text, which a selection's offset and
- * context were read from, without changing the markdown.
- */
 /** What the toast says when a newer version of the file took the place of the reader's comment work. */
-function commentYieldMessage({ newIds, otherChanges }: CommentLoss): string {
+function commentYieldMessage({ newIds, otherChanges }: CommentLoss, fileName?: string): string {
+  const body = yieldBody({ newIds, otherChanges });
+  return fileName ? `${fileName}: ${body}` : body;
+}
+
+function yieldBody({ newIds, otherChanges }: CommentLoss): string {
   const n = newIds.length;
   if (n > 0 && otherChanges > 0) {
     return `The file changed on disk before your changes saved. Your new ${n === 1 ? 'comment is' : 'comments are'} back as ${n === 1 ? 'a draft' : 'drafts'}. Make the rest again.`;
@@ -373,6 +372,12 @@ function commentYieldMessage({ newIds, otherChanges }: CommentLoss): string {
   return 'The file changed on disk. Showing the new version.';
 }
 
+/**
+ * What an unsent draft's selection reads against: the file's markdown without
+ * comments, and the page rendered from it. Render settings (HTML comments
+ * shown or hidden) change the page's text, which a selection's offset and
+ * context were read from, without changing the markdown.
+ */
 function draftDocKey(cleanMarkdown: string, html: string) {
   return `${cleanMarkdown}\u0000${html}`;
 }
@@ -4722,6 +4727,7 @@ export default function App() {
     if (heldCommentWork(path)) queueMicrotask(() => void yieldCommentsToDiskRef.current(path));
   };
   const yieldingRef = useRef(new Set<string>());
+  const heldCommentWorkRef = useRef<(path: string) => object | null>(() => null);
   const yieldCommentsToDiskRef = useRef<(path: string) => Promise<void>>(async () => {});
   yieldCommentsToDiskRef.current = async (path) => {
     if (yieldingRef.current.has(path)) return;
@@ -4732,7 +4738,15 @@ export default function App() {
       for (let tries = 0; tries < 3; tries++) {
         const work = heldCommentWork(path);
         if (!work) return;
-        const loss = commentLoss(work.base, work.local, work.disk);
+        const found = commentLoss(work.base, work.local, work.disk);
+        // Only a comment posted from the comment box has a draft that outlives
+        // its refused save; one put back by an undo, say, has none.
+        const drafted = new Set(draftStore.draftsFor(path).map((d) => d.commentId));
+        const newIds = found.newIds.filter((id) => drafted.has(id));
+        const loss = {
+          newIds,
+          otherChanges: found.otherChanges + found.newIds.length - newIds.length,
+        };
         reanchorRef.current =
           path === activeFilePathRef.current && loss.newIds.length > 0
             ? {
@@ -4744,7 +4758,8 @@ export default function App() {
             : null;
         const result = await takeDisk(path, work.key);
         if (result === 'installed') {
-          showToast(commentYieldMessage(loss), 'info');
+          const name = path === activeFilePathRef.current ? undefined : path.split(/[\\/]/).pop();
+          showToast(commentYieldMessage(loss, name), 'info');
           return;
         }
         reanchorRef.current = null;
@@ -4752,21 +4767,35 @@ export default function App() {
           showToast("Couldn't read the file on disk. Use the file on disk to try again.", 'error');
           return;
         }
-        if (result !== 'held' && result !== 'stale-choice') return;
+        // A newer version or more of the reader's edits came in meanwhile:
+        // taken the same way while all the reader changed is still comments.
       }
     } finally {
       yieldingRef.current.delete(path);
     }
   };
+  heldCommentWorkRef.current = heldCommentWork;
   /** The held version and the reader's text, when all they changed is comment work. */
   function heldCommentWork(path: string) {
     const held = fileSync.heldOf(path);
     if (!held || isGone(held)) return null;
     const base = fileSync.baseTextOf(path);
     const local = fileSync.textOf(path);
-    if (base === undefined || local === undefined || !isCommentOnlyChange(base, local)) return null;
+    if (base === undefined || local === undefined) return null;
+    if (base !== local && !isCommentOnlyChange(base, local)) return null;
     return { key: heldKey(held), base, local, disk: held.content };
   }
+  // Also from here, not only the hold: a hold that came while the tab was
+  // loading, or edits taken back to the base since, leave nothing to keep.
+  const activeHeldKey = activeHeld ? heldKey(activeHeld) : null;
+  const yieldIfCommentWorkRef = useRef(() => {});
+  yieldIfCommentWorkRef.current = () => {
+    const path = activeFilePathRef.current;
+    if (path && heldCommentWork(path)) void yieldCommentsToDiskRef.current(path);
+  };
+  useEffect(() => {
+    if (activeHeldKey) yieldIfCommentWorkRef.current();
+  }, [activeFilePath, activeHeldKey, rawMarkdown]);
 
   // A watcher frame: a version of the file for the store to place.
   const onWatchedChange = useCallback(
@@ -4816,6 +4845,10 @@ export default function App() {
   const takeDiskOverEdits = useCallback(async () => {
     const path = activeFilePathRef.current;
     if (!path || !shownHeldKey) return;
+    if (heldCommentWorkRef.current(path)) {
+      void yieldCommentsToDiskRef.current(path);
+      return;
+    }
     const result = await takeDisk(path, shownHeldKey);
     if (result === 'read-failed') {
       showToast("Couldn't read the file on disk. Your edits are kept.", 'error');

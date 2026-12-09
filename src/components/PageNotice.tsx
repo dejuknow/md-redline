@@ -20,7 +20,7 @@ const CONFLICT_COPY: Record<EditConflictKind, { line: string; title: string }> =
   read: {
     line: 'Changed on disk before your comment saved',
     title:
-      'The file changed on disk before your comment saved. Use the file on disk to get your comment back as a draft.',
+      'The file changed on disk before your comment saved. Use the file on disk to take the new version; a new comment comes back as a draft.',
   },
   gone: {
     line: 'Deleted on disk while you were editing',
