@@ -242,11 +242,14 @@ async function renameIntoPlace(tmpPath, path, content, beforeRename) {
  * @returns {Promise<boolean>}
  */
 async function landed(tmpPath, path, content) {
-  const tmpGone = await stat(tmpPath).then(
+  // Retried like every other call here: a bounced probe read as "not landed"
+  // would send the write's own bytes to the caller's check after all.
+  const tmpGone = await retryTransient(() => stat(tmpPath)).then(
     () => false,
     (err) => errorCode(err) === 'ENOENT',
   );
-  return tmpGone && (await readFile(path, 'utf-8').catch(() => null)) === content;
+  if (!tmpGone) return false;
+  return (await retryTransient(() => readFile(path, 'utf-8')).catch(() => null)) === content;
 }
 
 /**

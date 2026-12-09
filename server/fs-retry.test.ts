@@ -39,6 +39,8 @@ const fault = vi.hoisted(() => ({
   write: { failuresLeft: 0, code: 'ENOSPC' },
   close: { failuresLeft: 0, code: 'EIO' },
   stat: { failuresLeft: 0, code: 'EBUSY', attempts: 0 },
+  /** Faults a read of the destination (not the temp file). */
+  read: { failuresLeft: 0, code: 'EBUSY' },
 }));
 
 function faultError(code: string, detail: string): NodeJS.ErrnoException {
@@ -62,6 +64,14 @@ vi.mock('fs/promises', async (importOriginal) => {
         throw faultError(fault.rename.code, `rename '${from}'`);
       }
       return actual.rename(from, to);
+    },
+    readFile: async (...args: Parameters<typeof actual.readFile>) => {
+      const path = String(args[0]);
+      if (fault.read.failuresLeft > 0 && !path.endsWith('.tmp')) {
+        fault.read.failuresLeft -= 1;
+        throw faultError(fault.read.code, `read '${path}'`);
+      }
+      return actual.readFile(...args);
     },
     stat: async (path: string) => {
       if (fault.stat.failuresLeft > 0 && !path.endsWith('.tmp')) {
@@ -137,6 +147,7 @@ beforeEach(async () => {
   fault.write = { failuresLeft: 0, code: 'ENOSPC' };
   fault.close = { failuresLeft: 0, code: 'EIO' };
   fault.stat = { failuresLeft: 0, code: 'EBUSY', attempts: 0 };
+  fault.read = { failuresLeft: 0, code: 'EBUSY' };
   for (const entry of await readdir(testDir).catch(() => [] as string[])) {
     await rm(join(testDir, entry), { force: true }).catch(() => {});
   }
@@ -351,6 +362,22 @@ describe('atomicWriteFile', () => {
       beforeRename: async () => {
         checks++;
         if ((await readFile(docPath, 'utf-8')) !== 'old\n') throw new Error('changed');
+      },
+    });
+    expect(await readFile(docPath, 'utf-8')).toBe('new\n');
+    expect(checks).toBe(1);
+  });
+
+  it('sees its landed write through a bounced read of the destination', async () => {
+    await writeFile(docPath, 'old\n');
+    fault.rename.failuresLeft = 1;
+    fault.rename.commitAnyway = true;
+    let checks = 0;
+    await atomicWriteFile(docPath, 'new\n', {
+      beforeRename: async () => {
+        checks++;
+        // The bounce is armed after the first check, for the landed probe.
+        if (checks === 1) fault.read.failuresLeft = 1;
       },
     });
     expect(await readFile(docPath, 'utf-8')).toBe('new\n');
