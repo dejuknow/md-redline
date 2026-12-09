@@ -5,7 +5,9 @@ import { join } from 'path';
 import {
   deleteDraft,
   draftsFilePath,
+  dropDrafts,
   listDrafts,
+  moveDrafts,
   parseStoredDraft,
   upsertDraft,
   TOMBSTONE_TTL_MS,
@@ -161,5 +163,37 @@ describe('comment draft store', () => {
     expect(parseStoredDraft({ ...draft(), rev: 'x' })).toBeNull();
     expect(parseStoredDraft({ ...draft(), selection: null })).toBeNull();
     expect(parseStoredDraft(null)).toBeNull();
+  });
+});
+
+describe('drafts following a file', () => {
+  async function seed() {
+    await upsertDraft(home, draft({ id: 'draft:1', text: 'one' }));
+    await upsertDraft(home, draft({ id: 'draft:2', text: 'two', rev: 4 }));
+    await upsertDraft(home, draft({ id: 'draft:3', file: '/docs/b.md', text: 'other' }));
+  }
+
+  it('moveDrafts re-points every draft of a file and keeps ids and text', async () => {
+    await seed();
+    expect(await moveDrafts(home, '/docs/a.md', '/docs/c.md')).toBe(2);
+    const moved = await listDrafts(home, ['/docs/c.md']);
+    expect(moved.map((d) => [d.id, d.file, d.text, d.rev]).sort()).toEqual([
+      ['draft:1', '/docs/c.md', 'one', 1],
+      ['draft:2', '/docs/c.md', 'two', 4],
+    ]);
+    expect(await listDrafts(home, ['/docs/a.md'])).toEqual([]);
+    expect((await listDrafts(home, ['/docs/b.md'])).map((d) => d.text)).toEqual(['other']);
+  });
+
+  it('moveDrafts with nothing to move returns 0', async () => {
+    await seed();
+    expect(await moveDrafts(home, '/docs/none.md', '/docs/c.md')).toBe(0);
+  });
+
+  it('dropDrafts removes every draft of a file and leaves the rest', async () => {
+    await seed();
+    expect(await dropDrafts(home, '/docs/a.md')).toBe(2);
+    expect(await listDrafts(home, ['/docs/a.md'])).toEqual([]);
+    expect((await listDrafts(home, ['/docs/b.md'])).map((d) => d.id)).toEqual(['draft:3']);
   });
 });

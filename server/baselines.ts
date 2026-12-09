@@ -92,6 +92,27 @@ export class BaselineStore {
     return toMeta(entry);
   }
 
+  /**
+   * Re-key the copy for `from` to `to` after a rename, keeping its capture
+   * time, agent and content. A copy already at `to` is replaced. No-op when
+   * `from` has no live copy.
+   */
+  move(from: string, to: string): void {
+    this.expire();
+    const entry = this.entries.get(from);
+    if (!entry || from === to) return;
+    this.entries.delete(from);
+    this.listener?.removed(from);
+    const moved: Baseline = { ...entry, path: to };
+    this.entries.set(to, moved);
+    this.listener?.stored(moved);
+  }
+
+  /** Drop the copy for `path`, for a file moved to the Trash. No-op when absent. */
+  delete(path: string): void {
+    if (this.entries.has(path)) this.drop(path);
+  }
+
   /** The full record for `path`, or null when absent or expired. */
   get(path: string): Baseline | null {
     this.expire();

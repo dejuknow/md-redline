@@ -162,3 +162,65 @@ describe('BaselineStore listener and restore (#138)', () => {
     expect(events.filter((e) => e.startsWith('restored'))).toHaveLength(MAX_BASELINES + 2);
   });
 });
+
+describe('BaselineStore move and delete', () => {
+  function recording() {
+    const events: string[] = [];
+    return {
+      events,
+      listener: {
+        restored: (e: { path: string }) => events.push(`restored ${e.path}`),
+        stored: (e: { path: string }) => events.push(`stored ${e.path}`),
+        removed: (p: string) => events.push(`removed ${p}`),
+      },
+    };
+  }
+
+  it('move re-keys the copy, keeps capture details, and tells the listener', () => {
+    const { store, tick } = makeStore();
+    const { events, listener } = recording();
+    store.set({ path: '/a.md', content: 'hello', agentName: 'Claude' });
+    store.setListener(listener);
+    tick(5_000);
+    store.move('/a.md', '/b.md');
+    expect(store.get('/a.md')).toBeNull();
+    expect(store.get('/b.md')).toEqual({
+      path: '/b.md',
+      content: 'hello',
+      capturedAt: 1_000_000,
+      agentName: 'Claude',
+      bytes: 5,
+    });
+    expect(events).toEqual(['removed /a.md', 'stored /b.md']);
+  });
+
+  it('move replaces a copy already at the destination', () => {
+    const { store } = makeStore();
+    store.set({ path: '/a.md', content: 'mine' });
+    store.set({ path: '/b.md', content: 'theirs' });
+    store.move('/a.md', '/b.md');
+    expect(store.get('/b.md')?.content).toBe('mine');
+    expect(store.list()).toHaveLength(1);
+  });
+
+  it('move of an absent path does nothing', () => {
+    const { store } = makeStore();
+    const { events, listener } = recording();
+    store.setListener(listener);
+    store.move('/a.md', '/b.md');
+    expect(events).toEqual([]);
+    expect(store.get('/b.md')).toBeNull();
+  });
+
+  it('delete drops the copy and tells the listener, and is a no-op when absent', () => {
+    const { store } = makeStore();
+    const { events, listener } = recording();
+    store.set({ path: '/a.md', content: 'x' });
+    store.setListener(listener);
+    store.delete('/missing.md');
+    expect(events).toEqual([]);
+    store.delete('/a.md');
+    expect(store.get('/a.md')).toBeNull();
+    expect(events).toEqual(['removed /a.md']);
+  });
+});
