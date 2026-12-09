@@ -2206,6 +2206,15 @@ body {
 .mdr-live-editor .cm-md-li-nest-in,
 .mdr-live-editor .cm-md-li-after-nest { padding-top: 0.75em; }
 .mdr-live-editor .cm-md-li .cm-md-bullet { text-indent: 0; }
+/* A list item's own text on a line after its first (a Shift+Enter break)
+   sits under the item's text: the item's 2em plus 2em per nesting level. */
+.mdr-live-editor .cm-md-li-cont { padding-left: 2em; line-height: 1.75; }
+.mdr-live-editor .cm-md-li-cont.cm-md-indent-1 { padding-left: 4em; }
+.mdr-live-editor .cm-md-li-cont.cm-md-indent-2 { padding-left: 6em; }
+.mdr-live-editor .cm-md-li-cont.cm-md-indent-3 { padding-left: 8em; }
+.mdr-live-editor .cm-md-li-cont.cm-md-indent-4 { padding-left: 10em; }
+.mdr-live-editor .cm-md-li-cont.cm-md-indent-5 { padding-left: 12em; }
+.mdr-live-editor .cm-md-li-cont.cm-md-indent-6 { padding-left: 14em; }
 /* A heading as a list item's text: the list's indent and marker stay in
    prose ems, the line keeps the heading's own line height. */
 .mdr-live-editor .cm-line.cm-md-li:is(.cm-md-h1, .cm-md-h2, .cm-md-h3, .cm-md-h4, .cm-md-h5, .cm-md-h6) {

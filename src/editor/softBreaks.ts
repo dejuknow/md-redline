@@ -22,7 +22,16 @@ import type { SyntaxNode, Tree } from '@lezer/common';
 import { richContext } from './blockWidgets';
 import { diffConfig, diffRows } from './diffOverlay';
 import { frontmatterLines } from './richMarkdown';
-import { TAKES_NEXT_LINE, blockGapNav, deleteEmptyLine, moveOverGap, topBlock } from './blockGaps';
+import {
+  TAKES_NEXT_LINE,
+  blockGapNav,
+  deleteEmptyLine,
+  enterKey,
+  joinAcrossGap,
+  moveOverGap,
+  tabInProse,
+  topBlock,
+} from './blockGaps';
 
 /**
  * Soft line breaks, drawn the way the reading view draws them.
@@ -409,8 +418,13 @@ const separateTyping = EditorState.transactionFilter.of((tr) => {
   if (topBlock(tree, line.from, 1) !== null) return tr;
   const prev = doc.line(line.number - 1);
   const next = line.number < doc.lines ? doc.line(line.number + 1) : null;
+  // After a line break (Shift+Enter) the line is meant to continue the block.
   const before =
-    prev.text.trim() !== '' && TAKES_NEXT_LINE.has(topBlock(tree, prev.to, -1) ?? '') ? '\n' : '';
+    prev.text.trim() !== '' &&
+    !HARD_BREAK.test(prev.text) &&
+    TAKES_NEXT_LINE.has(topBlock(tree, prev.to, -1) ?? '')
+      ? '\n'
+      : '';
   const after =
     next && next.text.trim() !== '' && topBlock(tree, next.from, 1) === 'Paragraph' ? '\n' : '';
   if (!before && !after) return tr;
@@ -422,6 +436,41 @@ const separateTyping = EditorState.transactionFilter.of((tr) => {
   };
 });
 
+/** A line that ends in a hard line break: two spaces or a backslash. */
+const HARD_BREAK = / {2,}$|\\$/;
+
+/**
+ * Shift+Enter in a paragraph, list item or quote breaks the line without
+ * starting a new paragraph, the way it does in a word processor: two spaces
+ * and a newline (markdown's hard line break, which the reading view draws as
+ * a line break), then the prefix that keeps the next line in the block (the
+ * quote marks, or a list item's indent). A plain newline there would be a
+ * soft break, drawn as a space. With Keep line breaks on, a plain newline
+ * already breaks the line, so the default stands. At a paragraph's start, in
+ * a heading or in code it is Enter.
+ */
+export const insertLineBreak: Command = (view) => {
+  const { state } = view;
+  if (state.facet(richContext).keepLineBreaks) return false;
+  const sel = state.selection.main;
+  if (state.selection.ranges.length > 1 || !inParagraph(state, sel.from)) return false;
+  const line = state.doc.lineAt(sel.from);
+  if (state.doc.lineAt(sel.to).number !== line.number) return false;
+  const prefix = /^[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)?/.exec(line.text)![0];
+  const before = state.sliceDoc(line.from + prefix.length, sel.from);
+  if (!before.trim()) return false;
+  const cont = prefix.replace(/[-*+]|\d{1,9}[.)]|\[[ xX]\]/g, (m) => ' '.repeat(m.length));
+  const from = sel.from - (/[ \t]*$/.exec(before)?.[0].length ?? 0);
+  const insert = '  \n' + cont;
+  view.dispatch({
+    changes: { from, to: sel.to, insert },
+    selection: { anchor: from + insert.length },
+    scrollIntoView: true,
+    userEvent: 'input',
+  });
+  return true;
+};
+
 export function softBreaks(): Extension {
   return [
     softBreakField,
@@ -429,11 +478,18 @@ export function softBreaks(): Extension {
     separateTyping,
     Prec.highest(
       keymap.of([
+        { key: 'Enter', run: enterKey },
         { key: 'Enter', run: insertParagraphBreak },
+        { key: 'Shift-Enter', run: insertLineBreak },
+        { key: 'Shift-Enter', run: enterKey },
+        { key: 'Shift-Enter', run: insertParagraphBreak },
         { key: 'ArrowDown', run: moveOverGap(true) },
         { key: 'ArrowUp', run: moveOverGap(false) },
         { key: 'Backspace', run: deleteEmptyLine(false) },
+        { key: 'Backspace', run: joinAcrossGap(false) },
         { key: 'Delete', run: deleteEmptyLine(true) },
+        { key: 'Delete', run: joinAcrossGap(true) },
+        { key: 'Tab', run: tabInProse },
       ]),
     ),
   ];

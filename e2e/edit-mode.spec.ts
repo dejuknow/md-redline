@@ -130,13 +130,18 @@ test('the diff overlay draws on the editor lines and follows the typing', async 
   await page.keyboard.press('End');
   await page.keyboard.press('Enter');
   await page.keyboard.type('New line');
-  await expect(editor(page).locator('.cm-diff-added')).toHaveCount(1);
+  // Enter after a heading opens the line with a blank line before it, as
+  // after a paragraph: two added rows.
+  await expect(editor(page).locator('.cm-diff-added')).toHaveCount(2);
   const gone = editor(page).locator('.cm-line', { hasText: 'Clicking the link authenticates' });
   await page.locator('button[title="Document outline"]').click();
   await page.locator('[data-toc-panel] button[title="US-003: Magic Link Authentication"]').click();
   await gone.click();
+  // As in a word processor: the item's text goes, then its bullet, then the
+  // emptied line joins the item above.
   await page.keyboard.press('Home');
   await page.keyboard.press('Shift+End');
+  await page.keyboard.press('Backspace');
   await page.keyboard.press('Backspace');
   await page.keyboard.press('Backspace');
   await expect(editor(page).locator('.cm-diff-removed')).toContainText(
@@ -632,12 +637,16 @@ test('Backspace next to a marker leaves the marker intact', async ({ page }) => 
   await page.locator('[data-toc-panel] button[title="US-003: Magic Link Authentication"]').click();
   const line = editor(page).locator('.cm-line', { hasText: 'Each link can only be used once' });
   await line.click();
+  // Home is the start of the item's text; Left from there is the spot right
+  // after the marker, on the line above.
   await page.keyboard.press('Home');
+  await page.keyboard.press('ArrowLeft');
   await page.keyboard.press('Backspace');
   await page.keyboard.press('Backspace');
   // The change filter refuses the Backspaces (they only nibble the marker's
   // edge). A keystroke that does land forces a save, so the file on disk
   // can be checked after it rather than before anything happened.
+  await line.click();
   await page.keyboard.press('End');
   await page.keyboard.type(' (kept)');
   await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toContain('used once (kept)');
@@ -1615,6 +1624,90 @@ test('the space between blocks is not a place to type', async ({ page }) => {
         .replace('More', 'YMore')
         .replace('paragraph.\n', 'paragraph.Z\n'),
     );
+});
+
+test('Shift+Enter breaks the line, and Enter, Delete, Home and Tab keep blocks whole', async ({
+  page,
+}) => {
+  const doc =
+    '# Product Specification\n\nFirst paragraph.\n\n## Section\n\nSecond paragraph.\n\n- one\n- two\n';
+  const line = (text: string | RegExp) =>
+    editor(page).locator('.cm-line', { hasText: text }).first();
+  const file = () => readFileSync(FIXTURE, 'utf-8');
+  const fresh = async () => {
+    writeFileSync(FIXTURE, doc);
+    await openFixture(page);
+    if ((await pencil(page).textContent()) !== 'Done') await pencil(page).click();
+    await expect(editor(page)).toBeVisible();
+  };
+  await fresh();
+  // Shift+Enter: a line break in the paragraph, the next line straight under.
+  await line('First paragraph.').click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Shift+Enter');
+  await page.keyboard.type('Next line');
+  await expect.poll(file).toBe(doc.replace('First paragraph.', 'First paragraph.  \nNext line'));
+  const a = (await line('First paragraph.').boundingBox())!;
+  const b = (await line('Next line').boundingBox())!;
+  expect(b.y - a.y).toBeLessThan(a.height * 1.5);
+  // In a list item it stays in the item, its text under the item's text.
+  await line(/^two$/).click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Shift+Enter');
+  await page.keyboard.type('more');
+  await expect.poll(file).toContain('- two  \n  more\n');
+  // Where each line's text starts on screen.
+  const textX = (text: string) =>
+    page.evaluate((t) => {
+      const walker = document.createTreeWalker(
+        document.querySelector('.cm-content')!,
+        NodeFilter.SHOW_TEXT,
+      );
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+        const i = n.textContent!.indexOf(t);
+        if (i < 0) continue;
+        const r = document.createRange();
+        r.setStart(n, i);
+        r.setEnd(n, i + 1);
+        return r.getBoundingClientRect().x;
+      }
+      return null;
+    }, text);
+  expect(Math.abs((await textX('more'))! - (await textX('two'))!)).toBeLessThan(1);
+
+  await fresh();
+  // Enter at a heading's start opens a line above it, the heading intact.
+  await line('Section').click();
+  await page.keyboard.press('Home');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('Above');
+  await expect.poll(file).toBe(doc.replace('## Section', 'Above\n\n## Section'));
+
+  await fresh();
+  // Delete at a paragraph's end takes the heading's text, not its `##`.
+  await line('First paragraph.').click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Delete');
+  await expect
+    .poll(file)
+    .toBe(doc.replace('First paragraph.\n\n## Section', 'First paragraph.Section'));
+
+  await fresh();
+  // Home in a list item is the start of its text, never before the `- `.
+  await line(/^two$/).click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Home');
+  await page.keyboard.type('X');
+  await expect.poll(file).toBe(doc.replace('- two', '- Xtwo'));
+  // Tab in a paragraph adds no indent (four spaces would make it code).
+  await line('Second paragraph.').click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Tab');
+  await page.keyboard.type('Y');
+  await expect
+    .poll(file)
+    .toBe(doc.replace('- two', '- Xtwo').replace('Second paragraph.', 'Second paragraph.Y'));
 });
 
 test('a paragraph wrapped in the file flows the same in both views', async ({ page }) => {

@@ -381,6 +381,28 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
               decos.push(deco);
               atomic.push(deco);
             }
+            // The item's own text on lines after its first (a line broken
+            // with Shift+Enter; a soft-wrapped line is joined) lines up under
+            // the text, as in the rendered view, whatever its source indent.
+            const firstLine = state.doc.lineAt(n.from).number;
+            for (let c = node.firstChild; c; c = c.nextSibling) {
+              if (c.name !== 'Paragraph') continue;
+              for (
+                let ln = Math.max(firstLine + 1, state.doc.lineAt(c.from).number);
+                ln <= state.doc.lineAt(c.to).number;
+                ln++
+              ) {
+                const cont = state.doc.line(ln);
+                addLineClass(cont.from, 'cm-md-li-cont');
+                addLineClass(cont.from, `cm-md-indent-${Math.min(depth, 6)}`);
+                const lead = /^[ \t]*/.exec(cont.text)![0].length;
+                if (lead > 0) {
+                  const deco = Decoration.replace({}).range(cont.from, cont.from + lead);
+                  decos.push(deco);
+                  atomic.push(deco);
+                }
+              }
+            }
           }
         }
         if (name === 'HorizontalRule') {
@@ -735,7 +757,12 @@ function addContextClasses(
     const rep = replacedByLine.get(n);
     const classes = lineDecos.get(line.from) ?? [];
     const heading = classes.map((c) => /^cm-md-h(\d)$/.exec(c)).find(Boolean);
-    if (joined.has(n) || classes.includes('cm-md-setext-under')) kind = { t: 'marker' };
+    if (
+      joined.has(n) ||
+      classes.includes('cm-md-setext-under') ||
+      classes.includes('cm-md-li-cont')
+    )
+      kind = { t: 'marker' };
     else if (rep) kind = { t: rep.kind as 'table' | 'image' | 'mermaid' | 'block' };
     // A heading inside a list item belongs to the list, as far as the
     // spacing between blocks goes.

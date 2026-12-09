@@ -1,7 +1,8 @@
-import { EditorSelection, StateField, type EditorState, type Line } from '@codemirror/state';
-import { Decoration, EditorView, type DecorationSet } from '@codemirror/view';
+import { EditorSelection, EditorState, StateField, type Line, type Range } from '@codemirror/state';
+import { Decoration, EditorView, type Command, type DecorationSet } from '@codemirror/view';
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
 import type { SyntaxNode, Tree } from '@lezer/common';
+import { frontmatterLines } from './richMarkdown';
 
 /** Blocks that take a line typed right after them in (a lazy continuation). */
 export const TAKES_NEXT_LINE = new Set([
@@ -35,10 +36,12 @@ export function blockGaps(state: EditorState): { from: number; to: number }[] {
   const doc = state.doc;
   const tree = ensureSyntaxTree(state, doc.length, 50) ?? syntaxTree(state);
   const out: { from: number; to: number }[] = [];
+  // Blank lines inside frontmatter are YAML's, not a space between blocks.
+  const fmEnd = frontmatterLines(doc)?.to ?? 0;
   let prevLine: number | null = null;
   for (let n = tree.topNode.firstChild; n; n = n.nextSibling) {
     const first = doc.lineAt(n.from);
-    if (prevLine !== null && first.number - prevLine >= 2) {
+    if (prevLine !== null && prevLine >= fmEnd && first.number - prevLine >= 2) {
       out.push({ from: doc.line(prevLine).to, to: first.from });
     }
     // A block that ends with its line break ends at the next line's start.
@@ -94,14 +97,13 @@ export function gapAt(state: EditorState, pos: number): { from: number; to: numb
  * A click in a gap puts the caret at the end of the block above, the way a
  * word processor treats the space after a paragraph. Left to the atomic range
  * it could land at the start of the block below instead, which for a heading
- * is before its hidden `##`, where typing breaks the heading. A plain click
- * only: a drag, a double click or a modified click keeps the editor's own
- * handling.
+ * is before its hidden `##`, where typing breaks the heading. A double click
+ * there too: it would select the word below. A modified click keeps the
+ * editor's own handling.
  */
 const gapClick = EditorView.domEventHandlers({
   mousedown(e, view) {
-    if (e.button !== 0 || e.detail > 1 || e.shiftKey || e.metaKey || e.ctrlKey || e.altKey)
-      return false;
+    if (e.button !== 0 || e.shiftKey || e.metaKey || e.ctrlKey || e.altKey) return false;
     const pos = view.posAtCoords({ x: e.clientX, y: e.clientY }, false);
     const gap = gapAt(view.state, pos);
     if (!gap) return false;
@@ -247,9 +249,12 @@ export function deleteEmptyLine(forward: boolean) {
       // Mapped into the new text: the gap shrinks to `sep`.
       anchor = gap.from + sep.length + Math.min(marker, next.length);
     }
+    // A line break (Shift+Enter) left with nothing after it goes too.
+    const upper = doc.lineAt(gap.from);
+    const hard = / {2,}$|\\$/.exec(upper.text)?.[0].length ?? 0;
     view.dispatch({
-      changes: { from: gap.from, to: gap.to, insert: sep },
-      selection: { anchor },
+      changes: { from: gap.from - hard, to: gap.to, insert: sep },
+      selection: { anchor: anchor - hard },
       scrollIntoView: true,
       userEvent: forward ? 'delete.forward' : 'delete.backward',
     });
@@ -257,7 +262,187 @@ export function deleteEmptyLine(forward: boolean) {
   };
 }
 
-/** The gap model: the field, its atomic ranges and the click that lands in one. */
+/** How far the block marker opening `line` runs (`## `, `- `, `> `, `1. `),
+ *  or its indent, for a line of a heading, list or quote; 0 for any other
+ *  line. */
+function markerEnd(tree: Tree, line: Line): number {
+  const block = topBlock(tree, line.from, 1);
+  if (!block || !/^(ATXHeading|BulletList|OrderedList|Blockquote)/.test(block)) return 0;
+  // A list item's line after its first starts at its text too, past the
+  // indent the editor hides.
+  return BLOCK_MARKER.exec(line.text)?.[0].length || /^[ \t]*/.exec(line.text)![0].length;
+}
+
+const HEADING = /^(ATX|Setext)Heading/;
+
+/**
+ * Enter where markdown has no room for what a word processor does:
+ * - on the empty line between blocks it does nothing, since a second empty
+ *   paragraph cannot exist in markdown (the reading view would close it up);
+ * - at the start of a paragraph or heading it opens an empty line above it
+ *   and puts the caret there, rather than leaving an invisible blank line
+ *   (or, in a heading, splitting the `##` from its text);
+ * - at the end of a heading it opens a line below with a blank line between,
+ *   as `insertParagraphBreak` does after a paragraph.
+ */
+export const enterKey: Command = (view) => {
+  const { state } = view;
+  const r = state.selection.main;
+  if (state.selection.ranges.length > 1 || !r.empty) return false;
+  const doc = state.doc;
+  const line = doc.lineAt(r.head);
+  if (!line.text.trim()) return !!gapAt(state, r.head);
+  const tree = syntaxTree(state);
+  const node = topNode(tree, line.from, 1);
+  if (!node || doc.lineAt(node.from).number !== line.number) return false;
+  const heading = HEADING.test(node.name);
+  if (!heading && node.name !== 'Paragraph') return false;
+  const textStart =
+    line.from + (heading ? markerEnd(tree, line) : /^[ \t]*/.exec(line.text)![0].length);
+  if (r.head === textStart) {
+    const prevBlank = line.number === 1 || !doc.line(line.number - 1).text.trim();
+    const pre = prevBlank ? '' : '\n';
+    view.dispatch({
+      changes: { from: line.from, insert: pre + '\n\n' },
+      selection: { anchor: line.from + pre.length },
+      scrollIntoView: true,
+      userEvent: 'input',
+    });
+    return true;
+  }
+  if (heading && r.head === line.to && node.name.startsWith('ATX')) {
+    const next = line.number < doc.lines ? doc.line(line.number + 1) : null;
+    const post = next && next.text.trim() ? '\n' : '';
+    view.dispatch({
+      changes: { from: line.to, insert: '\n\n' + post },
+      selection: { anchor: line.to + 2 },
+      scrollIntoView: true,
+      userEvent: 'input',
+    });
+    return true;
+  }
+  return false;
+};
+
+/** Blocks whose text a Backspace or Delete across a gap may run together. */
+const JOINABLE = /^(Paragraph|ATXHeading|BulletList|OrderedList|Blockquote)/;
+
+/**
+ * Backspace at the start of a paragraph, or Delete at the end of a block,
+ * joins the two blocks across the space between them, as a word processor
+ * joins two paragraphs. The block below gives up its own marker (`## `,
+ * `- `, `> `), so its text runs on rather than its markup turning up as
+ * text. Next to a code block, table, diagram or rule it does nothing: joined,
+ * a fence or a table row would swallow the text or break.
+ */
+export function joinAcrossGap(forward: boolean): Command {
+  return (view) => {
+    const { state } = view;
+    const r = state.selection.main;
+    if (state.selection.ranges.length > 1 || !r.empty) return false;
+    const doc = state.doc;
+    const line = doc.lineAt(r.head);
+    const gap = forward
+      ? r.head === line.to && line.text.trim()
+        ? gapAt(state, line.to + 1)
+        : null
+      : r.head === line.from && line.text.trim() && line.number > 1
+        ? gapAt(state, line.from - 1)
+        : null;
+    if (!gap || (forward ? gap.from !== line.to : gap.to !== line.from)) return false;
+    // Nothing below the last block to join.
+    if (gap.to === doc.length && !doc.lineAt(gap.to).text.trim()) return true;
+    const tree = syntaxTree(state);
+    const above = topBlock(tree, gap.from, -1) ?? '';
+    const below = topBlock(tree, gap.to, 1) ?? '';
+    if (!JOINABLE.test(above) || !JOINABLE.test(below)) return true;
+    const target = doc.lineAt(gap.to);
+    const strip = forward ? markerEnd(tree, target) : 0;
+    view.dispatch({
+      changes: { from: gap.from, to: target.from + strip },
+      selection: { anchor: gap.from },
+      scrollIntoView: true,
+      userEvent: forward ? 'delete.forward' : 'delete.backward',
+    });
+    return true;
+  };
+}
+
+/**
+ * Tab in a paragraph or heading does nothing: an indent there is invisible
+ * until it reaches four spaces, when the paragraph turns into a code block.
+ * Lists and code keep indenting.
+ */
+export const tabInProse: Command = (view) => {
+  const { state } = view;
+  const tree = syntaxTree(state);
+  for (const r of state.selection.ranges) {
+    for (let n = state.doc.lineAt(r.from).number; n <= state.doc.lineAt(r.to).number; n++) {
+      const block = topBlock(tree, state.doc.line(n).from, 1);
+      if (block && block !== 'Paragraph' && !HEADING.test(block)) return false;
+    }
+  }
+  return true;
+};
+
+/**
+ * Keeps a caret the reader moves (a click, Home, an arrow, Cmd+Up) out of a
+ * heading's, list item's or quote's own marker, drawn in the margin on the
+ * caret's line: typed there, text lands before `- ` or `> ` and breaks the
+ * block. Left from the text's start goes on to the line above, the way it
+ * would over a bullet in a word processor. And the end of the document, when
+ * it is the blank line after the last block, is the end of that block.
+ */
+const caretPlacement = EditorState.transactionFilter.of((tr) => {
+  if (!tr.selection || tr.docChanged || !tr.isUserEvent('select')) return tr;
+  const sel = tr.selection;
+  if (sel.ranges.length > 1 || !sel.main.empty) return tr;
+  const state = tr.startState;
+  const doc = state.doc;
+  const head = sel.main.head;
+  const gap = head === doc.length ? gapAt(state, head) : null;
+  if (gap && gap.to === doc.length) return [tr, { selection: { anchor: gap.from } }];
+  const line = doc.lineAt(head);
+  const end = line.from + markerEnd(syntaxTree(state), line);
+  if (head >= end || end === line.from) return tr;
+  const prev = state.selection.main.head;
+  let anchor = end;
+  if (prev === end && head === end - 1 && line.number > 1) {
+    const before = doc.lineAt(line.from - 1);
+    anchor = before.text.trim() ? before.to : (gapAt(state, before.from)?.from ?? before.to);
+  }
+  return [tr, { selection: { anchor }, sequential: true }];
+});
+
+/**
+ * More than one blank line between two blocks draws as one, as in the
+ * reading view, which closes them up: the extra lines fold into the first.
+ * Not the gap the caret is in, whose lines are what Enter just opened.
+ */
+const foldExtraBlanks = EditorView.decorations.compute(
+  ['doc', 'selection', blockGapField],
+  (state) => {
+    const set = state.field(blockGapField, false);
+    if (!set) return Decoration.none;
+    const doc = state.doc;
+    const head = state.selection.main.head;
+    const folds: Range<Decoration>[] = [];
+    set.between(0, doc.length, (from, to) => {
+      if (from < head && head <= to && (head < to || to === doc.length)) return;
+      const first = doc.lineAt(from).number + 1;
+      const last =
+        to === doc.length && !doc.lineAt(to).text.trim()
+          ? doc.lineAt(to).number
+          : doc.lineAt(to).number - 1;
+      if (last > first)
+        folds.push(Decoration.replace({}).range(doc.line(first).to, doc.line(last).to));
+    });
+    return Decoration.set(folds);
+  },
+);
+
+/** The gap model: the field, its atomic ranges and folds, the click that
+ *  lands in one, and the caret kept out of block markers. */
 export function blockGapNav() {
-  return [blockGapField, blockGapAtoms, gapClick];
+  return [blockGapField, blockGapAtoms, foldExtraBlanks, gapClick, caretPlacement];
 }

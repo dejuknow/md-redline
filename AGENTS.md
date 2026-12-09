@@ -3992,7 +3992,39 @@ line Enter opened with it, so a block emptied in place loses only its own
 line (a cleared item in a tight list leaves one list), keeping one blank
 line where there was more than one or where the block below would
 otherwise join the one above (`JOINS_ABOVE`: a paragraph, table or `---`
-under a paragraph, quote, list or table). The caret can still sit on a
+under a paragraph, quote, list or table); a line break (Shift+Enter) left
+with nothing after it goes too. Other keys that would otherwise leave
+markdown the reading view cannot show (`enterKey`, `joinAcrossGap`,
+`tabInProse`, `insertLineBreak` in softBreaks.ts, and the
+`caretPlacement` filter):
+- Enter on the empty line between blocks does nothing (markdown has no
+  empty paragraph); Enter at the start of a paragraph or heading opens a
+  line above it with the caret there (in a heading it used to split the
+  `##` from its text); Enter at a heading's end opens a line below with a
+  blank line between, as after a paragraph.
+- Shift+Enter in a paragraph, list item or quote is a line break: two
+  spaces and a newline, then the quote marks or the item's indent. Typing
+  on the line after one does not get the blank line `separateTyping` adds
+  (`HARD_BREAK`). In a heading, at a paragraph's start, or with Keep line
+  breaks on, it is Enter (or the default newline).
+- Delete at a block's end, or Backspace at a paragraph's start, joins the
+  two blocks across the gap, the block below giving up its marker
+  (`First paragraph.Heading`, not `First paragraph.## Heading`). Next to a
+  code block, table, diagram or rule it does nothing.
+- Tab in a paragraph or heading does nothing (four spaces would turn it
+  into code); lists and code still indent.
+- A caret the reader moves (click, Home, Cmd+Left, an arrow, Cmd+Up) never
+  lands inside a heading's, list item's or quote's marker, or before a
+  list item's continuation indent: it goes to the text's start. Left from
+  the text's start goes on to the line above. Cmd+Down, which would land on
+  the blank line after the last block, stops at that block's end.
+- A list item's own text on a line after its first (a Shift+Enter break)
+  sits under the item's text (`cm-md-li-cont`, its source indent hidden),
+  as in the rendered view.
+- More than one blank line in a gap draws as one, as the reading view
+  closes them up (`foldExtraBlanks`), except in the gap the caret is in.
+
+The caret can still sit on a
 blank line Enter just made, or one a range move crosses: typing there
 starts a paragraph of its own (`separateTyping`, a transaction filter): the
 first keystroke also adds a blank line on each side that would take the
