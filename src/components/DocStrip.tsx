@@ -92,22 +92,22 @@ const iconButtonClass = (pressed: boolean) =>
     pressed ? 'bg-tint text-content' : 'text-content-muted hover:text-content hover:bg-tint'
   }`;
 
-// The edit toggle: one outlined button, neutral in both states (crimson is
-// for the review actions). Pressed, it fills with the tint every pressed
-// toolbar button uses. A fixed width holds "Edit" and "Done" alike, so the
-// row never moves when it flips.
+// The edit toggle: one outlined button styled like the comments button
+// beside it (muted at rest, the pressed tint while on, no accent: crimson is
+// for the review actions). A fixed width holds "Edit" and "Done" alike, so
+// the row never moves when it flips.
 const editToggleClass = (pressed: boolean) =>
-  `h-6 w-[4.25rem] flex items-center justify-center gap-1.5 rounded-md border border-border text-[13px] font-medium whitespace-nowrap transition-colors disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
-    pressed ? 'bg-tint text-content' : 'text-content-secondary hover:text-content hover:bg-tint'
+  `h-6 w-[4.25rem] flex items-center justify-center gap-1.5 rounded-md border border-border text-[13px] font-medium whitespace-nowrap transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+    pressed ? 'bg-tint text-content' : 'text-content-muted hover:text-content hover:bg-tint'
   }`;
 
 const pencilIcon = (
   <svg
-    className="h-3.5 w-3.5 shrink-0"
+    className="h-4 w-4 shrink-0"
     fill="none"
     viewBox="0 0 24 24"
     stroke="currentColor"
-    strokeWidth={2}
+    strokeWidth={1.9}
     strokeLinecap="round"
     strokeLinejoin="round"
     aria-hidden="true"
