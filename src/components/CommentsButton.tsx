@@ -90,10 +90,10 @@ export function CommentsButton({
     <div ref={ref} className="relative flex items-center">
       <div
         data-comments-button
-        // Outlined, with its divider running the full height, so it reads as
-        // one split control rather than two buttons beside the strip's own
-        // section rule.
-        className={`h-6 flex items-stretch rounded-md border border-border overflow-hidden transition-colors ${
+        // Plain like the strip's other reading tools: the toolbar keeps its one
+        // outline for Critique and Hand off. Each half tints on hover, which
+        // is what shows the split, as on the View menu's button.
+        className={`h-6 flex items-stretch rounded-md overflow-hidden transition-colors ${
           surfaceVisible ? 'bg-tint text-content' : 'text-content-muted'
         }`}
       >
@@ -135,7 +135,6 @@ export function CommentsButton({
             <span className="sr-only">{draftCountLabel}</span>
           </span>
         )}
-        <span className="w-px bg-border" aria-hidden="true" />
         <button
           type="button"
           data-rail-actions

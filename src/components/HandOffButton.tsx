@@ -102,8 +102,8 @@ export function HandOffButton({
     });
   };
 
-  // Disabled rendering: the labeled button, outlined like the comments button
-  // beside it and faded to the 40% every disabled control uses (IconButton),
+  // Disabled rendering: the labeled button, outlined like Critique beside it
+  // and faded to the 40% every disabled control uses (IconButton),
   // with no dropdown and no click. It fills in crimson once there is something
   // to hand off. Its title explains how; the group carries it too, for
   // browsers that show no tooltip over a disabled button.
@@ -121,7 +121,7 @@ export function HandOffButton({
           data-testid="handoff-button"
           // Joined to Critique, only the label fades: the outline stays whole so
           // the pair still reads as one control, not a half-lit one.
-          className={`h-6 grid items-center ring-1 ring-inset ring-border text-content-muted cursor-not-allowed ${
+          className={`h-6 grid items-center ring-1 ring-inset ring-control-border text-content-muted cursor-not-allowed ${
             joined ? 'rounded-r-md' : 'rounded-md opacity-40'
           }`}
         >

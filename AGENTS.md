@@ -1297,7 +1297,13 @@ went from about 430 ms to about 120 ms for a reopen or a switch.
 
 The controls group on the right (`data-testid="panel-toolbar"`) is kept short
 so the tabs keep the width, and on one row so it costs the page no height.
-In order:
+One styling rule covers it: every control is plain (muted text, a grey tint on
+hover, the same tint while it is on: find open, menu open, comments rail
+showing), except Critique and Hand off, which sit inside the strip's only
+outline (`border-control-border`, mixed from the theme's muted text so it shows
+on light frames) because they are the two ways the document goes to your
+agent. Crimson stays on those two: Critique's word, and Hand off's fill once it
+has comments. In order:
 
 - search ("Find in document (Cmd+F)");
 - the **View options** menu (`aria-label="View options"`; its button shows the
@@ -1317,10 +1323,10 @@ In order:
   toast ("Copied the document without comment markers." or "Couldn't copy the
   document."), since the menu closes and takes the copy item's checkmark with it;
 - a wider gap, then the comments split button (`CommentsButton.tsx`, see
-  Comments rail);
+  Comments rail), plain like the tools before it: each half tints on hover;
 - **Critique** (`data-triage-button`, see Critique), when the setting is on,
   joined to Hand off as one control, since both give the document to the agent:
-  one plain outline like the comments button's, Critique's word in crimson and
+  one outline, the strip's only one, with Critique's word in crimson and
   Hand off filled in crimson once it has comments (`HandOffButton`'s `joined`
   squares its left corners; faded, only its label dims so the outline stays whole);
 - Hand off (`HandOffButton`), unless the active file is in a shown user review, whose own Send delivers its comments (`reviewOwnsSending`; the ⌘K Hand off command uses the same gate). An agent's review has no send of its own, so Hand off stays beside it. It also leaves out the reader's comments an open review already carries (`HandoffHold`): ones an open review has sent, and ones written since a live critique deck on the file was posted while that deck's review is the file's only open one, since the deck's Send delivers them. Its other-files picker leaves out files a shown user review owns;

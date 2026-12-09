@@ -580,15 +580,14 @@ export function DocStrip({
                 </>
               )}
 
-              {/* No rule here: the outlined comments button and Hand off mark
-              where the view tools end. An empty cell doubles the row's gap
-              (4px to 8px) so the two groups still read apart. */}
+              {/* No rule here: an empty cell doubles the row's gap (4px to
+              8px) so the reading tools and the comments button read apart. */}
               <span aria-hidden="true" />
               {comments}
-              {/* Critique and Hand off are one joined group, apart from the
-              comments button: the two ways to give the document to your
-              agent. Both carry their word, inside one plain outline like the
-              comments button's. Critique's word is crimson and Hand off fills
+              {/* The toolbar's one rule: every control is plain (a grey tint
+              means on) except Critique and Hand off, the two ways to give the
+              document to your agent. They are one joined group inside the
+              strip's only outline. Critique's word is crimson and Hand off fills
               in crimson, so Hand off leads once there are comments to send,
               and Critique leads while Hand off is faded. No tint on Critique:
               a tinted half beside a faded one reads as a toggle, not a pair. */}
@@ -603,7 +602,7 @@ export function DocStrip({
                     data-triage-button
                     title={critiqueTitle}
                     onClick={onCritique}
-                    className={`h-6 flex items-center gap-1.5 ${narrow ? 'px-2' : 'pl-2 pr-2.5'} border border-border text-[13px] font-medium whitespace-nowrap text-primary-text transition-colors hover:bg-tint focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
+                    className={`h-6 flex items-center gap-1.5 ${narrow ? 'px-2' : 'pl-2 pr-2.5'} border border-control-border text-[13px] font-medium whitespace-nowrap text-primary-text transition-colors hover:bg-tint focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
                       handOff ? 'rounded-l-md border-r-0' : 'rounded-md'
                     }`}
                   >
@@ -631,7 +630,7 @@ export function DocStrip({
               onClick={onExitFocus}
               aria-label={focusTitle ?? 'Exit focus'}
               title={focusTitle ?? 'Exit focus mode'}
-              className="ml-1 h-6 shrink-0 px-2 flex items-center gap-1.5 rounded-md border border-border text-[12px] font-medium text-content-secondary hover:text-content hover:bg-tint transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+              className="ml-1 h-6 shrink-0 px-2 flex items-center gap-1.5 rounded-md text-[12px] font-medium text-content-secondary hover:text-content hover:bg-tint transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
             >
               {focusLabel ?? 'Exit focus'}
               <kbd

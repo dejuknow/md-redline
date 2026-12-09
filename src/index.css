@@ -18,6 +18,10 @@
   /* Borders */
   --color-border: var(--theme-border);
   --color-border-subtle: var(--theme-border-subtle);
+  /* Outlined controls on the frame (the toolbar's labelled buttons): the
+     surface border all but vanishes against the frame in light themes, so
+     these mix from the theme's muted text instead. */
+  --color-control-border: color-mix(in srgb, var(--theme-text-muted) 38%, transparent);
 
   /* Text content */
   --color-content: var(--theme-text);
