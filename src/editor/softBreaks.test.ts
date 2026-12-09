@@ -450,6 +450,17 @@ describe('an empty line opened to type into', () => {
     view.destroy();
   });
 
+  it('tidies again after an undo brings back the line it tidied', () => {
+    const out = press('Alpha', 5, shiftEnter, (v) => {
+      moveTo(0)(v);
+      expect(v.state.doc.toString()).toBe('Alpha');
+      undo(v);
+      expect(v.state.doc.toString()).not.toBe('Alpha');
+      moveTo(0)(v);
+    });
+    expect(out).toBe('Alpha');
+  });
+
   it('goes with one Backspace the way it came', () => {
     let caret = -1;
     const out = press('Alpha\n\n\n', 5, enter, (v) => {
@@ -516,6 +527,31 @@ describe('Backspace and Delete across blocks', () => {
     expect(join('Alpha\n\n  ## Head\n', 5, true).doc).toBe('AlphaHead\n');
     // Lines of one paragraph are the editor's own business.
     expect(join('one\ntwo\n', 3, true).ran).toBe(false);
+  });
+
+  it('strips only the marker a heading has, never its text', () => {
+    expect(join('Alpha\n\n## 1. Introduction\n', 5, true).doc).toBe('Alpha1. Introduction\n');
+    expect(join('Alpha\n\n  ## 1. Introduction\n', 5, true).doc).toBe('Alpha1. Introduction\n');
+    expect(join('Alpha\n\n- ## Head\n', 5, true).doc).toBe('AlphaHead\n');
+    // A rule inside a quote is still a rule.
+    const rule = 'Alpha\n\n> - - -\n';
+    expect(join(rule, 5, true)).toEqual({ ran: true, doc: rule });
+  });
+
+  it('leaves a fence inside a quote whole when a line of the quote touches it', () => {
+    const doc = '> Example:\n> ```\n> echo ok\n> ```\n> After\n';
+    const close = doc.indexOf('> After') - 1;
+    expect(join(doc, close, true)).toEqual({ ran: true, doc });
+    // Inside the one code block, the editor's own keys.
+    expect(join(doc, doc.indexOf('echo ok') + 7, true).ran).toBe(false);
+  });
+
+  it("lets the caret sit before a numbered heading's number", () => {
+    const s = state('## 1. Intro\n').update({
+      selection: { anchor: 3 },
+      userEvent: 'select',
+    }).state;
+    expect(s.selection.main.head).toBe(3);
   });
 });
 

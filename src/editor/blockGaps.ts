@@ -135,9 +135,11 @@ const gapClick = EditorView.domEventHandlers({
   },
 });
 
-/** The markers that open a block's first line: quote, list (with a task box)
- *  and heading marks, in any nesting. */
-const BLOCK_MARKER = /^(?:[ \t]*(?:>|[-*+]|\d{1,9}[.)]|#{1,6})(?: (?:\[[ xX]\] )?|$))+/;
+/** The markers that open a block's first line: quote and list (with a task
+ *  box) marks in any nesting, then a heading's. Nothing after a heading's
+ *  mark is a marker: `## 1. Introduction` keeps its number. */
+const BLOCK_MARKER =
+  /^(?:[ \t]*(?:>|[-*+]|\d{1,9}[.)])(?: (?:\[[ xX]\] )?|$))*(?:[ \t]*#{1,6}(?: |$))?/;
 
 /**
  * Up and Down step over a gap to the line beyond it, keeping the caret's
@@ -310,6 +312,7 @@ export function deleteEmptyLine(forward: boolean) {
       view.dispatch({
         changes: undo.changes,
         selection: { anchor },
+        effects: tidied(state),
         scrollIntoView: true,
         annotations: anchorRewrite.of(true),
         userEvent: forward ? 'delete.forward' : 'delete.backward',
@@ -345,9 +348,21 @@ export function tidyOpenLine(view: EditorView): void {
   if (undo)
     view.dispatch({
       changes: undo.changes,
+      effects: tidied(view.state),
       userEvent: 'delete',
       annotations: anchorRewrite.of(true),
     });
+}
+
+/** Marks a change that tidied the open line, so undoing it records the line
+ *  again (openLineHistory) and leaving it a second time tidies it too. */
+const tidiedOpenLine = StateEffect.define<OpenLineRecord>();
+
+function tidied(state: EditorState): StateEffect<OpenLineRecord>[] {
+  const rec = state.field(openLineField, false);
+  if (!rec) return [];
+  const { afterBreak, undo, after, before } = rec;
+  return [tidiedOpenLine.of({ afterBreak, undo, after, before })];
 }
 
 /**
@@ -364,7 +379,10 @@ const tidyOnLeave = EditorState.transactionFilter.of((tr) => {
   const sel = tr.selection;
   const head = sel.main.head;
   if (sel.ranges.length === 1 && head >= line.from && head <= line.to) return tr;
-  return [tr, { changes: undo.changes, annotations: anchorRewrite.of(true) }];
+  return [
+    tr,
+    { changes: undo.changes, effects: tidied(start), annotations: anchorRewrite.of(true) },
+  ];
 });
 
 /**
@@ -377,7 +395,7 @@ const tidyOnLeave = EditorState.transactionFilter.of((tr) => {
 const openLineHistory = invertedEffects.of((tr) => {
   const out: StateEffect<OpenLineRecord>[] = [];
   for (const e of tr.effects) {
-    if (e.is(openLineRecord)) out.push(openLineRecord.of(e.value));
+    if (e.is(openLineRecord) || e.is(tidiedOpenLine)) out.push(openLineRecord.of(e.value));
     else if (e.is(markOpenLine)) {
       const rec = tr.state.field(openLineField, false);
       if (rec)
@@ -473,12 +491,13 @@ const JOINABLE = /^(Paragraph|ATXHeading|BulletList|OrderedList|Blockquote)/;
 const NO_JOIN =
   /^(FencedCode|CodeBlock|Table|HTMLBlock|HorizontalRule|SetextHeading|LinkReference|CommentBlock|ProcessingInstructionBlock)/;
 
-/** Whether `pos` is inside one of those blocks, nested in a list or quote too. */
-function inLeaf(tree: Tree, pos: number, side: -1 | 1): boolean {
+/** The one of those blocks `pos` is inside, nested in a list or quote too. */
+function leafAt(tree: Tree, pos: number, side: -1 | 1): SyntaxNode | null {
   for (let n: SyntaxNode | null = tree.resolveInner(pos, side); n; n = n.parent)
-    if (NO_JOIN.test(n.name)) return true;
-  return false;
+    if (NO_JOIN.test(n.name)) return n;
+  return null;
 }
+const inLeaf = (tree: Tree, pos: number, side: -1 | 1) => !!leafAt(tree, pos, side);
 
 /** A line's first character past its indent, where its block's node starts. */
 const textStart = (line: Line) => line.from + (line.text.length - line.text.trimStart().length);
@@ -528,7 +547,15 @@ export function joinAcrossGap(forward: boolean): Command {
       if (!upper.text.trim() || !lower.text.trim()) return false;
       const a = topNode(tree, lineEnd(upper), -1);
       const b = topNode(tree, textStart(lower), 1);
-      if (!a || !b || a.from === b.from) return false;
+      if (!a || !b) return false;
+      if (a.from === b.from) {
+        // Lines of one list or quote: the editor's own keys, unless one of
+        // them is code, a table or a rule nested in it and the other is not
+        // that same block (a fence would take the next line in).
+        const x = leafAt(tree, lineEnd(upper), -1);
+        const y = leafAt(tree, lower.from + markerEnd(tree, lower), 1);
+        return !!(x || y) && x?.from !== y?.from;
+      }
       gap = { from: upper.to, to: lower.from };
     }
     // Nothing below the last block to join.
@@ -542,7 +569,8 @@ export function joinAcrossGap(forward: boolean): Command {
     const marker = markerEnd(tree, target);
     const rest = target.text.slice(marker);
     const textAt = target.from + marker + (rest.length - rest.trimStart().length);
-    if (inLeaf(tree, end, -1) || inLeaf(tree, textAt, 1)) return true;
+    if (inLeaf(tree, end, -1) || inLeaf(tree, textAt, 1) || inLeaf(tree, lineEnd(target), -1))
+      return true;
     const strip = forward ? marker : 0;
     const changes = [{ from: gap.from, to: target.from + strip, insert: '' }];
     // A list gives up only its first item. The rest stays a list with a blank

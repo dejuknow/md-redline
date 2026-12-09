@@ -4020,10 +4020,13 @@ markdown the reading view cannot show (`enterKey`, `joinAcrossGap`,
   where that code, table or rule sits inside a list item or quote. Inside
   frontmatter the keys are a code editor's, except that nothing joins onto
   or across a `---`/`+++` line. Markers and blocks are found past a line's
-  indent and the spaces after its marker. Two
+  indent and the spaces after its marker; nothing after a heading's `#`s is
+  a marker (`## 1. Introduction` keeps its number, and the caret can sit
+  before it). Two
   blocks that touch (no blank line between) follow the same rules over the
   bare line break (an indented fence included), so a fence never runs onto
-  a heading. A list gives up
+  a heading; inside one list or quote the editor's own keys apply, except
+  across the edge of a fence, table or rule nested there. A list gives up
   only its first item, and the rest keeps a blank line above it so it stays
   a list (`2. second` cannot start right under a paragraph).
 - Tab in a paragraph or heading does nothing (four spaces would turn it
@@ -4066,7 +4069,8 @@ markdown the reading view cannot show (`enterKey`, `joinAcrossGap`,
   the record (`openLineRecord`, via `invertedEffects` in `openLineHistory`):
   a redo records it again, caret and all, only when it leaves exactly the
   document the key left, so a key grouped with the typing after it does
-  not.
+  not. A tidy carries it too (`tidiedOpenLine`), so undoing a tidy brings
+  the line back still open, and leaving it again tidies it again.
   Up and Down from it step to the block beyond, and a click in its gap
   stays on it.
 - Shift+Enter at a join (a hard-wrapped line drawn as one) turns the join
