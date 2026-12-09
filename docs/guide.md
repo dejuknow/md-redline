@@ -197,7 +197,8 @@ Critique (beta) cards are the same markers with a `decision` object added: why t
 - Threaded replies and optional `open` / `resolved` review states
 - Adjustable anchors with drag handles
 - Touch and pen commenting: select with the native handles, then tap the floating **Comment** button when done (nothing pops up while you adjust)
-- Rendered, raw, and diff views, switched from the **View** menu in the toolbar (the button shows the current view's icon), along with Copy document
+- Rendered, raw, and diff views, switched from the **View** menu in the toolbar (the button shows the current view's icon)
+- Copy document: the copy button beside Find copies the file without its comment markers
 - Hand-off prompt copying for one or multiple files
 
 ### Navigation and editing

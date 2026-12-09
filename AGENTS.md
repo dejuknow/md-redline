@@ -116,7 +116,7 @@ while it lacks a type or an audience and clears the mark once both are set.
 - `src/components/ReviewRow.tsx`: the shared review row shape (`SessionRow`), the agent row and the pending-question chip
 - `src/components/ReviewHeaderMenus.tsx`: the review band's Other reviews popover, the More review actions menu, and `useDismiss`
 - `src/lib/header-session.ts`: `pickHeaderSessions`, which review takes the review band and which wait behind "+N"
-- `src/components/DocStrip.tsx`: the document panel's tab row: tabs on the left; on the right find, the View options menu (rendered/raw, diff, copy), the comments button, Critique and Hand off
+- `src/components/DocStrip.tsx`: the document panel's tab row: tabs on the left; on the right find, Copy document, the View options menu (rendered/raw, diff), the comments button, Critique and Hand off
 - `src/components/DiffBar.tsx`: row under the tab strip with the change count, Show/Hide diff, diff reference label, prev/next change and Mark reviewed
 - `src/editor/LiveEditor.tsx`: the whole-document CodeMirror 6 editor edit mode swaps in for the rendered view
 - `src/editor/comments.ts`: hides comment markers as atomic ranges and protects them from a single-character nibble

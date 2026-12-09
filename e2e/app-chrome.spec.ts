@@ -715,7 +715,7 @@ test.describe('Menus, Escape and copy', () => {
     }
   });
 
-  test('Copy document from the View menu says it copied, or that it could not', async ({
+  test('the Copy document button says it copied, or that it could not', async ({
     page,
     context,
   }) => {
@@ -723,9 +723,8 @@ test.describe('Menus, Escape and copy', () => {
     await page.setViewportSize({ width: 800, height: 800 });
     await openFixture(page);
     const copy = () =>
-      page.getByRole('menuitem', { name: 'Copy document without comment markers' }).click();
+      strip(page).getByRole('button', { name: 'Copy document without comment markers' }).click();
 
-    await strip(page).getByRole('button', { name: 'View options' }).click();
     await copy();
     await expect(page.getByText('Copied the document without comment markers.')).toBeVisible();
     await expect
@@ -735,7 +734,6 @@ test.describe('Menus, Escape and copy', () => {
     await page.evaluate(() => {
       navigator.clipboard.writeText = () => Promise.reject(new Error('denied'));
     });
-    await strip(page).getByRole('button', { name: 'View options' }).click();
     await copy();
     await expect(page.getByText("Couldn't copy the document.")).toBeVisible();
   });

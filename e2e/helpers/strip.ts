@@ -1,7 +1,7 @@
 import { expect, type Page } from '@playwright/test';
 
 /**
- * The document strip keeps the view switch, diff and copy in a menu (the current view's icon, or
+ * The document strip keeps the view switch and diff in a menu (the current view's icon, or
  * "View" when the strip is narrow), and the comment layout, prev/next and
  * bulk actions in the comments button's chevron menu. These open them.
  */
@@ -20,9 +20,13 @@ export async function toggleDiffFromMenu(page: Page) {
   await menu.getByRole('menuitemcheckbox').click();
 }
 
-export async function copyDocumentFromMenu(page: Page) {
-  const menu = await openViewMenu(page);
-  await menu.getByTestId('copy-button').click();
+/** The strip's own Copy document button, beside Find. */
+export function copyButton(page: Page) {
+  return page.locator('[data-doc-strip]').getByTestId('copy-button');
+}
+
+export async function copyDocument(page: Page) {
+  await copyButton(page).click();
 }
 
 export async function openCommentOptions(page: Page) {

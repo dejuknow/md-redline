@@ -1680,8 +1680,8 @@ export default function App() {
       saveFileAt(path, content, { derived: true, delay: BACKFILL_WRITE_DELAY_MS }),
     [saveFileAt],
   );
-  // `announce` asks for a toast on success too: the View menu closes on the
-  // click, taking the copy item's checkmark with it.
+  // `announce` asks for a toast on success too, saying what was copied: the
+  // strip's button only swaps its icon for a checkmark.
   const handleCopyDocument = useCallback(
     (announce?: boolean) => {
       // The parser's clean text, so a documentation example of the marker
