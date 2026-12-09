@@ -297,6 +297,8 @@ export function registerFocusRoutes(
           failed.length = 0;
           questions.length = 0;
           inserted.length = 0;
+          closedFirst = false;
+          tooLarge = 0;
           const clean = parseComments(current).cleanMarkdown;
           const plain = stripInlineFormatting(clean).plain;
           // Markers from earlier decks are left as they are, so the reader can
