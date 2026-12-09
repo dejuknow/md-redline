@@ -4010,9 +4010,11 @@ markdown the reading view cannot show (`enterKey`, `joinAcrossGap`,
 - Delete at a block's end, or Backspace at a paragraph's start, joins the
   two blocks across the gap, the block below giving up its marker
   (`First paragraph.Heading`, not `First paragraph.## Heading`). Next to a
-  code block, table, diagram, rule or frontmatter it does nothing. Two
+  code block, table, diagram, rule or frontmatter it does nothing, and so
+  where that code, table or rule sits inside a list item or quote. Two
   blocks that touch (no blank line between) follow the same rules over the
-  bare line break, so a fence never runs onto a heading. A list gives up
+  bare line break (an indented fence included), so a fence never runs onto
+  a heading. A list gives up
   only its first item, and the rest keeps a blank line above it so it stays
   a list (`2. second` cannot start right under a paragraph).
 - Tab in a paragraph or heading does nothing (four spaces would turn it
@@ -4038,9 +4040,14 @@ markdown the reading view cannot show (`enterKey`, `joinAcrossGap`,
   key's inverse change and the document it left (`openLineUndo`), so what
   was there before comes back byte for byte (a hard break the line already
   had, the file's own ending, a quote's prefix, a comment marker whose
-  stored anchor Enter rewrote). Only while the document is still what the
+  stored anchor Enter rewrote). Only while the line is still empty (bar a
+  quote's marks or an item's indent) and the document is still what the
   key left (typing on the line and deleting it again counts); after any
-  other change the empty line simply stays. It is tidied when the caret
+  other change the line simply stays. The empty check also keeps a split
+  paragraph (Enter in its middle carries text onto the line) and a redo
+  that replays the key with the typing grouped with it. Backspace there
+  puts the caret back where it was before the key, or at the end of the
+  block above when the key was pressed at a block's start. It is tidied when the caret
   moves off it (`tidyOnLeave`, a transaction filter on `select` moves that
   change nothing), when the editor loses focus to something else on the
   page, when edit mode ends (`tidyOpenLine`, from LiveEditor.tsx), and by

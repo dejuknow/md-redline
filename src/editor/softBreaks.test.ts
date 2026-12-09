@@ -372,6 +372,42 @@ describe('an empty line opened to type into', () => {
     ).toBe('Alpha\n');
   });
 
+  it('leaves a line that holds text, even one the key carried there', () => {
+    let after = '';
+    const keep = (v: EditorView) => {
+      after = v.state.doc.toString();
+      tidyOpenLine(v);
+    };
+    // Enter and Shift+Enter in the middle of a paragraph.
+    expect(press('Alpha beta\n', 6, enter, keep)).toBe(after);
+    expect(after).toContain('\nbeta');
+    expect(press('Alpha beta\n', 6, shiftEnter, keep)).toBe(after);
+    expect(after).toContain('\nbeta');
+    // A redo that replays the key together with the typing grouped with it.
+    const redone = press('Alpha', 5, enter, (v) => {
+      v.dispatch({
+        changes: { from: v.state.selection.main.head, insert: 'x' },
+        selection: { anchor: v.state.selection.main.head + 1 },
+        userEvent: 'input.type',
+      });
+      undo(v);
+      expect(v.state.doc.toString()).toBe('Alpha');
+      redo(v);
+      tidyOpenLine(v);
+    });
+    expect(redone).toBe('Alpha\n\nx');
+  });
+
+  it('puts the caret back where it was when nothing is above', () => {
+    let caret = -1;
+    const out = press('# Title\n', 2, enter, (v) => {
+      expect(deleteEmptyLine(false)(v)).toBe(true);
+      caret = v.state.selection.main.head;
+    });
+    expect(out).toBe('# Title\n');
+    expect(caret).toBe(2);
+  });
+
   it('goes with one Backspace the way it came', () => {
     let caret = -1;
     const out = press('Alpha\n\n\n', 5, enter, (v) => {
@@ -405,12 +441,28 @@ describe('Backspace and Delete across blocks', () => {
     expect(join('Alpha\n\n- one\n', 5, true).doc).toBe('Alphaone\n');
   });
 
+  it('leaves code inside a list or quote alone', () => {
+    for (const doc of [
+      'Alpha\n\n1. ~~~\n   code\n   ~~~\n2. second\n',
+      'Alpha\n\n> ```\n> code\n> ```\n',
+    ])
+      expect(join(doc, 5, true)).toEqual({ ran: true, doc });
+    const after = '- item\n\n  ```\n  code\n  ```\n\nBody\n';
+    expect(join(after, after.indexOf('Body'), false)).toEqual({ ran: true, doc: after });
+  });
+
   it('treats blocks that touch like blocks with a blank line between', () => {
     const fence = '# Title\n```\ncode\n```\n';
     expect(join(fence, 7, true)).toEqual({ ran: true, doc: fence });
     const after = '```\ncode\n```\nBody\n';
     expect(join(after, after.indexOf('Body'), false)).toEqual({ ran: true, doc: after });
     expect(join('# Title\nBody\n', 7, true).doc).toBe('# TitleBody\n');
+    // An indented fence starts past its indent.
+    const indented = '# Title\n  ~~~\ncode\n  ~~~\n';
+    expect(join(indented, 7, true)).toEqual({ ran: true, doc: indented });
+    // Frontmatter with no blank line after it.
+    for (const doc of ['+++\ntitle = "Demo"\n+++\nBody\n', '---\ntitle: x\n---\nBody\n'])
+      expect(join(doc, doc.indexOf('Body'), false)).toEqual({ ran: true, doc });
     // Lines of one paragraph are the editor's own business.
     expect(join('one\ntwo\n', 3, true).ran).toBe(false);
   });

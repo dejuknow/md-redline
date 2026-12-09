@@ -284,15 +284,21 @@ export function deleteEmptyLine(forward: boolean) {
     // exactly, so nothing that was there before changes.
     const undo = openLineUndo(state);
     if (undo) {
-      let anchor = undo.mapPos(line.from, -1);
+      // Back where the caret was before the key; from a block's start
+      // Backspace goes on to the end of the block above, and from a block's
+      // end Delete to the start of the block below, as from any empty line.
+      let anchor = undo.before;
       if (gap) {
-        // As below: the end of the block above, or the start of the one below.
-        const doc = undo.apply(state.doc);
+        const doc = undo.changes.apply(state.doc);
         const at = doc.lineAt(anchor);
-        const starts = anchor === at.from && !!at.text.trim();
-        let n = forward ? (starts ? at.number : at.number + 1) : starts ? at.number - 1 : 0;
-        while (n >= 1 && n <= doc.lines && !doc.line(n).text.trim()) n += forward ? 1 : -1;
-        if (n >= 1 && n <= doc.lines) {
+        const marker = BLOCK_MARKER.exec(at.text)?.[0].length ?? 0;
+        const filled = !!at.text.trim();
+        const step = forward
+          ? !filled || anchor >= at.to
+          : filled && anchor <= at.from + Math.min(marker, at.length);
+        let n = at.number + (forward ? 1 : -1);
+        while (step && n >= 1 && n <= doc.lines && !doc.line(n).text.trim()) n += forward ? 1 : -1;
+        if (step && n >= 1 && n <= doc.lines) {
           const t = doc.line(n);
           anchor = forward
             ? t.from + Math.min(BLOCK_MARKER.exec(t.text)?.[0].length ?? 0, t.length)
@@ -300,7 +306,7 @@ export function deleteEmptyLine(forward: boolean) {
         }
       }
       view.dispatch({
-        changes: undo,
+        changes: undo.changes,
         selection: { anchor },
         scrollIntoView: true,
         annotations: anchorRewrite.of(true),
@@ -333,8 +339,13 @@ export function deleteEmptyLine(forward: boolean) {
  * carries any comment marker it restores, so the comment filters leave it be.
  */
 export function tidyOpenLine(view: EditorView): void {
-  const changes = openLineUndo(view.state);
-  if (changes) view.dispatch({ changes, userEvent: 'delete', annotations: anchorRewrite.of(true) });
+  const undo = openLineUndo(view.state);
+  if (undo)
+    view.dispatch({
+      changes: undo.changes,
+      userEvent: 'delete',
+      annotations: anchorRewrite.of(true),
+    });
 }
 
 /**
@@ -345,13 +356,13 @@ export function tidyOpenLine(view: EditorView): void {
 const tidyOnLeave = EditorState.transactionFilter.of((tr) => {
   if (!tr.selection || tr.docChanged || !tr.isUserEvent('select')) return tr;
   const start = tr.startState;
-  const changes = openLineUndo(start);
-  if (!changes) return tr;
+  const undo = openLineUndo(start);
+  if (!undo) return tr;
   const line = start.doc.lineAt(start.selection.main.head);
   const sel = tr.selection;
   const head = sel.main.head;
   if (sel.ranges.length === 1 && head >= line.from && head <= line.to) return tr;
-  return [tr, { changes, annotations: anchorRewrite.of(true) }];
+  return [tr, { changes: undo.changes, annotations: anchorRewrite.of(true) }];
 });
 
 /** Carried by the undo of a key that opened a line, so its redo opens it again. */
@@ -446,6 +457,22 @@ export const enterKey: Command = (view) => {
 /** Blocks whose text a Backspace or Delete across a gap may run together. */
 const JOINABLE = /^(Paragraph|ATXHeading|BulletList|OrderedList|Blockquote)/;
 
+/** Blocks whose lines must not take text run onto them, at any depth. */
+const NO_JOIN =
+  /^(FencedCode|CodeBlock|Table|HTMLBlock|HorizontalRule|SetextHeading|LinkReference|CommentBlock|ProcessingInstructionBlock)/;
+
+/** Whether `pos` is inside one of those blocks, nested in a list or quote too. */
+function inLeaf(tree: Tree, pos: number, side: -1 | 1): boolean {
+  for (let n: SyntaxNode | null = tree.resolveInner(pos, side); n; n = n.parent)
+    if (NO_JOIN.test(n.name)) return true;
+  return false;
+}
+
+/** A line's first character past its indent, where its block's node starts. */
+const textStart = (line: Line) => line.from + (line.text.length - line.text.trimStart().length);
+/** A line's last character before any trailing spaces. */
+const lineEnd = (line: Line) => line.from + line.text.trimEnd().length;
+
 /**
  * Backspace at the start of a paragraph, or Delete at the end of a block,
  * joins the two blocks across the space between them, as a word processor
@@ -463,6 +490,12 @@ export function joinAcrossGap(forward: boolean): Command {
     const line = doc.lineAt(r.head);
     if (!line.text.trim()) return false;
     if (forward ? r.head !== line.to : r.head !== line.from || line.number === 1) return false;
+    // Frontmatter is not markdown: its closing line takes no text, and
+    // inside it the keys are a code editor's.
+    const fm = frontmatterLines(doc);
+    let upperNo = forward ? line.number : line.number - 1;
+    while (!forward && upperNo > 1 && !doc.line(upperNo).text.trim()) upperNo--;
+    if (fm && upperNo >= fm.from && upperNo <= fm.to) return upperNo === fm.to;
     const tree = syntaxTree(state);
     let gap = forward ? gapAt(state, line.to + 1) : gapAt(state, line.from - 1);
     if (gap && (forward ? gap.from !== line.to : gap.to !== line.from)) gap = null;
@@ -474,20 +507,22 @@ export function joinAcrossGap(forward: boolean): Command {
       const upper = forward ? line : doc.line(line.number - 1);
       const lower = forward ? doc.line(line.number + 1) : line;
       if (!upper.text.trim() || !lower.text.trim()) return false;
-      const a = topNode(tree, upper.to, -1);
-      const b = topNode(tree, lower.from, 1);
+      const a = topNode(tree, lineEnd(upper), -1);
+      const b = topNode(tree, textStart(lower), 1);
       if (!a || !b || a.from === b.from) return false;
       gap = { from: upper.to, to: lower.from };
     }
     // Nothing below the last block to join.
     if (gap.to === doc.length && !doc.lineAt(gap.to).text.trim()) return true;
-    // Frontmatter is not markdown, and its closing line takes no text.
-    if (inFrontmatter(state, doc.lineAt(gap.from))) return true;
-    const above = topBlock(tree, gap.from, -1) ?? '';
-    const below = topBlock(tree, gap.to, 1) ?? '';
-    if (!JOINABLE.test(above) || !JOINABLE.test(below)) return true;
     const target = doc.lineAt(gap.to);
-    const strip = forward ? markerEnd(tree, target) : 0;
+    const end = lineEnd(doc.lineAt(gap.from));
+    const above = topBlock(tree, end, -1) ?? '';
+    const below = topBlock(tree, textStart(target), 1) ?? '';
+    if (!JOINABLE.test(above) || !JOINABLE.test(below)) return true;
+    // Nor code, a table or a rule inside a list or quote either side.
+    const marker = markerEnd(tree, target);
+    if (inLeaf(tree, end, -1) || inLeaf(tree, target.from + marker, 1)) return true;
+    const strip = forward ? marker : 0;
     const changes = [{ from: gap.from, to: target.from + strip, insert: '' }];
     // A list gives up only its first item. The rest stays a list with a blank
     // line above it: some lists (one numbered from 2, say) cannot start

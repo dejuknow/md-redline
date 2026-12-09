@@ -213,6 +213,8 @@ export const openLineField = StateField.define<{
    *  markers included, and the document it applies to. */
   undo: ChangeSet;
   after: Text;
+  /** Where the caret was before the key. */
+  before: number;
 } | null>({
   create: () => null,
   update(value, tr) {
@@ -224,6 +226,7 @@ export const openLineField = StateField.define<{
           afterBreak: e.value.afterBreak,
           undo: tr.changes.invert(tr.startState.doc),
           after: tr.state.doc,
+          before: tr.startState.selection.main.head,
         };
     if (!value) return null;
     const from = tr.changes.mapPos(value.from, -1);
@@ -258,18 +261,23 @@ export function openLine(state: EditorState): { line: Line; afterBreak: boolean 
  * The change that takes the open line away again: the exact inverse of the
  * key that opened it, so whatever was there before (a hard break, the file's
  * own ending, a quote's prefix, a comment's stored anchor) comes back byte
- * for byte. Only while the document is still what that key left (typing on
- * the line and deleting it again counts) and the caret is on that line;
- * otherwise null, and the empty line simply stays.
+ * for byte. Only while the caret is on that line, the line is still empty
+ * (bar a quote's marks or an item's indent) and the document is still what
+ * that key left (typing on the line and deleting it again counts); otherwise
+ * null, and the line simply stays. The empty check matters when the key also
+ * carried text onto the line (Enter in the middle of a paragraph), or when a
+ * redo replays it together with the typing history grouped with it.
+ * `before` is where the caret was before the key, valid once undone.
  */
-export function openLineUndo(state: EditorState): ChangeSet | null {
+export function openLineUndo(state: EditorState): { changes: ChangeSet; before: number } | null {
   const mark = state.field(openLineField, false);
   if (!mark || mark.undo.empty) return null;
   const sel = state.selection;
   if (sel.ranges.length > 1 || !sel.main.empty) return null;
-  if (state.doc.lineAt(sel.main.head).from !== mark.from) return null;
+  const line = state.doc.lineAt(sel.main.head);
+  if (line.from !== mark.from || !/^[ \t>]*$/.test(line.text)) return null;
   if (state.doc !== mark.after && !state.doc.eq(mark.after)) return null;
-  return mark.undo;
+  return { changes: mark.undo, before: mark.before };
 }
 
 function lineClass(cls: string) {
