@@ -102,8 +102,8 @@ export function HandOffButton({
     });
   };
 
-  // Disabled rendering: the labeled button, outlined like the comments button
-  // beside it and faded to the 40% every disabled control uses (IconButton),
+  // Disabled rendering: the labeled button, outlined like Critique beside it
+  // and faded to the 40% every disabled control uses (IconButton),
   // with no dropdown and no click. It fills in crimson once there is something
   // to hand off. Its title explains how; the group carries it too, for
   // browsers that show no tooltip over a disabled button.

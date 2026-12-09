@@ -90,16 +90,20 @@ export function CommentsButton({
     <div ref={ref} className="relative flex items-center">
       <div
         data-comments-button
-        // Outlined, with its divider running the full height, so it reads as
-        // one split control rather than two buttons beside the strip's own
-        // section rule.
-        className={`h-6 flex items-stretch rounded-md border border-control-border overflow-hidden transition-colors ${
+        // Plain like the strip's other reading tools: the toolbar keeps its one
+        // outline for Critique and Hand off. Each half tints on hover, which
+        // is what shows the split, as on the View menu's button.
+        className={`h-6 flex items-stretch rounded-md overflow-hidden transition-colors ${
           surfaceVisible ? 'bg-tint text-content' : 'text-content-muted'
         }`}
       >
+        {/* Wide enough for a one-digit count, so the toolbar does not shift
+            when the first comment lands. The content sits at the right, next
+            to the chevron, so with no count the spare width falls outside the
+            pair instead of between the bubble and its chevron. */}
         <button
           type="button"
-          className={`min-w-[46px] pl-2 pr-1.5 flex items-center justify-center gap-1.5 text-[13px] font-medium transition-colors ${
+          className={`min-w-[43px] pl-2 pr-1 flex items-center justify-end gap-1.5 text-[13px] font-medium transition-colors ${
             surfaceVisible ? '' : 'hover:text-content hover:bg-tint'
           }`}
           onClick={onToggle}
@@ -135,11 +139,10 @@ export function CommentsButton({
             <span className="sr-only">{draftCountLabel}</span>
           </span>
         )}
-        <span className="w-px bg-control-border" aria-hidden="true" />
         <button
           type="button"
           data-rail-actions
-          className={`w-6 flex items-center justify-center transition-colors ${
+          className={`pl-0.5 pr-1.5 flex items-center justify-center transition-colors ${
             menuOpen ? 'bg-tint text-content' : 'hover:text-content hover:bg-tint'
           }`}
           onClick={() => setMenuOpen((open) => !open)}

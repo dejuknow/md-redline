@@ -92,13 +92,13 @@ const iconButtonClass = (pressed: boolean) =>
     pressed ? 'bg-tint text-content' : 'text-content-muted hover:text-content hover:bg-tint'
   }`;
 
-// The edit toggle: one outlined button styled like the comments button
-// beside it (muted at rest, the pressed tint while on, no accent: crimson is
-// for the review actions). A fixed width holds "Edit" and "Done" alike, so
+// The edit toggle: plain like the comments button beside it (muted at rest,
+// the pressed tint while on, no accent: crimson is for the review actions;
+// the toolbar keeps its one outline for Critique and Hand off). A fixed width holds "Edit" and "Done" alike, so
 // the row never moves when it flips, and its content starts at the left, so
 // the pencil stays put while the word changes.
 const editToggleClass = (pressed: boolean) =>
-  `h-6 w-[4.25rem] pl-2 flex items-center justify-start gap-1.5 rounded-md border border-control-border text-[13px] font-medium whitespace-nowrap transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+  `h-6 w-[4.25rem] pl-2 flex items-center justify-start gap-1.5 rounded-md text-[13px] font-medium whitespace-nowrap transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
     pressed ? 'bg-tint text-content' : 'text-content-muted hover:text-content hover:bg-tint'
   }`;
 
@@ -698,15 +698,14 @@ export function DocStrip({
                 </>
               )}
 
-              {/* No rule here: the outlined comments button and Hand off mark
-              where the view tools end. An empty cell doubles the row's gap
-              (4px to 8px) so the two groups still read apart. */}
+              {/* No rule here: an empty cell doubles the row's gap (4px to
+              8px) so the reading tools and the comments button read apart. */}
               <span aria-hidden="true" />
               {comments}
-              {/* Critique and Hand off are one joined group, apart from the
-              comments button: the two ways to give the document to your
-              agent. Both carry their word, inside one plain outline like the
-              comments button's. Critique's word is crimson and Hand off fills
+              {/* The toolbar's one rule: every control is plain (a grey tint
+              means on) except Critique and Hand off, the two ways to give the
+              document to your agent. They are one joined group inside the
+              strip's only outline. Critique's word is crimson and Hand off fills
               in crimson, so Hand off leads once there are comments to send,
               and Critique leads while Hand off is faded. No tint on Critique:
               a tinted half beside a faded one reads as a toggle, not a pair. */}
@@ -749,7 +748,7 @@ export function DocStrip({
               onClick={onExitFocus}
               aria-label={focusTitle ?? 'Exit focus'}
               title={focusTitle ?? 'Exit focus mode'}
-              className="ml-1 h-6 shrink-0 px-2 flex items-center gap-1.5 rounded-md border border-control-border text-[12px] font-medium text-content-secondary hover:text-content hover:bg-tint transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+              className="ml-1 h-6 shrink-0 px-2 flex items-center gap-1.5 rounded-md text-[12px] font-medium text-content-secondary hover:text-content hover:bg-tint transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
             >
               {focusLabel ?? 'Exit focus'}
               <kbd
