@@ -4011,7 +4011,10 @@ markdown the reading view cannot show (`enterKey`, `joinAcrossGap`,
   two blocks across the gap, the block below giving up its marker
   (`First paragraph.Heading`, not `First paragraph.## Heading`). Next to a
   code block, table, diagram, rule or frontmatter it does nothing, and so
-  where that code, table or rule sits inside a list item or quote. Two
+  where that code, table or rule sits inside a list item or quote. Inside
+  frontmatter the keys are a code editor's, except that nothing joins onto
+  or across a `---`/`+++` line. Markers and blocks are found past a line's
+  indent and the spaces after its marker. Two
   blocks that touch (no blank line between) follow the same rules over the
   bare line break (an indented fence included), so a fence never runs onto
   a heading. A list gives up
@@ -4052,8 +4055,12 @@ markdown the reading view cannot show (`enterKey`, `joinAcrossGap`,
   change nothing), when the editor loses focus to something else on the
   page, when edit mode ends (`tidyOpenLine`, from LiveEditor.tsx), and by
   one Backspace or Delete on it (`deleteEmptyLine`). Switching to another
-  window does not tidy it. Undo of the key carries an effect that makes its
-  redo record the line again (`openLineHistory`, via `invertedEffects`).
+  window does not tidy it. A key that replaced a selection records nothing
+  (undoing it would put back what the reader deleted). Undo and redo carry
+  the record (`openLineRecord`, via `invertedEffects` in `openLineHistory`):
+  a redo records it again, caret and all, only when it leaves exactly the
+  document the key left, so a key grouped with the typing after it does
+  not.
   Up and Down from it step to the block beyond, and a click in its gap
   stays on it.
 - Shift+Enter at a join (a hard-wrapped line drawn as one) turns the join

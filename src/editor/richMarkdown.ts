@@ -199,35 +199,49 @@ export const HARD_BREAK = / {2,}$|\\$/;
  *  (Enter, Shift+Enter); `afterBreak` when Shift+Enter made it. */
 export const markOpenLine = StateEffect.define<{ afterBreak: boolean }>();
 
+/** What a key that opened a line recorded: the change that puts back exactly
+ *  what it replaced (comment markers included), the document it left, and
+ *  where the caret was before it. */
+export interface OpenLineRecord {
+  afterBreak: boolean;
+  undo: ChangeSet;
+  after: Text;
+  before: number;
+}
+
+/** Carries a record through undo and redo (blockGaps.ts, `openLineHistory`):
+ *  a redo that leaves exactly the document the key left records it again. */
+export const openLineRecord = StateEffect.define<OpenLineRecord>();
+
 /**
  * The line a key opened to type into, by its start, for as long as the caret
  * stays on it. Recorded rather than read off the blank lines around the
  * caret, so a blank line that was already in the file (in a code block, a
  * loose list, under a line ending in a backslash) is never taken for one and
- * tidied away.
+ * tidied away. Not for a key that replaced a selection: undoing it would put
+ * back what the reader deleted.
  */
-export const openLineField = StateField.define<{
-  from: number;
-  afterBreak: boolean;
-  /** The change that puts back exactly what the key replaced, comment
-   *  markers included, and the document it applies to. */
-  undo: ChangeSet;
-  after: Text;
-  /** Where the caret was before the key. */
-  before: number;
-} | null>({
+export const openLineField = StateField.define<(OpenLineRecord & { from: number }) | null>({
   create: () => null,
   update(value, tr) {
     const head = tr.state.selection.main.head;
-    for (const e of tr.effects)
-      if (e.is(markOpenLine))
+    for (const e of tr.effects) {
+      if (e.is(markOpenLine)) {
+        const sel = tr.startState.selection;
+        if (sel.ranges.length > 1 || !sel.main.empty) return null;
         return {
           from: tr.state.doc.lineAt(head).from,
           afterBreak: e.value.afterBreak,
           undo: tr.changes.invert(tr.startState.doc),
           after: tr.state.doc,
-          before: tr.startState.selection.main.head,
+          before: sel.main.head,
         };
+      }
+      if (e.is(openLineRecord))
+        return tr.state.doc.eq(e.value.after)
+          ? { ...e.value, from: tr.state.doc.lineAt(head).from }
+          : null;
+    }
     if (!value) return null;
     const from = tr.changes.mapPos(value.from, -1);
     if (tr.state.selection.ranges.length > 1 || tr.state.doc.lineAt(head).from !== from)

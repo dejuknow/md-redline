@@ -15,7 +15,9 @@ import {
   markOpenLine,
   openLine,
   openLineField,
+  openLineRecord,
   openLineUndo,
+  type OpenLineRecord,
 } from './richMarkdown';
 import { anchorRewrite } from './comments';
 
@@ -365,19 +367,29 @@ const tidyOnLeave = EditorState.transactionFilter.of((tr) => {
   return [tr, { changes: undo.changes, annotations: anchorRewrite.of(true) }];
 });
 
-/** Carried by the undo of a key that opened a line, so its redo opens it again. */
-const reopenOnRedo = StateEffect.define<{ afterBreak: boolean }>();
-
 /**
- * Undo and redo keep the open line's record: redoing the key that opened it
- * records it again, so a redone empty line is still tidied when left, as the
- * history keeps only changes, not the field.
+ * Undo and redo keep the open line's record, which the history does not: the
+ * undo of the key carries it, and so does the redo of that undo, which
+ * records it again only if it leaves exactly the document the key left (not
+ * when the key was grouped with typing after it). The caret before the key
+ * comes with it.
  */
 const openLineHistory = invertedEffects.of((tr) => {
-  const out: StateEffect<{ afterBreak: boolean }>[] = [];
+  const out: StateEffect<OpenLineRecord>[] = [];
   for (const e of tr.effects) {
-    if (e.is(markOpenLine)) out.push(reopenOnRedo.of(e.value));
-    else if (e.is(reopenOnRedo)) out.push(markOpenLine.of(e.value));
+    if (e.is(openLineRecord)) out.push(openLineRecord.of(e.value));
+    else if (e.is(markOpenLine)) {
+      const rec = tr.state.field(openLineField, false);
+      if (rec)
+        out.push(
+          openLineRecord.of({
+            afterBreak: rec.afterBreak,
+            undo: rec.undo,
+            after: rec.after,
+            before: rec.before,
+          }),
+        );
+    }
   }
   return out;
 });
@@ -386,7 +398,7 @@ const openLineHistory = invertedEffects.of((tr) => {
  *  or its indent, for a line of a heading, list or quote; 0 for any other
  *  line. */
 function markerEnd(tree: Tree, line: Line): number {
-  const block = topBlock(tree, line.from, 1);
+  const block = topBlock(tree, textStart(line), 1);
   if (!block || !/^(ATXHeading|BulletList|OrderedList|Blockquote)/.test(block)) return 0;
   // A list item's line after its first starts at its text too, past the
   // indent the editor hides.
@@ -490,12 +502,19 @@ export function joinAcrossGap(forward: boolean): Command {
     const line = doc.lineAt(r.head);
     if (!line.text.trim()) return false;
     if (forward ? r.head !== line.to : r.head !== line.from || line.number === 1) return false;
-    // Frontmatter is not markdown: its closing line takes no text, and
-    // inside it the keys are a code editor's.
+    // Frontmatter is not markdown: inside it the keys are a code editor's,
+    // but nothing joins onto or across one of its delimiter lines.
     const fm = frontmatterLines(doc);
     let upperNo = forward ? line.number : line.number - 1;
     while (!forward && upperNo > 1 && !doc.line(upperNo).text.trim()) upperNo--;
-    if (fm && upperNo >= fm.from && upperNo <= fm.to) return upperNo === fm.to;
+    if (fm && upperNo >= fm.from && upperNo <= fm.to) {
+      const lowerNo = forward ? line.number + 1 : line.number;
+      return (
+        upperNo === fm.to ||
+        (forward ? line.number : line.number - 1) === fm.from ||
+        lowerNo === fm.to
+      );
+    }
     const tree = syntaxTree(state);
     let gap = forward ? gapAt(state, line.to + 1) : gapAt(state, line.from - 1);
     if (gap && (forward ? gap.from !== line.to : gap.to !== line.from)) gap = null;
@@ -521,7 +540,9 @@ export function joinAcrossGap(forward: boolean): Command {
     if (!JOINABLE.test(above) || !JOINABLE.test(below)) return true;
     // Nor code, a table or a rule inside a list or quote either side.
     const marker = markerEnd(tree, target);
-    if (inLeaf(tree, end, -1) || inLeaf(tree, target.from + marker, 1)) return true;
+    const rest = target.text.slice(marker);
+    const textAt = target.from + marker + (rest.length - rest.trimStart().length);
+    if (inLeaf(tree, end, -1) || inLeaf(tree, textAt, 1)) return true;
     const strip = forward ? marker : 0;
     const changes = [{ from: gap.from, to: target.from + strip, insert: '' }];
     // A list gives up only its first item. The rest stays a list with a blank

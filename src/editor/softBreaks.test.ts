@@ -408,6 +408,48 @@ describe('an empty line opened to type into', () => {
     expect(caret).toBe(2);
   });
 
+  it('is not recorded by a redo that replays typing too', () => {
+    const out = press('> Alpha\n', 7, shiftEnter, (v) => {
+      const at = v.state.selection.main.head;
+      v.dispatch({
+        changes: { from: at, insert: '    >' },
+        selection: { anchor: at + 5 },
+        userEvent: 'input.type',
+      });
+      undo(v);
+      redo(v);
+      tidyOpenLine(v);
+    });
+    expect(out).toBe('> Alpha  \n>     >\n');
+  });
+
+  it('takes the caret before the key from the key, not from the redo', () => {
+    let caret = -1;
+    const out = press('Alpha\n', 5, enter, (v) => {
+      undo(v);
+      v.dispatch({ selection: { anchor: 2 } });
+      redo(v);
+      expect(deleteEmptyLine(false)(v)).toBe(true);
+      caret = v.state.selection.main.head;
+    });
+    expect(out).toBe('Alpha\n');
+    expect(caret).toBe(5);
+  });
+
+  it('is not recorded when the key replaced a selection', () => {
+    const view = new EditorView({
+      state: state('Alpha beta\n', false, [commentLayer(), history()]),
+      parent: document.body,
+    });
+    view.dispatch({ selection: { anchor: 6, head: 10 } });
+    expect(shiftEnter(view)).toBe(true);
+    const after = view.state.doc.toString();
+    tidyOpenLine(view);
+    expect(view.state.doc.toString()).toBe(after);
+    expect(after).not.toContain('beta');
+    view.destroy();
+  });
+
   it('goes with one Backspace the way it came', () => {
     let caret = -1;
     const out = press('Alpha\n\n\n', 5, enter, (v) => {
@@ -432,6 +474,12 @@ describe('Backspace and Delete across blocks', () => {
   it('leaves frontmatter closed', () => {
     for (const doc of ['+++\ntitle = "Demo"\n+++\n\nBody\n', '---\ntitle: x\n---\n\nBody\n'])
       expect(join(doc, doc.indexOf('Body'), false)).toEqual({ ran: true, doc });
+    // Inside it, the editor's own keys, but never onto a delimiter line.
+    const fm = '---\na: 1\nb: 2\n---\n\nBody\n';
+    expect(join(fm, 3, true)).toEqual({ ran: true, doc: fm });
+    expect(join(fm, fm.indexOf('b: 2') - 1, true).ran).toBe(false);
+    expect(join(fm, fm.indexOf('b: 2') + 4, true)).toEqual({ ran: true, doc: fm });
+    expect(join(fm, fm.indexOf('---', 3), false)).toEqual({ ran: true, doc: fm });
   });
 
   it('keeps the rest of a list a list', () => {
@@ -445,6 +493,7 @@ describe('Backspace and Delete across blocks', () => {
     for (const doc of [
       'Alpha\n\n1. ~~~\n   code\n   ~~~\n2. second\n',
       'Alpha\n\n> ```\n> code\n> ```\n',
+      'Alpha\n\n1.  ~~~\n    code\n    ~~~\n2. second\n',
     ])
       expect(join(doc, 5, true)).toEqual({ ran: true, doc });
     const after = '- item\n\n  ```\n  code\n  ```\n\nBody\n';
@@ -463,6 +512,8 @@ describe('Backspace and Delete across blocks', () => {
     // Frontmatter with no blank line after it.
     for (const doc of ['+++\ntitle = "Demo"\n+++\nBody\n', '---\ntitle: x\n---\nBody\n'])
       expect(join(doc, doc.indexOf('Body'), false)).toEqual({ ran: true, doc });
+    // A heading indented by up to three spaces gives up its marker too.
+    expect(join('Alpha\n\n  ## Head\n', 5, true).doc).toBe('AlphaHead\n');
     // Lines of one paragraph are the editor's own business.
     expect(join('one\ntwo\n', 3, true).ran).toBe(false);
   });
