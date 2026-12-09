@@ -95,9 +95,10 @@ const iconButtonClass = (pressed: boolean) =>
 // The edit toggle: one outlined button styled like the comments button
 // beside it (muted at rest, the pressed tint while on, no accent: crimson is
 // for the review actions). A fixed width holds "Edit" and "Done" alike, so
-// the row never moves when it flips.
+// the row never moves when it flips, and its content starts at the left, so
+// the pencil stays put while the word changes.
 const editToggleClass = (pressed: boolean) =>
-  `h-6 w-[4.25rem] flex items-center justify-center gap-1.5 rounded-md border border-border text-[13px] font-medium whitespace-nowrap transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+  `h-6 w-[4.25rem] pl-2 flex items-center justify-start gap-1.5 rounded-md border border-control-border text-[13px] font-medium whitespace-nowrap transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
     pressed ? 'bg-tint text-content' : 'text-content-muted hover:text-content hover:bg-tint'
   }`;
 
@@ -720,7 +721,7 @@ export function DocStrip({
                     data-triage-button
                     title={critiqueTitle}
                     onClick={onCritique}
-                    className={`h-6 flex items-center gap-1.5 ${narrow ? 'px-2' : 'pl-2 pr-2.5'} border border-border text-[13px] font-medium whitespace-nowrap text-primary-text transition-colors hover:bg-tint focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
+                    className={`h-6 flex items-center gap-1.5 ${narrow ? 'px-2' : 'pl-2 pr-2.5'} border border-control-border text-[13px] font-medium whitespace-nowrap text-primary-text transition-colors hover:bg-tint focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
                       handOff ? 'rounded-l-md border-r-0' : 'rounded-md'
                     }`}
                   >
@@ -748,7 +749,7 @@ export function DocStrip({
               onClick={onExitFocus}
               aria-label={focusTitle ?? 'Exit focus'}
               title={focusTitle ?? 'Exit focus mode'}
-              className="ml-1 h-6 shrink-0 px-2 flex items-center gap-1.5 rounded-md border border-border text-[12px] font-medium text-content-secondary hover:text-content hover:bg-tint transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+              className="ml-1 h-6 shrink-0 px-2 flex items-center gap-1.5 rounded-md border border-control-border text-[12px] font-medium text-content-secondary hover:text-content hover:bg-tint transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
             >
               {focusLabel ?? 'Exit focus'}
               <kbd

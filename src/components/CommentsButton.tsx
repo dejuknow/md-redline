@@ -93,7 +93,7 @@ export function CommentsButton({
         // Outlined, with its divider running the full height, so it reads as
         // one split control rather than two buttons beside the strip's own
         // section rule.
-        className={`h-6 flex items-stretch rounded-md border border-border overflow-hidden transition-colors ${
+        className={`h-6 flex items-stretch rounded-md border border-control-border overflow-hidden transition-colors ${
           surfaceVisible ? 'bg-tint text-content' : 'text-content-muted'
         }`}
       >
@@ -135,7 +135,7 @@ export function CommentsButton({
             <span className="sr-only">{draftCountLabel}</span>
           </span>
         )}
-        <span className="w-px bg-border" aria-hidden="true" />
+        <span className="w-px bg-control-border" aria-hidden="true" />
         <button
           type="button"
           data-rail-actions

@@ -121,7 +121,7 @@ export function HandOffButton({
           data-testid="handoff-button"
           // Joined to Critique, only the label fades: the outline stays whole so
           // the pair still reads as one control, not a half-lit one.
-          className={`h-6 grid items-center ring-1 ring-inset ring-border text-content-muted cursor-not-allowed ${
+          className={`h-6 grid items-center ring-1 ring-inset ring-control-border text-content-muted cursor-not-allowed ${
             joined ? 'rounded-r-md' : 'rounded-md opacity-40'
           }`}
         >
