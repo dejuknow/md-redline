@@ -863,3 +863,39 @@ describe('FileSync: refusals and process order (fourth review)', () => {
     expect(sync.textOf(P)).toBe('A');
   });
 });
+
+describe('leaving the page', () => {
+  it('lists a file as unsaved from its first keystroke until its write lands', async () => {
+    const { sync, calls } = setup();
+    sync.load(P, v('A'));
+    expect(sync.unsavedPaths()).toEqual([]);
+    sync.edit(P, 'A1', { user: true, delay: 300 });
+    expect(sync.unsavedPaths()).toEqual([P]);
+    sync.flushAll();
+    await flushMicrotasks();
+    expect(calls).toHaveLength(1); // sent now, without waiting out the debounce
+    expect(sync.unsavedPaths()).toEqual([P]);
+    await calls[0].land();
+    expect(sync.unsavedPaths()).toEqual([]);
+  });
+
+  it('keeps a held or failed file unsaved, and a closed tab only while its write is out', async () => {
+    const { sync, calls } = setup();
+    const a = v('A');
+    sync.load(P, a);
+    sync.edit(P, 'A1', { user: true });
+    await tick();
+    await calls[0].answer({ ok: false, conflict: v('B') });
+    expect(sync.heldOf(P)).not.toBeNull();
+    expect(sync.unsavedPaths()).toEqual([P]);
+
+    const Q = '/docs/q.md';
+    sync.load(Q, v('Q'));
+    sync.edit(Q, 'Q1', { user: true });
+    await tick();
+    sync.close(Q);
+    expect(sync.unsavedPaths()).toContain(Q);
+    await calls[1].land();
+    expect(sync.unsavedPaths()).not.toContain(Q);
+  });
+});

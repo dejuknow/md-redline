@@ -1383,6 +1383,34 @@ export default function App() {
   });
   flushEditsRef.current = flushEditorSave;
   editModeRef.current = editMode;
+  // Leaving must not drop text that has not reached the disk. Every unload
+  // sends what is waiting out its debounce, but a write already out holds the
+  // next one back until it answers, and a held version or a failed write is
+  // only in this page. So the browser asks before leaving while any of that
+  // is so, and the desktop app's quit waits for the writes (`__mdrDocsPending`,
+  // polled beside the drafts' own hooks in src-tauri/src/main.rs).
+  useEffect(() => {
+    const flushDocs = () => {
+      flushEditorSave();
+      fileSync.flushAll();
+    };
+    const docsPending = () => fileSync.busyPaths().length;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      flushDocs();
+      // The desktop app shows no prompt for this; its quit waits instead.
+      if (isDesktopApp() || fileSync.unsavedPaths().length === 0) return;
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.__mdrFlushDocs = flushDocs;
+    window.__mdrDocsPending = docsPending;
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      if (window.__mdrFlushDocs === flushDocs) delete window.__mdrFlushDocs;
+      if (window.__mdrDocsPending === docsPending) delete window.__mdrDocsPending;
+    };
+  }, [fileSync, flushEditorSave]);
   // A version on disk held beside the reader's edits to the active file,
   // shown with Keep my edits / Use the file on disk (see FileSync).
   const activeHeld = activeFilePath ? fileSync.heldOf(activeFilePath) : null;

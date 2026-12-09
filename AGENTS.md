@@ -2127,10 +2127,17 @@ unconditional (it removes whatever is stored, at any rev): a restore (undo of
 a discard) waits for its delete to answer, still within the flush, and goes
 out with `keepalive` after it. In the desktop app, the app menu's Quit (Cmd+Q) is a custom item
 (`MENU_QUIT`, not `PredefinedMenuItem::quit`, whose `terminate:` tao turns
-straight into `RunEvent::Exit`): it calls `window.__mdrFlushDrafts`, then
-polls `window.__mdrDraftsPending` until nothing is left or 1.5 seconds pass (a
-poll with no reply in time counts as pending), then exits, so Cmd+Q right
-after typing keeps the draft. A second Cmd+Q meanwhile exits at once. An exit
+straight into `RunEvent::Exit`): it calls `window.__mdrFlushDrafts` and
+`window.__mdrFlushDocs` (App: sends the document writes waiting out their
+debounce), then polls `window.__mdrDraftsPending` plus `window.__mdrDocsPending`
+(document writes out or due, `FileSync.busyPaths`) until nothing is left or
+1.5 seconds pass (a poll with no reply in time counts as pending), then exits,
+so Cmd+Q right after typing keeps the draft and the edit-mode text. A version
+held beside unsaved edits, or a failed write, is not waited for: quitting then
+drops those edits. A second Cmd+Q meanwhile exits at once. In the browser,
+leaving or reloading the page asks first (`beforeunload`) while any file's
+text is not known to be on disk (`FileSync.unsavedPaths`: due, out, held or
+failed); the desktop app shows no prompt and relies on the quit's wait. An exit
 request that reaches `RunEvent::ExitRequested` gets the same hold. Quit from
 the Dock and logout still send `terminate:` and skip the hold; on Windows and
 Linux, closing the last window relies on `pagehide` and `keepalive`. Drafts

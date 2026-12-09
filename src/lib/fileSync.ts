@@ -194,6 +194,26 @@ export class FileSync {
     return [...this.records.entries()].filter(([, r]) => this.busy(r)).map(([p]) => p);
   }
 
+  /**
+   * Files whose reader's text is not known to be on disk: waiting out its
+   * debounce, out in a write (a closed tab's too), or, while open, held beside
+   * a newer version or failed.
+   */
+  unsavedPaths(): string[] {
+    return [...this.records.entries()]
+      .filter(
+        ([, r]) =>
+          this.busy(r) ||
+          (r.open && (r.userGen > r.savedGen || r.held != null || r.failed != null)),
+      )
+      .map(([p]) => p);
+  }
+
+  /** Sends every write that is waiting out its debounce now. */
+  flushAll(): void {
+    for (const path of [...this.records.keys()]) this.flush(path);
+  }
+
   failureOf(path: string): string | null {
     return this.records.get(path)?.failed ?? null;
   }

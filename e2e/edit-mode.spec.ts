@@ -370,6 +370,33 @@ test('a refused comment whose words the agent rewrote comes back as a draft to p
   await expect(page.locator('mark.comment-highlight-draft')).toHaveCount(0);
 });
 
+test('leaving the page asks first while typing has not reached the disk', async ({ page }) => {
+  await openFixture(page);
+  await pencil(page).click();
+  const { release, state } = await holdFirstSave(page);
+  const line = editor(page).locator('.cm-line', { hasText: 'Overview' }).first();
+  await line.click();
+  await page.keyboard.press('End');
+  await page.keyboard.type('Q');
+  await expect.poll(() => state.held).toBe(true);
+  // Typed while the first write is out: it cannot go until that one answers.
+  await page.keyboard.type('R');
+  const asked: string[] = [];
+  page.on('dialog', (dialog) => {
+    asked.push(dialog.type());
+    void dialog.dismiss();
+  });
+  await page.close({ runBeforeUnload: true });
+  await expect.poll(() => asked).toEqual(['beforeunload']);
+  expect(page.isClosed()).toBe(false);
+  release();
+  await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toContain('## OverviewQR');
+  // Everything is on disk now: leaving asks nothing.
+  await page.close({ runBeforeUnload: true });
+  await expect.poll(() => page.isClosed()).toBe(true);
+  expect(asked).toEqual(['beforeunload']);
+});
+
 test('typing while Use the file on disk reads the file keeps the typing', async ({ page }) => {
   await openFixture(page);
   await pencil(page).click();
