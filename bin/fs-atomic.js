@@ -209,6 +209,11 @@ async function renameIntoPlace(tmpPath, path, content, beforeRename) {
   await retryTransient(async () => {
     const firstAttempt = !attempted;
     attempted = true;
+    // An attempt that reported failure can still have moved the file. Its
+    // temp file gone and its bytes at the destination mean this write landed:
+    // the check below would read them as someone else's, and a caller that
+    // retries on a conflict would make its change twice.
+    if (!firstAttempt && (await landed(tmpPath, path, content))) return;
     // Checked again before every attempt, so a retry does not replace a
     // version written while the earlier attempt bounced.
     if (beforeRename) await beforeRename();
@@ -226,6 +231,22 @@ async function renameIntoPlace(tmpPath, path, content, beforeRename) {
       if ((await readFile(path, 'utf-8').catch(() => null)) !== content) throw err;
     }
   });
+}
+
+/**
+ * True when the temp file is gone and the destination holds `content`.
+ *
+ * @param {string} tmpPath
+ * @param {string} path
+ * @param {string} content
+ * @returns {Promise<boolean>}
+ */
+async function landed(tmpPath, path, content) {
+  const tmpGone = await stat(tmpPath).then(
+    () => false,
+    (err) => errorCode(err) === 'ENOENT',
+  );
+  return tmpGone && (await readFile(path, 'utf-8').catch(() => null)) === content;
 }
 
 /**

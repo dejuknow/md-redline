@@ -335,7 +335,26 @@ describe('atomicWriteFile', () => {
     await atomicWriteFile(docPath, 'new\n');
 
     expect(await readFile(docPath, 'utf-8')).toBe('new\n');
-    expect(fault.rename.attempts).toBe(2);
+    // Seen to have landed before a second rename is tried.
+    expect(fault.rename.attempts).toBe(1);
+  });
+
+  it('does not run the check again on its own landed write', async () => {
+    // The check compares the destination with the version the write was made
+    // on. A rename that moved the file and still reported failure leaves this
+    // write's own bytes there, which the check would take for someone else's.
+    await writeFile(docPath, 'old\n');
+    fault.rename.failuresLeft = 1;
+    fault.rename.commitAnyway = true;
+    let checks = 0;
+    await atomicWriteFile(docPath, 'new\n', {
+      beforeRename: async () => {
+        checks++;
+        if ((await readFile(docPath, 'utf-8')) !== 'old\n') throw new Error('changed');
+      },
+    });
+    expect(await readFile(docPath, 'utf-8')).toBe('new\n');
+    expect(checks).toBe(1);
   });
 
   it('still fails when the temp file vanishes without the content landing', async () => {
