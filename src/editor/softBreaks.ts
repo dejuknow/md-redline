@@ -22,7 +22,7 @@ import type { SyntaxNode, Tree } from '@lezer/common';
 import { richContext } from './blockWidgets';
 import { diffConfig, diffRows } from './diffOverlay';
 import { frontmatterLines } from './richMarkdown';
-import { blockGapNav, moveOverGap, topBlock } from './blockGaps';
+import { TAKES_NEXT_LINE, blockGapNav, deleteEmptyLine, moveOverGap, topBlock } from './blockGaps';
 
 /**
  * Soft line breaks, drawn the way the reading view draws them.
@@ -373,9 +373,6 @@ function onlyMarkers(text: string): boolean {
   return at === text.length;
 }
 
-/** Blocks that take a line typed right after them in (a lazy continuation). */
-const TAKES_NEXT_LINE = new Set(['Paragraph', 'Blockquote', 'BulletList', 'OrderedList', 'Table']);
-
 /**
  * Typing on the blank line between two blocks starts a paragraph of its own.
  * The editor draws that blank line as the gap between the blocks, so text
@@ -435,6 +432,8 @@ export function softBreaks(): Extension {
         { key: 'Enter', run: insertParagraphBreak },
         { key: 'ArrowDown', run: moveOverGap(true) },
         { key: 'ArrowUp', run: moveOverGap(false) },
+        { key: 'Backspace', run: deleteEmptyLine(false) },
+        { key: 'Delete', run: deleteEmptyLine(true) },
       ]),
     ),
   ];

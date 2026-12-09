@@ -3,6 +3,19 @@ import { Decoration, EditorView, type DecorationSet } from '@codemirror/view';
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
 import type { SyntaxNode, Tree } from '@lezer/common';
 
+/** Blocks that take a line typed right after them in (a lazy continuation). */
+export const TAKES_NEXT_LINE = new Set([
+  'Paragraph',
+  'Blockquote',
+  'BulletList',
+  'OrderedList',
+  'Table',
+]);
+
+/** Blocks that, right under one of those, would read as part of it (a `---`
+ *  under a paragraph underlines it into a heading). */
+const JOINS_ABOVE = new Set(['Paragraph', 'Table', 'HorizontalRule']);
+
 /** The top-level node at `pos`, or null between blocks. */
 export function topNode(tree: Tree, pos: number, side: -1 | 1): SyntaxNode | null {
   let node: SyntaxNode | null = tree.resolve(pos, side);
@@ -194,6 +207,54 @@ export function arrowLine(state: EditorState, line: Line, forward: boolean): Lin
     return doc.lineAt(forward ? gap.to : gap.from);
   }
   return doc.line(n);
+}
+
+/**
+ * Backspace or Delete on an empty line between blocks (the one Enter opened,
+ * emptied again, or a block whose text was cleared) removes that empty line
+ * whole in one press, as a word processor does, and puts the caret at the
+ * end of the block above (Backspace) or the start of the block below
+ * (Delete). Left to the plain commands it took two presses, one for each
+ * hidden line break, with the caret parked on a blank line in between.
+ */
+export function deleteEmptyLine(forward: boolean) {
+  return (view: EditorView): boolean => {
+    const { state } = view;
+    const range = state.selection.main;
+    if (state.selection.ranges.length > 1 || !range.empty) return false;
+    const line = state.doc.lineAt(range.head);
+    if (line.text.trim()) return false;
+    const gap = gapAt(state, range.head);
+    if (!gap) return false;
+    const doc = state.doc;
+    const last = gap.to === doc.length && !doc.lineAt(gap.to).text.trim();
+    // Enter opens an empty line with a blank line of its own, so the gap
+    // loses two blank lines (the empty line and its pair); a block emptied
+    // in place loses just its own line, so a cleared item in a tight list
+    // leaves one list. One blank line stays where there was more than one,
+    // and wherever the block below would otherwise join the one above.
+    const blanks = doc.lineAt(gap.to).number - doc.lineAt(gap.from).number - 1;
+    const tree = syntaxTree(state);
+    const above = topBlock(tree, gap.from, -1);
+    const below = topBlock(tree, gap.to, 1);
+    const joins = !!above && TAKES_NEXT_LINE.has(above) && !!below && JOINS_ABOVE.has(below);
+    const keep = last ? 0 : Math.max(blanks - 2, joins || blanks > 1 ? 1 : 0);
+    const sep = '\n'.repeat(keep + 1);
+    let anchor = gap.from;
+    if (forward && !last) {
+      const next = doc.lineAt(gap.to);
+      const marker = BLOCK_MARKER.exec(next.text)?.[0].length ?? 0;
+      // Mapped into the new text: the gap shrinks to `sep`.
+      anchor = gap.from + sep.length + Math.min(marker, next.length);
+    }
+    view.dispatch({
+      changes: { from: gap.from, to: gap.to, insert: sep },
+      selection: { anchor },
+      scrollIntoView: true,
+      userEvent: forward ? 'delete.forward' : 'delete.backward',
+    });
+    return true;
+  };
 }
 
 /** The gap model: the field, its atomic ranges and the click that lands in one. */

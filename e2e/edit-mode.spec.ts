@@ -1603,6 +1603,18 @@ test('the space between blocks is not a place to type', async ({ page }) => {
         .replace('More', 'YMore')
         .replace('paragraph.\n', 'paragraph.\n\nabc\n'),
     );
+  // Emptied again, one more Backspace takes the empty line away whole and
+  // the caret is back at the end of the paragraph above.
+  for (let i = 0; i < 4; i++) await page.keyboard.press('Backspace');
+  await page.keyboard.type('Z');
+  await expect
+    .poll(() => readFileSync(FIXTURE, 'utf-8'))
+    .toBe(
+      doc
+        .replace('## Section', '## New Section')
+        .replace('More', 'YMore')
+        .replace('paragraph.\n', 'paragraph.Z\n'),
+    );
 });
 
 test('a paragraph wrapped in the file flows the same in both views', async ({ page }) => {

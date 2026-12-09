@@ -3983,7 +3983,16 @@ past the gap is left to the keys that open it (`stepIntoGrid`,
 `stepIntoDiagram`), which find the line beyond the gap with `arrowLine`, so
 one press opens it from the block above or below. Backspace at a block's
 start and Delete at its end join the two blocks across the gap; Enter at a
-block's end is how a new paragraph starts. The caret can still sit on a
+block's end is how a new paragraph starts, and Backspace or Delete on that
+empty line, or on one emptied again, removes it whole in one press
+(`deleteEmptyLine`), where the plain commands took a press per hidden line
+break. The caret goes to the end of the block above (Backspace) or the
+start of the one below (Delete). The gap loses the empty line and the blank
+line Enter opened with it, so a block emptied in place loses only its own
+line (a cleared item in a tight list leaves one list), keeping one blank
+line where there was more than one or where the block below would
+otherwise join the one above (`JOINS_ABOVE`: a paragraph, table or `---`
+under a paragraph, quote, list or table). The caret can still sit on a
 blank line Enter just made, or one a range move crosses: typing there
 starts a paragraph of its own (`separateTyping`, a transaction filter): the
 first keystroke also adds a blank line on each side that would take the
