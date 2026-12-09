@@ -282,3 +282,31 @@ describe('useMarginLayout composer slot', () => {
     });
   });
 });
+
+describe('useMarginLayout measureAnchors', () => {
+  it('uses measureAnchors when given instead of the DOM', () => {
+    const page = document.createElement('div');
+    document.body.appendChild(page);
+    const pageRef = { current: page };
+    const measure = () =>
+      new Map([
+        ['x', 120],
+        ['y', 400],
+      ]);
+    const { result } = renderHook(() =>
+      useMarginLayout(
+        { current: null },
+        pageRef,
+        [{ id: 'x' }, { id: 'y' }],
+        null,
+        true,
+        0,
+        null,
+        measure,
+      ),
+    );
+    expect(result.current.anchorTops.get('x')).toBe(120);
+    expect(result.current.anchorTops.get('y')).toBe(400);
+    expect(result.current.orphanIds).toEqual([]);
+  });
+});

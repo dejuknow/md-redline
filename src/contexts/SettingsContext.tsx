@@ -27,6 +27,7 @@ interface SettingsContextValue {
   updateShowTemplatesByDefault: (show: boolean) => void;
   updateEnableResolve: (enable: boolean) => void;
   updateEnableFocus: (enable: boolean) => void;
+  updateEnableEditMode: (enable: boolean) => void;
   updateQuickComment: (quick: boolean) => void;
   updateMermaidFullscreenPanelCollapsed: (collapsed: boolean) => void;
   updateProseFont: (font: 'serif' | 'sans') => void;
@@ -122,6 +123,11 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     [update],
   );
 
+  const updateEnableEditMode = useCallback(
+    (enableEditMode: boolean) => update({ enableEditMode }),
+    [update],
+  );
+
   const updateQuickComment = useCallback(
     (quickComment: boolean) => update({ quickComment }),
     [update],
@@ -183,6 +189,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
         updateShowTemplatesByDefault,
         updateEnableResolve,
         updateEnableFocus,
+        updateEnableEditMode,
         updateQuickComment,
         updateMermaidFullscreenPanelCollapsed,
         updateProseFont,

@@ -1205,8 +1205,20 @@ export function registerReviewSessionRoutes(
         // Track which markers had expectsReply:true pre-batch so rollback can
         // restore the flag if our reply lands and is later undone.
         const restoredExpectsReply: string[] = [];
+        // Claims taken by a run of the transform below, released when it runs
+        // again (the release is idempotent, so threadClaims may keep them).
+        const runClaims: Array<() => void> = [];
 
         const { original, updated } = await transformFile(filePath, (current) => {
+          // transformFile runs this again when the file changed under it, so
+          // each run starts from nothing an earlier run recorded.
+          localFailedComments.length = 0;
+          localFailedReplies.length = 0;
+          appendedReplies.length = 0;
+          restoredExpectsReply.length = 0;
+          followUpFailure.current = null;
+          for (const release of runClaims.splice(0)) release();
+          for (const f of fileFollowUps) f.reopened = false;
           // Snapshot expectsReply:true status BEFORE we apply any changes.
           const preBatch = parseComments(current);
           const preExpectsReply = new Map<string, boolean>();
@@ -1265,6 +1277,7 @@ export function registerReviewSessionRoutes(
               return null;
             }
             threadClaims.push(release);
+            runClaims.push(release);
             // A thread another open session owns is not this session's to take
             // over. One whose session has ended, or is unknown, is askable. Checked after the claim so a pending question there still
             // reads as a 409.

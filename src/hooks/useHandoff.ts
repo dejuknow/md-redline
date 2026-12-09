@@ -6,6 +6,8 @@ import type { ShowToast } from './useToast';
 export type { SaveState };
 
 export interface UseHandoffParams {
+  /** Sends edit mode's debounced keystrokes to the save queue now. */
+  flushPendingEdits?: () => void;
   activeFilePath: string | null;
   /** The active tab's latest text; its tab entry can lag a render behind. */
   rawMarkdownRef: RefObject<string | undefined>;
@@ -39,6 +41,7 @@ export interface UseHandoffParams {
  * active one) keeps its reference.
  */
 export function useHandoff({
+  flushPendingEdits,
   activeFilePath,
   rawMarkdownRef,
   tabs,
@@ -54,6 +57,9 @@ export function useHandoff({
       // Saves are local and usually land in milliseconds, so wait rather than
       // make the reviewer click again. Hand off starts its clipboard write
       // before this wait, since Safari refuses one that begins after it (#226).
+      // Edit mode's last keystrokes wait out a debounce before their save is
+      // queued; sent now, they are part of what the agent reads.
+      flushPendingEdits?.();
       if (filePaths.some((path) => getSaveState(path) === 'saving')) await whenSaved();
       // Only a failure refuses. A write queued after the wait began is an edit
       // made after the click, not part of what is being handed off.
@@ -65,7 +71,7 @@ export function useHandoff({
       );
       return false;
     },
-    [getSaveState, whenSaved, showToast],
+    [flushPendingEdits, getSaveState, whenSaved, showToast],
   );
 
   /** The current text of each named file that is open in a tab. */
@@ -88,6 +94,9 @@ export function useHandoff({
   const handOff = useCallback(
     async (filePaths: string[]): Promise<boolean> => {
       if (filePaths.length === 0) return false;
+      // Edit mode's debounced keystrokes join the save queue first, so the
+      // clipboard path below sees their save as out.
+      flushPendingEdits?.();
       // Read before waiting: the text at the click is what is being handed
       // off, and the pending write is that same text on its way to disk.
       const atClick = contentsOf(filePaths);
@@ -110,7 +119,15 @@ export function useHandoff({
       captureReferences(atClick, 'handoff');
       return true;
     },
-    [ensureSaved, contentsOf, getSaveState, copyAgentPrompt, captureReferences, draftCountFor],
+    [
+      flushPendingEdits,
+      ensureSaved,
+      contentsOf,
+      getSaveState,
+      copyAgentPrompt,
+      captureReferences,
+      draftCountFor,
+    ],
   );
 
   /**

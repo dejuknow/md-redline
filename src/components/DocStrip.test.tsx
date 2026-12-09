@@ -379,3 +379,63 @@ describe('DocStrip', () => {
     expect(onExitFocus).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('DocStrip edit toggle', () => {
+  const toggle = () => screen.getByTestId('live-edit-toggle');
+
+  it('reads "Edit" in reading and "Done" while editing, with names that hold the word', () => {
+    const onLiveEditToggle = vi.fn();
+    const { props, rerender } = renderStrip({ onLiveEditToggle });
+    expect(toggle().textContent).toBe('Edit');
+    expect(toggle().getAttribute('aria-label')).toBe('Edit document');
+    expect(toggle().hasAttribute('aria-pressed')).toBe(false);
+    expect(toggle().getAttribute('title')).toBe(`Edit document (${mod}+Shift+E)`);
+    fireEvent.click(toggle());
+    expect(onLiveEditToggle).toHaveBeenCalledTimes(1);
+    rerender(<DocStrip {...props} liveEdit />);
+    expect(toggle().textContent).toBe('Done');
+    expect(toggle().getAttribute('aria-label')).toBe('Done editing');
+    expect(toggle().className).toContain('bg-tint');
+    expect(toggle().className).not.toMatch(/bg-primary/);
+  });
+
+  it('is disabled with its reason in the raw view and never looks pressed there', () => {
+    renderStrip({ onLiveEditToggle: vi.fn(), liveEdit: true, viewMode: 'raw' });
+    expect((toggle() as HTMLButtonElement).disabled).toBe(true);
+    expect(toggle().textContent).toBe('Edit');
+    expect(toggle().getAttribute('title')).toBe('Switch to the rendered view to edit');
+    expect(screen.getByTestId('save-state').getAttribute('data-state')).toBe('idle');
+  });
+
+  it('keeps the save slot left of the toggle in both states, with a clock, a check or nothing', () => {
+    const { props, rerender } = renderStrip({ onLiveEditToggle: vi.fn(), editSaveState: 'saving' });
+    // Reserved while reading too, so entering edit mode adds no width; empty
+    // there whatever a stale save state says.
+    expect(screen.getByTestId('save-state').getAttribute('data-state')).toBe('idle');
+    expect(screen.getByTestId('save-state').querySelector('svg')).toBeNull();
+    expect(screen.queryByTestId('save-state')!.nextElementSibling).toBe(toggle());
+    rerender(<DocStrip {...props} liveEdit editSaveState={null} />);
+    const slot = screen.getByTestId('save-state');
+    expect(slot.getAttribute('data-state')).toBe('idle');
+    expect(slot.querySelector('svg')).toBeNull();
+    expect(slot.nextElementSibling).toBe(toggle());
+    rerender(<DocStrip {...props} liveEdit editSaveState="saving" />);
+    expect(screen.getByTestId('save-state').getAttribute('title')).toBe('Saving…');
+    expect(screen.getByTestId('save-state').querySelector('circle')).toBeTruthy();
+    rerender(<DocStrip {...props} liveEdit editSaveState="saved" />);
+    expect(screen.getByTestId('save-state').getAttribute('title')).toBe('Saved');
+    expect(screen.getByTestId('save-state').querySelector('circle')).toBeNull();
+  });
+
+  it('says the save state in a live region that is there before it speaks', () => {
+    const { props, rerender } = renderStrip({ onLiveEditToggle: vi.fn() });
+    const live = screen.getByTestId('save-status');
+    expect(live.getAttribute('aria-live')).toBe('polite');
+    expect(live.textContent).toBe('');
+    rerender(<DocStrip {...props} liveEdit editSaveState="saving" />);
+    expect(screen.getByTestId('save-status')).toBe(live);
+    expect(live.textContent).toBe('Saving…');
+    rerender(<DocStrip {...props} liveEdit editSaveState="saved" />);
+    expect(live.textContent).toBe('Saved');
+  });
+});

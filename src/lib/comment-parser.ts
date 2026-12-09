@@ -56,7 +56,7 @@ type CommentTransform =
   | { type: 'remove' }
   | { type: 'replace'; comment: MdComment };
 
-function getCodeBlockRanges(rawMarkdown: string): CodeBlockRange[] {
+export function getCodeBlockRanges(rawMarkdown: string): CodeBlockRange[] {
   const codeBlockRanges: CodeBlockRange[] = [];
   const fenceRegex = /^ {0,3}(`{3,}|~{3,}).*$/gm;
   let fenceMatch: RegExpExecArray | null;
@@ -162,7 +162,7 @@ function getHtmlCommentRanges(
   return ranges;
 }
 
-function isInsideCodeBlock(offset: number, codeBlockRanges: CodeBlockRange[]): boolean {
+export function isInsideCodeBlock(offset: number, codeBlockRanges: CodeBlockRange[]): boolean {
   for (const range of codeBlockRanges) {
     if (offset >= range.start && offset < range.end) return true;
   }
@@ -1973,6 +1973,42 @@ function findSegments(
   return firstStart === -1 ? null : { start: firstStart, end: lastEnd };
 }
 
+/** What may sit between two lines of an anchor that runs across lines: line
+ *  breaks and spaces, a list item's bullet or number, a task box, a quote's
+ *  `>`, a table's `|`. Anything else means the lines are not adjacent. */
+const ANCHOR_LINE_GAP = /^(?:\s|[>|]|[-*+](?=\s)|\d{1,9}[.)](?=\s)|\[[ xX]\](?=\s))*$/;
+
+/**
+ * The spans in `cleanMarkdown` that an anchor running across lines covers:
+ * each line of the anchor found in order, with only the syntax the source
+ * has between them (a list item's `2. `, a quote's `> `), so a later copy of
+ * one line never stretches a span across the document. Empty when the
+ * anchor is one line or is not there.
+ */
+export function findAnchorSpans(
+  cleanMarkdown: string,
+  anchor: string,
+): { start: number; end: number }[] {
+  const segments = anchor
+    .split(/[\n\t]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (segments.length < 2) return [];
+  const out: { start: number; end: number }[] = [];
+  for (let from = 0; ; ) {
+    const first = flexibleIndexOf(cleanMarkdown, segments[0], from);
+    if (!first) break;
+    let end: number | null = first.end;
+    for (let i = 1; i < segments.length && end !== null; i++) {
+      const next = flexibleIndexOf(cleanMarkdown, segments[i], end);
+      end = next && ANCHOR_LINE_GAP.test(cleanMarkdown.slice(end, next.start)) ? next.end : null;
+    }
+    if (end !== null) out.push({ start: first.start, end });
+    from = first.start + 1;
+  }
+  return out;
+}
+
 /** Find ALL occurrences of ordered segments in text. */
 function findAllSegments(text: string, segments: string[]): { start: number; end: number }[] {
   const results: { start: number; end: number }[] = [];
@@ -2940,7 +2976,6 @@ export function detectMissingAnchors(
   options: DetectMissingAnchorsOptions = {},
 ): Set<string> {
   const missing = new Set<string>();
-  if (!cleanMarkdown) return missing;
   const { plain } = stripInlineFormatting(cleanMarkdown);
   const mermaidText = extractMermaidText(cleanMarkdown);
   for (const c of comments) {

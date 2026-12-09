@@ -1279,9 +1279,11 @@ describe('detectMissingAnchors', () => {
     expect(missing.has('a')).toBe(false);
   });
 
-  it('returns empty set for empty markdown', () => {
+  it('flags every comment when nothing but markers is left', () => {
+    // Clearing a document keeps its comments, so their text is gone.
     const comments = [{ id: 'a', anchor: 'test' }] as MdComment[];
-    expect(detectMissingAnchors('', comments).size).toBe(0);
+    expect(detectMissingAnchors('', comments)).toEqual(new Set(['a']));
+    expect(detectMissingAnchors('', []).size).toBe(0);
   });
 
   it('handles contiguous match at second occurrence', () => {

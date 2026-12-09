@@ -64,6 +64,10 @@ function defaultParams(overrides: Partial<UseCommentsParams> = {}): UseCommentsP
     rawViewRef: {
       current: { scrollToComment: vi.fn() },
     } as unknown as UseCommentsParams['rawViewRef'],
+    liveEditorRef: {
+      current: { scrollToComment: vi.fn(), anchorTops: vi.fn() },
+    } as unknown as UseCommentsParams['liveEditorRef'],
+    editMode: false,
     showToast: vi.fn(),
     clearSelection: vi.fn(),
     setAutoExpandForm: vi.fn(),
@@ -1765,6 +1769,36 @@ describe('useComments', () => {
       } as unknown as UseCommentsParams['rawViewRef'];
       const raw = `Hello ${makeComment({ id: 'c1', anchor: 'Hello' })}world`;
       const params = defaultParams({ rawMarkdown: raw, viewerRef, rawViewRef });
+      const { result } = renderHook(() => useComments(params));
+
+      act(() => result.current.handleSidebarActivate('c1'));
+
+      expect(result.current.activeCommentId).toBe('c1');
+      expect(viewerRef.current!.scrollToComment).toHaveBeenCalledWith('c1');
+      expect(rawViewRef.current!.scrollToComment).toHaveBeenCalledWith('c1');
+    });
+
+    it('still scrolls the raw and rendered views when editMode is true (raw view showing)', () => {
+      // A tab's editMode flag can be true while the raw view is what is
+      // actually mounted (switching to raw never clears it), so navigation
+      // must not go dark just because editMode says "live editor".
+      const viewerRef = {
+        current: { scrollToComment: vi.fn() },
+      } as unknown as UseCommentsParams['viewerRef'];
+      const rawViewRef = {
+        current: { scrollToComment: vi.fn() },
+      } as unknown as UseCommentsParams['rawViewRef'];
+      const liveEditorRef = {
+        current: null,
+      } as unknown as UseCommentsParams['liveEditorRef'];
+      const raw = `Hello ${makeComment({ id: 'c1', anchor: 'Hello' })}world`;
+      const params = defaultParams({
+        rawMarkdown: raw,
+        viewerRef,
+        rawViewRef,
+        liveEditorRef,
+        editMode: true,
+      });
       const { result } = renderHook(() => useComments(params));
 
       act(() => result.current.handleSidebarActivate('c1'));

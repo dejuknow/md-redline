@@ -163,7 +163,7 @@ describe('CommentCard with the card draft store (#213)', () => {
 
   it('an edit opened again on its kept draft saves the draft', () => {
     const view = setup();
-    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    fireEvent.click(screen.getByRole('button', { name: /^edit(\s*comment)?$/i }));
     const field = () => screen.getByDisplayValue(/Original note/) as HTMLTextAreaElement;
     fireEvent.change(field(), { target: { value: 'Original note, reworded' } });
     view.show(false);
@@ -176,7 +176,7 @@ describe('CommentCard with the card draft store (#213)', () => {
 
   it('an edit whose comment changed under it is not shown, and opening Edit starts from the new text', () => {
     const view = setup();
-    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    fireEvent.click(screen.getByRole('button', { name: /^edit(\s*comment)?$/i }));
     fireEvent.change(screen.getByDisplayValue('Original note'), {
       target: { value: 'My rewording' },
     });
@@ -184,7 +184,7 @@ describe('CommentCard with the card draft store (#213)', () => {
     act(() => view.show(true, changed));
     expect(screen.queryByDisplayValue('My rewording')).toBeNull();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    fireEvent.click(screen.getByRole('button', { name: /^edit(\s*comment)?$/i }));
     expect(screen.getByDisplayValue('Changed elsewhere')).toBeTruthy();
   });
 

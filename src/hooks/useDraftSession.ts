@@ -81,6 +81,14 @@ export interface DraftSession {
   cancelRetarget(): void;
   /** Posts a draft as a comment. False when it cannot be posted now. */
   post(id: string): boolean;
+  /**
+   * The composer's Comment, with what it shows at that moment. Posts through
+   * the composer's draft record, made now if the composer has not reported
+   * its text yet (or held only an untouched template), so a post the file
+   * refuses still has a draft to come back as. The one way the composer
+   * posts: false when it cannot post now, a form already replaced included.
+   */
+  submitComposer(key: number, d: CommentDraft): boolean;
   discard(id: string): void;
   /**
    * Delete all: every draft on the open file goes, with no undo, and the
@@ -533,6 +541,23 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
       return true;
     };
 
+    const submitComposer = (key: number, d: CommentDraft): boolean => {
+      // A form already replaced posts nothing: its text is the draft's, kept.
+      if (key !== formKeyRef.current) return false;
+      const editing = editingIdRef.current;
+      // Handed another selection without the lock giving way: the text was
+      // written for the draft's own passage, and posts there, as it did
+      // before the form reported submits itself.
+      if (editing !== null && boundRef.current !== null && d.selection !== boundRef.current) {
+        return post(editing);
+      }
+      // Reported here rather than waiting for the form's effect, and never as
+      // an untouched template: submitting it is the reader's choice of text.
+      onComposerChange(key, { ...d, prefillPristine: false });
+      const id = editingIdRef.current;
+      return id === null ? false : post(id);
+    };
+
     /**
      * The one place the reader deletes a draft. With `closeComposer`, an
      * editing draft's composer closes too; the composer's own close paths
@@ -726,12 +751,16 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
       const drafts = cur.store.draftsFor(cur.file);
       if (drafts.length === 0) return;
       let savedNow: boolean | null = null;
+      let content: ReadonlySet<string> | null = null;
       for (const d of drafts) {
         if (postingRef.current.has(d.id)) continue;
         let landed = cur.commentIds.has(d.commentId);
         if (!landed && cur.inMemoryCommentIds.has(d.commentId)) {
           savedNow ??= cur.isTabOpen(cur.file) && cur.getSaveState(cur.file) === 'saved';
-          landed = savedNow;
+          // Saved now, so read against the content as it is now, which a
+          // version taken from disk since this render may have replaced.
+          if (savedNow) content ??= cur.contentCommentIdsFor(cur.file);
+          landed = savedNow && content !== null && content.has(d.commentId);
         }
         if (landed) {
           forget(d.id);
@@ -749,6 +778,7 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
       startRetarget,
       cancelRetarget,
       post,
+      submitComposer,
       discard,
       discardAll,
       resumePending,
@@ -859,6 +889,7 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
     startRetarget: actions.startRetarget,
     cancelRetarget: actions.cancelRetarget,
     post: actions.post,
+    submitComposer: actions.submitComposer,
     discard: actions.discard,
     discardAll: actions.discardAll,
   };

@@ -17,3 +17,4 @@ export const HIGHLIGHT_SEAM_DOC_BASELINE = readBaseline('highlight-seam-doc.md')
 export const TABLE_DUPLICATES_DOC_BASELINE = readBaseline('table-duplicates-doc.md');
 export const ANCHOR_EDGE_CASES_DOC_BASELINE = readBaseline('anchor-edge-cases-doc.md');
 export const EMPHASIS_DOC_BASELINE = readBaseline('emphasis-doc.md');
+export const EDIT_MODE_DOC_BASELINE = readBaseline('edit-mode-doc.md');

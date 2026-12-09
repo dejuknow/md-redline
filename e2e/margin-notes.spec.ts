@@ -200,7 +200,7 @@ test.describe('Margin notes', () => {
     await expect(page.locator('[data-margin-notes]')).toBeVisible();
     const colWide = await stableColumnWidth(page);
 
-    await page.setViewportSize({ width: 1170, height: 900 });
+    await page.setViewportSize({ width: 1190, height: 900 });
     await expect(page.locator('[data-margin-notes]')).toBeVisible();
     const colNarrow = await stableColumnWidth(page);
 

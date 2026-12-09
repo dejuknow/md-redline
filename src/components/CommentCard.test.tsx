@@ -222,7 +222,7 @@ describe('CommentCard — agent-initiated comment', () => {
     // An mdr_ask question or mdr_comment note falls under the same rule as an
     // agent's reply. Delete and the reply field stay (see the two tests above).
     renderCard({ isActive: true });
-    const editBtn = screen.queryByRole('button', { name: /^edit$/i });
+    const editBtn = screen.queryByRole('button', { name: /^edit(\s*comment)?$/i });
     expect(editBtn).toBeNull();
   });
 });
@@ -237,7 +237,7 @@ describe('CommentCard — user-authored comment', () => {
   it('renders Delete, Edit, and the reply field when active', () => {
     renderCard({ comment: userComment, isActive: true });
     expect(screen.queryByRole('button', { name: 'Delete' })).not.toBeNull();
-    expect(screen.queryByRole('button', { name: /^edit$/i })).not.toBeNull();
+    expect(screen.queryByRole('button', { name: /^edit(\s*comment)?$/i })).not.toBeNull();
     expect(screen.queryByRole('button', { name: 'Write a reply...' })).not.toBeNull();
   });
 });
@@ -518,7 +518,7 @@ describe('CommentCard: reply actions in a thread', () => {
     const { container } = renderCard({ comment: answered, isActive: true });
     await screen.findByText('Per-tenant, yes.');
     const reply = container.querySelector<HTMLElement>('[data-reply-id="r1"]')!;
-    expect(within(reply).queryByRole('button', { name: /^edit$/i })).toBeNull();
+    expect(within(reply).queryByRole('button', { name: /^edit(\s*comment)?$/i })).toBeNull();
     expect(within(reply).queryByRole('button', { name: /delete/i })).not.toBeNull();
   });
 
@@ -588,7 +588,7 @@ describe('CommentCard: reply actions in a thread', () => {
     const { container } = renderCard({ comment: own, isActive: true });
     await screen.findByText('Thanks.');
     const reply = container.querySelector<HTMLElement>('[data-reply-id="r1"]')!;
-    expect(within(reply).queryByRole('button', { name: /^edit$/i })).not.toBeNull();
+    expect(within(reply).queryByRole('button', { name: /^edit(\s*comment)?$/i })).not.toBeNull();
     expect(within(reply).queryByRole('button', { name: /delete/i })).not.toBeNull();
   });
 
@@ -602,7 +602,7 @@ describe('CommentCard: reply actions in a thread', () => {
     const { container } = renderCard({ comment: unstamped, isActive: true });
     await screen.findByText('Agreed.');
     const reply = container.querySelector<HTMLElement>('[data-reply-id="r1"]')!;
-    expect(within(reply).queryByRole('button', { name: /^edit$/i })).not.toBeNull();
+    expect(within(reply).queryByRole('button', { name: /^edit(\s*comment)?$/i })).not.toBeNull();
     expect(within(reply).queryByRole('button', { name: /delete/i })).not.toBeNull();
   });
 });
@@ -725,7 +725,7 @@ describe('CommentCard: action scope', () => {
 
     it('puts Edit on the first comment’s byline row', () => {
       const { container } = renderCard({ comment: reviewer, isActive: true });
-      const edit = screen.getByRole('button', { name: /^edit$/i });
+      const edit = screen.getByRole('button', { name: /^edit(\s*comment)?$/i });
       const row = container.querySelector<HTMLElement>('.group\\/root')!;
       expect(row).not.toBeNull();
       expect(row.contains(edit)).toBe(true);
@@ -734,7 +734,7 @@ describe('CommentCard: action scope', () => {
 
     it('reveals root Edit on hover or keyboard focus of its row, by opacity', () => {
       renderCard({ comment: reviewer, isActive: true });
-      const wrapper = screen.getByRole('button', { name: /^edit$/i }).parentElement!;
+      const wrapper = screen.getByRole('button', { name: /^edit(\s*comment)?$/i }).parentElement!;
       expect(wrapper.className).toContain('opacity-0');
       expect(wrapper.className).toContain('group-hover/root:opacity-100');
       expect(wrapper.className).toContain('group-focus-within/root:opacity-100');
@@ -746,20 +746,20 @@ describe('CommentCard: action scope', () => {
 
     it('offers no root Edit on an agent-initiated comment', () => {
       renderCard({ comment: { ...reviewer, agentInitiated: true }, isActive: true });
-      expect(screen.queryByRole('button', { name: /^edit$/i })).toBeNull();
+      expect(screen.queryByRole('button', { name: /^edit(\s*comment)?$/i })).toBeNull();
     });
 
     it('offers no root Edit on a resolved comment', async () => {
       renderCard({ comment: resolvedReviewer, isActive: true }, { enableResolve: true });
       await waitFor(() => expect(screen.queryByText('Resolved')).toBeTruthy());
-      expect(screen.queryByRole('button', { name: /^edit$/i })).toBeNull();
+      expect(screen.queryByRole('button', { name: /^edit(\s*comment)?$/i })).toBeNull();
     });
 
     it('opens the comment editor from root Edit without activating the card', () => {
       const onRequestCommentEdit = vi.fn();
       const onActivate = vi.fn();
       renderCard({ comment: reviewer, isActive: true, onRequestCommentEdit, onActivate });
-      fireEvent.click(screen.getByRole('button', { name: /^edit$/i }));
+      fireEvent.click(screen.getByRole('button', { name: /^edit(\s*comment)?$/i }));
       expect(onRequestCommentEdit).toHaveBeenCalledWith('cmt_1');
       expect(onActivate).not.toHaveBeenCalled();
     });
@@ -778,7 +778,7 @@ describe('CommentCard: action scope', () => {
       // Tailwind's hover variants only apply where the primary input can hover,
       // so without this rule a touch device sees nothing yet taps a hidden Edit.
       renderCard({ comment: reviewer, isActive: true });
-      const wrapper = screen.getByRole('button', { name: /^edit$/i }).parentElement!;
+      const wrapper = screen.getByRole('button', { name: /^edit(\s*comment)?$/i }).parentElement!;
       expect(wrapper.className).toContain('[@media(hover:none)]:opacity-100');
     });
 
@@ -818,7 +818,7 @@ describe('CommentCard: action scope', () => {
       });
       await screen.findByText('Agreed.');
       const root = container.querySelector<HTMLElement>('.group\\/root')!;
-      expect(within(root).queryByRole('button', { name: /^edit$/i })).not.toBeNull();
+      expect(within(root).queryByRole('button', { name: /^edit(\s*comment)?$/i })).not.toBeNull();
       expect(screen.queryByRole('button', { name: 'Keep this anchor' })).not.toBeNull();
       const reply = container.querySelector<HTMLElement>('[data-reply-id="r2"]')!;
       expect(within(reply).queryAllByRole('button')).toHaveLength(2);
@@ -828,7 +828,7 @@ describe('CommentCard: action scope', () => {
       renderCard({ comment: twoReplies, isActive: true, editor });
       await screen.findByText('Agreed.');
       const root = document.querySelector<HTMLElement>('.group\\/root')!;
-      expect(within(root).queryByRole('button', { name: /^edit$/i })).toBeNull();
+      expect(within(root).queryByRole('button', { name: /^edit(\s*comment)?$/i })).toBeNull();
     });
 
     it.each(editors)('hides another reply’s actions while %s is open', async (_name, editor) => {

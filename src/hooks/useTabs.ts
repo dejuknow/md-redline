@@ -1,5 +1,6 @@
 import { useState, useCallback, useMemo, useRef } from 'react';
 import { getApiErrorMessage, readJsonResponse, type ApiErrorPayload } from '../lib/http';
+import { FileSync, type DiskVersion, type Observation, type PutResult } from '../lib/fileSync';
 
 export interface TabState {
   filePath: string;
@@ -12,6 +13,11 @@ export interface TabState {
   mtime?: number;
   /** True when local content has not yet been successfully saved to disk */
   dirty?: boolean;
+  /**
+   * The document is open in the live editor. Transient, like the diff
+   * overlay: never persisted, and a fresh tab starts in reading mode.
+   */
+  editMode?: boolean;
 }
 
 export type SaveState = 'saving' | 'saved' | 'failed';
@@ -119,20 +125,98 @@ type FileResponse = {
   path: string;
   content: string;
   mtime?: number;
+  rev?: string;
+  seq?: number;
+  boot?: string;
 } & ApiErrorPayload;
 
 type SaveFileResponse = {
   success: boolean;
   path: string;
   mtime?: number;
+  rev?: string;
+  seq?: number;
+  boot?: string;
 } & ApiErrorPayload;
 
 type ConflictResponse = {
   error: string;
   code: 'CONFLICT';
-  currentContent: string;
-  mtime: number;
+  currentContent?: string;
+  mtime?: number;
+  rev?: string;
+  seq?: number;
+  boot?: string;
+  gone?: boolean;
 } & ApiErrorPayload;
+
+/** A read's answer as a version of the file, or null when it lacks one. */
+export function versionOf(data: FileResponse | null | undefined): DiskVersion | null {
+  if (
+    !data ||
+    typeof data.content !== 'string' ||
+    typeof data.rev !== 'string' ||
+    typeof data.seq !== 'number' ||
+    typeof data.boot !== 'string'
+  ) {
+    return null;
+  }
+  return {
+    content: data.content,
+    rev: data.rev,
+    seq: data.seq,
+    boot: data.boot,
+    mtime: data.mtime,
+  };
+}
+
+/** PUT /api/file against the version the text was built on (null: the file must not exist). */
+async function putFile(
+  path: string,
+  content: string,
+  expectedRev: string | null,
+): Promise<PutResult> {
+  try {
+    const res = await fetch('/api/file', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        path,
+        content,
+        ...(expectedRev != null ? { expectedRev } : { expectedAbsent: true }),
+      }),
+    });
+    if (res.status === 409) {
+      const c = await readJsonResponse<ConflictResponse>(res);
+      if (c && typeof c.seq === 'number' && typeof c.boot === 'string') {
+        if (c.gone) return { ok: false, conflict: { gone: true, seq: c.seq, boot: c.boot } };
+        if (typeof c.currentContent === 'string' && typeof c.rev === 'string') {
+          return {
+            ok: false,
+            conflict: {
+              content: c.currentContent,
+              rev: c.rev,
+              seq: c.seq,
+              boot: c.boot,
+              mtime: c.mtime,
+            },
+          };
+        }
+      }
+      return {
+        ok: false,
+        error: c?.error || 'File was modified externally. Reload to see changes.',
+      };
+    }
+    const data = await readJsonResponse<SaveFileResponse>(res);
+    if (!res.ok || !data || typeof data.rev !== 'string' || typeof data.seq !== 'number') {
+      return { ok: false, error: getApiErrorMessage(res, data, 'Failed to save file') };
+    }
+    return { ok: true, rev: data.rev, seq: data.seq, boot: data.boot ?? '', mtime: data.mtime };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Failed to save file' };
+  }
+}
 
 export function applyPendingTabState(
   prevData: Map<string, TabState>,
@@ -171,6 +255,8 @@ export function applyLoadedTabState(
   loadedPath: string,
   content: string,
   savedAt: Date,
+  /** The loaded path's tab holds a live sync record (it loaded before this answer came). */
+  liveRecord = false,
 ): LoadedTabUpdate {
   const nextData = new Map(prevData);
   const loadedTabState: TabState = {
@@ -183,6 +269,21 @@ export function applyLoadedTabState(
   };
 
   if (requestedPath === loadedPath) {
+    const existing = nextData.get(loadedPath);
+    // The tab filled in while this read was out (a symlink to it answered
+    // first) and its record now holds the reader's edits or a failed save.
+    // This older read only counts as a sighting of the file.
+    if (liveRecord && existing) {
+      if (existing.isLoading) {
+        nextData.set(loadedPath, { ...existing, isLoading: false, error: null, errorKind: null });
+      }
+      return {
+        tabData: nextData,
+        tabOrder: prevOrder,
+        activeFilePath: prevActiveFilePath,
+        keptExisting: true,
+      };
+    }
     nextData.set(loadedPath, loadedTabState);
     return {
       tabData: nextData,
@@ -199,8 +300,10 @@ export function applyLoadedTabState(
   // only drops its own provisional tab. The open tab's content may be newer
   // than this response, read while a save was on its way (the tab stays on
   // screen and editable while a background open loads); the watcher brings
-  // any later change from disk.
-  const keptExisting = hasLoadedPath && !existing.isLoading && existing.error === null;
+  // any later change from disk. A tab whose save failed shows an error but
+  // still holds the reader's edits, so it is kept too.
+  const keptExisting =
+    hasLoadedPath && (liveRecord || (!existing.isLoading && existing.error === null));
 
   nextData.delete(requestedPath);
   if (!keptExisting) {
@@ -223,17 +326,13 @@ export function applyLoadedTabState(
 export function useTabs(options?: {
   onSaveError?: (msg: string) => void;
   /**
-   * Applied to content that arrives from disk on an explicit reload, before it
-   * lands in the tab. Reload is a third way external content reaches a tab
-   * (alongside the two watchers), so it has to run the same arriving-reply
-   * bookkeeping. Returns the content to store.
+   * Text from disk replaces a tab's (see FileSync's `install` hook): the tab
+   * had nothing of the reader's off disk. Runs synchronously. Without it the
+   * text goes into the tab as is.
    */
-  onExternalContent?: (
-    path: string,
-    priorContent: string,
-    content: string,
-    mtime?: number,
-  ) => string;
+  onDiskInstall?: (path: string, version: DiskVersion, prior: string) => void;
+  /** The file changed on disk while the reader's edits were off it. */
+  onDiskHold?: (path: string, version: Observation) => void;
   /**
    * Fired when the server resolves the path we asked for into a different real
    * path, so state keyed by the requested path can move with the tab.
@@ -241,10 +340,14 @@ export function useTabs(options?: {
   onPathResolved?: (requestedPath: string, loadedPath: string) => void;
 }) {
   const onSaveError = options?.onSaveError;
+  const onSaveErrorRef = useRef(onSaveError);
+  onSaveErrorRef.current = onSaveError;
   // Held in refs so a caller passing inline callbacks doesn't churn the
   // identity of every callback below them.
-  const onExternalContentRef = useRef(options?.onExternalContent);
-  onExternalContentRef.current = options?.onExternalContent;
+  const onDiskInstallRef = useRef(options?.onDiskInstall);
+  onDiskInstallRef.current = options?.onDiskInstall;
+  const onDiskHoldRef = useRef(options?.onDiskHold);
+  onDiskHoldRef.current = options?.onDiskHold;
   const onPathResolvedRef = useRef(options?.onPathResolved);
   onPathResolvedRef.current = options?.onPathResolved;
   const [tabOrder, setTabOrder] = useState<string[]>([]);
@@ -265,34 +368,38 @@ export function useTabs(options?: {
   const loadRequestIdsRef = useRef(new Map<string, number>());
   const nextLoadRequestIdRef = useRef(1);
   const abortControllersRef = useRef(new Map<string, AbortController>());
-  const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
-  // Writes queued or in flight per path, for getSaveState. Counted rather
-  // than flagged because the queue can hold several writes for one file.
-  const pendingSavesRef = useRef(new Map<string, number>());
-  // Mtime moves made by this tab's own writes, per path, kept only while a
-  // write for that path is queued: from the mtime a write checked against to
-  // the one it produced. A queued write follows these from the mtime its
-  // content was read at, and nothing else, so a change on disk from anywhere
-  // else leaves it on its old mtime and the server refuses it.
-  const ownWritesRef = useRef(new Map<string, Map<number | undefined, number>>());
-  // Per path: how many writes were ever queued, and how many failed. A read
-  // compares them across its own wait and round trip (see readSettled).
-  const saveSeqRef = useRef(new Map<string, number>());
-  const saveFailuresRef = useRef(new Map<string, number>());
-  // Per path: the newest write queued for it, so a read waits for the file's
-  // own writes and not for every file's.
-  const lastSaveRef = useRef(new Map<string, Promise<void>>());
+  // Re-renders readers of the save state (Saving…/Saved, the conflict
+  // notice) when the sync store reports a visible change.
+  const [, setSyncVersion] = useState(0);
+  // Assigned below, once updateTab exists; the store only calls its hooks
+  // after a load, long after this render.
+  const syncHooksRef = useRef<{
+    installed(path: string, version: DiskVersion): void;
+    changed(path: string): void;
+    saved(path: string): void;
+    failed(path: string, message: string): void;
+  } | null>(null);
+  const syncRef = useRef<FileSync | null>(null);
+  syncRef.current ??= new FileSync({
+    put: putFile,
+    hooks: {
+      install: (path, version, prior) => {
+        if (onDiskInstallRef.current) onDiskInstallRef.current(path, version, prior);
+        else syncHooksRef.current?.installed(path, version);
+      },
+      hold: (path, version) => onDiskHoldRef.current?.(path, version),
+      changed: (path) => syncHooksRef.current?.changed(path),
+      saved: (path) => syncHooksRef.current?.saved(path),
+      failed: (path, message) => syncHooksRef.current?.failed(path, message),
+    },
+  });
+  const sync = syncRef.current;
 
   /**
-   * Resolves once none of this tab's own writes to `path` are queued or in
-   * flight, failed or not. Waiting on the queue does not join it, so other
-   * files' saves never wait on the caller.
+   * Resolves once none of this tab's own writes to `path` are in flight or
+   * due, failed or not. Other files' saves never wait on the caller.
    */
-  const waitForOwnWrites = useCallback(async (path: string) => {
-    while (pendingSavesRef.current.get(path)) {
-      await (lastSaveRef.current.get(path) ?? saveQueueRef.current);
-    }
-  }, []);
+  const waitForOwnWrites = useCallback((path: string) => sync.whenIdle(path), [sync]);
 
   /**
    * A first load's read of `path`, sent once the file's own writes have landed.
@@ -317,10 +424,10 @@ export function useTabs(options?: {
         return { res, data: await readJsonResponse<FileResponse>(res) };
       };
       // Only when a write is out, so an ordinary open sends its read at once.
-      if (pendingSavesRef.current.get(path)) await waitForOwnWrites(path);
+      if (sync.isBusy(path)) await waitForOwnWrites(path);
       // Taken as the read goes out: a write that settles before its answer is
       // parsed could still have landed after the server read the file.
-      const pendingAtSend = new Set(pendingSavesRef.current.keys());
+      const pendingAtSend = new Set(sync.busyPaths());
       const first = await read();
       const resolved = first.data?.path;
       if (!resolved || resolved === path || !pendingAtSend.has(resolved)) return first;
@@ -329,7 +436,7 @@ export function useTabs(options?: {
       await waitForOwnWrites(resolved);
       return read();
     },
-    [waitForOwnWrites],
+    [sync, waitForOwnWrites],
   );
 
   const setTabDataState = useCallback(
@@ -432,13 +539,32 @@ export function useTabs(options?: {
         loadedPath,
         content,
         new Date(),
+        sync.has(loadedPath),
       );
       setTabDataState(next.tabData);
       setTabOrderState(next.tabOrder);
       setActiveFilePathState(next.activeFilePath);
       return next.keptExisting;
     },
-    [forgetClosedTab, setActiveFilePathState, setTabDataState, setTabOrderState],
+    [forgetClosedTab, setActiveFilePathState, setTabDataState, setTabOrderState, sync],
+  );
+
+  /**
+   * A first load's answer starts the file's sync record. One that turned out
+   * to be a tab already open (a symlink to it) is only a sighting of the
+   * file for that tab's record.
+   */
+  const loadedVersion = useCallback(
+    (data: FileResponse, kept: boolean) => {
+      const version = versionOf(data);
+      if (kept) {
+        if (version) sync.observe(data.path, version);
+        return;
+      }
+      if (data.mtime != null) updateTab(data.path, { mtime: data.mtime });
+      if (version) sync.load(data.path, version);
+    },
+    [sync, updateTab],
   );
 
   const openTabAt = useCallback(
@@ -475,11 +601,18 @@ export function useTabs(options?: {
         }
         if (!isCurrentLoadRequest(path, requestId)) return;
         const kept = applyLoadedResponse(path, data.path, data.content);
-        if (!kept && data.mtime != null) updateTab(data.path, { mtime: data.mtime });
+        loadedVersion(data, kept);
         finishLoadRequest(path, requestId);
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') return;
         if (!isCurrentLoadRequest(path, requestId)) return;
+        // The tab filled in meanwhile (a symlink to it answered first): a late
+        // failure of this read must not cover it, or a failed save's notice,
+        // with a load error.
+        if (sync.has(path)) {
+          finishLoadRequest(path, requestId);
+          return;
+        }
         const errorKind: TabState['errorKind'] = isAccessDeniedError(err)
           ? 'access-denied'
           : 'generic';
@@ -508,15 +641,16 @@ export function useTabs(options?: {
     },
     [
       applyLoadedResponse,
-      readForLoad,
       finishLoadRequest,
+      sync,
       forgetClosedTab,
       isCurrentLoadRequest,
+      loadedVersion,
+      readForLoad,
       setActiveFilePathState,
       setTabDataState,
       setTabOrderState,
       startLoadRequest,
-      updateTab,
     ],
   );
 
@@ -549,11 +683,18 @@ export function useTabs(options?: {
         }
         if (!isCurrentLoadRequest(path, requestId)) return;
         const kept = applyLoadedResponse(path, data.path, data.content);
-        if (!kept && data.mtime != null) updateTab(data.path, { mtime: data.mtime });
+        loadedVersion(data, kept);
         finishLoadRequest(path, requestId);
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') return;
         if (!isCurrentLoadRequest(path, requestId)) return;
+        // The tab filled in meanwhile (a symlink to it answered first): a late
+        // failure of this read must not cover it, or a failed save's notice,
+        // with a load error.
+        if (sync.has(path)) {
+          finishLoadRequest(path, requestId);
+          return;
+        }
         const errorKind: TabState['errorKind'] = isAccessDeniedError(err)
           ? 'access-denied'
           : 'generic';
@@ -579,14 +720,15 @@ export function useTabs(options?: {
     },
     [
       applyLoadedResponse,
-      readForLoad,
       finishLoadRequest,
+      sync,
       forgetClosedTab,
       isCurrentLoadRequest,
+      loadedVersion,
+      readForLoad,
       setTabDataState,
       setTabOrderState,
       startLoadRequest,
-      updateTab,
     ],
   );
 
@@ -594,6 +736,7 @@ export function useTabs(options?: {
     (path: string) => {
       const tabKey = findTabKey(tabDataRef.current, path) ?? path;
       cancelLoadRequest(tabKey);
+      sync.close(tabKey);
       const currentOrder = tabOrderRef.current;
       const idx = currentOrder.indexOf(tabKey);
       const remaining = currentOrder.filter((p) => p !== tabKey);
@@ -618,6 +761,7 @@ export function useTabs(options?: {
       setActiveFilePathState,
       setTabDataState,
       setTabOrderState,
+      sync,
     ],
   );
 
@@ -626,7 +770,10 @@ export function useTabs(options?: {
       const keepKey = findTabKey(tabDataRef.current, keepPath) ?? keepPath;
       rememberClosedTabs(batchClosedTabs(tabOrderRef.current, (p) => p !== keepKey));
       for (const path of tabDataRef.current.keys()) {
-        if (path !== keepKey) cancelLoadRequest(path);
+        if (path !== keepKey) {
+          cancelLoadRequest(path);
+          sync.close(path);
+        }
       }
       setTabOrderState((prev) => prev.filter((p) => p === keepKey));
       setActiveFilePathState(keepKey);
@@ -643,6 +790,7 @@ export function useTabs(options?: {
       setActiveFilePathState,
       setTabDataState,
       setTabOrderState,
+      sync,
     ],
   );
 
@@ -653,10 +801,11 @@ export function useTabs(options?: {
     }
     abortControllersRef.current.clear();
     loadRequestIdsRef.current.clear();
+    for (const path of tabDataRef.current.keys()) sync.close(path);
     setTabOrderState([]);
     setTabDataState(new Map());
     setActiveFilePathState(null);
-  }, [rememberClosedTabs, setActiveFilePathState, setTabDataState, setTabOrderState]);
+  }, [rememberClosedTabs, setActiveFilePathState, setTabDataState, setTabOrderState, sync]);
 
   const closeTabsToRight = useCallback(
     (path: string) => {
@@ -675,7 +824,10 @@ export function useTabs(options?: {
         return tabKey;
       });
       if (removed.length > 0) {
-        for (const removedPath of removed) cancelLoadRequest(removedPath);
+        for (const removedPath of removed) {
+          cancelLoadRequest(removedPath);
+          sync.close(removedPath);
+        }
         setTabDataState((prevData) => {
           const nextData = new Map(prevData);
           for (const p of removed) nextData.delete(p);
@@ -689,6 +841,7 @@ export function useTabs(options?: {
       setActiveFilePathState,
       setTabDataState,
       setTabOrderState,
+      sync,
     ],
   );
 
@@ -746,10 +899,13 @@ export function useTabs(options?: {
   const errorKind = activeTab?.errorKind ?? null;
   const filePath = activeTab?.filePath ?? '';
 
-  const isTabDirty = useCallback((path: string): boolean => {
-    const key = findTabKey(tabDataRef.current, path) ?? path;
-    return tabDataRef.current.get(key)?.dirty === true;
-  }, []);
+  const isTabDirty = useCallback(
+    (path: string): boolean => {
+      const key = findTabKey(tabDataRef.current, path) ?? path;
+      return sync.isDirty(key) || tabDataRef.current.get(key)?.dirty === true;
+    },
+    [sync],
+  );
 
   const setRawMarkdown = useCallback(
     (content: string) => {
@@ -763,146 +919,69 @@ export function useTabs(options?: {
     [updateTab],
   );
 
+  // The store's view of each file, mirrored into its tab: `dirty` (the close
+  // guards and handoff read it), the time of the last landed write, and a
+  // failed write's message. A held conflict is not a tab error: App shows it
+  // from the store with its own buttons.
+  syncHooksRef.current = {
+    // Without an onDiskInstall the text goes into the tab as is.
+    installed: (path, version) =>
+      updateTab(path, {
+        rawMarkdown: version.content,
+        ...(version.mtime != null ? { mtime: version.mtime } : {}),
+        dirty: false,
+        error: null,
+      }),
+    changed: (path) => {
+      const key = findTabKey(tabDataRef.current, path);
+      const tab = key ? tabDataRef.current.get(key) : undefined;
+      const dirty = sync.isDirty(path);
+      if (tab && (tab.dirty ?? false) !== dirty) updateTab(path, { dirty });
+      setSyncVersion((n) => n + 1);
+    },
+    saved: (path) => {
+      const key = findTabKey(tabDataRef.current, path);
+      if (!key) return;
+      updateTab(path, { lastSaved: new Date(), error: null, dirty: sync.isDirty(path) });
+    },
+    failed: (path, message) => {
+      if (!findTabKey(tabDataRef.current, path)) return;
+      updateTab(path, { error: message, dirty: true });
+      onSaveErrorRef.current?.(message);
+    },
+  };
+
   /**
-   * Takes the mtime a write of the tab's own content produced: `fromMtime` is
-   * the one the write was checked against, `toMtime` the one it left. Only
-   * writes that keep the tab's content belong here, since a queued save
-   * carries that content plus its own edits and may follow the move.
-   *
-   * The tab takes the new mtime only while it still holds `fromMtime`. A
-   * change that reached the tab while the write was out (an agent's edit,
-   * through the watcher) is newer than the write, and its mtime goes with the
-   * text the tab now shows.
+   * The tab's text for `path` is now `content`; it goes to disk through the
+   * file's one writer (see FileSync). `derived` is text the app made itself
+   * (reply timestamps), which never counts as the reader's edit. `delay`
+   * debounces the write (typing). A file with no loaded version is never
+   * written.
    */
-  const noteOwnWrite = useCallback(
-    (path: string, fromMtime: number | undefined, toMtime: number) => {
-      setTabDataState((prev) => {
-        const tabKey = findTabKey(prev, path);
-        const existing = tabKey ? prev.get(tabKey) : undefined;
-        // A write sent without an mtime was never checked, so there is no
-        // older state of the tab for it to be stale against.
-        const tabMovedOn = fromMtime !== undefined && existing?.mtime !== fromMtime;
-        if (!existing || tabMovedOn || existing.mtime === toMtime) return prev;
-        const next = new Map(prev);
-        next.set(tabKey!, { ...existing, mtime: toMtime });
-        return next;
-      });
-      if (fromMtime === toMtime) return;
-      // Nothing queued for the file means nothing holds an older mtime: the
-      // next save reads the tab's.
-      if (!pendingSavesRef.current.get(path)) return;
-      let moves = ownWritesRef.current.get(path);
-      if (!moves) {
-        moves = new Map();
-        ownWritesRef.current.set(path, moves);
-      }
-      moves.set(fromMtime, toMtime);
-    },
-    [setTabDataState],
-  );
-
   const saveFileAt = useCallback(
-    (path: string, content: string) => {
-      // Queue saves so rapid edits don't race: each save waits for the
-      // previous one to finish. Saves to different files share the queue, so
-      // a save can wait behind another file's, and the file can change on
-      // disk in that time (#263). The mtime is read now, with the content it
-      // goes with, and followed at run time only through this tab's own
-      // writes. Read at run time instead, it could be the mtime of an agent's
-      // edit, and this save would overwrite that edit without a conflict.
-      const baseMtime = tabDataRef.current.get(path)?.mtime;
-      const pending = pendingSavesRef.current;
-      pending.set(path, (pending.get(path) ?? 0) + 1);
-      saveSeqRef.current.set(path, (saveSeqRef.current.get(path) ?? 0) + 1);
-      const countFailure = () =>
-        saveFailuresRef.current.set(path, (saveFailuresRef.current.get(path) ?? 0) + 1);
-      // The answer goes to the tab this save came from. A tab that has never
-      // loaded is a newer one, opened after that tab closed: its first read
-      // waits for this save (readForLoad), so the answer reaches it while it
-      // loads. A lastSaved from here would hide its load-error card should
-      // that read fail, and an error from here is about text it never held.
-      const updateOwnTab = (updates: Partial<TabState>) => {
-        const key = findTabKey(tabDataRef.current, path);
-        if (key && !tabDataRef.current.get(key)!.lastSaved) return;
-        updateTab(path, updates);
-      };
-      saveQueueRef.current = saveQueueRef.current.then(async () => {
-        let currentMtime = baseMtime;
-        const moves = ownWritesRef.current.get(path);
-        // Bounded by the number of moves, in case two ever loop.
-        for (let i = moves?.size ?? 0; i > 0 && moves!.has(currentMtime); i--) {
-          currentMtime = moves!.get(currentMtime);
-        }
-        try {
-          const res = await fetch('/api/file', {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              path,
-              content,
-              expectedMtime: currentMtime,
-            }),
-          });
-          if (res.status === 409) {
-            const conflict = await readJsonResponse<ConflictResponse>(res);
-            const msg = conflict?.error || 'File was modified externally. Reload to see changes.';
-            countFailure();
-            updateOwnTab({ error: msg });
-            onSaveError?.(msg);
-            return;
-          }
-          const data = await readJsonResponse<SaveFileResponse>(res);
-          if (!res.ok || !data) {
-            throw new Error(getApiErrorMessage(res, data, 'Failed to save file'));
-          }
-          // A newer write for this file is still queued, so the tab holds
-          // text this one did not carry: it stays dirty until that write
-          // lands. Clearing it here let a failure of the newer write read as
-          // saved, since a failure only sets `error`.
-          const newerWriteQueued = (pending.get(path) ?? 0) > 1;
-          if (data.mtime != null) noteOwnWrite(path, currentMtime, data.mtime);
-          updateOwnTab({
-            lastSaved: new Date(),
-            error: null,
-            ...(newerWriteQueued ? {} : { dirty: false }),
-          });
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : 'Failed to save file';
-          countFailure();
-          updateOwnTab({ error: msg });
-          onSaveError?.(msg);
-        } finally {
-          const left = (pending.get(path) ?? 1) - 1;
-          if (left > 0) pending.set(path, left);
-          else {
-            pending.delete(path);
-            ownWritesRef.current.delete(path);
-            lastSaveRef.current.delete(path);
-          }
-        }
-      });
-      lastSaveRef.current.set(path, saveQueueRef.current);
+    (
+      path: string,
+      content: string,
+      {
+        derived = false,
+        delay = 0,
+      }: { derived?: boolean; delay?: number; requireBase?: boolean } = {},
+    ) => {
+      const key = findTabKey(tabDataRef.current, path) ?? path;
+      sync.edit(key, content, { user: !derived, delay });
     },
-    [updateTab, onSaveError, noteOwnWrite],
+    [sync],
   );
 
   /**
-   * Resolves once every save queued so far, and any queued while waiting, has
-   * finished. Fails with the tab's error when the last save of `path` did not
-   * land, so a caller about to act on what is on disk knows it is not there.
+   * Sends anything due for `path` now, waits for its writes, and says whether
+   * the reader's text is on disk: not while a conflict is held or a write
+   * failed.
    */
   const flushSaves = useCallback(
-    async (path: string): Promise<{ ok: true } | { ok: false; error: string }> => {
-      let tail: Promise<void>;
-      do {
-        tail = saveQueueRef.current;
-        await tail;
-      } while (tail !== saveQueueRef.current);
-      const key = findTabKey(tabDataRef.current, path) ?? path;
-      const error = tabDataRef.current.get(key)?.error;
-      return error ? { ok: false, error } : { ok: true };
-    },
-    [],
+    (path: string): Promise<{ ok: true } | { ok: false; error: string }> =>
+      sync.flushAndCheck(findTabKey(tabDataRef.current, path) ?? path),
+    [sync],
   );
 
   const saveFile = useCallback(
@@ -913,15 +992,13 @@ export function useTabs(options?: {
     [activeFilePath, saveFileAt],
   );
 
-  const getSaveState = useCallback((path: string): SaveState => {
-    const key = findTabKey(tabDataRef.current, path) ?? path;
-    const pending = pendingSavesRef.current;
-    const pendingSaves = (pending.get(key) ?? 0) + (key === path ? 0 : (pending.get(path) ?? 0));
-    return saveStateOf(tabDataRef.current.get(key), pendingSaves);
-  }, []);
+  const getSaveState = useCallback(
+    (path: string): SaveState => sync.saveState(findTabKey(tabDataRef.current, path) ?? path),
+    [sync],
+  );
 
-  /** Settles once every write queued so far has finished, failed or not. */
-  const whenSaved = useCallback((): Promise<void> => saveQueueRef.current, []);
+  /** Settles once no file has a write in flight or due (held or failed counts as settled). */
+  const whenSaved = useCallback((): Promise<void> => sync.whenAllIdle(), [sync]);
 
   const getTabSnapshot = useCallback((path: string): TabState | undefined => {
     // Resolved like updateTab, so a tab keyed apart from its filePath is found.
@@ -929,47 +1006,23 @@ export function useTabs(options?: {
   }, []);
 
   /**
-   * Reads `path` from disk once none of this tab's own writes to it are queued
-   * or in flight, so the text and mtime that come back include them (#270). A
-   * read sent while one was still out could land before it wrote: the tab got
-   * the old text with the old mtime, the write's answer then moved that mtime
-   * forward, and the next comment saved over the write without a conflict.
-   *
-   * A write queued during the round trip may have landed after the read, so
-   * the read is made again once it settles. Resolves null when one of the
-   * file's writes failed while this waited: the tab still holds that edit and
-   * its error, and a read asked for before the failure was known is no reason
-   * to replace them. Waiting on the queue does not join it, so other files'
-   * saves never wait on this read.
+   * Reads `path` from disk as a version of the file, or null when the read
+   * failed. What to do with it is the store's call (`observeDisk`).
    */
-  const readSettled = useCallback(
-    async (
-      path: string,
-      { signal, onRead }: { signal?: AbortSignal; onRead?: () => void } = {},
-    ): Promise<{ res: Response; data: FileResponse | null; priorContent: string } | null> => {
-      const failuresAtStart = saveFailuresRef.current.get(path) ?? 0;
-      // Taken when the first read goes out and kept across passes. A watcher
-      // change that lands while the tab is loading skips reply marking, so a
-      // reply it installs during an earlier pass must still be new against
-      // this text. The cost: a reply the reader adds between passes reads as
-      // arriving too, which is the smaller miss.
-      let priorContent: string | undefined;
-      // Bounded so a reader who keeps commenting cannot hold the read forever;
-      // each pass waits for the writes that interrupted the one before.
-      for (let pass = 0; pass < 5; pass++) {
-        if (pendingSavesRef.current.get(path)) await waitForOwnWrites(path);
-        if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-        if ((saveFailuresRef.current.get(path) ?? 0) !== failuresAtStart) return null;
-        const seq = saveSeqRef.current.get(path) ?? 0;
-        onRead?.();
-        priorContent ??= tabDataRef.current.get(path)?.rawMarkdown ?? '';
-        const res = await fetch(`/api/file?path=${encodeURIComponent(path)}`, { signal });
-        const data = await readJsonResponse<FileResponse>(res);
-        if ((saveSeqRef.current.get(path) ?? 0) === seq) return { res, data, priorContent };
-      }
-      return null;
+  const readVersion = useCallback(
+    async (path: string, signal?: AbortSignal): Promise<DiskVersion | null> => {
+      const res = await fetch(`/api/file?path=${encodeURIComponent(path)}`, { signal });
+      if (!res.ok) return null;
+      return versionOf(await readJsonResponse<FileResponse>(res));
     },
-    [waitForOwnWrites],
+    [],
+  );
+
+  /** Hands a sighting of the file on disk to the store; see FileSync.observe. */
+  const observeDisk = useCallback(
+    (path: string, version: Observation) =>
+      sync.observe(findTabKey(tabDataRef.current, path) ?? path, version),
+    [sync],
   );
 
   /**
@@ -998,7 +1051,7 @@ export function useTabs(options?: {
         }
         if (!isCurrentLoadRequest(path, requestId)) return;
         const kept = applyLoadedResponse(path, data.path, data.content);
-        if (!kept && data.mtime != null) updateTab(data.path, { mtime: data.mtime });
+        loadedVersion(data, kept);
         finishLoadRequest(path, requestId);
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') return;
@@ -1025,7 +1078,27 @@ export function useTabs(options?: {
       isCurrentLoadRequest,
       startLoadRequest,
       updateTab,
+      loadedVersion,
     ],
+  );
+
+  /**
+   * Reload: the file on disk replaces the tab's text, edits not on disk
+   * included (the reader asked for the disk). A write still out lands first,
+   * and typing made while the read is out is kept, with the read held beside
+   * it (see FileSync.takeDisk). With `shownKey`, only while that held version
+   * is still the one held: the reader's "Use the file on disk".
+   */
+  const takeDisk = useCallback(
+    async (path: string, shownKey?: string) => {
+      const key = findTabKey(tabDataRef.current, path) ?? path;
+      const result = await sync.takeDisk(key, () => readVersion(key).catch(() => null), shownKey);
+      if (result === 'read-failed') {
+        updateTab(key, { error: 'Failed to reload file', errorKind: 'generic' });
+      }
+      return result;
+    },
+    [sync, readVersion, updateTab],
   );
 
   const reloadFile = useCallback(async () => {
@@ -1034,47 +1107,17 @@ export function useTabs(options?: {
     // A tab that never loaded has no document to keep on screen. Retry it as a
     // first load instead: that re-keys it if the server answers under another
     // path, and keeps its error card up rather than blanking the page.
-    if (!tabDataRef.current.get(path)?.lastSaved) {
+    if (!tabDataRef.current.get(path)?.lastSaved || !sync.has(path)) {
       await refetchTab(path, { keepError: true });
       return;
     }
-    try {
-      const read = await readSettled(path, {
-        onRead: () => updateTab(path, { isLoading: true, error: null }),
-      });
-      if (!read) {
-        updateTab(path, { isLoading: false });
-        return;
-      }
-      const { res, data, priorContent } = read;
-      if (!res.ok || !data) {
-        throw new Error(getApiErrorMessage(res, data, 'Failed to reload file'));
-      }
-      // A reply can reach the client for the first time here: the tab was
-      // hidden, and both the SSE stream and the visibility-restore fetch
-      // missed it. Without this hook that reply would never be marked unread.
-      const content =
-        onExternalContentRef.current?.(path, priorContent, data.content, data.mtime) ??
-        data.content;
-      updateTab(path, {
-        rawMarkdown: content,
-        isLoading: false,
-        lastSaved: new Date(),
-        error: null,
-        errorKind: null,
-        mtime: data.mtime,
-        // The tab now shows what is on disk, so nothing local is unsaved. A
-        // stale flag would make a later load error read as a failed save.
-        dirty: false,
-      });
-    } catch (err) {
-      updateTab(path, {
-        isLoading: false,
-        error: err instanceof Error ? err.message : 'Failed to reload file',
-        errorKind: isAccessDeniedError(err) ? 'access-denied' : 'generic',
-      });
-    }
-  }, [activeFilePath, updateTab, readSettled, refetchTab]);
+    updateTab(path, { isLoading: true, error: null });
+    const result = await takeDisk(path);
+    // The tab closed meanwhile (and may be open again, loading on its own):
+    // this reload has nothing left to act on.
+    if (result === 'stale-choice') return;
+    updateTab(path, { isLoading: false });
+  }, [activeFilePath, sync, takeDisk, updateTab, refetchTab]);
 
   const retryAllAccessDenied = useCallback(async () => {
     // Clear the error so each tab re-enters the loading state. Not through
@@ -1115,13 +1158,15 @@ export function useTabs(options?: {
     moveTab,
     saveFile,
     saveFileAt,
-    noteOwnWrite,
     getSaveState,
     whenSaved,
     flushSaves,
     getTabSnapshot,
     reloadFile,
-    readSettled,
+    takeDisk,
+    readVersion,
+    observeDisk,
+    fileSync: sync,
     retryAllAccessDenied,
     retryLoad,
   };

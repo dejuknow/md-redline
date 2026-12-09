@@ -1,0 +1,901 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { FileSync, heldKey, type DiskVersion, type Observation, type PutResult } from './fileSync';
+
+const P = '/docs/a.md';
+const BOOT = 'boot1';
+
+let seq = 0;
+const v = (content: string, boot = BOOT): DiskVersion => ({
+  content,
+  rev: `rev:${content}`,
+  seq: ++seq,
+  boot,
+});
+
+interface Call {
+  content: string;
+  expectedRev: string | null;
+  answer(result: PutResult): Promise<void>;
+  /** Answers as the server would for a write that landed now. */
+  land(): Promise<DiskVersion>;
+}
+
+function setup() {
+  const calls: Call[] = [];
+  const installs: DiskVersion[] = [];
+  const holds: Observation[] = [];
+  const failures: string[] = [];
+  const sync = new FileSync({
+    put: (_path, content, expectedRev) =>
+      new Promise<PutResult>((resolve) => {
+        calls.push({
+          content,
+          expectedRev,
+          answer: async (result) => {
+            resolve(result);
+            await flushMicrotasks();
+          },
+          land: async () => {
+            const landed = v(content);
+            resolve({ ok: true, rev: landed.rev, seq: landed.seq, boot: landed.boot });
+            await flushMicrotasks();
+            return landed;
+          },
+        });
+      }),
+    hooks: {
+      install: (_p, version) => installs.push(version),
+      hold: (_p, version) => holds.push(version),
+      changed: () => {},
+      failed: (_p, message) => failures.push(message),
+    },
+  });
+  return { sync, calls, installs, holds, failures };
+}
+
+async function flushMicrotasks() {
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+}
+
+/** Runs due timers (the write debounce) and the microtasks they start. */
+async function tick(ms = 0) {
+  await vi.advanceTimersByTimeAsync(ms);
+  await flushMicrotasks();
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  seq = 0;
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe('FileSync writer', () => {
+  it('sends the text current at send time, one write at a time, against the base version', async () => {
+    const { sync, calls } = setup();
+    const a = v('A');
+    sync.load(P, a);
+    sync.edit(P, 'A1', { user: true, delay: 300 });
+    sync.edit(P, 'A12', { user: true, delay: 300 });
+    await tick(300);
+    expect(calls.map((c) => [c.content, c.expectedRev])).toEqual([['A12', a.rev]]);
+    sync.edit(P, 'A123', { user: true, delay: 300 });
+    await tick(300);
+    expect(calls).toHaveLength(1); // the first is still out
+    expect(sync.saveState(P)).toBe('saving');
+    const landed = await calls[0].land();
+    expect(calls).toHaveLength(2);
+    expect(calls[1]).toMatchObject({ content: 'A123', expectedRev: landed.rev });
+    await calls[1].land();
+    expect(sync.saveState(P)).toBe('saved');
+    expect(sync.isDirty(P)).toBe(false);
+  });
+
+  it('reports a failed write and leaves the edit dirty until the next edit retries', async () => {
+    const { sync, calls, failures } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'B', { user: true });
+    await tick();
+    await calls[0].answer({ ok: false, error: 'disk full' });
+    expect(failures).toEqual(['disk full']);
+    expect(sync.saveState(P)).toBe('failed');
+    expect(await sync.flushAndCheck(P)).toEqual({ ok: false, error: 'disk full' });
+    sync.edit(P, 'BC', { user: true });
+    await tick();
+    expect(calls[1].content).toBe('BC');
+    await calls[1].land();
+    expect(sync.saveState(P)).toBe('saved');
+  });
+
+  it('never writes a file it has no version for', async () => {
+    const { sync, calls } = setup();
+    sync.edit(P, 'B', { user: true });
+    await tick();
+    expect(calls).toHaveLength(0);
+  });
+});
+
+describe('FileSync.observe', () => {
+  it('ignores a sighting stamped before one already taken (a late read after a save)', async () => {
+    const { sync, calls, installs } = setup();
+    sync.load(P, v('A'));
+    const lateRead = v('A'); // the read went out before the save...
+    sync.edit(P, 'U', { user: true });
+    await tick();
+    await calls[0].land(); // ...and its answer comes back after the save's
+    expect(sync.observe(P, { ...lateRead, content: 'A', rev: 'rev:A' })).toBe('ignore');
+    expect(sync.textOf(P)).toBe('U');
+    expect(installs).toHaveLength(0);
+  });
+
+  it('installs a change when nothing of the reader is off disk', () => {
+    const { sync, installs } = setup();
+    sync.load(P, v('A'));
+    const b = v('B');
+    expect(sync.observe(P, b)).toBe('install');
+    expect(installs).toEqual([b]);
+    expect(sync.textOf(P)).toBe('B');
+  });
+
+  it('adopts a version equal to the tab text instead of holding it', async () => {
+    const { sync, holds } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'B', { user: true, delay: 300 });
+    expect(sync.observe(P, v('B'))).toBe('adopt');
+    expect(holds).toHaveLength(0);
+    expect(sync.isDirty(P)).toBe(false);
+  });
+
+  it('holds both versions when typing is off disk, and writes nothing until the reader picks', async () => {
+    const { sync, calls, holds } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'A mine', { user: true, delay: 300 });
+    const b = v('B agent');
+    expect(sync.observe(P, b)).toBe('hold');
+    expect(holds).toEqual([b]);
+    await tick(300);
+    expect(calls).toHaveLength(0);
+    expect(sync.textOf(P)).toBe('A mine');
+    expect(sync.saveState(P)).toBe('failed');
+    expect(sync.isDirty(P)).toBe(true);
+  });
+
+  it('holds a change on a tab the reader is not looking at, the same way', () => {
+    const { sync } = setup();
+    sync.load('/docs/b.md', v('A'));
+    sync.edit('/docs/b.md', 'A comment', { user: true });
+    expect(sync.observe('/docs/b.md', v('B'))).toBe('hold');
+  });
+
+  it('holds on a refused save, whichever of the refusal and the watcher comes first', async () => {
+    for (const order of ['409 first', 'watcher first'] as const) {
+      const { sync, calls, holds } = setup();
+      sync.load(P, v('A'));
+      sync.edit(P, 'mine', { user: true });
+      await tick();
+      const agent = v('agent');
+      const refused = { ...agent, seq: ++seq };
+      if (order === '409 first') {
+        await calls[0].answer({ ok: false, conflict: refused });
+        sync.observe(P, agent); // older stamp than the refusal's read
+      } else {
+        sync.observe(P, agent);
+        await calls[0].answer({ ok: false, conflict: refused });
+      }
+      expect(holds.length).toBeGreaterThanOrEqual(1);
+      expect(sync.heldOf(P)).toMatchObject({ content: 'agent' });
+      expect(sync.textOf(P)).toBe('mine');
+    }
+  });
+
+  it('lets go of a hold made while its own save was out, once that save answers', async () => {
+    const { sync, calls, installs } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'mine', { user: true });
+    await tick();
+    // The save lands, an agent then writes, and the watcher's frame for the
+    // agent's version beats the save's answer.
+    const putSeq = ++seq;
+    const agent = v('mine + agent');
+    expect(sync.observe(P, agent)).toBe('hold');
+    await calls[0].answer({ ok: true, rev: 'rev:mine', seq: putSeq, boot: BOOT });
+    expect(sync.heldOf(P)).toBeNull();
+    expect(installs).toEqual([agent]);
+    expect(sync.isDirty(P)).toBe(false);
+  });
+
+  it('keeps that hold when the reader typed again before the answer', async () => {
+    const { sync, calls } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'mine', { user: true });
+    await tick();
+    const putSeq = ++seq;
+    sync.observe(P, v('mine + agent'));
+    sync.edit(P, 'mine more', { user: true, delay: 300 });
+    await calls[0].answer({ ok: true, rev: 'rev:mine', seq: putSeq, boot: BOOT });
+    expect(sync.heldOf(P)).toMatchObject({ content: 'mine + agent' });
+    expect(sync.textOf(P)).toBe('mine more');
+  });
+
+  it('takes its own write seen before its answer as a landing, not a conflict', async () => {
+    const { sync, calls, holds } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'A stamped', { user: false });
+    await tick();
+    sync.edit(P, 'A stamped + typing', { user: true, delay: 300 });
+    // A read sees the derived write on disk before its answer arrives.
+    expect(sync.observe(P, v('A stamped'))).toBe('ignore');
+    expect(holds).toHaveLength(0);
+    await calls[0].land();
+    await tick(300);
+    expect(calls[1]).toMatchObject({ content: 'A stamped + typing', expectedRev: 'rev:A stamped' });
+  });
+
+  it('never holds over a derived edit (reply timestamps): the disk change installs', async () => {
+    const { sync, calls, installs, holds } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'A stamped', { user: false });
+    await tick();
+    const b = v('B');
+    await calls[0].answer({ ok: false, conflict: b });
+    expect(holds).toHaveLength(0);
+    expect(installs).toEqual([b]);
+  });
+
+  it('drops a hold when the disk goes back to the version the typing was built on', async () => {
+    const { sync, calls } = setup();
+    const a = v('A');
+    sync.load(P, a);
+    sync.edit(P, 'A mine', { user: true, delay: 300 });
+    sync.observe(P, v('B'));
+    expect(sync.heldOf(P)).not.toBeNull();
+    sync.observe(P, { ...a, seq: ++seq });
+    expect(sync.heldOf(P)).toBeNull();
+    await tick(300);
+    expect(calls[0]).toMatchObject({ content: 'A mine', expectedRev: a.rev });
+  });
+
+  it('drops answers from a server process that has been replaced', async () => {
+    const { sync } = setup();
+    // Boots sort by when their process started (see createVersionClock).
+    sync.load(P, v('A', '1-old'));
+    expect(sync.observe(P, v('B', '2-new'))).toBe('install');
+    expect(sync.observe(P, { ...v('C', '1-old'), seq: 9999 })).toBe('ignore');
+    expect(sync.textOf(P)).toBe('B');
+  });
+
+  it('holds a deletion while typing is off disk, and stops writing without it', async () => {
+    const { sync, calls } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'A mine', { user: true, delay: 300 });
+    expect(sync.observe(P, { gone: true, seq: ++seq, boot: BOOT })).toBe('hold');
+    expect(heldKey(sync.heldOf(P)!)).toBe('gone');
+    await tick(300);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('a deletion found by a derived write is held once the reader types', async () => {
+    const { sync, calls, holds } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'A stamped', { user: false });
+    await tick();
+    await calls[0].answer({ ok: false, conflict: { gone: true, seq: ++seq, boot: BOOT } });
+    expect(sync.heldOf(P)).toBeNull();
+    sync.edit(P, 'A stamped mine', { user: true, delay: 300 });
+    expect(heldKey(sync.heldOf(P)!)).toBe('gone');
+    expect(holds).toHaveLength(1);
+    expect(sync.saveState(P)).toBe('failed');
+    await tick(300);
+    expect(calls).toHaveLength(1);
+  });
+
+  it('a file recreated after a deletion is taken in as usual', async () => {
+    const { sync, calls, installs } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'A stamped', { user: false });
+    await tick();
+    await calls[0].answer({ ok: false, conflict: { gone: true, seq: ++seq, boot: BOOT } });
+    expect(sync.observe(P, v('B'))).toBe('install');
+    expect(installs.at(-1)).toMatchObject({ content: 'B' });
+    sync.edit(P, 'B mine', { user: true, delay: 300 });
+    expect(sync.heldOf(P)).toBeNull();
+    await tick(300);
+    expect(calls[1]).toMatchObject({ content: 'B mine', expectedRev: 'rev:B' });
+  });
+});
+
+describe('FileSync reader choices', () => {
+  it('Keep my edits writes over exactly the version shown, and a newer one is held again', async () => {
+    const { sync, calls } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'mine', { user: true, delay: 300 });
+    const b = v('B');
+    sync.observe(P, b);
+    expect(sync.keepMine(P, 'rev:C')).toBe(false); // not the version on screen
+    expect(sync.keepMine(P, heldKey(b))).toBe(true);
+    await tick();
+    expect(calls[0]).toMatchObject({ content: 'mine', expectedRev: b.rev });
+    await calls[0].answer({ ok: false, conflict: v('C') });
+    expect(sync.heldOf(P)).toMatchObject({ content: 'C' });
+  });
+
+  it('Keep my edits over a deletion recreates the file', async () => {
+    const { sync, calls } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'mine', { user: true, delay: 300 });
+    sync.observe(P, { gone: true, seq: ++seq, boot: BOOT });
+    expect(sync.keepMine(P, 'gone')).toBe(true);
+    await tick();
+    expect(calls[0]).toMatchObject({ content: 'mine', expectedRev: null });
+  });
+
+  it('Use the file on disk installs a fresh read and drops the typing it was shown', async () => {
+    const { sync, installs } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'mine', { user: true, delay: 300 });
+    const b = v('B');
+    sync.observe(P, b);
+    const c = v('C');
+    await expect(sync.takeDisk(P, async () => c, heldKey(b))).resolves.toBe('installed');
+    expect(installs).toEqual([c]);
+    expect(sync.textOf(P)).toBe('C');
+    expect(sync.isDirty(P)).toBe(false);
+  });
+
+  it('Use the file on disk keeps everything when the reader types during its read', async () => {
+    const { sync, installs } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'mine', { user: true, delay: 300 });
+    const b = v('B');
+    sync.observe(P, b);
+    const result = sync.takeDisk(
+      P,
+      async () => {
+        sync.edit(P, 'mine more', { user: true, delay: 300 });
+        return v('C');
+      },
+      heldKey(b),
+    );
+    await expect(result).resolves.toBe('typing');
+    expect(installs).toHaveLength(0);
+    expect(sync.textOf(P)).toBe('mine more');
+    expect(sync.heldOf(P)).toMatchObject({ content: 'C' });
+  });
+
+  it('Use the file on disk does not install an older read over a newer sighting', async () => {
+    const { sync, installs } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'mine', { user: true, delay: 300 });
+    const b = v('B');
+    sync.observe(P, b);
+    const result = sync.takeDisk(
+      P,
+      async () => {
+        const read = v('C');
+        sync.observe(P, v('D')); // the watcher reports a newer version first
+        return read;
+      },
+      heldKey(b),
+    );
+    await expect(result).resolves.toBe('superseded');
+    expect(installs).toHaveLength(0);
+    expect(sync.heldOf(P)).toMatchObject({ content: 'D' });
+  });
+
+  it('Use the file on disk keeps the hold when the read fails, and ignores a stale button', async () => {
+    const { sync } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'mine', { user: true, delay: 300 });
+    const b = v('B');
+    sync.observe(P, b);
+    await expect(sync.takeDisk(P, async () => null, heldKey(b))).resolves.toBe('read-failed');
+    expect(sync.heldOf(P)).toBe(b);
+    await expect(sync.takeDisk(P, async () => v('X'), 'rev:old')).resolves.toBe('stale-choice');
+  });
+
+  it('Reload waits for a write still out, so it cannot publish text the reload dropped', async () => {
+    const { sync, calls, installs } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'mine', { user: true });
+    await tick();
+    let readStarted = false;
+    const result = sync.takeDisk(P, async () => {
+      readStarted = true;
+      return v('mine');
+    });
+    await flushMicrotasks();
+    expect(readStarted).toBe(false);
+    await calls[0].land();
+    await expect(result).resolves.toBe('installed');
+    expect(readStarted).toBe(true);
+    expect(installs.map((i) => i.content)).toEqual(['mine']);
+    expect(calls).toHaveLength(1);
+  });
+
+  it('Reload shows a conflict found by a write it waited for instead of discarding the edit', async () => {
+    const { sync, calls, installs } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'A comment', { user: true });
+    await tick();
+    const result = sync.takeDisk(P, async () => v('agent'));
+    await calls[0].answer({ ok: false, conflict: v('agent') });
+    await expect(result).resolves.toBe('held');
+    expect(installs).toHaveLength(0);
+    expect(sync.textOf(P)).toBe('A comment');
+    expect(sync.heldOf(P)).toMatchObject({ content: 'agent' });
+  });
+
+  it('Reload with an edit made during its read raises no conflict when the read is our own write', async () => {
+    const { sync, calls, holds } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'first', { user: true });
+    await tick();
+    const landedPromise = calls[0].land();
+    const result = sync.takeDisk(P, async () => {
+      sync.edit(P, 'first second', { user: true });
+      return v('first');
+    });
+    await landedPromise;
+    await expect(result).resolves.toBe('typing');
+    expect(holds).toHaveLength(0);
+    await tick();
+    expect(calls[1]).toMatchObject({ content: 'first second', expectedRev: 'rev:first' });
+  });
+
+  it('Reload sends an edit still in its debounce before reading, instead of dropping it', async () => {
+    const { sync, calls, installs } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'A comment', { user: true, delay: 300 });
+    const result = sync.takeDisk(P, async () => v('A comment'));
+    await flushMicrotasks();
+    expect(calls.map((c) => c.content)).toEqual(['A comment']);
+    await calls[0].land();
+    await expect(result).resolves.toBe('installed');
+    expect(installs.map((i) => i.content)).toEqual(['A comment']);
+  });
+
+  it('Reload while typing keeps the keystrokes made during the read', async () => {
+    const { sync } = setup();
+    sync.load(P, v('A'));
+    const result = sync.takeDisk(P, async () => {
+      sync.edit(P, 'A typed', { user: true, delay: 300 });
+      return v('B');
+    });
+    await expect(result).resolves.toBe('typing');
+    expect(sync.textOf(P)).toBe('A typed');
+    expect(sync.heldOf(P)).toMatchObject({ content: 'B' });
+  });
+});
+
+describe('FileSync settling (hand off, decks, drafts)', () => {
+  it('a held file settles at once and reports not saved', async () => {
+    const { sync } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'mine', { user: true, delay: 300 });
+    sync.observe(P, v('B'));
+    await sync.whenIdle(P);
+    expect(sync.saveState(P)).toBe('failed');
+    expect((await sync.flushAndCheck(P)).ok).toBe(false);
+  });
+
+  it('flushAndCheck sends typing still in its debounce and waits for it to land', async () => {
+    const { sync, calls } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'mine', { user: true, delay: 300 });
+    const done = sync.flushAndCheck(P);
+    await flushMicrotasks();
+    expect(calls).toHaveLength(1);
+    await calls[0].land();
+    await expect(done).resolves.toEqual({ ok: true });
+  });
+
+  it('closing without the edits drops unsent ones and ignores the answer of one still out', async () => {
+    const { sync, calls } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'one', { user: true });
+    await tick();
+    sync.edit(P, 'two', { user: true, delay: 300 });
+    sync.close(P, { discard: true });
+    await calls[0].land();
+    await tick(300);
+    expect(calls).toHaveLength(1);
+    expect(sync.has(P)).toBe(false);
+  });
+
+  it('closing lets a write already out finish, then forgets the file', async () => {
+    const { sync, calls } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'one', { user: true });
+    await tick();
+    sync.close(P);
+    const idle = sync.whenIdle(P);
+    await calls[0].land();
+    await idle;
+    expect(sync.has(P)).toBe(false);
+    expect(sync.textOf(P)).toBeUndefined();
+  });
+});
+
+describe('FileSync ordering against late answers', () => {
+  it('a write answered after a newer sighting puts that sighting in, not the write', async () => {
+    const { sync, calls, installs } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'B', { user: true });
+    await tick();
+    const landed = v('B'); // the write lands
+    const restored = v('A'); // then the agent puts A back, seen before the answer
+    expect(sync.observe(P, restored)).toBe('ignore');
+    await calls[0].answer({ ok: true, rev: landed.rev, seq: landed.seq, boot: BOOT });
+    expect(sync.textOf(P)).toBe('A');
+    expect(installs.at(-1)).toMatchObject({ content: 'A' });
+    expect(sync.isDirty(P)).toBe(false);
+  });
+
+  it('holds that newer sighting instead when the reader typed after the write', async () => {
+    const { sync, calls, holds } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'B', { user: true });
+    await tick();
+    const landed = v('B');
+    sync.observe(P, v('A'));
+    sync.edit(P, 'B more', { user: true, delay: 300 });
+    await calls[0].answer({ ok: true, rev: landed.rev, seq: landed.seq, boot: BOOT });
+    expect(holds.at(-1)).toMatchObject({ content: 'A' });
+    expect(sync.textOf(P)).toBe('B more');
+  });
+
+  it('a sighting of its own write drops a hold that is older than it', async () => {
+    const { sync, calls, installs } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'B', { user: true });
+    await tick();
+    const landed = v('B');
+    expect(sync.observe(P, v('C'))).toBe('hold');
+    expect(sync.observe(P, v('B'))).toBe('ignore');
+    expect(sync.heldOf(P)).toBeNull();
+    await calls[0].answer({ ok: true, rev: landed.rev, seq: landed.seq, boot: BOOT });
+    expect(sync.heldOf(P)).toBeNull();
+    expect(installs).toHaveLength(0);
+    expect(sync.textOf(P)).toBe('B');
+  });
+
+  it('a read answering before the first load is placed once the load arrives', () => {
+    const { sync, installs } = setup();
+    const loaded = v('A');
+    expect(sync.observe(P, v('B'))).toBe('ignore');
+    sync.load(P, loaded);
+    expect(sync.textOf(P)).toBe('B');
+    expect(installs.map((i) => i.content)).toEqual(['B']);
+  });
+
+  it('an older read answering before the first load is dropped', () => {
+    const { sync, installs } = setup();
+    const early = v('old');
+    sync.observe(P, early);
+    sync.load(P, v('A'));
+    expect(sync.textOf(P)).toBe('A');
+    expect(installs).toHaveLength(0);
+  });
+
+  it('drops a late answer from the server a reopened tab loaded before a restart', () => {
+    const { sync } = setup();
+    sync.load(P, v('A', 'boot1'));
+    sync.close(P);
+    sync.load(P, v('A', 'boot2'));
+    expect(sync.observe(P, { ...v('stale', 'boot1'), seq: 9999 })).toBe('ignore');
+    expect(sync.observe(P, v('B', 'boot2'))).toBe('install');
+  });
+
+  it('Reload keeps an edit whose write failed while it waited', async () => {
+    const { sync, calls, installs } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'A comment', { user: true });
+    await tick();
+    const result = sync.takeDisk(P, async () => v('A'));
+    await calls[0].answer({ ok: false, error: 'disk full' });
+    await expect(result).resolves.toBe('save-failed');
+    expect(installs).toHaveLength(0);
+    expect(sync.textOf(P)).toBe('A comment');
+    expect(sync.isDirty(P)).toBe(true);
+  });
+});
+
+describe('FileSync text that ends where the disk is', () => {
+  it('typing undone back to the base raises no conflict with a later change', async () => {
+    const { sync, calls } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'Ax', { user: true, delay: 300 });
+    sync.edit(P, 'A', { user: true, delay: 300 });
+    expect(sync.isDirty(P)).toBe(false);
+    expect(sync.observe(P, v('B'))).toBe('install');
+    await tick(300);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('typing that ends on the held version takes it as the base', async () => {
+    const { sync, calls } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'mine', { user: true, delay: 300 });
+    sync.observe(P, v('B'));
+    sync.edit(P, 'B', { user: true, delay: 300 });
+    expect(sync.heldOf(P)).toBeNull();
+    expect(sync.isDirty(P)).toBe(false);
+    sync.edit(P, 'B mine', { user: true, delay: 300 });
+    await tick(300);
+    expect(calls[0]).toMatchObject({ content: 'B mine', expectedRev: 'rev:B' });
+  });
+
+  it('typing that ends on the bytes of the write out is saved once that write lands', async () => {
+    const { sync, calls } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'B', { user: true });
+    await tick();
+    sync.edit(P, 'BC', { user: true, delay: 300 });
+    sync.edit(P, 'B', { user: true, delay: 300 });
+    await tick(300);
+    await calls[0].land();
+    expect(sync.isDirty(P)).toBe(false);
+    expect(sync.saveState(P)).toBe('saved');
+    await expect(sync.flushAndCheck(P)).resolves.toEqual({ ok: true });
+    expect(calls).toHaveLength(1);
+  });
+});
+
+describe('FileSync: combinations a second review found', () => {
+  it('a version taken in while a write is out makes a later copy of that write news, not an echo', async () => {
+    const { sync, calls, installs } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'B', { user: true });
+    await tick();
+    const landed = v('B');
+    sync.edit(P, 'C', { user: true, delay: 300 });
+    expect(sync.observe(P, v('C'))).toBe('adopt'); // the agent wrote C too
+    expect(sync.observe(P, v('B'))).toBe('install'); // then the agent wrote B
+    await calls[0].answer({ ok: true, rev: landed.rev, seq: landed.seq, boot: BOOT });
+    await tick(300);
+    expect(calls).toHaveLength(1); // C is never sent over the agent's B
+    expect(sync.textOf(P)).toBe('B');
+    expect(installs.at(-1)).toMatchObject({ content: 'B' });
+  });
+
+  it("a derived write's own echo is still a landing while the reader types", async () => {
+    const { sync, calls } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'A stamped', { user: false });
+    await tick();
+    sync.edit(P, 'A stamped mine', { user: true, delay: 300 });
+    expect(sync.observe(P, v('A stamped'))).toBe('ignore');
+    expect(sync.heldOf(P)).toBeNull();
+    await calls[0].land();
+    await tick(300);
+    expect(calls[1]).toMatchObject({ content: 'A stamped mine', expectedRev: 'rev:A stamped' });
+  });
+
+  it('typing undone to the bytes of a write that lands under a newer hold takes that version in', async () => {
+    const { sync, calls } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'B', { user: true });
+    await tick();
+    sync.edit(P, 'Bx', { user: true, delay: 300 });
+    sync.edit(P, 'B', { user: true, delay: 300 });
+    const landed = v('B');
+    expect(sync.observe(P, v('C'))).toBe('hold');
+    await calls[0].answer({ ok: true, rev: landed.rev, seq: landed.seq, boot: BOOT });
+    expect(sync.heldOf(P)).toBeNull();
+    expect(sync.textOf(P)).toBe('C');
+    expect(sync.isDirty(P)).toBe(false);
+  });
+
+  it('a first load answered by a replaced server takes the newer sighting buffered for it', () => {
+    const { sync } = setup();
+    const Q = '/docs/q.md';
+    sync.load(Q, v('q', 'boot1'));
+    const stale = v('A', 'boot1');
+    sync.load('/docs/r.md', v('r', 'boot2')); // the server restarted
+    sync.observe(P, v('B', 'boot2'));
+    sync.load(P, stale);
+    expect(sync.textOf(P)).toBe('B');
+  });
+
+  it('install hands over the text it replaces', () => {
+    const priors: string[] = [];
+    const sync = new FileSync({
+      put: async () => ({ ok: false, error: 'unused' }),
+      hooks: { install: (_p, _v, prior) => priors.push(prior), hold: () => {}, changed: () => {} },
+    });
+    sync.load(P, v('A'));
+    sync.observe(P, v('B'));
+    expect(priors).toEqual(['A']);
+  });
+});
+
+describe('FileSync: settling the newest version first (third review)', () => {
+  it('a write landing after a held version drops that hold before comparing texts', async () => {
+    const { sync, calls } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'B', { user: true });
+    await tick();
+    expect(sync.observe(P, v('C'))).toBe('hold');
+    sync.edit(P, 'C', { user: true, delay: 300 }); // the reader types the held text
+    const landed = v('B'); // the agent put A back and the write then landed B
+    await calls[0].answer({ ok: true, rev: landed.rev, seq: landed.seq, boot: BOOT });
+    expect(sync.heldOf(P)).toBeNull();
+    expect(sync.isDirty(P)).toBe(true); // C is not on disk: B is
+    await tick(300);
+    expect(calls[1]).toMatchObject({ content: 'C', expectedRev: 'rev:B' });
+  });
+
+  it('typing undone while a write is out lets its refusal install the disk version', async () => {
+    const { sync, calls, installs } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'B', { user: true });
+    await tick();
+    sync.edit(P, 'A', { user: true, delay: 300 });
+    await calls[0].answer({ ok: false, conflict: v('C') });
+    expect(sync.heldOf(P)).toBeNull();
+    expect(sync.textOf(P)).toBe('C');
+    expect(installs.at(-1)).toMatchObject({ content: 'C' });
+  });
+
+  it('orders server processes by start, not by which answer arrives first', () => {
+    const { sync, installs } = setup();
+    sync.load(P, v('A', '1-old'));
+    expect(sync.observe(P, v('B', '2-new'))).toBe('install');
+    // A late answer from the old process, the first this store sees of it
+    // after the new one: stale, and the new process stays current.
+    expect(sync.observe(P, v('stale', '1-old'))).toBe('ignore');
+    expect(sync.observe(P, v('C', '2-new'))).toBe('install');
+    expect(installs.map((i) => i.content)).toEqual(['B', 'C']);
+  });
+
+  it('drops a late answer from an older process once any file saw the newer one', () => {
+    const { sync } = setup();
+    const Q = '/docs/q.md';
+    sync.load(P, v('A', '1-old'));
+    sync.load(Q, v('q', '2-new')); // another file learned of the restart
+    expect(sync.observe(P, v('stale', '1-old'))).toBe('ignore');
+    expect(sync.textOf(P)).toBe('A');
+  });
+
+  it('a first load from an older process takes a newer sighting buffered for it', () => {
+    const { sync } = setup();
+    sync.observe(P, v('B', '2-new')); // the first evidence of the restart
+    sync.load(P, v('A', '1-old'));
+    expect(sync.textOf(P)).toBe('B');
+  });
+});
+
+describe('FileSync: refusals and process order (fourth review)', () => {
+  it('holds a refusal against typing that matches an older held version', async () => {
+    const { sync, calls, installs } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'B', { user: true, delay: 0 });
+    await tick();
+    expect(sync.observe(P, v('C'))).toBe('hold');
+    sync.edit(P, 'C', { user: true, delay: 0 });
+    await tick();
+    await calls[0].answer({ ok: false, conflict: v('D') });
+    expect(sync.heldOf(P)).toMatchObject({ content: 'D' });
+    expect(sync.textOf(P)).toBe('C');
+    expect(installs.map((i) => i.content)).not.toContain('D');
+    expect(sync.isDirty(P)).toBe(true);
+  });
+
+  it('puts in a held version once a stale refusal finds the typing undone', async () => {
+    const { sync, calls } = setup();
+    const stale = v('X');
+    sync.load(P, v('A'));
+    sync.edit(P, 'B', { user: true, delay: 0 });
+    await tick();
+    expect(sync.observe(P, v('C'))).toBe('hold');
+    sync.edit(P, 'A', { user: true, delay: 0 });
+    await tick();
+    await calls[0].answer({ ok: false, conflict: stale });
+    expect(sync.heldOf(P)).toBeNull();
+    expect(sync.textOf(P)).toBe('C');
+    expect(sync.isDirty(P)).toBe(false);
+  });
+
+  it('stops as a failed save when a refusal places nothing, instead of sending it again', async () => {
+    const { sync, calls, failures } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'B', { user: true, delay: 0 });
+    await tick();
+    // Not newer than what the record has: dropped (a server clock set back).
+    await calls[0].answer({ ok: false, conflict: { ...v('Z'), seq: 0 } });
+    await tick();
+    expect(calls).toHaveLength(1);
+    expect(sync.saveState(P)).toBe('failed');
+    expect(failures).toHaveLength(1);
+    expect(sync.textOf(P)).toBe('B');
+  });
+
+  it('only notes a deletion refused against typing that was undone meanwhile', async () => {
+    const { sync, calls } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'B', { user: true, delay: 0 });
+    await tick();
+    sync.edit(P, 'A', { user: true, delay: 0 });
+    await tick();
+    await calls[0].answer({ ok: false, conflict: { gone: true, seq: ++seq, boot: BOOT } });
+    expect(sync.heldOf(P)).toBeNull();
+    expect(sync.isDirty(P)).toBe(false);
+    expect(sync.saveState(P)).toBe('saved');
+  });
+
+  it('drops a held version from a replaced process instead of putting it in', async () => {
+    const { sync, calls, installs } = setup();
+    sync.load(P, v('A', '1-old'));
+    sync.edit(P, 'B', { user: true, delay: 0 });
+    await tick();
+    expect(sync.observe(P, v('C', '1-old'))).toBe('hold');
+    sync.edit(P, 'A', { user: true, delay: 0 });
+    await tick();
+    sync.observe('/docs/q.md', v('q', '2-new'));
+    await calls[0].answer({ ok: false, conflict: v('D', '1-old') });
+    expect(sync.heldOf(P)).toBeNull();
+    expect(sync.textOf(P)).toBe('A');
+    expect(installs.map((i) => i.content)).not.toContain('C');
+  });
+
+  it('shows a refused recreation of an emptied file as failed, not saved', async () => {
+    const { sync, calls } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, '', { user: true, delay: 0 });
+    await tick();
+    await calls[0].answer({ ok: false, conflict: { gone: true, seq: ++seq, boot: BOOT } });
+    const held = sync.heldOf(P)!;
+    expect(sync.keepMine(P, heldKey(held))).toBe(true);
+    await tick();
+    expect(calls).toHaveLength(2);
+    await calls[1].answer({ ok: false, conflict: { ...v('Z'), seq: 0 } });
+    await tick();
+    expect(calls).toHaveLength(2);
+    expect(sync.saveState(P)).toBe('failed');
+  });
+
+  it('retires an older process once a file with no record yet saw a newer one', () => {
+    const { sync } = setup();
+    sync.load(P, v('A', '1-old'));
+    expect(sync.observe('/docs/q.md', v('q', '2-new'))).toBe('ignore');
+    expect(sync.observe(P, v('late', '1-old'))).toBe('ignore');
+    expect(sync.textOf(P)).toBe('A');
+  });
+});
+
+describe('leaving the page', () => {
+  it('lists a file as unsaved from its first keystroke until its write lands', async () => {
+    const { sync, calls } = setup();
+    sync.load(P, v('A'));
+    expect(sync.unsavedPaths()).toEqual([]);
+    sync.edit(P, 'A1', { user: true, delay: 300 });
+    expect(sync.unsavedPaths()).toEqual([P]);
+    sync.flushAll();
+    await flushMicrotasks();
+    expect(calls).toHaveLength(1); // sent now, without waiting out the debounce
+    expect(sync.unsavedPaths()).toEqual([P]);
+    await calls[0].land();
+    expect(sync.unsavedPaths()).toEqual([]);
+  });
+
+  it('keeps a held or failed file unsaved, and a closed tab only while its write is out', async () => {
+    const { sync, calls } = setup();
+    const a = v('A');
+    sync.load(P, a);
+    sync.edit(P, 'A1', { user: true });
+    await tick();
+    await calls[0].answer({ ok: false, conflict: v('B') });
+    expect(sync.heldOf(P)).not.toBeNull();
+    expect(sync.unsavedPaths()).toEqual([P]);
+
+    const Q = '/docs/q.md';
+    sync.load(Q, v('Q'));
+    sync.edit(Q, 'Q1', { user: true });
+    await tick();
+    sync.close(Q);
+    expect(sync.unsavedPaths()).toContain(Q);
+    await calls[1].land();
+    expect(sync.unsavedPaths()).not.toContain(Q);
+  });
+});

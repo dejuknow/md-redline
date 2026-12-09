@@ -103,7 +103,7 @@ export function applyMermaidHighlightStyles(
 }
 
 const SVG_NS_HIGHLIGHT = 'http://www.w3.org/2000/svg';
-const MERMAID_SVG_HIGHLIGHT_BG_CLASS = 'mermaid-svg-text-highlight-bg';
+export const MERMAID_SVG_HIGHLIGHT_BG_CLASS = 'mermaid-svg-text-highlight-bg';
 
 interface BBox {
   x: number;

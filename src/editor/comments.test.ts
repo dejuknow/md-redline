@@ -1,0 +1,456 @@
+// @vitest-environment jsdom
+import { describe, it, expect } from 'vitest';
+import { EditorState } from '@codemirror/state';
+import { history, undo } from '@codemirror/commands';
+import { EditorView } from '@codemirror/view';
+import { commentLayer, markerRanges, commentAnchorRanges, anchorRange } from './comments';
+import { externalSync } from './sync';
+import { findAnchorSpans } from '../lib/comment-parser';
+
+const MARKER =
+  '<!-- @comment{"id":"c1","anchor":"used once","text":"t","author":"A","timestamp":"2026-01-01T00:00:00.000Z"} -->';
+const DOC = `- Clicking the link\n${MARKER}\n- Each link can only be used once\n\n## Next`;
+
+function state(doc = DOC) {
+  return EditorState.create({ doc, extensions: [commentLayer()] });
+}
+
+describe('markerRanges', () => {
+  it('finds every marker span', () => {
+    const r = markerRanges(DOC);
+    expect(r).toHaveLength(1);
+    expect(DOC.slice(r[0].from, r[0].to)).toBe(MARKER);
+  });
+});
+
+describe('commentAnchorRanges', () => {
+  it('locates the anchor text nearest the marker, not the marker position', () => {
+    const r = commentAnchorRanges(DOC).get('c1')!;
+    expect(DOC.slice(r.from, r.to)).toBe('used once');
+  });
+  it('prefers the occurrence after the marker on a tie', () => {
+    const doc = `used once\n${MARKER}\nused once`;
+    const r = commentAnchorRanges(doc).get('c1')!;
+    expect(r.from).toBeGreaterThan(doc.indexOf(MARKER));
+  });
+  it('anchorRange returns null for an unknown id', () => {
+    expect(anchorRange(DOC, 'nope')).toBeNull();
+  });
+});
+
+describe('marker change filter', () => {
+  const m = markerRanges(DOC)[0];
+
+  function apply(s: EditorState, from: number, to: number, insert = '', external = false) {
+    const tr = s.update({
+      changes: { from, to, insert },
+      ...(external ? { annotations: externalSync.of(true) } : {}),
+    });
+    return tr.state.doc.toString();
+  }
+
+  it('refuses a Backspace at the marker end', () => {
+    expect(apply(state(), m.to - 1, m.to)).toBe(DOC);
+  });
+  it('refuses a Delete at the marker start', () => {
+    expect(apply(state(), m.from, m.from + 1)).toBe(DOC);
+  });
+  it('refuses typing inside a marker', () => {
+    expect(apply(state(), m.from + 5, m.from + 5, 'x')).toBe(DOC);
+  });
+  it('refuses deleting exactly the marker', () => {
+    expect(apply(state(), m.from, m.to)).toBe(DOC);
+  });
+  it('takes the text of a deletion that extends past the marker, but keeps the comment', () => {
+    expect(apply(state(), m.from - 1, m.to)).toBe(DOC.slice(0, m.from - 1) + DOC.slice(m.from));
+  });
+  it('allows typing right after the marker', () => {
+    const out = apply(state(), m.to, m.to, 'X');
+    expect(out).toContain(MARKER + 'X');
+  });
+  it('allows typing right before the marker', () => {
+    const out = apply(state(), m.from, m.from, 'X');
+    expect(out).toContain('X' + MARKER);
+  });
+  it('lets an externalSync transaction touch a marker', () => {
+    const out = apply(state(), m.from, m.to, '', true);
+    expect(out).not.toContain('@comment');
+  });
+  it('refuses a partial overlap that starts before the marker and ends inside it', () => {
+    expect(apply(state(), m.from - 10, m.from + 15)).toBe(DOC);
+  });
+  it('keeps the comment through a deletion that extends past it on both sides', () => {
+    expect(apply(state(), m.from - 1, m.to + 1)).toBe(
+      DOC.slice(0, m.from - 1) + MARKER + DOC.slice(m.to + 1),
+    );
+  });
+});
+
+describe('marker change filter with multiple markers', () => {
+  const MARKER2 =
+    '<!-- @comment{"id":"c2","anchor":"Next","text":"t2","author":"A","timestamp":"2026-01-01T00:00:00.000Z"} -->';
+  const doc = `${DOC}\n${MARKER2}`;
+  const [m1, m2] = markerRanges(doc);
+
+  function applyChange(from: number, to: number, insert = '') {
+    return state(doc).update({ changes: { from, to, insert } }).state.doc.toString();
+  }
+
+  it('refuses a partial overlap on the second marker, leaving the first alone', () => {
+    expect(applyChange(m2.from - 10, m2.from + 15)).toBe(doc);
+  });
+  it('keeps the second comment through a full-coverage deletion, leaving the first alone', () => {
+    // The second marker ends the document, so the deletion reaches past it
+    // on the left only.
+    expect(applyChange(m2.from - 1, m2.to)).toBe(doc.slice(0, m2.from - 1) + MARKER2);
+  });
+  it('allows an edit in the gap between two markers', () => {
+    const out = applyChange(m1.to, m1.to, 'X');
+    expect(out).toContain(MARKER + 'X');
+    expect(out).toContain(MARKER2);
+  });
+});
+
+describe('decorations', () => {
+  it('hides the marker and paints the anchor with data-comment-ids', () => {
+    const view = new EditorView({ parent: document.body, state: state() });
+    try {
+      expect(view.contentDOM.querySelector('mark[data-comment-ids="c1"]')?.textContent).toBe(
+        'used once',
+      );
+      expect(view.contentDOM.textContent).not.toContain('@comment');
+    } finally {
+      view.destroy();
+    }
+  });
+});
+
+describe('resolved comments', () => {
+  const resolved = (id: string, anchor: string) =>
+    `<!-- @comment{"id":"${id}","anchor":"${anchor}","text":"t","author":"A","timestamp":"2026-01-01T00:00:00.000Z","status":"resolved"} -->`;
+
+  it('draws a resolved comment as a trace, not a highlight', () => {
+    const doc = `Some text\n${resolved('r1', 'used once')}\n- Each link can only be used once`;
+    const view = new EditorView({ parent: document.body, state: state(doc) });
+    try {
+      const mark = view.contentDOM.querySelector('mark[data-comment-ids="r1"]');
+      expect(mark?.className).toBe('comment-highlight-resolved');
+      expect(mark?.textContent).toBe('used once');
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it('leaves the mark to an open comment on the same words', () => {
+    const doc = `${MARKER}\n${resolved('r1', 'used once')}\n- Each link can only be used once`;
+    const view = new EditorView({ parent: document.body, state: state(doc) });
+    try {
+      expect(view.contentDOM.querySelector('mark[data-comment-ids="r1"]')).toBeNull();
+      expect(view.contentDOM.querySelector('mark[data-comment-ids="c1"]')?.className).toContain(
+        'comment-highlight',
+      );
+    } finally {
+      view.destroy();
+    }
+  });
+});
+
+describe('anchorSync', () => {
+  const anchorOf = (s: EditorState) => {
+    const r = commentAnchorRanges(s.doc.toString()).get('c1');
+    return r ? s.sliceDoc(r.from, r.to) : null;
+  };
+  it('rewrites the marker so the comment follows text typed inside its anchor', () => {
+    const s = state();
+    const a = commentAnchorRanges(DOC).get('c1')!;
+    const next = s.update({ changes: { from: a.from + 4, insert: 'ZZ' } }).state;
+    expect(next.doc.toString()).toContain('"anchor":"usedZZ once"');
+    expect(anchorOf(next)).toBe('usedZZ once');
+  });
+  it('rewrites the contexts when the marker carries them', () => {
+    const marker = MARKER.replace(
+      '"text"',
+      '"contextBefore":"only be ","contextAfter":"\\n\\n## Next","text"',
+    );
+    const s = state(DOC.replace(MARKER, marker));
+    const a = commentAnchorRanges(s.doc.toString()).get('c1')!;
+    const next = s
+      .update({ changes: { from: a.to, to: a.to, insert: '' }, selection: { anchor: a.from } })
+      .state.update({ changes: { from: a.from, to: a.from + 4, insert: 'read' } }).state;
+    expect(next.doc.toString()).toContain(
+      '"contextBefore":"cking the link\\n\\n- Each link can only be ","contextAfter":"\\n\\n## Next"',
+    );
+    expect(anchorOf(next)).toBe('read once');
+  });
+  it('leaves an insertion at the anchor edge outside it', () => {
+    const s = state();
+    const a = commentAnchorRanges(DOC).get('c1')!;
+    const next = s.update({ changes: { from: a.to, insert: ' more' } }).state;
+    expect(next.doc.toString()).toContain('"anchor":"used once"');
+    expect(anchorOf(next)).toBe('used once');
+  });
+  it('does not touch the marker for an external sync', () => {
+    const s = state();
+    const a = commentAnchorRanges(DOC).get('c1')!;
+    const next = s.update({
+      changes: { from: a.from + 4, insert: 'ZZ' },
+      annotations: externalSync.of(true),
+    }).state;
+    expect(next.doc.toString()).toContain('"anchor":"used once"');
+  });
+});
+
+describe('an edit keeps its comments', () => {
+  const MARKER2 =
+    '<!-- @comment{"id":"c2","anchor":"Next","text":"t2","author":"A","timestamp":"2026-01-01T00:00:00.000Z"} -->';
+  const m = markerRanges(DOC)[0];
+  const ids = (text: string) =>
+    markerRanges(text).map((r) => JSON.parse(text.slice(r.from + 13, r.to - 4)).id);
+
+  it('puts the marker back before the text that replaced it', () => {
+    const s = state().update({ changes: { from: m.from - 5, to: m.to + 10, insert: 'new' } }).state;
+    expect(s.doc.toString()).toBe(DOC.slice(0, m.from - 5) + MARKER + 'new' + DOC.slice(m.to + 10));
+  });
+
+  it('undoes the edit and the kept marker in one step', () => {
+    const s0 = EditorState.create({ doc: DOC, extensions: [commentLayer(), history()] });
+    const view = new EditorView({ state: s0 });
+    view.dispatch({ changes: { from: m.from - 5, to: m.to + 10, insert: 'new' } });
+    undo(view);
+    expect(view.state.doc.toString()).toBe(DOC);
+    view.destroy();
+  });
+
+  it('keeps every comment a change covers, in document order', () => {
+    const doc = `a ${MARKER}b ${MARKER2}c`;
+    const out = state(doc).update({ changes: { from: 0, to: doc.length, insert: 'x' } }).state;
+    expect(out.doc.toString()).toBe(MARKER + MARKER2 + 'x');
+  });
+
+  it('writes nothing back when the change carries the marker itself', () => {
+    // A table command rewrites the whole table with its markers in it.
+    const doc = `| a ${MARKER}b |`;
+    const insert = `| a  ${MARKER}b  |`;
+    const out = state(doc).update({ changes: { from: 0, to: doc.length, insert } }).state;
+    expect(out.doc.toString()).toBe(insert);
+  });
+
+  it('moves a comment when its cut text is pasted', () => {
+    const doc = `one ${MARKER}two three`;
+    const at = doc.indexOf('two') + 3;
+    const clip = doc.slice(3, at);
+    let s = state(doc).update({ changes: { from: 3, to: at }, userEvent: 'delete.cut' }).state;
+    expect(s.doc.toString()).toBe(`one${MARKER} three`);
+    const end = s.doc.length;
+    s = s.update({ changes: { from: end, insert: clip }, userEvent: 'input.paste' }).state;
+    expect(s.doc.toString()).toBe(`one three ${MARKER}two`);
+    // A second paste of the same text is a copy.
+    const again = s.update({ changes: { from: 0, insert: clip }, userEvent: 'input.paste' }).state;
+    expect(ids(again.doc.toString())).toEqual(['c1']);
+    expect(again.doc.toString()).toBe(` twoone three ${MARKER}two`);
+  });
+
+  it('drops the marker from a paste of copied text, so a comment is never duplicated', () => {
+    const doc = `one ${MARKER}two`;
+    const s = state(doc).update({
+      changes: { from: doc.length, insert: ` ${MARKER}two` },
+      userEvent: 'input.paste',
+    }).state;
+    expect(s.doc.toString()).toBe(`${doc} two`);
+  });
+
+  it('draws a rewritten comment on the text that replaced its words, and leaves its marker alone', () => {
+    const doc = `one\n\n${MARKER}fresh words here`;
+    const span = commentAnchorRanges(doc).get('c1')!;
+    expect(span).toBeDefined();
+    expect(doc.slice(span.from, span.to)).toContain('fresh');
+    const at = doc.indexOf('words');
+    const out = state(doc).update({ changes: { from: at, insert: 'new ' } }).state;
+    expect(out.doc.toString()).toBe(`one\n\n${MARKER}fresh new words here`);
+  });
+
+  it('draws a comment across list items over their numbers, and leaves its marker alone', () => {
+    const marker =
+      '<!-- @comment{"id":"c3","anchor":"one more\\nTwo items","text":"t","author":"A","timestamp":"2026-01-01T00:00:00.000Z"} -->';
+    const doc = `1. Step one more\n2. ${marker}Two items here`;
+    const span = commentAnchorRanges(doc).get('c3')!;
+    expect(span).toBeDefined();
+    expect(doc.slice(span.from, span.to)).toBe(`one more\n2. ${marker}Two items`);
+    const at = doc.lastIndexOf('items');
+    const out = state(doc).update({ changes: { from: at, insert: 'big ' } }).state;
+    expect(out.doc.toString()).toBe(`1. Step one more\n2. ${marker}Two big items here`);
+  });
+
+  it('puts a marker back after a heading, list or table syntax, never before it', () => {
+    for (const [doc, insert, want] of [
+      [`## Old ${MARKER}title\n`, '## New', `## ${MARKER}New\n`],
+      [`- a\n- ${MARKER}b\n`, '- a\n- c', `- ${MARKER}a\n- c\n`],
+      [`> ${MARKER}quoted\n`, '> said', `> ${MARKER}said\n`],
+      [`| h |\n|---|\n| ${MARKER}c |\n`, '| h |\n|---|\n', `| ${MARKER}h |\n|---|\n\n`],
+    ]) {
+      const end = doc.length - 1;
+      const out = state(doc).update({ changes: { from: 0, to: end, insert } }).state;
+      expect(out.doc.toString()).toBe(want);
+    }
+  });
+
+  it('puts a marker back on its own line before a code fence', () => {
+    const doc = `${MARKER}text\n`;
+    const out = state(doc).update({
+      changes: { from: 0, to: doc.length - 1, insert: '```js\nx\n```' },
+    }).state;
+    expect(out.doc.toString()).toBe(`${MARKER}\n\`\`\`js\nx\n\`\`\`\n`);
+  });
+
+  it('forgets a cut comment once a later cut replaces the clipboard', () => {
+    const doc = `one ${MARKER}two three four`;
+    const at = doc.indexOf('two') + 3;
+    const clip = doc.slice(3, at);
+    let s = state(doc).update({ changes: { from: 3, to: at }, userEvent: 'delete.cut' }).state;
+    const four = s.doc.toString().indexOf(' four');
+    s = s.update({ changes: { from: four, to: four + 5 }, userEvent: 'delete.cut' }).state;
+    const kept = s.doc.toString();
+    s = s.update({ changes: { from: s.doc.length, insert: clip }, userEvent: 'input.paste' }).state;
+    // A copy now: the pasted marker goes, the one in place stays.
+    expect(s.doc.toString()).toBe(`${kept} two`);
+  });
+
+  it('drops a pasted marker from another file', () => {
+    const s = state().update({
+      changes: { from: DOC.length, insert: ` ${MARKER2}pasted` },
+      userEvent: 'input.paste',
+    }).state;
+    expect(s.doc.toString()).toBe(`${DOC} pasted`);
+  });
+
+  it('keeps the thread as it is now when an older copy is pasted over its words', () => {
+    const replied = MARKER.replace(
+      '"text":"t"',
+      '"text":"t","replies":[{"id":"r1","text":"later","author":"B","timestamp":"t"}]',
+    );
+    const doc = `one ${replied}two three`;
+    const copied = ` ${MARKER}two`;
+    const from = doc.indexOf(' ' + replied);
+    const to = doc.indexOf('two') + 3;
+    const s = state(doc).update({
+      changes: { from, to, insert: copied },
+      userEvent: 'input.paste',
+    }).state;
+    expect(s.doc.toString()).toBe(`one ${replied}two three`);
+  });
+
+  it('moves a cut comment with the replies added since the cut', () => {
+    const doc = `one ${MARKER}two three`;
+    const at = doc.indexOf('two') + 3;
+    const clip = doc.slice(3, at);
+    let s = state(doc).update({ changes: { from: 3, to: at }, userEvent: 'delete.cut' }).state;
+    const replied = MARKER.replace('"text":"t"', '"text":"t2"');
+    const m = s.doc.toString().indexOf(MARKER);
+    s = s.update({
+      changes: { from: m, to: m + MARKER.length, insert: replied },
+      annotations: externalSync.of(true),
+    }).state;
+    s = s.update({ changes: { from: s.doc.length, insert: clip }, userEvent: 'input.paste' }).state;
+    expect(s.doc.toString()).toBe(`one three ${replied}two`);
+  });
+
+  it('keeps a pasted comment marker inside a code block as the example it is', () => {
+    const example = '\n```md\n' + MARKER2 + 'Next\n```\n';
+    const s = state().update({
+      changes: { from: DOC.length, insert: example },
+      userEvent: 'input.paste',
+    }).state;
+    expect(s.doc.toString()).toBe(DOC + example);
+  });
+
+  it('leaves a cut comment in place when its text is pasted into a code block', () => {
+    const doc = `one ${MARKER}two three\n\n\`\`\`\n\`\`\`\n`;
+    const at = doc.indexOf('two') + 3;
+    const clip = doc.slice(3, at);
+    let s = state(doc).update({ changes: { from: 3, to: at }, userEvent: 'delete.cut' }).state;
+    const inFence = s.doc.toString().lastIndexOf('```');
+    s = s.update({
+      changes: { from: inFence, insert: clip + '\n' },
+      userEvent: 'input.paste',
+    }).state;
+    expect(s.doc.toString()).toBe(`one${MARKER} three\n\n\`\`\`\n${clip}\n\`\`\`\n`);
+  });
+
+  it('puts a marker back after frontmatter, never before it', () => {
+    const doc = `${MARKER}old text\n`;
+    const fm = '---\ntitle: New\n---\nBody';
+    const out = state(doc).update({ changes: { from: 0, to: doc.length - 1, insert: fm } }).state;
+    expect(out.doc.toString()).toBe(`---\ntitle: New\n---\n${MARKER}\nBody\n`);
+  });
+
+  it('copies rather than moves once the cut is undone', () => {
+    const doc = `one ${MARKER}two three`;
+    const at = doc.indexOf('two') + 3;
+    const clip = doc.slice(3, at);
+    const view = new EditorView({
+      state: EditorState.create({ doc, extensions: [commentLayer(), history()] }),
+    });
+    view.dispatch({ changes: { from: 3, to: at }, userEvent: 'delete.cut' });
+    undo(view);
+    expect(view.state.doc.toString()).toBe(doc);
+    view.dispatch({
+      changes: { from: view.state.doc.length, insert: clip },
+      userEvent: 'input.paste',
+    });
+    expect(view.state.doc.toString()).toBe(`${doc} two`);
+    view.destroy();
+  });
+
+  it('rewrites the live marker, never a copy of it in a code example', () => {
+    const fenced = '```md\n' + MARKER + 'used once\n```\n\n';
+    const doc = `${fenced}Each link can ${MARKER}be used once`;
+    const at = doc.lastIndexOf('once');
+    const out = state(doc)
+      .update({ changes: { from: at, insert: 'only ' } })
+      .state.doc.toString();
+    expect(out.startsWith(fenced)).toBe(true);
+    expect(out).toContain('"anchor":"used only once"');
+  });
+
+  it('does not bring back a code example as a live comment', () => {
+    const doc = '```md\n' + MARKER + 'x\n```\n';
+    const out = state(doc).update({ changes: { from: 0, to: doc.length, insert: 'gone' } }).state;
+    expect(out.doc.toString()).toBe('gone');
+  });
+
+  it('puts a marker back before a code block it would land inside', () => {
+    const doc = '```\ncode\n```\n' + MARKER + 'text\n';
+    const from = doc.indexOf('code');
+    const to = doc.lastIndexOf('text') + 4;
+    const out = state(doc).update({ changes: { from, to, insert: 'new\n```\nmore' } }).state;
+    expect(out.doc.toString()).toBe(MARKER + '\n```\nnew\n```\nmore\n');
+  });
+
+  it('puts a marker back after frontmatter when a change starts on its closing fence', () => {
+    const doc = '---\ntitle: a\n---\n' + MARKER + 'text\n';
+    const from = doc.indexOf('---', 4);
+    const to = doc.lastIndexOf('text') + 4;
+    const out = state(doc).update({ changes: { from, to, insert: '---\nnew' } }).state;
+    expect(out.doc.toString()).toBe('---\ntitle: a\n---\n' + MARKER + '\nnew\n');
+  });
+
+  it('lets a host sync remove a comment', () => {
+    const s = state().update({
+      changes: { from: m.from - 1, to: m.to },
+      annotations: externalSync.of(true),
+    }).state;
+    expect(s.doc.toString()).not.toContain('@comment');
+  });
+});
+
+describe('findAnchorSpans', () => {
+  it('spans lines with only list, quote or table syntax between them', () => {
+    const doc = '1. Step one\n2. Step two\n> a\n> b\n';
+    expect(findAnchorSpans(doc, 'Step one\nStep two')).toEqual([{ start: 3, end: 23 }]);
+    expect(findAnchorSpans(doc, 'a\nb')).toHaveLength(1);
+  });
+  it('does not stretch to a far copy of a later line', () => {
+    const doc = '- Step one\n- Changed\n\nUnrelated words.\n\nStep two again';
+    expect(findAnchorSpans(doc, 'Step one\nStep two')).toEqual([]);
+  });
+});

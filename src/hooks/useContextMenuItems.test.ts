@@ -16,6 +16,7 @@ function setup(
   overrides: Partial<UseContextMenuItemsParams> = {},
 ) {
   const viewerCtxMenu = menu();
+  const adoptSelection = vi.fn();
   const params = {
     comments,
     enableResolve: false,
@@ -25,7 +26,8 @@ function setup(
     setActiveCommentId: vi.fn(),
     ensureCommentSurface: vi.fn(),
     selectionRef: { current: committed },
-    adoptSelection: vi.fn(),
+    adoptSelection,
+    resolveLiveSelection: () => null,
     canPlaceSelection,
     selectionAsMarkdown,
     setAutoExpandForm: vi.fn(),
@@ -54,7 +56,7 @@ function setup(
     ...overrides,
   } as unknown as UseContextMenuItemsParams;
   const { result } = renderHook(() => useContextMenuItems(params));
-  return { result, viewerCtxMenu, params };
+  return { result, viewerCtxMenu, params, adoptSelection };
 }
 
 describe('the selection menu over a live range (#87)', () => {
@@ -78,7 +80,7 @@ describe('the selection menu over a live range (#87)', () => {
     expect(viewerCtxMenu.open).toHaveBeenCalled();
   });
 
-  it('refuses the same words at another place, so it never acts on the first copy', () => {
+  it('refuses the same words at another place when the live range cannot be read', () => {
     const { result, viewerCtxMenu } = setup(committed);
     const opened = result.current.handleViewerContextMenu({
       type: 'selection',
@@ -89,6 +91,30 @@ describe('the selection menu over a live range (#87)', () => {
     });
     expect(opened).toBe(false);
     expect(viewerCtxMenu.open).not.toHaveBeenCalled();
+  });
+
+  it('binds to the copy the reader pointed at, never the first one', () => {
+    const second = { ...committed, offset: 480 } as SelectionInfo;
+    const { result, viewerCtxMenu, adoptSelection } = setup(committed, undefined, [], undefined, {
+      resolveLiveSelection: () => second,
+    });
+    let opened = false;
+    act(() => {
+      opened = result.current.handleViewerContextMenu({
+        type: 'selection',
+        liveText: 'phrase repeated twice',
+        liveOffset: 480,
+        x: 0,
+        y: 0,
+      });
+    });
+    expect(opened).toBe(true);
+    expect(viewerCtxMenu.open).toHaveBeenCalled();
+    const comment = result.current.ctxMenuItems.find(
+      (item) => 'label' in item && item.label === 'Comment',
+    );
+    act(() => (comment as { onClick: () => void }).onClick());
+    expect(adoptSelection).toHaveBeenCalledWith(second);
   });
 });
 

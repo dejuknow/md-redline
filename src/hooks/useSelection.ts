@@ -5,6 +5,36 @@ import { isOnPendingSelection } from '../lib/selection-mark';
 import { isSecondaryClick } from '../lib/platform';
 import type { SelectionInfo } from '../types';
 
+export interface SelectionOptions {
+  /**
+   * Route mouse selections through the pending flow (the collapsed pill)
+   * instead of committing them, and follow the native selection as it
+   * changes. Edit mode sets this: there a drag means "replace this", so the
+   * comment box must wait to be asked for, and the pill has to go away the
+   * moment typing collapses the selection.
+   */
+  mousePending?: boolean;
+  /**
+   * Asked when a new selection resolves while the current one is locked,
+   * before anything is committed. Returning true means the caller has kept
+   * what the locked selection was holding (a typed comment, as a draft), so
+   * the lock is released and the new selection takes over. Returning false,
+   * or holding no callback, leaves the locked selection as it is. The
+   * replacement arrives unlocked: the caller locks it if it wants it locked.
+   */
+  replaceLocked?: React.RefObject<((next: SelectionInfo) => boolean) | null>;
+  /**
+   * Told when a plain primary click (one that selects nothing, started and
+   * ended outside the comment form) lands while the selection is locked:
+   * the reader clicked away from an open composer. The caller decides what
+   * that means, such as setting a typed comment aside. Not for a press on
+   * the selection itself (how its context menu opens), a right or middle
+   * click, a drag that began in the form, or a press that left text
+   * selected anywhere (copying from a comment card).
+   */
+  clickAwayLocked?: React.RefObject<((event: MouseEvent) => void) | null>;
+}
+
 /**
  * @param escapeOwnedElsewhere Whether an overlay or menu is open, asked when
  *   Escape goes down. An Escape pressed while one is open is that layer's
@@ -51,30 +81,12 @@ function rangeAtTextOffsets(container: Node, start: number, end: number): Range 
 export function useSelection(
   containerRef: React.RefObject<HTMLElement | null>,
   escapeOwnedElsewhere?: React.RefObject<() => boolean>,
-  options?: {
-    /**
-     * Asked when a new selection resolves while the current one is locked,
-     * before anything is committed. Returning true means the caller has kept
-     * what the locked selection was holding (a typed comment, as a draft), so
-     * the lock is released and the new selection takes over. Returning false,
-     * or holding no callback, leaves the locked selection as it is. The
-     * replacement arrives unlocked: the caller locks it if it wants it locked.
-     */
-    replaceLocked?: React.RefObject<((next: SelectionInfo) => boolean) | null>;
-    /**
-     * Told when a plain primary click (one that selects nothing, started and
-     * ended outside the comment form) lands while the selection is locked:
-     * the reader clicked away from an open composer. The caller decides what
-     * that means, such as setting a typed comment aside. Not for a press on
-     * the selection itself (how its context menu opens), a right or middle
-     * click, a drag that began in the form, or a press that left text
-     * selected anywhere (copying from a comment card).
-     */
-    clickAwayLocked?: React.RefObject<((event: MouseEvent) => void) | null>;
-  },
+  options: SelectionOptions = {},
 ) {
-  const replaceLockedRef = options?.replaceLocked;
-  const clickAwayLockedRef = options?.clickAwayLocked;
+  const mousePendingRef = useRef(!!options.mousePending);
+  mousePendingRef.current = !!options.mousePending;
+  const replaceLockedRef = options.replaceLocked;
+  const clickAwayLockedRef = options.clickAwayLocked;
   const [selection, setSelection] = useState<SelectionInfo | null>(null);
   // Selections made by touch or pen are captured here instead of opening the
   // comment form directly. Native selection-handle drags happen in browser
@@ -317,6 +329,18 @@ export function useSelection(
       if (isSecondaryClick(e) && isOnPendingSelection(e)) {
         return;
       }
+      // A secondary press with a live native range under it keeps that range:
+      // it is the word the right-click just selected for its menu, and
+      // committing or clearing it would repaint the document under the open
+      // menu. An older unlocked selection is dropped all the same, as any
+      // click away drops it, so its pill does not float over other text.
+      if (isSecondaryClick(e)) {
+        const live = window.getSelection();
+        if (live && !live.isCollapsed && containerRef.current?.contains(live.anchorNode)) {
+          if (committedRef.current && !lockedRef.current) commitSelection(null);
+          return;
+        }
+      }
       // A locked selection ignores mouseups, except the next press of the
       // multi-click that committed it. A triple-click arrives as three presses:
       // the second commits a word, which quick comment locks as its composer
@@ -354,6 +378,12 @@ export function useSelection(
         if (replacing && plainClick && !isOnPendingSelection(e)) {
           clickAwayLockedRef?.current?.(e);
         }
+        return;
+      }
+      if (mousePendingRef.current && !lockedRef.current) {
+        // A pill, not the box: the editor keeps focus and the selection.
+        capturePending(info);
+        lastCommit = null;
         return;
       }
       // Asked after the range is resolved, so nothing can repaint it first, and
@@ -430,7 +460,9 @@ export function useSelection(
     // commit button rather than opening anything.
     let selectionDebounce: ReturnType<typeof setTimeout> | undefined;
     const handleSelectionChange = () => {
-      if (lastPointerType === 'mouse') return;
+      // With mouse selections pending, the pill has to track the native
+      // selection too: typing collapses it, Shift+arrows extend it.
+      if (lastPointerType === 'mouse' && !mousePendingRef.current) return;
       // Only a LOCKED selection blocks capture. An unlocked committed selection
       // is just a pill showing, and a new touch gesture supersedes it the same
       // way a new mouse drag does. Gating on hasSelectionRef here dropped every

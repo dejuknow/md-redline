@@ -94,6 +94,7 @@ const SETTING_SANITIZERS: {
   showTemplatesByDefault: sanitizeBoolean,
   enableResolve: sanitizeBoolean,
   enableFocus: sanitizeBoolean,
+  enableEditMode: sanitizeBoolean,
   quickComment: sanitizeBoolean,
   mermaidFullscreenPanelCollapsed: sanitizeBoolean,
   proseFont: (v) => sanitizeEnum(PROSE_FONTS, v),

@@ -1,0 +1,638 @@
+// @vitest-environment jsdom
+import { describe, it, expect } from 'vitest';
+import { EditorState, type Extension } from '@codemirror/state';
+import { EditorView } from '@codemirror/view';
+import { history, redo, undo } from '@codemirror/commands';
+import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
+import { syntaxTree, ensureSyntaxTree } from '@codemirror/language';
+import {
+  keepMarkerLinesInParagraphs,
+  softBreakRanges,
+  insertParagraphBreak,
+  insertLineBreak,
+  deleteSoftBreak,
+  softBreaks,
+} from './softBreaks';
+import { blockGaps, deleteEmptyLine, enterKey, joinAcrossGap, tidyOpenLine } from './blockGaps';
+import { markOpenLine, openLine } from './richMarkdown';
+import { richContext } from './blockWidgets';
+import { commentLayer } from './comments';
+import { diffConfig } from './diffOverlay';
+
+const support = markdown({ base: markdownLanguage });
+keepMarkerLinesInParagraphs(support.language);
+
+const MARKER =
+  '<!-- @comment{"id":"a","text":"t","author":"U","timestamp":"2026-01-01T00:00:00.000Z","anchor":"x"} -->';
+
+function state(doc: string, keepLineBreaks = false, extra: Extension[] = []) {
+  const s = EditorState.create({
+    doc,
+    extensions: [support, richContext.of({ keepLineBreaks }), softBreaks(), ...extra],
+  });
+  ensureSyntaxTree(s, s.doc.length, 1000);
+  return s;
+}
+
+/** The text each joined range covers. */
+function joined(doc: string, keep = false) {
+  const s = state(doc, keep);
+  return softBreakRanges(s).map(({ from, to }) => s.sliceDoc(from, to));
+}
+
+function paragraphs(doc: string) {
+  const s = state(doc);
+  const out: string[] = [];
+  syntaxTree(s).iterate({
+    enter: (n) => {
+      if (n.name === 'Paragraph') out.push(s.sliceDoc(n.from, n.to));
+    },
+  });
+  return out;
+}
+
+describe('softBreakRanges', () => {
+  it('joins the lines of a wrapped paragraph', () => {
+    expect(joined('One line\nand the next\nand a third.\n')).toEqual(['\n', '\n']);
+  });
+  it('takes trailing spaces before the break with it', () => {
+    expect(joined('One line \nnext\n')).toEqual([' \n']);
+  });
+  it('leaves hard breaks and separate paragraphs alone', () => {
+    expect(joined('Two spaces  \nnext\n\nBackslash\\\nnext\n\nNew paragraph\n')).toEqual([]);
+  });
+  it('takes the indent of a list item continuation', () => {
+    expect(joined('- item one\n  wraps here\n- item two\n')).toEqual(['\n  ']);
+  });
+  it('takes the quote marks of a quote continuation', () => {
+    expect(joined('> quoted line\n> more quote\n')).toEqual(['\n> ']);
+  });
+  it('joins nothing with Keep line breaks on', () => {
+    expect(joined('One line\nand the next\n', true)).toEqual([]);
+  });
+  it('never joins a heading, a list or a fence', () => {
+    expect(joined('# Head\ntext\n\n- a\n- b\n\n```\ncode\nmore\n```\n')).toEqual([]);
+  });
+  it('never joins frontmatter keys', () => {
+    expect(joined('---\ntitle: Example\nowner: Docs\n\n---\n\nBody\n')).toEqual([]);
+  });
+  it('keeps a literal > in quoted text', () => {
+    expect(joined('> first\n>     > literal\n')).toEqual(['\n>     ']);
+  });
+  it('joins a wrapped task item', () => {
+    expect(joined('- [ ] first\n  second\n')).toEqual(['\n  ']);
+  });
+  it('keeps a hard break inside emphasis', () => {
+    expect(joined('**first  \nsecond**\n')).toEqual([]);
+  });
+  it('keeps a line the diff marks or draws removed text before', () => {
+    const doc = '- First\n  Updated\n';
+    const cfg = {
+      lines: [
+        { type: 'same' as const, text: '- First', oldLineNo: 1, newLineNo: 1 },
+        { type: 'removed' as const, text: '  Last', oldLineNo: 2 },
+        { type: 'added' as const, text: '  Updated', newLineNo: 2 },
+      ],
+      newCleanToRawLine: [0, 1],
+    };
+    const s = state(doc, false, [diffConfig.of(cfg)]);
+    expect(softBreakRanges(s)).toEqual([]);
+    expect(joined(doc)).toEqual(['\n  ']);
+  });
+});
+
+describe('keepMarkerLinesInParagraphs', () => {
+  it('keeps a line that starts with a marker inside its paragraph', () => {
+    expect(paragraphs(`First words\n${MARKER}second line.\n`)).toEqual([
+      `First words\n${MARKER}second line.`,
+    ]);
+    expect(joined(`First words\n${MARKER}second line.\n`)).toEqual(['\n']);
+  });
+  it('does so in list items and quotes', () => {
+    expect(joined(`- item one\n  ${MARKER}wraps here\n`)).toEqual(['\n  ']);
+    expect(joined(`> quoted line\n> ${MARKER}more\n`)).toEqual(['\n> ']);
+  });
+  it('reads a marker glued to a list item as before', () => {
+    expect(paragraphs(`Text\n${MARKER}- item\n`)).toEqual(['Text']);
+  });
+  it('still reads a marker on its own line, and other HTML, as blocks', () => {
+    expect(paragraphs(`Text\n${MARKER}\n- item\n`)).toEqual(['Text', 'item']);
+    expect(paragraphs('Text\n<div>\nraw\n</div>\n')).toEqual(['Text']);
+  });
+});
+
+describe('Enter in a paragraph', () => {
+  function enter(doc: string, at: number, keep = false, to = at) {
+    const view = new EditorView({ state: state(doc, keep), parent: document.body });
+    view.dispatch({ selection: { anchor: at, head: to } });
+    const handled = insertParagraphBreak(view);
+    const out = { handled, doc: view.state.doc.toString(), head: view.state.selection.main.head };
+    view.destroy();
+    return out;
+  }
+  it('starts a new paragraph at the end of one', () => {
+    expect(enter('Some text', 9)).toEqual({ handled: true, doc: 'Some text\n\n', head: 11 });
+  });
+  it('splits a paragraph into two', () => {
+    expect(enter('Some text', 5)).toEqual({ handled: true, doc: 'Some \n\ntext', head: 7 });
+  });
+  it('keeps the quote around both halves', () => {
+    const r = enter('> Some text', 11);
+    expect(r.doc).toBe('> Some text\n>\n> ');
+    expect(r.head).toBe(r.doc.length);
+  });
+  it('leaves lists to the markdown keymap', () => {
+    expect(enter('- item', 6).doc).toBe('- item\n- ');
+  });
+  it('steps aside with Keep line breaks on', () => {
+    expect(enter('Some text', 9, true).handled).toBe(false);
+  });
+  it('splits at a join', () => {
+    expect(enter('Alpha\nbeta', 5)).toEqual({ handled: true, doc: 'Alpha\n\nbeta', head: 7 });
+    expect(enter('Alpha\nbeta', 6)).toEqual({ handled: true, doc: 'Alpha\n\nbeta', head: 7 });
+  });
+  it('keeps selected quote text in the quote', () => {
+    const r = enter('> alpha middle omega', 8, false, 14);
+    expect(r.doc.split('\n').every((l) => l.startsWith('>'))).toBe(true);
+    expect(r.doc).toContain('omega');
+    expect(r.doc).not.toContain('middle');
+  });
+  it('is one undo step, and keeps a comment on the phrase it splits', () => {
+    const marker =
+      '<!-- @comment{"id":"c1","text":"t","author":"U","timestamp":"2026-01-01T00:00:00.000Z","anchor":"alpha beta","contextBefore":"","contextAfter":""} -->';
+    const doc = `${marker}alpha beta`;
+    const view = new EditorView({
+      state: state(doc, false, [commentLayer(), history()]),
+      parent: document.body,
+    });
+    view.dispatch({ selection: { anchor: marker.length + 2 } });
+    expect(insertParagraphBreak(view)).toBe(true);
+    const after = view.state.doc.toString();
+    expect(after).toContain('al\n\npha beta');
+    expect(after).toContain('"anchor":"al\\n\\npha beta"');
+    undo(view);
+    expect(view.state.doc.toString()).toBe(doc);
+    view.destroy();
+  });
+});
+
+describe('Backspace and Delete at a join', () => {
+  function del(doc: string, at: number, forward: boolean) {
+    const view = new EditorView({
+      state: state(doc, false, [commentLayer()]),
+      parent: document.body,
+    });
+    view.dispatch({ selection: { anchor: at } });
+    const handled = deleteSoftBreak(view, forward);
+    const out = { handled, doc: view.state.doc.toString(), head: view.state.selection.main.head };
+    view.destroy();
+    return out;
+  }
+  it('removes the join, quote marks and all', () => {
+    expect(del('> first\n> second', 10, false)).toEqual({
+      handled: true,
+      doc: '> firstsecond',
+      head: 7,
+    });
+    expect(del('> first\n> second', 7, true)).toEqual({
+      handled: true,
+      doc: '> firstsecond',
+      head: 7,
+    });
+  });
+  it('removes the join from after a marker and keeps the marker', () => {
+    const doc = `first\n${MARKER}second`;
+    const r = del(doc, 6 + MARKER.length, false);
+    expect(r.doc).toBe(`first${MARKER}second`);
+    expect(r.head).toBe(5 + MARKER.length);
+  });
+  it('leaves Backspace elsewhere alone', () => {
+    expect(del('first\nsecond', 8, false).handled).toBe(false);
+  });
+});
+
+describe('blockGaps', () => {
+  /** Each gap as the text it covers. */
+  function gaps(doc: string) {
+    const s = state(doc);
+    return blockGaps(s).map(({ from, to }) => s.sliceDoc(from, to));
+  }
+
+  it('covers the blank lines between top-level blocks', () => {
+    expect(gaps('# Title\n\nOne.\n\n\n\nTwo.\n')).toEqual(['\n\n', '\n\n\n\n', '\n']);
+  });
+
+  it('runs from the end of the block above to the start of the block below', () => {
+    const doc = 'One.\n\n## Two\n';
+    const s = state(doc);
+    expect(blockGaps(s)[0]).toEqual({ from: doc.indexOf('.') + 1, to: doc.indexOf('#') });
+  });
+
+  it('leaves blank lines inside a block alone', () => {
+    // Inside a code block, a loose list and a quote the blank line is content.
+    expect(gaps('```\na\n\nb\n```\n')).toEqual(['\n']);
+    expect(gaps('- a\n\n- b\n')).toEqual(['\n']);
+    expect(gaps('> a\n>\n> b\n')).toEqual(['\n']);
+  });
+
+  it('has no gap between lines that touch', () => {
+    expect(gaps('One.\n- item\n')).toEqual(['\n']);
+    expect(gaps('One.')).toEqual([]);
+  });
+});
+
+describe('an empty line opened to type into', () => {
+  /** The state with the caret at `at`, on a line a key just opened. */
+  function opened(doc: string, at: number, afterBreak = false) {
+    return state(doc).update({
+      selection: { anchor: at },
+      effects: markOpenLine.of({ afterBreak }),
+    }).state;
+  }
+  /** The document after the caret, put on an existing blank line, leaves it. */
+  function pass(doc: string, at: number, to = 0) {
+    const s = state(doc).update({ selection: { anchor: at } }).state;
+    return s.update({ selection: { anchor: to }, userEvent: 'select' }).state.doc.toString();
+  }
+  const enter = (v: EditorView) => enterKey(v) || insertParagraphBreak(v);
+  const shiftEnter = (v: EditorView) => insertLineBreak(v) || enter(v);
+  const moveTo = (to: number) => (v: EditorView) =>
+    v.dispatch({ selection: { anchor: to }, userEvent: 'select' });
+  /**
+   * Presses `key` with the caret at `at`, runs `then` (what the reader does
+   * next), and returns the document. The key must change it.
+   */
+  function press(
+    doc: string,
+    at: number,
+    key: (v: EditorView) => boolean,
+    then: (v: EditorView) => void,
+    keep = false,
+  ) {
+    const view = new EditorView({
+      state: state(doc, keep, [commentLayer(), history()]),
+      parent: document.body,
+    });
+    view.dispatch({ selection: { anchor: at } });
+    expect(key(view)).toBe(true);
+    expect(view.state.doc.toString()).not.toBe(doc);
+    then(view);
+    const out = view.state.doc.toString();
+    view.destroy();
+    return out;
+  }
+
+  it('is only a line a key opened', () => {
+    expect(openLine(opened('One.\n\n\n\nTwo.\n', 6))?.afterBreak).toBe(false);
+    expect(openLine(opened('One.  \n\n\nTwo.\n', 7, true))?.afterBreak).toBe(true);
+    // The same blank lines, already in the file.
+    const s = state('One.\n\n\n\nTwo.\n').update({ selection: { anchor: 6 } }).state;
+    expect(openLine(s)).toBeNull();
+  });
+
+  it('puts back exactly what was there when the caret leaves it empty', () => {
+    const doc = 'One.\n\nTwo.\n';
+    expect(press(doc, 4, enter, moveTo(0))).toBe(doc);
+    expect(press(doc, 4, enter, (v) => moveTo(v.state.doc.length)(v))).toBe(doc);
+    expect(press(doc, 4, enter, tidyOpenLine)).toBe(doc);
+    // Above the first block.
+    expect(press('# Title\n', 2, enter, moveTo(7))).toBe('# Title\n');
+  });
+
+  it("keeps the file's own ending", () => {
+    expect(press('Alpha\n', 5, enter, moveTo(0))).toBe('Alpha\n');
+    expect(press('Alpha', 5, enter, moveTo(0))).toBe('Alpha');
+    expect(press('Alpha\n\n\n', 5, enter, moveTo(0))).toBe('Alpha\n\n\n');
+  });
+
+  it('takes away only the line break Shift+Enter added', () => {
+    expect(press('One.\n\nTwo.\n', 4, shiftEnter, tidyOpenLine)).toBe('One.\n\nTwo.\n');
+    expect(press('- one\n- two\n', 5, shiftEnter, moveTo(0))).toBe('- one\n- two\n');
+    // A hard break that was already there stays.
+    expect(press('Alpha  \nBeta\n', 7, shiftEnter, tidyOpenLine)).toBe('Alpha  \nBeta\n');
+    // So does a quote, prefix and all.
+    expect(press('> Alpha\n', 7, shiftEnter, tidyOpenLine)).toBe('> Alpha\n');
+  });
+
+  it('never touches blank lines that were already in the file', () => {
+    const code = '```sh\ndocker run \\\n\n  --rm\n```\n';
+    expect(pass(code, code.indexOf('\n\n') + 1)).toBe(code);
+    expect(pass('- one  \n\n- two\n', 8)).toBe('- one  \n\n- two\n');
+    expect(pass('One.\n\n\n\nTwo.\n', 6)).toBe('One.\n\n\n\nTwo.\n');
+  });
+
+  it('keeps a backslash ending the paragraph above, which is its text', () => {
+    const doc = 'C:\\temp\\\n\nNext.\n';
+    expect(press(doc, 8, enter, moveTo(0))).toBe(doc);
+  });
+
+  it('stays once typed in, and goes again once that is deleted', () => {
+    const typed = press('One.\n\nTwo.\n', 4, enter, (v) => {
+      v.dispatch({
+        changes: { from: v.state.selection.main.head, insert: 'a' },
+        userEvent: 'input.type',
+      });
+      moveTo(0)(v);
+    });
+    expect(typed).toBe('One.\n\na\n\nTwo.\n');
+    const cleared = press('One.\n\nTwo.\n', 4, enter, (v) => {
+      const at = v.state.selection.main.head;
+      v.dispatch({ changes: { from: at, insert: 'ab' }, userEvent: 'input.type' });
+      v.dispatch({ changes: { from: at, to: at + 2 }, userEvent: 'delete.backward' });
+      moveTo(0)(v);
+    });
+    expect(cleared).toBe('One.\n\nTwo.\n');
+  });
+
+  it('stays when the document changed elsewhere since', () => {
+    const out = press('One.\n\nTwo.\n', 4, enter, (v) => {
+      v.dispatch({ changes: { from: 0, insert: 'X' } });
+      tidyOpenLine(v);
+    });
+    expect(out).toBe('XOne.\n\n\n\nTwo.\n');
+  });
+
+  it('puts a comment it moved back on its passage', () => {
+    const marker =
+      '<!-- @comment{"id":"a","text":"t","author":"U","timestamp":"2026-01-01T00:00:00.000Z","anchor":"Alpha\\n\\nBeta"} -->';
+    const doc = `${marker}Alpha\n\nBeta\n\nAlpha\n\n\n\nBeta\n`;
+    const at = marker.length + 5;
+    expect(press(doc, at, enter, moveTo(marker.length))).toBe(doc);
+    expect(press(doc, at, enter, tidyOpenLine)).toBe(doc);
+  });
+
+  it('is tidied after a redo too', () => {
+    expect(
+      press('Alpha\n', 5, enter, (v) => {
+        undo(v);
+        redo(v);
+        expect(v.state.doc.toString()).toBe('Alpha\n\n\n');
+        tidyOpenLine(v);
+      }),
+    ).toBe('Alpha\n');
+  });
+
+  it('leaves a line that holds text, even one the key carried there', () => {
+    let after = '';
+    const keep = (v: EditorView) => {
+      after = v.state.doc.toString();
+      tidyOpenLine(v);
+    };
+    // Enter and Shift+Enter in the middle of a paragraph.
+    expect(press('Alpha beta\n', 6, enter, keep)).toBe(after);
+    expect(after).toContain('\nbeta');
+    expect(press('Alpha beta\n', 6, shiftEnter, keep)).toBe(after);
+    expect(after).toContain('\nbeta');
+    // A redo that replays the key together with the typing grouped with it.
+    const redone = press('Alpha', 5, enter, (v) => {
+      v.dispatch({
+        changes: { from: v.state.selection.main.head, insert: 'x' },
+        selection: { anchor: v.state.selection.main.head + 1 },
+        userEvent: 'input.type',
+      });
+      undo(v);
+      expect(v.state.doc.toString()).toBe('Alpha');
+      redo(v);
+      tidyOpenLine(v);
+    });
+    expect(redone).toBe('Alpha\n\nx');
+  });
+
+  it('puts the caret back where it was when nothing is above', () => {
+    let caret = -1;
+    const out = press('# Title\n', 2, enter, (v) => {
+      expect(deleteEmptyLine(false)(v)).toBe(true);
+      caret = v.state.selection.main.head;
+    });
+    expect(out).toBe('# Title\n');
+    expect(caret).toBe(2);
+  });
+
+  it('is not recorded by a redo that replays typing too', () => {
+    const out = press('> Alpha\n', 7, shiftEnter, (v) => {
+      const at = v.state.selection.main.head;
+      v.dispatch({
+        changes: { from: at, insert: '    >' },
+        selection: { anchor: at + 5 },
+        userEvent: 'input.type',
+      });
+      undo(v);
+      redo(v);
+      tidyOpenLine(v);
+    });
+    expect(out).toBe('> Alpha  \n>     >\n');
+  });
+
+  it('takes the caret before the key from the key, not from the redo', () => {
+    let caret = -1;
+    const out = press('Alpha\n', 5, enter, (v) => {
+      undo(v);
+      v.dispatch({ selection: { anchor: 2 } });
+      redo(v);
+      expect(deleteEmptyLine(false)(v)).toBe(true);
+      caret = v.state.selection.main.head;
+    });
+    expect(out).toBe('Alpha\n');
+    expect(caret).toBe(5);
+  });
+
+  it('is not recorded when the key replaced a selection', () => {
+    const view = new EditorView({
+      state: state('Alpha beta\n', false, [commentLayer(), history()]),
+      parent: document.body,
+    });
+    view.dispatch({ selection: { anchor: 6, head: 10 } });
+    expect(shiftEnter(view)).toBe(true);
+    const after = view.state.doc.toString();
+    tidyOpenLine(view);
+    expect(view.state.doc.toString()).toBe(after);
+    expect(after).not.toContain('beta');
+    view.destroy();
+  });
+
+  it('tidies again after an undo brings back the line it tidied', () => {
+    const out = press('Alpha', 5, shiftEnter, (v) => {
+      moveTo(0)(v);
+      expect(v.state.doc.toString()).toBe('Alpha');
+      undo(v);
+      expect(v.state.doc.toString()).not.toBe('Alpha');
+      moveTo(0)(v);
+    });
+    expect(out).toBe('Alpha');
+  });
+
+  it('goes with one Backspace the way it came', () => {
+    let caret = -1;
+    const out = press('Alpha\n\n\n', 5, enter, (v) => {
+      expect(deleteEmptyLine(false)(v)).toBe(true);
+      caret = v.state.selection.main.head;
+    });
+    expect(out).toBe('Alpha\n\n\n');
+    expect(caret).toBe(5);
+  });
+});
+
+describe('Backspace and Delete across blocks', () => {
+  function join(doc: string, at: number, forward: boolean) {
+    const view = new EditorView({ state: state(doc), parent: document.body });
+    view.dispatch({ selection: { anchor: at } });
+    const ran = joinAcrossGap(forward)(view);
+    const out = view.state.doc.toString();
+    view.destroy();
+    return { ran, doc: out };
+  }
+
+  it('leaves frontmatter closed', () => {
+    for (const doc of ['+++\ntitle = "Demo"\n+++\n\nBody\n', '---\ntitle: x\n---\n\nBody\n'])
+      expect(join(doc, doc.indexOf('Body'), false)).toEqual({ ran: true, doc });
+    // Inside it, the editor's own keys, but never onto a delimiter line.
+    const fm = '---\na: 1\nb: 2\n---\n\nBody\n';
+    expect(join(fm, 3, true)).toEqual({ ran: true, doc: fm });
+    expect(join(fm, fm.indexOf('b: 2') - 1, true).ran).toBe(false);
+    expect(join(fm, fm.indexOf('b: 2') + 4, true)).toEqual({ ran: true, doc: fm });
+    expect(join(fm, fm.indexOf('---', 3), false)).toEqual({ ran: true, doc: fm });
+  });
+
+  it('keeps the rest of a list a list', () => {
+    expect(join('Alpha\n\n1. first\n2. second\n', 5, true).doc).toBe('Alphafirst\n\n2. second\n');
+    expect(join('Alpha\n\n- one\n- two\n', 5, true).doc).toBe('Alphaone\n\n- two\n');
+    expect(join('Alpha\n\n- one\n\n- two\n', 5, true).doc).toBe('Alphaone\n\n- two\n');
+    expect(join('Alpha\n\n- one\n', 5, true).doc).toBe('Alphaone\n');
+  });
+
+  it('leaves code inside a list or quote alone', () => {
+    for (const doc of [
+      'Alpha\n\n1. ~~~\n   code\n   ~~~\n2. second\n',
+      'Alpha\n\n> ```\n> code\n> ```\n',
+      'Alpha\n\n1.  ~~~\n    code\n    ~~~\n2. second\n',
+    ])
+      expect(join(doc, 5, true)).toEqual({ ran: true, doc });
+    const after = '- item\n\n  ```\n  code\n  ```\n\nBody\n';
+    expect(join(after, after.indexOf('Body'), false)).toEqual({ ran: true, doc: after });
+  });
+
+  it('treats blocks that touch like blocks with a blank line between', () => {
+    const fence = '# Title\n```\ncode\n```\n';
+    expect(join(fence, 7, true)).toEqual({ ran: true, doc: fence });
+    const after = '```\ncode\n```\nBody\n';
+    expect(join(after, after.indexOf('Body'), false)).toEqual({ ran: true, doc: after });
+    expect(join('# Title\nBody\n', 7, true).doc).toBe('# TitleBody\n');
+    // An indented fence starts past its indent.
+    const indented = '# Title\n  ~~~\ncode\n  ~~~\n';
+    expect(join(indented, 7, true)).toEqual({ ran: true, doc: indented });
+    // Frontmatter with no blank line after it.
+    for (const doc of ['+++\ntitle = "Demo"\n+++\nBody\n', '---\ntitle: x\n---\nBody\n'])
+      expect(join(doc, doc.indexOf('Body'), false)).toEqual({ ran: true, doc });
+    // A heading indented by up to three spaces gives up its marker too.
+    expect(join('Alpha\n\n  ## Head\n', 5, true).doc).toBe('AlphaHead\n');
+    // Lines of one paragraph are the editor's own business.
+    expect(join('one\ntwo\n', 3, true).ran).toBe(false);
+  });
+
+  it('strips only the marker a heading has, never its text', () => {
+    expect(join('Alpha\n\n## 1. Introduction\n', 5, true).doc).toBe('Alpha1. Introduction\n');
+    expect(join('Alpha\n\n  ## 1. Introduction\n', 5, true).doc).toBe('Alpha1. Introduction\n');
+    expect(join('Alpha\n\n- ## Head\n', 5, true).doc).toBe('AlphaHead\n');
+    // A rule inside a quote is still a rule.
+    const rule = 'Alpha\n\n> - - -\n';
+    expect(join(rule, 5, true)).toEqual({ ran: true, doc: rule });
+  });
+
+  it('leaves a fence inside a quote whole when a line of the quote touches it', () => {
+    const doc = '> Example:\n> ```\n> echo ok\n> ```\n> After\n';
+    const close = doc.indexOf('> After') - 1;
+    expect(join(doc, close, true)).toEqual({ ran: true, doc });
+    // Inside the one code block, the editor's own keys.
+    expect(join(doc, doc.indexOf('echo ok') + 7, true).ran).toBe(false);
+  });
+
+  it("lets the caret sit before a numbered heading's number", () => {
+    const s = state('## 1. Intro\n').update({
+      selection: { anchor: 3 },
+      userEvent: 'select',
+    }).state;
+    expect(s.selection.main.head).toBe(3);
+  });
+});
+
+describe('typing on a blank line between blocks', () => {
+  /** Types `text` at `at` as one keystroke would, and returns the document and caret. */
+  function typeAt(doc: string, at: number, text: string, keep = false, userEvent = 'input.type') {
+    const s = state(doc, keep);
+    const tr = s.update({
+      changes: { from: at, insert: text },
+      selection: { anchor: at + text.length },
+      userEvent,
+    });
+    return { doc: tr.state.doc.toString(), caret: tr.state.selection.main.head };
+  }
+  const DOC = 'More text here.\n\nNext paragraph.\n';
+  const GAP = DOC.indexOf('\n\n') + 1;
+
+  it('starts a paragraph of its own between two paragraphs', () => {
+    const r = typeAt(DOC, GAP, 'a');
+    expect(r.doc).toBe('More text here.\n\na\n\nNext paragraph.\n');
+    expect(r.doc.slice(0, r.caret)).toBe('More text here.\n\na');
+  });
+
+  it('keeps typing on that line in the new paragraph', () => {
+    const first = typeAt(DOC, GAP, 'a');
+    const next = typeAt(first.doc, first.caret, 'b');
+    expect(next.doc).toBe('More text here.\n\nab\n\nNext paragraph.\n');
+  });
+
+  it('separates only the side that would join', () => {
+    // A heading above does not take the line in; the paragraph below would.
+    const doc = '## Heading\n\nNext paragraph.\n';
+    const r = typeAt(doc, doc.indexOf('\n\n') + 1, 'a');
+    expect(r.doc).toBe('## Heading\na\n\nNext paragraph.\n');
+    // A paragraph above would; a heading below would not.
+    const doc2 = 'Text above.\n\n## Heading\n';
+    const r2 = typeAt(doc2, doc2.indexOf('\n\n') + 1, 'a');
+    expect(r2.doc).toBe('Text above.\n\na\n## Heading\n');
+  });
+
+  it('a lone dash after a paragraph stays a dash, not a heading underline', () => {
+    const r = typeAt(DOC, GAP, '-');
+    expect(r.doc).toBe('More text here.\n\n-\n\nNext paragraph.\n');
+  });
+
+  it('drops the spaces of a blank line made of spaces', () => {
+    const doc = 'More text here.\n    \nNext paragraph.\n';
+    const r = typeAt(doc, doc.indexOf('    ') + 4, 'a');
+    expect(r.doc).toBe('More text here.\n\na\n\nNext paragraph.\n');
+  });
+
+  it('leaves blank lines inside lists, quotes and code alone', () => {
+    const list = '- one\n\n- two\n';
+    expect(typeAt(list, list.indexOf('\n\n') + 1, 'a').doc).toBe('- one\na\n- two\n');
+    const code = '```\nx\n\ny\n```\n';
+    expect(typeAt(code, code.indexOf('\n\n') + 1, 'a').doc).toBe('```\nx\na\ny\n```\n');
+  });
+
+  it('leaves other edits alone: a paste, a line with text, kept line breaks', () => {
+    expect(typeAt(DOC, GAP, 'a', false, 'input.paste').doc).toBe(
+      'More text here.\na\nNext paragraph.\n',
+    );
+    expect(typeAt(DOC, GAP, 'a', true).doc).toBe('More text here.\na\nNext paragraph.\n');
+    expect(typeAt(DOC, 4, 'a').doc).toBe('Morea text here.\n\nNext paragraph.\n');
+  });
+
+  it('is one undo step', () => {
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: DOC,
+        extensions: [support, richContext.of({ keepLineBreaks: false }), softBreaks(), history()],
+      }),
+    });
+    view.dispatch({
+      changes: { from: GAP, insert: 'a' },
+      selection: { anchor: GAP + 1 },
+      userEvent: 'input.type',
+    });
+    expect(view.state.doc.toString()).toBe('More text here.\n\na\n\nNext paragraph.\n');
+    undo(view);
+    expect(view.state.doc.toString()).toBe(DOC);
+    view.destroy();
+  });
+});

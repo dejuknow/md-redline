@@ -1,0 +1,324 @@
+// @vitest-environment jsdom
+import React from 'react';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { render, act, cleanup } from '@testing-library/react';
+import { EditorView } from '@codemirror/view';
+import { undo } from '@codemirror/commands';
+import { LiveEditor, type LiveEditorHandle } from './LiveEditor';
+import { searchField } from './search';
+import { blockWidgetsField } from './blockWidgets';
+import { extractHeadings } from './headings';
+
+vi.mock('./headings', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./headings')>();
+  return { ...actual, extractHeadings: vi.fn(actual.extractHeadings) };
+});
+
+// jsdom's Range doesn't implement getClientRects/getBoundingClientRect, which
+// CodeMirror's own line-wrap measurement calls on every long or wrapped
+// document. Stub both so that internal pass degrades to zero-size rects
+// instead of throwing.
+if (!Range.prototype.getClientRects) {
+  Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
+}
+if (!Range.prototype.getBoundingClientRect) {
+  Range.prototype.getBoundingClientRect = () =>
+    ({
+      x: 0,
+      y: 0,
+      width: 0,
+      height: 0,
+      top: 0,
+      right: 0,
+      bottom: 0,
+      left: 0,
+      toJSON: () => {},
+    }) as DOMRect;
+}
+
+// Unmounts after every test so LiveEditor's cleanup effect destroys the
+// EditorView; otherwise its pending measurement rAF fires after teardown
+// against a jsdom that doesn't implement getClientRects.
+afterEach(cleanup);
+
+function viewOf(container: HTMLElement): EditorView {
+  const el = container.querySelector('.cm-editor') as HTMLElement;
+  return EditorView.findFromDOM(el)!;
+}
+
+describe('LiveEditor', () => {
+  it('applies a prop change as one replace, keeps the cursor, and is not undoable', () => {
+    const onChange = vi.fn();
+    const { container, rerender } = render(
+      <LiveEditor
+        rawMarkdown="hello world"
+        onChange={onChange}
+        activeCommentId={null}
+        onHighlightClick={() => {}}
+      />,
+    );
+    const view = viewOf(container);
+    act(() => view.dispatch({ selection: { anchor: 11 } }));
+    // A real keystroke's transaction carries its own new selection (the
+    // input handler computes it); a bare `changes` spec has no such handler
+    // to derive one from, so it is given explicitly here too, placing the
+    // cursor after the typed character rather than CodeMirror's default of
+    // leaving an insertion-at-cursor mapping stay put.
+    act(() => view.dispatch({ changes: { from: 11, insert: '!' }, selection: { anchor: 12 } }));
+    expect(onChange).toHaveBeenLastCalledWith('hello world!');
+    // A JSX attribute string doesn't support backslash escapes, so the marker
+    // JSON is built as a JS string and passed through an expression container.
+    const withMarker =
+      'hello <!-- @comment{"id":"a","anchor":"world","text":"t","author":"A","timestamp":"2026-01-01T00:00:00.000Z"} -->world!';
+    rerender(
+      <LiveEditor
+        rawMarkdown={withMarker}
+        onChange={onChange}
+        activeCommentId={null}
+        onHighlightClick={() => {}}
+      />,
+    );
+    // The rerender's prop-driven sync must not itself report through onChange
+    // (it would let a tab switch clobber another tab's just-synced save), so
+    // the typed "!" is still the only call.
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(view.state.doc.toString()).toContain('@comment');
+    // The cursor stays after the exclamation mark.
+    expect(view.state.selection.main.head).toBe(view.state.doc.length);
+    act(() => {
+      undo(view);
+    });
+    // Undo removed the typed "!" but the marker (external) stays.
+    expect(view.state.doc.toString()).toContain('@comment');
+    expect(view.state.doc.toString().endsWith('world')).toBe(true);
+  });
+
+  it('reports an anchor top for a comment far below the viewport', () => {
+    const filler = Array.from({ length: 400 }, (_, i) => `line ${i}`).join('\n\n');
+    const doc = `${filler}\n\n<!-- @comment{"id":"far","anchor":"end","text":"t","author":"A","timestamp":"2026-01-01T00:00:00.000Z"} -->end`;
+    const ref = React.createRef<LiveEditorHandle>();
+    const { container } = render(
+      <div style={{ height: 300, overflow: 'auto' }}>
+        <LiveEditor
+          ref={ref}
+          rawMarkdown={doc}
+          onChange={() => {}}
+          activeCommentId={null}
+          onHighlightClick={() => {}}
+        />
+      </div>,
+    );
+    const tops = ref.current!.anchorTops(container);
+    expect(tops.get('far')).toBeGreaterThan(0);
+  });
+
+  it('re-scrolls to a search hit only when the query or active index changes, not on every keystroke', async () => {
+    const scrollSpy = vi.spyOn(EditorView, 'scrollIntoView');
+    const { container, rerender } = render(
+      <LiveEditor
+        rawMarkdown="alpha beta\n\nalpha"
+        onChange={() => {}}
+        activeCommentId={null}
+        onHighlightClick={() => {}}
+        searchQuery="alpha"
+        searchActiveIndex={0}
+      />,
+    );
+    const view = viewOf(container);
+    // Mounting itself reconfigures the search compartment once (the
+    // useEffect that pushes props into it also fires on the first render),
+    // which scrolls to the initial hit. Let that settle before measuring.
+    await act(async () => {
+      await Promise.resolve();
+    });
+    scrollSpy.mockClear();
+
+    // A keystroke shifts match positions (the field rebuilds on docChanged)
+    // but must not re-center the viewport.
+    act(() => {
+      view.dispatch({ changes: { from: 0, insert: 'x' } });
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(scrollSpy).not.toHaveBeenCalled();
+
+    // Cycling to the next hit (an active-index change) must scroll.
+    rerender(
+      <LiveEditor
+        rawMarkdown="xalpha beta\n\nalpha"
+        onChange={() => {}}
+        activeCommentId={null}
+        onHighlightClick={() => {}}
+        searchQuery="alpha"
+        searchActiveIndex={1}
+      />,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(scrollSpy).toHaveBeenCalledTimes(1);
+    scrollSpy.mockRestore();
+  });
+
+  it('moves the cursor into a collapsed table so an active hit inside it opens to source', async () => {
+    const tableDoc = 'intro\n\n| a | b |\n|---|---|\n| alpha | 2 |';
+    // The search box holds focus while a query is active; the editor must
+    // leave it there on mount.
+    const box = document.createElement('input');
+    document.body.appendChild(box);
+    box.focus();
+    const { container } = render(
+      <LiveEditor
+        rawMarkdown={tableDoc}
+        onChange={() => {}}
+        activeCommentId={null}
+        onHighlightClick={() => {}}
+        searchQuery="alpha"
+        searchActiveIndex={0}
+      />,
+    );
+    const view = viewOf(container);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const matches = view.state.field(searchField).matches;
+    expect(matches).toHaveLength(1);
+    expect(view.state.selection.main.head).toBe(matches[0].from);
+    // The cursor moving into the table's source range is what reveals it
+    // (blockWidgets.ts treats an active search as focus-equivalent): no
+    // collapsed-widget decoration should still cover the hit, even though
+    // the search box, not the editor, holds real DOM focus.
+    let stillCollapsed = false;
+    view.state.field(blockWidgetsField).between(matches[0].from, matches[0].from, () => {
+      stillCollapsed = true;
+    });
+    expect(stillCollapsed).toBe(false);
+    expect(view.hasFocus).toBe(false);
+    box.remove();
+  });
+
+  it('does not move the cursor for an active hit outside any collapsed block', async () => {
+    const box = document.createElement('input');
+    document.body.appendChild(box);
+    box.focus();
+    const { container } = render(
+      <LiveEditor
+        rawMarkdown="alpha\n\nbeta"
+        onChange={() => {}}
+        activeCommentId={null}
+        onHighlightClick={() => {}}
+        searchQuery="alpha"
+        searchActiveIndex={0}
+      />,
+    );
+    const view = viewOf(container);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(view.state.selection.main.head).toBe(0);
+    expect(view.hasFocus).toBe(false);
+    box.remove();
+  });
+
+  it('caches extracted headings per document instead of re-walking the syntax tree every call', () => {
+    const ref = React.createRef<LiveEditorHandle>();
+    const { container } = render(
+      <LiveEditor
+        ref={ref}
+        rawMarkdown="# One\n\ntext\n\n## Two"
+        onChange={() => {}}
+        activeCommentId={null}
+        onHighlightClick={() => {}}
+      />,
+    );
+    const view = viewOf(container);
+    vi.mocked(extractHeadings).mockClear();
+
+    ref.current!.getHeadings();
+    ref.current!.getHeadings();
+    ref.current!.activeHeadingId(container);
+    expect(extractHeadings).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      view.dispatch({ changes: { from: 0, insert: 'x' } });
+    });
+    ref.current!.getHeadings();
+    expect(extractHeadings).toHaveBeenCalledTimes(2);
+  });
+
+  it('paints the committed selection while selectionText is set', () => {
+    const { container, rerender } = render(
+      <LiveEditor
+        rawMarkdown="one two three"
+        onChange={() => {}}
+        activeCommentId={null}
+        onHighlightClick={() => {}}
+        selectionText={null}
+        selectionOffset={null}
+      />,
+    );
+    const view = viewOf(container);
+    act(() => view.dispatch({ selection: { anchor: 4, head: 7 } }));
+    // CodeMirror's domEventHandlers facet binds to view.contentDOM, not
+    // document (unlike useSelection's own listener), so the mouseup has to
+    // target that element to be seen at all.
+    act(() => {
+      view.contentDOM.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    });
+    rerender(
+      <LiveEditor
+        rawMarkdown="one two three"
+        onChange={() => {}}
+        activeCommentId={null}
+        onHighlightClick={() => {}}
+        selectionText="two"
+        selectionOffset={4}
+      />,
+    );
+    const mark = container.querySelector('mark.selection-highlight');
+    expect(mark?.textContent).toBe('two');
+    rerender(
+      <LiveEditor
+        rawMarkdown="one two three"
+        onChange={() => {}}
+        activeCommentId={null}
+        onHighlightClick={() => {}}
+        selectionText={null}
+        selectionOffset={null}
+      />,
+    );
+    expect(container.querySelector('mark.selection-highlight')).toBeNull();
+  });
+
+  it('does not paint when selectionText does not match the mouse-recorded range', () => {
+    // A selectionText from somewhere the editor never saw (e.g. a Mermaid
+    // SVG label) must not paint over whatever the mouse last selected here.
+    const { container, rerender } = render(
+      <LiveEditor
+        rawMarkdown="one two three"
+        onChange={() => {}}
+        activeCommentId={null}
+        onHighlightClick={() => {}}
+        selectionText={null}
+        selectionOffset={null}
+      />,
+    );
+    const view = viewOf(container);
+    act(() => view.dispatch({ selection: { anchor: 4, head: 7 } }));
+    act(() => {
+      view.contentDOM.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    });
+    rerender(
+      <LiveEditor
+        rawMarkdown="one two three"
+        onChange={() => {}}
+        activeCommentId={null}
+        onHighlightClick={() => {}}
+        selectionText="three"
+        selectionOffset={8}
+      />,
+    );
+    expect(container.querySelector('mark.selection-highlight')).toBeNull();
+  });
+});

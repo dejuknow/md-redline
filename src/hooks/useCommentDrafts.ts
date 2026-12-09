@@ -25,6 +25,11 @@ interface Params {
    */
   docText: string;
   /**
+   * docText trails the live text (an edit's save is still pending). A new
+   * selection is recorded once it lands, not against the older text.
+   */
+  docPending?: boolean;
+  /**
    * The rendered view showing the file is the diff overlay, whose page text
    * includes deleted blocks. A selection's offset and context read there do
    * not hold in the plain viewer.
@@ -78,6 +83,7 @@ export function useCommentDrafts({
   selection,
   pendingSelection = null,
   docText,
+  docPending = false,
   underDiff,
   readPageText,
   onSelectionMoved,
@@ -106,6 +112,7 @@ export function useCommentDrafts({
   // committed.
   const pendingDocRef = useRef<MadeOn>({ selection: null, docText, underDiff, pageText: null });
   useLayoutEffect(() => {
+    if (docPending) return;
     // After the viewer's own layout effect, so the page read is the one the
     // selection was made on.
     const pageText = () => readPageTextRef.current?.() ?? null;
@@ -132,7 +139,7 @@ export function useCommentDrafts({
         pageText: madeOn.pageText,
       });
     }
-  }, [selection, pendingSelection, docText, underDiff, surfaceFile]);
+  }, [selection, pendingSelection, docText, docPending, underDiff, surfaceFile]);
 
   const prevSurfaceRef = useRef(surfaceFile);
   useEffect(() => {

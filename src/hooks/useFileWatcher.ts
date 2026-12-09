@@ -1,15 +1,51 @@
 import { useEffect, useRef } from 'react';
 import { usePageVisible } from './usePageVisible';
 
+/** A watcher frame: a version of the file as the server read it. */
+export interface WatchedChange {
+  content: string;
+  path: string;
+  mtime?: number;
+  rev?: string;
+  seq?: number;
+  boot?: string;
+}
+
+/** The watcher's word that the file is missing, stamped like a change. */
+export interface WatchedGone {
+  path: string;
+  seq: number;
+  boot: string;
+}
+
+/**
+ * Reads a watcher `error` frame as a confirmed deletion, or null: a
+ * connection error (no data), another reason, or a frame without a stamp
+ * (the server could not confirm the file is missing).
+ */
+export function goneOf(e: Event, fallbackPath?: string): WatchedGone | null {
+  if (!(e instanceof MessageEvent) || typeof e.data !== 'string') return null;
+  try {
+    const d = JSON.parse(e.data) as Partial<WatchedGone> & { reason?: string };
+    if (d.reason !== 'file_gone' || typeof d.seq !== 'number' || typeof d.boot !== 'string') {
+      return null;
+    }
+    const path = typeof d.path === 'string' ? d.path : fallbackPath;
+    return path ? { path, seq: d.seq, boot: d.boot } : null;
+  } catch {
+    return null;
+  }
+}
+
 interface Options {
   filePath: string | null;
   /**
-   * `path` is the file the event is about, not whichever tab is active by the
-   * time it lands. The callback is re-pointed on every render while the
-   * EventSource is torn down in a passive effect cleanup, so an event queued
-   * before a tab switch runs against the new tab's state.
+   * `event.path` is the file the event is about, not whichever tab is active
+   * by the time it lands. The callback is re-pointed on every render while
+   * the EventSource is torn down in a passive effect cleanup, so an event
+   * queued before a tab switch runs against the new tab's state.
    */
-  onExternalChange: (content: string, mtime: number | undefined, path: string) => void;
+  onChange: (event: WatchedChange) => void;
   /**
    * Stay connected while the page is hidden. The desktop app sets it while
    * agent notifications are on (#244): one window, so no connection limit
@@ -17,17 +53,18 @@ interface Options {
    */
   keepWhileHidden?: boolean;
   /**
-   * The connection dropped and came back. The server answers a reconnect
-   * with "connected" only, so a change made in the gap has to be read.
-   * `isCurrent` turns false once a newer change arrives or the watcher is
-   * closed: a read that answers after that must not be applied.
+   * The stream is listening, first or again after a dropped connection. The
+   * server answers with "connected" only, so a change made before (between
+   * the tab's load and the subscription, or in the gap) has to be read.
    */
-  onReconnect?: (path: string, isCurrent: () => boolean) => void;
+  onConnected?: (path: string) => void;
+  /** The file was deleted or moved away. */
+  onGone?: (event: WatchedGone) => void;
 }
 
 /**
  * Connects to the server's SSE /api/watch endpoint for the active file.
- * Calls onExternalChange when the file is modified externally (not by our own saves).
+ * Calls onChange when the file is modified externally (not by our own saves).
  *
  * Closes the connection when the browser tab is hidden to avoid exhausting
  * the per-origin connection limit across multiple browser tabs, unless
@@ -35,14 +72,17 @@ interface Options {
  */
 export function useFileWatcher({
   filePath,
-  onExternalChange,
+  onChange,
   keepWhileHidden = false,
-  onReconnect,
+  onConnected,
+  onGone,
 }: Options) {
-  const callbackRef = useRef(onExternalChange);
-  callbackRef.current = onExternalChange;
-  const reconnectRef = useRef(onReconnect);
-  reconnectRef.current = onReconnect;
+  const callbackRef = useRef(onChange);
+  callbackRef.current = onChange;
+  const connectedRef = useRef(onConnected);
+  connectedRef.current = onConnected;
+  const goneRef = useRef(onGone);
+  goneRef.current = onGone;
 
   const visible = usePageVisible();
   const connected = visible || keepWhileHidden;
@@ -53,11 +93,8 @@ export function useFileWatcher({
     const url = `/api/watch?path=${encodeURIComponent(filePath)}`;
     const es = new EventSource(url);
 
-    let changes = 0;
-    let closed = false;
     es.addEventListener('change', (e) => {
-      changes++;
-      let event: { content: string; mtime?: number; path?: unknown };
+      let event: Partial<WatchedChange>;
       try {
         event = JSON.parse(e.data);
       } catch {
@@ -68,31 +105,26 @@ export function useFileWatcher({
       // swallowed as if the event were malformed, leaving the tab stale with
       // nothing to show why.
       try {
-        callbackRef.current(
-          event.content,
-          event.mtime,
-          typeof event.path === 'string' ? event.path : filePath,
-        );
+        callbackRef.current({
+          ...event,
+          content: event.content,
+          path: typeof event.path === 'string' ? event.path : filePath,
+        });
       } catch (err) {
         console.error('[file watcher] applying an external change failed:', err);
       }
     });
 
-    let dropped = false;
-    es.onerror = () => {
-      // EventSource reconnects by itself; what changed meanwhile is read
-      // once it is back.
-      dropped = true;
-    };
     es.addEventListener('connected', () => {
-      if (!dropped) return;
-      dropped = false;
-      const seen = changes;
-      reconnectRef.current?.(filePath, () => !closed && changes === seen);
+      connectedRef.current?.(filePath);
+    });
+
+    es.addEventListener('error', (e) => {
+      const gone = goneOf(e, filePath);
+      if (gone) goneRef.current?.(gone);
     });
 
     return () => {
-      closed = true;
       es.close();
     };
   }, [filePath, connected]);

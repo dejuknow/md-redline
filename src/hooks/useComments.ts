@@ -33,6 +33,7 @@ import { findHiddenHtmlComments, renderMarkdown } from '../markdown/pipeline';
 import { DEFAULT_HIDDEN_COMMENT_PREFIXES } from '../lib/settings';
 import type { MarkdownViewerHandle } from '../components/MarkdownViewer';
 import type { RawViewHandle } from '../components/RawView';
+import type { LiveEditorHandle } from '../editor/LiveEditor';
 import {
   buildAddressCommentsPrompt,
   handoffComments,
@@ -126,6 +127,9 @@ export interface UseCommentsParams {
   rawMarkdownRef: RefObject<string | undefined>;
   setRawMarkdown: (content: string) => void;
   saveFile: (content: string) => void;
+  /** Called before this hook writes and saves the text itself, so a pending
+   *  editor save (which holds older text) can be dropped. */
+  beforeOwnSave?: () => void;
   author: string;
   enableResolve: boolean;
   /** Render single source newlines as line breaks (the Keep line breaks setting). */
@@ -137,6 +141,10 @@ export interface UseCommentsParams {
   activeFilePath: string | null;
   viewerRef: RefObject<MarkdownViewerHandle | null>;
   rawViewRef: RefObject<RawViewHandle | null>;
+  /** The live editor's handle when edit mode is on; scrolling a comment into
+   * view goes through it instead of the rendered/raw viewers in that mode. */
+  liveEditorRef: RefObject<LiveEditorHandle | null>;
+  editMode: boolean;
   showToast: ShowToast;
   clearSelection: () => void;
   setAutoExpandForm: Dispatch<SetStateAction<boolean>>;
@@ -164,6 +172,7 @@ export function useComments(params: UseCommentsParams) {
     rawMarkdownRef,
     setRawMarkdown,
     saveFile,
+    beforeOwnSave,
     author,
     enableResolve,
     keepLineBreaks,
@@ -173,6 +182,7 @@ export function useComments(params: UseCommentsParams) {
     activeFilePath,
     viewerRef,
     rawViewRef,
+    liveEditorRef,
     showToast,
     clearSelection,
     setAutoExpandForm,
@@ -338,11 +348,12 @@ export function useComments(params: UseCommentsParams) {
   // mutations (e.g. rapid keyboard shortcuts) each read the latest state.
   const updateAndSave = useCallback(
     (newRaw: string) => {
+      beforeOwnSave?.();
       rawMarkdownRef.current = newRaw;
       setRawMarkdown(newRaw);
       saveFile(newRaw);
     },
-    [setRawMarkdown, saveFile, rawMarkdownRef],
+    [setRawMarkdown, saveFile, rawMarkdownRef, beforeOwnSave],
   );
 
   // An Undo toast outlives the render that showed it, so its click handler
@@ -638,13 +649,26 @@ export function useComments(params: UseCommentsParams) {
     setActiveCommentId(commentId);
   }, []);
 
-  const handleSidebarActivate = useCallback(
+  // Whichever surface is actually mounted (rendered viewer, raw view, live
+  // editor) handles the scroll; the other refs are null and no-op. Calling
+  // all three unconditionally, rather than branching on the tab's editMode
+  // flag, is what keeps navigation working when editMode is true but the raw
+  // view is what is on screen (switching to raw never clears editMode).
+  const scrollToCommentInView = useCallback(
     (commentId: string) => {
-      setActiveCommentId(commentId);
+      liveEditorRef.current?.scrollToComment(commentId);
       viewerRef.current?.scrollToComment(commentId);
       rawViewRef.current?.scrollToComment(commentId);
     },
-    [viewerRef, rawViewRef],
+    [viewerRef, rawViewRef, liveEditorRef],
+  );
+
+  const handleSidebarActivate = useCallback(
+    (commentId: string) => {
+      setActiveCommentId(commentId);
+      scrollToCommentInView(commentId);
+    },
+    [scrollToCommentInView],
   );
 
   const handleAnchorChange = useCallback(
@@ -684,9 +708,8 @@ export function useComments(params: UseCommentsParams) {
     const nextIdx = (currentIdx + 1) % navigable.length;
     const next = navigable[nextIdx];
     setActiveCommentId(next.id);
-    viewerRef.current?.scrollToComment(next.id);
-    rawViewRef.current?.scrollToComment(next.id);
-  }, [orderedComments, activeCommentId, viewerRef, rawViewRef]);
+    scrollToCommentInView(next.id);
+  }, [orderedComments, activeCommentId, scrollToCommentInView]);
 
   const handleJumpToPrev = useCallback(() => {
     const navigable = orderedComments.filter((c) => getEffectiveStatus(c) === 'open');
@@ -696,9 +719,8 @@ export function useComments(params: UseCommentsParams) {
     const prevIdx = currentIdx <= 0 ? navigable.length - 1 : currentIdx - 1;
     const prev = navigable[prevIdx];
     setActiveCommentId(prev.id);
-    viewerRef.current?.scrollToComment(prev.id);
-    rawViewRef.current?.scrollToComment(prev.id);
-  }, [orderedComments, activeCommentId, viewerRef, rawViewRef]);
+    scrollToCommentInView(prev.id);
+  }, [orderedComments, activeCommentId, scrollToCommentInView]);
 
   return {
     activeCommentId,

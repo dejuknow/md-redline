@@ -31,13 +31,17 @@ import {
 import {
   SELECTED_CHIP_ATTR,
   SELECTION_MARK_CLASS,
+  SELECTION_MARK_SELECTOR,
   canHighlightSelection,
   clearPendingSelection,
   highlightMayNotPaint,
   isOnPendingSelection,
+  pendingSelectionRanges,
   setPendingSelection,
 } from '../lib/selection-mark';
 import { isSecondaryClick } from '../lib/platform';
+import { selectWordAtPoint } from '../lib/word-at-point';
+import { PROSE_CLASS } from '../editor/proseClass';
 import { captureViewportAnchor, viewportAnchorScrollTop } from '../lib/viewport-anchor';
 
 export interface ViewerContextMenuInfo {
@@ -203,6 +207,66 @@ function draftIdsOf(el: HTMLElement): string[] {
  * reachable from the rail. Traces that merely start or end inside another
  * anchor keep the part of themselves that sticks out.
  */
+/** Text offsets of the live native selection within `container`, or null. */
+function liveSelectionOffsets(
+  container: HTMLElement,
+): { start: number; end: number; text: string } | null {
+  const sel = window.getSelection();
+  if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null;
+  const range = sel.getRangeAt(0);
+  if (!container.contains(range.startContainer) || !container.contains(range.endContainer))
+    return null;
+  const offsetOf = (node: Node, offset: number) => {
+    const probe = document.createRange();
+    probe.setStart(container, 0);
+    probe.setEnd(node, offset);
+    return probe.toString().length;
+  };
+  const start = offsetOf(range.startContainer, range.startOffset);
+  const end = offsetOf(range.endContainer, range.endOffset);
+  return end > start ? { start, end, text: range.toString() } : null;
+}
+
+/** Re-select the text at `offsets` after the container's subtree was rebuilt. */
+function restoreSelectionOffsets(
+  container: HTMLElement,
+  offsets: { start: number; end: number; text: string },
+): void {
+  const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+  let seen = 0;
+  let startNode: Node | null = null;
+  let startOffset = 0;
+  let endNode: Node | null = null;
+  let endOffset = 0;
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const len = node.textContent?.length ?? 0;
+    if (!startNode && seen + len >= offsets.start) {
+      startNode = node;
+      startOffset = offsets.start - seen;
+    }
+    if (seen + len >= offsets.end) {
+      endNode = node;
+      endOffset = offsets.end - seen;
+      break;
+    }
+    seen += len;
+  }
+  if (!startNode || !endNode) return;
+  const range = document.createRange();
+  range.setStart(startNode, startOffset);
+  range.setEnd(endNode, endOffset);
+  // The rebuild may have been for new content (an agent's edit landing);
+  // then the same offsets cover other text and the selection is dropped
+  // rather than put on words the reader never chose. Whitespace is compared
+  // loosely: the rebuilt markup can break lines differently.
+  const collapse = (s: string) => s.replace(/\s+/g, ' ').trim();
+  if (collapse(range.toString()) !== collapse(offsets.text)) return;
+  const sel = window.getSelection();
+  if (!sel) return;
+  sel.removeAllRanges();
+  sel.addRange(range);
+}
+
 function markToAct(target: HTMLElement): HTMLElement | null {
   const mark = target.closest(COMMENT_MARK_SELECTOR) as HTMLElement | null;
   if (!mark?.classList.contains('comment-highlight-resolved')) return mark;
@@ -332,14 +396,23 @@ export const MarkdownViewer = memo(
           (m as HTMLElement).dataset.commentIds?.split(',').includes(commentId),
         );
         if (!mark) return;
-        // Reveal the anchor a third from the container's top rather than
-        // centered: reading continues downward from the anchor, so the
-        // runway belongs below it. Raw view positions markers the same way.
+        // Reveal, do not relocate: an anchor already on screen (with a
+        // margin) stays put, so clicking a card never moves the page under
+        // the reader; one off screen comes in by the nearest edge, a third of
+        // the way down when it is below (reading continues downward from the
+        // anchor, so the runway belongs below it). Edit mode applies the
+        // same rule through CodeMirror's scrollIntoView.
         const scroller = containerRef.current.closest<HTMLElement>('.overflow-y-auto');
         if (scroller) {
           const markRect = (mark as HTMLElement).getBoundingClientRect();
           const scRect = scroller.getBoundingClientRect();
-          const top = scroller.scrollTop + markRect.top - scRect.top - scRect.height / 3;
+          const margin = 96;
+          if (markRect.top >= scRect.top + margin && markRect.bottom <= scRect.bottom - margin)
+            return;
+          const top =
+            markRect.top < scRect.top + margin
+              ? scroller.scrollTop + markRect.top - scRect.top - margin
+              : scroller.scrollTop + markRect.top - scRect.top - scRect.height / 3;
           // Where the scroll will really end, within what the scroller can
           // reach: a jump for Back only when that moves the page.
           const reach = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
@@ -349,7 +422,7 @@ export const MarkdownViewer = memo(
           }
           smoothScrollTo(scroller, top);
         } else {
-          mark.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          mark.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
         }
       },
       getDraftRect: (draftId: string) => {
@@ -450,6 +523,10 @@ export const MarkdownViewer = memo(
       // column snaps back to the left the moment they type into search.
       // Captured with a content-identity key (not DOM position) so the restore
       // below survives edits/agent rewrites that add or reorder tables.
+      // A live native selection inside the container (a word a right-click
+      // just selected, a drag not yet committed) dies with the subtree the
+      // rebuild replaces; its text offsets are kept so it can be put back.
+      const priorSelection = liveSelectionOffsets(container);
       const priorTableScroll = Array.from(
         container.querySelectorAll<HTMLElement>('.table-scroll__viewport'),
         (vp) => ({ key: tableScrollKey(vp), scrollLeft: vp.scrollLeft }),
@@ -531,6 +608,16 @@ export const MarkdownViewer = memo(
         ? { documentKey, html, mermaidSvgMap, activeCommentId, searchQuery, searchActiveIndex }
         : null;
 
+      // The typography plugin zeroes the last block's bottom margin
+      // (`.prose > :last-child`). Edit mode ends with the file's trailing
+      // newline drawn as one blank source line, so an empty sentinel keeps
+      // the last block's own margin here and both modes end at the same
+      // height: same maximum scroll, same sticky rail position at the bottom.
+      const end = document.createElement('div');
+      end.setAttribute('data-prose-end', '');
+      end.setAttribute('aria-hidden', 'true');
+      container.appendChild(end);
+
       // --- Heading IDs ---
       assignHeadingIds(container);
 
@@ -577,6 +664,12 @@ export const MarkdownViewer = memo(
           // Heroicons "arrows-pointing-out" — matches the rest of the app's icon style.
           expandBtn.innerHTML = `<svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M3.75 3.75v4.5m0-4.5h4.5m-4.5 0L9 9M3.75 20.25v-4.5m0 4.5h4.5m-4.5 0L9 15M20.25 3.75h-4.5m4.5 0v4.5m0-4.5L15 9m5.25 11.25h-4.5m4.5 0v-4.5m0 4.5L15 15"/></svg>`;
           wrapper.appendChild(expandBtn);
+          // The source span travels with the block so the edit-mode toggle
+          // can keep a diagram at the top of the viewport in place.
+          for (const attr of ['data-src-start', 'data-src-end']) {
+            const v = pre.getAttribute(attr);
+            if (v !== null) wrapper.setAttribute(attr, v);
+          }
           pre.replaceWith(wrapper);
         } else if (result?.error) {
           const errDiv = document.createElement('div');
@@ -1043,6 +1136,18 @@ export const MarkdownViewer = memo(
         });
       }
 
+      // Put back a live selection the rebuild tore down (a word a right-click
+      // just selected, a drag not yet committed), but only when no committed
+      // selection is painted (a highlight, or marks where that cannot paint):
+      // a native range over it is what stacked shades in WebKit (see the
+      // collapse above).
+      if (
+        priorSelection &&
+        !container.querySelector(SELECTION_MARK_SELECTOR) &&
+        pendingSelectionRanges(container).length === 0
+      ) {
+        restoreSelectionOffsets(container, priorSelection);
+      }
       // --- Restore the reader's place in the document ---
       // Re-find the anchor captured above among the rebuilt blocks and scroll
       // it back to where it was, so an edit above the reader shifts the
@@ -1195,19 +1300,24 @@ export const MarkdownViewer = memo(
         }
         return;
       }
+      // Nothing selected: select the word under the pointer, as a native
+      // right-click does on macOS, so a bare word gets this menu rather than
+      // the browser's. The consumer resolves the live selection it finds.
+      const word = containerRef.current
+        ? selectWordAtPoint(e.clientX, e.clientY, containerRef.current)
+        : null;
+      if (word) {
+        if (onCtxMenu({ type: 'selection', liveText: word, x: e.clientX, y: e.clientY })) {
+          e.preventDefault();
+        }
+        return;
+      }
     };
 
     return (
       <div
         ref={containerRef}
-        className="prose max-w-none prose-headings:scroll-mt-4 prose-headings:tracking-tight
-          prose-h1:text-2xl prose-h1:font-bold
-          prose-h2:text-xl prose-h2:font-semibold prose-h2:mt-8
-          prose-h3:text-lg prose-h3:font-medium
-          prose-p:leading-relaxed
-          prose-table:text-sm
-          prose-th:font-semibold
-          prose-code:rounded prose-code:px-1 prose-code:py-0.5 prose-code:text-sm prose-code:font-normal prose-code:before:content-none prose-code:after:content-none"
+        className={PROSE_CLASS}
         onClick={handleClick}
         // A middle click sends no click, only auxclick (WebKit before Safari
         // 18.2 sends a click, which handleClick takes). On a local link (whose

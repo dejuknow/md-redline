@@ -105,6 +105,7 @@ describe('parseSettings', () => {
       showTemplatesByDefault: true,
       enableResolve: true,
       enableFocus: true,
+      enableEditMode: true,
       quickComment: true,
       mermaidFullscreenPanelCollapsed: false,
       proseFont: 'serif',

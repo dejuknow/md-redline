@@ -7,7 +7,9 @@ import {
   useLayoutEffect,
   type RefObject,
 } from 'react';
-import { useTabs } from './hooks/useTabs';
+import { useTabs, versionOf } from './hooks/useTabs';
+import { heldKey, isGone, type DiskVersion, type Observation } from './lib/fileSync';
+import { useEditMode } from './hooks/useEditMode';
 import { useHandoff } from './hooks/useHandoff';
 import { useSelection } from './hooks/useSelection';
 import { useCommentDrafts } from './hooks/useCommentDrafts';
@@ -18,14 +20,20 @@ import { DraftSaveNotice } from './components/DraftSaveNotice';
 import { sameDraftRailViews } from './lib/draft-rail-views';
 import { smoothScrollTo } from './lib/smooth-scroll';
 import { composerAnchorViewportTop } from './lib/anchor-measure';
-import { getVisibleTextContent } from './lib/visible-text';
 import { usePaintedDrafts } from './hooks/usePaintedDrafts';
 import { countUnpostedDrafts, hashDocKey, isDraftId } from './lib/comment-drafts';
+import { commentLoss, isCommentOnlyChange, type CommentLoss } from './lib/comment-yield';
+import { remapSelection } from './lib/selection-remap';
 import { useCardDrafts } from './hooks/useCardDrafts';
 import { CardDraftsContext } from './contexts/CardDraftsContext';
 import { CardDraftNotice } from './components/CardDraftNotice';
 import { useRecentFiles } from './hooks/useRecentFiles';
-import { useFileWatcher } from './hooks/useFileWatcher';
+import {
+  goneOf,
+  useFileWatcher,
+  type WatchedChange,
+  type WatchedGone,
+} from './hooks/useFileWatcher';
 import { useUnreadReplies } from './hooks/useUnreadReplies';
 import { usePageVisible } from './hooks/usePageVisible';
 import { useResizablePanel } from './hooks/useResizablePanel';
@@ -68,7 +76,9 @@ import {
   effectiveSentCommentIds,
   isCommentSent,
 } from './lib/answered-comments';
-import { CommentForm, type MarginSlotPosition } from './components/CommentForm';
+import { CommentForm, type EditTools, type MarginSlotPosition } from './components/CommentForm';
+import { EMPTY_FORMAT_STATE, type BlockKind, type FormatCommand } from './editor/blockCommands';
+import { BlockPickerFrame, BlockPickerMenu, menuOrder } from './components/BlockPickerMenu';
 import { ReviewBand } from './components/ReviewBand';
 import { PageNotice } from './components/PageNotice';
 import { CommentsButton } from './components/CommentsButton';
@@ -81,6 +91,9 @@ import { nearestExistingFolder } from './lib/nearest-folder';
 import { NoFileOpen } from './components/NoFileOpen';
 import { DragHandles } from './components/DragHandles';
 import { RawView, type RawViewHandle } from './components/RawView';
+import { LiveEditor, type LiveEditorHandle } from './editor/LiveEditor';
+import { captureRenderedAnchor, applyRenderedAnchor, type ScrollAnchor } from './lib/scroll-anchor';
+import { PROSE_CLASS } from './editor/proseClass';
 import { RenderedDiffView, type RenderedDiffViewHandle } from './components/RenderedDiffView';
 import { useLabelsFit } from './hooks/useLabelsFit';
 import { useDiffLines } from './hooks/useDiffLines';
@@ -125,7 +138,7 @@ import { useDiffSnapshot, type DiffReference } from './hooks/useDiffSnapshot';
 import { useAgentBaselines } from './hooks/useAgentBaselines';
 import { shouldAdvanceFrontier, formatReferenceLabel } from './lib/review-frontier';
 import { useComments, focusRequestActivates, type CommentFocusOrigin } from './hooks/useComments';
-import { useHeadingTracking } from './hooks/useHeadingTracking';
+import { useHeadingTracking, type HeadingSource } from './hooks/useHeadingTracking';
 import { ReadingPositionCapture, useScrollMemory, type ReadingView } from './hooks/useScrollMemory';
 import { useNavHistory } from './hooks/useNavHistory';
 import { replaceAppUrl } from './lib/app-url';
@@ -138,9 +151,24 @@ import {
   rangeFromPaintedSelection,
   resolveSelectionMarkdown,
 } from './lib/copy-as-markdown';
+import { getVisibleTextContent, rangeFromVisibleOffsets } from './lib/visible-text';
+import { resolveSelection } from './lib/selection-resolver';
 import { getParentDir, getPathBasename } from './lib/path-utils';
 import { writeTextWhenReady } from './lib/clipboard';
 import { buildResumedDecisionsPrompt, buildTriagePrompt } from './lib/agent-prompts';
+
+/** The DOM range for a captured selection: its text, looked for in the
+ *  container's visible text around the offset it was captured at (the
+ *  capture trims and normalises whitespace, so the length can differ). */
+function rangeForSelectionInfo(container: HTMLElement, sel: SelectionInfo): Range | null {
+  const text = sel.text.trim();
+  if (!text) return null;
+  const visible = getVisibleTextContent(container);
+  const from = Math.max(0, sel.offset - 4);
+  const at = visible.indexOf(text, from);
+  if (at === -1 || at > sel.offset + 4) return null;
+  return rangeFromVisibleOffsets(container, at, at + text.length);
+}
 import { useReviewSession, findActiveSessionForFile } from './hooks/useReviewSession';
 import { useOpenAddedReviewFiles } from './hooks/useOpenAddedReviewFiles';
 import {
@@ -204,6 +232,7 @@ const PENDING_LINK_JUMP_MS = 10_000;
 
 /** Shared empty result for the "no replies arrived" case. */
 const NO_REPLY_IDS: ReadonlySet<string> = new Set<string>();
+/** A tab's save error while edit mode holds both versions of its file. */
 
 /** Shared empty result for when the rendered viewer's highlight pass is not
  * the thing currently on screen (raw view, the diff overlay). */
@@ -321,6 +350,33 @@ const newTabShortcut = desktopApp ? `${modKey}+T` : undefined;
 const closeTabShortcut = desktopApp ? `${modKey}+W` : undefined;
 const reopenTabShortcut = desktopApp ? `${modKey}+Shift+T` : undefined;
 
+/** How long typing stays unsaved before the toolbar shows a clock. */
+const SAVE_SHOWN_AFTER_MS = 400;
+/** How long the check stays once a save the clock showed has landed. */
+const SAVED_SHOWN_FOR_MS = 2000;
+
+/** What the toast says when a newer version of the file took the place of the reader's comment work. */
+function commentYieldMessage({ newIds, otherChanges }: CommentLoss, fileName?: string): string {
+  const body = yieldBody({ newIds, otherChanges });
+  return fileName ? `${fileName}: ${body}` : body;
+}
+
+function yieldBody({ newIds, otherChanges }: CommentLoss): string {
+  const n = newIds.length;
+  if (n > 0 && otherChanges > 0) {
+    return `The file changed on disk before your changes saved. Your new ${n === 1 ? 'comment is' : 'comments are'} back as ${n === 1 ? 'a draft' : 'drafts'}. Make the rest again.`;
+  }
+  if (n > 0) {
+    return n === 1
+      ? "The file changed on disk before your comment saved. It's back as a draft."
+      : "The file changed on disk before your comments saved. They're back as drafts.";
+  }
+  if (otherChanges > 0) {
+    return `The file changed on disk before your ${otherChanges === 1 ? 'change' : 'changes'} saved. Make ${otherChanges === 1 ? 'it' : 'them'} again on the new version.`;
+  }
+  return 'The file changed on disk. Showing the new version.';
+}
+
 /**
  * What an unsent draft's selection reads against: the file's markdown without
  * comments, and the page rendered from it. Render settings (HTML comments
@@ -368,9 +424,16 @@ export default function App() {
 
   // useTabs runs before the reply-tracking state below it exists, so the two
   // hooks it needs are handed over through refs assigned later in this render.
-  const applyExternalContentRef = useRef<
-    ((path: string, priorContent: string, content: string, mtime?: number) => string) | null
+  // Text from disk reaching a tab, and a disk change held beside the
+  // reader's edits (see FileSync). Set further down, once the state they use
+  // exists; useTabs calls them only after a load.
+  const diskInstallRef = useRef<
+    ((path: string, version: DiskVersion, prior: string) => void) | null
   >(null);
+  const diskHoldRef = useRef<((path: string, version: Observation) => void) | null>(null);
+  // Sends edit mode's debounced keystrokes to the save queue; the tab-close
+  // wrappers below run before edit mode's state exists.
+  const flushEditsRef = useRef<(() => void) | null>(null);
   const migrateUnreadPathRef = useRef<((fromPath: string, toPath: string) => void) | null>(null);
   // Where a link into a Markdown file asked to land (`notes.md:120`, `#setup`),
   // held until that file is the active tab with its body on screen. Dropped
@@ -399,11 +462,6 @@ export default function App() {
   // set up further down; handlers defined before it call through this.
   const recordNavJumpRef = useRef<(step?: NavStepKind) => void>(() => {});
   const navEndRunRef = useRef<() => void>(() => {});
-  const onReloadedContent = useCallback(
-    (path: string, priorContent: string, content: string, mtime?: number) =>
-      applyExternalContentRef.current?.(path, priorContent, content, mtime) ?? content,
-    [],
-  );
   const onPathResolved = useCallback((requestedPath: string, loadedPath: string) => {
     const jump = pendingLinkJumpRef.current;
     if (jump?.file === requestedPath) pendingLinkJumpRef.current = { ...jump, file: loadedPath };
@@ -427,6 +485,7 @@ export default function App() {
   }, []);
   const {
     tabs,
+    activeTab,
     activeFilePath,
     rawMarkdown,
     setRawMarkdown,
@@ -447,17 +506,24 @@ export default function App() {
     switchTab,
     moveTab,
     saveFile,
-    noteOwnWrite,
+    saveFileAt,
     getSaveState,
     whenSaved,
     flushSaves,
     getTabSnapshot,
     reloadFile,
-    readSettled,
+    takeDisk,
+    readVersion,
+    observeDisk,
+    fileSync,
     retryAllAccessDenied,
     retryLoad,
-    activeTab,
-  } = useTabs({ onSaveError, onExternalContent: onReloadedContent, onPathResolved });
+  } = useTabs({
+    onSaveError,
+    onPathResolved,
+    onDiskInstall: (path, version, prior) => diskInstallRef.current?.(path, version, prior),
+    onDiskHold: (path, version) => diskHoldRef.current?.(path, version),
+  });
   useEffect(() => {
     const open = new Set(tabs.map((t) => t.filePath));
     openTabPathsRef.current = open;
@@ -520,6 +586,9 @@ export default function App() {
   const closeTab = useCallback(
     (path: string) => {
       if (pendingCloseRef.current) return;
+      // Typing still in the debounce is sent while its tab exists, so the
+      // save is checked against the tab's version and the tab reads as unsaved.
+      flushEditsRef.current?.();
       if (isTabDirty(path)) {
         pendingCloseRef.current = { type: 'single', path };
         setPendingClose({ type: 'single', path });
@@ -533,6 +602,9 @@ export default function App() {
   const closeOtherTabs = useCallback(
     (keepPath: string) => {
       if (pendingCloseRef.current) return;
+      // Typing still in the debounce is sent while its tab exists, so the
+      // save is checked against the tab's version and the tab reads as unsaved.
+      flushEditsRef.current?.();
       const hasDirty = tabs.some((t) => t.filePath !== keepPath && isTabDirty(t.filePath));
       if (hasDirty) {
         pendingCloseRef.current = { type: 'others', path: keepPath };
@@ -546,6 +618,7 @@ export default function App() {
 
   const closeAllTabs = useCallback(() => {
     if (pendingCloseRef.current) return;
+    flushEditsRef.current?.();
     const hasDirty = tabs.some((t) => isTabDirty(t.filePath));
     if (hasDirty) {
       pendingCloseRef.current = { type: 'all' };
@@ -558,6 +631,7 @@ export default function App() {
   const closeTabsToRight = useCallback(
     (path: string) => {
       if (pendingCloseRef.current) return;
+      flushEditsRef.current?.();
       const idx = tabs.findIndex((t) => t.filePath === path);
       const hasDirty = tabs.slice(idx + 1).some((t) => isTabDirty(t.filePath));
       if (hasDirty) {
@@ -1172,6 +1246,82 @@ export default function App() {
   // measures against it to turn a drag into a width fraction.
   const focusLayoutRef = useRef<HTMLDivElement>(null);
   const rawViewRef = useRef<RawViewHandle>(null);
+  const liveEditorRef = useRef<LiveEditorHandle>(null);
+  // The selection pill's formatting controls, backed by the editor's own
+  // commands. Stable across renders; the pill reads the state on demand.
+  const editTools = useMemo<EditTools>(
+    () => ({
+      getState: () => liveEditorRef.current?.formatState() ?? EMPTY_FORMAT_STATE,
+      run: (cmd) => liveEditorRef.current?.format(cmd),
+    }),
+    [],
+  );
+  // The block picker opened from the margin's line handle (caret, no
+  // selection) or by a slash on an empty line. Closes on a pick, Escape, or
+  // a press anywhere else; arrows move the highlight and Enter picks it.
+  const [menuHighlight, setMenuHighlight] = useState<FormatCommand | null>(null);
+  const [blockMenu, setBlockMenu] = useState<{
+    rect: DOMRect;
+    current: BlockKind;
+    table: boolean;
+  } | null>(null);
+  const openBlockMenu = useCallback(
+    (rect: DOMRect) => {
+      const state = editTools.getState();
+      setBlockMenu({ rect, current: state.block, table: state.table });
+    },
+    [editTools],
+  );
+  useEffect(() => {
+    if (!blockMenu) return;
+    const order = menuOrder(blockMenu.table);
+    setMenuHighlight(blockMenu.table ? order[0] : blockMenu.current);
+    const close = () => {
+      setBlockMenu(null);
+      setMenuHighlight(null);
+      liveEditorRef.current?.focus();
+    };
+    const onDown = (e: MouseEvent) => {
+      if (!(e.target as HTMLElement | null)?.closest?.('[data-block-menu]')) close();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        close();
+        return;
+      }
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        e.stopPropagation();
+        setMenuHighlight((cur) => {
+          const i = cur ? order.indexOf(cur) : -1;
+          const next = e.key === 'ArrowDown' ? i + 1 : i - 1;
+          return order[(next + order.length) % order.length];
+        });
+        return;
+      }
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        e.stopPropagation();
+        setMenuHighlight((cur) => {
+          const pick = cur ?? order[0];
+          editTools.run(pick);
+          setBlockMenu(null);
+          liveEditorRef.current?.focus();
+          return null;
+        });
+        return;
+      }
+      // Any other key is typing: the menu gets out of the way.
+      if (e.key.length === 1 || e.key === 'Backspace' || e.key === 'Tab') close();
+    };
+    document.addEventListener('mousedown', onDown, true);
+    document.addEventListener('keydown', onKey, true);
+    return () => {
+      document.removeEventListener('mousedown', onDown, true);
+      document.removeEventListener('keydown', onKey, true);
+    };
+  }, [blockMenu, editTools]);
   const renderedDiffRef = useRef<RenderedDiffViewHandle>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   // Selection is scoped to the prose column, NOT to containerRef. containerRef
@@ -1206,6 +1356,198 @@ export default function App() {
   useLayoutEffect(() => {
     currentSnapshotRef.current = currentSnapshot;
   }, [currentSnapshot]);
+
+  // Edit mode is a property of the tab, so switching tabs shows each
+  // document the way it was left; see TabState.editMode. It is a beta behind
+  // a setting: with the setting off no tab is in edit mode, whatever it was
+  // left in.
+  const editAvailable = settings.enableEditMode;
+  const editMode = editAvailable && Boolean(activeTab?.editMode);
+  // The tab strip's pencil follows the same rule.
+  const tabBarTabs = useMemo(
+    () => (editAvailable ? tabs : tabs.map((t) => (t.editMode ? { ...t, editMode: false } : t))),
+    [editAvailable, tabs],
+  );
+  // A comment written while the editor is open goes into the editor's
+  // buffer at once, not on the next render: a keystroke in between would
+  // carry the text without the comment and save over it.
+  const editModeRef = useRef(false);
+  const saveCommentEdit = useCallback(
+    (content: string) => {
+      saveFile(content);
+      if (editModeRef.current) liveEditorRef.current?.syncText(content);
+    },
+    [saveFile],
+  );
+  const {
+    handleEditorChange,
+    flush: flushEditorSave,
+    discardPending: discardPendingEditorSave,
+    saving: editorSaving,
+  } = useEditMode({
+    activeFilePath,
+    updateTab,
+    saveFileAt,
+    flushSave: (path) => fileSync.flush(path),
+    rawMarkdownRef,
+  });
+  flushEditsRef.current = flushEditorSave;
+  editModeRef.current = editMode;
+  // Leaving must not drop text that has not reached the disk. Every unload
+  // sends what is waiting out its debounce, but a write already out holds the
+  // next one back until it answers, and a held version or a failed write is
+  // only in this page. So the browser asks before leaving while any of that
+  // is so, and the desktop app's quit waits for the writes (`__mdrDocsPending`,
+  // polled beside the drafts' own hooks in src-tauri/src/main.rs).
+  useEffect(() => {
+    const flushDocs = () => {
+      flushEditorSave();
+      fileSync.flushAll();
+    };
+    const docsPending = () => fileSync.busyPaths().length;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      flushDocs();
+      // The desktop app shows no prompt for this; its quit waits instead.
+      if (isDesktopApp() || fileSync.unsavedPaths().length === 0) return;
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.__mdrFlushDocs = flushDocs;
+    window.__mdrDocsPending = docsPending;
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      if (window.__mdrFlushDocs === flushDocs) delete window.__mdrFlushDocs;
+      if (window.__mdrDocsPending === docsPending) delete window.__mdrDocsPending;
+    };
+  }, [fileSync, flushEditorSave]);
+  // A version on disk held beside the reader's edits to the active file,
+  // shown with Keep my edits / Use the file on disk (see FileSync).
+  const activeHeld = activeFilePath ? fileSync.heldOf(activeFilePath) : null;
+  // The toolbar's save icon. A save that lands quickly shows nothing; typing
+  // that stays unsaved past SAVE_SHOWN_AFTER_MS shows a clock, and once that
+  // lands, a check for SAVED_SHOWN_FOR_MS. Only a save that did land gets the
+  // check: a refused or failed write clears the icon (the page notice
+  // reports it).
+  const fileSaveState = activeFilePath ? getSaveState(activeFilePath) : 'saved';
+  const editPersisting = editorSaving || fileSaveState === 'saving';
+  const fileSaveStateRef = useRef(fileSaveState);
+  fileSaveStateRef.current = fileSaveState;
+  const [saveIndicator, setSaveIndicator] = useState<'saving' | 'saved' | null>(null);
+  const indicatorPathRef = useRef(activeFilePath);
+  useEffect(() => {
+    // Another tab's save is not this one's: a switch starts over, its clock
+    // timed from the switch even when both tabs are saving.
+    const switched = indicatorPathRef.current !== activeFilePath;
+    indicatorPathRef.current = activeFilePath;
+    if (switched) setSaveIndicator(null);
+    if (editPersisting) {
+      const t = setTimeout(() => setSaveIndicator('saving'), SAVE_SHOWN_AFTER_MS);
+      return () => clearTimeout(t);
+    }
+    if (switched) return;
+    setSaveIndicator((shown) =>
+      shown === 'saving' && fileSaveStateRef.current === 'saved' ? 'saved' : null,
+    );
+  }, [editPersisting, activeFilePath]);
+  useEffect(() => {
+    if (saveIndicator !== 'saved') return;
+    const t = setTimeout(() => setSaveIndicator(null), SAVED_SHOWN_FOR_MS);
+    return () => clearTimeout(t);
+  }, [saveIndicator]);
+  // The block at the top of the viewport, captured just before a toggle and
+  // restored in the other view once it has mounted.
+  const scrollAnchorRef = useRef<ScrollAnchor | null>(null);
+  // Only turning edit mode on hands the editor the keyboard. The editor also
+  // mounts when the reader comes back to a tab left in edit mode, and taking
+  // focus there would send their next keystroke into the file.
+  const focusEditorOnMountRef = useRef(false);
+  const setEditMode = useCallback(
+    (on: boolean) => {
+      if (!activeFilePath) return;
+      focusEditorOnMountRef.current = on;
+      if (!on) flushEditorSave();
+      const scrollEl = containerRef.current;
+      const prose = proseRef.current;
+      if (scrollEl && prose) {
+        scrollAnchorRef.current = on
+          ? captureRenderedAnchor(scrollEl, prose)
+          : (liveEditorRef.current?.viewportAnchor(scrollEl) ?? null);
+      }
+      updateTab(activeFilePath, { editMode: on });
+    },
+    [activeFilePath, updateTab, flushEditorSave],
+  );
+  // Turning the beta off while editing closes the editor: its pending save
+  // goes out first, as it does when the reader switches to Read.
+  const editAvailableRef = useRef(editAvailable);
+  useEffect(() => {
+    if (editAvailableRef.current && !editAvailable) flushEditorSave();
+    editAvailableRef.current = editAvailable;
+  }, [editAvailable, flushEditorSave]);
+  // Entering edit mode: the editor applies the anchor itself on mount (it
+  // has to happen inside its own mount effect so React's dev-mode second
+  // mount is positioned too), so the ref is only cleared here, after the
+  // commit. Leaving edit mode: the rendered DOM is static, apply directly.
+  useLayoutEffect(() => {
+    if (editMode) return;
+    const anchor = scrollAnchorRef.current;
+    if (!anchor) return;
+    scrollAnchorRef.current = null;
+    const scrollEl = containerRef.current;
+    const prose = proseRef.current;
+    if (scrollEl && prose) applyRenderedAnchor(scrollEl, prose, anchor);
+  }, [editMode]);
+  useEffect(() => {
+    if (!editMode) return;
+    scrollAnchorRef.current = null;
+    focusEditorOnMountRef.current = false;
+  }, [editMode]);
+  // Focus never lands on nothing while editing: when a comment box, reply or
+  // card closes and would leave focus on the body (Escape, Cancel, a sent
+  // reply), the editor takes it back with its caret where it was.
+  useEffect(() => {
+    if (!editMode) return;
+    const onFocusOut = (e: FocusEvent) => {
+      const from = e.target as Element | null;
+      if (e.relatedTarget) return;
+      if (!from?.closest?.('[data-comment-form], [data-comments-rail], [data-comment-popover]'))
+        return;
+      requestAnimationFrame(() => {
+        if (document.activeElement !== document.body) return;
+        // A box still open (its textarea lost focus to a click on inert
+        // chrome) keeps the keystrokes: they are meant for the reply, not
+        // the document.
+        const openBox = document.querySelector(
+          '[data-comment-form] textarea, [data-comments-rail] textarea, [data-comment-popover] textarea',
+        );
+        if (openBox) return;
+        liveEditorRef.current?.focus();
+      });
+    };
+    // Escape on a card itself (no box open) closes nothing, so no focusout
+    // fires; it still means "back to the text".
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      const active = document.activeElement;
+      if (!(active instanceof HTMLElement)) return;
+      if (active.tagName === 'TEXTAREA' || active.tagName === 'INPUT') return;
+      if (!active.closest('[data-comments-rail], [data-comment-popover]')) return;
+      liveEditorRef.current?.focus();
+    };
+    document.addEventListener('focusout', onFocusOut);
+    document.addEventListener('keyup', onKeyUp);
+    return () => {
+      document.removeEventListener('focusout', onFocusOut);
+      document.removeEventListener('keyup', onKeyUp);
+    };
+  }, [editMode]);
+  const diffShowing = Boolean(diffEnabled && currentSnapshot);
+  const canEdit = editAvailable && viewMode === 'rendered' && !isLoading && !error;
+  const toggleEditMode = useCallback(() => {
+    if (!canEdit) return;
+    setEditMode(!editMode);
+  }, [canEdit, editMode, setEditMode]);
 
   // Track whether the diff has unseen external changes (badge indicator on diff button)
   const [diffPending, setDiffPending] = useState(false);
@@ -1342,85 +1684,24 @@ export default function App() {
   // it from either view.
   const [copyFeedback, setCopyFeedback] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // Keyed by path, not one timer for the whole app: two tabs can be backfilling
-  // at once, and a single timer meant whichever scheduled second cancelled the
-  // first, dropping its corrected timestamps until some later event happened to
-  // re-trigger it.
-  const backfillTimersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>());
-  // Paths whose backfill PUT is out. With the timers above, what a catch-up
-  // read waits out: read in between, it would get the file without the
-  // stamps the tab already holds and put that back in the tab.
-  const backfillInFlightRef = useRef(new Set<string>());
-  const backfillBusy = (path: string) =>
-    backfillTimersRef.current.has(path) || backfillInFlightRef.current.has(path);
   useEffect(
     () => () => {
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-      for (const timer of backfillTimersRef.current.values()) clearTimeout(timer);
-      backfillTimersRef.current.clear();
     },
     [],
   );
 
   /**
-   * Write back content whose timestamps we corrected on the way in.
-   *
-   * Every watcher goes through here, foreground and background alike. This is
-   * NOT a user save and must not look like one: it is debounced so an agent can
-   * finish a batch first, and it writes with a direct fetch rather than through
-   * the save queue, because the queue reports a 409 as a failed save. A 409 is
-   * the ordinary outcome here, not a failure. The agent edits the file between
-   * the event that triggered this and the write itself, and the next event
-   * re-triggers the backfill anyway.
-   *
-   * A background tab used to take the queue instead, so the same expected 409
-   * surfaced on the tab as "File was modified externally. Reload to see
-   * changes." for a write the reader never asked for.
+   * Write back content whose timestamps we corrected on the way in. Not the
+   * reader's edit: it goes through the file's writer as a derived edit, which
+   * never makes a conflict (a change on disk meanwhile is taken in and the
+   * stamps made again) and never goes over a held one. Debounced so an agent
+   * can finish a batch first.
    */
   const scheduleBackfillWrite = useCallback(
-    (path: string, content: string, expectedMtime: number | undefined) => {
-      const pending = backfillTimersRef.current.get(path);
-      if (pending) clearTimeout(pending);
-      backfillTimersRef.current.set(
-        path,
-        setTimeout(async () => {
-          backfillTimersRef.current.delete(path);
-          // The tab can close inside the debounce, and closing does not cancel
-          // this: the timer lives here while every close path lives in useTabs,
-          // and there are five of them, which is the shape that loses one.
-          // Checking here instead covers all five and any later addition. What
-          // it prevents is a PUT of pre-close content, with a pre-close
-          // expectedMtime, for a file the reader has already put away.
-          if (!getTabSnapshot(path)) return;
-          backfillInFlightRef.current.add(path);
-          try {
-            const res = await fetch('/api/file', {
-              method: 'PUT',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ path, content, expectedMtime }),
-            });
-            // On success, sync the tab's mtime to the post-backfill value so
-            // the next user-initiated save doesn't 409 against the stale
-            // pre-backfill mtime. The backfill's own write is suppressed by
-            // the server's lastWrittenContent cache, so no SSE event will
-            // deliver this mtime — we have to read it from the response.
-            // It writes the content the tab already holds, so a save queued
-            // before it builds on this write and may follow it (#263). The
-            // tab keeps a newer change that reached it while this was out.
-            if (res.ok) {
-              const data = await readJsonResponse<{ mtime?: number }>(res);
-              if (data?.mtime != null) noteOwnWrite(path, expectedMtime, data.mtime);
-            }
-            // 409s are expected and benign here (see above) — ignore.
-          } catch {
-            // Network errors: the next SSE event will re-trigger the backfill.
-          } finally {
-            backfillInFlightRef.current.delete(path);
-          }
-        }, BACKFILL_WRITE_DELAY_MS),
-      );
-    },
-    [getTabSnapshot, noteOwnWrite],
+    (path: string, content: string) =>
+      saveFileAt(path, content, { derived: true, delay: BACKFILL_WRITE_DELAY_MS }),
+    [saveFileAt],
   );
   // `announce` asks for a toast on success too, saying what was copied: the
   // strip's button only swaps its icon for a checkmark.
@@ -1471,6 +1752,7 @@ export default function App() {
   } = useSelection(proseRef as RefObject<HTMLElement | null>, escapeOwnedElsewhereRef, {
     replaceLocked: replaceLockedRef,
     clickAwayLocked: clickAwayLockedRef,
+    mousePending: editMode,
   });
 
   // Mirrors cleanMarkdown for callbacks that must stay stable: the marker-free
@@ -1483,15 +1765,29 @@ export default function App() {
   // was highlighted and nothing more.
   //
   // Read from the painted marks, or, for a touch or pen selection that stays
-  // pending and is never painted, from the browser's own range (#101). Null
-  // when neither is there to read.
-  const selectionAsMarkdown = useCallback((): string | null => {
-    const container = proseRef.current;
-    if (!container) return null;
-    const range = rangeFromPaintedSelection(container) ?? rangeFromLiveSelection(container);
-    if (!range) return null;
-    return resolveSelectionMarkdown(range, container, cleanMarkdownRef.current)?.markdown ?? null;
-  }, []);
+  // pending and is never painted, from the browser's own range (#101), or from
+  // the selection a menu was opened on, found again by its text near its
+  // offset (a bare-word right-click was never painted). Null when none of
+  // them is there to read. While editing, the selection IS markdown: the
+  // editor's slice, with any comment-marker bytes removed.
+  const selectionAsMarkdown = useCallback(
+    (sel?: SelectionInfo): string | null => {
+      if (editMode) return liveEditorRef.current?.selectedMarkdown() || null;
+      const container = proseRef.current;
+      if (!container) return null;
+      const range =
+        rangeFromPaintedSelection(container) ??
+        rangeFromLiveSelection(container) ??
+        (sel ? rangeForSelectionInfo(container, sel) : null);
+      if (!range) return null;
+      return resolveSelectionMarkdown(range, container, cleanMarkdownRef.current)?.markdown ?? null;
+    },
+    [editMode],
+  );
+  const resolveLiveSelection = useCallback(
+    () => (proseRef.current ? resolveSelection(proseRef.current) : null),
+    [],
+  );
   // What the palette's "Copy selection as markdown" copies, read when the
   // palette OPENS rather than when the command runs (#163). Opening it focuses
   // its input, which takes the browser's live range with it, so a touch or pen
@@ -1631,7 +1927,7 @@ export default function App() {
     rawMarkdown,
     rawMarkdownRef,
     setRawMarkdown,
-    saveFile,
+    saveFile: saveCommentEdit,
     author,
     enableResolve: settings.enableResolve,
     keepLineBreaks: settings.keepLineBreaks,
@@ -1641,6 +1937,12 @@ export default function App() {
     activeFilePath,
     viewerRef,
     rawViewRef,
+    liveEditorRef,
+    editMode,
+    // A comment mutation writes the whole current text itself, including
+    // any keystroke whose debounced save is still pending; that save would
+    // otherwise land after it with the older text.
+    beforeOwnSave: discardPendingEditorSave,
     showToast,
     clearSelection,
     setAutoExpandForm,
@@ -1728,7 +2030,11 @@ export default function App() {
   // (railAllowed, the surface toggles, the focus-routing effects, the density
   // strip, the margin layer render) cannot silently diverge when rail
   // eligibility changes.
-  const railCapable = viewMode === 'rendered' && !(diffEnabled && currentSnapshot != null);
+  // The editor paints its anchors with the diff drawn on its lines, so the
+  // rail stays while editing; the reading view's diff redraws the document
+  // as segments and has none.
+  const railCapable =
+    viewMode === 'rendered' && (editMode || !(diffEnabled && currentSnapshot != null));
   const railAllowed = railCapable && sidebarVisible && !focusMode;
   // Resolved comments still paint a faint trace on their anchor, but they get
   // no margin card: one would read as an orphan, and the whole point of
@@ -2175,6 +2481,24 @@ export default function App() {
     },
     [handleCardActivate, revealCommentThread],
   );
+  // CodeMirror renders only its viewport, so a comment anchored off-screen
+  // has no painted mark for the DOM measurer to find; the editor itself
+  // knows every anchor's position from its line blocks, rendered or not.
+  // The raw view keeps the tab's edit flag but unmounts the editor, so the
+  // editor measures only while it is the view on screen.
+  const liveEditorShown = editMode && viewMode !== 'raw';
+  const measureEditorAnchors = useMemo(
+    () =>
+      liveEditorShown
+        ? () => {
+            const page = pageRef.current;
+            return page && liveEditorRef.current
+              ? liveEditorRef.current.anchorTops(page)
+              : new Map<string, number>();
+          }
+        : undefined,
+    [liveEditorShown],
+  );
   // Comments and drafts share one stack, so a card never lands on another.
   const railDraftIdSig = railDraftViews.map((v) => v.draft.id).join('|');
   const railDraftIds = useMemo(
@@ -2203,6 +2527,7 @@ export default function App() {
     railShown,
     highlightPaintTick,
     composerSlotRequest,
+    measureEditorAnchors,
   );
   // The slot's place for the box, read on every frame the box places itself.
   const composerTopRef = useRef(marginLayout.composerTop);
@@ -2236,19 +2561,37 @@ export default function App() {
   }, [suppressCardTransitions, composerSlotSig]);
 
   const densityEnabled = railCapable;
-  const commentTicks = useCommentTicks(containerRef, comments, densityEnabled, highlightPaintTick);
+  const commentTicks = useCommentTicks(
+    containerRef,
+    comments,
+    densityEnabled,
+    highlightPaintTick,
+    measureEditorAnchors,
+    pageRef as RefObject<HTMLElement | null>,
+  );
   // In diff mode the strip shows the changes instead of the comments.
+  // The editor draws only the lines near its viewport, so it reports where
+  // every change is itself.
+  const measureEditorDiff = useMemo(
+    () =>
+      liveEditorShown
+        ? (scrollEl: HTMLElement) => liveEditorRef.current?.diffMarkPieces(scrollEl) ?? []
+        : undefined,
+    [liveEditorShown],
+  );
   const diffMarks = useDiffMarks(
     containerRef,
     diffEnabled && currentSnapshot != null ? viewMode : null,
     diffLines,
+    measureEditorDiff,
   );
   const handleDiffMarkJump = useCallback(
     (index: number) => {
       if (viewMode === 'raw') rawViewRef.current?.diffGoTo(index);
+      else if (editMode) liveEditorRef.current?.diffGoTo(index);
       else renderedDiffRef.current?.goTo(index);
     },
-    [viewMode],
+    [viewMode, editMode],
   );
 
   // Toast when an agent rewrite (or any edit) orphans comments. Debounce so
@@ -2290,6 +2633,7 @@ export default function App() {
     prepareSend: prepareBannerSend,
     ensureSaved,
   } = useHandoff({
+    flushPendingEdits: flushEditorSave,
     activeFilePath,
     rawMarkdownRef,
     tabs,
@@ -3183,7 +3527,9 @@ export default function App() {
   const persistedTheme = usePersistedTheme();
   const mermaidFullscreen = useMermaidFullscreen();
   const openMermaidFullscreenState = mermaidFullscreen.open;
-  const renderedDiffVisible = Boolean(diffEnabled && currentSnapshot != null && diffLines);
+  const renderedDiffVisible = Boolean(
+    diffEnabled && currentSnapshot != null && diffLines && !editMode,
+  );
   // Whether MarkdownViewer's own highlight pass is the thing currently
   // painting the document: raw view and the diff overlay (RenderedDiffView)
   // both replace it with a component that never calls onHighlightsPainted, so
@@ -3204,8 +3550,31 @@ export default function App() {
   // selects again.
   // Built once per document, not on every render: both halves are the size
   // of the document.
+  // While editing, the document React holds trails the editor by the save
+  // debounce. A selection made inside that window (undo selects the text it
+  // restores) would be judged against the older text and refused until the
+  // save landed, so the pending save lands first, and useCommentDrafts waits
+  // for it (docPending) before it records what the selection was made on.
+  // Only a selection new since the last render does this: one left standing
+  // while the reader types elsewhere must not cut every debounce short.
+  const seenSelectionRef = useRef({ selection, pendingSelection });
+  useLayoutEffect(() => {
+    const seen = seenSelectionRef.current;
+    seenSelectionRef.current = { selection, pendingSelection };
+    const fresh =
+      (selection !== null && selection !== seen.selection) ||
+      (pendingSelection !== null && pendingSelection !== seen.pendingSelection);
+    if (editMode && editorSaving && fresh) flushEditorSave();
+  }, [editMode, editorSaving, selection, pendingSelection, flushEditorSave]);
   const draftDocText = useMemo(() => draftDocKey(cleanMarkdown, html), [cleanMarkdown, html]);
   const composerSurfaceReady = viewMode === 'rendered' && !firstLoadInProgress;
+  // The page's visible text, which a selection's offset and context are read
+  // from. Not while a diagram is still being drawn: its text changes when it lands.
+  const readActivePageText = useCallback(() => {
+    const container = proseRef.current;
+    if (!container || container.querySelector(`[${MERMAID_PENDING_ATTR}]`)) return null;
+    return getVisibleTextContent(container);
+  }, []);
   const {
     selectionDoc,
     selectionUnderDiff,
@@ -3218,13 +3587,9 @@ export default function App() {
     selection,
     pendingSelection,
     docText: draftDocText,
+    docPending: editMode && editorSaving,
     underDiff: renderedDiffVisible,
-    // Not while a diagram is still being drawn: its text changes when it lands.
-    readPageText: () => {
-      const container = proseRef.current;
-      if (!container || container.querySelector(`[${MERMAID_PENDING_ATTR}]`)) return null;
-      return getVisibleTextContent(container);
-    },
+    readPageText: readActivePageText,
     onSelectionMoved: (from, to) => selectionMovedRef.current(from, to),
     clearSelection,
   });
@@ -3247,6 +3612,58 @@ export default function App() {
     showToast,
   });
   const draftDocHash = useMemo(() => hashDocKey(draftDocText), [draftDocText]);
+  const draftDocHashRef = useRef(draftDocHash);
+  draftDocHashRef.current = draftDocHash;
+  // Comments the reader added that a newer version of the file took the place
+  // of (yieldCommentsToDisk below). Their drafts are moved onto the new text
+  // when the diff between the two pages shows their words came through, from
+  // the page the viewer has just built and before paint; otherwise they stay
+  // where they were, and the reader selects again.
+  const reanchorRef = useRef<{
+    path: string;
+    oldPage: string | null;
+    oldDocHash: string;
+    ids: ReadonlySet<string>;
+  } | null>(null);
+  useLayoutEffect(() => {
+    const pending = reanchorRef.current;
+    if (!pending) return;
+    if (pending.path !== activeFilePath) {
+      reanchorRef.current = null;
+      return;
+    }
+    if (draftDocHash === pending.oldDocHash) return;
+    reanchorRef.current = null;
+    if (viewMode !== 'rendered' || renderedDiffVisible || pending.oldPage === null) return;
+    const newPage = readActivePageText();
+    if (newPage === null) return;
+    for (const d of draftStore.draftsFor(pending.path)) {
+      if (!pending.ids.has(d.commentId) || d.docHash !== pending.oldDocHash) continue;
+      const moved = remapSelection(d.selection, pending.oldPage, newPage);
+      if (!moved) continue;
+      draftStore.upsert(
+        {
+          id: d.id,
+          commentId: d.commentId,
+          file: d.file,
+          author: d.author,
+          text: d.text,
+          prefillPristine: d.prefillPristine,
+          failed: d.failed,
+          underDiff: d.underDiff,
+          createdAt: d.createdAt,
+          selection: {
+            text: moved.text,
+            contextBefore: moved.contextBefore,
+            contextAfter: moved.contextAfter,
+            offset: moved.offset,
+          },
+          docHash: draftDocHash,
+        },
+        { immediate: true },
+      );
+    }
+  }, [activeFilePath, draftDocHash, draftStore, readActivePageText, renderedDiffVisible, viewMode]);
   // Comment ids in the tab's content now, saved or not.
   const contentCommentIds = useMemo(() => new Set(comments.map((c) => c.id)), [comments]);
   // Comment ids in the file as saved: the content's while the tab has nothing
@@ -3274,6 +3691,7 @@ export default function App() {
   // failed or unplaceable draft), so its box opens beside the card.
   draftRectForRef.current = (id) =>
     viewerRef.current?.getDraftRect(id) ??
+    liveEditorRef.current?.getDraftRect(id) ??
     (() => {
       for (const el of document.querySelectorAll<HTMLElement>('[data-draft-card]')) {
         if (el.dataset.draftCard === id) return el.getBoundingClientRect();
@@ -3295,14 +3713,17 @@ export default function App() {
     selection,
     commentIds: fileCommentIds,
     inMemoryCommentIds: contentCommentIds,
-    // Read once per settled post, so another tab's markdown is parsed only
-    // then. Every comment counts here, resolved and agent ones included.
+    // Read once per settled post, so the markdown is parsed only then. Every
+    // comment counts here, resolved and agent ones included. The store's text,
+    // not the last render's: a version taken from disk since that render has
+    // replaced the text a refused comment was in, and reading the render
+    // would count the comment as saved and drop its draft.
     contentCommentIdsFor: (path) => {
-      if (path === activeFilePath) return contentCommentIds;
-      const tab = tabsRef.current.find((t) => t.filePath === path);
-      if (!tab) return EMPTY_ID_SET;
+      const text =
+        fileSync.textOf(path) ?? tabsRef.current.find((t) => t.filePath === path)?.rawMarkdown;
+      if (text === undefined) return EMPTY_ID_SET;
       try {
-        return new Set(parseComments(tab.rawMarkdown).comments.map((c) => c.id));
+        return new Set(parseComments(text).comments.map((c) => c.id));
       } catch {
         return EMPTY_ID_SET;
       }
@@ -3312,7 +3733,10 @@ export default function App() {
     widenedFrom,
     clearSelection,
     rectFor: (id) => draftRectForRef.current(id),
-    revealDraft: (id) => viewerRef.current?.revealDraft(id),
+    revealDraft: (id) =>
+      viewerRef.current
+        ? viewerRef.current.revealDraft(id)
+        : liveEditorRef.current?.revealDraft(id),
     addComment: (sel, text, commentId, { fromCard }) =>
       handleAddComment(
         sel.text,
@@ -3471,7 +3895,10 @@ export default function App() {
     const top = pageRef.current ? composerAnchorViewportTop(pageRef.current) : null;
     if (top !== null) return toPageTop(top, pageRect);
     const editing = draftSession.editingId;
-    const draftRect = editing !== null ? viewerRef.current?.getDraftRect(editing) : null;
+    const draftRect =
+      editing !== null
+        ? (viewerRef.current?.getDraftRect(editing) ?? liveEditorRef.current?.getDraftRect(editing))
+        : null;
     if (draftRect) return toPageTop(draftRect.top, pageRect);
     if (!commentSelection) return null;
     const snap = selectionScrollRef.current;
@@ -3706,7 +4133,20 @@ export default function App() {
     showToast,
   ]);
 
-  // Heading tracking / table of contents
+  // Heading tracking / table of contents. editModeRef is kept up to date
+  // where edit mode's state is set up, above.
+  // Resolved on read, not during render: the view that owns the headings is
+  // mounted in the same commit that flips editMode, so a value captured here
+  // would still be the previous view's null handle when the extraction effect
+  // runs.
+  const headingSourceRef = useMemo<RefObject<HeadingSource | null>>(
+    () => ({
+      get current() {
+        return editModeRef.current ? liveEditorRef.current : viewerRef.current;
+      },
+    }),
+    [],
+  );
   const {
     tocHeadings,
     activeHeadingId,
@@ -3714,7 +4154,7 @@ export default function App() {
     spyDisabledRef,
     scrollSpyRafRef,
     resumeSpy,
-  } = useHeadingTracking(containerRef, viewerRef, html);
+  } = useHeadingTracking(containerRef, headingSourceRef, html, editMode ? 'editor' : 'viewer');
 
   // Each document keeps its own place in the scroll container, which is shared
   // between them, as a block in the viewer's container so it comes back to the
@@ -3879,12 +4319,18 @@ export default function App() {
         return;
       }
 
+      if (editMode) {
+        liveEditorRef.current?.scrollToHeading(id);
+        return;
+      }
+
       const el = containerRef.current?.querySelector(`#${CSS.escape(id)}`);
       if (el) scrollRenderedToBlock(el, 'smooth');
     },
     [
       setActiveHeadingId,
       viewMode,
+      editMode,
       scrollRenderedToBlock,
       scrollSpyRafRef,
       spyDisabledRef,
@@ -4013,6 +4459,7 @@ export default function App() {
   const prevFilePathRef = useRef(activeFilePath);
   useEffect(() => {
     if (prevFilePathRef.current !== activeFilePath) {
+      flushEditorSave();
       prevFilePathRef.current = activeFilePath;
       setActiveCommentId(null);
       setDiffEnabled(false);
@@ -4023,7 +4470,7 @@ export default function App() {
       // left. Its items would anchor into the one arriving.
       closeViewerMenu();
     }
-  }, [activeFilePath, setDiffEnabled, setActiveCommentId, closeViewerMenu]);
+  }, [activeFilePath, setDiffEnabled, setActiveCommentId, closeViewerMenu, flushEditorSave]);
 
   // Unsent replies and edits on comment cards, per file (#213). After the
   // effect above, so the card whose editor comes back is selected again
@@ -4126,14 +4573,6 @@ export default function App() {
     [correctReplyTimestamps, findArrivingReplies, markRepliesUnread, reportAgentFileChange],
   );
 
-  // Reload fetches on its own inside useTabs, so it reaches the sequence above
-  // through this ref rather than by threading the callback down. Prior content
-  // of "" means the tab never loaded, so there is nothing to diff against.
-  applyExternalContentRef.current = (path, priorContent, content, mtime) =>
-    applyExternalContent(path, priorContent, content, mtime, {
-      priorLoaded: priorContent.length > 0,
-    }).content;
-
   const answeredCommentIds = useMemo(() => computeAnsweredCommentIds(comments), [comments]);
 
   const unreadReplyIds = useMemo(
@@ -4158,43 +4597,33 @@ export default function App() {
     );
   }, [activeCommentId, activeFilePath, comments, markRepliesRead]);
 
-  // How many external changes each path has taken in, so a catch-up read
-  // that answers after a newer change from the watcher can tell it is stale.
-  const externalChangeSeqRef = useRef(new Map<string, number>());
-  const bumpExternalChangeSeq = (path: string) =>
-    externalChangeSeqRef.current.set(path, (externalChangeSeqRef.current.get(path) ?? 0) + 1);
-
-  // File watcher — live reload from server SSE (Feature 8: detect status transitions)
-  const onExternalChange = useCallback(
-    (content: string, mtime: number | undefined, path: string) => {
-      bumpExternalChangeSeq(path);
-      // The event names the file it was raised for, which is not necessarily
-      // the active tab by the time it lands: the callback is re-pointed on
-      // every render while the EventSource is only closed in an effect
-      // cleanup, so an event queued before a tab switch runs after it.
-      // Everything keyed by path uses the event's path; only what the reader
-      // is looking at (toast, diff hint, the active tab's content ref) is
-      // gated on this still being the active tab.
-      const isActiveTab = path === activeFilePath;
+  /**
+   * Text from disk replaces a tab's. Only the sync store calls this (see
+   * FileSync), once it has decided the tab held nothing of the reader's off
+   * disk, so there is no guard here. Comment changes are counted for the
+   * toast, arriving replies are stamped and marked unread, and the editor
+   * takes the text at once.
+   */
+  const installFromDisk = useCallback(
+    (path: string, version: DiskVersion, prior: string) => {
+      const { content, mtime } = version;
       const snapshot = getTabSnapshot(path);
-      if (!isActiveTab && !snapshot) return;
-      // Once the event turns out to belong to a tab the reader has moved off,
-      // it gets the background handler's rules: never overwrite unsaved local
-      // edits, in memory or (via the debounced save below) on disk. An agent's
-      // reply still notifies (#244): detection only reads.
-      if (!isActiveTab && snapshot?.dirty === true) {
-        if (!snapshot.isLoading) reportAgentFileChange(path, snapshot.rawMarkdown, content);
-        return;
-      }
-      // The active tab's live content lives in the ref, which is ahead of the
-      // snapshot; a background tab has only its snapshot. Either way, content
-      // that hasn't loaded yet is not a baseline to diff against.
-      const priorContent = isActiveTab ? rawMarkdownRef.current : (snapshot?.rawMarkdown ?? '');
+      if (!snapshot) return;
+      // The store calls this from inside an event, so the active tab is read
+      // live rather than from this render.
+      const isActiveTab = path === activeFilePathRef.current;
+      // The text being replaced, as the store held it: the render may not
+      // have caught up (the tab's ref and snapshot lag a load that just
+      // landed), and a stale baseline would make old replies look new.
+      const priorContent = prior;
       // An open menu holds a selection captured in the text being replaced, so
       // it would act on words that may have moved or gone (#87). A tab switch
       // closes it for the same reason.
       if (isActiveTab && content !== priorContent) closeViewerMenu();
-      const priorLoaded = snapshot ? !snapshot.isLoading : priorContent.length > 0;
+      // Every tab the store installs into has loaded once (a first load
+      // starts its record), so a reload's spinner is no reason to treat the
+      // text on screen as unknown: arriving replies are still found against it.
+      const priorLoaded = !snapshot.isLoading || snapshot.lastSaved != null;
 
       // Detect comment changes before updating so we can show toast/diff hints.
       let cleanContentChanged = false;
@@ -4265,82 +4694,217 @@ export default function App() {
         arrivingReplyIds,
       });
 
-      // Update content directly via updateTab (NOT setRawMarkdown which marks
-      // dirty:true). External changes already match disk, so dirty must be false.
-      // Also synchronously update rawMarkdownRef so back-to-back user edits
-      // (e.g. add-comment right after SSE) read the latest content, not stale state.
+      // Into the editor now, not on the next render: a keystroke landing in
+      // between would be typed into the old text. Typing still waiting to
+      // reach the tab is older than this text (it is already on disk, or the
+      // store would have held this change), so it is dropped.
       if (isActiveTab) {
+        discardPendingEditorSave();
         rawMarkdownRef.current = nextContent;
+        if (editMode) liveEditorRef.current?.syncText(nextContent);
       }
       updateTab(path, {
         rawMarkdown: nextContent,
         ...(mtime != null ? { mtime } : {}),
         dirty: false,
+        error: null,
+        lastSaved: snapshot.lastSaved ?? new Date(),
       });
 
       // Persist the corrected timestamps back to disk so reloads see the right
       // values.
-      if (nextContent !== content) {
-        scheduleBackfillWrite(path, nextContent, mtime);
-      }
+      if (nextContent !== content) scheduleBackfillWrite(path, nextContent);
 
       // Flag the diff button when content changed and a snapshot exists
-      if (cleanContentChanged && currentSnapshotRef.current != null) {
+      if (isActiveTab && cleanContentChanged && currentSnapshotRef.current != null) {
         setDiffPending(true);
       }
     },
     [
-      activeFilePath,
       applyExternalContent,
       closeViewerMenu,
+      discardPendingEditorSave,
+      editMode,
       getTabSnapshot,
-      reportAgentFileChange,
       scheduleBackfillWrite,
       setDiffEnabled,
       showToast,
       updateTab,
     ],
   );
+  diskInstallRef.current = installFromDisk;
+  // A change on disk held beside the reader's edits: the tab keeps them, the
+  // notice offers both. An agent's reply in it still notifies (#244).
+  //
+  // When all the reader changed is comment work, nothing of theirs has to go
+  // over the newer version, and offering to (Keep my edits) would write an
+  // older copy of the prose over someone else's: the new version is taken in
+  // at once instead, a new comment comes back as its draft, and a toast says
+  // what else to make again.
+  diskHoldRef.current = (path, version) => {
+    const snapshot = getTabSnapshot(path);
+    if (!snapshot || snapshot.isLoading || isGone(version)) return;
+    reportAgentFileChange(path, fileSync.textOf(path) ?? snapshot.rawMarkdown, version.content);
+    if (heldCommentWork(path)) queueMicrotask(() => void yieldCommentsToDiskRef.current(path));
+  };
+  const yieldingRef = useRef(new Set<string>());
+  const heldCommentWorkRef = useRef<(path: string) => object | null>(() => null);
+  const yieldCommentsToDiskRef = useRef<(path: string) => Promise<void>>(async () => {});
+  yieldCommentsToDiskRef.current = async (path) => {
+    if (yieldingRef.current.has(path)) return;
+    yieldingRef.current.add(path);
+    try {
+      // A newer version can come in while one is being taken: it is held in
+      // its place, and taken the same way while the change is still comments.
+      for (let tries = 0; tries < 3; tries++) {
+        const work = heldCommentWork(path);
+        if (!work) return;
+        const found = commentLoss(work.base, work.local, work.disk);
+        // Only a comment posted from the comment box has a draft that outlives
+        // its refused save; one put back by an undo, say, has none.
+        const drafted = new Set(draftStore.draftsFor(path).map((d) => d.commentId));
+        const newIds = found.newIds.filter((id) => drafted.has(id));
+        const loss = {
+          newIds,
+          otherChanges: found.otherChanges + found.newIds.length - newIds.length,
+        };
+        // Only the active file's yield touches the one pending re-anchor: a
+        // background tab's must not clear the active tab's while it waits.
+        if (path === activeFilePathRef.current) {
+          reanchorRef.current =
+            loss.newIds.length > 0
+              ? {
+                  path,
+                  oldPage: readActivePageText(),
+                  oldDocHash: draftDocHashRef.current,
+                  ids: new Set(loss.newIds),
+                }
+              : null;
+        }
+        const result = await takeDisk(path, work.key);
+        if (result === 'installed') {
+          const name = path === activeFilePathRef.current ? undefined : path.split(/[\\/]/).pop();
+          showToast(commentYieldMessage(loss, name), 'info');
+          return;
+        }
+        if (reanchorRef.current?.path === path) reanchorRef.current = null;
+        if (result === 'read-failed' || result === 'save-failed') {
+          showToast("Couldn't read the file on disk. Use the file on disk to try again.", 'error');
+          return;
+        }
+        // A newer version or more of the reader's edits came in meanwhile:
+        // taken the same way while all the reader changed is still comments.
+      }
+    } finally {
+      yieldingRef.current.delete(path);
+    }
+  };
+  heldCommentWorkRef.current = heldCommentWork;
+  /** The held version and the reader's text, when all they changed is comment work. */
+  function heldCommentWork(path: string) {
+    const held = fileSync.heldOf(path);
+    if (!held || isGone(held)) return null;
+    const base = fileSync.baseTextOf(path);
+    const local = fileSync.textOf(path);
+    if (base === undefined || local === undefined) return null;
+    if (base !== local && !isCommentOnlyChange(base, local)) return null;
+    return { key: heldKey(held), base, local, disk: held.content };
+  }
+  // Also from here, not only the hold: a hold that came while the tab was
+  // loading, or edits taken back to the base since, leave nothing to keep.
+  const activeHeldKey = activeHeld ? heldKey(activeHeld) : null;
+  const yieldIfCommentWorkRef = useRef(() => {});
+  yieldIfCommentWorkRef.current = () => {
+    const path = activeFilePathRef.current;
+    if (path && heldCommentWork(path)) void yieldCommentsToDiskRef.current(path);
+  };
+  // Keyed on the store's text, not the tab's: typing reaches the store only
+  // when its debounce sends it, and that is when an undo back to the base
+  // leaves nothing to keep.
+  const activeSyncText = activeFilePath ? fileSync.textOf(activeFilePath) : undefined;
+  useEffect(() => {
+    if (activeHeldKey) yieldIfCommentWorkRef.current();
+  }, [activeFilePath, activeHeldKey, activeSyncText]);
 
-  // Keep a stable ref so the visibility-restore effect can call it without
-  // adding it to its dependency array (which would cause reconnect churn).
-  const onExternalChangeRef = useRef(onExternalChange);
-  onExternalChangeRef.current = onExternalChange;
+  // A watcher frame: a version of the file for the store to place.
+  const onWatchedChange = useCallback(
+    (event: WatchedChange) => {
+      const version = versionOf(event);
+      if (version) observeDisk(event.path, version);
+    },
+    [observeDisk],
+  );
+  // A read of the file for the store to place: after a watcher (re)connects,
+  // since a change made before it was listening is never sent, and when the
+  // reader comes back to the window. Ordered by the server's stamps, so a
+  // read answering late never lands over newer text.
+  const readIntoSync = useCallback(
+    (path: string, signal?: AbortSignal) =>
+      readVersion(path, signal).then((version) => {
+        if (version && !signal?.aborted) observeDisk(path, version);
+        return version;
+      }),
+    [observeDisk, readVersion],
+  );
+  // The watcher found the file missing: a sighting of the deletion.
+  const onWatchedGone = useCallback(
+    (event: WatchedGone) => {
+      observeDisk(event.path, { gone: true, seq: event.seq, boot: event.boot });
+    },
+    [observeDisk],
+  );
+  const onWatcherConnected = useCallback(
+    (path: string) => {
+      readIntoSync(path).catch(() => {});
+    },
+    [readIntoSync],
+  );
+
+  // Keep my edits / Use the file on disk act on the version the notice
+  // showed when it was clicked: one replaced since by a newer change does
+  // nothing, and the notice then shows the newer one.
+  const shownHeldKey = activeHeld ? heldKey(activeHeld) : null;
+  const keepEditsOverDisk = useCallback(() => {
+    const path = activeFilePathRef.current;
+    if (!path || !shownHeldKey) return;
+    flushEditorSave();
+    // The notice may predate the typing just sent: edits undone back to the
+    // base, or only comment work left, have no prose to keep, and keeping
+    // them would write an older copy over the version on disk.
+    if (heldCommentWorkRef.current(path)) {
+      void yieldCommentsToDiskRef.current(path);
+      return;
+    }
+    fileSync.keepMine(path, shownHeldKey);
+  }, [fileSync, flushEditorSave, shownHeldKey]);
+
+  const takeDiskOverEdits = useCallback(async () => {
+    const path = activeFilePathRef.current;
+    if (!path || !shownHeldKey) return;
+    if (heldCommentWorkRef.current(path)) {
+      void yieldCommentsToDiskRef.current(path);
+      return;
+    }
+    const result = await takeDisk(path, shownHeldKey);
+    if (result === 'read-failed') {
+      showToast("Couldn't read the file on disk. Your edits are kept.", 'error');
+    }
+  }, [shownHeldKey, showToast, takeDisk]);
+
+  // Reload file from the palette: the reader asked for the disk's text, so
+  // edits not on disk give way to it (typing made while the read is out is
+  // kept, with the read held beside it).
+  const reloadFromDisk = reloadFile;
 
   // With agent notifications on, the watchers stay connected while the window
   // is hidden: that is when the agent's replies need noticing. The connection
   // limit they otherwise close for is a browser's, across its tabs; the
   // desktop app has one window.
-  // Reads the file after the watcher comes back from a dropped connection,
-  // which the server only answers with "connected".
-  // A tab with unsaved edits keeps them: only an agent's reply is noted.
-  // `isCurrent` turns false once the watcher moved on (a tab switch) or a
-  // newer change arrived, so an older read never lands over it.
-  const onWatcherReconnect = useCallback(
-    (path: string, isCurrent: () => boolean) => {
-      // A focus catch-up that answered first has newer text than this read.
-      const seq = externalChangeSeqRef.current.get(path) ?? 0;
-      // After this tab's own writes land, for the reason given at readSettled.
-      readSettled(path)
-        .then((read) => (read?.res.ok ? read.data : null))
-        .then((data) => {
-          if (typeof data?.content !== 'string' || !isCurrent()) return;
-          if ((externalChangeSeqRef.current.get(path) ?? 0) !== seq) return;
-          if (data.content === rawMarkdownRef.current) return;
-          if (getTabSnapshot(path)?.dirty === true) {
-            reportAgentFileChange(path, rawMarkdownRef.current, data.content);
-            return;
-          }
-          onExternalChangeRef.current(data.content, data.mtime, path);
-        })
-        .catch(() => {});
-    },
-    [getTabSnapshot, reportAgentFileChange, readSettled],
-  );
   useFileWatcher({
     filePath: activeFilePath,
-    onExternalChange,
-    onReconnect: onWatcherReconnect,
+    onChange: onWatchedChange,
+    onConnected: onWatcherConnected,
+    onGone: onWatchedGone,
     keepWhileHidden: agentNotificationsOn,
   });
 
@@ -4357,116 +4921,51 @@ export default function App() {
     if (!watchBackgroundTabs) return;
     const paths = backgroundPathsKey ? backgroundPathsKey.split('\0') : [];
     if (paths.length === 0) return;
-
-    // Single multiplexed SSE connection for all background tabs to avoid
-    // exhausting the browser's per-origin HTTP/1.1 connection limit (6).
-    // Also closed when the browser tab is hidden so multiple browser tabs
-    // to the same server don't exhaust the limit.
     const params = paths.map((p) => `path=${encodeURIComponent(p)}`).join('&');
     const es = new EventSource(`/api/watch?${params}`);
-    const applyChange = (content: string, path: string, mtime: number | undefined) => {
-      bumpExternalChangeSeq(path);
-      const snapshot = getTabSnapshot(path);
-      // Skip dirty background tabs. The user has unsaved local edits we'd
-      // otherwise overwrite (in memory AND on disk via the backfill write
-      // below). They should resolve the conflict by switching to the tab and
-      // reloading explicitly. An agent's reply still notifies (#244):
-      // detection only reads.
-      if (snapshot?.dirty === true) {
-        if (!snapshot.isLoading) reportAgentFileChange(path, snapshot.rawMarkdown, content);
-        return;
-      }
-      if (!snapshot) return;
-      // Same sequence the active-tab handler runs (stamp the arriving
-      // replies, mark them unread), minus the toast, since background tabs
-      // aren't visible. The background case is the one that matters most: a
-      // handoff answered on a tab the reader isn't looking at, where the
-      // unread mark is the only thing that survives until they switch to it.
-      const { content: nextContent } = applyExternalContent(
-        path,
-        snapshot.rawMarkdown,
-        content,
-        mtime,
-        { priorLoaded: !snapshot.isLoading },
-      );
-      updateTab(path, {
-        rawMarkdown: nextContent,
-        ...(mtime != null ? { mtime } : {}),
-      });
-      if (nextContent !== content) {
-        scheduleBackfillWrite(path, nextContent, mtime);
-      }
-    };
-    const changesByPath = new Map<string, number>();
     es.addEventListener('change', (e) => {
-      let event: { content: string; path: string; mtime?: number };
+      let event: WatchedChange;
       try {
         event = JSON.parse(e.data);
       } catch {
         return; // a malformed event
       }
       if (typeof event?.content !== 'string' || typeof event.path !== 'string') return;
-      changesByPath.set(event.path, (changesByPath.get(event.path) ?? 0) + 1);
       // Kept apart from the parse, so a failure applying the change is
       // reported instead of passing for a malformed event.
       try {
-        applyChange(event.content, event.path, event.mtime);
+        onWatchedChange(event);
       } catch (err) {
         console.error('[file watcher] applying an external change failed:', err);
       }
     });
-    // A dropped connection reconnects by itself, but the server only says
-    // "connected": a change made in the gap would never arrive. Each path
-    // that comes back after an error is read once.
-    // A read is dropped once a newer change for its path arrived, or the
-    // connection closed, so an older read never lands over newer content.
-    let missed = new Set<string>();
-    let closed = false;
-    es.onerror = () => {
-      missed = new Set(paths);
-    };
+    // Each path is read once the stream is listening, and again after a
+    // dropped connection comes back: the server only says "connected", and a
+    // change made in the gap would never arrive.
     es.addEventListener('connected', (e) => {
       try {
         const { path } = JSON.parse(e.data) as { path?: string };
-        if (!path || !missed.delete(path)) return;
-        const seen = changesByPath.get(path) ?? 0;
-        const seq = externalChangeSeqRef.current.get(path) ?? 0;
-        fetch(`/api/file?path=${encodeURIComponent(path)}`)
-          .then((res) => (res.ok ? res.json() : null))
-          .then((data: { content?: string; mtime?: number } | null) => {
-            if (closed || (changesByPath.get(path) ?? 0) !== seen) return;
-            if ((externalChangeSeqRef.current.get(path) ?? 0) !== seq) return;
-            if (typeof data?.content === 'string') applyChange(data.content, path, data.mtime);
-          })
-          .catch(() => {});
+        if (path) onWatcherConnected(path);
       } catch {
         // ignore malformed events
       }
     });
-
-    return () => {
-      closed = true;
-      es.close();
-    };
-  }, [
-    applyExternalContent,
-    backgroundPathsKey,
-    getTabSnapshot,
-    reportAgentFileChange,
-    watchBackgroundTabs,
-    scheduleBackfillWrite,
-    updateTab,
-  ]);
+    es.addEventListener('error', (e) => {
+      const gone = goneOf(e);
+      if (gone) onWatchedGone(gone);
+    });
+    return () => es.close();
+  }, [backgroundPathsKey, onWatchedChange, onWatchedGone, onWatcherConnected, watchBackgroundTabs]);
 
   /**
-   * Reads the active file and takes in whatever changed on disk, the way a
-   * watcher event would. The watcher can miss a change without anyone
-   * noticing (its connection closed while the page was hidden, or it went
-   * deaf), so the page also checks at the moments the reader comes back to
-   * it: the page becoming visible, and the window gaining focus. The second
-   * matters in the desktop app, where the connection stays open while the
-   * window is hidden and the hand-off flow is "paste into the terminal, come
-   * back". The read also lets the server repair a watcher that lost the file.
+   * Reads the active file and hands it to the store, the way a watcher event
+   * would. The watcher can miss a change without anyone noticing (its
+   * connection closed while the page was hidden, or it went deaf), so the
+   * page also checks at the moments the reader comes back to it: the page
+   * becoming visible, and the window gaining focus. The second matters in the
+   * desktop app, where the connection stays open while the window is hidden
+   * and the hand-off flow is "paste into the terminal, come back". The read
+   * also lets the server repair a watcher that lost the file.
    *
    * One read at a time: a newer one aborts the older, so coming back to a
    * hidden window (visible, then focused) reads once. Returns the controller,
@@ -4483,42 +4982,15 @@ export default function App() {
       catchUpRef.current?.abort();
       const controller = new AbortController();
       catchUpRef.current = controller;
-      // Right after an agent's reply came in, the tab holds it stamped while
-      // the file does not yet: nothing to catch up on, and a read would
-      // put the unstamped text back.
-      if (backfillBusy(path)) return controller;
-      const seq = externalChangeSeqRef.current.get(path) ?? 0;
-      // Read once this tab's own writes to the file have landed (#270): read
-      // while one is out, the old text would come back with the old mtime,
-      // the write's answer would move the mtime forward, and the next comment
-      // would save over the write.
-      readSettled(path, { signal: controller.signal })
-        .then((read) => (read?.res.ok ? read.data : null))
-        .then((data) => {
-          if (controller.signal.aborted || typeof data?.content !== 'string') return;
-          // A change that reached the tab while this read was out is newer
-          // than what the read saw.
-          if ((externalChangeSeqRef.current.get(path) ?? 0) !== seq) return;
-          if (backfillBusy(path)) return;
-          if (data.content === rawMarkdownRef.current) return;
-          // Edits this tab could not save stay until the reader reloads on
-          // purpose: replacing them here would clear the failure a hand-off
-          // checks for. An agent's reply in the file still notifies.
-          if (getTabSnapshot(path)?.dirty === true) {
-            reportAgentFileChange(path, rawMarkdownRef.current, data.content);
-            return;
-          }
-          onExternalChangeRef.current(data.content, data.mtime, path);
-        })
-        .catch((err) => {
-          if (err instanceof DOMException && err.name === 'AbortError') return;
-          // Network error: fall back to a silent reload, unless that would
-          // replace edits the tab could not save.
-          if (reloadOnError && getTabSnapshot(path)?.dirty !== true) reloadFile();
-        });
+      readIntoSync(path, controller.signal).catch((err) => {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        // Network error: fall back to a silent reload, unless that would
+        // replace edits the tab could not save.
+        if (reloadOnError && !fileSync.isDirty(path)) reloadFile();
+      });
       return controller;
     },
-    [readSettled, getTabSnapshot, reportAgentFileChange, reloadFile],
+    [fileSync, readIntoSync, reloadFile],
   );
 
   // When the browser tab becomes visible again, catch up on what changed
@@ -5108,10 +5580,13 @@ export default function App() {
     adoptSelection,
     canPlaceSelection,
     selectionAsMarkdown,
+    resolveLiveSelection,
     setAutoExpandForm,
     triggerEdit,
     triggerReply,
     viewerRef,
+    liveEditorRef,
+    editMode,
     handleExplorerOpenFile,
     openTabInBackground,
     addRecentFile,
@@ -5166,6 +5641,10 @@ export default function App() {
       // hidden modal state active and disabling the fullscreen guard for
       // subsequent shortcuts.
       if (activeModal === 'mermaidFullscreen') return;
+
+      // A key the editor already handled (Cmd+B is bold there, not the
+      // explorer) is not a shortcut for the app as well.
+      if (e.defaultPrevented && target.closest?.('[data-live-editor]')) return;
 
       // Cmd+K : Open command palette (works even in inputs)
       if (mod && e.key === 'k') {
@@ -5243,11 +5722,28 @@ export default function App() {
         return;
       }
 
-      // Cmd+Shift+M : Start commenting on selection
+      // Cmd+Shift+M : Start commenting on selection. In edit mode a selection
+      // sits as a pill until asked for, and with no selection at all the
+      // sentence at the caret is selected first, so asking never needs a drag.
       if (mod && e.shiftKey && e.key.toLowerCase() === 'm') {
         e.preventDefault();
+        if (
+          !commentableSelectionRef.current &&
+          editMode &&
+          liveEditorRef.current?.selectSentence()
+        ) {
+          const info = proseRef.current ? resolveSelection(proseRef.current) : null;
+          if (info) {
+            adoptSelection(info);
+            setAutoExpandForm(true);
+          }
+          return;
+        }
         if (commentableSelectionRef.current && selectionPlaceableRef.current) {
           lockSelection();
+          // Reading, the lock is all: the pill's Comment opens the box. In
+          // edit mode the pill never takes the keyboard, so this opens it.
+          if (editMode) setAutoExpandForm(true);
         }
         return;
       }
@@ -5283,9 +5779,40 @@ export default function App() {
         }
       }
 
+      // Cmd+Shift+E : Toggle edit mode (rendered view, diff off). A modifier
+      // chord, not a plain letter, because the editor is an input: it has to
+      // work from inside the text, where E would just type. Other inputs
+      // (search, a comment box) keep the chord to themselves. When edit mode
+      // isn't available (diff showing, loading, error), fall through instead
+      // of swallowing the key.
+      if (
+        mod &&
+        e.shiftKey &&
+        !e.altKey &&
+        e.key.toLowerCase() === 'e' &&
+        canEdit &&
+        activeModal !== 'commandPalette'
+      ) {
+        const inEditor = Boolean((e.target as HTMLElement | null)?.closest?.('[data-live-editor]'));
+        if (!isInput || inEditor) {
+          e.preventDefault();
+          toggleEditMode();
+          return;
+        }
+      }
+
       // Keys below only work outside inputs and when the command palette is
       // closed. (The Mermaid fullscreen modal already short-circuited above.)
       if (isInput || activeModal === 'commandPalette') return;
+
+      // Escape : Deselect the active comment. Surfaces with their own Escape
+      // (menus, the comment form, search) handle it before this runs, from
+      // inside an input or with the event stopped, so this only fires on a
+      // bare press with nothing else open.
+      if (e.key === 'Escape' && activeCommentId && !viewerCtxMenu.isOpen && !activeModal) {
+        setActiveCommentId(null);
+        return;
+      }
 
       // Cmd+Z : Undo what the last Undo toast offered (a delete, a diff
       // reset), after the toast is gone too. Below the input check,
@@ -5382,6 +5909,8 @@ export default function App() {
     return () => document.removeEventListener('keydown', handler);
   }, [
     lockSelection,
+    adoptSelection,
+    editMode,
     openCommandPalette,
     handleJumpToNext,
     handleJumpToPrev,
@@ -5407,6 +5936,10 @@ export default function App() {
     toggleExplorerPane,
     toggleCommentsSurface,
     toggleFocusMode,
+    toggleEditMode,
+    canEdit,
+    setActiveCommentId,
+    viewerCtxMenu.isOpen,
     focusDeckOpen,
   ]);
 
@@ -5695,6 +6228,17 @@ export default function App() {
         section: 'View',
         onExecute: () => updateKeepLineBreaks(!settings.keepLineBreaks),
       },
+      ...(editAvailable
+        ? [
+            {
+              id: 'toggle-edit-mode',
+              label: editMode ? 'Done editing' : 'Edit document',
+              shortcut: `${modKey}+Shift+E`,
+              section: 'View',
+              onExecute: () => toggleEditMode(),
+            },
+          ]
+        : []),
       {
         id: 'view-raw',
         label: 'Switch to raw markdown',
@@ -5765,6 +6309,9 @@ export default function App() {
     toggleFocusMode,
     toggleExplorerPane,
     toggleCommentsSurface,
+    editMode,
+    editAvailable,
+    toggleEditMode,
     handleTriage,
     settings.enableFocus,
     activeFilePath,
@@ -5784,7 +6331,7 @@ export default function App() {
 
   const fileCommands = useMemo((): Command[] => {
     const cmds: Command[] = [
-      { id: 'reload-file', label: 'Reload file', section: 'File', onExecute: reloadFile },
+      { id: 'reload-file', label: 'Reload file', section: 'File', onExecute: reloadFromDisk },
       {
         id: 'open-file',
         label: 'Open file',
@@ -5820,7 +6367,7 @@ export default function App() {
     }
     return cmds;
   }, [
-    reloadFile,
+    reloadFromDisk,
     openFilePicker,
     handleMarkReviewed,
     diffChunkCount,
@@ -6121,6 +6668,10 @@ export default function App() {
     () => (sentCommentIdsKey ? sentCommentIdsKey.split('\0') : []),
     [sentCommentIdsKey],
   );
+  // LiveEditor takes a Set (its sent-comment compartment reconfigures on
+  // identity change), so build it once per sentCommentIds change rather than
+  // handing the editor a fresh Set every render.
+  const sentCommentIdSet = useMemo(() => new Set(sentCommentIds), [sentCommentIds]);
 
   // Clear optimistic IDs when the review session ends
   useEffect(() => {
@@ -6211,7 +6762,12 @@ export default function App() {
   const explorerDirKnown = startupTargetKnown || startupCapElapsed;
 
   const page = (
-    <div data-app-root className="h-screen flex flex-col bg-frame">
+    <div
+      data-app-root
+      className="h-screen flex flex-col bg-frame"
+      data-edit-mode={editMode || undefined}
+      data-composing={(editMode && selection && !isPending) || undefined}
+    >
       {/* --window-gutter / --window-gutter-top: a desktop shell sets the
           gutter around the panels so it stays the same on screen at every
           zoom, and the top rows center on its window controls. */}
@@ -6530,11 +7086,12 @@ export default function App() {
                   focusTitle={focusDeckOpen ? 'Leave critique' : undefined}
                   tabs={
                     <TabBar
-                      tabs={tabs}
+                      tabs={tabBarTabs}
                       activeFilePath={activeFilePath}
                       commentCounts={tabCommentCounts}
                       resolvedCommentCounts={resolvedCommentCounts}
                       reviewFilePaths={reviewFilePaths}
+                      editPaused={viewMode === 'raw'}
                       onSwitchTab={switchTab}
                       onCloseTab={closeTab}
                       onOpenFile={openFilePicker}
@@ -6543,6 +7100,16 @@ export default function App() {
                     />
                   }
                   viewMode={viewMode}
+                  liveEdit={editMode}
+                  liveEditDisabledReason={
+                    isLoading
+                      ? 'Wait for the document to load'
+                      : error
+                        ? 'The document did not load'
+                        : undefined
+                  }
+                  onLiveEditToggle={editAvailable ? toggleEditMode : undefined}
+                  editSaveState={saveIndicator}
                   onViewModeChange={(mode) => {
                     setViewMode(mode);
                     if (mode === 'raw') {
@@ -6615,6 +7182,17 @@ export default function App() {
                       radius follows the card's (squared when a tab is flush). */}
                   <div className="flex-1 min-h-0 flex flex-col overflow-clip rounded-[inherit]">
                     <PageNotice
+                      editConflict={
+                        !activeHeld
+                          ? null
+                          : isGone(activeHeld)
+                            ? 'gone'
+                            : activeFilePath && heldCommentWork(activeFilePath)
+                              ? 'read'
+                              : 'edit'
+                      }
+                      onKeepEdits={keepEditsOverDisk}
+                      onTakeDisk={takeDiskOverEdits}
                       error={error}
                       errorKind={errorKind}
                       accessRequestShown={showAccessRequest}
@@ -6645,10 +7223,12 @@ export default function App() {
                       diffChunkCount={diffChunkCount}
                       onDiffPrev={() => {
                         if (viewMode === 'raw') rawViewRef.current?.diffPrev();
+                        else if (editMode) liveEditorRef.current?.diffPrev();
                         else renderedDiffRef.current?.prev();
                       }}
                       onDiffNext={() => {
                         if (viewMode === 'raw') rawViewRef.current?.diffNext();
+                        else if (editMode) liveEditorRef.current?.diffNext();
                         else renderedDiffRef.current?.next();
                       }}
                       onMarkReviewed={handleMarkReviewed}
@@ -6820,6 +7400,12 @@ export default function App() {
                                   chain={breadcrumbChain}
                                   containerRef={containerRef}
                                   onJump={handleHeadingNavigate}
+                                  headingSelector={
+                                    editMode
+                                      ? '.cm-md-h1, .cm-md-h2, .cm-md-h3, .cm-md-h4, .cm-md-h5, .cm-md-h6'
+                                      : undefined
+                                  }
+                                  absentMeansScrolled={editMode}
                                   className="absolute top-2 -translate-x-1/2 z-20"
                                   // Centered over the prose column, not the body: the
                                   // page is centered and the column sits PAD_L into it,
@@ -6830,9 +7416,13 @@ export default function App() {
                                   }}
                                 />
                               )}
+                              {/* The scrollbar's room is kept whether it shows or
+                                  not: where scrollbars take up width, a document
+                                  growing past the window (a line typed in edit
+                                  mode) re-centered the page a few pixels left. */}
                               <div
                                 ref={containerRef}
-                                className="h-full overflow-y-auto pt-3 relative"
+                                className="h-full overflow-y-auto [scrollbar-gutter:stable] pt-3 relative"
                               >
                                 <div
                                   ref={pageRef}
@@ -6864,7 +7454,7 @@ export default function App() {
                                     className={`flex flex-col ${pageWidthTransition}`}
                                     style={{ marginLeft: PAD_L, width: geometry.colWidth }}
                                   >
-                                    {diffEnabled && currentSnapshot != null && diffLines ? (
+                                    {renderedDiffVisible && currentSnapshot != null && diffLines ? (
                                       // key on activeFilePath forces a remount when the user
                                       // switches files while the diff overlay is on, so the
                                       // mount-time auto-scroll-to-first-chunk fires for each
@@ -6888,7 +7478,45 @@ export default function App() {
                                         }
                                         onLocalOtherLink={handleLocalOtherLink}
                                         hiddenCommentPrefixes={enabledHiddenCommentPrefixes}
+                                        keepScrollPosition={scrollAnchorRef.current != null}
                                       />
+                                    ) : editMode ? (
+                                      <div className={PROSE_CLASS} data-testid="live-editor-host">
+                                        {/* key on activeFilePath forces a remount when the
+                                            user switches files, so undo history, scroll
+                                            position, and the painted selection all belong
+                                            to the document on screen instead of leaking
+                                            from the previous tab. */}
+                                        <LiveEditor
+                                          key={activeFilePath ?? ''}
+                                          ref={liveEditorRef}
+                                          scrollContainerRef={containerRef}
+                                          initialAnchor={scrollAnchorRef.current}
+                                          takeFocus={focusEditorOnMountRef.current}
+                                          rawMarkdown={rawMarkdown}
+                                          filePath={activeFilePath ?? undefined}
+                                          onChange={handleEditorChange}
+                                          activeCommentId={activeCommentId}
+                                          onHighlightClick={handleHighlightClickWithPopover}
+                                          sentCommentIds={sentCommentIdSet}
+                                          mermaidSvgMap={mermaidSvgMap}
+                                          onHighlightsPainted={handleHighlightsPainted}
+                                          drafts={paintedDrafts}
+                                          onDraftClick={draftSession.resume}
+                                          onDraftsUnpainted={setUnpaintedDraftIds}
+                                          onOpenMermaidFullscreen={handleOpenMermaidFullscreen}
+                                          keepLineBreaks={settings.keepLineBreaks}
+                                          searchQuery={showSearch ? searchQuery : undefined}
+                                          searchActiveIndex={activeSearchIndex}
+                                          onSearchCount={handleSearchCount}
+                                          selectionText={paintedSelection?.text ?? null}
+                                          selectionOffset={paintedSelection?.offset ?? null}
+                                          onBlockMenu={openBlockMenu}
+                                          onContextMenu={handleViewerContextMenu}
+                                          diffLines={diffShowing ? diffLines : null}
+                                          newCleanToRawLine={newCleanToRawLine}
+                                        />
+                                      </div>
                                     ) : (
                                       <>
                                         {/* One element for every document, with or
@@ -7124,7 +7752,7 @@ export default function App() {
                   placeable={selectionPlaceable}
                   hidden={viewerCtxMenu.isOpen}
                   overlayOpen={activeModal !== null || drawerOpen}
-                  onSubmit={(anchor, text, ctxBefore, ctxAfter, hintOffset) => {
+                  onSubmit={(_anchor, text) => {
                     // A selection on markdown that has changed since it was
                     // made: the anchor search would settle for other words,
                     // so it is refused the way an unplaceable one is.
@@ -7141,13 +7769,17 @@ export default function App() {
                     ) {
                       return false;
                     }
-                    // A draft posts through the session, which checks it the
-                    // same way a card's Post does and keeps it until the save
-                    // lands.
-                    if (draftSession.editingId !== null) {
-                      return draftSession.post(draftSession.editingId);
-                    }
-                    return handleAddComment(anchor, text, ctxBefore, ctxAfter, hintOffset);
+                    // Posted through the composer's draft, which the session
+                    // checks the same way a card's Post does and keeps until
+                    // the save lands, so a post the file refuses comes back
+                    // as a draft. Made now when the form has not reported its
+                    // text yet: a quick click can beat the form's effect.
+                    return draftSession.submitComposer(draftFormKey, {
+                      selection: commentSelection,
+                      text,
+                      prefillPristine: false,
+                      failed: false,
+                    });
                   }}
                   onSetAside={handleComposerSetAside}
                   onCancel={() => {
@@ -7165,8 +7797,23 @@ export default function App() {
                   }
                   onLock={lockSelection}
                   onUnlock={handleFormUnlock}
+                  editTools={editMode ? editTools : undefined}
                 />
               )}
+            {blockMenu && editMode && (
+              <BlockPickerFrame rect={blockMenu.rect}>
+                <BlockPickerMenu
+                  current={blockMenu.current}
+                  table={blockMenu.table}
+                  highlighted={menuHighlight}
+                  onPick={(kind) => {
+                    editTools.run(kind);
+                    setBlockMenu(null);
+                    liveEditorRef.current?.focus();
+                  }}
+                />
+              </BlockPickerFrame>
+            )}
           </>
 
           {/* Toast notification (Feature 8) */}

@@ -66,6 +66,12 @@ export function useMarginLayout(
   active: boolean,
   paintTick: number,
   composer: ComposerSlotRequest | null = null,
+  /**
+   * Anchor tops by comment id, for a view that knows its anchor positions
+   * without painted marks (the live editor, whose off-screen lines are never
+   * rendered). Replaces the DOM measurement of comment marks; lefts read 0.
+   */
+  measureAnchors?: () => Map<string, number>,
 ): MarginLayout {
   const [anchorTops, setAnchorTops] = useState<Map<string, number>>(new Map());
   // Where each anchor starts on its line, kept apart from anchorTops so that
@@ -106,7 +112,9 @@ export function useMarginLayout(
     if (!active) return;
     const page = pageRef.current;
     if (!page) return;
-    const positions = measureAnchorPositionsWithin(page);
+    const positions = measureAnchors
+      ? new Map([...measureAnchors()].map(([id, top]) => [id, { top, left: 0 }]))
+      : measureAnchorPositionsWithin(page);
     const next = new Map<string, number>();
     const lefts = new Map<string, number>();
     for (const [id, p] of positions) {
@@ -140,7 +148,7 @@ export function useMarginLayout(
     }
     setAnchorTops((prev) => (sameValues(prev, next) ? prev : next));
     setAnchorLefts((prev) => (sameValues(prev, lefts) ? prev : lefts));
-  }, [active, pageRef, comments, paintTick, remeasureTick, composerKey, startTick]);
+  }, [active, pageRef, comments, paintTick, remeasureTick, composerKey, startTick, measureAnchors]);
 
   // Mermaid stabilization and image loads can shift prose height after the
   // paint signal already fired. Watch the prose column itself and bump a

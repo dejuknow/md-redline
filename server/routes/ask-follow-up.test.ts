@@ -246,6 +246,28 @@ describe('mdr_ask on an existing thread (commentId)', () => {
     ]);
   });
 
+  it('still asks when an agent writes the file while the question is being written', async () => {
+    const s = await sentDeck();
+    const before = (await s.marker(s.discussId))!;
+    // The file changes once, after the question was worked out and before its
+    // write lands: the write is worked out again on the new text, and the
+    // first run's claim on the thread must not refuse the second.
+    let wrote = false;
+    writeHook.before = async (path) => {
+      if (wrote || path !== s.filePath) return;
+      wrote = true;
+      const raw = await readFile(s.filePath, 'utf8');
+      await writeFile(s.filePath, `${raw}\nAn agent added this.\n`, 'utf8');
+    };
+    const res = await s.askOn(s.discussId);
+    expect(res.status).toBe(201);
+    expect(wrote).toBe(true);
+    expect(await readFile(s.filePath, 'utf8')).toContain('An agent added this.');
+    const after = (await s.marker(s.discussId))!;
+    expect(after.replies).toHaveLength(before.replies!.length + 1);
+    expect(s.pendingAsk().questions).toHaveLength(1);
+  });
+
   it('reopens a resolved target so it has a reply field', async () => {
     const s = await sentDeck();
     expect((await s.marker(s.decidedId))!.status).toBe('resolved');

@@ -177,7 +177,7 @@ test.describe('Filter auto-widen', () => {
 
     const openCard = getCard(page, 'Auto-widen open comment');
     await expect(openCard).toBeVisible();
-    await expect(openCard).toHaveClass(/border-primary-border/);
+    await expect(openCard).toHaveClass(/border-comment-border/);
   });
 });
 

@@ -22,6 +22,13 @@ export function useCommentTicks(
   comments: MdComment[],
   enabled: boolean,
   paintTick: number,
+  /**
+   * Edit mode's measurer: CodeMirror paints no mark for an anchor outside
+   * its rendered window, so the editor reports every anchor's top relative
+   * to `pageRef` from its line blocks instead (see App's measureEditorAnchors).
+   */
+  measureAnchors?: () => Map<string, number>,
+  pageRef?: React.RefObject<HTMLElement | null>,
 ): CommentTick[] {
   const [ticks, setTicks] = useState<CommentTick[]>([]);
   const lastHeightRef = useRef<number | null>(null);
@@ -34,7 +41,19 @@ export function useCommentTicks(
     }
     const container = containerRef.current;
     if (!container) return;
-    const anchorTops = measureAnchorTops(container);
+    let anchorTops: Map<string, number>;
+    const page = pageRef?.current;
+    if (measureAnchors && page) {
+      // Page-relative tops become scroll-content-relative, like the DOM measure.
+      const pageOffset =
+        page.getBoundingClientRect().top -
+        container.getBoundingClientRect().top +
+        container.scrollTop;
+      anchorTops = new Map();
+      for (const [id, top] of measureAnchors()) anchorTops.set(id, top + pageOffset);
+    } else {
+      anchorTops = measureAnchorTops(container);
+    }
     const scrollHeight = container.scrollHeight || 1;
     const next: CommentTick[] = [];
     for (const c of comments) {
@@ -70,7 +89,7 @@ export function useCommentTicks(
       }
       return next;
     });
-  }, [containerRef, comments, enabled, paintTick, remeasureTick]);
+  }, [containerRef, comments, enabled, paintTick, remeasureTick, measureAnchors, pageRef]);
 
   // Late reflow (mermaid stabilization, image loads) shifts anchors after the
   // paint signal; watch the prose wrapper's height and retrigger measurement

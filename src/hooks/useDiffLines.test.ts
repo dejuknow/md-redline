@@ -77,6 +77,17 @@ describe('useDiffLines', () => {
     expect(rawLines[rawIdx]).toBe('Body line one.');
   });
 
+  it('maps the lines after a marker inside a paragraph to their own raw rows', () => {
+    const raw =
+      '# Heading\n\nA phrase<!-- @comment{"id":"c1","text":"t","author":"a","timestamp":"2026-01-01T00:00:00.000Z","anchor":"phrase"} --> in a paragraph.\n\nLast line.\n';
+    const { result } = renderHook(() => useDiffLines(raw, raw));
+    const map = result.current.newCleanToRawLine;
+    const rawLines = raw.split('\n');
+    // Clean lines: ['# Heading', '', 'A phrase in a paragraph.', '', 'Last line.', '']
+    expect(rawLines[map[2]]).toContain('A phrase');
+    expect(rawLines[map[4]]).toBe('Last line.');
+  });
+
   it('memoizes — same inputs return the same object reference', () => {
     const { result, rerender } = renderHook(
       ({ raw, snap }: { raw: string; snap: string | null }) => useDiffLines(raw, snap),

@@ -21,6 +21,11 @@ declare global {
     /** Number of draft writes in flight or queued, a flush's superseded ones
      *  included until they settle. Read synchronously by the shell. */
     __mdrDraftsPending?: () => number;
+    /** Set by App: sends every document write waiting out its debounce. The
+     *  desktop shell calls it before quitting, beside __mdrFlushDrafts. */
+    __mdrFlushDocs?: () => void;
+    /** Number of document writes in flight or due. Read synchronously by the shell. */
+    __mdrDocsPending?: () => number;
   }
 }
 

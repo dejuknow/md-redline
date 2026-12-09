@@ -58,6 +58,11 @@
   --color-comment-anchor-bg: var(--theme-comment-anchor-bg);
   --color-comment-anchor-text: var(--theme-comment-anchor-text);
   --color-comment-anchor-border: var(--theme-comment-anchor-border);
+  /* The conversation's own accent for a card that is active or being
+     written in, so red stays the pen's. */
+  --color-comment-border: var(--theme-comment-underline);
+  --color-comment-ring: var(--theme-comment-ring);
+  --color-comment-tint: color-mix(in srgb, var(--theme-comment-underline) 9%, transparent);
 
   /* Status badges */
   --color-status-open-bg: var(--theme-status-open-bg);
@@ -93,11 +98,40 @@ body {
 
 /* Prose size. The typography plugin's spacing is em-based, so scaling the
    root font-size scales the whole column proportionally. */
-[data-prose-size='small'] .prose {
-  font-size: 0.875rem;
+/* One length for the size, which .prose takes as its font-size and the
+   editor reads from inside a heading or a rule line, whose own font-size
+   differs: a blank source line is 1.25 of it, and a heading's padding is
+   the rendered margin minus that line. */
+:root { --mdr-prose: 1rem; }
+[data-prose-size='small'] { --mdr-prose: 0.875rem; }
+[data-prose-size='large'] { --mdr-prose: 1.125rem; }
+.prose {
+  font-size: var(--mdr-prose);
 }
-[data-prose-size='large'] .prose {
-  font-size: 1.125rem;
+
+/* Block spacing, one table for both document surfaces: the margin a
+   top-level block of each kind has in the reading view. The editor builds
+   its collapsed gaps from these (blockMargins in src/editor/richMarkdown.ts)
+   and the reading view's own rules use them (the h2's top, tables, Mermaid).
+   The rest still come from the typography plugin's em values, noted beside
+   each, which these mirror at the prose size; the edit-mode layout-parity
+   e2e fails if the two drift. Declared again where the prose size is set,
+   so they follow it. */
+:root,
+[data-prose-size] {
+  --mdr-space-text: calc(1.25 * var(--mdr-prose)); /* p 1.25em; also a blank source line */
+  --mdr-space-quote: calc(1.6 * var(--mdr-prose)); /* blockquote 1.6em */
+  --mdr-space-code: calc(1.5 * var(--mdr-prose)); /* pre 1.71429em at 0.875em */
+  --mdr-space-hr: calc(3 * var(--mdr-prose)); /* hr 3em */
+  --mdr-space-table: 1.5rem;
+  --mdr-space-mermaid: 1rem;
+  --mdr-space-h1-bottom: 1.3333rem; /* 0.888889em at text-2xl */
+  --mdr-space-h2-top: 2rem;
+  --mdr-space-h2-bottom: 1.25rem; /* 1em at text-xl */
+  --mdr-space-h3-top: 1.8rem; /* 1.6em at text-lg */
+  --mdr-space-h3-bottom: 0.675rem; /* 0.6em at text-lg */
+  --mdr-space-h4-top: calc(1.5 * var(--mdr-prose)); /* 1.5em */
+  --mdr-space-h4-bottom: calc(0.5 * var(--mdr-prose)); /* 0.5em */
 }
 
 /* ========== Light Theme (default) ========== */
@@ -901,7 +935,7 @@ body {
    so a fade only shows on the side that has more content. */
 .prose .table-scroll {
   position: relative;
-  margin-block: 1.5rem;
+  margin-block: var(--mdr-space-table);
 }
 .prose .table-scroll__viewport {
   overflow-x: auto;
@@ -911,6 +945,18 @@ body {
    `G-` over `12`. */
 .prose :where(td, th).table-cell--nowrap {
   white-space: nowrap;
+}
+/* A column's alignment from the table's delimiter row (`:--`, `:-:`, `--:`)
+   comes through as an align attribute, which the typography plugin's
+   text-align: start would otherwise override. */
+.prose :where(td, th)[align='left'] {
+  text-align: left;
+}
+.prose :where(td, th)[align='center'] {
+  text-align: center;
+}
+.prose :where(td, th)[align='right'] {
+  text-align: right;
 }
 /* The wrapper owns the vertical rhythm; drop the table's own margin so it
    isn't doubled up inside the scrollport. */
@@ -1351,7 +1397,7 @@ body {
 /* ========== Mermaid Block Styles ========== */
 .mermaid-block {
   position: relative;
-  margin: 1rem 0;
+  margin: var(--mdr-space-mermaid) 0;
 }
 
 .mermaid-block .mermaid-svg {
@@ -1375,7 +1421,8 @@ body {
   overflow: visible;
 }
 
-.mermaid-block-expand {
+.mermaid-block-expand,
+.mermaid-block-edit {
   position: absolute;
   top: 6px;
   right: 6px;
@@ -1395,15 +1442,26 @@ body {
   z-index: 1;
 }
 
-.mermaid-block-expand svg {
+/* Edit mode only: opens the diagram's source, beside the expand button. */
+.mermaid-block-edit { right: 40px; }
+
+.mermaid-block-expand svg,
+.mermaid-block-edit svg {
   width: 100%;
   height: 100%;
 }
 
-.mermaid-block:hover .mermaid-block-expand,
-.mermaid-block-expand:focus-visible { opacity: 1; }
+.mermaid-block:hover :is(.mermaid-block-expand, .mermaid-block-edit),
+.mermaid-block:has(:focus-visible) :is(.mermaid-block-expand, .mermaid-block-edit) { opacity: 1; }
 
-.mermaid-block-expand:hover {
+/* No hover on a touch screen, so the buttons stay in sight there. */
+@media (hover: none) {
+  .mermaid-block-expand,
+  .mermaid-block-edit { opacity: 1; }
+}
+
+.mermaid-block-expand:hover,
+.mermaid-block-edit:hover {
   background: var(--theme-bg-inset, #edeae2);
   color: var(--theme-text, #24211c);
 }
@@ -1741,6 +1799,442 @@ body {
   border-left-color: var(--theme-border);
   background: var(--theme-bg-inset);
   color: var(--theme-text-muted);
+}
+
+/* ========== Live editor ========== */
+/* The whole document as one CodeMirror buffer drawn as prose. Lives inside a
+   `.prose` wrapper so type, color and the --tw-prose-* tokens carry over. */
+.mdr-live-editor .cm-editor {
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+.mdr-live-editor .cm-scroller {
+  font-family: inherit;
+  line-height: 1.625;
+  overflow: visible;
+}
+/* CodeMirror wraps with break-spaces and overflow-wrap: anywhere, which keeps
+   a trailing space on the line and wraps a word earlier than the rendered
+   prose. Match the prose so the same words land on the same lines. */
+.mdr-live-editor .cm-content.cm-lineWrapping { white-space: pre-wrap; overflow-wrap: normal; word-break: normal; }
+.mdr-live-editor .cm-content {
+  padding: 0;
+  caret-color: var(--theme-accent);
+}
+.mdr-live-editor .cm-line {
+  padding: 0;
+  /* The rendered view's body weight, which dark themes drop to 350 (see the
+     .prose rule). Left at 400, every line set about 1% wider than in Read.
+     Headings, quotes and code set their own weights below. */
+  font-weight: var(--theme-prose-body-weight, 400);
+}
+.mdr-live-editor .cm-cursor {
+  border-left-color: var(--theme-accent);
+  border-left-width: 2px;
+}
+.mdr-live-editor .cm-selectionBackground,
+.mdr-live-editor .cm-editor.cm-focused .cm-selectionBackground {
+  background: color-mix(in srgb, var(--theme-accent) 22%, transparent) !important;
+}
+/* Headings match the rendered view's overrides (text-2xl / xl / lg), not the
+   typography plugin's defaults. */
+/* Padding, not margin: CodeMirror maps clicks through line-block heights, which exclude margins. */
+/* Spacing targets the rendered view's rhythm. The blank source line between
+   blocks already contributes one line (1.25em of body), so a heading's own
+   padding is the rendered margin minus that line. */
+/* The h1's line height is text-2xl's own unitless ratio, as in the rendered
+   view: 1.3333... of 24px is 31.99999px, which WebKit rounds down to 31 and
+   Chromium up to 32. A length (2rem) was a pixel taller than the rendered
+   view in WebKit. Its margin hashes take a length instead (below). The h2
+   and h3 take text-xl's and text-lg's ratios for the same reason: at 110%
+   page zoom in Chrome, 1.75rem rounds to a layout unit more than the ratio
+   does, and the lines below drift until one lands a pixel lower. */
+.mdr-live-editor .cm-md-h1 { font-size: 1.5rem; font-weight: 700; line-height: calc(2 / 1.5); padding-top: 0; padding-bottom: 0; letter-spacing: -0.025em; }
+.mdr-live-editor .cm-md-h2 { font-size: 1.25rem; font-weight: 600; line-height: calc(1.75 / 1.25); padding-top: calc(var(--mdr-space-h2-top) - var(--mdr-space-text)); padding-bottom: 0; letter-spacing: -0.025em; }
+.mdr-live-editor .cm-md-h3 { font-size: 1.125rem; font-weight: 500; line-height: calc(1.75 / 1.125); padding-top: calc(var(--mdr-space-h3-top) - var(--mdr-space-text)); padding-bottom: 0; letter-spacing: -0.025em; }
+/* line-height as a length, not the scroller's unitless 1.625, on purpose:
+   the margin mark inherits it. A unitless value would re-resolve against the
+   mark's smaller font and float the hashes above the text (h1 to h3 already
+   carry lengths). 1.625em is the same height the line had. */
+.mdr-live-editor .cm-md-h4,
+.mdr-live-editor .cm-md-h5,
+/* Rendered headings are all tracking-tight (prose-headings:tracking-tight). */
+.mdr-live-editor .cm-md-h6 { font-weight: 600; padding-top: 0.25em; line-height: 1.625em; letter-spacing: -0.025em; }
+/* The rendered h4 has the typography plugin's 1.5 line height. */
+.mdr-live-editor .cm-md-h4 { line-height: 1.5em; }
+/* Revealed syntax on the active line is drawn quiet. */
+.mdr-live-editor .cm-activeLine { background: transparent; }
+.mdr-live-editor .cm-md-strong { font-weight: var(--theme-prose-bold-weight, 600); color: var(--tw-prose-bold); }
+.mdr-live-editor .cm-md-em { font-style: italic; }
+.mdr-live-editor .cm-md-strike { text-decoration: line-through; }
+.mdr-live-editor .cm-md-inline-code {
+  font-family: var(--font-mono);
+  font-weight: 400;
+  font-size: 0.875rem;
+  background: var(--theme-bg-inset);
+  border-radius: 0.25rem;
+  padding: 0.125rem 0.25rem;
+}
+.mdr-live-editor .cm-md-link {
+  font-weight: 500;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--theme-accent) 45%, transparent);
+  text-underline-offset: 2px;
+}
+/* Spacing that depends on a line's neighbours (first and last quote line,
+   the blank line after a heading, list edges) comes from context classes
+   richMarkdown.ts computes from the document, never from sibling selectors:
+   CodeMirror starts the rendered range at an arbitrary line, so the line
+   before it is often not in the DOM at all. */
+/* The rendered blockquote carries 1.6em margins; the blank source line on
+   either side covers 1.25em, so the quote's first and last lines add the rest. */
+.mdr-live-editor .cm-md-quote-first { padding-top: 0.35em; }
+.mdr-live-editor .cm-md-quote-last { padding-bottom: 0.35em; }
+.mdr-live-editor .cm-md-quote::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 0.25rem;
+  background: var(--tw-prose-quote-borders);
+}
+.mdr-live-editor .cm-md-quote-first::before { top: 0.35em; }
+.mdr-live-editor .cm-md-quote-last::before { bottom: 0.35em; }
+/* The typography plugin wraps a quote in curly quotes. They sit on the text
+   spans richMarkdown.ts marks, not the lines, so the glyph kerns with the
+   text like the rendered p::before does. */
+.mdr-live-editor .cm-md-quote-open::before { content: open-quote; }
+.mdr-live-editor .cm-md-quote-close::after { content: close-quote; }
+/* The rendered blockquote's border spans its paragraph's line boxes only
+   (the paragraph margins collapse through the blockquote), so the rule is a
+   pseudo-element inset by the first and last lines' padding rather than a
+   border, which would also run across that padding. */
+.mdr-live-editor .cm-md-quote {
+  position: relative;
+  padding-left: calc(1em + 0.25rem);
+  /* A length, for the margin chevron to inherit (see the h4 rule). */
+  line-height: 1.625em;
+  font-style: italic;
+  font-weight: 500;
+  color: var(--tw-prose-quotes);
+}
+/* Wrapped list items hang under their text, not under the bullet. */
+.mdr-live-editor .cm-md-li { padding: 0.5em 0 0 2em; text-indent: -2em; }
+.mdr-live-editor .cm-md-bullet {
+  display: inline-block;
+  width: 2em;
+  color: var(--tw-prose-bullets);
+  text-align: left;
+  vertical-align: baseline;
+}
+/* On the caret's line the source markers show beside the text, never in it,
+   so a line keeps its place while it is being edited: the bullet gutter shows
+   the source character, a heading's hashes and a quote's chevron sit in the
+   margin. They are the document's own text (editable, and the caret walks
+   into them), only drawn out of the line's flow. Lines are positioned so the
+   margin marks can hang off them. */
+.mdr-live-editor .cm-line { position: relative; }
+/* The dash is smaller than the text, so the gutter is sized in its own em:
+   2.5em at 0.8em is the line's 2em. */
+.mdr-live-editor .cm-md-bullet-source {
+  width: 2.5em;
+  padding-left: 0.625em;
+  font-family: var(--font-mono);
+  font-size: 0.8em;
+  font-weight: 600;
+  color: var(--theme-text-secondary, var(--theme-text-muted));
+  transition: color 120ms;
+}
+.mdr-live-editor .cm-md-bullet.cm-md-bullet-source::before { content: none; display: none; }
+.mdr-live-editor .cm-md-mark-margin {
+  position: absolute;
+  font-family: var(--font-mono);
+  font-size: 0.75em;
+  font-weight: 600;
+  line-height: inherit;
+  color: var(--theme-text-secondary, var(--theme-text-muted));
+  white-space: nowrap;
+  transition: color 120ms;
+}
+.mdr-live-editor .cm-md-h1 .cm-md-mark-margin { line-height: 2rem; }
+.mdr-live-editor .cm-md-mark-margin:hover,
+.mdr-live-editor .cm-md-bullet-source:hover { color: var(--theme-accent); }
+/* The hashes must fit inside the sheet's own padding (3rem): the sheet clips
+   to its rounded corners and, flush against a panel, so does the scroller.
+   Five hashes fit at full size; six are set tighter. The run stays on one
+   line at the line's own line-height, which is what keeps it on the text's
+   baseline: a different line-height or a wrapped box floats it. */
+.mdr-live-editor .cm-md-mark-heading { right: calc(100% + 0.5em); }
+.mdr-live-editor .cm-md-mark-n5 { letter-spacing: -0.05em; }
+.mdr-live-editor .cm-md-mark-n6 { letter-spacing: -0.14em; }
+.mdr-live-editor .cm-md-mark-quote { left: 0.45em; }
+/* A real list marker rather than a drawn circle, and an outside one, as the
+   rendered li's: the browser then places and paints it the same way, with
+   the same rounding at every page zoom. The rendered marker hangs off the
+   li's border edge, 0.375em (its padding) left of the text, so the
+   pseudo-element starts there. An inside marker nudged by a measured margin
+   matched at 100% only, and fell up to 3 device pixels left at 150%. */
+.mdr-live-editor .cm-md-bullet::before {
+  content: '';
+  display: list-item;
+  list-style: disc outside;
+  margin-left: 1.625em;
+}
+/* The rendered view's task checkbox is a disabled native input on the
+   baseline with no margin (the source's own space follows it); same here. */
+.mdr-live-editor .cm-md-checkbox {
+  margin: 0;
+  vertical-align: baseline;
+  /* A disabled input swallows mouse events; the wrapper toggles on click. */
+  pointer-events: none;
+}
+.mdr-live-editor .cm-md-checkbox-wrap { cursor: pointer; }
+.mdr-live-editor .cm-md-indent { display: inline-block; text-indent: 0; }
+/* The rendered rule carries 3em margins; the blank source lines on each side
+   cover 1.25em, and the rule's own line pads the rest. */
+.mdr-live-editor .cm-md-hr {
+  border-top: 1px solid var(--tw-prose-hr);
+  padding: 0;
+}
+.mdr-live-editor .cm-line:has(> .cm-md-hr) { padding: calc(1.75 * var(--mdr-prose)) 0; line-height: 0; font-size: 0; }
+/* Right after an h2, h3 or h4 the rendered rule takes no top margin. */
+.mdr-live-editor .cm-line.cm-md-hr-flush:has(> .cm-md-hr) { padding-top: 0; }
+.mdr-live-editor .cm-line:has(> .cm-md-hr) .cm-md-hr { font-size: 1rem; }
+/* Fenced code keeps its source; the lines share one inset slab. */
+.mdr-live-editor .cm-md-code {
+  font-family: var(--font-mono);
+  font-weight: 400;
+  font-size: 0.875em;
+  /* The typography plugin's exact ratio: it lands on a whole 27px at the
+     prose size, where 1.714 falls a hair short and Chrome floors the
+     half-leading, dropping the text a pixel. */
+  line-height: 1.7142857;
+  color: var(--theme-code-text, var(--theme-text));
+  padding: 0 1.143em;
+}
+/* The slab is a pseudo-element behind the line, not the line's own
+   background: CodeMirror paints the selection on a layer at z-index -2
+   under the content, so a background on the line would hide a selection
+   inside the block. The scroller is a stacking context (z-index 0), so -3
+   lands under the selection layer and above the sheet. inset: 0 covers the
+   padding box, the same box background-clip: padding-box gave. */
+.mdr-live-editor .cm-md-code::before,
+.mdr-live-editor .cm-md-source::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -3;
+  background: var(--theme-bg-inset);
+  border-radius: inherit;
+}
+/* The code element inside the rendered pre is text-sm; the line above keeps
+   the pre's 0.875em strut so the line boxes still match. */
+.mdr-live-editor .cm-md-code-text { font-size: 0.875rem; line-height: 1.25rem; }
+.mdr-live-editor .cm-md-fence { color: var(--theme-text-muted); }
+.mdr-live-editor .cm-md-fence-open { border-radius: 0.375rem 0.375rem 0 0; }
+.mdr-live-editor .cm-md-fence-close { border-radius: 0 0 0.375rem 0.375rem; }
+/* Off-cursor, a fence line is only the slab's vertical padding (the rendered
+   pre has 0.857em of its 0.875em text), plus a transparent border standing in
+   for the pre's 1.714em margin beyond the blank source line's 1.25em. */
+.mdr-live-editor .cm-md-fence-hidden { font-size: 0; line-height: 0; height: var(--mdr-prose); overflow: hidden; }
+.mdr-live-editor .cm-md-fence-hidden.cm-md-fence-open { border-top: calc(0.25 * var(--mdr-prose)) solid transparent; }
+.mdr-live-editor .cm-md-fence-hidden.cm-md-fence-close { border-bottom: calc(0.25 * var(--mdr-prose)) solid transparent; }
+.mdr-live-editor .cm-md-source {
+  font-family: var(--font-mono);
+  font-size: 0.875em;
+  padding: 0 0.75em;
+}
+/* Blocks drawn through the app's markdown pipeline (tables, images, mermaid).
+   white-space: normal because cm-content is pre-wrap; pipeline HTML carries
+   newlines that must collapse. */
+.mdr-live-editor .cm-md-block { cursor: text; padding: 0; white-space: normal; }
+/* Widgets carry no vertical padding of their own (a fractional pad puts a
+   table on a half pixel): the blank lines on either side are the rendered
+   table's and the mermaid panel's margins (--mdr-space-*), collapsed with their
+   neighbours' (blankGap in richMarkdown.ts). */
+.mdr-live-editor .cm-md-block-table { padding: 0; position: relative; }
+/* The table cell being edited in place: its markdown in a plain field. */
+.mdr-live-editor .cm-md-block-table [data-cell-editing] {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--color-primary-border);
+  white-space: pre-wrap;
+}
+.mdr-live-editor .cm-md-block-mermaid { padding: 0; }
+/* The diff overlay while editing (diffOverlay.ts). A changed line keeps its
+   place and gets a bar and tint behind it; the tint is a pseudo-element at
+   z-index -3 (under CodeMirror's selection layer, like the code slab) so a
+   selection stays visible on it. A line that replaced one takes a colour
+   between the two. Removed lines with nothing in their place are a block
+   widget styled by the reading view's own rendered-diff-removed rule. */
+.mdr-live-editor .cm-diff-added::after,
+.mdr-live-editor .cm-diff-modified::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -0.75rem;
+  right: -0.75rem;
+  z-index: -3;
+  border-left: 3px solid var(--color-diff-added-text);
+  background: var(--color-diff-added-bg);
+  pointer-events: none;
+}
+.mdr-live-editor .cm-diff-modified::after {
+  border-left-color: color-mix(in srgb, var(--color-diff-added-text) 40%, var(--color-diff-removed-text));
+  background: color-mix(in srgb, var(--color-diff-added-bg) 50%, var(--color-diff-removed-bg));
+}
+.mdr-live-editor .cm-diff-removed {
+  white-space: normal;
+  cursor: default;
+  user-select: none;
+}
+.mdr-live-editor .cm-md-block-mermaid.mermaid-block { margin: 0; }
+.mdr-live-editor .cm-md-block-mermaid svg { max-width: 100%; height: auto; }
+/* A line that is nothing but a hidden comment marker takes no room. */
+.mdr-live-editor .cm-line.cm-md-marker-line { line-height: 0; height: 0; padding: 0; overflow: hidden; }
+/* Ordered-list numbers hang in the bullet gutter, right-aligned like the
+   rendered counter. */
+/* Laid out as the rendered ::marker is: tabular figures (the UA's marker
+   style; with Inter the tabular 1 is a different, wider glyph), then the
+   marker's own trailing space, drawn here so it is the prose font's space
+   whatever that font is, then the li's 0.375em padding. */
+.mdr-live-editor .cm-md-num { display: inline-block; width: 2em; padding-right: 0.375em; box-sizing: border-box; text-align: right; text-indent: 0; vertical-align: baseline; color: var(--tw-prose-counters); font-variant-numeric: tabular-nums; white-space: pre; }
+.mdr-live-editor .cm-md-num::after { content: ' '; }
+.mdr-live-editor .cm-md-block > :first-child { margin-top: 0; }
+.mdr-live-editor .cm-md-block > :last-child { margin-bottom: 0; }
+/* A table's row grip comes after the table in its block, so the table is
+   the last thing drawn there, not the last child. */
+.mdr-live-editor .cm-md-block > :has(+ [data-table-handle]:last-child) { margin-bottom: 0; }
+/* Code tokens inside fences stay plain so the slab reads like the rendered
+   pre (issue #40 tracks highlighting there); the classes remain for a theme
+   to colour later. */
+.mdr-live-editor .cm-tok-comment { color: var(--theme-text-muted); font-style: italic; }
+/* Comment anchors reuse the rendered view's highlight look. */
+.mdr-live-editor .cm-comment-anchor {
+  background-color: var(--theme-comment-bg);
+  text-decoration: underline 3px var(--theme-comment-underline);
+  text-underline-offset: 2px;
+  border-radius: 3px;
+  cursor: pointer;
+}
+/* Same amber ring as the rendered view's active anchor: red is the pen and
+   belongs to the document's own caret and selection, amber to the comment. */
+.mdr-live-editor .cm-comment-anchor.comment-highlight-active {
+  outline: 1px solid var(--theme-comment-ring);
+}
+/* Comment surfaces focus in the comment ink, not the pen's red, so it is
+   always clear whether the keys are changing the document or a comment. */
+[data-comment-form] textarea:focus,
+[data-comments-rail] textarea:focus,
+[data-comments-rail] input:focus,
+[data-comment-popover] textarea:focus {
+  --tw-ring-color: var(--theme-comment-underline-active);
+}
+/* The card's "Edit" reads two ways while the document itself is editable;
+   the suffix appears only then. */
+.edit-comment-suffix { display: none; }
+[data-edit-mode] .edit-comment-suffix { display: inline; }
+/* The line handle: a small grip in the sheet's left padding, at the same x
+   on every line, shown for the line under the pointer. It opens the block
+   picker for that line. Painted on the sheet's colour, so on a heading it
+   covers the start of the hash run only while that line is pointed at. */
+.mdr-live-editor { position: relative; }
+.mdr-line-handle {
+  position: absolute;
+  left: -2.85rem;
+  width: 12px;
+  height: 18px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background-color: var(--theme-bg);
+  background-image: radial-gradient(circle, currentColor 1.1px, transparent 1.4px);
+  background-size: 6px 6px;
+  background-position: 0 0;
+  color: var(--theme-text-muted);
+  opacity: 0.7;
+  cursor: pointer;
+  transition: opacity 120ms, color 120ms, background-color 120ms;
+}
+.mdr-line-handle:hover {
+  opacity: 1;
+  color: var(--theme-accent);
+  background-color: color-mix(in srgb, var(--theme-accent) 12%, var(--theme-bg));
+}
+.mdr-line-handle[hidden] { display: none; }
+/* While a comment is being composed on a selection in the editor, the
+   conversation owns the keyboard: the selection reads in the comment ink,
+   not the pen's red, so one surface at a time looks like where typing goes. */
+[data-composing] .mdr-live-editor mark.selection-highlight {
+  background-color: color-mix(in srgb, var(--theme-comment-underline) 22%, transparent);
+}
+/* The typography plugin gives every img a 2em margin; CodeMirror's zero-width
+   widget buffers are imgs, so they inflated each decorated line. */
+.mdr-live-editor img.cm-widgetBuffer { margin: 0; display: inline; vertical-align: top; height: 0; }
+/* An empty source line between blocks is a paragraph gap, not a full line
+   of text. (Blank lines inside a fence or a quote keep their block's own
+   line height; richMarkdown.ts only tags the ones between blocks.) */
+.mdr-live-editor .cm-md-blank { --mdr-gap: var(--mdr-space-text); line-height: var(--mdr-gap); height: var(--mdr-gap); }
+/* The height repeats the line height because WebKit rounds an empty line's
+   box down to a whole pixel: a 10.8px gap came out 10px, and the page drifted
+   a little further from the rendered view at every heading. */
+/* A blank line between two blocks is the rendered gap between them: the
+   larger of the two margins (they collapse), less what the blocks' own edge
+   lines already draw (a heading's top padding, a quote's 0.35em, a hidden
+   fence's border, a rule's padding). richMarkdown.ts computes it per line
+   (blankGap) and sets --mdr-gap inline; the default above is a paragraph
+   gap, for a blank line next to frontmatter, raw HTML or another blank. */
+/* The typography plugin's `h2 + *`, `h3 + *` and `h4 + *` rule: a heading
+   (h3 and smaller) right after one of those takes no top margin. */
+.mdr-live-editor .cm-md-h-flush { padding-top: 0; }
+/* List items keep the plugin's 1.75 line height and 0.5em between items,
+   all of it above the item (the rendered items' margins collapse into one
+   0.5em): split into two halves, each rounds on its own at page zooms like
+   110%, and every item came out a layout unit short. The first item drops
+   it, so the list's gap to its neighbours stays one blank line. */
+.mdr-live-editor .cm-md-li { line-height: 1.75; }
+.mdr-live-editor .cm-md-li-first { padding-top: 0; }
+/* A list right after a paragraph line with no blank line between: the gap
+   the blank line would have drawn (the rendered paragraph's margin). */
+.mdr-live-editor .cm-md-li-first.cm-md-li-after-text { padding-top: var(--mdr-gap, var(--mdr-space-text)); }
+.mdr-live-editor .cm-md-li-last { padding-bottom: 0; }
+/* A nested list carries 0.75em margins inside its parent item: above its
+   first item, and above the parent-level item after it. */
+.mdr-live-editor .cm-md-li-nest-in,
+.mdr-live-editor .cm-md-li-after-nest { padding-top: 0.75em; }
+.mdr-live-editor .cm-md-li .cm-md-bullet { text-indent: 0; }
+/* A list item's own text on a line after its first (a Shift+Enter break)
+   sits under the item's text: the item's 2em plus 2em per nesting level. */
+.mdr-live-editor .cm-md-li-cont { padding-left: 2em; line-height: 1.75; }
+.mdr-live-editor .cm-md-li-cont.cm-md-indent-1 { padding-left: 4em; }
+.mdr-live-editor .cm-md-li-cont.cm-md-indent-2 { padding-left: 6em; }
+.mdr-live-editor .cm-md-li-cont.cm-md-indent-3 { padding-left: 8em; }
+.mdr-live-editor .cm-md-li-cont.cm-md-indent-4 { padding-left: 10em; }
+.mdr-live-editor .cm-md-li-cont.cm-md-indent-5 { padding-left: 12em; }
+.mdr-live-editor .cm-md-li-cont.cm-md-indent-6 { padding-left: 14em; }
+/* A heading as a list item's text: the list's indent and marker stay in
+   prose ems, the line keeps the heading's own line height. */
+.mdr-live-editor .cm-line.cm-md-li:is(.cm-md-h1, .cm-md-h2, .cm-md-h3, .cm-md-h4, .cm-md-h5, .cm-md-h6) {
+  padding-left: calc(2 * var(--mdr-prose));
+  text-indent: calc(-2 * var(--mdr-prose));
+}
+.mdr-live-editor .cm-md-li:is(.cm-md-h1, .cm-md-h2, .cm-md-h3, .cm-md-h4, .cm-md-h5, .cm-md-h6) .cm-md-bullet {
+  font-size: var(--mdr-prose);
+  letter-spacing: normal;
+}
+.mdr-live-editor .cm-line.cm-md-li.cm-md-h1 { line-height: calc(2 / 1.5); }
+.mdr-live-editor .cm-line.cm-md-li.cm-md-h2 { line-height: calc(1.75 / 1.25); }
+.mdr-live-editor .cm-line.cm-md-li.cm-md-h3 { line-height: calc(1.75 / 1.125); }
+.mdr-live-editor .cm-line.cm-md-li.cm-md-h4 { line-height: 1.5em; }
+.mdr-live-editor .cm-md-frontmatter {
+  font-family: var(--font-mono);
+  font-size: 0.8125em;
+  color: var(--theme-text-muted);
+  background: var(--theme-bg-inset);
+  padding: 0 0.75em;
 }
 
 /* Focus: blocks outside the current decision's section step back. No

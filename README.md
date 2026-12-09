@@ -81,7 +81,7 @@ Agents see it with a plain file read, it travels with the file, and GitHub and V
 ## Features
 
 - Inline comments anchored to rendered text, with threaded replies and optional `open` / `resolved` states
-- Rendered, raw, and diff views
+- Rendered, raw, and diff views, plus an edit mode for changing the document in place (beta: turn on **Edit mode (beta)** in Settings, then `Cmd+Shift+E`)
 - Live reload when an agent edits the file
 - Multi-tab, file explorer, find, table of contents, and command palette (`Cmd+K`)
 - Mermaid diagrams and frontmatter are commentable

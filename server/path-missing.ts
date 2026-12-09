@@ -5,8 +5,10 @@
  * there (see resolveAndValidate in index.ts).
  */
 export class PathMissingError extends Error {
+  readonly path: string;
   constructor(path: string) {
     super(`Not found: ${path}`);
+    this.path = path;
     this.name = 'PathMissingError';
   }
 }

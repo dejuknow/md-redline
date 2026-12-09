@@ -916,9 +916,9 @@ fn reopen_closed_tab(app: &AppHandle) {
 }
 
 /// Set once the first exit request has been held back to let the page save its
-/// comment drafts; a second request exits at once.
+/// comment drafts and documents; a second request exits at once.
 static EXIT_HELD: AtomicBool = AtomicBool::new(false);
-/// How long a quit waits for the page to finish saving drafts.
+/// How long a quit waits for the page to finish saving drafts and documents.
 const DRAFT_FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(1500);
 const DRAFT_FLUSH_POLL: std::time::Duration = std::time::Duration::from_millis(50);
 
@@ -951,15 +951,19 @@ fn drafts_still_pending<E>(
     }
 }
 
-/// Holds a quit back until the page reports no draft writes in flight, or
-/// DRAFT_FLUSH_TIMEOUT passes, then exits. The page exposes the two hooks
-/// (`useDraftStore`); with no page loaded the pending count reads 0.
+/// Holds a quit back until the page reports no draft or document writes in
+/// flight, or DRAFT_FLUSH_TIMEOUT passes, then exits. The page exposes the
+/// hooks (drafts from `useDraftStore`, documents from `App`); with no page
+/// loaded the pending count reads 0.
 fn flush_drafts_then_exit(app: &AppHandle) {
     let Some(win) = app.get_webview_window("main") else {
         app.exit(0);
         return;
     };
-    let _ = win.eval("window.__mdrFlushDrafts && window.__mdrFlushDrafts(), true");
+    let _ = win.eval(
+        "window.__mdrFlushDrafts && window.__mdrFlushDrafts(); \
+         window.__mdrFlushDocs && window.__mdrFlushDocs(); true",
+    );
     let app = app.clone();
     std::thread::spawn(move || {
         let deadline = std::time::Instant::now() + DRAFT_FLUSH_TIMEOUT;
@@ -967,7 +971,8 @@ fn flush_drafts_then_exit(app: &AppHandle) {
             std::thread::sleep(DRAFT_FLUSH_POLL);
             let (tx, rx) = std::sync::mpsc::channel::<String>();
             let asked = win.eval_with_callback(
-                "window.__mdrDraftsPending ? window.__mdrDraftsPending() : 0",
+                "(window.__mdrDraftsPending ? window.__mdrDraftsPending() : 0) + \
+                 (window.__mdrDocsPending ? window.__mdrDocsPending() : 0)",
                 move |result| {
                     let _ = tx.send(result);
                 },

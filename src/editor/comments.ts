@@ -1,0 +1,573 @@
+import {
+  Annotation,
+  EditorState,
+  Facet,
+  StateEffect,
+  StateField,
+  type Extension,
+} from '@codemirror/state';
+import { Decoration, type DecorationSet, EditorView } from '@codemirror/view';
+import {
+  createCommentMarkerRegex,
+  findAnchorSpans,
+  getCodeBlockRanges,
+  getFrontmatterRange,
+  isInsideCodeBlock,
+  parseComments,
+} from '../lib/comment-parser';
+import { externalSync } from './sync';
+import { displayAnchor, getEffectiveStatus } from '../types';
+
+export const activeCommentFacet = Facet.define<string | null, string | null>({
+  combine: (v) => v[0] ?? null,
+});
+export const sentCommentsFacet = Facet.define<ReadonlySet<string>, ReadonlySet<string>>({
+  combine: (v) => v[0] ?? new Set(),
+});
+
+export interface Span {
+  from: number;
+  to: number;
+}
+
+/** Every `<!-- @comment{...} -->` span in `text`, in document order. */
+export function markerRanges(text: string): Span[] {
+  const re = createCommentMarkerRegex();
+  const out: Span[] = [];
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) out.push({ from: m.index, to: m.index + m[0].length });
+  return out;
+}
+
+/**
+ * `cleanOffset` is the marker's position, a hint rather than the anchor's
+ * start: a marker on its own line precedes the bullet of the line it
+ * annotates. Pick the occurrence of the anchor text nearest the hint, the
+ * one after it on a tie.
+ */
+function locateAnchor(clean: string, anchor: string, hint: number): number | null {
+  if (!anchor) return null;
+  const after = clean.indexOf(anchor, hint);
+  const before = clean.lastIndexOf(anchor, hint);
+  if (after === -1 && before === -1) return null;
+  if (after === -1) return before;
+  if (before === -1) return after;
+  return after - hint <= hint - before ? after : before;
+}
+
+/** Raw-document span of each comment's anchor text, keyed by comment id.
+ *  A comment whose words were rewritten is drawn on the text recovery found
+ *  in their place, as the reading view draws it. */
+export function commentAnchorRanges(text: string): Map<string, Span> {
+  return locateAnchors(text).anchors;
+}
+
+function locateAnchors(text: string): {
+  anchors: Map<string, Span>;
+  frozen: Set<string>;
+  resolved: Set<string>;
+} {
+  const { comments, cleanMarkdown, cleanToRawOffset } = parseComments(text);
+  const out = new Map<string, Span>();
+  const frozen = new Set<string>();
+  const resolved = new Set<string>();
+  for (const c of comments) {
+    if (c.recoveredAnchor) frozen.add(c.id);
+    if (getEffectiveStatus(c) === 'resolved') resolved.add(c.id);
+    const anchor = displayAnchor(c);
+    const hint = c.cleanOffset ?? 0;
+    let span: { start: number; end: number } | null = null;
+    const at = locateAnchor(cleanMarkdown, anchor, hint);
+    if (at != null) span = { start: at, end: at + anchor.length };
+    else {
+      // An anchor across list items or quote lines is stored as the reader
+      // saw it, without the syntax between its lines; find it line by line.
+      // Its text is not the source's, so anchorSync must not rewrite it.
+      const spans = findAnchorSpans(cleanMarkdown, anchor);
+      if (spans.length > 0) {
+        span = spans.reduce((a, b) =>
+          Math.abs(b.start - hint) < Math.abs(a.start - hint) ? b : a,
+        );
+        frozen.add(c.id);
+      }
+    }
+    if (!span) continue;
+    const from = cleanToRawOffset(span.start);
+    const to = cleanToRawOffset(span.end);
+    if (to > from) out.set(c.id, { from, to });
+  }
+  return { anchors: out, frozen, resolved };
+}
+
+/** Clean-markdown offset for a raw position: the raw offset minus every
+ *  marker byte before it (a position inside a marker maps to its start). */
+export function rawToCleanOffset(raw: number, markers: Span[]): number {
+  let out = raw;
+  for (const m of markers) {
+    if (m.to <= raw) out -= m.to - m.from;
+    else if (m.from < raw) out -= raw - m.from;
+    else break;
+  }
+  return out;
+}
+
+export function anchorRange(text: string, id: string): Span | null {
+  return commentAnchorRanges(text).get(id) ?? null;
+}
+
+interface Layer {
+  markers: Span[];
+  anchors: Map<string, Span>;
+  /** Comments whose stored anchor is not their source text: drawn on the
+   *  text recovery found for them (the stored anchor stays the original
+   *  until the reader keeps the new text), or across lines with list or
+   *  quote syntax between them. anchorSync leaves their markers alone. */
+  frozen: Set<string>;
+  /** Resolved comments: drawn as the rendered view's faint trace, and not
+   *  at all where an open comment marks the same words. */
+  resolved: Set<string>;
+  markerDecos: DecorationSet;
+  anchorDecos: DecorationSet;
+}
+
+/**
+ * The classes an anchor is painted with, as the rendered view paints it: a
+ * live comment's highlight, or a resolved one's trace. Null for a resolved
+ * comment on the same words as an open one, which owns the mark there.
+ */
+function anchorClass(
+  id: string,
+  span: Span,
+  layer: Pick<Layer, 'anchors' | 'resolved'>,
+  activeId: string | null,
+  sent: ReadonlySet<string>,
+): string | null {
+  if (layer.resolved.has(id)) {
+    for (const [other, s] of layer.anchors) {
+      if (!layer.resolved.has(other) && s.from === span.from && s.to === span.to) return null;
+    }
+    return id === activeId
+      ? 'comment-highlight-resolved comment-highlight-resolved-active'
+      : 'comment-highlight-resolved';
+  }
+  const cls = ['comment-highlight', 'cm-comment-anchor'];
+  if (id === activeId) cls.push('comment-highlight-active');
+  if (sent.has(id)) cls.push('comment-highlight-sent');
+  return cls.join(' ');
+}
+
+function buildAnchorDecos(
+  layer: Pick<Layer, 'anchors' | 'resolved'>,
+  activeId: string | null,
+  sent: ReadonlySet<string>,
+): DecorationSet {
+  const ranges = [];
+  for (const [id, { from, to }] of layer.anchors) {
+    const cls = anchorClass(id, { from, to }, layer, activeId, sent);
+    if (!cls) continue;
+    ranges.push(
+      Decoration.mark({
+        tagName: 'mark',
+        class: cls,
+        attributes: { 'data-comment-ids': id },
+      }).range(from, to),
+    );
+  }
+  return Decoration.set(ranges, true);
+}
+
+function build(state: EditorState, prev?: Layer, docChanged = true): Layer {
+  let markers: Span[];
+  let anchors: Map<string, Span>;
+  let frozen: Set<string>;
+  let resolved: Set<string>;
+  let markerDecos: DecorationSet;
+  // A facet-only rebuild (active/sent id changed) only needs anchorDecos
+  // below, so the whole-document toString() and its two scans are skipped.
+  if (docChanged || !prev) {
+    const text = state.doc.toString();
+    markers = markerRanges(text);
+    ({ anchors, frozen, resolved } = locateAnchors(text));
+    // A marker that owns its whole line (the parser's placement for a bullet
+    // or a fence) would otherwise draw as an empty line the rendered view
+    // never shows; the line class lets the stylesheet collapse it.
+    const decos = markers.map((m) => Decoration.replace({}).range(m.from, m.to));
+    for (const m of markers) {
+      const line = state.doc.lineAt(m.from);
+      if (line.from === m.from && line.to === m.to) {
+        decos.push(Decoration.line({ class: 'cm-md-marker-line' }).range(line.from));
+      }
+    }
+    markerDecos = Decoration.set(decos, true);
+  } else {
+    markers = prev.markers;
+    anchors = prev.anchors;
+    frozen = prev.frozen;
+    resolved = prev.resolved;
+    markerDecos = prev.markerDecos;
+  }
+  return {
+    markers,
+    anchors,
+    frozen,
+    resolved,
+    markerDecos,
+    anchorDecos: buildAnchorDecos(
+      { anchors, resolved },
+      state.facet(activeCommentFacet),
+      state.facet(sentCommentsFacet),
+    ),
+  };
+}
+
+const layerField = StateField.define<Layer>({
+  create: (s) => build(s),
+  update(value, tr) {
+    const facetsChanged =
+      tr.startState.facet(activeCommentFacet) !== tr.state.facet(activeCommentFacet) ||
+      tr.startState.facet(sentCommentsFacet) !== tr.state.facet(sentCommentsFacet);
+    if (!tr.docChanged && !facetsChanged) return value;
+    return build(tr.state, value, tr.docChanged);
+  },
+  provide: (f) => [
+    EditorView.decorations.from(f, (l) => l.markerDecos),
+    EditorView.decorations.from(f, (l) => l.anchorDecos),
+    EditorView.atomicRanges.of((view) => view.state.field(f).markerDecos),
+  ],
+});
+
+/** Index of the first of `markers` (ascending) whose end lies past `pos`;
+ *  every marker before it ends at or before `pos` and so cannot intersect a
+ *  change starting there. */
+function firstMarkerAfter(markers: Span[], pos: number): number {
+  let lo = 0;
+  let hi = markers.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (markers[mid].to > pos) hi = mid;
+    else lo = mid + 1;
+  }
+  return lo;
+}
+
+/**
+ * Markers are atomic ranges, and CodeMirror deletes an atomic range whole
+ * when the cursor steps into it, so a single Backspace next to a marker
+ * would silently drop a comment. This filter refuses any change that
+ * touches a marker unless it covers the marker fully and extends past it on
+ * at least one side: deleting the paragraph takes the comment with it,
+ * nudging its edge does nothing, and a change that overlaps only part of a
+ * marker is rejected too, so it cannot truncate one into unparseable text.
+ * Host-originated syncs bypass it. Markers are sorted ascending, so each
+ * changed range walks only the markers it could touch instead of scanning
+ * all of them.
+ */
+const markerFilter = EditorState.changeFilter.of((tr) => {
+  if (tr.annotation(externalSync) || tr.annotation(anchorRewrite)) return true;
+  const markers = tr.startState.field(layerField).markers;
+  if (markers.length === 0) return true;
+  let ok = true;
+  tr.changes.iterChangedRanges((fromA, toA) => {
+    if (!ok) return;
+    let i = firstMarkerAfter(markers, fromA);
+    while (ok && i < markers.length && markers[i].from < toA) {
+      const m = markers[i];
+      const coversFully = fromA <= m.from && toA >= m.to;
+      const extendsPast = coversFully && (fromA < m.from || toA > m.to);
+      if (!extendsPast) ok = false;
+      i++;
+    }
+  });
+  return ok;
+});
+
+/** Marks the marker rewrite anchorSync appends to a user edit. It bypasses
+ *  the marker filter (it edits inside a marker on purpose) but is a normal
+ *  change otherwise: saved, and undone together with the edit it followed. */
+export const anchorRewrite = Annotation.define<boolean>();
+
+const MARKER_HEAD = '<!-- @comment';
+const MARKER_TAIL = ' -->';
+const CONTEXT_CHARS = 40;
+
+/** The marker's JSON object, or null when it does not parse. */
+function markerData(text: string, m: Span): Record<string, unknown> | null {
+  try {
+    const parsed: unknown = JSON.parse(
+      text.slice(m.from + MARKER_HEAD.length, m.to - MARKER_TAIL.length),
+    );
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Same escaping serializeComment applies, so the marker can never close
+ *  itself. A pipe is escaped too: the context read from a table row holds
+ *  the row's pipes, and a bare one in a marker would split the cell. */
+export function markerText(data: Record<string, unknown>): string {
+  const json = JSON.stringify(data)
+    .replace(/-->/g, '--\\u003e')
+    .replace(/--!>/g, '--!\\u003e')
+    .replace(/\|/g, '\\u007c');
+  return `${MARKER_HEAD}${json}${MARKER_TAIL}`;
+}
+
+/**
+ * A comment follows the text it is on. When a user edit lands inside an
+ * anchored range, the anchor's new visible text (and the forty characters of
+ * context on each side, as at creation) are written back into the comment's
+ * marker in the same transaction, so the parser finds the anchor exactly and
+ * the highlight stays put instead of the comment detaching or recovering.
+ * Insertions exactly at either edge stay outside the anchor: continuing a
+ * sentence after a commented phrase does not grow the comment. An anchor
+ * deleted entirely is left alone for the parser's recovery to handle.
+ */
+const anchorSync = EditorState.transactionFilter.of((tr) => {
+  if (!tr.docChanged || tr.annotation(externalSync) || tr.annotation(anchorRewrite)) return tr;
+  const layer = tr.startState.field(layerField, false);
+  if (!layer || layer.anchors.size === 0) return tr;
+  const touched: Array<[string, Span]> = [];
+  for (const [id, span] of layer.anchors) {
+    // An edit to recovered text leaves the stored anchor alone, so the card
+    // still says what the comment was on and still offers to keep the new
+    // text; one across list items keeps the text the reader selected.
+    if (layer.frozen.has(id)) continue;
+    let hit = false;
+    tr.changes.iterChangedRanges((fromA, toA) => {
+      if (fromA <= span.to && toA >= span.from) hit = true;
+    });
+    if (hit) touched.push([id, span]);
+  }
+  if (touched.length === 0) return tr;
+  const newText = tr.newDoc.toString();
+  const markers = markerRanges(newText);
+  // Anchor and contexts are read from the clean document, the text the
+  // parser matches against, so a slice never starts or ends inside a marker.
+  const cleanDoc = newText.replace(createCommentMarkerRegex(), '');
+  const changes: { from: number; to: number; insert: string }[] = [];
+  for (const [id, span] of touched) {
+    const from = tr.changes.mapPos(span.from, 1);
+    const to = tr.changes.mapPos(span.to, -1);
+    if (to <= from) continue;
+    // The live marker, never a copy of it in a code block's example.
+    const marker = liveMarkers(newText, markers).find((m) => markerData(newText, m)?.id === id);
+    if (!marker) continue;
+    const data = markerData(newText, marker);
+    if (!data) continue;
+    const cleanFrom = rawToCleanOffset(from, markers);
+    const cleanTo = rawToCleanOffset(to, markers);
+    const anchor = cleanDoc.slice(cleanFrom, cleanTo);
+    if (anchor === data.anchor) continue;
+    const next: Record<string, unknown> = { ...data, anchor };
+    if (typeof data.contextBefore === 'string') {
+      next.contextBefore = cleanDoc.slice(Math.max(0, cleanFrom - CONTEXT_CHARS), cleanFrom);
+    }
+    if (typeof data.contextAfter === 'string') {
+      next.contextAfter = cleanDoc.slice(cleanTo, cleanTo + CONTEXT_CHARS);
+    }
+    changes.push({ from: marker.from, to: marker.to, insert: markerText(next) });
+  }
+  if (changes.length === 0) return tr;
+  return [tr, { changes, sequential: true, annotations: anchorRewrite.of(true) }];
+});
+
+/**
+ * The comment anchors overlapping `from`..`to`, with the classes the editor
+ * paints them with: for a block it draws itself (a table's grid), which
+ * the decorations cannot reach.
+ */
+export function commentAnchorsIn(
+  state: EditorState,
+  from: number,
+  to: number,
+): Array<{ id: string; from: number; to: number; className: string }> {
+  const layer = state.field(layerField, false);
+  if (!layer) return [];
+  const active = state.facet(activeCommentFacet);
+  const sent = state.facet(sentCommentsFacet);
+  const out = [];
+  for (const [id, span] of layer.anchors) {
+    if (span.to <= from || span.from >= to) continue;
+    const className = anchorClass(id, span, layer, active, sent);
+    if (className) out.push({ id, from: span.from, to: span.to, className });
+  }
+  return out;
+}
+
+/** The ids of the comments the last cut kept behind, so pasting the cut
+ *  text moves them instead of copying them. */
+const setCutIds = StateEffect.define<ReadonlySet<string>>();
+const cutIdsField = StateField.define<ReadonlySet<string>>({
+  create: () => new Set(),
+  update(value, tr) {
+    for (const e of tr.effects) if (e.is(setCutIds)) return e.value;
+    // Undo and redo run with filters off, so keepComments never sees them:
+    // reversing a cut (or redoing past one) ends its move here.
+    if (value.size > 0 && (tr.isUserEvent('undo') || tr.isUserEvent('redo'))) return new Set();
+    return value;
+  },
+});
+
+function markerId(text: string, m: Span): string | null {
+  const id = markerData(text, m)?.id;
+  return typeof id === 'string' ? id : null;
+}
+
+/**
+ * An edit never takes a comment with it. A change that covers a marker
+ * (typing over a sentence, replacing a cell, deleting a paragraph) would
+ * drop the marker and the whole thread in it; instead the marker is put back
+ * where the change starts, in the same transaction, so one Undo restores
+ * both. The comment then loses its text the way it does when only its words
+ * are deleted: position recovery re-anchors it to what replaced them, or it
+ * goes to the orphan stack, where the reader decides what to do with it.
+ *
+ * Markers are matched by id, not by range: a table command rewrites the
+ * whole table and writes its markers back, and those are not lost.
+ *
+ * A marker put back at the start of a line goes after the line's block
+ * syntax, where the parser writes one (`## `, `- `, `> `, `| `), and on its
+ * own line before a code fence: at the very start, `<!--` would turn the
+ * line into an HTML comment and the heading, list item or table it opened
+ * would stop being drawn as one.
+ *
+ * Copying text copies its markers, so pasting could put a second marker
+ * with an id the document already holds. A paste of text that was cut moves
+ * the comment (the marker the cut kept behind goes); any other paste drops
+ * its copy, so a comment is never duplicated. A pasted marker the document
+ * never held came from another file, and is dropped too: the comment stays
+ * where it was written. Deleting a comment from its card is a host sync and
+ * is left alone.
+ */
+const BLOCK_PREFIX =
+  /^(?:#{1,6}[ \t]+|[ \t]*(?:>[ \t]?)*(?:[-*+]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?|[ \t]*(?:>[ \t]?)+|[ \t]*\|[ \t]*)/;
+const FENCE_LINE = /^[ \t]*(?:```|~~~)/;
+
+/** The comment markers the parser reads in `text`: none inside a code
+ *  block, where `<!-- @comment ... -->` is literal text. */
+function liveMarkers(text: string, all = markerRanges(text)): Span[] {
+  if (all.length === 0) return all;
+  const code = getCodeBlockRanges(text);
+  return code.length === 0 ? all : all.filter((m) => !isInsideCodeBlock(m.from, code));
+}
+
+/** Where a marker put back at `at` (a position in `text`) goes, and what
+ *  goes around it. */
+function restorePoint(text: string, at: number): { at: number; lead: string; tail: string } {
+  // Never inside frontmatter (only recognized at offset 0, so the marker
+  // follows it) or a code block (where the parser would not read it).
+  const fm = getFrontmatterRange(text);
+  if (fm && at < fm.end) {
+    return { at: fm.end, lead: text[fm.end - 1] === '\n' ? '' : '\n', tail: '\n' };
+  }
+  const block = getCodeBlockRanges(text).find((r) => at > r.start && at < r.end);
+  if (block) return { at: block.start, lead: '', tail: '\n' };
+  if (at === 0 || text[at - 1] === '\n') {
+    const end = text.indexOf('\n', at);
+    const line = text.slice(at, end === -1 ? undefined : end);
+    if (FENCE_LINE.test(line)) return { at, lead: '', tail: '\n' };
+    return { at: at + (BLOCK_PREFIX.exec(line)?.[0].length ?? 0), lead: '', tail: '' };
+  }
+  return { at, lead: '', tail: '' };
+}
+
+const keepComments = EditorState.transactionFilter.of((tr) => {
+  if (!tr.docChanged || tr.annotation(externalSync)) return tr;
+  const old = tr.startState.field(layerField, false)?.markers ?? [];
+  const covered: Span[] = [];
+  tr.changes.iterChangedRanges((fromA, toA) => {
+    for (let i = firstMarkerAfter(old, fromA); i < old.length && old[i].from < toA; i++) {
+      if (old[i].from >= fromA && old[i].to <= toA) covered.push(old[i]);
+    }
+  });
+  const inserted: Span[] = [];
+  tr.changes.iterChanges((_fa, _ta, fromB, toB, text) => {
+    if (text.toString().includes(MARKER_HEAD)) inserted.push({ from: fromB, to: toB });
+  });
+  const cut = tr.startState.field(cutIdsField, false) ?? new Set<string>();
+  // A later cut that takes no comment ends the last cut's move: pasting its
+  // text again is a copy. (Undo and redo end it in cutIdsField.)
+  const disarm = cut.size > 0 && tr.isUserEvent('delete.cut');
+  if (covered.length === 0 && inserted.length === 0) {
+    return disarm ? [tr, { effects: setCutIds.of(new Set()) }] : tr;
+  }
+
+  const oldText = tr.startState.doc.toString();
+  const newText = tr.newDoc.toString();
+  // Only markers the parser reads count: one in a code block is an example.
+  const oldLive = liveMarkers(oldText, old);
+  const liveAt = new Set(oldLive.map((m) => m.from));
+  const current = new Map<string, string>();
+  for (const m of oldLive) {
+    const id = markerId(oldText, m);
+    if (id !== null && !current.has(id)) current.set(id, oldText.slice(m.from, m.to));
+  }
+  const now = new Map<string, Span[]>();
+  for (const m of liveMarkers(newText)) {
+    const id = markerId(newText, m);
+    if (id !== null) now.set(id, [...(now.get(id) ?? []), m]);
+  }
+  const changes: { from: number; to: number; insert: string }[] = [];
+
+  // Put back what the change took, at the change's start, in source order.
+  const lost: string[] = [];
+  const restore = new Map<number, string>();
+  for (const m of covered) {
+    const id = markerId(oldText, m);
+    if (id === null || !liveAt.has(m.from) || now.has(id)) continue;
+    lost.push(id);
+    const { at, lead, tail } = restorePoint(newText, tr.changes.mapPos(m.from, -1));
+    restore.set(at, (restore.get(at) ?? '') + lead + oldText.slice(m.from, m.to) + tail);
+  }
+  for (const [at, insert] of restore) changes.push({ from: at, to: at, insert });
+
+  // A pasted marker whose id the document already holds.
+  // A cut comment moves once; a second paste of the same text is a copy.
+  const moved = new Set<string>();
+  const isNew = (m: Span) => inserted.some((r) => m.from >= r.from && m.to <= r.to);
+  const pasted = tr.isUserEvent('input.paste') || tr.isUserEvent('input.drop');
+  for (const [id, spans] of now) {
+    const fresh = spans.filter(isNew);
+    if (fresh.length === 0) continue;
+    if (pasted && !current.has(id)) {
+      for (const m of fresh) changes.push({ from: m.from, to: m.to, insert: '' });
+      continue;
+    }
+    const before = spans.filter((m) => !isNew(m));
+    if (before.length > 0 && cut.has(id) && fresh.length === 1) moved.add(id);
+    const dropped = before.length === 0 ? [] : moved.has(id) ? before : fresh;
+    for (const m of dropped) changes.push({ from: m.from, to: m.to, insert: '' });
+    // A pasted copy that survives (a move, or a paste over the comment's own
+    // words) carries the thread as it is now, not as it was copied: a reply
+    // added since must not be rolled back.
+    const payload = current.get(id);
+    if (!pasted || payload === undefined) continue;
+    for (const m of fresh) {
+      if (!dropped.includes(m) && newText.slice(m.from, m.to) !== payload)
+        changes.push({ from: m.from, to: m.to, insert: payload });
+    }
+  }
+
+  const effects = tr.isUserEvent('delete.cut')
+    ? [setCutIds.of(new Set(lost))]
+    : moved.size > 0
+      ? [setCutIds.of(new Set([...cut].filter((id) => !moved.has(id))))]
+      : [];
+  if (changes.length === 0 && effects.length === 0) return tr;
+  return [tr, { changes, effects, sequential: true }];
+});
+
+/** A copy replaces the clipboard, so the last cut's text is no longer what
+ *  a paste brings in. */
+const disarmOnCopy = EditorView.domEventHandlers({
+  copy: (_e, view) => {
+    if (view.state.field(cutIdsField, false)?.size)
+      view.dispatch({ effects: setCutIds.of(new Set()) });
+    return false;
+  },
+});
+
+export function commentLayer(): Extension {
+  return [layerField, markerFilter, anchorSync, cutIdsField, keepComments, disarmOnCopy];
+}

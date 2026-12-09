@@ -201,13 +201,22 @@ async function writeTempFile(tmpPath, content) {
  * @param {string} tmpPath
  * @param {string} path
  * @param {string} content
+ * @param {(() => Promise<void>) | undefined} beforeRename
  * @returns {Promise<void>}
  */
-async function renameIntoPlace(tmpPath, path, content) {
+async function renameIntoPlace(tmpPath, path, content, beforeRename) {
   let attempted = false;
   await retryTransient(async () => {
     const firstAttempt = !attempted;
     attempted = true;
+    // An attempt that reported failure can still have moved the file. Its
+    // temp file gone and its bytes at the destination mean this write landed:
+    // the check below would read them as someone else's, and a caller that
+    // retries on a conflict would make its change twice.
+    if (!firstAttempt && (await landed(tmpPath, path, content))) return;
+    // Checked again before every attempt, so a retry does not replace a
+    // version written while the earlier attempt bounced.
+    if (beforeRename) await beforeRename();
     try {
       await rename(tmpPath, path);
     } catch (err) {
@@ -222,6 +231,25 @@ async function renameIntoPlace(tmpPath, path, content) {
       if ((await readFile(path, 'utf-8').catch(() => null)) !== content) throw err;
     }
   });
+}
+
+/**
+ * True when the temp file is gone and the destination holds `content`.
+ *
+ * @param {string} tmpPath
+ * @param {string} path
+ * @param {string} content
+ * @returns {Promise<boolean>}
+ */
+async function landed(tmpPath, path, content) {
+  // Retried like every other call here: a bounced probe read as "not landed"
+  // would send the write's own bytes to the caller's check after all.
+  const tmpGone = await retryTransient(() => stat(tmpPath)).then(
+    () => false,
+    (err) => errorCode(err) === 'ENOENT',
+  );
+  if (!tmpGone) return false;
+  return (await retryTransient(() => readFile(path, 'utf-8')).catch(() => null)) === content;
 }
 
 /**
@@ -273,16 +301,22 @@ async function inheritMode(tmpPath, path) {
 }
 
 /**
+ * `beforeRename` runs after the replacement is staged and right before each
+ * rename attempt; throwing from it abandons the write (the temp file is
+ * removed). A caller checking what the file holds does it there, so the gap
+ * between that check and the replace is as short as it can be.
+ *
  * @param {string} path
  * @param {string} content
+ * @param {{ beforeRename?: () => Promise<void> }} [options]
  * @returns {Promise<void>}
  */
-export async function atomicWriteFile(path, content) {
+export async function atomicWriteFile(path, content, options = {}) {
   const tmpPath = `${path}.${randomBytes(6).toString('hex')}.tmp`;
   try {
     await writeTempFile(tmpPath, content);
     await inheritMode(tmpPath, path);
-    await renameIntoPlace(tmpPath, path, content);
+    await renameIntoPlace(tmpPath, path, content, options.beforeRename);
   } catch (err) {
     await unlink(tmpPath).catch(() => {});
     throw err;

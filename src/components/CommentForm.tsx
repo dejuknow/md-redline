@@ -1,5 +1,7 @@
 import { useState, useRef, useEffect, useLayoutEffect, useId, useCallback } from 'react';
 import type { CommentDraft, SelectionInfo } from '../types';
+import type { FormatCommand, FormatState } from '../editor/blockCommands';
+import { BLOCK_LABEL, BlockPickerMenu } from './BlockPickerMenu';
 import { useAutoResize } from '../hooks/useAutoResize';
 import { useSettings } from '../contexts/SettingsContext';
 import { getPrimaryModifierLabel } from '../lib/platform';
@@ -114,6 +116,18 @@ interface Props {
   clipRect?: () => DOMRect | null;
   /** Shown in the margin form's byline. */
   authorName?: string;
+  /**
+   * Formatting controls for the pill, present only while the document is
+   * being edited: the editor's own commands and the state of its selection.
+   * `getState` is read on every render so a control reflects the selection
+   * after each command, without the form tracking the editor itself.
+   */
+  editTools?: EditTools;
+}
+
+export interface EditTools {
+  getState: () => FormatState;
+  run: (cmd: FormatCommand) => void;
 }
 
 const noop = () => {};
@@ -156,6 +170,7 @@ export function CommentForm({
   onSubmit,
   onCancel,
   onLock,
+  editTools,
   onUnlock = noop,
   movedFrom,
   initialDraft,
@@ -179,6 +194,16 @@ export function CommentForm({
   const [isExpanded, setIsExpanded] = useState(
     !!initialDraft || (!!settings.quickComment && !isPending && placeable),
   );
+  const [showBlockMenu, setShowBlockMenu] = useState(false);
+  // Bumped after each formatting command so the controls re-read the
+  // editor's state even when the selection's text did not change.
+  const [formatTick, setFormatTick] = useState(0);
+  const runFormat = (cmd: FormatCommand) => {
+    editTools?.run(cmd);
+    setShowBlockMenu(false);
+    setFormatTick((t) => t + 1);
+  };
+  void formatTick;
   const [text, setText] = useState(initialDraft?.text ?? '');
   // True while a template prefill sits untouched; Escape then clears the
   // prefill instead of closing the form. Not in the failed state below, where
@@ -285,23 +310,6 @@ export function CommentForm({
     onDraftChange?.({ selection, text, prefillPristine, failed: anchorFailed });
   }, [onDraftChange, selection, text, prefillPristine, anchorFailed]);
 
-  // Auto-expand when triggered by keyboard shortcut. Guarded on isPending for
-  // the same reason as the quick-comment effect below: onLock commits, and a
-  // pending selection must stay collapsed and adjustable until the user says
-  // otherwise.
-  //
-  // A layout effect, so the form opens in the same commit as the key press and
-  // takes focus before the next key arrives. From a passive effect the expand
-  // could land a render later, and keys typed right after Cmd+Enter went to
-  // the page and were lost. A click on the pill opens the form directly and
-  // never had that gap.
-  useLayoutEffect(() => {
-    if (autoExpand && !isExpanded && !isPending && placeable) {
-      onLock();
-      setIsExpanded(true);
-    }
-  }, [autoExpand, isExpanded, isPending, placeable, onLock]);
-
   // Quick comment: lock selection on mount when starting expanded. Skipped
   // while pending, both because there is nothing to lock yet and because
   // onLock commits the pending selection, which would auto-open the form on
@@ -340,8 +348,23 @@ export function CommentForm({
     return () => document.removeEventListener('mousedown', handler);
   }, [isExpanded, text, onCancel]);
 
+  // The block picker closes on a press anywhere outside the pill, like the
+  // margin's copy of the same menu.
+  useEffect(() => {
+    if (!showBlockMenu) return;
+    const handler = (e: MouseEvent) => {
+      if (formRef.current?.contains(e.target as Node)) return;
+      setShowBlockMenu(false);
+    };
+    document.addEventListener('mousedown', handler);
+    return () => document.removeEventListener('mousedown', handler);
+  }, [showBlockMenu]);
+
   // Reset expanded state when selection changes
   const selectionKey = selectionKeyOf(selection);
+  // The shortcut or the menu's Comment asked for the form on this selection
+  // (the auto-expand effect below opens it).
+  const wantsAutoExpand = !!autoExpand && !isPending && placeable;
   const prevSelectionKeyRef = useRef(selectionKey);
   useEffect(() => {
     if (prevSelectionKeyRef.current !== selectionKey) {
@@ -365,7 +388,7 @@ export function CommentForm({
         setIsExpanded(false);
         onUnlock();
       } else if (!settings.quickComment) {
-        setIsExpanded(false);
+        if (!wantsAutoExpand) setIsExpanded(false);
       } else if (!isExpanded && !isPending && placeable) {
         // The pill on a selection the file could not place is never locked,
         // so the next drag lands here. Quick comment opens it as on mount.
@@ -381,6 +404,7 @@ export function CommentForm({
       setAnchorFailed(false);
       setShowTemplates(settings.quickComment ? settings.showTemplatesByDefault : false);
       setShowPillMenu(false);
+      setShowBlockMenu(false);
       setLiveRect(null);
       scrollBaselineRef.current = getDocScroller()?.scrollTop ?? null;
       setFormSize(null);
@@ -395,9 +419,29 @@ export function CommentForm({
     isExpanded,
     isPending,
     text,
+    wantsAutoExpand,
     onLock,
     onUnlock,
   ]);
+
+  // Auto-expand when triggered by keyboard shortcut or the context menu.
+  // Guarded on isPending for the same reason as the quick-comment effect
+  // above: onLock commits, and a pending selection must stay collapsed and
+  // adjustable until the user says otherwise.
+  //
+  // A layout effect, so the form opens in the same commit as the key press and
+  // takes focus before the next key arrives. From a passive effect the expand
+  // could land a render later, and keys typed right after Cmd+Enter went to
+  // the page and were lost. It runs before the selection-change effect above
+  // (a passive one) whatever the order they are declared in, so that effect
+  // leaves the form open when this one asked for it: the menu's Comment can
+  // adopt a new selection in the same render that asks for the form.
+  useLayoutEffect(() => {
+    if (autoExpand && !isExpanded && !isPending && placeable) {
+      onLock();
+      setIsExpanded(true);
+    }
+  }, [autoExpand, isExpanded, isPending, placeable, onLock]);
 
   // The file changed under an open form, for the same selection (a new
   // selection is handled above). Placeable again: Comment comes back, but a
@@ -807,6 +851,7 @@ export function CommentForm({
   };
 
   const handlePillOverflow = () => {
+    setShowBlockMenu(false);
     // Deliberately does NOT lock. onLock commits a pending touch selection, so
     // peeking at the overflow menu used to freeze handle adjustment for good.
     // The selection is safe without it: mouseup inside [data-comment-form]
@@ -867,11 +912,31 @@ export function CommentForm({
   }
 
   if (!isExpanded) {
-    const pillTemplates = TEMPLATES.slice(0, 2);
-    const menuTemplates = TEMPLATES.slice(2);
+    // The editing pill carries the formatting cluster instead of template
+    // chips and their overflow: the templates show again once Comment opens
+    // the form, and the pill stays short.
+    const pillTemplates = editTools ? [] : TEMPLATES.slice(0, 2);
+    const menuTemplates = editTools ? [] : TEMPLATES.slice(2);
+    const fmt = editTools?.getState();
+    const toolClass = (on: boolean) =>
+      `px-2 py-1 rounded-full text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-ring ${
+        on
+          ? 'bg-tint-primary text-primary-text'
+          : 'text-content-secondary hover:bg-tint hover:text-content'
+      }`;
+    // Pill controls never take focus: the editor keeps it, and its selection.
+    const keepFocus = (e: React.SyntheticEvent) => e.preventDefault();
     return (
       <div ref={formRef} style={surfaceStyle} aria-hidden={hidden || undefined} data-comment-form>
         {statusRegion}
+        {showBlockMenu && editTools && fmt && (
+          <BlockPickerMenu
+            current={fmt.block}
+            table={fmt.table}
+            onPick={runFormat}
+            className={`absolute right-0 ${showAbove ? 'bottom-full mb-1.5' : 'top-full mt-1.5'}`}
+          />
+        )}
         {showPillMenu && menuTemplates.length > 0 && (
           <div
             data-pill-template-menu
@@ -946,7 +1011,7 @@ export function CommentForm({
               {t.label}
             </button>
           ))}
-          {TEMPLATES.length > 2 && (
+          {menuTemplates.length > 0 && (
             <button
               onMouseDown={(e) => e.preventDefault()}
               onTouchEnd={(e) => {
@@ -964,6 +1029,92 @@ export function CommentForm({
             >
               &#8943;
             </button>
+          )}
+          {editTools && fmt && (
+            <>
+              <span className="w-px self-stretch my-1 bg-border" />
+              <button
+                onMouseDown={keepFocus}
+                onClick={() => runFormat('bold')}
+                aria-label="Bold"
+                aria-pressed={fmt.bold}
+                title={`Bold (${modLabel}+B)`}
+                className={`${toolClass(fmt.bold)} font-bold`}
+              >
+                B
+              </button>
+              <button
+                onMouseDown={keepFocus}
+                onClick={() => runFormat('italic')}
+                aria-label="Italic"
+                aria-pressed={fmt.italic}
+                title={`Italic (${modLabel}+I)`}
+                className={`${toolClass(fmt.italic)} italic font-serif`}
+              >
+                I
+              </button>
+              <button
+                onMouseDown={keepFocus}
+                onClick={() => runFormat('strike')}
+                aria-label="Strikethrough"
+                aria-pressed={fmt.strike}
+                title={`Strikethrough (${modLabel}+Shift+X)`}
+                className={`${toolClass(fmt.strike)} line-through`}
+              >
+                S
+              </button>
+              <button
+                onMouseDown={keepFocus}
+                onClick={() => runFormat('code')}
+                aria-label="Code"
+                aria-pressed={fmt.code}
+                title={`Code (${modLabel}+E)`}
+                className={`${toolClass(fmt.code)} font-mono text-[11px]`}
+              >
+                &lt;/&gt;
+              </button>
+              <button
+                onMouseDown={keepFocus}
+                onClick={() => runFormat('link')}
+                aria-label={fmt.link ? 'Edit link' : 'Link'}
+                aria-pressed={fmt.link}
+                title={
+                  fmt.link ? `Edit link URL (${modLabel}+Shift+K)` : `Link (${modLabel}+Shift+K)`
+                }
+                className={toolClass(fmt.link)}
+              >
+                <svg
+                  className="w-3.5 h-3.5"
+                  aria-hidden="true"
+                  fill="none"
+                  viewBox="0 0 24 24"
+                  stroke="currentColor"
+                  strokeWidth={2}
+                >
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    d="M10 13a5 5 0 007.5.5l3-3a5 5 0 00-7-7l-1.7 1.7M14 11a5 5 0 00-7.5-.5l-3 3a5 5 0 007 7l1.7-1.7"
+                  />
+                </svg>
+              </button>
+              <span className="w-px self-stretch my-1 bg-border" />
+              <button
+                data-testid="block-picker"
+                onMouseDown={keepFocus}
+                onClick={() => {
+                  setShowPillMenu(false);
+                  setShowBlockMenu((v) => !v);
+                }}
+                aria-haspopup="menu"
+                aria-expanded={showBlockMenu}
+                title="Block type"
+                className={`${toolClass(fmt.table || fmt.block !== 'text')} font-medium whitespace-nowrap`}
+              >
+                {fmt.table ? 'Table' : BLOCK_LABEL[fmt.block]}{' '}
+                <span className="text-[9px] text-content-muted">&#9660;</span>
+              </button>
+            </>
           )}
         </div>
       </div>

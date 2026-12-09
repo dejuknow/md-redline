@@ -1,0 +1,748 @@
+/**
+ * Keeps each open file's text in step with the file on disk, where agents
+ * write too. One record per file holds the whole picture: the disk version
+ * the tab's text was built on, the tab's text, which of its edits are the
+ * reader's own and which of those are on disk, the one write in flight, and a
+ * disk version held apart when both sides changed. Every sighting of the file
+ * (a watcher frame, a read, a refused save) goes through `observe`, and every
+ * write goes through the record's one writer, so the rules live in one place.
+ *
+ * Versions are named by content (`rev`, from the server) and ordered by the
+ * server's stamps, never by mtime: `seq` within one server process, and
+ * `boot` across processes (a later process's boot sorts after an earlier
+ * one's as text, see the server's createVersionClock).
+ */
+
+export interface DiskVersion {
+  content: string;
+  rev: string;
+  seq: number;
+  boot: string;
+  mtime?: number;
+}
+
+/** The file is gone (deleted or moved) as of this stamp. */
+export interface GoneVersion {
+  gone: true;
+  seq: number;
+  boot: string;
+}
+
+export type Observation = DiskVersion | GoneVersion;
+
+export const isGone = (v: Observation): v is GoneVersion => 'gone' in v;
+
+/** What the shown conflict is about: a version's rev, or 'gone'. */
+export const heldKey = (v: Observation): string => (isGone(v) ? 'gone' : v.rev);
+
+export type PutResult =
+  | { ok: true; rev: string; seq: number; boot: string; mtime?: number }
+  | { ok: false; conflict: Observation }
+  | { ok: false; error: string };
+
+export interface FileSyncHooks {
+  /**
+   * Text from disk replaces the tab's: the tab had nothing of the reader's
+   * off disk. `prior` is the text it replaces, as the store held it (a
+   * render may not have caught up with it yet). Runs synchronously inside the decision, so nothing can type into
+   * the old text in between. The caller may derive text from it (reply
+   * timestamps) and hand that back with `edit(..., { user: false })`.
+   */
+  install(path: string, version: DiskVersion, prior: string): void;
+  /** Both sides changed: the tab keeps its text, `version` waits for the reader. */
+  hold(path: string, version: Observation): void;
+  /** Anything about the record changed (save state, hold, failure). */
+  changed(path: string): void;
+  /** A write landed. */
+  saved?(path: string): void;
+  /** A write failed for a reason other than a conflict. */
+  failed?(path: string, message: string): void;
+}
+
+export interface FileSyncOptions {
+  /**
+   * Writes `content` if the file still holds `expectedRev`; null means the
+   * file must not exist (Keep my edits over a deletion recreates it, and must
+   * not go over a file someone else created meanwhile).
+   */
+  put(path: string, content: string, expectedRev: string | null): Promise<PutResult>;
+  hooks: FileSyncHooks;
+}
+
+export type SaveState = 'saving' | 'saved' | 'failed';
+
+export type TakeDiskResult =
+  | 'installed'
+  | 'held'
+  | 'gone'
+  | 'stale-choice'
+  | 'typing'
+  | 'superseded'
+  | 'read-failed'
+  | 'save-failed';
+
+interface InFlight {
+  text: string;
+  gen: number;
+  /** Another version was taken in (adopted or installed) after it went out. */
+  superseded?: boolean;
+}
+
+interface FileRecord {
+  /** The disk version `local` was built on. Null: nothing to save against. */
+  base: (DiskVersion & { recreate?: boolean }) | null;
+  /** The newest stamp taken in. */
+  head: { seq: number; boot: string } | null;
+  /** The newest sighting taken in, kept so a late write answer can be placed against it. */
+  latest: Observation | null;
+  /** The text the tab wants on disk. */
+  local: string;
+  /** Bumped by every edit of the reader's; `savedGen` is the newest on disk. */
+  userGen: number;
+  savedGen: number;
+  inFlight: InFlight | null;
+  timer: ReturnType<typeof setTimeout> | null;
+  held: Observation | null;
+  /** The file went while nothing of the reader's was off disk; the next edit holds it. */
+  goneSeen: GoneVersion | null;
+  failed: string | null;
+  /** Counts failed writes, so a reload can tell one failed while it waited. */
+  failures: number;
+  /** Writes wait while the reader's "take the disk" read is out. */
+  paused: number;
+  /** False once the tab closed: the record lives until its write settles. */
+  open: boolean;
+  /** Settles waiters when the record stops being busy. */
+  waiters: Array<() => void>;
+  /** Settles waiters when the write in flight comes back. */
+  flightWaiters: Array<() => void>;
+  /** What `changed` last reported, so a keystroke that changes nothing visible is quiet. */
+  summary: string;
+}
+
+const GONE_KEY = 'gone';
+
+const EARLY_LIMIT = 64;
+
+export class FileSync {
+  private records = new Map<string, FileRecord>();
+  /**
+   * Sightings of a path with no record yet: a watcher's read can answer
+   * before the first load does, and must not be lost to it.
+   */
+  private early = new Map<string, Observation>();
+  /**
+   * The newest server process seen. One server serves every file, so this
+   * is the store's, not a file's: a tab closed and reopened across a restart
+   * still drops a late answer from the old process.
+   */
+  private boot: string | null = null;
+  private readonly put: FileSyncOptions['put'];
+  private readonly hooks: FileSyncHooks;
+
+  constructor(options: FileSyncOptions) {
+    this.put = options.put;
+    this.hooks = options.hooks;
+  }
+
+  // ---- reading the state ----------------------------------------------
+
+  has(path: string): boolean {
+    return this.records.get(path)?.open === true;
+  }
+
+  textOf(path: string): string | undefined {
+    return this.records.get(path)?.local;
+  }
+
+  /** The disk text the tab's text was built on, or undefined with none (or a deleted file). */
+  baseTextOf(path: string): string | undefined {
+    const base = this.records.get(path)?.base;
+    return base && !base.recreate ? base.content : undefined;
+  }
+
+  heldOf(path: string): Observation | null {
+    return this.records.get(path)?.held ?? null;
+  }
+
+  /** The reader's edits that are not on disk, a held version, or a failed write. */
+  isDirty(path: string): boolean {
+    const r = this.records.get(path);
+    return !!r && (r.userGen > r.savedGen || r.held != null || r.failed != null);
+  }
+
+  hasUnsavedUserEdits(path: string): boolean {
+    const r = this.records.get(path);
+    return !!r && r.userGen > r.savedGen;
+  }
+
+  saveState(path: string): SaveState {
+    const r = this.records.get(path);
+    if (!r) return 'saved';
+    if (r.held || r.failed) return 'failed';
+    if (this.busy(r)) return 'saving';
+    return 'saved';
+  }
+
+  /** A write for `path` is in flight or due. */
+  isBusy(path: string): boolean {
+    const r = this.records.get(path);
+    return !!r && this.busy(r);
+  }
+
+  busyPaths(): string[] {
+    return [...this.records.entries()].filter(([, r]) => this.busy(r)).map(([p]) => p);
+  }
+
+  /**
+   * Files whose reader's text is not known to be on disk: waiting out its
+   * debounce, out in a write (a closed tab's too), or, while open, held beside
+   * a newer version or failed.
+   */
+  unsavedPaths(): string[] {
+    return [...this.records.entries()]
+      .filter(
+        ([, r]) =>
+          this.busy(r) ||
+          (r.open && (r.userGen > r.savedGen || r.held != null || r.failed != null)),
+      )
+      .map(([p]) => p);
+  }
+
+  /** Sends every write that is waiting out its debounce now. */
+  flushAll(): void {
+    for (const path of [...this.records.keys()]) this.flush(path);
+  }
+
+  failureOf(path: string): string | null {
+    return this.records.get(path)?.failed ?? null;
+  }
+
+  // ---- lifecycle ----------------------------------------------------------
+
+  /**
+   * A first load (or a reload of a tab with nothing to keep) read `version`.
+   * Starts the record over: anything an older record of the path still had
+   * out is fenced off by identity.
+   */
+  load(path: string, version: DiskVersion): void {
+    const prior = this.records.get(path);
+    if (prior?.timer) clearTimeout(prior.timer);
+    if (prior) this.release(prior);
+    if (this.boot === null || version.boot > this.boot) this.boot = version.boot;
+    const early = this.early.get(path);
+    this.early.delete(path);
+    this.records.set(path, {
+      base: version,
+      head: { seq: version.seq, boot: version.boot },
+      latest: version,
+      local: version.content,
+      userGen: 0,
+      savedGen: 0,
+      inFlight: null,
+      timer: null,
+      held: null,
+      goneSeen: null,
+      failed: null,
+      failures: 0,
+      paused: 0,
+      open: true,
+      waiters: [],
+      flightWaiters: [],
+      summary: '',
+    });
+    this.notify(path);
+    // Seen by a read that answered before this load did: newer, so placed now.
+    if (early && this.after(early, version)) this.observe(path, early);
+  }
+
+  /** A tab under `from` turned out to be `to` (a symlink, a case variant). */
+  rename(from: string, to: string): void {
+    const r = this.records.get(from);
+    if (!r || from === to) return;
+    this.records.delete(from);
+    this.records.set(to, r);
+  }
+
+  /**
+   * The tab closed. A write still out finishes (the reader saw it saving);
+   * nothing new is sent. `discard` drops unsent edits: the reader confirmed
+   * closing without them.
+   */
+  close(path: string, { discard = false }: { discard?: boolean } = {}): void {
+    this.early.delete(path);
+    const r = this.records.get(path);
+    if (!r) return;
+    r.open = false;
+    if (r.timer) clearTimeout(r.timer);
+    r.timer = null;
+    if (discard || !r.inFlight) {
+      this.records.delete(path);
+      this.release(r);
+    }
+  }
+
+  /** Settles once `path` has no write in flight or due (blocked counts as settled). */
+  whenIdle(path: string): Promise<void> {
+    const r = this.records.get(path);
+    if (!r || !this.busy(r)) return Promise.resolve();
+    return new Promise((resolve) => r.waiters.push(resolve));
+  }
+
+  whenAllIdle(): Promise<void> {
+    return Promise.all([...this.records.keys()].map((p) => this.whenIdle(p))).then(() => {});
+  }
+
+  // ---- edits and the writer ---------------------------------------------
+
+  /**
+   * The tab's text is now `text`. `user` edits are the reader's (typing, a
+   * comment); derived ones are the app's own (reply timestamps) and never
+   * cause a conflict. `delay` debounces the write (typing).
+   */
+  edit(path: string, text: string, { user, delay = 0 }: { user: boolean; delay?: number }): void {
+    const r = this.records.get(path);
+    if (!r || !r.open) return;
+    r.local = text;
+    if (user) r.userGen++;
+    // Typing into a file already known to be gone: show that now, since no
+    // write will be sent to find it out.
+    if (user && !r.base && r.goneSeen && !r.held) {
+      r.held = r.goneSeen;
+      this.hooks.hold(path, r.held);
+    }
+    this.reconcileText(r);
+    if (r.timer) clearTimeout(r.timer);
+    r.timer = setTimeout(() => {
+      r.timer = null;
+      void this.pump(path, r);
+    }, delay);
+    this.notify(path);
+  }
+
+  /** Sends what is due now instead of after its debounce. */
+  flush(path: string): void {
+    const r = this.records.get(path);
+    if (!r?.timer) return;
+    clearTimeout(r.timer);
+    r.timer = null;
+    void this.pump(path, r);
+  }
+
+  /**
+   * Waits for `path`'s writes, sending any due now, and says whether the
+   * reader's text is on disk: false while a conflict is held or a write
+   * failed.
+   */
+  async flushAndCheck(path: string): Promise<{ ok: true } | { ok: false; error: string }> {
+    this.flush(path);
+    await this.whenIdle(path);
+    const r = this.records.get(path);
+    if (!r) return { ok: true };
+    if (r.held) return { ok: false, error: 'Changed on disk; pick a version first.' };
+    if (r.failed) return { ok: false, error: r.failed };
+    if (r.userGen > r.savedGen) return { ok: false, error: 'Not saved yet.' };
+    return { ok: true };
+  }
+
+  private async pump(path: string, r: FileRecord): Promise<void> {
+    if (this.records.get(path) !== r || r.inFlight || r.held || r.paused || !r.base) {
+      this.settle(r);
+      return;
+    }
+    if (r.timer) return; // a newer edit is still waiting out its debounce
+    if (r.local === r.base.content && !r.base.recreate) {
+      if (r.savedGen !== r.userGen || r.failed) {
+        r.savedGen = r.userGen;
+        r.failed = null;
+        this.notify(path);
+      }
+      this.settle(r);
+      return;
+    }
+    const flight: InFlight = { text: r.local, gen: r.userGen };
+    const sentOver = r.base;
+    r.inFlight = flight;
+    this.notify(path);
+    let result: PutResult;
+    try {
+      result = await this.put(path, flight.text, r.base.recreate ? null : r.base.rev);
+    } catch (err) {
+      result = { ok: false, error: err instanceof Error ? err.message : 'Failed to save file' };
+    }
+    // A record closed with its edits discarded, or replaced by a new load,
+    // takes nothing more from this write.
+    const live = this.records.get(path) === r;
+    r.inFlight = null;
+    for (const w of r.flightWaiters.splice(0)) w();
+    if ('rev' in result) {
+      r.savedGen = Math.max(r.savedGen, flight.gen);
+      r.failed = null;
+      const v: DiskVersion = {
+        content: flight.text,
+        rev: result.rev,
+        seq: result.seq,
+        boot: result.boot,
+        mtime: result.mtime,
+      };
+      // The base moves to this write unless a newer version already came in.
+      const fresh = this.take(r, v);
+      if (fresh) r.latest = v;
+      if (fresh || !r.base || r.base.recreate || this.after(v, r.base)) r.base = v;
+      r.goneSeen = null;
+      // The newest version settles first: a version held from before this
+      // write landed is no longer the disk's, so it is dropped before the
+      // reader's text is compared with anything.
+      if (r.held && r.base && this.after(r.base, r.held)) r.held = null;
+      this.reconcileText(r);
+      if (live && r.open) this.hooks.saved?.(path);
+      const newest = r.latest;
+      if (live && !fresh && newest && newest !== v && this.after(newest, v)) {
+        // The file changed again after this write landed, and that sighting
+        // came in before this answer (it was passed over then, since it
+        // matched the old base or this write was still out). Placed now
+        // against this write: a later version is news, held if the reader
+        // has typed since.
+        this.decide(path, r, newest);
+      } else if (live && r.held && r.userGen === r.savedGen) {
+        // A version held while this write was out may now be plain news: no
+        // edit of the reader's is off disk any more.
+        this.releaseHeld(path, r);
+      }
+    } else if ('conflict' in result) {
+      // The newest version settles first here too: the refusal's version is
+      // placed (held against the reader's edits, or taken), and only then is
+      // the reader's text compared with what the disk holds. Typing undone
+      // back to the base while the write was out then leaves nothing to save,
+      // and a hold it leaves behind is plain news.
+      if (live) this.observe(path, result.conflict);
+      this.reconcileText(r);
+      if (live && r.held && r.userGen === r.savedGen) this.releaseHeld(path, r);
+      // A refusal that moved nothing on (its version was dropped as not
+      // newer, which a server clock set back can cause) would only send the
+      // same write again: it stops here as a failed save instead.
+      if (
+        live &&
+        r.base === sentOver &&
+        !r.held &&
+        r.base &&
+        (r.local !== r.base.content || r.base.recreate)
+      ) {
+        r.failed =
+          'The file changed on disk and this save was refused. Reload the page to continue.';
+        r.failures++;
+        if (r.open) this.hooks.failed?.(path, r.failed);
+      }
+    } else {
+      r.failed = result.error;
+      r.failures++;
+      if (live && r.open) this.hooks.failed?.(path, result.error);
+    }
+    if (!live) {
+      this.settle(r);
+      if (!r.open && this.records.get(path) === r) this.records.delete(path);
+      return;
+    }
+    if (!r.open) {
+      this.records.delete(path);
+      this.settle(r);
+      return;
+    }
+    this.notify(path);
+    // More to write (typing during the flight, a derived edit): send it,
+    // unless that write failed, which waits for the next edit.
+    if (!r.failed && !r.held && r.base && r.local !== r.base.content && !r.timer) {
+      void this.pump(path, r);
+      return;
+    }
+    this.settle(r);
+  }
+
+  // ---- disk sightings -----------------------------------------------------
+
+  /**
+   * The only way disk text reaches a tab. Returns what was done with it.
+   */
+  observe(path: string, v: Observation): 'ignore' | 'adopt' | 'install' | 'hold' {
+    const r = this.records.get(path);
+    if (!r) {
+      // Every file shares one server process: a newer one seen here retires
+      // the older one's versions for the others too.
+      if (this.boot !== null && v.boot < this.boot) return 'ignore';
+      this.boot = v.boot;
+      const prior = this.early.get(path);
+      if (!prior || this.after(v, prior)) {
+        this.early.delete(path);
+        this.early.set(path, v);
+        if (this.early.size > EARLY_LIMIT) {
+          this.early.delete(this.early.keys().next().value!);
+        }
+      }
+      return 'ignore';
+    }
+    if (!r.open) return 'ignore';
+    if (!this.take(r, v)) return 'ignore';
+    return this.decide(path, r, v);
+  }
+
+  /** Keep my edits: write the tab's text over the held version it was shown. */
+  keepMine(path: string, shownKey: string): boolean {
+    const r = this.records.get(path);
+    if (!r?.held || heldKey(r.held) !== shownKey) return false;
+    const held = r.held;
+    r.held = null;
+    r.goneSeen = null;
+    r.failed = null;
+    r.base = isGone(held)
+      ? { content: '', rev: GONE_KEY, seq: held.seq, boot: held.boot, recreate: true }
+      : held;
+    // The text now goes over that version on purpose: an edit of the reader's.
+    r.userGen++;
+    if (r.timer) clearTimeout(r.timer);
+    r.timer = null;
+    this.notify(path);
+    void this.pump(path, r);
+    return true;
+  }
+
+  /**
+   * Use the file on disk (with a held version, `shownKey` names it) or Reload
+   * (no hold needed). Pauses writes, lets a write still out land, reads the
+   * file, and installs the read unless the reader typed meanwhile or a newer
+   * version came in, in which case the hold stays (now on the newest).
+   */
+  async takeDisk(
+    path: string,
+    read: () => Promise<Observation | null>,
+    shownKey?: string,
+  ): Promise<TakeDiskResult> {
+    const r = this.records.get(path);
+    if (!r) return 'stale-choice';
+    if (shownKey !== undefined && (!r.held || heldKey(r.held) !== shownKey)) return 'stale-choice';
+    // An edit already made goes out first (a held file sends nothing): the
+    // reload then reads it back rather than dropping it.
+    if (r.timer) {
+      clearTimeout(r.timer);
+      r.timer = null;
+      void this.pump(path, r);
+    }
+    const gen = r.userGen;
+    const heldBefore = r.held;
+    const failuresBefore = r.failures;
+    r.paused++;
+    this.notify(path);
+    let v: Observation | null = null;
+    try {
+      while (r.inFlight) await new Promise<void>((resolve) => r.flightWaiters.push(resolve));
+      v = await read().catch(() => null);
+    } finally {
+      r.paused--;
+    }
+    if (this.records.get(path) !== r) return 'stale-choice';
+    const finish = (result: TakeDiskResult) => {
+      this.notify(path);
+      // Writes resume if nothing is held.
+      if (!r.held && r.base && r.local !== r.base.content) void this.pump(path, r);
+      else this.settle(r);
+      return result;
+    };
+    // A plain reload asked for before a write still out was refused: the
+    // reader did not know about that conflict, so it is shown, not resolved.
+    if (shownKey === undefined && r.held && r.held !== heldBefore) return finish('held');
+    // Likewise a write that failed while the reload waited for it: the
+    // reader has not seen that failure, so the edit it carried is kept.
+    if (shownKey === undefined && r.failures !== failuresBefore) return finish('save-failed');
+    if (!v) return finish('read-failed');
+    if (!this.take(r, v)) return finish('superseded');
+    if (r.userGen !== gen) {
+      // Edited during the read: those edits are kept, and the read is placed
+      // like any sighting (held beside them, unless it is nothing new).
+      this.decide(path, r, v);
+      return finish('typing');
+    }
+    if (isGone(v)) {
+      r.held = null;
+      r.base = null;
+      r.goneSeen = v;
+      r.savedGen = r.userGen;
+      return finish('gone');
+    }
+    const prior = r.local;
+    r.base = v;
+    r.goneSeen = null;
+    r.local = v.content;
+    r.savedGen = r.userGen;
+    r.held = null;
+    r.failed = null;
+    this.hooks.install(path, v, prior);
+    return finish('installed');
+  }
+
+  // ---- internals ----------------------------------------------------------
+
+  /** Takes `v`'s stamp if it is newer than any seen; false when it is older. */
+  private take(r: FileRecord, v: Observation): boolean {
+    // From a server process older than one already seen: stale.
+    if (this.boot !== null && v.boot < this.boot) return false;
+    this.boot = v.boot;
+    const head = r.head;
+    if (head && !this.after(v, head)) return false;
+    r.head = { seq: v.seq, boot: v.boot };
+    r.latest = v;
+    return true;
+  }
+
+  /** Whether `a` was stamped after `b`: a later seq, or a later server process. */
+  private after(a: { seq: number; boot: string }, b: { seq: number; boot: string }): boolean {
+    if (a.boot === b.boot) return a.seq > b.seq;
+    return a.boot > b.boot;
+  }
+
+  /**
+   * A held version once no edit of the reader's is off disk: decided again as
+   * news (a deletion then only noted), unless it came from a server process
+   * since replaced, when it is dropped and the newer process's versions
+   * decide.
+   */
+  private releaseHeld(path: string, r: FileRecord): void {
+    const held = r.held;
+    if (!held) return;
+    r.held = null;
+    if (this.boot !== null && held.boot < this.boot) {
+      this.notify(path);
+      return;
+    }
+    this.decide(path, r, held);
+  }
+
+  private decide(
+    path: string,
+    r: FileRecord,
+    v: Observation,
+  ): 'ignore' | 'adopt' | 'install' | 'hold' {
+    const userDirty = r.userGen > r.savedGen;
+    if (isGone(v)) {
+      if (userDirty || r.held) {
+        r.held = v;
+        this.hooks.hold(path, v);
+        this.notify(path);
+        return 'hold';
+      }
+      // Nothing of the reader's to keep: stop writing, and hold the
+      // deletion if the reader types.
+      r.base = null;
+      r.goneSeen = v;
+      this.notify(path);
+      return 'ignore';
+    }
+    // The file is there again.
+    r.goneSeen = null;
+    // Our own write, seen landing before its answer came back. Only while no
+    // other version was taken in since it went out: after one was, the same
+    // text again is someone else's write, decided below like any other.
+    if (r.inFlight && v.content === r.inFlight.text && !r.inFlight.superseded) {
+      r.base = v;
+      r.savedGen = Math.max(r.savedGen, r.inFlight.gen);
+      // `v` is the newest sighting, so a version held before it is older
+      // than what the file now holds: it is no longer the disk's.
+      r.held = null;
+      this.notify(path);
+      return 'ignore';
+    }
+    if (r.base && !r.base.recreate && v.rev === r.base.rev) {
+      if (r.held) {
+        // The disk went back to the version the tab was built on.
+        r.held = null;
+        this.notify(path);
+        if (r.local !== r.base.content) void this.pump(path, r);
+      }
+      return 'ignore';
+    }
+    if (v.content === r.local) {
+      if (r.inFlight) r.inFlight.superseded = true;
+      r.base = v;
+      r.savedGen = r.userGen;
+      r.held = null;
+      r.failed = null;
+      this.notify(path);
+      this.settle(r);
+      return 'adopt';
+    }
+    if (!userDirty) {
+      if (r.inFlight) r.inFlight.superseded = true;
+      const prior = r.local;
+      r.base = v;
+      r.local = v.content;
+      r.held = null;
+      r.failed = null;
+      this.hooks.install(path, v, prior);
+      this.notify(path);
+      return 'install';
+    }
+    r.held = v;
+    this.hooks.hold(path, v);
+    this.notify(path);
+    this.settle(r);
+    return 'hold';
+  }
+
+  /** Calls `changed` when anything a reader of the state could see moved. */
+  private notify(path: string): void {
+    const r = this.records.get(path);
+    if (!r) {
+      this.hooks.changed(path);
+      return;
+    }
+    const summary = [
+      this.isDirty(path),
+      this.saveState(path),
+      r.held ? heldKey(r.held) : '',
+      r.failed ?? '',
+    ].join('|');
+    if (summary === r.summary) return;
+    r.summary = summary;
+    this.hooks.changed(path);
+  }
+
+  /**
+   * Edits that end on text the disk already holds leave nothing of the
+   * reader's off disk: typing undone back to the base, typing that ends on
+   * the bytes a write just landed, or on the held version's text (which is
+   * then simply the base). Only with no write out, whose text would still
+   * land after this.
+   */
+  private reconcileText(r: FileRecord): void {
+    if (r.inFlight) return;
+    if (r.held && !isGone(r.held) && r.local === r.held.content) {
+      r.base = r.held;
+      r.held = null;
+      r.goneSeen = null;
+    }
+    // With a version held too: the reader's text is the base's, so nothing
+    // of theirs is off disk, and the held version is plain news (taken in
+    // once a write answers or the reader picks).
+    if (r.base && !r.base.recreate && r.local === r.base.content) {
+      r.savedGen = r.userGen;
+      r.failed = null;
+    }
+  }
+
+  private busy(r: FileRecord): boolean {
+    if (r.inFlight || r.paused) return true;
+    if (r.held || r.failed || !r.base) return false;
+    return r.timer != null;
+  }
+
+  private settle(r: FileRecord): void {
+    if (this.busy(r)) return;
+    const waiters = r.waiters.splice(0);
+    for (const w of waiters) w();
+  }
+
+  private release(r: FileRecord): void {
+    r.open = false;
+    if (r.timer) clearTimeout(r.timer);
+    r.timer = null;
+    for (const w of r.waiters.splice(0)) w();
+  }
+}

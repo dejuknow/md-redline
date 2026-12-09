@@ -22,6 +22,7 @@ import {
   utimes,
   writeFile,
 } from 'fs/promises';
+import { createHash } from 'crypto';
 import { dirname, join } from 'path';
 import { tmpdir } from 'os';
 import { readdirSync, rmSync, writeFileSync } from 'fs';
@@ -1071,6 +1072,116 @@ describe('PUT /api/file', () => {
     await expect(readFile(writtenFile, 'utf-8')).resolves.toBe(content2);
   });
 
+  describe('versions (expectedRev)', () => {
+    const sha = (text: string) => createHash('sha256').update(text).digest('hex');
+    type Version = { content: string; rev: string; seq: number; boot: string; code?: string };
+    const put = async (content: string, expectedRev?: string) => {
+      const r = await requestJson(app, '/api/file', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          path: writtenFile,
+          content,
+          ...(expectedRev ? { expectedRev } : {}),
+        }),
+      });
+      return { ...r, body: r.body as unknown as Version };
+    };
+    const get = async () => {
+      const r = await requestJson(app, `/api/file?path=${encodeURIComponent(writtenFile)}`);
+      return { ...r, body: r.body as unknown as Version };
+    };
+
+    it('names each version by its bytes and stamps every answer in order', async () => {
+      await writeFile(writtenFile, '# One\n', 'utf-8');
+      const read = await get();
+      expect(read.body).toMatchObject({ content: '# One\n', rev: sha('# One\n') });
+      expect(typeof read.body.boot).toBe('string');
+
+      const saved = await put('# Two\n', read.body.rev);
+      expect(saved.response.status).toBe(200);
+      expect(saved.body).toMatchObject({ rev: sha('# Two\n'), boot: read.body.boot });
+      expect(saved.body.seq).toBeGreaterThan(read.body.seq);
+
+      const again = await get();
+      expect(again.body.rev).toBe(sha('# Two\n'));
+      expect(again.body.seq).toBeGreaterThan(saved.body.seq);
+    });
+
+    it('refuses a save built on another version, even when the mtime was put back', async () => {
+      await writeFile(writtenFile, '# Base\n', 'utf-8');
+      const read = await get();
+      const before = await stat(writtenFile);
+      await writeFile(writtenFile, '# Agent\n', 'utf-8');
+      await utimes(writtenFile, before.atime, before.mtime);
+
+      const { response, body } = await put('# Mine\n', read.body.rev);
+      expect(response.status).toBe(409);
+      expect(body).toMatchObject({
+        code: 'CONFLICT',
+        currentContent: '# Agent\n',
+        rev: sha('# Agent\n'),
+        boot: read.body.boot,
+      });
+      expect(body.seq).toBeGreaterThan(read.body.seq);
+      await expect(readFile(writtenFile, 'utf-8')).resolves.toBe('# Agent\n');
+      expect((await readdir(dirname(writtenFile))).filter((e) => e.endsWith('.tmp'))).toEqual([]);
+    });
+
+    it('takes a save whose text the file already holds', async () => {
+      await writeFile(writtenFile, '# Base\n', 'utf-8');
+      const read = await get();
+      await writeFile(writtenFile, '# Same\n', 'utf-8');
+      const { response, body } = await put('# Same\n', read.body.rev);
+      expect(response.status).toBe(200);
+      expect(body.rev).toBe(sha('# Same\n'));
+    });
+
+    it('does not recreate a file deleted since the version the save was built on', async () => {
+      await writeFile(writtenFile, '# Base\n', 'utf-8');
+      const read = await get();
+      await rm(writtenFile);
+      // Later suites list this folder and expect the file there.
+      onTestFinished(() => writeFile(writtenFile, '# Restored\n', 'utf-8'));
+      const { response, body } = await put('# Mine\n', read.body.rev);
+      expect(response.status).toBe(409);
+      expect(body).toMatchObject({ code: 'CONFLICT', gone: true });
+      await expect(stat(writtenFile)).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+
+    const putAbsent = async (content: string) => {
+      const r = await requestJson(app, '/api/file', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: writtenFile, content, expectedAbsent: true }),
+      });
+      return { ...r, body: r.body as unknown as Version };
+    };
+
+    it('recreates a deleted file only while it is still missing', async () => {
+      await rm(writtenFile, { force: true });
+      onTestFinished(() => writeFile(writtenFile, '# Restored\n', 'utf-8'));
+      const created = await putAbsent('# Mine\n');
+      expect(created.response.status).toBe(200);
+      await expect(readFile(writtenFile, 'utf-8')).resolves.toBe('# Mine\n');
+
+      // Someone else made the file meanwhile: refused, with their text.
+      await writeFile(writtenFile, '# Agent made it\n', 'utf-8');
+      const refused = await putAbsent('# Mine again\n');
+      expect(refused.response.status).toBe(409);
+      expect(refused.body).toMatchObject({
+        code: 'CONFLICT',
+        currentContent: '# Agent made it\n',
+        rev: sha('# Agent made it\n'),
+      });
+      await expect(readFile(writtenFile, 'utf-8')).resolves.toBe('# Agent made it\n');
+
+      // A file already holding exactly this text passes.
+      const same = await putAbsent('# Agent made it\n');
+      expect(same.response.status).toBe(200);
+    });
+  });
+
   it('rejects new files under symlinked directories that point outside allowed roots', async () => {
     const targetFile = join(outsideSymlinkDir, 'new.md');
     const { response, body } = await requestJson(app, '/api/file', {
@@ -1562,7 +1673,24 @@ describe('/api/watch', () => {
     // Waits for a `change` frame carrying `content`.
     const nextChange = (content: string) =>
       waitFor((cs) => cs.some((c) => c.content === content), `with ${JSON.stringify(content)}`);
-    return { changes, waitFor, nextChange, cancel: () => reader.cancel().catch(() => {}) };
+    // `error` frames so far (file_gone and the like).
+    const errors = (): { path?: string; reason?: string; seq?: number; boot?: string }[] =>
+      parseSseEvents(buffered)
+        .filter((e) => e.event === 'error')
+        .map((e) => JSON.parse(e.data));
+    // Paths named by `connected` frames so far, in order.
+    const connected = (): string[] =>
+      parseSseEvents(buffered)
+        .filter((e) => e.event === 'connected')
+        .map((e) => JSON.parse(e.data).path);
+    return {
+      changes,
+      errors,
+      connected,
+      waitFor,
+      nextChange,
+      cancel: () => reader.cancel().catch(() => {}),
+    };
   }
 
   // #267: a change event's text and mtime must come from one version of the
@@ -1650,6 +1778,363 @@ describe('/api/watch', () => {
       if (t.only) expect(frames()).toEqual([{ content: final, mtime: mtimeOf(final) }]);
     } finally {
       stream.cancel();
+    }
+  });
+
+  it('stamps frames in order and still sends a text a save replaced when it comes back', async () => {
+    const file = join(docsDir, 'watched-restore.md');
+    await writeFile(file, 'v0\n');
+    const response = await app.request(
+      `http://localhost/api/watch?path=${encodeURIComponent(file)}`,
+    );
+    const { changes, waitFor, nextChange, cancel } = followChanges(response);
+    const framesOf = () => changes() as unknown as { content: string; rev: string; seq: number }[];
+
+    try {
+      await new Promise((r) => setTimeout(r, 300));
+      await writeFile(file, 'agent\n');
+      await nextChange('agent\n');
+      // The tab saves over it, and the agent then puts its text back: the
+      // watcher last sent that text, but the file held the save's in between.
+      const saved = await requestJson(app, '/api/file', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: file, content: 'mine\n' }),
+      });
+      expect(saved.response.status).toBe(200);
+      await new Promise((r) => setTimeout(r, 300));
+      await writeFile(file, 'agent\n');
+      await waitFor(
+        (cs) => cs.filter((c) => c.content === 'agent\n').length === 2,
+        'with the restored text',
+      );
+      const frames = framesOf();
+      const [first, second] = frames.filter((f) => f.content === 'agent\n');
+      expect(first.seq).toBeLessThan(saved.body.seq as number);
+      expect(second.seq).toBeGreaterThan(saved.body.seq as number);
+      expect(second.rev).toBe(createHash('sha256').update('agent\n').digest('hex'));
+    } finally {
+      cancel();
+    }
+  });
+
+  it('repeats the last frame only after a read handed a tab the file since', async () => {
+    const file = join(docsDir, 'watched-served.md');
+    await writeFile(file, 'v0\n');
+    const response = await app.request(
+      `http://localhost/api/watch?path=${encodeURIComponent(file)}`,
+    );
+    const { changes, waitFor, nextChange, cancel } = followChanges(response);
+    const count = (text: string) => changes().filter((c) => c.content === text).length;
+
+    try {
+      await new Promise((r) => setTimeout(r, 300));
+      await writeFile(file, 'A\n');
+      await nextChange('A\n');
+      // The same text written again, with no read in between: nothing new.
+      await new Promise((r) => setTimeout(r, 300));
+      await writeFile(file, 'A\n');
+      await new Promise((r) => setTimeout(r, 600));
+      expect(count('A\n')).toBe(1);
+      // A read hands a tab the file (as an agent's B might have been), so
+      // the next frame goes out even though it repeats the last one.
+      const read = await requestJson(app, `/api/file?path=${encodeURIComponent(file)}`);
+      expect(read.response.status).toBe(200);
+      await writeFile(file, 'A\n');
+      await waitFor(() => count('A\n') === 2, 'repeating A after the read');
+    } finally {
+      cancel();
+    }
+  });
+
+  it('repeats the last frame after a refused save handed a tab the file', async () => {
+    const file = join(docsDir, 'watched-refused.md');
+    await writeFile(file, 'v0\n');
+    const response = await app.request(
+      `http://localhost/api/watch?path=${encodeURIComponent(file)}`,
+    );
+    const { changes, waitFor, nextChange, cancel } = followChanges(response);
+    const count = (text: string) => changes().filter((c) => c.content === text).length;
+    try {
+      await new Promise((r) => setTimeout(r, 300));
+      await writeFile(file, 'A\n');
+      await nextChange('A\n');
+      const refused = await requestJson(app, '/api/file', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: file, content: 'mine\n', expectedRev: 'not-the-rev' }),
+      });
+      expect(refused.response.status).toBe(409);
+      await new Promise((r) => setTimeout(r, 300));
+      await writeFile(file, 'A\n');
+      await waitFor(() => count('A\n') === 2, 'repeating A after the refusal');
+    } finally {
+      cancel();
+    }
+  });
+
+  it('keeps a stream watching several files open when one of them is deleted', async () => {
+    const gone = join(docsDir, 'watched-multi-gone.md');
+    const kept = join(docsDir, 'watched-multi-kept.md');
+    await writeFile(gone, 'g0\n');
+    await writeFile(kept, 'k0\n');
+    const response = await app.request(
+      `http://localhost/api/watch?path=${encodeURIComponent(gone)}&path=${encodeURIComponent(kept)}`,
+    );
+    const { errors, waitFor, nextChange, cancel } = followChanges(response);
+    try {
+      await new Promise((r) => setTimeout(r, 300));
+      await rm(gone);
+      await waitFor(
+        () => errors().some((e) => e.path === gone && typeof e.seq === 'number'),
+        'with the deletion',
+      );
+      await new Promise((r) => setTimeout(r, 300));
+      await writeFile(kept, 'k1\n');
+      await nextChange('k1\n');
+    } finally {
+      cancel();
+    }
+  });
+
+  it('watches a deleted file again once it comes back, on a stream watching several', async () => {
+    const back = join(docsDir, 'watched-multi-back.md');
+    const kept = join(docsDir, 'watched-multi-back-kept.md');
+    await writeFile(back, 'b0\n');
+    await writeFile(kept, 'k0\n');
+    const response = await app.request(
+      `http://localhost/api/watch?path=${encodeURIComponent(back)}&path=${encodeURIComponent(kept)}`,
+    );
+    const { errors, connected, waitFor, nextChange, cancel } = followChanges(response);
+    try {
+      await new Promise((r) => setTimeout(r, 300));
+      await rm(back);
+      await waitFor(() => errors().some((e) => e.path === back), 'with the deletion');
+      await writeFile(back, 'b1\n');
+      // "connected" again has the tab read the file.
+      await waitFor(
+        () => connected().filter((p) => p === back).length === 2,
+        'with the file watched again',
+      );
+      await new Promise((r) => setTimeout(r, 300));
+      await writeFile(back, 'b2\n');
+      await nextChange('b2\n');
+    } finally {
+      cancel();
+    }
+  });
+
+  it('keeps a stream watching one file open when it is deleted, and watches it again', async () => {
+    const file = join(docsDir, 'watched-single-back.md');
+    await writeFile(file, 'v0\n');
+    const response = await app.request(
+      `http://localhost/api/watch?path=${encodeURIComponent(file)}`,
+    );
+    const { errors, connected, waitFor, nextChange, cancel } = followChanges(response);
+    try {
+      await new Promise((r) => setTimeout(r, 300));
+      await rm(file);
+      await waitFor(() => errors().some((e) => e.path === file), 'with the deletion');
+      await writeFile(file, 'v1\n');
+      await waitFor(() => connected().length === 2, 'with the file watched again');
+      await new Promise((r) => setTimeout(r, 300));
+      await writeFile(file, 'v2\n');
+      await nextChange('v2\n');
+    } finally {
+      cancel();
+    }
+  });
+
+  it('reports a file whose folder is missing, and watches it once the folder is back', async () => {
+    const folder = join(docsDir, 'watched-folder-later');
+    const file = join(folder, 'inside.md');
+    const kept = join(docsDir, 'watched-folder-later-kept.md');
+    await writeFile(kept, 'k0\n');
+    const response = await app.request(
+      `http://localhost/api/watch?path=${encodeURIComponent(file)}&path=${encodeURIComponent(kept)}`,
+    );
+    expect(response.status).toBe(200);
+    const { errors, connected, waitFor, nextChange, cancel } = followChanges(response);
+    try {
+      await waitFor(
+        () => errors().some((e) => e.path === file && typeof e.seq === 'number'),
+        'with the missing file',
+      );
+      await mkdir(folder);
+      await writeFile(file, 'f1\n');
+      await waitFor(() => connected().includes(file), 'with the file watched');
+      await new Promise((r) => setTimeout(r, 300));
+      await writeFile(file, 'f2\n');
+      await nextChange('f2\n');
+    } finally {
+      cancel();
+      await rm(folder, { recursive: true, force: true });
+    }
+  });
+
+  it('does not watch a missing file again when it comes back outside the allowed roots', async () => {
+    const folder = join(docsDir, 'watched-folder-escape');
+    const file = join(folder, 'inside.md');
+    const response = await app.request(
+      `http://localhost/api/watch?path=${encodeURIComponent(file)}`,
+    );
+    const { errors, connected, waitFor, cancel } = followChanges(response);
+    try {
+      await waitFor(() => errors().some((e) => e.path === file), 'with the missing file');
+      // The folder comes back as a link to a folder outside every root.
+      await writeFile(join(externalDir, 'inside.md'), 'outside\n');
+      await symlink(externalDir, folder);
+      await new Promise((r) => setTimeout(r, 2500));
+      expect(connected()).not.toContain(file);
+      const { body: raw } = await requestJson(app, '/api/diagnostics/watch');
+      const body = raw as unknown as { watchers: { path: string }[] };
+      expect(body.watchers.map((w) => w.path)).not.toContain(file);
+    } finally {
+      cancel();
+      await rm(folder, { force: true });
+      await rm(join(externalDir, 'inside.md'), { force: true });
+    }
+  });
+
+  it('keeps looking for a missing file that came back for a while as a link elsewhere', async () => {
+    const file = join(docsDir, 'watched-briefly-linked.md');
+    const other = join(docsDir, 'watched-briefly-target.md');
+    await writeFile(other, 'other\n');
+    const response = await app.request(
+      `http://localhost/api/watch?path=${encodeURIComponent(file)}`,
+    );
+    const { errors, connected, waitFor, cancel } = followChanges(response);
+    try {
+      await waitFor(() => errors().some((e) => e.path === file), 'with the missing file');
+      await symlink(other, file);
+      await new Promise((r) => setTimeout(r, 1800));
+      expect(connected()).not.toContain(file);
+      await rm(file);
+      await writeFile(file, 'itself\n');
+      await waitFor(() => connected().includes(file), 'with the file watched as itself');
+    } finally {
+      cancel();
+      await rm(file, { force: true });
+      await rm(other, { force: true });
+    }
+  });
+
+  it('stops looking for a missing file once its stream is cancelled', async () => {
+    const file = join(docsDir, 'watched-cancelled-wait.md');
+    const response = await app.request(
+      `http://localhost/api/watch?path=${encodeURIComponent(file)}`,
+    );
+    const { errors, waitFor, cancel } = followChanges(response);
+    try {
+      await waitFor(() => errors().some((e) => e.path === file), 'with the missing file');
+    } finally {
+      // The body cancelled, with no abort of the request.
+      await cancel();
+    }
+    await new Promise((r) => setTimeout(r, 100));
+    await writeFile(file, 'back\n');
+    try {
+      await new Promise((r) => setTimeout(r, 2500));
+      const { body: raw } = await requestJson(app, '/api/diagnostics/watch');
+      const body = raw as unknown as {
+        watchers: { path: string }[];
+        log: { path: string; kind: string }[];
+      };
+      expect(body.watchers.map((w) => w.path)).not.toContain(file);
+      expect(body.log.filter((e) => e.path === file).map((e) => e.kind)).not.toContain('rewatch');
+    } finally {
+      await rm(file, { force: true });
+    }
+  });
+
+  it('tells a tab about a file back after a save was refused because it was gone', async () => {
+    const file = join(docsDir, 'watched-refused-gone.md');
+    await writeFile(file, 'v0\n');
+    const response = await app.request(
+      `http://localhost/api/watch?path=${encodeURIComponent(file)}`,
+    );
+    const { changes, connected, waitFor, nextChange, cancel } = followChanges(response);
+    try {
+      await new Promise((r) => setTimeout(r, 300));
+      await writeFile(file, 'A\n');
+      await nextChange('A\n');
+      // Deleted and written back with the same text, a save refused between.
+      await rm(file);
+      const refused = await requestJson(app, '/api/file', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: file, content: 'mine\n', expectedRev: 'not-the-rev' }),
+      });
+      expect(refused.response.status).toBe(409);
+      expect(refused.body).toMatchObject({ gone: true });
+      await writeFile(file, 'A\n');
+      // Either the same text again, or the watcher lost the file and has the
+      // tab read it: never silence.
+      await waitFor(
+        () => changes().filter((c) => c.content === 'A\n').length === 2 || connected().length === 2,
+        'telling the tab the file is back',
+      );
+    } finally {
+      cancel();
+    }
+  });
+
+  it('reports a file missing when the stream opens, and watches the rest', async () => {
+    const missing = join(docsDir, 'watched-never-there.md');
+    const kept = join(docsDir, 'watched-with-missing.md');
+    await writeFile(kept, 'k0\n');
+    const response = await app.request(
+      `http://localhost/api/watch?path=${encodeURIComponent(missing)}&path=${encodeURIComponent(kept)}`,
+    );
+    expect(response.status).toBe(200);
+    const { errors, waitFor, nextChange, cancel } = followChanges(response);
+    try {
+      await waitFor(
+        () =>
+          errors().some(
+            (e) => e.path === missing && e.reason === 'file_gone' && typeof e.seq === 'number',
+          ),
+        'with the missing file',
+      );
+      await new Promise((r) => setTimeout(r, 300));
+      await writeFile(kept, 'k1\n');
+      await nextChange('k1\n');
+    } finally {
+      cancel();
+    }
+  });
+
+  it('stamps a deletion so a tab can place it', async () => {
+    const file = join(docsDir, 'watched-deleted.md');
+    await writeFile(file, 'v0\n');
+    const response = await app.request(
+      `http://localhost/api/watch?path=${encodeURIComponent(file)}`,
+    );
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+    let buffered = '';
+    try {
+      await new Promise((r) => setTimeout(r, 300));
+      await rm(file);
+      const deadline = Date.now() + 4000;
+      let gone: { reason?: string; seq?: number; boot?: string } | undefined;
+      while (Date.now() < deadline && !gone) {
+        const result = await Promise.race([
+          reader.read(),
+          new Promise<null>((r) => setTimeout(() => r(null), 4000)),
+        ]);
+        if (!result || result.done) break;
+        buffered += decoder.decode(result.value, { stream: true });
+        gone = parseSseEvents(buffered)
+          .filter((e) => e.event === 'error')
+          .map((e) => JSON.parse(e.data))
+          .find((d) => d.reason === 'file_gone');
+      }
+      expect(gone).toMatchObject({ reason: 'file_gone' });
+      expect(typeof gone!.seq).toBe('number');
+      expect(typeof gone!.boot).toBe('string');
+    } finally {
+      await reader.cancel().catch(() => {});
     }
   });
 
@@ -5306,6 +5791,79 @@ describe('rollback path when addAsk throws after marker write', () => {
     // First ask's marker should still be there; second ask's marker rolled back.
     expect(after).toMatch(/"text":"q1"/);
     expect(after).not.toMatch(/"text":"q2"/);
+  });
+
+  it('works a marker write out again on the new text when an agent writes the file under it', async () => {
+    const tmp = await realpath(await mkdtemp(join(tmpdir(), 'mdr-transform-race-')));
+    const filePath = join(tmp, 'spec.md');
+    await writeFile(filePath, '# Title\n\nFirst anchor. Second anchor.\n', 'utf8');
+    const { app: testApp } = await buildTestApp({ allowedRoots: [tmp] });
+    const create = await testApp.request('/api/review-sessions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ filePaths: [filePath], origin: 'agent' }),
+    });
+    const { sessionId } = (await create.json()) as { sessionId: string };
+    // The agent's version lands right after the server reads the file for
+    // the write, so the write was worked out on text that is no longer there.
+    const agentText = '# Title\n\nFirst anchor. Second anchor.\n\nAn agent added this.\n';
+    onTestFinished(() => {
+      readRaceGate.target = null;
+      readRaceGate.versions = [];
+    });
+    readRaceGate.mode = 'replace-after-read';
+    readRaceGate.versions = [{ content: agentText, mtimeMs: Date.now() - 60_000 }];
+    readRaceGate.target = filePath;
+    const res = await testApp.request(`/api/review-sessions/${sessionId}/agent-comments`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        mode: 'ask',
+        questions: [{ filePath, anchor: 'First anchor', text: 'q1' }],
+      }),
+    });
+    expect(res.status).toBe(201);
+    expect(readRaceGate.versions).toEqual([]);
+    const after = await readFile(filePath, 'utf8');
+    expect(after).toContain('An agent added this.');
+    expect(after).toMatch(/"text":"q1"/);
+  });
+
+  it('gives up without writing when the file keeps changing under a marker write', async () => {
+    const tmp = await realpath(await mkdtemp(join(tmpdir(), 'mdr-transform-busy-')));
+    const filePath = join(tmp, 'spec.md');
+    await writeFile(filePath, '# Title\n\nFirst anchor.\n', 'utf8');
+    const { app: testApp } = await buildTestApp({ allowedRoots: [tmp] });
+    const create = await testApp.request('/api/review-sessions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ filePaths: [filePath], origin: 'agent' }),
+    });
+    const { sessionId } = (await create.json()) as { sessionId: string };
+    // A new version after every read: each attempt's check finds another.
+    const versions = [1, 2, 3, 4, 5, 6].map((n) => ({
+      content: `# Title\n\nFirst anchor.\n\nAgent edit ${n}.\n`,
+      mtimeMs: Date.now() - 60_000 + n * 1000,
+    }));
+    onTestFinished(() => {
+      readRaceGate.target = null;
+      readRaceGate.versions = [];
+    });
+    const last = versions[versions.length - 1].content;
+    readRaceGate.mode = 'replace-after-read';
+    readRaceGate.versions = [...versions];
+    readRaceGate.target = filePath;
+    const res = await testApp.request(`/api/review-sessions/${sessionId}/agent-comments`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        mode: 'ask',
+        questions: [{ filePath, anchor: 'First anchor', text: 'q1' }],
+      }),
+    });
+    expect(res.status).toBeGreaterThanOrEqual(400);
+    expect(readRaceGate.versions).toEqual([]);
+    expect(await readFile(filePath, 'utf8')).toBe(last);
   });
 
   it('preserves markers that already received a user reply during the rollback window', async () => {

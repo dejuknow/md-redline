@@ -1,6 +1,7 @@
 import { useState, useCallback, type RefObject, type Dispatch, type SetStateAction } from 'react';
 import type { ContextMenuEntry } from '../components/ContextMenu';
 import type { ViewerContextMenuInfo, MarkdownViewerHandle } from '../components/MarkdownViewer';
+import type { LiveEditorHandle } from '../editor/LiveEditor';
 import type { ExplorerContextMenuInfo } from '../components/FileExplorer';
 import type { TabContextMenuInfo } from '../components/TabBar';
 import type { SidebarContextMenuInfo } from '../components/CommentListSurface';
@@ -37,13 +38,22 @@ export interface UseContextMenuItemsParams {
   canPlaceSelection: (sel: SelectionInfo) => boolean;
   /**
    * The selection as the document's markdown, or null when there is nothing
-   * painted and no live range to read it from.
+   * painted and no live range to read it from. `sel` is the selection the
+   * menu opened on, found again by its text when nothing else is left.
    */
-  selectionAsMarkdown: () => string | null;
+  selectionAsMarkdown: (sel?: SelectionInfo) => string | null;
+  /** The live native selection, resolved now: a right-click selects a bare
+   *  word (or a word in the editor) before the app's own capture, which
+   *  trails the selection by a debounce, has run. */
+  resolveLiveSelection: () => SelectionInfo | null;
   setAutoExpandForm: Dispatch<SetStateAction<boolean>>;
   triggerEdit: (id: string) => void;
   triggerReply: (id: string) => void;
   viewerRef: RefObject<MarkdownViewerHandle | null>;
+  /** The live editor's handle when edit mode is on; "Scroll to Highlight" on
+   * a sidebar card goes through it instead of the rendered viewer then. */
+  liveEditorRef: RefObject<LiveEditorHandle | null>;
+  editMode: boolean;
   handleExplorerOpenFile: (path: string) => void;
   openTabInBackground: (path: string) => void;
   addRecentFile: (path: string) => void;
@@ -106,10 +116,13 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
     adoptSelection,
     canPlaceSelection,
     selectionAsMarkdown,
+    resolveLiveSelection,
     setAutoExpandForm,
     triggerEdit,
     triggerReply,
     viewerRef,
+    liveEditorRef,
+    editMode,
     handleExplorerOpenFile,
     openTabInBackground,
     addRecentFile,
@@ -240,16 +253,33 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
         viewerCtxMenu.open(info.x, info.y);
         return true;
       } else if (info.type === 'selection') {
-        const sel = selectionRef.current;
-        if (!sel) return false;
+        let sel = selectionRef.current;
         // When the viewer resolved this from a live range rather than the
-        // painted mark, that range has to BE the committed selection. While a
-        // selection is locked a fresh drag never reaches the app, so the two
-        // hold different text and every item here would act on the wrong one.
-        // Text is not enough: two copies of the same words match (#87), so a
-        // drag over a second occurrence would open a menu bound to the first.
-        if (info.liveText && info.liveText !== sel.text) return false;
-        if (info.liveOffset !== undefined && info.liveOffset !== sel.offset) return false;
+        // painted mark, the live range is what the reader pointed at, and it
+        // wins over an older committed selection that still holds other text
+        // or another occurrence of the same text (#87; a locked selection never
+        // sees a fresh drag or a right-click on a bare word).
+        if (info.liveText) {
+          const live = resolveLiveSelection();
+          if (
+            live &&
+            (!sel || live.text.trim() !== sel.text.trim() || live.offset !== sel.offset)
+          ) {
+            sel = live;
+          } else if (
+            !live &&
+            sel &&
+            (info.liveText.trim() !== sel.text.trim() ||
+              (info.liveOffset !== undefined && info.liveOffset !== sel.offset))
+          ) {
+            return false;
+          }
+        }
+        // Nothing captured yet (a word the right-click just selected): read
+        // the live selection now rather than wait for the capture.
+        if (!sel) sel = resolveLiveSelection();
+        if (!sel) return false;
+        const captured = sel;
 
         // Resolved to text now rather than on click. A touch or pen selection
         // is never painted, so its live range is all there is to read (#101),
@@ -257,20 +287,20 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
         // selection, and a repaint while the menu is open (a Mermaid diagram
         // finishing, a file reload) replaces the nodes it points into. With
         // nothing to read, the item would copy nothing, so it is left out.
-        const markdown = selectionAsMarkdown();
+        const markdown = selectionAsMarkdown(captured);
 
         const items: ContextMenuEntry[] = [
           {
             label: 'Comment',
             // Off for text the file cannot place: the pill already says why,
             // and opening the form would only lead to a failed submit.
-            disabled: !canPlaceSelection(sel),
+            disabled: !canPlaceSelection(captured),
             onClick: () => {
               // The captured selection, not live state: the other items in this
-              // menu already act on `sel`, and locking whatever happens to be
-              // selected at click time is how a cleared selection wedged the
+              // menu already act on `captured`, and locking whatever happens to
+              // be selected at click time is how a cleared selection wedged the
               // lock and made the document unselectable.
-              adoptSelection(sel);
+              adoptSelection(captured);
               setAutoExpandForm(true);
             },
           },
@@ -278,7 +308,7 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
           {
             label: 'Copy',
             onClick: () => {
-              copySelectionToClipboard(sel);
+              copySelectionToClipboard(captured);
             },
           },
           ...(markdown !== null
@@ -308,6 +338,7 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
       adoptSelection,
       canPlaceSelection,
       selectionAsMarkdown,
+      resolveLiveSelection,
       ensureCommentSurface,
       triggerEdit,
       triggerReply,
@@ -524,7 +555,11 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
           label: 'Scroll to Highlight',
           onClick: () => {
             setActiveCommentId(info.commentId);
-            viewerRef.current?.scrollToComment(info.commentId);
+            if (editMode) {
+              liveEditorRef.current?.scrollToComment(info.commentId);
+            } else {
+              viewerRef.current?.scrollToComment(info.commentId);
+            }
           },
         },
       ];
@@ -539,6 +574,8 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
       handleDelete,
       setActiveCommentId,
       viewerRef,
+      liveEditorRef,
+      editMode,
       viewerCtxMenu,
       explorerCtxMenu,
       tabCtxMenu,

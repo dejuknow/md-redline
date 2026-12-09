@@ -39,6 +39,8 @@ const fault = vi.hoisted(() => ({
   write: { failuresLeft: 0, code: 'ENOSPC' },
   close: { failuresLeft: 0, code: 'EIO' },
   stat: { failuresLeft: 0, code: 'EBUSY', attempts: 0 },
+  /** Faults a read of the destination (not the temp file). */
+  read: { failuresLeft: 0, code: 'EBUSY' },
 }));
 
 function faultError(code: string, detail: string): NodeJS.ErrnoException {
@@ -62,6 +64,14 @@ vi.mock('fs/promises', async (importOriginal) => {
         throw faultError(fault.rename.code, `rename '${from}'`);
       }
       return actual.rename(from, to);
+    },
+    readFile: async (...args: Parameters<typeof actual.readFile>) => {
+      const path = String(args[0]);
+      if (fault.read.failuresLeft > 0 && !path.endsWith('.tmp')) {
+        fault.read.failuresLeft -= 1;
+        throw faultError(fault.read.code, `read '${path}'`);
+      }
+      return actual.readFile(...args);
     },
     stat: async (path: string) => {
       if (fault.stat.failuresLeft > 0 && !path.endsWith('.tmp')) {
@@ -137,6 +147,7 @@ beforeEach(async () => {
   fault.write = { failuresLeft: 0, code: 'ENOSPC' };
   fault.close = { failuresLeft: 0, code: 'EIO' };
   fault.stat = { failuresLeft: 0, code: 'EBUSY', attempts: 0 };
+  fault.read = { failuresLeft: 0, code: 'EBUSY' };
   for (const entry of await readdir(testDir).catch(() => [] as string[])) {
     await rm(join(testDir, entry), { force: true }).catch(() => {});
   }
@@ -233,6 +244,29 @@ describe('atomicWriteFile', () => {
     expect(fault.rename.attempts).toBe(4);
   });
 
+  it('checks before every rename attempt and abandons the write when the check throws', async () => {
+    await writeFile(docPath, 'old\n');
+    fault.rename.failuresLeft = 2;
+    let checks = 0;
+    await atomicWriteFile(docPath, 'new\n', {
+      beforeRename: async () => {
+        checks++;
+      },
+    });
+    expect(checks).toBe(3);
+    expect(await readFile(docPath, 'utf-8')).toBe('new\n');
+
+    await expect(
+      atomicWriteFile(docPath, 'newer\n', {
+        beforeRename: async () => {
+          throw new Error('changed');
+        },
+      }),
+    ).rejects.toThrow('changed');
+    expect(await readFile(docPath, 'utf-8')).toBe('new\n');
+    expect((await readdir(testDir)).filter((e) => e.endsWith('.tmp'))).toEqual([]);
+  });
+
   it('removes the temp file when the rename never succeeds', async () => {
     await writeFile(docPath, 'old\n');
     fault.rename.failuresLeft = Number.MAX_SAFE_INTEGER;
@@ -312,7 +346,42 @@ describe('atomicWriteFile', () => {
     await atomicWriteFile(docPath, 'new\n');
 
     expect(await readFile(docPath, 'utf-8')).toBe('new\n');
-    expect(fault.rename.attempts).toBe(2);
+    // Seen to have landed before a second rename is tried.
+    expect(fault.rename.attempts).toBe(1);
+  });
+
+  it('does not run the check again on its own landed write', async () => {
+    // The check compares the destination with the version the write was made
+    // on. A rename that moved the file and still reported failure leaves this
+    // write's own bytes there, which the check would take for someone else's.
+    await writeFile(docPath, 'old\n');
+    fault.rename.failuresLeft = 1;
+    fault.rename.commitAnyway = true;
+    let checks = 0;
+    await atomicWriteFile(docPath, 'new\n', {
+      beforeRename: async () => {
+        checks++;
+        if ((await readFile(docPath, 'utf-8')) !== 'old\n') throw new Error('changed');
+      },
+    });
+    expect(await readFile(docPath, 'utf-8')).toBe('new\n');
+    expect(checks).toBe(1);
+  });
+
+  it('sees its landed write through a bounced read of the destination', async () => {
+    await writeFile(docPath, 'old\n');
+    fault.rename.failuresLeft = 1;
+    fault.rename.commitAnyway = true;
+    let checks = 0;
+    await atomicWriteFile(docPath, 'new\n', {
+      beforeRename: async () => {
+        checks++;
+        // The bounce is armed after the first check, for the landed probe.
+        if (checks === 1) fault.read.failuresLeft = 1;
+      },
+    });
+    expect(await readFile(docPath, 'utf-8')).toBe('new\n');
+    expect(checks).toBe(1);
   });
 
   it('still fails when the temp file vanishes without the content landing', async () => {

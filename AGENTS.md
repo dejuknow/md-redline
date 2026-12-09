@@ -71,6 +71,8 @@ while it lacks a type or an audience and clears the mark once both are set.
 ## High-value files
 
 - `server/index.ts`: file I/O API, preferences, native picker, SSE watch, reveal-in-file-manager
+- `src/lib/fileSync.ts`: `FileSync`, the per-file sync store between a tab and its file on disk (see "Keeping a tab and its file in step")
+- `server/file-version.ts`: `revOf` (a file version's name, the sha256 of its bytes), the version clock (`seq`, `boot`) and `VersionConflict`
 - `server/file-watch.ts`: `followFile`, the watcher behind `/api/watch`. It follows the path, not the inode it attached to: every atomic save replaces the file (a new inode, which a macOS kqueue watcher cannot see past), so it reattaches when any event in a debounce window was a `rename` or when the path now names a different inode. `ensureCurrent()` runs that check on demand
 - `server/review-sessions.ts`: review session store (create, batch, finish, abort, heartbeat, sweep)
 - `server/routes/review-sessions.ts`: HTTP routes for review session endpoints
@@ -116,6 +118,8 @@ while it lacks a type or an audience and clears the mark once both are set.
 - `src/lib/header-session.ts`: `pickHeaderSessions`, which review takes the review band and which wait behind "+N"
 - `src/components/DocStrip.tsx`: the document panel's tab row: tabs on the left; on the right find, Copy document, the View options menu (rendered/raw, diff), the comments button, Critique and Hand off
 - `src/components/DiffBar.tsx`: row under the tab strip with the change count, Show/Hide diff, diff reference label, prev/next change and Mark reviewed
+- `src/editor/LiveEditor.tsx`: the whole-document CodeMirror 6 editor edit mode swaps in for the rendered view
+- `src/editor/comments.ts`: hides comment markers as atomic ranges and protects them from a single-character nibble
 - `src/components/AccessRequest.tsx`: the folder-permission ask shown when a path is outside the allowed roots
 - `src/components/LoadError.tsx`: the card that takes the page when a file failed its first load for any reason but permission (missing, too large, a server error), with Try again, Show folder and Close tab
 - `src/components/NoFileOpen.tsx`: what the page shows with no file open (the app logo, an Open file button with its shortcut, Command palette and Keyboard shortcuts buttons with theirs, the five most recent files as borderless two-line rows: name, folder underneath, and when it was opened on the right (`timeAgo` for the last week, then a short date), which gives way to a remove × on hover or focus; a Clear link on the Recent label row); with no file open the strip also drops its document controls (`DocStrip`'s `hasDocument`)
@@ -272,12 +276,12 @@ insertion knows about and detection does not, is what silently loses comments.
 
 **Files**
 
-- `GET /api/file?path=` — read markdown file (`.md` or `.markdown`, any case; anything else is a 400 `Only markdown files (.md, .markdown) are supported`). The rule lives in `src/lib/markdown-path.ts` (`isMarkdownExtension` for the server with Node's `extname`, `isMarkdownPath` for the SPA, `isMarkdownUrlPath` for classifying a decoded link path, where a backslash is part of the name); `vite.config.ts` imports the helper, and only `bin/cli.js` and `src-tauri/src/main.rs` (`is_markdown_ext`) keep their own copy of the list with a pointer to it. Also repairs the file's watcher if it is still bound to a file an atomic save replaced (`ensureCurrent`), so later changes reach it. It does not broadcast: the read catches its caller up, and a broadcast would reach a tab holding unsaved edits that the read deliberately leaves alone
-- `PUT /api/file` — write markdown file (supports optimistic concurrency via `expectedMtime`)
+- `GET /api/file?path=` — read markdown file (`.md` or `.markdown`, any case; anything else is a 400 `Only markdown files (.md, .markdown) are supported`). The rule lives in `src/lib/markdown-path.ts` (`isMarkdownExtension` for the server with Node's `extname`, `isMarkdownPath` for the SPA, `isMarkdownUrlPath` for classifying a decoded link path, where a backslash is part of the name); `vite.config.ts` imports the helper, and only `bin/cli.js` and `src-tauri/src/main.rs` (`is_markdown_ext`) keep their own copy of the list with a pointer to it. Also repairs the file's watcher if it is still bound to a file an atomic save replaced (`ensureCurrent`), so later changes reach it. It does not broadcast: the read catches its caller up, and a broadcast would reach a tab holding unsaved edits that the read deliberately leaves alone. Answers `{ content, path, mtime, rev, seq, boot }`, read under the file's write lock (see "Keeping a tab and its file in step")
+- `PUT /api/file` — write markdown file. With `expectedRev`, the write is refused unless the file still holds that version (or already holds the text being written): 409 `{ code: 'CONFLICT', currentContent, mtime, rev, seq, boot }`, or `{ code: 'CONFLICT', gone: true, seq, boot }` when the file is missing (a versioned save never recreates a deleted file). With `expectedAbsent: true` instead (Keep my edits over a deleted file), the write goes through only while the file is still missing, or already holds exactly this text; a file someone else created meanwhile answers the 409 with its text. The check runs after the new text is staged and again before each rename retry (`atomicWriteFile`'s `beforeRename`). Success answers `{ success, path, mtime, rev, seq, boot }`. The older `expectedMtime` check runs only when `expectedRev` is absent; no client in the repo sends it any more
 - `GET /api/files?dir=` — list markdown files in a directory
 - `GET /api/browse?dir=` — browse directory structure (files + folders), with `parent` and `ancestors` (the allowed folders above `dir`, outermost first, stopping at the first one outside the allowed roots) and `otherFiles` (`{ name, path }`, the visible non-markdown files, sorted by name; dotfiles are left out)
 - `GET /api/asset?path=` — serve image assets (PNG, JPG, SVG, etc.)
-- `GET /api/watch?path=` — SSE stream of external file changes
+- `GET /api/watch?path=` — SSE stream of external file changes. A `change` frame is `{ content, path, mtime, rev, seq, boot }`, read and stamped under the file's write lock. A frame repeating the last one is skipped only while no GET, PUT or refused PUT has handed a tab a version since, its text or that it is gone (that tab may hold other text by now); a save's own echo is sent and the tab ignores it by its rev. A deleted file gets an `error` frame `{ path, reason: 'file_gone' }`, stamped with `seq` and `boot` when a stat confirms the file is missing (another watcher failure sends it unstamped). A file that cannot be watched when the stream opens (missing, or its folder missing under an allowed root, a `PathMissingError`) gets the same frame. The stream stays open after either: it looks for the file every second (`REWATCH_POLL_MS`) and, once it is back and still passes the same path check a read does (it may now lead outside the allowed roots, or to another file, through a symlink; until it passes, the looking goes on), watches it again and sends `connected`, which has the tab read it. A cancelled response body ends the looking as an aborted request does. One stream can watch several files (the background tabs' `?path=a&path=b`): losing one of them leaves the stream open for the rest
 - `GET /api/diagnostics/watch` — the file watchers' state, for diagnosing a tab that missed an external change: per watched file the subscriber count and the watched vs on-disk inode, plus the last 500 watcher events (subscribe, fs event, reattach, stale repair, broadcast with client count, skip reason). Paths and counts only, never content; in memory, since the CLI and the desktop app discard the server's output
 - `POST /api/pick-file` — native file picker (macOS/Linux/Windows). A cancel (including an empty pick on Windows) is `{ cancelled: true }`; a picker that cannot start (command missing or not executable, unsupported platform) is a 500 `Could not open the system file picker`; a refused pick is a 400 with the reason, which the file opener shows as an error toast after closing
 - `POST /api/pick-folder` — native folder picker
@@ -379,7 +383,7 @@ and own answer needs a note` when one has a blank note, or `nothing to send` whe
   and every session close (End review, finish, cancel, tab close, heartbeat expiry) is held until the
   send ends. Under the file lock, every expected entry is compared with its marker (verdict kind,
   option index, label, trimmed note); any difference answers 409 `{ error: 'answers still saving',
-retry: true }` with nothing written. The client flushes its save queue and resends once with
+retry: true }` with nothing written. The client flushes its pending saves and resends once with
   `retry: true` in the body; a mismatch on that flagged resend answers 409 `{ error: 'your answers
 changed in another window. Reopen the deck and send again.' }` with no `retry`. Otherwise the result (labels, `matchesSuggestion`, and
   `comments`: open reader comments in the file written since the deck was posted and not already
@@ -1474,7 +1478,7 @@ worktree a tab was left on), it throws `PathMissingError`
 Allow card no grant could satisfy. Anything else stays `Access denied: cannot
 resolve path` (403), as before. Statuses for `PathMissingError`: 404 from
 `/api/file` (read and write), `/api/asset`, `/api/files`, `/api/browse`,
-single-path `/api/watch`, `/api/reveal`, `/api/baselines` and its content
+`/api/reveal`, `/api/baselines` and its content
 route; 400 with a `Not found:` message from the review-session and
 comment-draft routes, whose status rule maps anything but an `Access denied`
 error to 400 (they still answer 403 for a refused path; a 404 there would
@@ -2129,10 +2133,17 @@ unconditional (it removes whatever is stored, at any rev): a restore (undo of
 a discard) waits for its delete to answer, still within the flush, and goes
 out with `keepalive` after it. In the desktop app, the app menu's Quit (Cmd+Q) is a custom item
 (`MENU_QUIT`, not `PredefinedMenuItem::quit`, whose `terminate:` tao turns
-straight into `RunEvent::Exit`): it calls `window.__mdrFlushDrafts`, then
-polls `window.__mdrDraftsPending` until nothing is left or 1.5 seconds pass (a
-poll with no reply in time counts as pending), then exits, so Cmd+Q right
-after typing keeps the draft. A second Cmd+Q meanwhile exits at once. An exit
+straight into `RunEvent::Exit`): it calls `window.__mdrFlushDrafts` and
+`window.__mdrFlushDocs` (App: sends the document writes waiting out their
+debounce), then polls `window.__mdrDraftsPending` plus `window.__mdrDocsPending`
+(document writes out or due, `FileSync.busyPaths`) until nothing is left or
+1.5 seconds pass (a poll with no reply in time counts as pending), then exits,
+so Cmd+Q right after typing keeps the draft and the edit-mode text. A version
+held beside unsaved edits, or a failed write, is not waited for: quitting then
+drops those edits. A second Cmd+Q meanwhile exits at once. In the browser,
+leaving or reloading the page asks first (`beforeunload`) while any file's
+text is not known to be on disk (`FileSync.unsavedPaths`: due, out, held or
+failed); the desktop app shows no prompt and relies on the quit's wait. An exit
 request that reaches `RunEvent::ExitRequested` gets the same hold. Quit from
 the Dock and logout still send `terminate:` and skip the hold; on Windows and
 Linux, closing the last window relies on `pagehide` and `keepalive`. Drafts
@@ -2332,6 +2343,11 @@ one simply closes, with nothing kept (see Unsent comment drafts). But a range
 moved without a release (assistive tech, an extension, a script) still leaves
 the two holding different text, and a menu built from the committed one would
 sit over one passage while every item acted on another.
+The consumer resolves that live range itself and lets it win over the
+committed selection when the two differ in text or in position (another
+occurrence of the same word), so a right-click on a bare word opens on that
+word and Comment adopts it. Only when the live range cannot be resolved (a
+one-character word, say) does the menu stay closed.
 
 **Shift+right-click** returns before every branch, so the browser's own menu is
 never suppressed. That matches what the chord already means in Chrome on
@@ -2768,18 +2784,17 @@ accent:
   `data-unread="true"`. The line names at most two authors and counts the rest
   ("3 replies from Claude, Dennis +1"); the author dots come from the same cap,
   so every dot belongs to a name on the line. All three paths that take content
-  from disk mark arriving replies, through `applyExternalContent` in App: the
-  active tab's `onExternalChange`, the multiplexed background-tab SSE handler
-  (the case that matters most, since no toast fires there), and an explicit
-  reload. None of them mark anything while a tab's first fetch is still in
-  flight, since with no prior content to diff against the file's whole reply
-  history would look new. Stamping a reply changes the content, so both SSE
-  paths write it back through `scheduleBackfillWrite`, one debounce timer per
-  path. That write is not a save and must not behave like one: it waits 2s so an
-  agent can finish a batch, and it goes out as a direct fetch rather than
-  through the save queue, which reports a 409 as a failed save. Here a 409 is
-  the ordinary outcome, because the agent writes again in the meantime and the
-  next event re-triggers the backfill. Activating a comment marks its replies read, in
+  from disk mark arriving replies, through `applyExternalContent` in App, which
+  `installFromDisk` calls whenever the sync store puts disk text into a tab
+  (active or background, a watcher frame, a read on reconnect or focus, an
+  explicit reload). None of them mark anything while a tab's first fetch is
+  still in flight, since with no prior content to diff against the file's
+  whole reply history would look new. Stamping a reply changes the content,
+  so it is written back through `scheduleBackfillWrite`: a derived edit
+  (`saveFileAt(..., { derived: true })`), which waits 2s so an agent can
+  finish a batch and never counts as the reader's own. A derived edit is
+  never the cause of a conflict: when the agent writes again meanwhile, the
+  new text replaces it like any disk change and is stamped in turn. Activating a comment marks its replies read, in
   either density. Only anchored density surfaces the unread state, because
   it is the only one that hides reply text; List density renders every reply
   in full but does not clear the marks by itself, so a reply read there stays
@@ -3563,9 +3578,11 @@ What a click does (`src/hooks/useHandoff.ts`):
 - **Waits for saves.** The agent reads the files on disk, not the tabs, so the
   handoff waits for any write still out on a selected file (`whenSaved` in
   `useTabs`), then refuses with a toast if a file's last write failed (a
-  conflict or server error). `getSaveState` reports this per path; a load error
-  is not a failed save. A successful write leaves the tab dirty while a newer
-  write for it is queued, so a failure of that newer one still reads as failed.
+  server error) or a version on disk is held beside its edits (a conflict
+  still waiting for Keep my edits or Use the file on disk). `getSaveState`
+  reports this per path (`FileSync.saveState`); a load error is not a failed
+  save. A successful write leaves the tab dirty while newer edits for it are
+  still unsent, so a failure of those still reads as failed.
   The review banner's Send runs the same check (`prepareSend`), and so does
   Send & finish when it carries comments: its own, or a batch the server queued
   while the agent was busy, which the session reports as `hasQueuedBatch`
@@ -3844,44 +3861,926 @@ Click the expand button (top-right of any Mermaid diagram on hover) to open the
 diagram in a fullscreen modal with pan/zoom and a docked comment panel. The modal
 preserves full commenting parity (read, create, reply, resolve).
 
-### Inline editing
+### Edit mode
 
-A per-document Edit toggle in the document panel's tab strip (`E`, or the pencil
-button, rendered view only; default off). When on, clicking a block opens it in
-place in a CodeMirror 6 live-preview editor: markdown syntax is hidden off the
-active line, `<!-- @comment -->` markers render as atomic read-only chips, and
-the rest of the document stays rendered. Commit on blur or `Cmd+Enter`, cancel
-with `Esc`. Commit splices the edited source slice back into the raw markdown and
-autosaves via `PUT /api/file` with optimistic concurrency, so comment anchors
-re-match (or surface in "Needs re-anchoring") exactly as after an agent rewrite.
+**Edit mode is a beta behind the `enableEditMode` setting** ("Edit mode
+(beta)", off by default). While it is off there is no Edit button,
+`Cmd+Shift+E` and the palette's "Edit document" do nothing (`canEdit` and
+`editAvailable` in `App.tsx`), and a tab left in edit mode opens for reading
+with no pencil in the tab strip (`tabBarTabs`); turning it off while editing
+flushes the pending save first.
 
-Architecture: `src/markdown/stampSourcePositions.ts` stamps `data-src-start`/
-`data-src-end` (clean-markdown offsets) on block elements; `parseComments` exposes
-`cleanToRawOffset` / `rawToCleanOffset` to bridge clean and raw space;
-`src/editor/blockSlice.ts` maps a clicked block's clean range to its raw slice and
-splices commits back; `src/editor/BlockEditor.tsx` hosts the CM6 view (live-preview
-in `livePreview.ts`, marker chips in `markerChips.ts`). `MarkdownViewer` suspends
-its imperative DOM rebuild while a block is open and portals the editor into an
-in-flow host beside the hidden block(s). Code fences, tables, and Mermaid
-diagrams edit as source text (the rendered Mermaid block carries the source
-offsets, so clicking the diagram opens its `mermaid` source; the fullscreen
-button still works in edit mode). Frontmatter renders (see Frontmatter above) but is not an
-inline edit target; edit it via the raw view.
+A per-tab toggle (the Edit button on the toolbar's left,
+`data-testid="live-edit-toggle"`; `Cmd+Shift+E`; palette "Edit
+document" / "Done editing") swaps the rendered view for one CodeMirror 6
+editor drawn over the raw markdown; the buffer IS the file's raw text, byte
+for byte. The control stays mounted in both views (`DocStrip.tsx`) so the
+layout never reflows on a view switch, and is disabled in the raw view,
+with the tooltip naming the reason: "Switch to the rendered view to edit".
+Edit mode is a property of the tab (`TabState.editMode`), so each open
+document remembers its own state across tab switches; the tab shows a
+pencil before its name while it is in edit mode (muted, with "Edit mode,
+paused in Raw view" in its tooltip, while the raw view is showing). The shortcut is a modifier chord because the editor is itself
+an input: it works from inside the text (plain `E` would type), while other
+inputs such as the search box or a comment box keep the chord.
 
-Cross-block editing: the editable unit is a source range that can grow. Backspace
-at the block start merges the previous block (Delete at the end merges the next):
-the neighbor's source joins the live editor content with the separator dropped,
-and the editor remounts (a bumped `editorKey`) with the cursor at the join.
-Drag-selecting across two or more blocks opens the editor over their union. The
-host effect hides every outermost stamped block in the range, so a multi-block
-range collapses to one editor. Clicking places the cursor where you click
-(`sliceOffsetForClick` maps the rendered caret through plain -> clean -> raw).
+The editor draws the document exactly like the rendered view, so the mode is
+said rather than shown: the button keeps its pencil and reads "Done" while
+editing, filled with the neutral tint every pressed toolbar button uses (no
+crimson: that is for the review actions), the tab carries its pencil, and
+there is a caret; nothing on the page moves or recolours. Entering edit mode
+focuses the editor and puts the caret
+at the start of the first line fully inside the viewport (skipping blank
+lines, marker-only lines, lines a block widget covers and lines holding
+inline HTML or an image, which draw at another height once their source
+shows; when nothing below qualifies, the nearest line above), unless a text
+field such as the search box already holds focus. The page does not move.
+Coming back to a tab left in edit mode does not take focus (a keystroke
+meant for the page would land in the file); the reader clicks into the text.
+The button is one fixed width for both words, its pencil pinned to the left
+edge so it stays put when the word changes, and it is an action button,
+not a pressed toggle (its words change, so its accessible name does:
+"Edit document" / "Done editing"). A 16px save slot sits left of it
+whenever it is there, empty while reading, so entering edit mode adds no
+width to a row that may wrap (`data-testid="save-state"`, `data-state` idle /
+saving / saved). While editing, a
+save that lands within `SAVE_SHOWN_AFTER_MS` (400ms) of the keystroke shows
+nothing; typing still unsaved by then (`useEditMode`'s `saving` for the
+debounce, then `getSaveState` while the write is pending or out) shows a
+clock, and once that save lands, a check for `SAVED_SHOWN_FOR_MS` (2s). The
+slot is left of the button in a row aligned right, so neither it nor its
+icons move anything: an earlier "Saving…" / "Saved" label there shifted
+every control to its left. The words go to an always-mounted polite live
+region (`data-testid="save-status"`). A write that was refused or failed
+clears the icon and never shows the check; the page notice reports it. A tab
+switch clears the icon and times the clock afresh, even when both tabs are
+saving. The bordered toolbar controls (this button, the comments pair,
+Critique, Exit focus, a faded Hand off) share `--color-control-border`, the
+muted text colour at 38%, because `--color-border` all but vanished on the
+light themes. (A toolbar edit cluster next to the
+mode control was tried and dropped as cluttered and redundant with the
+pill; the toolbar carries no formatting controls.)
 
-External changes while a block is open are held (not reloaded under the cursor):
-`MarkdownViewer` reports open/closed via `onEditingChange`, and `onExternalChange`
-stashes the change and shows a "changed on disk" banner with a Reload action
-instead of reloading. The pending edit's save keeps the un-bumped mtime, so a real
-conflict still 409s; Reload discards the open edit and loads the disk content.
+Block structure can be changed by command as well as by editing the markers
+themselves (below): `blockCommands.ts` binds
+`Cmd+Shift+1`..`6` to set the heading level of every selected line,
+`Cmd+Shift+0` to make them paragraphs, `Cmd+Shift+7` / `Cmd+Shift+8` /
+`Cmd+Shift+9` to toggle a numbered / bulleted / task list (lines already in
+that kind of list go plain), each replacing whatever leading syntax the line
+had (a list marker with its task box, hashes, or a quote chevron;
+indentation is kept). A selection that ends at the start of a line does not
+include that line. `Cmd+Shift+X` strikes through, `Cmd+E` wraps in
+backticks, `Cmd+Shift+K` makes a link (`Cmd+K` is the palette).
+`Cmd+Shift+'` (the `"` key) toggles a quote and `Cmd+Alt+C` a code block
+(`Cmd+Shift+.` reaches the app as `Cmd+.` on macOS, which is focus mode,
+anything with `Q` sits too close to `Cmd+Q`, and `Cmd+Shift+C` opens the
+browser's inspector): Code block fences the
+selected lines (verbatim) or, inside a fenced block, drops its fences, and
+any other block kind picked inside a fenced block lifts the lines out first
+(`toggleCodeBlock`, `runFormat`; the shortcuts run through `runFormat` too,
+so they get the same lift). A selection with either end inside a code block
+counts as code; an indented code block has no fences to drop, so a block
+command there does nothing. Block commands leave marker-only lines and code
+lines alone, and an ordered list numbers only the lines that take a marker.
+The pill's block picker lists the kinds
+in shortcut order, numbered before bulleted, with the chord beside each.
+
+**Soft line breaks** (`src/editor/softBreaks.ts`). With Keep line breaks
+off, the reading view draws a single newline inside a paragraph as a space,
+so a file wrapped at a fixed width flows as whole paragraphs. The editor is
+line based, so a `softBreaks()` StateField replaces each such newline (with
+the spaces before it and the next line's indent or `>` marks) by one space
+widget, which joins the two source lines into one visual line; the ranges
+are atomic, so the caret steps over the join as over a space. Backspace or
+Delete at a join (`deleteSoftBreak`, run first by richMarkdown's marker
+deletion) removes the whole join, so the words meet; without it Backspace
+would take a joined quote line's hidden `>` (no visible change) or stop at a
+comment marker that starts the joined line (the marker stays). Paragraph and
+Task nodes from the syntax tree decide what joins; the continuation's prefix
+ends at its last parsed `QuoteMark`, so a literal `>` in the text stays. A
+hard break (two trailing spaces, a backslash, also inside emphasis) stays a
+break, frontmatter never joins, and with Keep line breaks on nothing joins.
+While the diff overlay shows, a line it marks or draws removed text before
+stays a line of its own, since a join would hide both. CodeMirror only takes
+decorations that replace a line break from a field, not a view plugin. A
+joined line counts as part of the line before it for block spacing
+(`joinedLines`, read by `addContextClasses` in richMarkdown.ts), so a list
+item or quote ends where its visual line does. Enter inside a paragraph
+(`insertParagraphBreak`, above the markdown keymap) adds a blank line of the
+same prefix when the plain Enter would leave the caret on a line that
+continues the paragraph, so it starts a new paragraph instead of an
+invisible soft break; lists keep the markdown keymap's Enter. Enter at a
+join splits there, and Enter over a selection takes it out first. Each step
+is built as its own transaction without dispatching, so the comment filters
+see it as typed (a comment anchor the edit lands in is rewritten), and the
+steps go out as one unfiltered transaction, one undo step. The space between two top-level blocks
+(their blank lines) is not a caret stop, the way a word processor treats
+the space after a paragraph (`src/editor/blockGaps.ts`: `blockGaps`, made
+atomic ranges by `blockGapField` and `blockGapAtoms`; blank lines inside a list, quote or
+code block are content and stay reachable). A click in it, or below the
+last block, puts the caret at the end of the block above (`gapClick`; left
+to the atomic range it could land at the start of the block below, which
+for a heading is before its hidden `##`). Up and Down step over it to the
+line beyond at the caret's column (`moveOverGap`), never inside the block's
+own marker (`## `, `- `, `> `, `1. `, `- [ ] `, drawn in the margin on the
+caret's line) and into a code block on its first or last code line, not its
+fence; Down on the last block stays at its end. A table or a drawn diagram
+past the gap is left to the keys that open it (`stepIntoGrid`,
+`stepIntoDiagram`), which find the line beyond the gap with `arrowLine`, so
+one press opens it from the block above or below. Backspace at a block's
+start and Delete at its end join the two blocks across the gap; Enter at a
+block's end is how a new paragraph starts, and Backspace or Delete on that
+empty line, or on one emptied again, removes it whole in one press
+(`deleteEmptyLine`), where the plain commands took a press per hidden line
+break. The caret goes to the end of the block above (Backspace) or the
+start of the one below (Delete). The gap loses the empty line and the blank
+line Enter opened with it, so a block emptied in place loses only its own
+line (a cleared item in a tight list leaves one list), keeping one blank
+line where there was more than one or where the block below would
+otherwise join the one above (`JOINS_ABOVE`: a paragraph, table or `---`
+under a paragraph, quote, list or table); a line break (Shift+Enter) left
+with nothing after it goes too. Other keys that would otherwise leave
+markdown the reading view cannot show (`enterKey`, `joinAcrossGap`,
+`tabInProse`, `insertLineBreak` in softBreaks.ts, and the
+`caretPlacement` filter):
+- Enter on the empty line between blocks does nothing (markdown has no
+  empty paragraph); Enter at the start of a paragraph or heading opens a
+  line above it with the caret there (in a heading it used to split the
+  `##` from its text); Enter at a heading's end opens a line below with a
+  blank line between, as after a paragraph.
+- Shift+Enter in a paragraph, list item or quote is a line break: two
+  spaces and a newline, then the quote marks or the item's indent. Typing
+  on the line after one does not get the blank line `separateTyping` adds
+  (`HARD_BREAK`). In a heading, at a paragraph's start, or with Keep line
+  breaks on, it is Enter (or the default newline).
+- Delete at a block's end, or Backspace at a paragraph's start, joins the
+  two blocks across the gap, the block below giving up its marker
+  (`First paragraph.Heading`, not `First paragraph.## Heading`). Next to a
+  code block, table, diagram, rule or frontmatter it does nothing, and so
+  where that code, table or rule sits inside a list item or quote. Inside
+  frontmatter the keys are a code editor's, except that nothing joins onto
+  or across a `---`/`+++` line. Markers and blocks are found past a line's
+  indent and the spaces after its marker; nothing after a heading's `#`s is
+  a marker (`## 1. Introduction` keeps its number, and the caret can sit
+  before it). Two
+  blocks that touch (no blank line between) follow the same rules over the
+  bare line break (an indented fence included), so a fence never runs onto
+  a heading; inside one list or quote the editor's own keys apply, except
+  across the edge of a fence, table or rule nested there. A list gives up
+  only its first item, and the rest keeps a blank line above it so it stays
+  a list (`2. second` cannot start right under a paragraph).
+- Tab in a paragraph or heading does nothing (four spaces would turn it
+  into code); lists and code still indent.
+- A caret the reader moves (click, Home, Cmd+Left, an arrow, Cmd+Up) never
+  lands inside a heading's, list item's or quote's marker, or before a
+  list item's continuation indent: it goes to the text's start. Left from
+  the text's start goes on to the line above. Cmd+Down, which would land on
+  the blank line after the last block, stops at that block's end.
+- A list item's own text on a line after its first (a Shift+Enter break)
+  sits under the item's text (`cm-md-li-cont`, its source indent hidden),
+  as in the rendered view.
+- More than one blank line in a gap draws as one, as the reading view
+  closes them up (`foldExtraBlanks`), except in the gap the caret is in.
+- The empty line Enter or Shift+Enter puts the caret on is recorded when
+  the key makes it (`markOpenLine` / `openLineField` in richMarkdown.ts,
+  read through `openLine`), never guessed from the blank lines around the
+  caret, so a blank line already in the file (in a code block, a loose
+  list, under a line ending in a backslash) is never taken for one. It is
+  drawn as the line it becomes once typed in, a paragraph line or a list
+  item's next line, so the first keystroke moves nothing below it. Left
+  empty, it is tidied away by undoing the key exactly: the record keeps the
+  key's inverse change and the document it left (`openLineUndo`), so what
+  was there before comes back byte for byte (a hard break the line already
+  had, the file's own ending, a quote's prefix, a comment marker whose
+  stored anchor Enter rewrote). Only while the line is still empty (bar a
+  quote's marks or an item's indent) and the document is still what the
+  key left (typing on the line and deleting it again counts); after any
+  other change the line simply stays. The empty check also keeps a split
+  paragraph (Enter in its middle carries text onto the line) and a redo
+  that replays the key with the typing grouped with it. Backspace there
+  puts the caret back where it was before the key, or at the end of the
+  block above when the key was pressed at a block's start. It is tidied when the caret
+  moves off it (`tidyOnLeave`, a transaction filter on `select` moves that
+  change nothing), when the editor loses focus to something else on the
+  page, when edit mode ends (`tidyOpenLine`, from LiveEditor.tsx), and by
+  one Backspace or Delete on it (`deleteEmptyLine`). Switching to another
+  window does not tidy it. A key that replaced a selection records nothing
+  (undoing it would put back what the reader deleted). Undo and redo carry
+  the record (`openLineRecord`, via `invertedEffects` in `openLineHistory`):
+  a redo records it again, caret and all, only when it leaves exactly the
+  document the key left, so a key grouped with the typing after it does
+  not. A tidy carries it too (`tidiedOpenLine`), so undoing a tidy brings
+  the line back still open, and leaving it again tidies it again.
+  Up and Down from it step to the block beyond, and a click in its gap
+  stays on it.
+- Shift+Enter at a join (a hard-wrapped line drawn as one) turns the join
+  itself into the line break.
+
+The caret can still sit on a
+blank line Enter just made, or one a range move crosses: typing there
+starts a paragraph of its own (`separateTyping`, a transaction filter): the
+first keystroke also adds a blank line on each side that would take the
+line in (a paragraph, quote, list or table above; a paragraph below), so
+the text does not fold into the paragraph next to it on the next draw, and
+a lone `-` does not turn the paragraph above into a heading. One undo step;
+only typed input (not paste or IME composition), not inside a list, quote
+or code block, not in frontmatter, and not with Keep line breaks on. The editor's
+markdown parser is patched once (`keepMarkerLinesInParagraphs`) so a line
+that starts with one of mdr's markers followed by text (where
+`insertComment` puts a marker for an anchor at a wrapped line's start) stays
+in its paragraph: CommonMark otherwise lets the HTML comment start an HTML
+block there, which split the paragraph and drew the rest of the line as raw
+HTML. Not when the text after the marker starts a block (a list item glued
+to a marker line by Backspace): the reading view reads that as the block.
+A marker alone on a line inside a paragraph still splits it (the reading
+view, which strips the whole line, does not). A list that follows a
+paragraph line with no blank line between gets the paragraph gap on its
+first item (`cm-md-li-after-text`).
+
+The code and revealed-table slabs (`cm-md-code`, `cm-md-source`) paint their
+background on a `::before` pseudo-element at `z-index: -3`, not on the line:
+CodeMirror draws the selection on a layer at `z-index: -2` under the
+content, so a background on the line itself hides any selection inside the
+block. The scroller is a stacking context (`z-index: 0`), so -3 sits under
+the selection layer and above the sheet.
+
+Tables edit as a grid (`tableCells.ts`). The table stays rendered: a click
+on a cell turns just that cell into a plain-text field
+(`contentEditable="plaintext-only"`, `data-cell-editing`) holding the
+cell's markdown, and every keystroke is written into that cell's span of
+the source through the main editor (`userEvent: 'input.type'`), so undo,
+autosave and the diff overlay see an ordinary edit. Only the changed stretch
+is written (`cellEdit`): a typed pipe is escaped, a line break becomes a
+space, and edge spaces are left to the cell's padding. A backslash or pipe
+beside the change is rewritten with it, so no keystroke can turn an
+escaped pipe into a cell separator (a backslash typed before one is
+refused, and the field goes back to what the source holds), and a cell
+ending in a backslash gets a space before the pipe that closes it. The editor's
+selection is parked in the open cell's source (unfocused, so nothing
+reveals), which is how the block picker and the table commands know the
+cell. The grid keeps its DOM across edits (`HtmlBlockWidget.updateDOM` ->
+`syncTableCells`): same-shape changes update cells in place so focus and
+caret survive, and a row or column coming or going redraws the table and
+reopens the field in the same cell. Columns hold their rendered width while
+a cell is open (`lockColumns`), so a cell showing its markdown (a code
+span's backticks) wraps instead of shifting the grid. Keys in an open cell:
+Tab / Shift+Tab walk the cells (Tab past the last adds a row); Enter moves
+to the cell below, and in the last row adds a row, list-like, while Enter on
+an empty last body row removes it and leaves the table; ArrowUp / ArrowDown
+move by row and leave the table at its edges; ArrowLeft / ArrowRight cross
+to the neighbouring cell at the text's edge; Escape leaves the table below
+it (a table that starts or ends the file gets a line added to land on);
+`Cmd+Z` / `Cmd+Shift+Z` undo and redo through the editor; `Cmd+A` selects
+the cell's text (left to the editor, it selected a stretch of the document
+around the table); keys an input
+method is composing with are left to it. Moving onto a cell the grid cannot
+hold (HTML in it, or missing from a short row) puts the caret in that
+cell's source instead. Rows Tab or Enter added that are still empty when
+focus leaves the table are dropped (`finishTable`), and before the editor
+goes or Edit as markdown shows the source (`flushTableGrids`), so a switch
+to Read right after Tab does not save a blank row. Arrowing onto a table from the line above or below steps
+into its grid rather than over it (`tableGridKeymap`), and a caret the
+editor puts in a cell any other way (a menu command, the keyboard) opens
+that cell too (`tableCellRedirect`). The open cell's row gets a grip in the
+margin, where the line handle sits for other lines, and a right-click on a
+cell opens the same menu.
+
+A table with a body row wider than its header is not a grid at all
+(`tableAt` returns null): the renderer drops the extra cells, and
+rewriting the table would turn them into a new column. With a find query
+active, a click on a cell opens the table's source as before, since the
+search reveal would take a field away as soon as it opened.
+
+The table's source shows only for a selection reaching into it, a cell
+holding HTML other than a comment marker, an active search hit, or **Edit
+as markdown** from the table menu (`tableSourceField`): that one keeps the
+table as source, caret in the cell the menu was opened on, until the caret
+leaves the table. While the caret is in the source, `tableAt` reads the
+table from the syntax tree (rows of trimmed cell text plus a column
+alignment, split on the row's `TableDelimiter` pipes, so an escaped pipe
+stays in its cell, and so does a pipe inside a comment marker's text) and
+every command changes that model and writes the whole table back with its
+pipes re-aligned (`serializeTable`: padded cells, a delimiter row that
+carries the alignment), leaving the caret in a target cell. Tab and
+Shift+Tab step between source cells (Tab past the last cell adds a row),
+Enter moves to the cell below (adding a row at the bottom); both fall
+through to their defaults outside a table (`tableKeymap`, high
+precedence). The block picker, from the grip, a right-click, the line
+handle or the pill, offers the table's commands instead of block kinds
+while the caret is in one (`FormatState.table`, `BlockPickerMenu`
+`table`): Row above (never above the header: that is the first body row),
+Row below, Column left, Column right, Delete row (never the header), Delete
+column, Align left / center / right (picking a column's current alignment
+clears it), and Edit as markdown. The picker opens below its anchor, or
+above it when there is no room below, inside the window either way and
+again on resize, and scrolls in a window shorter than it
+(`BlockPickerFrame`, `placeMenu`). A column's alignment shows in both views
+(`.prose :where(td, th)[align=...]`, since the typography plugin's
+`text-align: start` would otherwise win over the `align` attribute). The
+pill's picker button reads "Table". Typing in a cell does not re-align
+(that would move the caret and the columns under the reader's eyes);
+instead `tableAutoFormat`, a view plugin, remembers a table edited while
+the caret was inside it and writes it back aligned once the caret leaves
+the table or the editor loses focus, deferred out of the update. A table
+the caret only passed through is never rewritten, an edit that left the
+block no longer a table rewrites nothing, and an aligned table is not
+rewritten (no transaction). `LiveEditor` calls `flushTableFormat` before
+destroying the view, so a switch to the reading view aligns the table
+first and the save that follows carries it. Mermaid and other fences keep
+plain source editing on purpose.
+`Cmd+B` / `Cmd+I` wrap the selection or the word at the caret in `**` / `_`,
+or unwrap it when the marks are already there, inside or just outside the
+selection, or when the selection sits anywhere inside a bold or italic span
+(the span's mark nodes are removed). The same commands back the formatting
+controls on the selection pill while editing: `CommentForm` takes
+`editTools` (`getState` / `run`, wired in `App.tsx` to
+`LiveEditorHandle.format` / `formatState`) and, when given, draws after the
+Comment action a divider, Bold, Italic, Strikethrough, Code and Link
+buttons (`aria-pressed` from `formatStateAt`, which reads the syntax tree
+around the selection) and a block picker (`data-testid="block-picker"`)
+naming the block kind under the selection and opening `BlockPickerMenu`:
+Text; Heading 1 to 6; Numbered, Bulleted and Task list; Quote and Code
+block, grouped with separators, in shortcut order, the chord beside each
+and the current kind filled red. Every control prevents mousedown focus, so
+the editor keeps focus and its selection and the pill stays up for the next
+action; the state is re-read after each command. The editing pill carries
+no template chips and no overflow: the templates show once Comment opens
+the form. Link wraps
+the selection as `[text]()` with the caret between the parentheses, or, on
+a selection already inside a link, selects its URL. The reading view's pill
+is unchanged.
+
+Right-click in the editor opens the same context menu as the reading
+view (`LiveEditor` `onContextMenu`, the app's `handleViewerContextMenu`):
+on a comment anchor the comment's menu, otherwise the selection menu
+(Comment, Copy, Copy as Markdown), and with nothing selected the word under
+the pointer is selected first. In both views a right-click on a bare word
+now selects it (`selectWordAtPoint`: locale-aware word boundaries through
+`Intl.Segmenter` where available, so a word in a script written without
+spaces is one word and not the whole run; a single character is no word)
+rather than falling through to the
+browser's menu, `useSelection` spares that live range from the mouseup
+that would clear it, and the menu resolves the live selection itself
+(`resolveLiveSelection`) since the app's capture trails by a debounce.
+Copy as Markdown while editing copies the editor's selected source with
+the comment-marker bytes removed (`LiveEditorHandle.selectedMarkdown`); in
+the reading view it takes the painted selection, else the live range, else
+the selection the menu was opened on, found again by its text near its
+offset (`rangeForSelectionInfo` in `App.tsx`), so a keyboard or bare-word
+selection that was never painted still copies.
+
+Commenting works in a table's grid as in the text around it. A drag across
+cells that are not open selects their text (the press is held off from the
+browser so the editor's caret stays put, and the range is set by hand from
+the pointer), while a plain click opens the cell; a selection inside an open
+cell works too. The grid paints each comment's anchor itself
+(`mark[data-grid-comment]` with the editor's highlight classes, from
+`commentAnchorsIn`), since the editor's decorations cannot reach into a
+widget: an open cell by offset, a rendered cell by the anchored words
+nearest where the offset says. `tableHighlights` repaints after an edit and
+when the active or sent comment changes; `anchorTops` measures a painted
+grid mark for the margin rail, since `coordsAtPos` inside a widget only
+gives the table's top. Clicking a highlight in a cell opens the cell and
+makes that comment active (`tableCommentClick`). A cell holding a comment
+marker is edited in place like any other: the field shows the text without
+the marker (`cellText`), text typed where a marker sits goes in before it,
+and a deletion keeps the markers at its edges, so the comment layer's
+`anchorSync` keeps the comment on its words. The marker that rewrite writes
+escapes pipes (`markerText`), since the context it reads from a table row
+holds the row's pipes.
+
+Commenting is a deliberate gesture while editing. A mouse selection in the
+reading view opens the comment form at once (that is the reviewer's primary
+gesture); in edit mode `useSelection` is given `mousePending`, which routes
+mouse selections through the pending flow: the editor keeps focus and its
+selection, only the collapsed pill shows, typing replaces the selection, and
+the pill follows the native selection so it goes away when that collapses.
+`Cmd+Shift+M` opens the form on the selection; with no selection it first
+selects the sentence at the caret (`LiveEditorHandle.selectSentence`). Two
+accents keep the two surfaces apart: red is the pen (the editor's caret,
+selection, the canvas cast and the status bar's Editing),
+amber is the conversation, so the
+comment form, the rail's textareas, the popover, the active card and the
+active anchor in the editor all focus and ring in the comment ink, and the
+selection painted in the editor turns amber too once a comment is being
+composed on it (`data-composing` on the app root while editing with a
+committed selection), so one surface at a time looks like where typing
+goes. The card's
+Edit action reads "Edit comment" while the document is editable
+(`[data-edit-mode]` on the app root shows the suffix). Clicking a card
+reveals its anchor rather than relocating the page: an anchor already on
+screen stays put (and so does the caret), one off screen comes in by the
+nearest edge with a margin (a third of the way down when it was below), the
+same rule in both views, and a comment left active from the other view does
+not move the page on mount. Focus never lands on nothing while editing: when
+a comment box, reply or card closes (Escape, Cancel, a sent reply) the editor
+takes focus back with its caret where it was.
+
+Markdown syntax (emphasis marks, link brackets, and the rest) is revealed
+only on the line holding the cursor and hidden everywhere else. Block markers
+reveal beside the line, not in it, so the line keeps its place while it is
+edited: the bullet gutter shows the source dash, a heading's hashes and a
+quote's chevron sit in the margin (`cm-md-mark-margin`). They are the
+document's own text, only drawn out of the line's flow by CSS, so they can be
+edited directly: the caret walks into them (Left from the content's start),
+clicking them places it, and typing or deleting a hash changes the heading.
+A slash typed on an empty line (outside a fence, an HTML block or a table)
+opens the block picker at the caret and is swallowed (`LiveEditor`'s
+inputHandler calls `onBlockMenu` with the caret's rect); the picker takes
+the keyboard while open: arrows move a highlight (`BlockPickerMenu`
+`highlighted`, the entries in `menuOrder`), Enter picks, Escape closes,
+and any typing closes it. A block command on a single empty line inserts
+the marker with the caret after it (`setBlock`). The other mouse path to
+the block picker for a caret with no selection is the
+line handle (`installLineHandle` in `LiveEditor.tsx`, a button
+`[data-line-handle]` appended to the editor host): one small grip in the
+sheet's left padding at the same x on every line, shown for the line under
+the pointer (the sheet's mousemove, within the sheet's left edge and the
+editor's right). It paints on the sheet's colour, so on a heading it covers
+the start of the hash run only while that line is pointed at; every other
+line kind clears it. Once pressed it stays pinned to its line while the
+picker is open (until a pick changes the document, or a press elsewhere or
+Escape closes it), so it marks the line the picker applies to. Blank lines, marker-only lines, frontmatter,
+lines a block widget covers and lines inside a code fence (a Mermaid
+diagram is one), an HTML or comment block show none: a block command there
+would break the block (`VERBATIM_BLOCKS`, read from the syntax tree, so a
+revealed fence still shows none). A revealed table's lines keep the handle,
+which opens the table's own command menu there. It is centred
+on the line's first row from the line's own geometry
+(text top plus half the line-height), not from a glyph's coordinates: off
+the active line the first character may be a hidden mark whose coordinates
+land above the row. Pressing it puts the caret on that line's content if
+it is not there already and calls `onBlockMenu` with the handle's rect;
+`App.tsx` opens
+`BlockPickerMenu` there, which closes on a pick, Escape or a press
+elsewhere and returns focus to the editor.
+The one space after a marker is hidden and atomic. `deleteMarker`
+(`markerKeymap`, at highest precedence so lang-markdown's own Backspace,
+which pads list markup with spaces, does not run first) makes Backspace at
+the content's start peel a heading one level (`## ` to `# `) and otherwise
+remove the marker whole (`# `, `- `, `1. `, `> `), never leaving `-text`;
+Delete from inside a marker removes it whole; a `#` typed at a heading's
+content start deepens it, and a seventh hash is swallowed wherever it is
+typed, since a heading stops at six (`hashInput`). The hash run has to fit
+inside the sheet's own 3rem padding (the sheet clips to its corners, and
+flush against a panel so does the scroller): five hashes fit at full size
+and six are set with tighter letter-spacing (`cm-md-mark-n5` / `-n6`). The
+run stays on one line at the line's own line-height, which is what keeps it
+on the text's baseline; a different line-height or a wrapped box floats it.
+For that inheritance to work the line's line-height must be a length: h1 to
+h3 use rem values, and h4 to h6 and quote lines set `1.625em` (the same
+height as the scroller's unitless 1.625, which a mark would otherwise
+re-resolve against its own smaller font and float above the text).
+The nested-list spacer and the task
+checkbox are atomic widgets; Backspace right after one removes it whole, and
+the checkbox toggles on click.
+`<!-- @comment -->` markers are hidden, atomic ranges a change filter
+protects: a Backspace or Delete that would just nibble a marker's edge does
+nothing, and a change can only cover a marker whole, reaching past it on at
+least one side. An edit never takes a comment with it: when a change covers
+a marker (typing over a sentence, replacing a cell, deleting a paragraph), a
+transaction filter (`keepComments`) puts the marker back where the change
+starts, in the same transaction, so one Undo restores both (at a line's
+start, after its heading, list, quote or table syntax, where the parser
+writes markers, on its own line before a code fence, and after leading
+frontmatter, never inside frontmatter or a code block, where the parser
+would not read it; a line opening with `<!--` would otherwise parse as an
+HTML comment). Only markers the parser reads count (the same fence scanner,
+so the editor and the file agree): one inside a code block is an example
+and is never put back, moved, dropped or rewritten by `anchorSync`. A paste
+into a table cell is labelled `input.paste` too, so the same rules apply.
+The comment then
+loses its words as it does when only they are deleted: recovery re-anchors it
+to what replaced them (the card's `Re-anchored` badge), or it goes to the
+orphan stack, and the reader decides what to do with it. Markers are matched
+by id, so a table command that rewrites the whole table with its markers in
+it is not a loss. Copying text copies its markers: a paste of cut text moves
+the comment (the marker the cut kept behind goes, once; a later cut that
+takes no comment, a copy, or an Undo or Redo ends that, the last two in
+`cutIdsField` since history applies them unfiltered), a pasted marker that
+survives carries the thread as it is now, not as it was copied (a reply added
+since is never rolled back), any other paste drops its copy of a marker whose
+id the document already holds, and a pasted marker the document never held
+came from another file and is dropped, so a comment never lives in two
+files. Deleting a
+comment from its card is a host sync and is not kept. A comment follows the text it is on: when a user
+edit lands inside an anchored range, a transaction filter (`anchorSync`)
+appends a rewrite of that comment's marker to the same transaction, with the
+anchor's new visible text and fresh forty-character contexts, so the parser
+finds the anchor exactly and the highlight stays put rather than the comment
+detaching or being recovered. The rewrite carries the `anchorRewrite`
+annotation, which the change filter lets through; it is otherwise a normal
+change, saved and undone together with the edit. Insertions exactly at an
+anchor's edge stay outside it, and an anchor deleted entirely is left to the
+parser's recovery. A recovered comment is drawn on its recovered text, as in
+the reading view, and `anchorSync` leaves its marker alone, so the stored
+anchor stays the original until the reader keeps the new text from the card.
+Each comment's anchor text paints as
+`mark.comment-highlight[data-comment-ids]`, the same class and attribute the
+rendered view uses, with `comment-highlight-active` / `comment-highlight-sent`
+added for the active and already-handed-off states. A resolved comment
+paints as the rendered view's faint trace (`mark.comment-highlight-resolved`),
+not at all where an open comment marks the same words, and never on a
+diagram label. A table, a Mermaid
+diagram, or a paragraph that is only an image renders as a block widget
+(`cm-md-block-table` / `cm-md-block-mermaid` / `cm-md-block-image`) through
+the app's own markdown pipeline; the selection entering the block's source
+range, while focused or while an active search hit lands there, opens it as
+plain text (`cm-md-source` marks a table's source lines) and clicking an
+image widget moves the cursor into it. A Mermaid diagram stays drawn on a
+click: its source opens from the **Edit diagram** button beside the
+fullscreen one (keyboard-focusable; both buttons show on hover, on keyboard
+focus, and always on a touch screen), a double-click, or arrowing onto it
+from the line above or below (caret on the first source line, or the end of
+the last one). A comment anchored in a diagram's source is painted on its
+label the way the rendered view does (the SVG `<text>` gets
+`mermaid-comment-highlight` plus `data-diagram-comment`, and a highlight
+rect); a click on the label opens the comment, and its card is placed by
+the label. A parked comment draft is painted in the editor as in the
+reading view (`src/editor/drafts.ts`: `locateDraft` resolves its words with
+`resolveAnchorOffset`, the place its comment would be written, and the spans
+then map through edits; `mark.comment-highlight-draft` carries the id in
+`data-draft-ids`, apart from `data-comment-ids`), so its card stays beside
+its words, a click on it resumes it (`onDraftClick`; one in a table cell is
+drawn in the grid by `tableCells.ts` and routed through `tableCommentClick`
+by its draft id), and one that cannot be
+placed is reported through `onDraftsUnpainted`. Typing makes a parked draft
+stale like any other change to the file. Find-in-document and the outline/breadcrumb
+both work in edit mode, reading through the same `LiveEditorHandle`. The
+editor searches the markdown **source**, though, so the count can differ from
+reading mode for text that exists only in syntax (a link URL, an image path,
+a heading's hashes); marker bodies are excluded from both so comment JSON
+never matches either count. Card clicks in both
+views go through `handleSidebarActivate` (`useComments.ts`), which calls the
+active view's `scrollToComment`.
+
+Saves are debounced 300ms (`useEditMode.ts`) after every buffer change, and
+flushed early on toggle-off, on switching tabs, when a new selection forms
+while one is pending (App's layout effect before `useCommentDrafts`: the
+app's copy of the document trails the editor until the save, and a selection
+made in that window, such as the one Undo leaves on the text it restored, was
+judged against the older text and briefly refused a comment;
+`useCommentDrafts` takes `docPending` and records the selection once the save
+lands; a selection left standing while typing does not flush), and when
+the App unmounts or the page unloads (the editor unmounting on its own, e.g.
+the remount-per-tab in `App.tsx`, leaves the 300ms timer to fire on its own
+schedule), so a reload or a tab switch never loses the last stretch of
+typing. CodeMirror keeps every line break as `\n`, so each change is given
+back the line endings the file was written with (`lineEndingOf`, kept per file while an edit leaves it one line, and `withLineEnding`; \r\n and a lone \r both survive; a mixed
+file goes with the majority) before it is saved, or one edit to a `\r\n`
+file would rewrite every line ending in it. External changes (a comment inserted while editing,
+an agent rewrite landing on disk) apply as the smallest single-range replace
+that turns the buffer into the new text (`sync.ts`), tagged to bypass the
+marker filter and excluded from undo history, so the cursor stays put and
+Undo never walks back someone else's edit. A change the watcher installs
+goes into the editor at once (`LiveEditorHandle.syncText`), not on the next
+render, so a keystroke in between is never typed into the old text.
+
+**Keeping a tab and its file in step.** Agents write the files the reader
+has open, in either mode, so every tab's text is kept in step with its file by
+one store, `FileSync` (`src/lib/fileSync.ts`), owned by `useTabs`. It applies
+in Read mode too (a comment saved while an agent writes), not only to typing.
+
+- _Versions are named by content and ordered by the server._ A version's
+  `rev` is the sha256 of its bytes; every read, watcher frame and save answer
+  also carries `seq`, a counter the server stamps inside the file's write
+  lock, and `boot`, which names the server process and sorts by its start
+  time (a restarted server's `seq` starts again, so a later `boot` is taken
+  as newer, and once any file has seen it, every version from an older
+  process is dropped, for every file). Mtimes decide
+  nothing: an agent write that keeps the mtime, or lands in the same
+  millisecond, is still a different version.
+- _One record per file, one writer._ The record holds the disk version the
+  tab's text was built on (`base`), the tab's text, which edits are the
+  reader's own (`userGen`) and which of those are on disk (`savedGen`), the
+  one write in flight, and a disk version held apart (`held`). Every save of
+  the file (typing, a comment, a reply, a resolve) goes through `edit` and
+  the record's writer, which sends one write at a time with the text current
+  when it goes out, checked against `base.rev` (`expectedRev`). Edit mode's
+  typing waits 300 ms; other edits go at once. Edits the app derives itself
+  (reply timestamps) are `{ user: false }` and never count as the reader's.
+- _Every sighting goes through `observe`._ A watcher frame (a stamped
+  `file_gone` too), a read (after a watcher connects or reconnects, when the
+  window gains focus or the page becomes visible, `catchUpWithDisk`), and a
+  refused save all hand the version to the store, which drops anything not
+  newer than what it has seen. A sighting of a file whose first load has not
+  answered yet is kept and placed once it does (also when that load came
+  from a server process since replaced). A sighting with the text of the
+  store's own write in flight counts as that write landing only while no
+  other version was taken in since it went out; after one was, it is
+  someone else's write. `install` hands App the text it replaces, from the
+  store, since a render may not have caught up with it. A save's answer that comes
+  back after a newer sighting puts that sighting in against the save
+  (installed, or held if the reader typed since): a completion settles the
+  newest version first, dropping a held version older than the save, and
+  only then looks at the tab's text. A refused save does the same: its
+  version is placed first (held against the reader's edits), then typing
+  undone back to the base leaves nothing to save and a hold left behind is
+  plain news. A refusal that places nothing (its version is not newer than
+  the record's, which a server clock set back can cause) stops as a failed
+  save rather than sending the same write again. Edits that end on text the
+  disk already holds (typing undone, typing that matches the held version or
+  a save just landed) leave nothing to save. Then it decides: the text of its own write in flight moves `base` along;
+  the version it is already built on changes nothing (and clears a hold
+  when the disk went back to it); text equal to the tab's is adopted; a tab
+  with no unsaved edits of the reader's takes the text (`installFromDisk` in
+  App: toast, reply marks, and the editor at once through
+  `LiveEditorHandle.syncText`, so a keystroke in between is never typed
+  into the old text); otherwise the version is held and the tab keeps its
+  text. A deleted or moved file is held the same way when the tab has
+  unsaved edits, and otherwise only noted.
+- _A write never goes over a version its text was not built on._ A save the
+  server refuses (409) is a sighting of the version on disk, decided as
+  above. While a version is held, nothing is sent for the file. A versioned
+  save never recreates a deleted file: the server answers `gone`.
+
+When everything the reader changed since the tab's base sits inside comment
+markers (`isCommentOnlyChange`, `src/lib/comment-yield.ts`: a comment added,
+replied to, edited, resolved or deleted, and no prose), the held version is
+taken in at once (`yieldCommentsToDisk` in App, run from the hold hook) and
+no notice offers to keep the reader's text: Keep my edits would write an
+older copy of the prose over someone else's. A new comment's draft record
+outlives its refused post (it is removed only once a save carrying the
+comment lands, read against FileSync's text rather than the last render,
+which a version just taken from disk has not reached yet), so it comes back
+as a draft. Comment in the composer posts only through such a record
+(`submitComposer` in `useDraftSession`), made at that moment when the form
+has not reported its text yet or held an untouched template; a form already
+replaced posts nothing, and one handed another selection without the lock
+giving way posts on its draft's own passage. Known limit: a posted comment an
+agent removes while another tab's save is still out can come back as a
+draft, since a post settles once every tab's writes have (only comments with such a
+record count as coming back; one put back by an undo has none and is named
+as a change to make again); for the active file it is moved
+onto the new text before paint when the diff between the page before and
+after shows its words came through (`remapSelection`), and otherwise stays
+to be placed again. A toast says so (`commentYieldMessage`, prefixed with the file's name for a
+background tab), and names any other comment change (reply, resolve, delete)
+to make again. The yield also runs when the tab loads with a version already
+held and when the reader's edits are undone back to the base (keyed on
+FileSync's text, which typing reaches when its debounce sends it), keeps going
+(up to three tries) while newer versions or more edits arrive, and Use the
+file on disk takes the same path while the change is comment work only, as
+does Keep my edits when, once the typing it sends is in, only comment work
+or no change is left. Only one pending re-anchor is kept, the active file's;
+a background tab's yield never clears it. Only when that
+read fails does the notice show, reading "Changed on disk before your
+comment saved", with Use the file on disk alone.
+
+Otherwise a held version shows as a page notice with **Keep my edits** and
+**Use the file on disk**, reading "Changed on disk while you were editing"
+(in Read mode too, when the unsaved change includes prose typed in Edit
+mode); for a deleted file, "Deleted on disk while you were editing", without
+Use the file on disk. Both buttons act on the version the
+notice showed when clicked (`heldKey`): one replaced meanwhile by a newer
+change does nothing, and the notice then shows the newer one. Keep my edits
+(`keepMine`) builds on the held version (recreating a deleted file) and saves
+the tab's text over it, so a still newer change is refused and held again.
+Use the file on disk (`takeDisk`) sends any typing that is due, waits for the
+write in flight, reads the file, and installs it; typing done while that read
+is out is kept, and the read is decided like any other sighting. A failed
+read keeps the edits, with the toast "Couldn't read the file on disk. Your
+edits are kept." Reload file from the palette takes the disk the same way,
+except that a save which is refused or fails while it waits for it keeps
+the edit (the reader had not seen that yet), and a reload whose tab closed
+meanwhile does nothing more. A link to a file already open (a symlink)
+keeps that tab and its edits, even after a failed save, and so does the
+tab's own first read when the link answered before it. A
+held version ends only on one of those, when the disk goes back to the
+tab's base, or when its tab closes; the tab reads as a failed save until
+then, so Hand off refuses it. A comment saved while Edit mode is open goes
+into the editor's buffer at once (`saveCommentEdit`), so a keystroke right
+after it cannot save over it. Hand off flushes the debounced keystrokes
+before it picks its clipboard path (`flushPendingEdits`), so the copy still
+starts inside the click (#226).
+
+On the server, a PUT is checked after its text is staged and again before
+each rename retry, and the save's answer names its own text, so an ask
+hand-back written right after it is a newer version to the next save. The
+read-time stranded-marker sweep checks the file still holds the version it
+read before its rename, and drops its rewrite otherwise; the cleanup of an
+ended agent question and every other server-side rewrite (`transformFile`:
+agent comments and questions, a Critique deck's send, hand-backs) check the
+same way and work their rewrite out again on the new text, up to three tries
+(`TRANSFORM_ATTEMPTS`), after which `transformFile` fails with
+`VersionConflict` and writes nothing. Its callback may therefore run more
+than once and resets what it records on each run (the deck send records its
+result again). A rename retry first checks whether the earlier attempt
+landed after all (temp file gone, destination holding the staged bytes,
+`landed` in `bin/fs-atomic.js`, its probes retried like every other call)
+and stops there, so the version check never
+reads the write's own bytes as someone else's and the rewrite is not made
+twice. Known limit: an agent writing the file in the instant between
+a check and its rename is not caught (agents write files directly, not
+through the server). A tab
+showing a file deleted on disk with nothing unsaved shows no notice until
+the reader types into it, and the deleted-file notice offers only Keep my
+edits (closing the tab discards). A server whose clock was set back by more
+than the time it took to restart sorts below its predecessor, so an open page
+drops its versions until reloaded (a save shows as failed meanwhile). A GET
+still reading a file through an open descriptor can stamp its text after a
+watcher stamped the file gone. A file replaced by one over the size limit
+sends a `too_large` frame that the tab does not act on, so it keeps the old
+text without a notice. A watch that comes back checks the path and then
+attaches as two steps, so a symlink swapped in between is not caught.
+
+**Diff overlay while editing.** The diff toggle works in edit mode and does
+not leave it. The reading view redraws the document as removed and added
+segments (`RenderedDiffView`); the editor's lines are the text being typed
+into, so the change set is drawn on them instead (`src/editor/diffOverlay.ts`,
+fed the same `diffLines` and `newCleanToRawLine` from `useDiffLines`): a new
+line carries `cm-diff-added` (a bar and tint in the added colour), a line that
+replaced one carries `cm-diff-modified` (a colour between the two, the old
+text as its `title`), and removed lines with nothing in their place are a
+read-only block widget (`cm-diff-removed`, styled by the reading view's
+`rendered-diff-removed` rule) where they were. Lines are paired within a run
+of changes (the k-th added line replaces the k-th removed), so typing on a
+line only ever marks it and never moves it; the rows follow every keystroke
+through the same `useDiffLines` recompute. Chunks are numbered as
+`useDiffLines` counts them, so the toolbar count, prev/next (`diffNext` /
+`diffPrev` on `LiveEditorHandle`) and Mark reviewed work unchanged. The
+scroll strip's change marks come from the editor too (`diffMarkPieces`,
+passed to `useDiffMarks` as its measurer): CodeMirror draws only the lines
+near its viewport, so the rows' tops are read from its line blocks, labelled
+without markers or leading block syntax, and a mark jumps with `diffGoTo`. The
+comments rail stays while editing with the diff on (the editor paints its
+anchors; the reading overlay has none, so it hides there). Switching modes
+with the diff on keeps the reader's place: `RenderedDiffView` shifts each
+segment's `data-src-start` / `data-src-end` to document offsets (removed
+segments lose them) and skips its first-change scroll when mounted by a
+switch (`keepScrollPosition`); the editor takes the diff rows into its first
+layout and compares page heights without the reserved height, since the two
+views differ in height once removed text is drawn.
+
+Architecture, all under `src/editor/`:
+
+- `LiveEditor.tsx`: hosts the CodeMirror 6 `EditorView`, wires every
+  extension below together, and exposes `LiveEditorHandle` (anchor positions
+  for the rail, heading queries, scroll-to helpers) to `App.tsx`.
+- `comments.ts`: hides comment markers as atomic ranges, paints anchors, the
+  change filter that protects a marker from a single-character nibble,
+  `anchorSync`, and `keepComments`, which keeps a marker an edit covers.
+- `richMarkdown.ts`: reveals syntax on the cursor's line only and assigns
+  per-construct line classes (`cm-md-h1`, `cm-md-quote`, `cm-md-source`, ...)
+  plus the spacing classes that depend on a line's neighbours
+  (`cm-md-li-first`, `cm-md-quote-last`, `cm-md-h-flush`, ...). Those are
+  computed from the document, never from CSS sibling selectors: CodeMirror
+  renders a window of lines and the first line in that window has no
+  previous sibling in the DOM. The gap between two blocks is one rule, as
+  in the rendered view: the larger of the two blocks' margins (adjacent
+  margins collapse), where the block after an h2, h3, h4 or rule drops its
+  own top margin (the typography plugin's `h2 + *`; an h2 keeps its own, and
+  a quote's paragraph, a table's or a diagram's wrapper margin still
+  collapses through). `blockMargins` lists each kind's rendered margins,
+  read from the block spacing table both surfaces share (`--mdr-space-*` in
+  `src/index.css`, declared on `:root` and again on `[data-prose-size]` so
+  it follows the prose size). The reading view takes the h2's top
+  (`prose-h2:mt-[var(--mdr-space-h2-top)]` in `PROSE_CLASS` and the diff
+  view), the table wrapper's and the Mermaid panel's margins from the same
+  table; its other margins still come from the typography plugin, which the
+  table mirrors, and the layout-parity e2e catches a drift. `edgeExtra` what a block's edge line already draws (a heading's top
+  padding, a quote's 0.35em, a hidden fence's border, a rule's padding),
+  and `blankGap` sets a blank line's `--mdr-gap` inline to the gap less
+  both extras. Blocks with no blank line between them (a heading straight
+  after text, text straight after a fence) get the same gap from `tightGap`
+  as padding on whichever edge line draws nothing there, or, below a hidden
+  closing fence, as that fence's transparent border (its line has a fixed
+  border-box height, so the style sets the height too). A rule is kind `hr`
+  whether or not its source shows, but only the drawn widget's line
+  (`cm-md-hr-drawn`) carries the rule's padding. A heading as a list item's
+  text is kind `li` with the heading's level, so its margins collapse with
+  the list's and it never takes `cm-md-h-flush`. A setext heading's
+  underline is stepped over like a hidden comment marker and takes no room
+  unless the caret is on it. Two or more blank
+  lines in a row still each draw a paragraph gap, where the rendered view
+  collapses them (a zero-height line would hide the caret). "every pair of
+  blocks is spaced as in the reading view" walks every ordered pair of
+  block kinds, plus the no-blank-line cases, at all three prose sizes in
+  both engines, checking every block's first and second line (a list's
+  second item too) for top and left, and every rule's position. Known
+  limits it leaves out: at large prose the rendered marker of a list item
+  whose text is a heading pushes the heading 2px down, and WebKit snaps a
+  rendered list item's box before placing its text (list text up to 0.75px
+  left at small prose, so left is checked to 1px). The spacing itself is derived from the rendered view's: headings and tables carry rem margins there and
+  paragraphs, lists, quotes and code em margins, so an editor rule that
+  stands in for a rem margin minus a blank source line (1.25em of prose)
+  is written as `calc(2rem - 1.25 * var(--mdr-prose))`, with `--mdr-prose`
+  the prose size as a length (`[data-prose-size]` sets it). A constant
+  tuned at one size drifts at the others; `e2e/edit-mode.spec.ts` measures
+  every block of the fixture in both views at all three sizes ("switching
+  modes moves nothing on the page", helpers in `e2e/helpers/layout-parity.ts`)
+  and fails on a shift over half a pixel; a second test does the switch at
+  a normal window height, at several scroll offsets, and compares
+  screenshots of the column pixel by pixel ("the switch is pixel-identical
+  at a normal window height"), since a line height CodeMirror re-estimates
+  off-screen never shows at a viewport tall enough to draw everything. Both
+  run in WebKit too. Playwright's WebKit sets the rendered view's list
+  numbers a space further from their text than real Safari (27) and the
+  desktop app do (those match Chromium, so the editor draws one space
+  everywhere), and snaps its own markers to the pixel grid, so the pixel
+  test excuses differences in the marker gutter in WebKit only. Page zoom
+  is a third axis: Chrome rounds every length to a layout unit (1/64 px)
+  at the zoomed size, so a gap split into two halves (an item's 0.25em
+  above and below), a heading line height written as `1.75rem` where the
+  rendered heading has text-lg's unitless ratio, or a list marker placed
+  by a measured margin each round differently from the rendered view and
+  drift a line a pixel off at 110% or move a bullet at 125%. So each
+  editor gap is one length on one side, as the rendered collapsed margin
+  is, heading line heights repeat Tailwind's ratios, and the bullet is an
+  outside marker like the rendered one. "the switch moves nothing at
+  Chrome page zoom" checks this at 110% and 125% in installed Chrome with
+  a per-host zoom preference (an emulated scale factor and CSS zoom do not
+  round this way); it skips where Chrome is not installed. The
+  plugin decorates the whole document, not a window around the viewport:
+  CodeMirror drops a line's measured height when the decorations on it
+  change, and a window that follows the viewport changed them on every
+  scroll, so lines leaving it went back to estimates and the page above the
+  reader changed length. It asks `ensureSyntaxTree` to cover the document
+  first (the idle parse worker may not have reached the end, and an
+  undecorated line measures at a plain line's height) and rebuilds only when
+  the text, the parse, the context, the block widgets or the selection change
+  (a scroll on its own is none of those). A 2,200-line document rebuilds in a
+  few milliseconds.
+- `blockWidgets.ts`: renders tables, Mermaid fences, and lone images as block
+  widgets (a table inside a blockquote or opening a list item stays source,
+  since the widget would render the quote marks as text or swallow the
+  bullet; only a three-backtick Mermaid fence, the one `collectMermaidBlocks`
+  indexes, gets a diagram widget), drawn until the selection (or an active
+  search hit) opens them to source. A table's widget is wired as a grid by
+  `tableCells.ts`. A diagram's widget paints its comments on the labels
+  (`matchLabel` picks the same copy of repeated words as the source has),
+  and carries the Edit diagram button, the double-click and the arrow keys
+  that open its source.
+- `tableCells.ts`: editing a rendered table in place, cell by cell (the open
+  field, keys, grip and right-click menu, drag selections for comments, the
+  grid's comment highlights, and the redirect and keymap that bring the
+  caret into the grid).
+- `tableCommands.ts`: the table model read from the syntax tree, the row,
+  column, alignment and Edit as markdown commands, the aligned rewrite, and
+  the deferred format once the caret leaves an edited table.
+- `diffOverlay.ts`: the diff overlay's line marks and removed-line widgets,
+  plus the chunk positions the toolbar's prev/next step through.
+- `search.ts`: case-insensitive match highlighting for find-in-document,
+  skipping hits that start inside a hidden marker.
+- `headings.ts`: extracts headings from the syntax tree with the same ids the
+  rendered view produces, plus the active-heading rule the outline uses.
+- `sync.ts`: the minimal-replace helper external changes apply through,
+  outside undo history.
+- `focus.ts`: mirrors DOM focus into editor state, since a state field can't
+  read focus directly and block widgets need it to decide whether to reveal.
+- `theme.ts`: the minimal CM6 theme that makes the editor inherit the
+  surrounding rendered-prose typography and colors.
+- `proseClass.ts`: the shared Tailwind typography classes both the rendered
+  view and the editor apply, so switching modes doesn't change type sizes.
+
+CodeMirror sizes the lines it is not drawing from a default line height it
+samples from a short plain line in the viewport, and when that sample moves by
+more than a fraction of a pixel it drops every height it is not looking at and
+re-estimates from the new one. Line heights here vary by construct (a short
+code line is 27px, a short paragraph 29.25px at the large size), so the sample
+changed with the scroll position and undid the measurements the restore walk
+had made. `pinLineHeightSample` (`LiveEditor.tsx`) makes CodeMirror take its
+own fallback probe (a plain `cm-line` it appends when no line in view is
+measurable) every time, so the sample is constant. It reaches into
+CodeMirror's internals (`docView.measureTextSize`, the tile walk) and is
+guarded to do nothing if their shape changes. The line CodeMirror sampled
+from in practice was a whitespace-only line (one space between two blocks,
+a common leftover), which is a measurable text line at the blank line's
+height; the edit-mode fixture carries one so the pixel test fails without
+the pin.
+
+Toggling keeps the reader's place: `setEditMode` captures the block at the top
+of the viewport (rendered blocks carry `data-src-start`, clean-markdown offsets;
+the editor maps its top line through `rawToCleanOffset`) together with the
+container's scroll offset and the document page's height, and, once the other
+view mounts, restores it: `applyRenderedAnchor` (`src/lib/scroll-anchor.ts`)
+for the rendered view, and the editor's own mount effect (`initialAnchor` prop)
+for edit mode. Both first compare page heights: the two views lay the
+document out identically, so when the heights match the captured scroll
+offset is exact by construction and is applied as is. The block-based
+correction only runs when they differ (a document past the edit-mode walk's
+cap), because a block's measured top can differ by a fraction between a
+rendered wrapper and an editor widget, and correcting for that would move
+the reader off the offset they had. The editor reserves the reading view's height, walks the
+scroller through the whole document one window at a time running
+CodeMirror's synchronous layout pass at each stop (so every line has a
+measured height rather than CodeMirror's estimate, the reading view's own
+scroll offset lands the target line exactly, and each comment anchor's text
+offset within its line is recorded for `anchorTops` to use while the anchor
+is outside the rendered window), and only then lets the first frame paint; a
+short follow-up loop absorbs residual measurement and yields the moment
+anything else scrolls the container. It has to live in the editor's mount
+effect because React's dev-mode second mount would otherwise discard the
+positioned view.
+
+Both views end at the same height: the rendered view appends an empty
+`[data-prose-end]` sentinel so the typography plugin's `.prose > :last-child`
+rule does not zero the last block's margin (edit mode draws the file's
+trailing newline as a blank line of the same size), which keeps the maximum
+scroll offset and the sticky rail's position at the bottom identical. The
+scrollbar's comment ticks (`useCommentTicks`) take the editor's anchor
+measurer in edit mode, since CodeMirror paints no highlight for an anchor
+outside its rendered window.
 
 ### Left sidebar (full height)
 
@@ -4174,7 +5073,7 @@ once. A card removed from the file is listed under "Removed" and counts as
 unanswered. The deck is sent under the askId of the deck the summary belongs to, so two
 decks on one file (two agents) each open and send their own.
 
-Send flushes the tab's save queue, then posts the complete answer map built from this
+Send flushes the tab's pending saves, then posts the complete answer map built from this
 window's copy of the file (see `/decisions/send`); a note still being typed goes out with
 its verdict. While a send runs the whole deck is frozen (keys, rows, progress, Send, Back,
 Prev/Decide later/Next, note field), and a failure toasts `Couldn't send: <error>`, keeps the deck
@@ -4343,20 +5242,21 @@ Keep them when restyling or refactoring:
   summary. A round takes in only its own agent's replies (same author) on its
   files. While the setting is on, the file watchers (active and background)
   stay connected when the page is hidden. Both watchers read a file again
-  when their connection comes back from an error, since the server answers a
-  reconnect with `connected` only and a change made in the gap never arrived
-  (the setting does not matter for this); a tab with unsaved edits keeps them
-  and only reports agent replies, and a read that answers after a newer change
-  for that path, or after the watcher closed, is dropped. The active tab also
+  every time their connection opens, the first time included, since the
+  server answers a (re)connect with `connected` only and a change made in the
+  gap never arrived (the setting does not matter for this); the read goes to
+  the sync store like a watcher frame, so a tab with unsaved edits keeps them
+  (holding the disk version beside them) and only reports agent replies, and
+  a read that answers after a newer change for that path is dropped by its
+  stamp. The active tab also
   reads its file when the window gains focus and when the page becomes
   visible again (`catchUpWithDisk` in App), because a watcher can miss a
   change with no error to show for it, and with the setting on nothing else
   would rebuild it: the hand-off is "paste into the terminal, come back", so
-  coming back is when to check. The read goes through `readSettled`, drops
-  its answer if a newer change for the path arrived meanwhile (reconnect
-  reads check the same per-path count), keeps a dirty tab's edits the same
-  way, and is skipped while a reply-timestamp backfill for the path is
-  pending or in flight, when the file still lacks stamps the tab holds. Round counts are a
+  coming back is when to check. The read is handed to the sync store the
+  same way, so an answer older than a change already seen is dropped, and a
+  read of the version the tab is built on changes nothing (a reply-timestamp
+  backfill still waiting to be written is not undone). Round counts are a
   high-water mark, so an out-of-order poll answer never makes a round look
   new again. Known limits: a take hands items
   over once, so one lost between the page and macOS (a reload inside the 3s
@@ -4441,54 +5341,65 @@ stable. The active tab's top lines up with the sidebar's, with or without a revi
 
 ### Keyboard shortcuts
 
-| Keys                          | Action                                                                                                   |
-| ----------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `E`                           | Toggle inline edit mode (rendered view)                                                                  |
-| `N` / `J`                     | Next comment                                                                                             |
-| `P` / `K`                     | Previous comment                                                                                         |
-| `Cmd+Enter`                   | Start commenting on selection (or commit the open block when editing)                                    |
-| `Cmd+Shift+M`                 | Lock selection for commenting                                                                            |
-| `D`                           | Delete active comment (undo from the toast or `Cmd+Z` while the file is unchanged)                       |
-| `Cmd+Z`                       | Undo the last toast's delete, draft discard or diff reset (outside text fields)                          |
-| `A` / `X`                     | Resolve active comment                                                                                   |
-| `U`                           | Reopen active comment                                                                                    |
-| `Cmd+F`                       | Find in document                                                                                         |
-| `Cmd+K`                       | Command palette                                                                                          |
-| `Cmd+\`                       | Toggle comments rail (drawer when the rail can't fit)                                                    |
-| `Cmd+B`                       | Toggle file explorer                                                                                     |
-| `Cmd+Shift+O`                 | Toggle document outline                                                                                  |
-| `Cmd+.`                       | Toggle focus mode                                                                                        |
-| `Cmd+O`                       | Open file                                                                                                |
-| `Cmd+,`                       | Open settings                                                                                            |
-| `Cmd+[` / `]`, `Alt+←` / `→`  | Back / forward through jumps; also the mouse Back and Forward buttons                                    |
-| `Cmd+Shift+[` / `]`           | Previous / next tab (outside text fields, and from the comment form's field)                             |
-| `Cmd+Alt+Shift+[` / `]`       | Move the active tab left / right (same fields as above)                                                  |
-| `Cmd+T`                       | New tab: the file picker (desktop app only)                                                              |
-| `Cmd+W`                       | Close tab, or the overlay on top of it (desktop app only)                                                |
-| `Cmd+Shift+T`                 | Reopen closed tab (desktop app only)                                                                     |
-| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab (desktop app only)                                                                   |
-| `Cmd+1`-`Cmd+8` / `Cmd+9`     | Go to that tab / the last tab (desktop app only; `Ctrl+` on Windows and Linux)                           |
-| `Cmd+=` / `Cmd+-` / `Cmd+0`   | Zoom in / out / actual size, 125% (macOS desktop app only)                                               |
-| `1`-`4` _(deck open)_         | Pick that option on the current card (again on the chosen one clears it)                                 |
-| `N` / `J` _(deck open)_       | Next card (or open the summary from the last card)                                                       |
-| `P` / `K` _(deck open)_       | Previous card (or back out of the summary)                                                               |
-| `S` _(deck open)_             | Decide later: move an unanswered card to the end                                                         |
-| `W` _(deck open)_             | Write my own answer, and focus the note field (again clears it)                                          |
-| `A` _(deck open)_             | Ask before deciding, and focus the note field (again clears it)                                          |
-| `O` _(deck open)_             | Toggle Full document (in the narrow document drawer, return to the card)                                 |
-| `Esc` _(deck open)_           | Back out of Full document, else blur a focused field (in the narrow document drawer, return to the card) |
-| `?`                           | Keyboard shortcuts help                                                                                  |
-| `Esc`                         | Comment form: set a typed comment aside as a draft (an empty form just closes)                           |
-| `Esc`                         | Close fullscreen modal (Mermaid diagrams)                                                                |
-| `+` / `-`                     | Zoom in / out (Mermaid fullscreen)                                                                       |
-| `0`                           | Fit to screen (Mermaid fullscreen)                                                                       |
-| Arrow keys                    | Pan diagram (Mermaid fullscreen)                                                                         |
+| Keys                                          | Action                                                                                                        |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `Cmd+Shift+E`                                 | Toggle edit mode (Edit mode (beta) on, rendered view; works from inside the editor)                           |
+| `Cmd+Shift+1`..`6` / `Cmd+Shift+0`            | Edit mode: heading level / paragraph for the selected lines                                                   |
+| `Cmd+Shift+7` / `Cmd+Shift+8` / `Cmd+Shift+9` | Edit mode: toggle numbered / bulleted / task list                                                             |
+| `Cmd+Shift+'` / `Cmd+Alt+C`                   | Edit mode: toggle quote / code block                                                                          |
+| `Cmd+B` / `Cmd+I` / `Cmd+Shift+X` / `Cmd+E`   | Edit mode, editor focused: bold / italic / strikethrough / code (elsewhere `Cmd+B` toggles the file explorer) |
+| `Cmd+Shift+K`                                 | Edit mode, editor focused: link the selection (`Cmd+K` stays the palette)                                     |
+| `/`                                           | Edit mode, on an empty line: block picker (arrows, Enter, Escape)                                             |
+| `Cmd+Shift+M`                                 | Lock selection for commenting                                                                                 |
+| `Esc`                                         | Deselect the active comment (reading view, with no menu or modal open)                                        |
+| `Cmd+Shift+O`                                 | Toggle document outline                                                                                       |
+| `Cmd+Shift+[` / `]`                           | Previous / next tab                                                                                           |
+| `N` / `J`                                     | Next comment                                                                                                  |
+| `P` / `K`                                     | Previous comment                                                                                              |
+| `Cmd+Enter`                                   | Start commenting on selection (or commit the open block when editing)                                         |
+| `Cmd+Shift+M`                                 | Lock selection for commenting                                                                                 |
+| `D`                                           | Delete active comment (undo from the toast or `Cmd+Z` while the file is unchanged)                            |
+| `Cmd+Z`                                       | Undo the last toast's delete, draft discard or diff reset (outside text fields)                               |
+| `A` / `X`                                     | Resolve active comment                                                                                        |
+| `U`                                           | Reopen active comment                                                                                         |
+| `Cmd+F`                                       | Find in document                                                                                              |
+| `Cmd+K`                                       | Command palette                                                                                               |
+| `Cmd+\`                                       | Toggle comments rail (drawer when the rail can't fit)                                                         |
+| `Cmd+B`                                       | Toggle file explorer                                                                                          |
+| `Cmd+Shift+O`                                 | Toggle document outline                                                                                       |
+| `Cmd+.`                                       | Toggle focus mode                                                                                             |
+| `Cmd+O`                                       | Open file                                                                                                     |
+| `Cmd+,`                                       | Open settings                                                                                                 |
+| `Cmd+[` / `]`, `Alt+←` / `→`                  | Back / forward through jumps; also the mouse Back and Forward buttons                                         |
+| `Cmd+Shift+[` / `]`                           | Previous / next tab (outside text fields, and from the comment form's field)                                  |
+| `Cmd+Alt+Shift+[` / `]`                       | Move the active tab left / right (same fields as above)                                                       |
+| `Cmd+T`                                       | New tab: the file picker (desktop app only)                                                                   |
+| `Cmd+W`                                       | Close tab, or the overlay on top of it (desktop app only)                                                     |
+| `Cmd+Shift+T`                                 | Reopen closed tab (desktop app only)                                                                          |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab`                 | Next / previous tab (desktop app only)                                                                        |
+| `Cmd+1`-`Cmd+8` / `Cmd+9`                     | Go to that tab / the last tab (desktop app only; `Ctrl+` on Windows and Linux)                                |
+| `Cmd+=` / `Cmd+-` / `Cmd+0`                   | Zoom in / out / actual size, 125% (macOS desktop app only)                                                    |
+| `1`-`4` _(deck open)_                         | Pick that option on the current card (again on the chosen one clears it)                                      |
+| `N` / `J` _(deck open)_                       | Next card (or open the summary from the last card)                                                            |
+| `P` / `K` _(deck open)_                       | Previous card (or back out of the summary)                                                                    |
+| `S` _(deck open)_                             | Decide later: move an unanswered card to the end                                                              |
+| `W` _(deck open)_                             | Write my own answer, and focus the note field (again clears it)                                               |
+| `A` _(deck open)_                             | Ask before deciding, and focus the note field (again clears it)                                               |
+| `O` _(deck open)_                             | Toggle Full document (in the narrow document drawer, return to the card)                                      |
+| `Esc` _(deck open)_                           | Back out of Full document, else blur a focused field (in the narrow document drawer, return to the card)      |
+| `?`                                           | Keyboard shortcuts help                                                                                       |
+| `Esc`                                         | Comment form: set a typed comment aside as a draft (an empty form just closes)                                |
+| `Esc`                                         | Close fullscreen modal (Mermaid diagrams)                                                                     |
+| `+` / `-`                                     | Zoom in / out (Mermaid fullscreen)                                                                            |
+| `0`                                           | Fit to screen (Mermaid fullscreen)                                                                            |
+| Arrow keys                                    | Pan diagram (Mermaid fullscreen)                                                                              |
 
 ### Settings panel
 
 - **Author name** — name attached to comments and replies. Also editable in place from the expanded sidebar's footer; with the sidebar collapsed it is edited here only
 - **Enable resolve workflow** — adds the Resolve action and the open/resolved split, and has agents mark addressed comments resolved instead of removing them (off for AI agent workflows). Reopen and the resolved display work in both modes (#159)
 - **Critique (beta)**: boolean `enableFocus`, default `false`. Lets your agent critique a document and hand you the decisions to make, one card at a time, with `mdr_critique`. Agents see the tool after their next restart (see the `mdr_critique` gate paragraph above).
+- **Edit mode (beta)**: boolean `enableEditMode`, default `false`. Adds the Edit button, `Cmd+Shift+E` and the palette's "Edit document" (see Edit mode above).
 - **Quick comment**: skip the selection pill and open the comment form immediately on text selection
 - **Comment max length** — character limit per comment (long markers confuse AI parsers)
 - **Show templates by default** — when Quick comment opens the form immediately, also show the template picker. When the selection pill is used, the form opens with the grid hidden; toggle it with the footer button to show templates.
@@ -4669,7 +5580,7 @@ share a 140ms fade/scale enter motion via the `.overlay-backdrop-enter` and
 `openCommandPalette()`. Commands include: navigation (next/prev comment, find),
 tabs (prev/next, new tab, close tab while one is open, reopen closed tab while one is left; their
 desktop keys show only inside the desktop app), view toggles (comments rail, file explorer, outline, raw/rendered, diff,
-inline edit mode),
+edit document / stop editing),
 file ops (reload, open, mark reviewed, clear recent files while there are some, and Show in Finder for the active tab, labeled per platform as
 in the tab menu), settings, keyboard help, About md-redline (Settings on its About tab), undo (Undo delete /
 Undo diff reset, while the open file has one), all themes,
@@ -4844,6 +5755,7 @@ test files.
 Key E2E specs in `e2e/`:
 
 - `orphan-comments.spec.ts` — orphan detection surface + Re-anchor to selection recovery flow
+- `edit-mode.spec.ts` — edit mode, including the layout-parity regression test (every block at the same place in both views, at each prose size)
 
 To exercise the diff/handoff workflow without spinning up a real agent,
 run the local simulator against any markdown file:

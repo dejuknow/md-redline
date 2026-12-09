@@ -1,0 +1,2146 @@
+import {
+  chromium,
+  test,
+  expect,
+  type BrowserContext,
+  type Locator,
+  type Page,
+} from '@playwright/test';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from 'fs';
+import { tmpdir } from 'os';
+import { join, resolve, dirname } from 'path';
+import { fileURLToPath } from 'url';
+import { addComment, selectText } from './helpers/comments';
+import { EDIT_MODE_DOC_BASELINE } from './helpers/fixture-baselines';
+import {
+  compareBlocks,
+  differingRows,
+  measureEditorBlocks,
+  measureReadingBlocks,
+} from './helpers/layout-parity';
+import { clearPersistedPreferences, resetTestAppState } from './helpers/test-state';
+import { withMod } from './helpers/shortcuts';
+import { grantClipboard } from './helpers/clipboard';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const FIXTURE = resolve(__dirname, 'fixtures/edit-mode-doc.md');
+const SECOND = resolve(__dirname, 'fixtures/test-doc.md');
+
+// Chromium draws text with LCD (subpixel) anti-aliasing where it can, and
+// turns it off for text it composites on a layer of its own. The editor's
+// lines are positioned (the margin marks hang off them), so the caret's line
+// overlaps Chromium's composited caret and is layered: the same glyphs in the
+// same places, grey-edged instead of colour-fringed. That is not a move, and
+// this file compares the two views pixel by pixel, so it runs with LCD text
+// off, as on macOS.
+test.use({
+  launchOptions: async ({ browserName, launchOptions }, use) =>
+    use(
+      browserName === 'chromium'
+        ? { ...launchOptions, args: [...(launchOptions.args ?? []), '--disable-lcd-text'] }
+        : launchOptions,
+    ),
+});
+
+test.beforeEach(async ({ page }) => {
+  writeFileSync(FIXTURE, EDIT_MODE_DOC_BASELINE);
+  // Edit mode is a beta behind "Edit mode (beta)" in Settings.
+  await resetTestAppState(page, { enableEditMode: true });
+});
+test.afterAll(() => {
+  writeFileSync(FIXTURE, EDIT_MODE_DOC_BASELINE);
+  clearPersistedPreferences();
+});
+
+async function openFixture(page: Page) {
+  await page.goto(`/?file=${FIXTURE}`);
+  await expect(page.getByRole('heading', { name: /Product Specification/ })).toBeVisible({
+    timeout: 10_000,
+  });
+}
+
+const pencil = (page: Page) => page.getByTestId('live-edit-toggle');
+/** Back to reading; a no-op when the tab is not being edited. */
+async function toReading(page: Page) {
+  if ((await pencil(page).textContent()) === 'Done') await pencil(page).click();
+}
+const editor = (page: Page) => page.locator('[data-live-editor] .cm-content');
+
+/**
+ * Same technique as diff-view.spec.ts's takeSnapshotViaHandoff: add a comment
+ * and hand off, which is what creates the diff snapshot the pencil's
+ * disabled-while-diff-shows state depends on. Reimplemented locally with an
+ * anchor that exists in this spec's own fixture.
+ */
+async function takeSnapshotViaHandoff(page: Page, context: BrowserContext, browserName: string) {
+  await grantClipboard(context, browserName);
+  await addComment(page, 'OAuth 2.0', 'placeholder');
+  await expect(page.getByTestId('handoff-button')).toBeVisible({ timeout: 10_000 });
+  await page.getByTestId('handoff-button').click();
+  await expect(page.getByText(/tracking changes/i)).toBeVisible({ timeout: 5_000 });
+}
+
+test('edit mode is off until its beta setting is turned on', async ({ page }) => {
+  await resetTestAppState(page);
+  await openFixture(page);
+  await expect(pencil(page)).toHaveCount(0);
+  await page.keyboard.press('ControlOrMeta+Shift+E');
+  await expect(editor(page)).toHaveCount(0);
+  await page.keyboard.press('ControlOrMeta+k');
+  const palette = page.getByPlaceholder('Type a command...');
+  await palette.fill('Edit document');
+  await expect(page.locator('.fixed.inset-0').getByText('Edit document')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await page.locator('button[title*="Settings"]').click();
+  await page.getByRole('switch', { name: 'Edit mode (beta)' }).click();
+  await page.keyboard.press('Escape');
+  await pencil(page).click();
+  await expect(editor(page)).toBeVisible();
+});
+
+test('the Edit button and Cmd+Shift+E toggle edit mode', async ({ page }) => {
+  await openFixture(page);
+  await pencil(page).click();
+  await expect(editor(page)).toBeVisible();
+  await expect(pencil(page)).toHaveText('Done');
+  await page.keyboard.press('Escape');
+  await page.locator('body').click({ position: { x: 5, y: 5 } });
+  await page.keyboard.press('ControlOrMeta+Shift+e');
+  await expect(editor(page)).not.toBeVisible();
+});
+
+test('the diff overlay draws on the editor lines and follows the typing', async ({
+  page,
+  context,
+  browserName,
+}) => {
+  await openFixture(page);
+  await takeSnapshotViaHandoff(page, context, browserName);
+  await pencil(page).click();
+  await expect(editor(page)).toBeVisible();
+  const line = editor(page).locator('.cm-line', { hasText: 'Overview' }).first();
+  await line.click();
+  await page.keyboard.press('End');
+  await page.keyboard.type(' (edited)');
+
+  await page.locator('button[title="Show diff"]').click();
+  // Edit mode stays on; the edited line is marked in place and keeps its
+  // old text as its title.
+  await expect(editor(page)).toBeVisible();
+  await expect(pencil(page)).toBeEnabled();
+  await expect(line).toHaveClass(/cm-diff-modified/);
+  await expect(line).toHaveAttribute('title', 'Was: ## Overview');
+  await expect(page.locator('[data-diff-count]')).toContainText('1');
+
+  // A new line is an added row; deleting one leaves a removed block. (The
+  // toggle took focus, so the editor is clicked back into first.)
+  await line.click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('New line');
+  // Enter after a heading opens the line with a blank line before it, as
+  // after a paragraph: two added rows.
+  await expect(editor(page).locator('.cm-diff-added')).toHaveCount(2);
+  const gone = editor(page).locator('.cm-line', { hasText: 'Clicking the link authenticates' });
+  await page.locator('button[title="Document outline"]').click();
+  await page.locator('[data-toc-panel] button[title="US-003: Magic Link Authentication"]').click();
+  await gone.click();
+  // As in a word processor: the item's text goes, then its bullet, then the
+  // emptied line joins the item above.
+  await page.keyboard.press('Home');
+  await page.keyboard.press('Shift+End');
+  await page.keyboard.press('Backspace');
+  await page.keyboard.press('Backspace');
+  await page.keyboard.press('Backspace');
+  await expect(editor(page).locator('.cm-diff-removed')).toContainText(
+    'Clicking the link authenticates',
+  );
+
+  // The scroll strip marks each change, as in Read, and a mark goes to it.
+  const marks = page.locator('[data-diff-strip] [data-diff-mark-index]');
+  await expect(marks).toHaveCount(2);
+  await expect(marks.first()).toHaveAttribute('aria-label', /^Changed: Overview \(edited\)/);
+  const removedMark = marks.nth(1);
+  await expect(removedMark).toHaveAttribute('aria-label', /^Removed: Clicking the link/);
+  await page
+    .locator('[data-doc-page]')
+    .locator('..')
+    .evaluate((el) => (el.scrollTop = 0));
+  await expect(editor(page).locator('.cm-diff-removed')).not.toBeInViewport();
+  await removedMark.click();
+  await expect(editor(page).locator('.cm-diff-removed')).toBeInViewport();
+
+  // Mark reviewed clears every row; the editor keeps editing.
+  await page.locator('button[title="Mark reviewed"]').click();
+  await expect(
+    editor(page).locator('.cm-diff-modified, .cm-diff-added, .cm-diff-removed'),
+  ).toHaveCount(0);
+  await expect(editor(page)).toBeVisible();
+});
+
+test('typing saves byte-exactly', async ({ page }) => {
+  await openFixture(page);
+  await pencil(page).click();
+  const line = editor(page).locator('.cm-line', { hasText: 'Overview' }).first();
+  await line.click();
+  await page.keyboard.press('End');
+  await page.keyboard.type(' (edited)');
+  await expect
+    .poll(() => readFileSync(FIXTURE, 'utf-8'))
+    .toBe(EDIT_MODE_DOC_BASELINE.replace('## Overview', '## Overview (edited)'));
+});
+
+/**
+ * An agent writing the file while the reader types: one key every 100ms keeps
+ * the 300ms save debounce from ever firing, so the watcher's change lands
+ * while the typing is still unsaved.
+ */
+async function typeThroughAgentWrite(page: Page, agentText: string) {
+  const line = editor(page).locator('.cm-line', { hasText: 'Overview' }).first();
+  await line.click();
+  await page.keyboard.press('End');
+  for (let i = 0; i < 20; i++) {
+    await page.keyboard.type('x');
+    if (i === 3) writeFileSync(FIXTURE, agentText);
+    await page.waitForTimeout(100);
+  }
+}
+
+const AGENT_TEXT = EDIT_MODE_DOC_BASELINE.replace('## Overview', '## Overview by the agent');
+const MINE = EDIT_MODE_DOC_BASELINE.replace('## Overview', `## Overview${'x'.repeat(20)}`);
+const conflictNotice = (page: Page) => page.getByTestId('edit-conflict');
+
+test('an agent write during unsaved typing keeps both versions until the reader picks', async ({
+  page,
+}) => {
+  await openFixture(page);
+  await pencil(page).click();
+  await typeThroughAgentWrite(page, AGENT_TEXT);
+  await expect(conflictNotice(page)).toBeVisible();
+  // Neither side is lost: the agent's text stays on disk, the typing in the editor.
+  await page.waitForTimeout(800);
+  expect(readFileSync(FIXTURE, 'utf-8')).toBe(AGENT_TEXT);
+  await expect(editor(page)).toContainText(`Overview${'x'.repeat(20)}`);
+  await expect(page.getByTestId('save-status')).not.toHaveText('Saved');
+  // More typing while the conflict stands is kept, not saved.
+  await page.keyboard.type('y');
+  await page.waitForTimeout(600);
+  expect(readFileSync(FIXTURE, 'utf-8')).toBe(AGENT_TEXT);
+  await conflictNotice(page).getByRole('button', { name: 'Keep my edits' }).click();
+  await expect
+    .poll(() => readFileSync(FIXTURE, 'utf-8'))
+    .toBe(MINE.replace('x'.repeat(20), `${'x'.repeat(20)}y`));
+  await expect(conflictNotice(page)).toHaveCount(0);
+});
+
+test('edits undone back to the file as it was take the agent version by themselves', async ({
+  page,
+}) => {
+  await openFixture(page);
+  await pencil(page).click();
+  await typeThroughAgentWrite(page, AGENT_TEXT);
+  await expect(conflictNotice(page)).toBeVisible();
+  for (let i = 0; i < 25; i++) await page.keyboard.press('ControlOrMeta+z');
+  await expect(editor(page)).toContainText('Overview by the agent');
+  await expect(conflictNotice(page)).toHaveCount(0);
+  await page.waitForTimeout(800);
+  expect(readFileSync(FIXTURE, 'utf-8')).toBe(AGENT_TEXT);
+});
+
+test('an agent write during unsaved typing can be taken instead', async ({ page }) => {
+  await openFixture(page);
+  await pencil(page).click();
+  await typeThroughAgentWrite(page, AGENT_TEXT);
+  await conflictNotice(page).getByRole('button', { name: 'Use the file on disk' }).click();
+  await expect(editor(page)).toContainText('Overview by the agent');
+  await expect(editor(page)).not.toContainText('xxxx');
+  await expect(conflictNotice(page)).toHaveCount(0);
+  // The editor now builds on the agent's version.
+  await editor(page).locator('.cm-line', { hasText: 'Overview by the agent' }).first().click();
+  await page.keyboard.press('End');
+  await page.keyboard.type(' plus mine');
+  await expect
+    .poll(() => readFileSync(FIXTURE, 'utf-8'))
+    .toBe(AGENT_TEXT.replace('by the agent', 'by the agent plus mine'));
+});
+
+/** Holds the first PUT of the file until `release` is called. */
+async function holdFirstSave(page: Page) {
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  const state = { held: false };
+  await page.route('**/api/file', async (route) => {
+    if (route.request().method() === 'PUT' && !state.held) {
+      state.held = true;
+      await held;
+    }
+    await route.continue();
+  });
+  return { release, state };
+}
+
+test('a slow save shows a clock then a check beside the toggle, and nothing in the row moves', async ({
+  page,
+}) => {
+  await openFixture(page);
+  const x = async () => (await pencil(page).boundingBox())!.x;
+  const atRest = await x();
+  await pencil(page).click();
+  await expect(pencil(page)).toHaveText('Done');
+  expect(await x()).toBe(atRest);
+  const slot = page.getByTestId('save-state');
+  await expect(slot).toHaveAttribute('data-state', 'idle');
+  const { release, state } = await holdFirstSave(page);
+  const line = editor(page).locator('.cm-line', { hasText: 'Overview' }).first();
+  await line.click();
+  await page.keyboard.press('End');
+  await page.keyboard.type('Q');
+  await expect.poll(() => state.held).toBe(true);
+  await expect(slot).toHaveAttribute('data-state', 'saving');
+  await expect(page.getByTestId('save-status')).toHaveText('Saving…');
+  expect(await x()).toBe(atRest);
+  release();
+  await expect(slot).toHaveAttribute('data-state', 'saved');
+  await expect(page.getByTestId('save-status')).toHaveText('Saved');
+  expect(await x()).toBe(atRest);
+  await expect(slot).toHaveAttribute('data-state', 'idle', { timeout: 4000 });
+  expect(await x()).toBe(atRest);
+  // A quick save shows nothing at all.
+  await page.keyboard.type('R');
+  await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toContain('OverviewQR');
+  await page.waitForTimeout(300);
+  await expect(slot).toHaveAttribute('data-state', 'idle');
+});
+
+test('a save refused because the file changed is held as a conflict, not an overwrite', async ({
+  page,
+}) => {
+  // No watcher: the refused save alone has to find the conflict.
+  await page.route('**/api/watch**', (route) => route.abort());
+  await openFixture(page);
+  await pencil(page).click();
+  const { release, state } = await holdFirstSave(page);
+  const line = editor(page).locator('.cm-line', { hasText: 'Overview' }).first();
+  await line.click();
+  await page.keyboard.press('End');
+  await page.keyboard.type('Q');
+  await expect.poll(() => state.held).toBe(true);
+  writeFileSync(FIXTURE, AGENT_TEXT);
+  release();
+  await expect(conflictNotice(page)).toBeVisible();
+  await page.waitForTimeout(600);
+  expect(readFileSync(FIXTURE, 'utf-8')).toBe(AGENT_TEXT);
+  await expect(editor(page)).toContainText('OverviewQ');
+});
+
+test('typing whose save is still out when the reader switches to Read is held the same way', async ({
+  page,
+}) => {
+  await openFixture(page);
+  await pencil(page).click();
+  const { release, state } = await holdFirstSave(page);
+  const line = editor(page).locator('.cm-line', { hasText: 'Overview' }).first();
+  await line.click();
+  await page.keyboard.press('End');
+  await page.keyboard.type('Q');
+  // The switch flushes the typing; its save is held out above.
+  await pencil(page).click();
+  await expect(editor(page)).toHaveCount(0);
+  await expect.poll(() => state.held).toBe(true);
+  writeFileSync(FIXTURE, AGENT_TEXT);
+  await expect(conflictNotice(page)).toBeVisible();
+  release();
+  await page.waitForTimeout(600);
+  expect(readFileSync(FIXTURE, 'utf-8')).toBe(AGENT_TEXT);
+  await expect(page.getByRole('heading', { name: 'OverviewQ' })).toBeVisible();
+});
+
+test("an agent write right after the typing stops does not go under the typing's save", async ({
+  page,
+}) => {
+  await openFixture(page);
+  await pencil(page).click();
+  const line = editor(page).locator('.cm-line', { hasText: 'Overview' }).first();
+  await line.click();
+  await page.keyboard.press('End');
+  await page.keyboard.type('xxxxx');
+  // Inside the save debounce: the watcher's change lands before the save.
+  writeFileSync(FIXTURE, AGENT_TEXT);
+  await expect(conflictNotice(page)).toBeVisible();
+  await page.waitForTimeout(800);
+  expect(readFileSync(FIXTURE, 'utf-8')).toBe(AGENT_TEXT);
+  await expect(editor(page)).toContainText('Overviewxxxxx');
+});
+
+test('a save is refused when an agent write kept the file mtime', async ({ page }) => {
+  // No watcher: only the save's version check can see the change, and the
+  // mtime it would once have compared is put back as it was.
+  await page.route('**/api/watch**', (route) => route.abort());
+  await openFixture(page);
+  await pencil(page).click();
+  const { release, state } = await holdFirstSave(page);
+  const before = statSync(FIXTURE);
+  const line = editor(page).locator('.cm-line', { hasText: 'Overview' }).first();
+  await line.click();
+  await page.keyboard.press('End');
+  await page.keyboard.type('Q');
+  await expect.poll(() => state.held).toBe(true);
+  writeFileSync(FIXTURE, AGENT_TEXT);
+  utimesSync(FIXTURE, before.atime, before.mtime);
+  release();
+  await expect(conflictNotice(page)).toBeVisible();
+  await page.waitForTimeout(600);
+  expect(readFileSync(FIXTURE, 'utf-8')).toBe(AGENT_TEXT);
+});
+
+test("a comment refused in Read mode comes back as a draft and never goes over the agent's text", async ({
+  page,
+}) => {
+  await page.route('**/api/watch**', (route) => route.abort());
+  await openFixture(page);
+  const { release, state } = await holdFirstSave(page);
+  await addComment(page, 'verification email', 'Read mode note');
+  await expect.poll(() => state.held).toBe(true);
+  writeFileSync(FIXTURE, AGENT_TEXT);
+  release();
+  // The agent's version is taken in at once: nothing offers to write the
+  // reader's older copy over it.
+  await expect(page.getByText("It's back as a draft.")).toBeVisible();
+  await expect(conflictNotice(page)).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Overview by the agent' })).toBeVisible();
+  await page.waitForTimeout(600);
+  expect(readFileSync(FIXTURE, 'utf-8')).toBe(AGENT_TEXT);
+  // Its words came through the agent's edit, so the draft sits on them again.
+  await expect(page.locator('[data-draft-card]', { hasText: 'Read mode note' })).toBeVisible();
+  await expect(page.locator('mark.comment-highlight-draft')).toContainText('verification email');
+});
+
+test('a refused comment whose words the agent rewrote comes back as a draft to place again', async ({
+  page,
+}) => {
+  await page.route('**/api/watch**', (route) => route.abort());
+  await openFixture(page);
+  const { release, state } = await holdFirstSave(page);
+  await addComment(page, 'verification email', 'Read mode note');
+  await expect.poll(() => state.held).toBe(true);
+  const rewritten = EDIT_MODE_DOC_BASELINE.replace('verification email', 'confirmation message');
+  writeFileSync(FIXTURE, rewritten);
+  release();
+  await expect(page.getByText("It's back as a draft.")).toBeVisible();
+  await expect(conflictNotice(page)).toHaveCount(0);
+  await page.waitForTimeout(600);
+  expect(readFileSync(FIXTURE, 'utf-8')).toBe(rewritten);
+  await expect(page.locator('[data-draft-card]', { hasText: 'Read mode note' })).toBeVisible();
+  await expect(page.locator('mark.comment-highlight-draft')).toHaveCount(0);
+});
+
+test('leaving the page asks first while typing has not reached the disk', async ({ page }) => {
+  await openFixture(page);
+  await pencil(page).click();
+  const { release, state } = await holdFirstSave(page);
+  const line = editor(page).locator('.cm-line', { hasText: 'Overview' }).first();
+  await line.click();
+  await page.keyboard.press('End');
+  await page.keyboard.type('Q');
+  await expect.poll(() => state.held).toBe(true);
+  // Typed while the first write is out: it cannot go until that one answers.
+  await page.keyboard.type('R');
+  const asked: string[] = [];
+  page.on('dialog', (dialog) => {
+    asked.push(dialog.type());
+    void dialog.dismiss();
+  });
+  await page.close({ runBeforeUnload: true });
+  await expect.poll(() => asked).toEqual(['beforeunload']);
+  expect(page.isClosed()).toBe(false);
+  release();
+  await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toContain('## OverviewQR');
+  // Everything is on disk now: leaving asks nothing.
+  await page.close({ runBeforeUnload: true });
+  await expect.poll(() => page.isClosed()).toBe(true);
+  expect(asked).toEqual(['beforeunload']);
+});
+
+test('typing while Use the file on disk reads the file keeps the typing', async ({ page }) => {
+  await openFixture(page);
+  await pencil(page).click();
+  await typeThroughAgentWrite(page, AGENT_TEXT);
+  await expect(conflictNotice(page)).toBeVisible();
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  const reading = { started: false };
+  await page.route('**/api/file?**', async (route) => {
+    if (route.request().method() === 'GET' && !reading.started) {
+      reading.started = true;
+      await held;
+    }
+    await route.continue();
+  });
+  await conflictNotice(page).getByRole('button', { name: 'Use the file on disk' }).click();
+  await expect.poll(() => reading.started).toBe(true);
+  // The click moved focus to the notice; back into the line being typed.
+  await editor(page).locator('.cm-line', { hasText: 'Overview' }).first().click();
+  await page.keyboard.press('End');
+  await page.keyboard.type('Z');
+  release();
+  // The disk's text did not replace the new typing; it is held beside it.
+  await expect(editor(page)).toContainText('Z');
+  await expect(conflictNotice(page)).toBeVisible();
+  await page.waitForTimeout(600);
+  expect(readFileSync(FIXTURE, 'utf-8')).toBe(AGENT_TEXT);
+});
+
+test('typing while an arriving reply is restamped saves both, with no conflict', async ({
+  page,
+}) => {
+  await openFixture(page);
+  await pencil(page).click();
+  await expect(editor(page)).toBeFocused();
+  const withReply = EDIT_MODE_DOC_BASELINE.replace(
+    '"text":"Too aggressive. Change to exponential backoff.",',
+    '"text":"Too aggressive. Change to exponential backoff.","replies":[{"id":"r-sync","text":"Switched to backoff","author":"Agent","timestamp":"2020-01-01T00:00:00.000Z","agent":true}],',
+  );
+  expect(withReply).not.toBe(EDIT_MODE_DOC_BASELINE);
+  writeFileSync(FIXTURE, withReply);
+  // The reply arrives and is restamped; its write waits 2s for the agent.
+  await expect(page.getByText('1 reply added externally')).toBeVisible();
+  const line = editor(page).locator('.cm-line', { hasText: 'Overview' }).first();
+  await line.click();
+  await page.keyboard.press('End');
+  await page.keyboard.type(' (mine)');
+  await expect
+    .poll(() => readFileSync(FIXTURE, 'utf-8'), { timeout: 8_000 })
+    .toContain('## Overview (mine)');
+  await expect
+    .poll(() => readFileSync(FIXTURE, 'utf-8'), { timeout: 8_000 })
+    .not.toContain('2020-01-01T00:00:00.000Z');
+  expect(readFileSync(FIXTURE, 'utf-8')).toContain('Switched to backoff');
+  await page.waitForTimeout(2500);
+  await expect(conflictNotice(page)).toHaveCount(0);
+});
+
+test('a reply that arrives through Reload file is marked and restamped', async ({ page }) => {
+  // No watcher: the reload is the only way the reply reaches the tab.
+  await page.route('**/api/watch**', (route) => route.abort());
+  await openFixture(page);
+  const withReply = EDIT_MODE_DOC_BASELINE.replace(
+    '"text":"Too aggressive. Change to exponential backoff.",',
+    '"text":"Too aggressive. Change to exponential backoff.","replies":[{"id":"r-reload","text":"Switched to backoff","author":"Agent","timestamp":"2020-01-01T00:00:00.000Z","agent":true}],',
+  );
+  expect(withReply).not.toBe(EDIT_MODE_DOC_BASELINE);
+  writeFileSync(FIXTURE, withReply);
+  await page.keyboard.press(withMod('k'));
+  await page.getByPlaceholder('Type a command...').fill('Reload file');
+  await page.keyboard.press('Enter');
+  await expect(page.getByText('1 reply added externally')).toBeVisible();
+  await expect
+    .poll(() => readFileSync(FIXTURE, 'utf-8'), { timeout: 8_000 })
+    .not.toContain('2020-01-01T00:00:00.000Z');
+});
+
+test('Saved shows only once the write has landed', async ({ page }) => {
+  await openFixture(page);
+  await pencil(page).click();
+  await page.route('**/api/file', (route) =>
+    route.request().method() === 'PUT'
+      ? route.fulfill({ status: 500, body: '{"error":"disk full"}' })
+      : route.continue(),
+  );
+  const line = editor(page).locator('.cm-line', { hasText: 'Overview' }).first();
+  await line.click();
+  await page.keyboard.press('End');
+  await page.keyboard.type('Q');
+  await page.waitForTimeout(1000);
+  await expect(page.getByTestId('save-status')).not.toHaveText('Saved');
+});
+
+test('typing in a file written with \\r\\n keeps its line endings', async ({ page }) => {
+  const crlf = EDIT_MODE_DOC_BASELINE.replace(/\n/g, '\r\n');
+  writeFileSync(FIXTURE, crlf);
+  await openFixture(page);
+  await pencil(page).click();
+  const line = editor(page).locator('.cm-line', { hasText: 'Overview' }).first();
+  await line.click();
+  await page.keyboard.press('End');
+  await page.keyboard.type(' (edited)');
+  await expect
+    .poll(() => readFileSync(FIXTURE, 'utf-8'))
+    .toBe(crlf.replace('## Overview', '## Overview (edited)'));
+});
+
+test('a parked draft keeps its highlight and card in edit mode, and a click resumes it', async ({
+  page,
+}) => {
+  await openFixture(page);
+  await selectText(page, 'verification email within 30 seconds');
+  await page.locator('[data-comment-form]').getByRole('button', { name: 'Comment' }).click();
+  await page.getByPlaceholder('Add your comment...').fill('Parked note');
+  await page.keyboard.press('Escape');
+  const card = page.locator('[data-draft-card]');
+  await expect(card).toBeVisible();
+  await pencil(page).click();
+  const mark = page.locator('[data-live-editor] mark.comment-highlight-draft');
+  await expect(mark).toHaveText('verification email within 30 seconds');
+  await expect(card).toBeVisible();
+  await expect
+    .poll(async () => {
+      const [m, c] = [await mark.boundingBox(), await card.boundingBox()];
+      return m && c ? Math.abs(m.y - c.y) : Infinity;
+    })
+    .toBeLessThan(2);
+  await mark.click();
+  await expect(page.getByPlaceholder('Add your comment...')).toHaveValue('Parked note');
+});
+
+test('a draft parked on a table cell is drawn in the grid beside its card', async ({ page }) => {
+  await openFixture(page);
+  await selectText(page, 'Active refresh token sessions');
+  await page.locator('[data-comment-form]').getByRole('button', { name: 'Comment' }).click();
+  await page.getByPlaceholder('Add your comment...').fill('Table draft');
+  await page.keyboard.press('Escape');
+  const card = page.locator('[data-draft-card]');
+  await expect(card).toBeVisible();
+  await pencil(page).click();
+  const mark = page.locator('[data-live-editor] .cm-md-block-table mark.comment-highlight-draft');
+  await expect(mark).toHaveText('Active refresh token sessions');
+  await expect
+    .poll(async () => {
+      const [m, c] = [await mark.boundingBox(), await card.boundingBox()];
+      return m && c ? Math.abs(m.y - c.y) : Infinity;
+    })
+    .toBeLessThan(24);
+});
+
+test('a comment added in edit mode lands on disk with an aligned card', async ({ page }) => {
+  await openFixture(page);
+  await pencil(page).click();
+  // Entering Edit mode focuses the editor with the caret at the top; a
+  // selection made before that lands would be replaced by it.
+  await expect(editor(page)).toBeFocused();
+  await addComment(page, 'verification email', 'From the editor');
+  await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toContain('"text":"From the editor"');
+  const mark = page.locator('[data-live-editor] mark[data-comment-ids]', {
+    hasText: 'verification email',
+  });
+  await expect(mark).toBeVisible();
+  const card = page.locator('.group.rounded-lg', { hasText: 'From the editor' });
+  await expect(card).toBeVisible();
+  // The rail re-aligns the card to the mark's anchorTop asynchronously (an
+  // onHighlightsPainted -> requestAnimationFrame chain in LiveEditor/App), so
+  // poll for the gap to settle rather than reading both boxes on the first
+  // frame they're merely attached.
+  await expect
+    .poll(async () => {
+      const markBox = (await mark.boundingBox())!;
+      const cardBox = (await card.boundingBox())!;
+      return Math.abs(markBox.y - cardBox.y);
+    })
+    .toBeLessThan(24);
+});
+
+test('Backspace next to a marker leaves the marker intact', async ({ page }) => {
+  await openFixture(page);
+  await pencil(page).click();
+  await page.locator('button[title="Document outline"]').click();
+  await page.locator('[data-toc-panel] button[title="US-003: Magic Link Authentication"]').click();
+  const line = editor(page).locator('.cm-line', { hasText: 'Each link can only be used once' });
+  await line.click();
+  // Home is the start of the item's text; Left from there is the spot right
+  // after the marker, on the line above.
+  await page.keyboard.press('Home');
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('Backspace');
+  await page.keyboard.press('Backspace');
+  // The change filter refuses the Backspaces (they only nibble the marker's
+  // edge). A keystroke that does land forces a save, so the file on disk
+  // can be checked after it rather than before anything happened.
+  await line.click();
+  await page.keyboard.press('End');
+  await page.keyboard.type(' (kept)');
+  await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toContain('used once (kept)');
+  expect((readFileSync(FIXTURE, 'utf-8').match(/@comment\{/g) ?? []).length).toBe(2);
+});
+
+test('search count matches the reading view', async ({ page }) => {
+  await openFixture(page);
+  await page.keyboard.press('Meta+f');
+  await page.getByPlaceholder(/find/i).fill('token');
+  const readingCount = await page.getByTestId('search-match-count').textContent();
+  await page.keyboard.press('Escape');
+
+  await pencil(page).click();
+  await page.keyboard.press('Meta+f');
+  await page.getByPlaceholder(/find/i).fill('token');
+  await expect(page.getByTestId('search-match-count')).toHaveText(readingCount!);
+});
+
+test('outline follows the cursor in edit mode', async ({ page }) => {
+  await openFixture(page);
+  await pencil(page).click();
+  await page.locator('button[title="Document outline"]').click();
+  await page.locator('[data-toc-panel] button[title="Open Questions"]').click();
+  await expect(page.locator('[data-toc-panel] button[title="Open Questions"]')).toHaveClass(
+    /bg-primary-bg/,
+  );
+});
+
+// CodeMirror only builds DOM for lines near its current viewport, so a block
+// deep in a long document has no `.cm-line`/widget node to find until the
+// editor has scrolled there. The outline's scrollToHeading uses CodeMirror's
+// own EditorView.scrollIntoView effect (not pixel math), so jumping to the
+// nearest heading is a reliable way to bring a target into the render window.
+async function jumpToHeading(page: Page, heading: string) {
+  await page.locator('button[title="Document outline"]').click();
+  await page.locator(`[data-toc-panel] button[title="${heading}"]`).click();
+}
+
+test('tables and diagrams render as widgets, and a click edits the table cell in place', async ({
+  page,
+}) => {
+  await openFixture(page);
+  await pencil(page).click();
+
+  await jumpToHeading(page, 'Database Schema');
+  const table = page.locator('[data-live-editor] .cm-md-block-table').first();
+  await expect(table.locator('table')).toBeVisible();
+  await table.locator('td', { hasText: 'Linked OAuth provider accounts' }).click();
+  // The table stays a grid: only the clicked cell opens, holding its markdown.
+  const open = table.locator('[data-cell-editing]');
+  await expect(open).toHaveText('Linked OAuth provider accounts');
+  await expect(open).toBeFocused();
+  await expect(page.locator('[data-live-editor] .cm-md-source')).toHaveCount(0);
+
+  await jumpToHeading(page, 'Authentication Flow');
+  const mermaid = page.locator('[data-live-editor] .cm-md-block-mermaid');
+  // .first(): the block also carries the fullscreen-expand button's own
+  // (tiny) icon svg, appended after the diagram's svg in the DOM.
+  await expect(mermaid.locator('svg').first()).toBeVisible();
+});
+
+/** The text of the line holding the editor's caret. */
+function caretLineText(page: Page) {
+  return page.evaluate(() => {
+    const n = getSelection()?.focusNode;
+    const el = n instanceof Element ? n : n?.parentElement;
+    return el?.closest('.cm-line')?.textContent ?? null;
+  });
+}
+
+test('a click leaves a diagram drawn; Edit diagram, a double-click or arrowing in opens its source', async ({
+  page,
+}) => {
+  await openFixture(page);
+  await pencil(page).click();
+  await jumpToHeading(page, 'Authentication Flow');
+  const diagram = page.locator('[data-live-editor] .cm-md-block-mermaid');
+  await expect(diagram.locator('.mermaid-svg svg')).toBeVisible();
+  await settled(diagram);
+
+  await diagram.click({ position: { x: 30, y: 30 } });
+  await expect(diagram).toHaveCount(1);
+  await expect(page.getByText('sequenceDiagram')).toHaveCount(0);
+
+  // A real button: reachable from the keyboard, opened with Enter. The
+  // caret waits on the first source line.
+  await diagram.getByRole('button', { name: 'Edit diagram' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(diagram).toHaveCount(0);
+  await expect.poll(() => caretLineText(page)).toBe('sequenceDiagram');
+
+  // Leaving the source draws the diagram again; arrowing back in opens it.
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.press('ArrowUp');
+  await expect(diagram).toHaveCount(1);
+  await page.keyboard.press('ArrowDown');
+  await expect(diagram).toHaveCount(0);
+  await expect.poll(() => caretLineText(page)).toBe('sequenceDiagram');
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.press('ArrowUp');
+  await expect(diagram).toHaveCount(1);
+  // From below, one press (the space between blocks is not a stop) lands at
+  // the end of the last source line.
+  await editor(page).getByText('User submits credentials (email/password').click();
+  await page.keyboard.press('ArrowUp');
+  await expect(diagram).toHaveCount(0);
+  await expect.poll(() => caretLineText(page)).toBe('    S-->>C: New JWT + rotated refresh token');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowDown');
+  await expect(diagram).toHaveCount(1);
+
+  await diagram.dblclick({ position: { x: 30, y: 30 } });
+  await expect(diagram).toHaveCount(0);
+  await expect.poll(() => caretLineText(page)).toBe('sequenceDiagram');
+});
+
+/** How far below `label` the card's text sits, once the cards have stopped
+ *  moving into place. */
+async function settledGap(note: Locator, label: Locator): Promise<number> {
+  let last = NaN;
+  let gap = NaN;
+  await expect
+    .poll(async () => {
+      gap = (await note.boundingBox())!.y - (await label.boundingBox())!.y;
+      const still = gap === last;
+      last = gap;
+      return still;
+    })
+    .toBe(true);
+  return gap;
+}
+
+test('a comment on a diagram label shows on the label in edit mode, as it does in read mode', async ({
+  page,
+  browserName,
+}) => {
+  const marker =
+    '<!-- @comment{"id":"diagram-note","text":"Which store does this read?","author":"Dennis","timestamp":"2026-04-04T10:05:00.000Z","anchor":"Validate credentials"} -->\n';
+  writeFileSync(
+    FIXTURE,
+    EDIT_MODE_DOC_BASELINE.replace('```mermaid\n', `${marker}\`\`\`mermaid\n`),
+  );
+  await openFixture(page);
+  const note = page.getByText('Which store does this read?', { exact: true });
+  const readLabel = page.locator('.mermaid-block svg text', { hasText: 'Validate credentials' });
+  await expect(readLabel).toHaveClass(/mermaid-comment-highlight/);
+  await readLabel.scrollIntoViewIfNeeded();
+  const readGap = await settledGap(note, readLabel);
+
+  await pencil(page).click();
+  const label = page.locator('[data-live-editor] .cm-md-block-mermaid svg text', {
+    hasText: 'Validate credentials',
+  });
+  await expect(label).toHaveClass(/mermaid-comment-highlight/);
+  await expect(
+    page.locator('[data-live-editor] .cm-md-block-mermaid rect.mermaid-svg-text-highlight-bg'),
+  ).toHaveCount(2);
+  // The card sits by the label, where the reading view put it.
+  expect(await settledGap(note, label)).toBeCloseTo(readGap, 0);
+
+  // A click on the label opens its comment and leaves the diagram drawn.
+  // Not in Playwright's WebKit: its hit test inside a sequence diagram
+  // returns the top-left actor box wherever the pointer is, in read mode as
+  // well. Real Safari hits the label and opens the comment in both modes.
+  if (browserName === 'webkit') return;
+  await label.click();
+  await expect(label).toHaveClass(/mermaid-comment-highlight-active/);
+  await expect(page.locator('[data-live-editor] .cm-md-block-mermaid')).toHaveCount(1);
+});
+
+test('a resolved comment shows as the same faint trace in edit mode', async ({ page }) => {
+  writeFileSync(
+    FIXTURE,
+    EDIT_MODE_DOC_BASELINE.replace(
+      '"anchor":"Each link can only be used once"',
+      '"anchor":"Each link can only be used once","status":"resolved"',
+    ),
+  );
+  await openFixture(page);
+  await pencil(page).click();
+  await jumpToHeading(page, 'US-003: Magic Link Authentication');
+  const trace = page.locator('[data-live-editor] mark[data-comment-ids="demo-comment-2"]');
+  await expect(trace).toHaveClass('comment-highlight-resolved');
+  await expect(trace).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  // A click opens the resolved thread, as it does in read mode.
+  await trace.click();
+  await expect(page.getByRole('button', { name: 'Reopen' })).toBeVisible();
+});
+
+test('edit mode is per tab', async ({ page }) => {
+  await openFixture(page);
+  await pencil(page).click();
+  await expect(editor(page)).toBeVisible();
+
+  // Open a second file as a new tab through the app's own file opener rather
+  // than page.goto: a hard navigation reboots the SPA and restores tabs from
+  // the session-persistence localStorage write, which is debounced 500ms
+  // (useSessionPersistence.ts) and may not have landed yet, dropping the
+  // first tab from the restored session.
+  await page.locator('button[title="Open file"]').click();
+  await page.getByPlaceholder('File path or name...').fill(SECOND);
+  await page.getByPlaceholder('File path or name...').press('Enter');
+  await expect(page.getByRole('heading', { name: 'Test Document' })).toBeVisible({
+    timeout: 10_000,
+  });
+  await expect(editor(page)).not.toBeVisible();
+
+  await page.locator('[data-doc-strip] button', { hasText: 'edit-mode-doc.md' }).first().click();
+  await expect(editor(page)).toBeVisible();
+});
+
+test('coming back to a tab left in edit mode does not send keys into the file', async ({
+  page,
+}) => {
+  await openFixture(page);
+  await pencil(page).click();
+  // Turning edit mode on hands the editor the keyboard.
+  await expect(editor(page)).toBeFocused();
+
+  await page.locator('button[title="Open file"]').click();
+  await page.getByPlaceholder('File path or name...').fill(SECOND);
+  await page.getByPlaceholder('File path or name...').press('Enter');
+  await expect(page.getByRole('heading', { name: 'Test Document' })).toBeVisible({
+    timeout: 10_000,
+  });
+  // The tab left behind keeps its pencil.
+  await expect(
+    page.locator('[data-doc-strip] [title*="edit-mode-doc.md"] [data-tab-editing]').first(),
+  ).toBeVisible();
+
+  await page.locator('[data-doc-strip] button', { hasText: 'edit-mode-doc.md' }).first().click();
+  await expect(editor(page)).toBeVisible();
+  await expect(editor(page)).not.toBeFocused();
+  await page.keyboard.type('zq');
+  // Longer than the editor's save debounce, so a stray save would have landed.
+  await page.waitForTimeout(1_500);
+  expect(readFileSync(FIXTURE, 'utf-8')).toBe(EDIT_MODE_DOC_BASELINE);
+
+  // One click into the text and typing works as before.
+  const line = editor(page).locator('.cm-line', { hasText: 'Overview' }).first();
+  await line.click();
+  await page.keyboard.press('End');
+  await page.keyboard.type(' (edited)');
+  await expect
+    .poll(() => readFileSync(FIXTURE, 'utf-8'))
+    .toBe(EDIT_MODE_DOC_BASELINE.replace('## Overview', '## Overview (edited)'));
+});
+
+test('the selection pill formats the selection while editing', async ({ page }) => {
+  await openFixture(page);
+  await pencil(page).click();
+  const line = editor(page).locator('.cm-line', { hasText: 'Overview' }).first();
+  // A mouse selection on the heading's word brings up the pill with the
+  // formatting cluster; Bold wraps the word and the file records it.
+  await line.dblclick({ position: { x: 30, y: 10 } });
+  // The toolbar's edit cluster carries a Bold too; this is the pill's.
+  const bold = page.locator('[data-comment-form]').getByRole('button', { name: 'Bold' });
+  await expect(bold).toBeVisible();
+  await bold.click();
+  await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toContain('## **Overview**');
+  await expect(bold).toHaveAttribute('aria-pressed', 'true');
+  await page.getByTestId('block-picker').click();
+  await page.getByRole('menuitemradio', { name: /Heading 3/ }).click();
+  await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toContain('### **Overview**');
+});
+
+test('the line handle opens the block picker for the caret line', async ({ page }) => {
+  await openFixture(page);
+  await pencil(page).click();
+  const line = editor(page).locator('.cm-line', { hasText: 'Overview' }).first();
+  // Pointing at a line shows its handle; the caret is elsewhere.
+  await line.hover();
+  const handle = page.locator('[data-live-editor] [data-line-handle]');
+  await expect(handle).toBeVisible();
+  await handle.click();
+  await page.getByRole('menuitemradio', { name: /Heading 3/ }).click();
+  await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toContain('### Overview');
+  await expect(editor(page)).toBeFocused();
+  await expect(pencil(page)).toHaveText('Done');
+});
+
+/** The fixture's first table as it stands on disk, one string per line. */
+function schemaTableLines(): string[] {
+  const lines = readFileSync(FIXTURE, 'utf-8').split('\n');
+  const at = lines.findIndex((l) => l.startsWith('| Table'));
+  const out: string[] = [];
+  for (let i = at; i < lines.length && lines[i].startsWith('|'); i++) out.push(lines[i]);
+  return out;
+}
+
+async function openSchemaCell(page: Page, text: string) {
+  await jumpToHeading(page, 'Database Schema');
+  const table = page.locator('[data-live-editor] .cm-md-block-table').first();
+  await table.locator('td, th', { hasText: text }).first().click();
+  await expect(table.locator('[data-cell-editing]')).toBeFocused();
+  return table;
+}
+
+test('a table edits as a grid: Tab walks cells, typing saves, and the menu adds rows', async ({
+  page,
+}) => {
+  await openFixture(page);
+  await pencil(page).click();
+  const table = await openSchemaCell(page, 'users');
+  const open = table.locator('[data-cell-editing]');
+  await expect(open).toHaveText('`users`');
+  await page.keyboard.press('Tab');
+  await expect(open).toHaveText('Core user records with email and hashed password');
+  await page.keyboard.press('End');
+  await page.keyboard.type(' | salted');
+  // A typed pipe is escaped, so it stays inside its cell.
+  await expect
+    .poll(() => readFileSync(FIXTURE, 'utf-8'))
+    .toContain('Core user records with email and hashed password \\| salted');
+
+  await table.locator('[data-table-handle]').click();
+  await page.getByRole('menuitem', { name: 'Row below' }).click();
+  await expect(table.locator('tr')).toHaveCount(7);
+  await expect(open).toBeFocused();
+  await expect(open).toHaveAttribute('data-row', '2');
+  await page.keyboard.type('audit_log');
+  await page.keyboard.press('Escape');
+  await expect(editor(page)).toBeFocused();
+  // Leaving the table aligns its source: every row the same width.
+  await expect
+    .poll(() => {
+      const lines = schemaTableLines();
+      return lines.length === 8 && new Set(lines.map((l) => l.length)).size === 1;
+    })
+    .toBe(true);
+  expect(schemaTableLines()[3]).toContain('audit_log');
+});
+
+test('Enter in the last row adds a row, and Enter on it while empty takes it away again', async ({
+  page,
+}) => {
+  await openFixture(page);
+  await pencil(page).click();
+  const table = await openSchemaCell(page, 'Pending magic link tokens');
+  await page.keyboard.press('Enter');
+  await expect(table.locator('tr')).toHaveCount(7);
+  await expect(table.locator('[data-cell-editing]')).toHaveAttribute('data-row', '6');
+  await page.keyboard.press('Enter');
+  await expect(table.locator('tr')).toHaveCount(6);
+  await expect(editor(page)).toBeFocused();
+  await expect.poll(() => schemaTableLines().length).toBe(7);
+});
+
+test('an empty row added with Enter is dropped when the table is left', async ({ page }) => {
+  await openFixture(page);
+  await pencil(page).click();
+  const table = await openSchemaCell(page, 'Pending magic link tokens');
+  await page.keyboard.press('Enter');
+  await expect(table.locator('tr')).toHaveCount(7);
+  await editor(page).locator('.cm-line', { hasText: 'The authentication system' }).click();
+  await expect(table.locator('tr')).toHaveCount(6);
+  await expect.poll(() => schemaTableLines().length).toBe(7);
+});
+
+test('a row added with Tab and never typed in is not saved by a switch to Read', async ({
+  page,
+}) => {
+  await openFixture(page);
+  await pencil(page).click();
+  const before = schemaTableLines();
+  await openSchemaCell(page, 'Pending magic link tokens');
+  await page.keyboard.press('Tab');
+  await expect.poll(() => schemaTableLines().length).toBe(before.length + 1);
+  await page.keyboard.press('ControlOrMeta+Shift+E');
+  await expect(editor(page)).toHaveCount(0);
+  await expect.poll(() => schemaTableLines().length).toBe(before.length);
+});
+
+test('two rows added with Tab and left empty both go when the table is left', async ({ page }) => {
+  await openFixture(page);
+  await pencil(page).click();
+  const before = schemaTableLines();
+  await openSchemaCell(page, 'Pending magic link tokens');
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Tab');
+  await expect.poll(() => schemaTableLines().length).toBe(before.length + 2);
+  await page.keyboard.press('Escape');
+  await expect.poll(() => schemaTableLines().length).toBe(before.length);
+});
+
+test('arrowing down onto a table opens its first cell instead of skipping it', async ({ page }) => {
+  await openFixture(page);
+  await pencil(page).click();
+  await jumpToHeading(page, 'Database Schema');
+  await editor(page).locator('.cm-line', { hasText: 'The authentication system' }).click();
+  await page.keyboard.press('End');
+  // One press: the space between the paragraph and the table is not a stop.
+  await page.keyboard.press('ArrowDown');
+  const table = page.locator('[data-live-editor] .cm-md-block-table').first();
+  await expect(table.locator('[data-cell-editing]')).toHaveText('Table');
+  await expect(page.locator('[data-live-editor] .cm-md-source')).toHaveCount(0);
+});
+
+test('aligning a column writes the delimiter row and shows in both views', async ({ page }) => {
+  await openFixture(page);
+  await pencil(page).click();
+  const table = await openSchemaCell(page, 'Linked OAuth provider accounts');
+  await table.locator('td', { hasText: 'Linked OAuth' }).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Align right' }).click();
+  // The grid stays open on the cell rather than falling back to source.
+  await expect(table.locator('[data-cell-editing]')).toBeFocused();
+  await expect(page.locator('[data-live-editor] .cm-md-source')).toHaveCount(0);
+  await expect.poll(() => schemaTableLines()[1]).toMatch(/\| -+: \|$/);
+  const align = (loc: ReturnType<Page['locator']>) =>
+    loc.evaluate((el) => getComputedStyle(el).textAlign);
+  expect(await align(table.locator('td', { hasText: 'Pending magic link' }))).toBe('right');
+  await page.keyboard.press('Escape');
+  await pencil(page).click();
+  await expect(editor(page)).not.toBeVisible();
+  const read = page.locator('[data-prose-column] td', { hasText: 'Pending magic link' }).first();
+  expect(await align(read)).toBe('right');
+});
+
+test('Edit as markdown shows the table source until the caret leaves the table', async ({
+  page,
+}) => {
+  await openFixture(page);
+  await pencil(page).click();
+  const table = await openSchemaCell(page, 'Linked OAuth provider accounts');
+  await table.locator('td', { hasText: 'Linked OAuth' }).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Edit as markdown' }).click();
+  const source = page.locator('[data-live-editor] .cm-line', { hasText: '| `oauth_accounts` |' });
+  await expect(source).toBeVisible();
+  await expect(editor(page)).toBeFocused();
+  // The caret stays in the cell the menu was opened on.
+  await page.keyboard.type(' (linked)');
+  await expect
+    .poll(() => schemaTableLines().find((l) => l.includes('oauth_accounts')) ?? '')
+    .toContain('Linked OAuth provider accounts (linked)');
+  // Moving the caret within the table keeps the source; leaving it draws the grid.
+  await page.keyboard.press('ArrowUp');
+  await expect(source).toBeVisible();
+  for (let i = 0; i < 8; i++) await page.keyboard.press('ArrowDown');
+  await expect(source).toHaveCount(0);
+  await expect(page.locator('[data-live-editor] .cm-md-block-table').first()).toBeVisible();
+});
+
+/** Drag across `words` inside `cell` with the mouse, start to end. */
+async function dragAcross(page: Page, cell: ReturnType<Page['locator']>, words: string) {
+  const box = await cell.evaluate((el, words) => {
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode() as Text | null; n; n = walker.nextNode() as Text | null) {
+      const i = n.data.indexOf(words);
+      if (i < 0) continue;
+      const r = document.createRange();
+      r.setStart(n, i);
+      r.setEnd(n, i + words.length);
+      const b = r.getBoundingClientRect();
+      return { x: b.left, y: b.top + b.height / 2, w: b.width };
+    }
+    return null;
+  }, words);
+  expect(box).not.toBeNull();
+  await page.mouse.move(box!.x + 1, box!.y);
+  await page.mouse.down();
+  await page.mouse.move(box!.x + box!.w / 2, box!.y, { steps: 4 });
+  await page.mouse.move(box!.x + box!.w - 1, box!.y, { steps: 4 });
+  await page.mouse.up();
+}
+
+/** Waits until `el` holds still: the outline's jump scrolls smoothly, and
+ *  a drag measured mid-scroll lands on whatever has moved under it. */
+async function settled(el: ReturnType<Page['locator']>) {
+  let last = NaN;
+  await expect
+    .poll(async () => {
+      const y = (await el.boundingBox())?.y ?? NaN;
+      const still = y === last;
+      last = y;
+      return still;
+    })
+    .toBe(true);
+}
+
+async function commentOnTableWords(page: Page, words: string, text: string) {
+  await jumpToHeading(page, 'Database Schema');
+  const table = page.locator('[data-live-editor] .cm-md-block-table').first();
+  await settled(table);
+  await dragAcross(page, table.locator('td', { hasText: words }), words);
+  // A drag selects for a comment; it does not open the cell.
+  await expect(table.locator('[data-cell-editing]')).toHaveCount(0);
+  await page.getByTestId('pending-selection-commit').click();
+  await page.getByPlaceholder('Add your comment...').fill(text);
+  await page.locator('[data-comment-form]').getByRole('button', { name: 'Comment' }).click();
+  await expect(page.getByPlaceholder('Add your comment...')).not.toBeVisible();
+  return table;
+}
+
+test('a drag across a table cell comments on it, with the highlight beside its card', async ({
+  page,
+}) => {
+  await openFixture(page);
+  await pencil(page).click();
+  const table = await commentOnTableWords(page, 'hashed password', 'Which algorithm?');
+  await expect
+    .poll(() => schemaTableLines().find((l) => l.includes('Which algorithm?')) ?? '')
+    .toMatch(/^\| `users` .*-->hashed password \|$/);
+  // The table stays a grid, with the comment drawn in its cell.
+  await expect(page.locator('[data-live-editor] .cm-md-source')).toHaveCount(0);
+  const mark = table.locator('mark[data-comment-ids]', { hasText: 'hashed password' });
+  await expect(mark).toBeVisible();
+  const card = page.locator('.group.rounded-lg', { hasText: 'Which algorithm?' });
+  await expect
+    .poll(async () => Math.abs((await mark.boundingBox())!.y - (await card.boundingBox())!.y))
+    .toBeLessThan(24);
+});
+
+test('a cell holding a comment edits in place and the comment stays on its words', async ({
+  page,
+}) => {
+  await openFixture(page);
+  await pencil(page).click();
+  const table = await commentOnTableWords(page, 'hashed password', 'Which algorithm?');
+  await table.locator('mark[data-comment-ids]', { hasText: 'hashed password' }).click();
+  const open = table.locator('[data-cell-editing]');
+  await expect(open).toBeFocused();
+  // The field shows the cell's text, not the marker, with the highlight.
+  await expect(open).toHaveText('Core user records with email and hashed password');
+  await expect(open.locator('mark[data-comment-ids]')).toHaveText('hashed password');
+  // Typed inside the anchored words, so the comment's marker is rewritten
+  // with its new anchor and context (which reads the row's pipes).
+  await page.keyboard.press('End');
+  for (let i = 0; i < 'password'.length; i++) await page.keyboard.press('ArrowLeft');
+  await page.keyboard.type('salted ');
+  await expect(open.locator('mark[data-comment-ids]')).toHaveText('hashed salted password');
+  await page.keyboard.press('Escape');
+  await expect
+    .poll(() => schemaTableLines().find((l) => l.includes('Which algorithm?')) ?? '')
+    .toMatch(/"anchor":"hashed salted password".*-->hashed salted password +\|$/);
+  // The table keeps its shape: the marker holds no bare pipe.
+  expect(schemaTableLines().every((l) => (l.match(/(?<!\\)\|/g) ?? []).length === 3)).toBe(true);
+  await pencil(page).click();
+  await expect(
+    page.locator('[data-prose-column] table mark[data-comment-ids]', {
+      hasText: 'hashed salted password',
+    }),
+  ).toBeVisible();
+});
+
+test('a selection across numbered items comments without their numbers', async ({ page }) => {
+  await openFixture(page);
+  await pencil(page).click();
+  await jumpToHeading(page, 'Identity Linking Rules');
+  const first = editor(page).locator('.cm-line', { hasText: 'User submits credentials' });
+  const third = editor(page).locator('.cm-line', { hasText: 'On success, server issues' });
+  await first.scrollIntoViewIfNeeded();
+  const a = (await first.boundingBox())!;
+  const b = (await third.boundingBox())!;
+  await page.mouse.move(a.x + a.width * 0.6, a.y + 12);
+  await page.mouse.down();
+  await page.mouse.move(b.x + b.width * 0.5, b.y + 12, { steps: 8 });
+  await page.mouse.up();
+  // The numbers are source text drawn where the reading view puts its
+  // counters; read into the anchor they matched neither view.
+  await page.getByTestId('pending-selection-commit').click();
+  // The selection stays drawn while the comment box has the keyboard.
+  await expect(page.getByPlaceholder('Add your comment...')).toBeFocused();
+  await expect(editor(page).locator('mark.selection-highlight').first()).toBeVisible();
+  await page.getByPlaceholder('Add your comment...').fill('Across the steps');
+  await page.locator('[data-comment-form]').getByRole('button', { name: 'Comment' }).click();
+  await expect
+    .poll(() => readFileSync(FIXTURE, 'utf-8'))
+    .toMatch(/"anchor":"[^"]*request\)\\nServer validates[^"]*\\nOn success[^"]*"/);
+  await expect(
+    editor(page).locator('mark[data-comment-ids]', { hasText: 'Server validates' }),
+  ).toBeVisible();
+});
+
+test('typing over a cell holding a comment keeps the comment', async ({ page }) => {
+  await openFixture(page);
+  await pencil(page).click();
+  const table = await commentOnTableWords(page, 'hashed password', 'Which algorithm?');
+  await table.locator('td', { hasText: 'Core user records' }).click();
+  const open = table.locator('[data-cell-editing]');
+  await expect(open).toBeFocused();
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.type('Accounts');
+  await page.keyboard.press('Escape');
+  // The marker is put back before the text that replaced its words.
+  await expect
+    .poll(() => schemaTableLines().find((l) => l.includes('Which algorithm?')) ?? '')
+    .toMatch(/^\| `users` +\| <!-- @comment.*-->Accounts +\|$/);
+  await expect(page.locator('.group.rounded-lg', { hasText: 'Which algorithm?' })).toBeVisible();
+});
+
+test('typing over a sentence holding a comment keeps the comment', async ({ page }) => {
+  await openFixture(page);
+  await pencil(page).click();
+  await page.locator('button[title="Document outline"]').click();
+  await page.locator('[data-toc-panel] button[title="US-003: Magic Link Authentication"]').click();
+  await editor(page)
+    .locator('.cm-line', { hasText: 'Clicking the link authenticates the user' })
+    .click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Shift+ArrowDown');
+  await page.keyboard.press('Shift+End');
+  await page.keyboard.type(' and signs them in.');
+  await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toContain('and signs them in.');
+  const saved = readFileSync(FIXTURE, 'utf-8');
+  expect(saved).not.toContain('- Each link can only be used once');
+  expect(saved.match(/"id":"demo-comment-2"/g) ?? []).toHaveLength(1);
+  // Its words are gone; the marker kept its place, so the comment follows
+  // it to the text that replaced them, drawn and badged for a look.
+  await expect(
+    editor(page).locator('mark[data-comment-ids]', { hasText: 'and signs them in.' }),
+  ).toBeVisible();
+  const card = page.locator('.group.rounded-lg', { hasText: 'requests a second magic link' });
+  await expect(card).toBeVisible();
+  await expect(card.getByText('Re-anchored')).toBeVisible();
+});
+
+test('a right-click on a bare word opens the app menu in both views', async ({
+  page,
+  context,
+  browserName,
+}) => {
+  await grantClipboard(context, browserName);
+  await openFixture(page);
+  const para = page.locator('[data-doc-page] p').first();
+  await para.click({ button: 'right', position: { x: 40, y: 8 } });
+  await expect(page.getByText('Copy as Markdown')).toBeVisible();
+  // The word stays selected under the menu.
+  await expect
+    .poll(() => page.evaluate(() => getSelection()!.toString().trim().length))
+    .toBeGreaterThan(0);
+  await page.keyboard.press('Escape');
+  await page.locator('body').click({ position: { x: 5, y: 5 } });
+
+  await pencil(page).click();
+  const line = editor(page).locator('.cm-line', { hasText: 'Overview' }).first();
+  await line.click({ button: 'right', position: { x: 30, y: 10 } });
+  await expect(page.getByText('Copy as Markdown')).toBeVisible();
+  await page.getByText('Copy as Markdown').click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('Overview');
+});
+
+test('a slash on an empty line opens the block picker for the keyboard', async ({ page }) => {
+  await openFixture(page);
+  await pencil(page).click();
+  const line = editor(page).locator('.cm-line', { hasText: 'Overview' }).first();
+  await line.click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('/');
+  await expect(page.locator('[data-block-menu]')).toBeVisible();
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('[data-block-menu]')).toHaveCount(0);
+  await page.keyboard.type('Scope');
+  await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toContain('## Overview\n\n## Scope');
+});
+
+// Once per prose size: the editor's spacing is derived from the rendered
+// view's, which mixes rem (headings, tables) and em (paragraphs, lists), and
+// a constant tuned for one size drifts at the others.
+for (const proseSize of ['default', 'large', 'small'] as const) {
+  test(`switching modes moves nothing on the page (${proseSize} prose)`, async ({ page }) => {
+    await resetTestAppState(page, { enableEditMode: true, proseSize });
+    // Tall enough that CodeMirror draws every line, so one pass measures the
+    // whole document with settled heights instead of estimates.
+    await page.setViewportSize({ width: 1440, height: 9000 });
+    await openFixture(page);
+    await expect(page.locator('.mermaid-block .mermaid-svg svg').first()).toBeVisible({
+      timeout: 15_000,
+    });
+    const scroller = page.locator('[data-doc-page]').locator('..');
+    // Measure once the typefaces are in and the page has stopped reflowing.
+    await page.evaluate(() => document.fonts.ready);
+    const settledHeight = async () => {
+      let last = -1;
+      await expect
+        .poll(async () => {
+          const h = await scroller.evaluate((el) => el.scrollHeight);
+          const same = h === last;
+          last = h;
+          return same;
+        })
+        .toBe(true);
+      return last;
+    };
+    const readingHeight = await settledHeight();
+    const reading = await measureReadingBlocks(page);
+    expect(reading.length).toBeGreaterThan(40);
+
+    await pencil(page).click();
+    await expect(editor(page)).toBeVisible();
+    await expect(editor(page).locator('.cm-md-block-mermaid svg').first()).toBeVisible({
+      timeout: 15_000,
+    });
+    expect(await settledHeight(), 'page height').toBe(readingHeight);
+    const editing = await measureEditorBlocks(page);
+    const report = compareBlocks(reading, editing, 0.5);
+    // Every reading block has a counterpart at the same place. The list is
+    // printed whole on failure, so a regression names the block that moved.
+    expect(report.matched, `unmatched blocks: ${report.missing.join(' | ')}`).toBe(reading.length);
+    expect(report.shifted, JSON.stringify(report.shifted, null, 1)).toEqual([]);
+  });
+}
+
+test('body text sets at the same width in both views on a dark theme', async ({ page }) => {
+  await openFixture(page);
+  // Dark themes thin body copy to 350; the editor's lines must follow, or
+  // every line sets about 1% wider than in Read.
+  await page.keyboard.press(withMod('k'));
+  await page.getByPlaceholder('Type a command...').fill('Theme: Dark');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('[data-theme="dark"]')).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  const width = (root: string) =>
+    page.evaluate((root) => {
+      const walker = document.createTreeWalker(document.querySelector(root)!, NodeFilter.SHOW_TEXT);
+      let n: Node | null;
+      while ((n = walker.nextNode())) {
+        if (!n.textContent!.includes('User provides email')) continue;
+        const r = document.createRange();
+        r.selectNodeContents(n);
+        return r.getBoundingClientRect().width;
+      }
+      return 0;
+    }, root);
+  const reading = await width('[data-doc-page]');
+  expect(reading).toBeGreaterThan(100);
+  await pencil(page).click();
+  await expect(editor(page)).toBeVisible();
+  expect(Math.abs((await width('[data-live-editor]')) - reading)).toBeLessThan(0.5);
+});
+
+// At a window height a person actually uses, so CodeMirror draws only a
+// window of lines and sizes the rest from measurements it keeps or from
+// estimates. The tall-viewport test above cannot see that: a line height
+// re-estimated off-screen moves everything below it and the rail marks. The
+// switch is screenshotted both ways at several scroll offsets and the two
+// images compared pixel by pixel; only the caret's line may differ (it shows
+// its source).
+// Two configurations: the default one, and a large prose size in a wide
+// column at a bigger window, where the lines that fall at the top of each
+// scroll position differ (which is what once made CodeMirror re-sample its
+// line height and re-estimate the rest).
+for (const [proseSize, docWidth, width, height] of [
+  ['default', 'default', 1440, 900],
+  ['large', 'wide', 1680, 1050],
+] as const) {
+  test(`the switch is pixel-identical at a normal window height (${proseSize} prose, ${docWidth} column)`, async ({
+    page,
+    browserName,
+  }) => {
+    await resetTestAppState(page, { enableEditMode: true, proseSize, docWidth });
+    await page.setViewportSize({ width, height });
+    await openFixture(page);
+    await expect(page.locator('.mermaid-block .mermaid-svg svg').first()).toBeVisible({
+      timeout: 15_000,
+    });
+    await page.evaluate(() => document.fonts.ready);
+    const scroller = page.locator('[data-doc-page]').locator('..');
+    // The prose column, below the sheet's top border.
+    const clip = () =>
+      page.evaluate(() => {
+        const s = document.querySelector('[data-doc-page]')!.parentElement!.getBoundingClientRect();
+        const sheet = document.querySelector('[data-doc-page]')!.getBoundingClientRect();
+        const c = document.querySelector('[data-prose-column]')!.getBoundingClientRect();
+        const top = Math.max(Math.round(s.top), Math.round(sheet.top) + 2);
+        return {
+          x: Math.round(c.left) - 2,
+          y: top,
+          width: Math.round(c.width) + 4,
+          height: Math.round(s.bottom) - top,
+        };
+      });
+    const shot = async () => page.screenshot({ clip: await clip(), scale: 'device' });
+    const caretRows = () =>
+      page.evaluate(() => {
+        const n = getSelection()?.anchorNode;
+        const line = (n instanceof Element ? n : n?.parentElement)?.closest('.cm-line');
+        if (!line) return null;
+        const s = document.querySelector('[data-doc-page]')!.parentElement!.getBoundingClientRect();
+        const sheet = document.querySelector('[data-doc-page]')!.getBoundingClientRect();
+        const top = Math.max(Math.round(s.top), Math.round(sheet.top) + 2);
+        const r = line.getBoundingClientRect();
+        return [r.top - top, r.bottom - top, line.textContent?.slice(0, 30) ?? ''] as [
+          number,
+          number,
+          string,
+        ];
+      });
+    for (const scrollTop of [0, 600, 1400, 2600]) {
+      await scroller.evaluate((el, v) => {
+        el.style.scrollBehavior = 'auto';
+        el.scrollTop = v;
+      }, scrollTop);
+      await page.mouse.move(2, 2);
+      await page.waitForTimeout(300);
+      const readTop = await scroller.evaluate((el) => el.scrollTop);
+      const readHeight = await scroller.evaluate((el) => el.scrollHeight);
+      // A block cut by the top edge rasterises a shade differently between the
+      // two views (same place, different anti-aliasing), so the comparison
+      // starts at the first block that is whole.
+      const firstWhole = await page.evaluate(() => {
+        const s = document.querySelector('[data-doc-page]')!.parentElement!.getBoundingClientRect();
+        const sheet = document.querySelector('[data-doc-page]')!.getBoundingClientRect();
+        const top = Math.max(Math.round(s.top), Math.round(sheet.top) + 2);
+        let first = Infinity;
+        for (const el of document.querySelectorAll(
+          '[data-prose-column] p, [data-prose-column] li, [data-prose-column] h1, [data-prose-column] h2, [data-prose-column] h3, [data-prose-column] pre, [data-prose-column] .table-scroll, [data-prose-column] .mermaid-block',
+        )) {
+          const r = el.getBoundingClientRect();
+          if (r.top >= top && r.top - top < first) first = r.top - top;
+        }
+        return first === Infinity ? 0 : first;
+      });
+      const reading = await shot();
+      await pencil(page).click();
+      // Off the control, or its tooltip reaches into the column.
+      await page.mouse.move(2, 2);
+      await expect(editor(page)).toBeVisible();
+      await page.waitForTimeout(700);
+      expect(await scroller.evaluate((el) => el.scrollTop), `scrollTop at ${scrollTop}`).toBe(
+        readTop,
+      );
+      expect(await scroller.evaluate((el) => el.scrollHeight), `page height at ${scrollTop}`).toBe(
+        readHeight,
+      );
+      // Scrolling through the document must not change its height: a line
+      // CodeMirror re-estimates once it is out of view would.
+      for (const fraction of [0, 0.5, 1, 0.25]) {
+        await scroller.evaluate((el, f) => {
+          el.scrollTop = (el.scrollHeight - el.clientHeight) * f;
+        }, fraction);
+        await page.waitForTimeout(150);
+        expect(
+          await scroller.evaluate((el) => el.scrollHeight),
+          `page height after scrolling to ${fraction * 100}% while editing (from ${scrollTop})`,
+        ).toBe(readHeight);
+      }
+      await scroller.evaluate((el, v) => {
+        el.scrollTop = v;
+      }, readTop);
+      await page.waitForTimeout(300);
+      const editing = await shot();
+      const caret = await caretRows();
+      // The clip's 2px lead plus the list's 1.625em padding, in device pixels.
+      const gutter = await page.evaluate(() => {
+        const li = document.querySelector('[data-live-editor] .cm-md-li')!;
+        return (2 + parseFloat(getComputedStyle(li).fontSize) * 1.625) * devicePixelRatio;
+      });
+      const moved = (await differingRows(page, reading, editing, (await clip()).width)).filter(
+        ({ top, bottom, right }) =>
+          bottom >= firstWhole &&
+          !(caret && bottom >= caret[0] - 2 && top <= caret[1] + 2) &&
+          // Playwright's WebKit sets list numbers a space further from their
+          // text than Safari and the desktop app do (measured in Safari 27,
+          // which matches Chromium), and snaps its markers to the pixel grid;
+          // only the marker gutter, left of the list's padding edge, is
+          // excused, and only there.
+          !(browserName === 'webkit' && right < gutter),
+      );
+      expect(
+        moved,
+        `rows that differ at scrollTop ${scrollTop} (outside the caret line ${JSON.stringify(caret)}, first whole block at ${firstWhole}, focus on ${await page.evaluate(() => document.activeElement?.className.slice(0, 40))})`,
+      ).toEqual([]);
+      await toReading(page);
+      await page.mouse.move(2, 2);
+      await expect(page.locator('[data-doc-page] h1')).toBeVisible();
+      await page.waitForTimeout(500);
+      const back = await shot();
+      const movedBack = (await differingRows(page, reading, back, (await clip()).width)).filter(
+        ({ bottom }) => bottom >= firstWhole,
+      );
+      expect(movedBack, `rows that differ after switching back at ${scrollTop}`).toEqual([]);
+    }
+  });
+}
+
+/** Where each text run starts on the page, keyed by its first words. */
+async function textTops(page: Page, root: string) {
+  return page.evaluate((sel) => {
+    const out: Record<string, number> = {};
+    const host = document.querySelector(sel)!;
+    const walk = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+      const text = n.textContent ?? '';
+      const words = text.trim().split('\n')[0].slice(0, 16);
+      if (words.length < 3 || words in out) continue;
+      const at = text.indexOf(words[0]);
+      const range = document.createRange();
+      range.setStart(n, at);
+      range.setEnd(n, at + 1);
+      out[words] = range.getBoundingClientRect().top;
+    }
+    return out;
+  }, root);
+}
+
+/** Where a phrase starts on the page, wherever text runs split it. */
+async function phraseAt(page: Page, root: string, phrase: string) {
+  return page.evaluate(
+    ([sel, want]) => {
+      const host = document.querySelector(sel)!;
+      const walk = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
+      for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+        const at = (n.textContent ?? '').indexOf(want);
+        if (at < 0) continue;
+        const range = document.createRange();
+        range.setStart(n, at);
+        range.setEnd(n, at + 1);
+        const r = range.getBoundingClientRect();
+        return { top: Math.round(r.top * 2) / 2, left: Math.round(r.left * 2) / 2 };
+      }
+      return null;
+    },
+    [root, phrase] as const,
+  );
+}
+
+test('the space between blocks is not a place to type', async ({ page }) => {
+  const doc = '# Product Specification\n\nMore text here.\n\n## Section\n\nThe last paragraph.\n';
+  writeFileSync(FIXTURE, doc);
+  await openFixture(page);
+  await pencil(page).click();
+  const line = (text: string) => editor(page).locator('.cm-line', { hasText: text }).first();
+  // A click in the space under a paragraph puts the caret at its end.
+  const above = (await line('More text here.').boundingBox())!;
+  await page.mouse.click(above.x + 40, above.y + above.height + 4);
+  await page.keyboard.type('X');
+  await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toBe(doc.replace('here.', 'here.X'));
+  await page.keyboard.press('Backspace');
+  await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toBe(doc);
+  // Down steps over the space into the heading, past its hidden `##`.
+  await line('More text here.').click();
+  await page.keyboard.press('Home');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.type('New ');
+  await expect
+    .poll(() => readFileSync(FIXTURE, 'utf-8'))
+    .toBe(doc.replace('## Section', '## New Section'));
+  // Up steps back over it to the paragraph above.
+  await line('The last paragraph.').click();
+  await page.keyboard.press('Home');
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.type('Y');
+  await expect
+    .poll(() => readFileSync(FIXTURE, 'utf-8'))
+    .toBe(doc.replace('## Section', '## New Section').replace('More', 'YMore'));
+  // Enter at a paragraph's end still starts a new one.
+  await line('The last paragraph.').click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('abc');
+  await expect
+    .poll(() => readFileSync(FIXTURE, 'utf-8'))
+    .toBe(
+      doc
+        .replace('## Section', '## New Section')
+        .replace('More', 'YMore')
+        .replace('paragraph.\n', 'paragraph.\n\nabc\n'),
+    );
+  // Emptied again, one more Backspace takes the empty line away whole and
+  // the caret is back at the end of the paragraph above.
+  for (let i = 0; i < 4; i++) await page.keyboard.press('Backspace');
+  await page.keyboard.type('Z');
+  await expect
+    .poll(() => readFileSync(FIXTURE, 'utf-8'))
+    .toBe(
+      doc
+        .replace('## Section', '## New Section')
+        .replace('More', 'YMore')
+        .replace('paragraph.\n', 'paragraph.Z\n'),
+    );
+});
+
+test('an empty line opened to type into keeps its height and goes if left empty', async ({
+  page,
+}) => {
+  const doc = '# Product Specification\n\nMore text here.\n\nThe last paragraph.\n\n- one\n- two\n';
+  writeFileSync(FIXTURE, doc);
+  await openFixture(page);
+  await pencil(page).click();
+  const line = (text: string) => editor(page).locator('.cm-line', { hasText: text }).first();
+  const top = async (text: string) => (await line(text).boundingBox())!.y;
+  // The first keystroke on the line Enter opens moves nothing below it.
+  await line('More text here.').click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Enter');
+  const before = await top('The last paragraph.');
+  await page.keyboard.type('X');
+  await expect.poll(() => top('The last paragraph.')).toBe(before);
+  // Emptied and left (a click elsewhere), it closes back up.
+  await page.keyboard.press('Backspace');
+  await line('two').click();
+  await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toBe(doc);
+  // So does one Shift+Enter opens in a list item, line break and all, and
+  // the item below does not move while it is open.
+  await line('one').click();
+  await page.keyboard.press('End');
+  const item = await top('two');
+  await page.keyboard.press('Shift+Enter');
+  const open = await top('two');
+  await page.keyboard.type('X');
+  await expect.poll(() => top('two')).toBe(open);
+  expect(open).toBeGreaterThan(item);
+  await page.keyboard.press('Backspace');
+  await page.keyboard.press('ArrowDown');
+  await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toBe(doc);
+  // Leaving edit mode tidies a line still open.
+  await line('More text here.').click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Enter');
+  await pencil(page).click();
+  await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toBe(doc);
+});
+
+test('moving through blank lines already in the file never changes it', async ({ page }) => {
+  // A code line ending in a backslash and a loose list item ending in a line
+  // break both sit above a blank line that is the file's own, not one a key
+  // opened: the caret passing over them must leave them alone.
+  const doc =
+    '# Product Specification\n\nIntro.\n\n```sh\ndocker run \\\n\n  --rm\n```\n\n- one  \n\n- two\n\nP one.\n\nQ two.\n';
+  writeFileSync(FIXTURE, doc);
+  await openFixture(page);
+  await pencil(page).click();
+  const line = (text: string) => editor(page).locator('.cm-line', { hasText: text }).first();
+  await line('Intro.').click();
+  for (let i = 0; i < 10; i++) await page.keyboard.press('ArrowDown');
+  await line('Intro.').click();
+  await page.keyboard.press('End');
+  await page.keyboard.type('X');
+  await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toBe(doc.replace('Intro.', 'Intro.X'));
+  // Down from a line Enter opened goes on to the block below.
+  await line('P one.').click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.type('Y');
+  await expect
+    .poll(() => readFileSync(FIXTURE, 'utf-8'))
+    .toBe(doc.replace('Intro.', 'Intro.X').replace('Q two.', 'YQ two.'));
+});
+
+test('Shift+Enter breaks the line, and Enter, Delete, Home and Tab keep blocks whole', async ({
+  page,
+}) => {
+  const doc =
+    '# Product Specification\n\nFirst paragraph.\n\n## Section\n\nSecond paragraph.\n\n- one\n- two\n';
+  const line = (text: string | RegExp) =>
+    editor(page).locator('.cm-line', { hasText: text }).first();
+  const file = () => readFileSync(FIXTURE, 'utf-8');
+  const fresh = async () => {
+    writeFileSync(FIXTURE, doc);
+    await openFixture(page);
+    if ((await pencil(page).textContent()) !== 'Done') await pencil(page).click();
+    await expect(editor(page)).toBeVisible();
+  };
+  await fresh();
+  // Shift+Enter: a line break in the paragraph, the next line straight under.
+  await line('First paragraph.').click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Shift+Enter');
+  await page.keyboard.type('Next line');
+  await expect.poll(file).toBe(doc.replace('First paragraph.', 'First paragraph.  \nNext line'));
+  const a = (await line('First paragraph.').boundingBox())!;
+  const b = (await line('Next line').boundingBox())!;
+  expect(b.y - a.y).toBeLessThan(a.height * 1.5);
+  // In a list item it stays in the item, its text under the item's text.
+  await line(/^two$/).click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Shift+Enter');
+  await page.keyboard.type('more');
+  await expect.poll(file).toContain('- two  \n  more\n');
+  // Where each line's text starts on screen.
+  const textX = (text: string) =>
+    page.evaluate((t) => {
+      const walker = document.createTreeWalker(
+        document.querySelector('.cm-content')!,
+        NodeFilter.SHOW_TEXT,
+      );
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+        const i = n.textContent!.indexOf(t);
+        if (i < 0) continue;
+        const r = document.createRange();
+        r.setStart(n, i);
+        r.setEnd(n, i + 1);
+        return r.getBoundingClientRect().x;
+      }
+      return null;
+    }, text);
+  expect(Math.abs((await textX('more'))! - (await textX('two'))!)).toBeLessThan(1);
+
+  await fresh();
+  // Enter at a heading's start opens a line above it, the heading intact.
+  await line('Section').click();
+  await page.keyboard.press('Home');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('Above');
+  await expect.poll(file).toBe(doc.replace('## Section', 'Above\n\n## Section'));
+
+  await fresh();
+  // Delete at a paragraph's end takes the heading's text, not its `##`.
+  await line('First paragraph.').click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Delete');
+  await expect
+    .poll(file)
+    .toBe(doc.replace('First paragraph.\n\n## Section', 'First paragraph.Section'));
+
+  await fresh();
+  // Home in a list item is the start of its text, never before the `- `.
+  await line(/^two$/).click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Home');
+  await page.keyboard.type('X');
+  await expect.poll(file).toBe(doc.replace('- two', '- Xtwo'));
+  // Tab in a paragraph adds no indent (four spaces would make it code).
+  await line('Second paragraph.').click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Tab');
+  await page.keyboard.type('Y');
+  await expect
+    .poll(file)
+    .toBe(doc.replace('- two', '- Xtwo').replace('Second paragraph.', 'Second paragraph.Y'));
+});
+
+test('a paragraph wrapped in the file flows the same in both views', async ({ page }) => {
+  // The reading view draws a single newline inside a paragraph as a space;
+  // the editor joins those lines, including a list item's and a quote's, and
+  // a line that starts with a comment marker.
+  const marker =
+    '<!-- @comment{"id":"wrap-1","text":"Check","author":"Reviewer","timestamp":"2026-12-07T10:00:00.000Z","anchor":"the second line"} -->';
+  writeFileSync(
+    FIXTURE,
+    [
+      '# Product Specification',
+      '',
+      'This paragraph is wrapped at a fixed width the way agents often',
+      'write files, so each sentence runs over several lines in the',
+      'source but reads as one paragraph.',
+      `${marker}the second line carries a marker and **keeps its bold**.`,
+      '',
+      '- A list item that also wraps onto',
+      '  a second line in the source.',
+      '- A short item.',
+      '',
+      '> A quote that wraps onto',
+      '> a second line as well.',
+      '',
+      'Hard break here  ',
+      'stays on its own line.',
+      '',
+      'A paragraph with a list',
+      'straight after it',
+      '- and no blank line between',
+      '',
+    ].join('\n'),
+  );
+  await openFixture(page);
+  await page.mouse.move(2, 2);
+  const reading = await textTops(page, '[data-doc-page]');
+  await pencil(page).click();
+  await expect(editor(page)).toBeVisible();
+  await page.mouse.move(2, 2);
+  await page.waitForTimeout(300);
+  const editing = await textTops(page, '[data-live-editor]');
+  // Runs in both (the reading view's page also holds the comment cards).
+  // The words each joined line starts with sit where the reading view sets
+  // them, across and down.
+  const phrases = [
+    'source but reads',
+    'the second line',
+    'a second line in',
+    'a second line as',
+    'straight after',
+  ];
+  for (const phrase of phrases) {
+    await toReading(page);
+    await expect(page.locator('[data-doc-page] h1')).toBeVisible();
+    await page.mouse.move(2, 2);
+    await page.waitForTimeout(200);
+    const inReading = await phraseAt(page, '[data-doc-page]', phrase);
+    await pencil(page).click();
+    await expect(editor(page)).toBeVisible();
+    await page.mouse.move(2, 2);
+    await page.waitForTimeout(200);
+    expect(inReading, phrase).not.toBeNull();
+    expect(await phraseAt(page, '[data-live-editor]', phrase), phrase).toEqual(inReading);
+  }
+  const shared = Object.keys(editing).filter((words) => words in reading);
+  expect(shared.length).toBeGreaterThan(10);
+  const moved = shared
+    .filter((words) => Math.abs(editing[words] - reading[words]) > 0.5)
+    .map((words) => ({ words, reading: reading[words], editing: editing[words] }));
+  expect(moved).toEqual([]);
+  // Enter at the end of a paragraph starts a new one, not an invisible line.
+  await page.getByText('stays on its own line.').click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('Next paragraph.');
+  await expect
+    .poll(() => readFileSync(FIXTURE, 'utf8'))
+    .toContain('stays on its own line.\n\nNext paragraph.');
+});
+
+test('undo after a save selects the restored text without refusing a comment', async ({ page }) => {
+  await openFixture(page);
+  await pencil(page).click();
+  await expect(editor(page)).toBeVisible();
+  const line = page.locator('.cm-line', { hasText: 'This document outlines' });
+  const box = await line.evaluate((el) => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const rects = range.getClientRects();
+    const a = rects[0];
+    const z = rects[rects.length - 1];
+    return { x0: a.left + 1, y0: a.top + a.height / 2, x1: z.right - 1, y1: z.top + z.height / 2 };
+  });
+  await page.mouse.move(box.x0, box.y0);
+  await page.mouse.down();
+  await page.mouse.move(box.x1, box.y1, { steps: 8 });
+  await page.mouse.up();
+  const saved = page.waitForResponse(
+    (r) => r.url().includes('/api/file') && r.request().method() === 'PUT' && r.ok(),
+  );
+  await page.keyboard.type('abc');
+  // Past the save debounce, so the app's copy of the file is the edited one.
+  await saved;
+  await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toContain('abc');
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(line).toBeVisible();
+  // Undo selects what it restored while the app's copy still trails it.
+  for (let i = 0; i < 12; i++) {
+    await expect(page.getByText('Can’t comment on this text.')).toHaveCount(0);
+    await page.waitForTimeout(40);
+  }
+  // And the restored text takes a comment.
+  await page.locator('[data-comment-form]').getByRole('button', { name: 'Comment' }).click();
+  await expect(page.getByPlaceholder('Add your comment...')).toBeVisible();
+});
+
+test('the switch moves nothing at Chrome page zoom', async ({ browserName }) => {
+  // Page zoom rounds every length to a layout unit at the zoomed size, so
+  // two layouts that agree at 100% can drift apart by a layout unit a line
+  // until a line lands a pixel off, and a list marker placed by a measured
+  // margin lands pixels away from the rendered one. Neither an emulated
+  // scale factor nor CSS zoom rounds this way: only Chrome's own page zoom,
+  // set here per host in a throwaway profile. Skipped without Chrome.
+  test.skip(browserName !== 'chromium', 'page zoom is a Chrome setting');
+  const baseURL = test.info().project.use.baseURL!;
+  for (const zoom of [1.1, 1.25]) {
+    const dir = mkdtempSync(join(tmpdir(), 'mdr-zoom-'));
+    mkdirSync(join(dir, 'Default'));
+    writeFileSync(
+      join(dir, 'Default', 'Preferences'),
+      JSON.stringify({
+        partition: {
+          per_host_zoom_levels: {
+            x: { [new URL(baseURL).hostname]: { zoom_level: Math.log(zoom) / Math.log(1.2) } },
+          },
+        },
+      }),
+    );
+    let context: BrowserContext;
+    try {
+      context = await chromium.launchPersistentContext(dir, {
+        channel: 'chrome',
+        viewport: { width: 1400, height: 1000 },
+      });
+    } catch (error) {
+      rmSync(dir, { recursive: true, force: true });
+      // Only a missing Chrome skips; any other launch failure is a failure.
+      if (!/is not found|not installed/i.test(String(error))) throw error;
+      test.skip(true, 'Chrome is not installed');
+      return;
+    }
+    try {
+      const page = context.pages()[0] ?? (await context.newPage());
+      await page.goto(`${baseURL}/?file=${FIXTURE}`);
+      await expect(page.getByRole('heading', { name: /Product Specification/ })).toBeVisible({
+        timeout: 10_000,
+      });
+      expect(await page.evaluate(() => devicePixelRatio)).toBeCloseTo(zoom, 2);
+      await page.mouse.move(2, 2);
+      await page.waitForTimeout(500);
+      // The bullet column beside the first list, in device pixels.
+      const clip = await page.evaluate(() => {
+        const li = document.querySelector('[data-doc-page] li')!;
+        li.scrollIntoView({ block: 'center' });
+        const r = li.getBoundingClientRect();
+        const z = devicePixelRatio;
+        return {
+          x: Math.round((r.left - 28) * z),
+          y: Math.round(r.top * z),
+          width: Math.round(24 * z),
+          height: Math.round(150 * z),
+        };
+      });
+      await page.waitForTimeout(300);
+      const reading = await textTops(page, '[data-doc-page]');
+      const readingBullets = await page.screenshot({ clip });
+      await pencil(page).click();
+      await expect(page.locator('[data-live-editor] .cm-content')).toBeVisible();
+      await page.mouse.move(2, 2);
+      await page.waitForTimeout(500);
+      const editing = await textTops(page, '[data-live-editor]');
+      const shared = Object.keys(editing).filter((words) => words in reading);
+      expect(shared.length).toBeGreaterThan(5);
+      // A layout unit is 1/64 of a zoomed pixel; anything near one is drift.
+      const drifted = shared
+        .filter((words) => Math.abs(editing[words] - reading[words]) > 0.005)
+        .map((words) => ({ words, reading: reading[words], editing: editing[words] }));
+      expect(drifted, `drift at ${Math.round(zoom * 100)}%`).toEqual([]);
+      expect(
+        (await page.screenshot({ clip })).equals(readingBullets),
+        `bullets at ${Math.round(zoom * 100)}%`,
+      ).toBe(true);
+    } finally {
+      await context.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+/**
+ * Every ordered pair of block kinds once, separated by a blank line (an
+ * Eulerian walk; a list never follows a list of its own kind, which would
+ * merge them), each block tagged k### so both views can find it.
+ */
+const BLOCK_WALK =
+  'P MER MER HR MER H4 MER TABLE MER CODE MER Q MER OL MER UL MER H3 MER H2 MER P HR H4 HR TABLE HR CODE HR Q HR OL HR UL HR H3 HR H2 HR P H4 H4 TABLE H4 CODE H4 Q H4 OL H4 UL H4 H3 H4 H2 H4 P TABLE TABLE CODE TABLE Q TABLE OL TABLE UL TABLE H3 TABLE H2 TABLE P CODE CODE Q CODE OL CODE UL CODE H3 CODE H2 CODE P Q Q OL Q UL Q H3 Q H2 Q P OL UL OL H3 OL H2 OL P UL H3 UL H2 UL P H3 H3 H2 H3 P H2 H2 P P';
+
+function blockPairsDoc(): string {
+  const block = (kind: string, k: string, i: number): string[] => {
+    switch (kind) {
+      case 'P':
+        return [`Para ${k} some words here.`];
+      case 'H2':
+        return [`## Head ${k}`];
+      case 'H3':
+        return [`### Head ${k}`];
+      case 'H4':
+        return [`#### Head ${k}`];
+      case 'UL':
+        return [`- Bullet ${k} one`, `- Bullet ${k}b two`];
+      case 'OL':
+        return [`1. Number ${k} one`, `2. Number ${k}b two`];
+      case 'Q':
+        return [`> Quote ${k} words.`];
+      case 'CODE':
+        return ['```', `Code ${k} line`, '```'];
+      case 'TABLE':
+        return ['| Col | Val |', '|-----|-----|', `| Cell ${k} | x |`];
+      case 'HR':
+        return ['---'];
+      default:
+        return ['```mermaid', 'flowchart LR', `    A${i}[${k}] --> B${i}[next]`, '```'];
+    }
+  };
+  const out = ['# Block pairs', ''];
+  BLOCK_WALK.split(' ').forEach((kind, i) => {
+    out.push(...block(kind, `k${String(i).padStart(3, '0')}`, i), '');
+  });
+  // Blocks with no blank line between them.
+  out.push(
+    'Para k900 before a heading.',
+    '## Head k901 straight after text',
+    'Text k902 straight after a heading.',
+    '### Head k903 straight after text',
+    '- List k904 straight after a heading',
+    '- two',
+    '',
+    'Text k905 before code.',
+    '```',
+    'Code k906 line',
+    '```',
+    'Text k907 straight after code.',
+    '#### Head k908 here',
+    'Body k909 straight after an h4.',
+    '',
+    '```',
+    'Code k910 line',
+    '```',
+    '> Quote k911 straight after code.',
+    '',
+    'Setext k912 heading',
+    '------------------',
+    '',
+    'Para k913 after a setext heading.',
+    '',
+    // Not here: a heading as a list item's text. Its spacing is modelled,
+    // but at large prose the rendered item's marker line is taller than the
+    // heading's and pushes it down 2px, which the editor does not copy.
+  );
+  return out.join('\n');
+}
+
+for (const proseSize of ['small', 'default', 'large'] as const) {
+  test(`every pair of blocks is spaced as in the reading view (${proseSize} prose)`, async ({
+    page,
+  }) => {
+    // The gap between two blocks is the larger of their margins (they
+    // collapse), less what the blocks' edge lines already draw; the
+    // h2/h3/h4/hr + * rule drops the next block's top margin. Every pair,
+    // and blocks with no blank line between, checked in one document.
+    writeFileSync(FIXTURE, blockPairsDoc());
+    await resetTestAppState(page, { enableEditMode: true, proseSize });
+    await page.setViewportSize({ width: 1440, height: 12000 });
+    await page.goto(`/?file=${FIXTURE}`);
+    await expect(page.getByRole('heading', { name: 'Block pairs' })).toBeVisible();
+    await expect(page.locator('.mermaid-block .mermaid-svg svg')).toHaveCount(11, {
+      timeout: 20_000,
+    });
+    await page.evaluate(() => document.fonts.ready);
+    const tops = (root: string) =>
+      page.evaluate((sel) => {
+        const out: Record<string, { top: number; left: number }> = {};
+        const base = document.querySelector('[data-doc-page]')!.getBoundingClientRect();
+        const walk = document.createTreeWalker(document.querySelector(sel)!, NodeFilter.SHOW_TEXT);
+        for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+          const m = /k\d{3}b?/.exec(n.textContent ?? '');
+          if (!m || m[0] in out) continue;
+          const range = document.createRange();
+          range.setStart(n, m.index);
+          range.setEnd(n, m.index + 1);
+          const r = range.getBoundingClientRect();
+          out[m[0]] = { top: r.top - base.top, left: r.left - base.left };
+        }
+        // The drawn rules, in document order.
+        const rules = sel.includes('live') ? '.cm-md-hr' : 'hr';
+        document.querySelectorAll(sel + ' ' + rules).forEach((hr, i) => {
+          const r = hr.getBoundingClientRect();
+          out[`rule${i}`] = { top: r.top + r.height / 2 - base.top, left: r.left - base.left };
+        });
+        return out;
+      }, root);
+    await page.mouse.move(2, 2);
+    await page.waitForTimeout(300);
+    const reading = await tops('[data-doc-page]');
+    await pencil(page).click();
+    await expect(editor(page)).toBeVisible();
+    await expect(page.locator('[data-live-editor] .mermaid-svg svg')).toHaveCount(11, {
+      timeout: 20_000,
+    });
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await page.waitForTimeout(500);
+    const editing = await tops('[data-live-editor]');
+    const walk = BLOCK_WALK.split(' ');
+    const key = (i: number) => `k${String(i).padStart(3, '0')}`;
+    const expected = [
+      ...walk.flatMap((kind, i) =>
+        kind === 'HR' ? [] : kind === 'UL' || kind === 'OL' ? [key(i), `${key(i)}b`] : [key(i)],
+      ),
+      ...Array.from({ length: 14 }, (_, i) => key(900 + i)),
+      ...walk.filter((kind) => kind === 'HR').map((_, i) => `rule${i}`),
+    ];
+    expect(Object.keys(reading).sort()).toEqual([...expected].sort());
+    expect(Object.keys(editing).sort()).toEqual([...expected].sort());
+    const moved = expected
+      .filter(
+        (k) =>
+          Math.abs(editing[k].top - reading[k].top) > 0.5 ||
+          // WebKit snaps a rendered list item's box before placing its text,
+          // which one padded editor line cannot copy: up to 0.75px at small
+          // prose. Anything wider is a real indent difference.
+          Math.abs(editing[k].left - reading[k].left) > 1,
+      )
+      .map((k) => ({
+        block: k,
+        kind: walk[Number(k.slice(1, 4))] ?? k,
+        reading: reading[k],
+        editing: editing[k],
+      }));
+    expect(moved).toEqual([]);
+  });
+}
