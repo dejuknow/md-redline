@@ -43,7 +43,24 @@ export function normalizeNewName(input: string): string | null {
   return name;
 }
 
-async function post(url: string, body: Record<string, string>): Promise<FileActionResult> {
+type ActionBody = { path?: unknown; warnings?: unknown; code?: unknown; error?: unknown };
+
+function warningsOf(data: ActionBody | null): string[] {
+  return data && Array.isArray(data.warnings)
+    ? data.warnings.filter((w): w is string => typeof w === 'string')
+    : [];
+}
+
+/**
+ * Posts an action. `okPath` is the path to report when the server's success
+ * body carries none (the trash route answers `{ ok: true }`); without it the
+ * body must name the resulting path.
+ */
+async function post(
+  url: string,
+  body: Record<string, string>,
+  okPath?: string,
+): Promise<FileActionResult> {
   let res: Response;
   try {
     res = await fetch(url, {
@@ -54,19 +71,11 @@ async function post(url: string, body: Record<string, string>): Promise<FileActi
   } catch {
     return { ok: false, network: true, error: 'Could not reach md-redline.' };
   }
-  const data = await readJsonResponse<{
-    path?: unknown;
-    warnings?: unknown;
-    code?: unknown;
-    error?: unknown;
-  }>(res).catch(() => null);
-  if (res.ok && data && typeof data.path === 'string') {
-    const warnings = Array.isArray(data.warnings)
-      ? data.warnings.filter((w): w is string => typeof w === 'string')
-      : [];
-    return warnings.length > 0
-      ? { ok: true, path: data.path, warnings }
-      : { ok: true, path: data.path };
+  const data = await readJsonResponse<ActionBody>(res).catch(() => null);
+  const path = typeof data?.path === 'string' ? data.path : okPath;
+  if (res.ok && path !== undefined) {
+    const warnings = warningsOf(data);
+    return warnings.length > 0 ? { ok: true, path, warnings } : { ok: true, path };
   }
   const error = getApiErrorMessage(res, data, 'The file action failed.');
   const code = typeof data?.code === 'string' ? (data.code as FileActionCode) : undefined;
@@ -87,7 +96,7 @@ export function renameFileAt(path: string, name: string): Promise<FileActionResu
 
 /** On success, `path` is the path that was moved to the Trash. */
 export function trashFileAt(path: string): Promise<FileActionResult> {
-  return post('/api/files/trash', { path });
+  return post('/api/files/trash', { path }, path);
 }
 
 /** `Untitled.md`, then `Untitled 2.md`, ... skipping names in `taken` (any case). */

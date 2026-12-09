@@ -111,19 +111,48 @@ describe('file action requests', () => {
     expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ path: '/d/a.md', name: 'b' });
   });
 
-  it('posts duplicate and trash with the path', async () => {
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(reply(200, { path: '/d/a copy.md' }))
-      .mockResolvedValueOnce(reply(200, { path: '/d/a.md' }));
+  it('posts duplicate with the path', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(reply(200, { path: '/d/a copy.md' }));
     vi.stubGlobal('fetch', fetchMock);
     expect(await duplicateFileAt('/d/a.md')).toEqual({ ok: true, path: '/d/a copy.md' });
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/files/duplicate');
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ path: '/d/a.md' });
+  });
+
+  it('reports a trash success, which carries no path, with the path asked for', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(reply(200, { ok: true }));
+    vi.stubGlobal('fetch', fetchMock);
     expect(await trashFileAt('/d/a.md')).toEqual({ ok: true, path: '/d/a.md' });
-    expect(fetchMock.mock.calls.map((c) => c[0])).toEqual([
-      '/api/files/duplicate',
-      '/api/files/trash',
-    ]);
-    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({ path: '/d/a.md' });
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/files/trash');
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ path: '/d/a.md' });
+  });
+
+  it('carries warnings from a trash', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(reply(200, { ok: true, warnings: ['drafts'] })),
+    );
+    expect(await trashFileAt('/d/a.md')).toEqual({
+      ok: true,
+      path: '/d/a.md',
+      warnings: ['drafts'],
+    });
+  });
+
+  it('reports a failed trash with its code', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValue(
+          reply(500, { error: "Couldn't move a.md to the Trash.", code: 'TRASH_FAILED' }),
+        ),
+    );
+    expect(await trashFileAt('/d/a.md')).toEqual({
+      ok: false,
+      code: 'TRASH_FAILED',
+      error: "Couldn't move a.md to the Trash.",
+    });
   });
 
   it('resolves a network failure instead of throwing', async () => {
