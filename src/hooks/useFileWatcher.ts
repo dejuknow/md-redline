@@ -38,7 +38,12 @@ export function goneOf(e: Event, fallbackPath?: string): WatchedGone | null {
 }
 
 interface Options {
-  filePath: string | null;
+  /**
+   * Every file the page shows or keeps open: the active tab and the ones
+   * behind it. One stream carries them all (#363). The order does not
+   * matter, so switching or reordering tabs keeps the stream.
+   */
+  filePaths: readonly string[];
   /**
    * `event.path` is the file the event is about, not whichever tab is active
    * by the time it lands. The callback is re-pointed on every render while
@@ -53,29 +58,44 @@ interface Options {
    */
   keepWhileHidden?: boolean;
   /**
-   * The stream is listening, first or again after a dropped connection. The
-   * server answers with "connected" only, so a change made before (between
-   * the tab's load and the subscription, or in the gap) has to be read.
+   * The stream is listening to `path`, first or again after a dropped
+   * connection, or again once a missing file came back. The server answers
+   * with "connected" only, so a change made before (between the tab's load
+   * and the subscription, or in the gap) has to be read.
    */
   onConnected?: (path: string) => void;
   /** The file was deleted or moved away. */
   onGone?: (event: WatchedGone) => void;
+  /**
+   * Bumped to open the stream again for the same files: one the server left
+   * out (refused) may be watchable now.
+   */
+  resubscribe?: number;
+}
+
+/** The watched set as one string, the same whatever order the tabs are in. */
+export function watchKey(filePaths: readonly (string | null | undefined)[]): string {
+  return [...new Set(filePaths.filter((p): p is string => !!p))].sort().join('\0');
 }
 
 /**
- * Connects to the server's SSE /api/watch endpoint for the active file.
- * Calls onChange when the file is modified externally (not by our own saves).
+ * Connects to the server's SSE /api/watch endpoint for every file the page
+ * has open, on one stream. Calls onChange when a file is modified externally
+ * (not by our own saves).
  *
- * Closes the connection when the browser tab is hidden to avoid exhausting
- * the per-origin connection limit across multiple browser tabs, unless
- * `keepWhileHidden`.
+ * One stream per page, and none while the page is hidden (unless
+ * `keepWhileHidden`): the server speaks HTTP/1.1, where a browser opens at
+ * most six connections to one origin across all its tabs, and each open
+ * stream holds one for good. Two streams per page let three pages take them
+ * all, and every read and save after that waited forever (#363).
  */
 export function useFileWatcher({
-  filePath,
+  filePaths,
   onChange,
   keepWhileHidden = false,
   onConnected,
   onGone,
+  resubscribe = 0,
 }: Options) {
   const callbackRef = useRef(onChange);
   callbackRef.current = onChange;
@@ -86,12 +106,17 @@ export function useFileWatcher({
 
   const visible = usePageVisible();
   const connected = visible || keepWhileHidden;
+  const key = watchKey(filePaths);
 
   useEffect(() => {
-    if (!filePath || !connected) return;
+    if (!key || !connected) return;
+    const paths = key.split('\0');
+    // The server names the file in every frame; a lone path stands in for a
+    // frame that does not.
+    const only = paths.length === 1 ? paths[0] : undefined;
 
-    const url = `/api/watch?path=${encodeURIComponent(filePath)}`;
-    const es = new EventSource(url);
+    const params = paths.map((p) => `path=${encodeURIComponent(p)}`).join('&');
+    const es = new EventSource(`/api/watch?${params}`);
 
     es.addEventListener('change', (e) => {
       let event: Partial<WatchedChange>;
@@ -100,32 +125,43 @@ export function useFileWatcher({
       } catch {
         return; // a malformed event
       }
-      if (typeof event?.content !== 'string') return;
+      const path = typeof event?.path === 'string' ? event.path : only;
+      if (typeof event?.content !== 'string' || !path) return;
       // Outside the parse's try: a failure applying the change used to be
       // swallowed as if the event were malformed, leaving the tab stale with
       // nothing to show why.
       try {
-        callbackRef.current({
-          ...event,
-          content: event.content,
-          path: typeof event.path === 'string' ? event.path : filePath,
-        });
+        callbackRef.current({ ...event, content: event.content, path });
       } catch (err) {
         console.error('[file watcher] applying an external change failed:', err);
       }
     });
 
-    es.addEventListener('connected', () => {
-      connectedRef.current?.(filePath);
+    // Each path is read once the stream is listening, and again after a
+    // dropped connection comes back: the server only says "connected", and a
+    // change made in the gap would never arrive.
+    // A lone path is read as the tab names it, which can differ from the
+    // server's resolved path in the frame until the tab's load swaps it in.
+    es.addEventListener('connected', (e) => {
+      let path = only;
+      if (!path) {
+        try {
+          const data = JSON.parse((e as MessageEvent).data) as { path?: unknown };
+          if (typeof data?.path === 'string') path = data.path;
+        } catch {
+          // a malformed event
+        }
+      }
+      if (path) connectedRef.current?.(path);
     });
 
     es.addEventListener('error', (e) => {
-      const gone = goneOf(e, filePath);
+      const gone = goneOf(e, only);
       if (gone) goneRef.current?.(gone);
     });
 
     return () => {
       es.close();
     };
-  }, [filePath, connected]);
+  }, [key, connected, resubscribe]);
 }
