@@ -1075,8 +1075,9 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
     if (selectionText) {
       const candidate = lastMouseSelection.current;
       // The selection's text has no line syntax drawn in the margin (a list
-      // number, a bullet, a heading's hashes); the source slice does.
-      const plain = (text: string) => text.replace(LINE_SYNTAX, '');
+      // number, a bullet, a heading's hashes); the source slice does. And it
+      // comes trimmed: a drag that starts or ends on a space still matches.
+      const plain = (text: string) => text.replace(LINE_SYNTAX, '').trim();
       if (
         candidate &&
         plain(visibleText(view.state.doc.toString(), candidate)) === plain(selectionText)

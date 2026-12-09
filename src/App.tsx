@@ -7416,9 +7416,13 @@ export default function App() {
                                   }}
                                 />
                               )}
+                              {/* The scrollbar's room is kept whether it shows or
+                                  not: where scrollbars take up width, a document
+                                  growing past the window (a line typed in edit
+                                  mode) re-centered the page a few pixels left. */}
                               <div
                                 ref={containerRef}
-                                className="h-full overflow-y-auto pt-3 relative"
+                                className="h-full overflow-y-auto [scrollbar-gutter:stable] pt-3 relative"
                               >
                                 <div
                                   ref={pageRef}
