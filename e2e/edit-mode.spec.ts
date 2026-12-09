@@ -740,9 +740,9 @@ test('a click leaves a diagram drawn; Edit diagram, a double-click or arrowing i
   await page.keyboard.press('ArrowUp');
   await page.keyboard.press('ArrowUp');
   await expect(diagram).toHaveCount(1);
-  // From below, the caret lands at the end of the last source line.
+  // From below, one press (the space between blocks is not a stop) lands at
+  // the end of the last source line.
   await editor(page).getByText('User submits credentials (email/password').click();
-  await page.keyboard.press('ArrowUp');
   await page.keyboard.press('ArrowUp');
   await expect(diagram).toHaveCount(0);
   await expect.poll(() => caretLineText(page)).toBe('    S-->>C: New JWT + rotated refresh token');
@@ -1031,7 +1031,7 @@ test('arrowing down onto a table opens its first cell instead of skipping it', a
   await jumpToHeading(page, 'Database Schema');
   await editor(page).locator('.cm-line', { hasText: 'The authentication system' }).click();
   await page.keyboard.press('End');
-  await page.keyboard.press('ArrowDown');
+  // One press: the space between the paragraph and the table is not a stop.
   await page.keyboard.press('ArrowDown');
   const table = page.locator('[data-live-editor] .cm-md-block-table').first();
   await expect(table.locator('[data-cell-editing]')).toHaveText('Table');
@@ -1560,20 +1560,49 @@ async function phraseAt(page: Page, root: string, phrase: string) {
   );
 }
 
-test('typing in the gap between two paragraphs starts a paragraph of its own', async ({ page }) => {
-  writeFileSync(FIXTURE, '# Product Specification\n\nMore text here.\n\nThe next paragraph.\n');
+test('the space between blocks is not a place to type', async ({ page }) => {
+  const doc = '# Product Specification\n\nMore text here.\n\n## Section\n\nThe last paragraph.\n';
+  writeFileSync(FIXTURE, doc);
   await openFixture(page);
   await pencil(page).click();
-  await editor(page).getByText('More text here.').click();
-  await page.keyboard.press('End');
-  // Down from the paragraph's end lands on the blank line drawn as the gap.
+  const line = (text: string) => editor(page).locator('.cm-line', { hasText: text }).first();
+  // A click in the space under a paragraph puts the caret at its end.
+  const above = (await line('More text here.').boundingBox())!;
+  await page.mouse.click(above.x + 40, above.y + above.height + 4);
+  await page.keyboard.type('X');
+  await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toBe(doc.replace('here.', 'here.X'));
+  await page.keyboard.press('Backspace');
+  await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toBe(doc);
+  // Down steps over the space into the heading, past its hidden `##`.
+  await line('More text here.').click();
+  await page.keyboard.press('Home');
   await page.keyboard.press('ArrowDown');
+  await page.keyboard.type('New ');
+  await expect
+    .poll(() => readFileSync(FIXTURE, 'utf-8'))
+    .toBe(doc.replace('## Section', '## New Section'));
+  // Up steps back over it to the paragraph above.
+  await line('The last paragraph.').click();
+  await page.keyboard.press('Home');
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.type('Y');
+  await expect
+    .poll(() => readFileSync(FIXTURE, 'utf-8'))
+    .toBe(doc.replace('## Section', '## New Section').replace('More', 'YMore'));
+  // Enter at a paragraph's end still starts a new one.
+  await line('The last paragraph.').click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Enter');
   await page.keyboard.type('abc');
   await expect
     .poll(() => readFileSync(FIXTURE, 'utf-8'))
-    .toBe('# Product Specification\n\nMore text here.\n\nabc\n\nThe next paragraph.\n');
-  // Three paragraphs on three lines, not one joined line.
-  await expect(editor(page).locator('.cm-line', { hasText: 'abc' })).toHaveText('abc');
+    .toBe(
+      doc
+        .replace('## Section', '## New Section')
+        .replace('More', 'YMore')
+        .replace('paragraph.\n', 'paragraph.\n\nabc\n'),
+    );
 });
 
 test('a paragraph wrapped in the file flows the same in both views', async ({ page }) => {

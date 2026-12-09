@@ -12,6 +12,7 @@ import {
   deleteSoftBreak,
   softBreaks,
 } from './softBreaks';
+import { blockGaps } from './blockGaps';
 import { richContext } from './blockWidgets';
 import { commentLayer } from './comments';
 import { diffConfig } from './diffOverlay';
@@ -205,6 +206,36 @@ describe('Backspace and Delete at a join', () => {
   });
   it('leaves Backspace elsewhere alone', () => {
     expect(del('first\nsecond', 8, false).handled).toBe(false);
+  });
+});
+
+describe('blockGaps', () => {
+  /** Each gap as the text it covers. */
+  function gaps(doc: string) {
+    const s = state(doc);
+    return blockGaps(s).map(({ from, to }) => s.sliceDoc(from, to));
+  }
+
+  it('covers the blank lines between top-level blocks', () => {
+    expect(gaps('# Title\n\nOne.\n\n\n\nTwo.\n')).toEqual(['\n\n', '\n\n\n\n', '\n']);
+  });
+
+  it('runs from the end of the block above to the start of the block below', () => {
+    const doc = 'One.\n\n## Two\n';
+    const s = state(doc);
+    expect(blockGaps(s)[0]).toEqual({ from: doc.indexOf('.') + 1, to: doc.indexOf('#') });
+  });
+
+  it('leaves blank lines inside a block alone', () => {
+    // Inside a code block, a loose list and a quote the blank line is content.
+    expect(gaps('```\na\n\nb\n```\n')).toEqual(['\n']);
+    expect(gaps('- a\n\n- b\n')).toEqual(['\n']);
+    expect(gaps('> a\n>\n> b\n')).toEqual(['\n']);
+  });
+
+  it('has no gap between lines that touch', () => {
+    expect(gaps('One.\n- item\n')).toEqual(['\n']);
+    expect(gaps('One.')).toEqual([]);
   });
 });
 

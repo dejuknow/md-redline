@@ -3891,7 +3891,8 @@ shows; when nothing below qualifies, the nearest line above), unless a text
 field such as the search box already holds focus. The page does not move.
 Coming back to a tab left in edit mode does not take focus (a keystroke
 meant for the page would land in the file); the reader clicks into the text.
-The button is one fixed width for both words, and it is an action button,
+The button is one fixed width for both words, its pencil pinned to the left
+edge so it stays put when the word changes, and it is an action button,
 not a pressed toggle (its words change, so its accessible name does:
 "Edit document" / "Done editing"). A 16px save slot sits left of it
 whenever it is there, empty while reading, so entering edit mode adds no
@@ -3907,7 +3908,10 @@ every control to its left. The words go to an always-mounted polite live
 region (`data-testid="save-status"`). A write that was refused or failed
 clears the icon and never shows the check; the page notice reports it. A tab
 switch clears the icon and times the clock afresh, even when both tabs are
-saving. (A toolbar edit cluster next to the
+saving. The bordered toolbar controls (this button, the comments pair,
+Critique, Exit focus, a faded Hand off) share `--color-control-border`, the
+muted text colour at 38%, because `--color-border` all but vanished on the
+light themes. (A toolbar edit cluster next to the
 mode control was tried and dropped as cluttered and redundant with the
 pill; the toolbar carries no formatting controls.)
 
@@ -3963,13 +3967,29 @@ invisible soft break; lists keep the markdown keymap's Enter. Enter at a
 join splits there, and Enter over a selection takes it out first. Each step
 is built as its own transaction without dispatching, so the comment filters
 see it as typed (a comment anchor the edit lands in is rewritten), and the
-steps go out as one unfiltered transaction, one undo step. Typing on the
-blank line between two top-level blocks (the line the editor draws as their
-gap) starts a paragraph of its own (`separateTyping`, a transaction filter):
-the first keystroke also adds a blank line on each side that would take the
-line in (a paragraph, quote, list or table above; a paragraph below), so the
-text does not fold into the paragraph next to it on the next draw, and a
-lone `-` does not turn the paragraph above into a heading. One undo step;
+steps go out as one unfiltered transaction, one undo step. The space between two top-level blocks
+(their blank lines) is not a caret stop, the way a word processor treats
+the space after a paragraph (`src/editor/blockGaps.ts`: `blockGaps`, made
+atomic ranges by `blockGapField` and `blockGapAtoms`; blank lines inside a list, quote or
+code block are content and stay reachable). A click in it, or below the
+last block, puts the caret at the end of the block above (`gapClick`; left
+to the atomic range it could land at the start of the block below, which
+for a heading is before its hidden `##`). Up and Down step over it to the
+line beyond at the caret's column (`moveOverGap`), never inside the block's
+own marker (`## `, `- `, `> `, `1. `, `- [ ] `, drawn in the margin on the
+caret's line) and into a code block on its first or last code line, not its
+fence; Down on the last block stays at its end. A table or a drawn diagram
+past the gap is left to the keys that open it (`stepIntoGrid`,
+`stepIntoDiagram`), which find the line beyond the gap with `arrowLine`, so
+one press opens it from the block above or below. Backspace at a block's
+start and Delete at its end join the two blocks across the gap; Enter at a
+block's end is how a new paragraph starts. The caret can still sit on a
+blank line Enter just made, or one a range move crosses: typing there
+starts a paragraph of its own (`separateTyping`, a transaction filter): the
+first keystroke also adds a blank line on each side that would take the
+line in (a paragraph, quote, list or table above; a paragraph below), so
+the text does not fold into the paragraph next to it on the next draw, and
+a lone `-` does not turn the paragraph above into a heading. One undo step;
 only typed input (not paste or IME composition), not inside a list, quote
 or code block, not in frontmatter, and not with Keep line breaks on. The editor's
 markdown parser is patched once (`keepMarkerLinesInParagraphs`) so a line

@@ -6,6 +6,7 @@ import { searchConfig } from './search';
 import { isApplePlatform } from '../lib/platform';
 import { DRAFT_MARK, draftField, draftSpansIn } from './drafts';
 import { activeCommentFacet, commentAnchorsIn, markerRanges, sentCommentsFacet } from './comments';
+import { arrowLine } from './blockGaps';
 
 /**
  * Editing a rendered table in place. The table stays a grid while editing:
@@ -1043,9 +1044,9 @@ function stepIntoGrid(forward: boolean) {
     if (!sel.empty) return false;
     const { doc } = view.state;
     const line = doc.lineAt(sel.head);
-    const n = forward ? line.number + 1 : line.number - 1;
-    if (n < 1 || n > doc.lines) return false;
-    const next = doc.line(n);
+    // The next line, or across the space between blocks the one beyond it.
+    const next = arrowLine(view.state, line, forward);
+    if (!next) return false;
     const t = tableAt(view.state, next.from);
     if (!t) return false;
     if (forward ? t.from !== next.from : t.to !== next.to) return false;

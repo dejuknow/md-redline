@@ -30,6 +30,7 @@ import {
   getMermaidHighlightTheme,
   MERMAID_SVG_HIGHLIGHT_BG_CLASS,
 } from '../lib/mermaid-highlights';
+import { arrowLine } from './blockGaps';
 
 /**
  * Block-level widgets: a table, a Mermaid diagram, or a lone image is drawn
@@ -328,9 +329,9 @@ function stepIntoDiagram(forward: boolean) {
     if (!sel.empty) return false;
     const { doc } = view.state;
     const line = doc.lineAt(sel.head);
-    const n = forward ? line.number + 1 : line.number - 1;
-    if (n < 1 || n > doc.lines) return false;
-    const next = doc.line(n);
+    // The next line, or across the space between blocks the one beyond it.
+    const next = arrowLine(view.state, line, forward);
+    if (!next) return false;
     let fence: { from: number; to: number } | null = null;
     view.state.field(blockWidgetsField).between(next.from, next.to, (from, to, deco) => {
       if (!(deco.spec.widget instanceof MermaidWidget)) return;
