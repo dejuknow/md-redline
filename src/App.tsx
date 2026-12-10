@@ -28,12 +28,7 @@ import { useCardDrafts } from './hooks/useCardDrafts';
 import { CardDraftsContext } from './contexts/CardDraftsContext';
 import { CardDraftNotice } from './components/CardDraftNotice';
 import { useRecentFiles } from './hooks/useRecentFiles';
-import {
-  goneOf,
-  useFileWatcher,
-  type WatchedChange,
-  type WatchedGone,
-} from './hooks/useFileWatcher';
+import { useFileWatcher, type WatchedChange, type WatchedGone } from './hooks/useFileWatcher';
 import { useUnreadReplies } from './hooks/useUnreadReplies';
 import { usePageVisible } from './hooks/usePageVisible';
 import { useResizablePanel } from './hooks/useResizablePanel';
@@ -4896,66 +4891,26 @@ export default function App() {
   // kept, with the read held beside it).
   const reloadFromDisk = reloadFile;
 
-  // With agent notifications on, the watchers stay connected while the window
-  // is hidden: that is when the agent's replies need noticing. The connection
-  // limit they otherwise close for is a browser's, across its tabs; the
-  // desktop app has one window.
+  // Every open tab's file, the active one and those behind it, on one watch
+  // stream, so background tabs stay fresh during handoff without a second
+  // connection (#363). With agent notifications on, it stays connected while
+  // the window is hidden: that is when the agent's replies need noticing. The
+  // connection limit it otherwise closes for is a browser's, across its tabs;
+  // the desktop app has one window.
+  const watchedPaths = useMemo(
+    () => [...tabs.map((t) => t.filePath), activeFilePath].filter((p): p is string => !!p),
+    [tabs, activeFilePath],
+  );
   useFileWatcher({
-    filePath: activeFilePath,
+    filePaths: watchedPaths,
     onChange: onWatchedChange,
     onConnected: onWatcherConnected,
     onGone: onWatchedGone,
     keepWhileHidden: agentNotificationsOn,
+    // The server leaves a file it refused out of the stream, and a grant
+    // reloads that file under the same path, which leaves the set unchanged.
+    resubscribe: grantNonce,
   });
-
-  // Watch background tabs for external changes so they stay fresh during handoff.
-  // The active tab is handled by useFileWatcher above; this covers the rest.
-  // Keyed by path list so connections only churn when tabs open/close/switch.
-  const backgroundPathsKey = tabs
-    .map((t) => t.filePath)
-    .filter((p) => p && p !== activeFilePath)
-    .join('\0');
-
-  const watchBackgroundTabs = pageVisible || agentNotificationsOn;
-  useEffect(() => {
-    if (!watchBackgroundTabs) return;
-    const paths = backgroundPathsKey ? backgroundPathsKey.split('\0') : [];
-    if (paths.length === 0) return;
-    const params = paths.map((p) => `path=${encodeURIComponent(p)}`).join('&');
-    const es = new EventSource(`/api/watch?${params}`);
-    es.addEventListener('change', (e) => {
-      let event: WatchedChange;
-      try {
-        event = JSON.parse(e.data);
-      } catch {
-        return; // a malformed event
-      }
-      if (typeof event?.content !== 'string' || typeof event.path !== 'string') return;
-      // Kept apart from the parse, so a failure applying the change is
-      // reported instead of passing for a malformed event.
-      try {
-        onWatchedChange(event);
-      } catch (err) {
-        console.error('[file watcher] applying an external change failed:', err);
-      }
-    });
-    // Each path is read once the stream is listening, and again after a
-    // dropped connection comes back: the server only says "connected", and a
-    // change made in the gap would never arrive.
-    es.addEventListener('connected', (e) => {
-      try {
-        const { path } = JSON.parse(e.data) as { path?: string };
-        if (path) onWatcherConnected(path);
-      } catch {
-        // ignore malformed events
-      }
-    });
-    es.addEventListener('error', (e) => {
-      const gone = goneOf(e);
-      if (gone) onWatchedGone(gone);
-    });
-    return () => es.close();
-  }, [backgroundPathsKey, onWatchedChange, onWatchedGone, onWatcherConnected, watchBackgroundTabs]);
 
   /**
    * Reads the active file and hands it to the store, the way a watcher event
@@ -5007,6 +4962,20 @@ export default function App() {
       return () => controller.abort();
     }
   }, [pageVisible, activeFilePath, catchUpWithDisk]);
+
+  // And when the reader switches tabs. The one stream for all tabs stays open
+  // across a switch, where the active tab's own stream used to reconnect,
+  // which read the file and had the server check its watcher (#363). The
+  // read does both, for a background file whose watcher lost it. Read as a
+  // reconnect would, so switching away again does not cancel it: the file is
+  // still open, and a read answering late never lands over newer text.
+  const switchedFromRef = useRef<string | null>(null);
+  useEffect(() => {
+    const from = switchedFromRef.current;
+    switchedFromRef.current = activeFilePath;
+    if (!from || !activeFilePath || from === activeFilePath) return;
+    onWatcherConnected(activeFilePath);
+  }, [activeFilePath, onWatcherConnected]);
 
   // And when the window gains focus.
   useEffect(() => {

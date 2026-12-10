@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { goneOf } from './useFileWatcher';
+import { goneOf, watchKey } from './useFileWatcher';
 
 const frame = (data: unknown) =>
   new MessageEvent('error', { data: typeof data === 'string' ? data : JSON.stringify(data) });
@@ -24,5 +24,17 @@ describe('goneOf', () => {
     expect(goneOf(frame({ path: '/a.md', reason: 'file_gone' }))).toBeNull();
     expect(goneOf(frame({ path: '/a.md', reason: 'too_large', seq: 1, boot: 'b' }))).toBeNull();
     expect(goneOf(frame('not json'))).toBeNull();
+  });
+});
+
+describe('watchKey', () => {
+  it('is the same set whatever order the tabs are in, without repeats or blanks', () => {
+    expect(watchKey(['/b.md', '/a.md', '/b.md', null, ''])).toBe(watchKey(['/a.md', '/b.md']));
+    expect(watchKey(['/a.md', '/b.md']).split('\0')).toEqual(['/a.md', '/b.md']);
+  });
+
+  it('is empty with nothing to watch', () => {
+    expect(watchKey([])).toBe('');
+    expect(watchKey([null, undefined])).toBe('');
   });
 });
