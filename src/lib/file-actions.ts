@@ -1,4 +1,5 @@
 import { getApiErrorMessage, readJsonResponse } from './http';
+import { getParentDir, getPathBasename } from './path-utils';
 
 /** Mirror of the server's codes (server/routes/file-actions.ts). */
 export type FileActionCode =
@@ -103,6 +104,77 @@ export function renameFileAt(path: string, name: string): Promise<FileActionResu
 /** On success, `path` is the path that was moved to the Trash. */
 export function trashFileAt(path: string): Promise<FileActionResult> {
   return post('/api/files/trash', { path }, path);
+}
+
+/**
+ * Whether the host's file names ignore case: the default volumes on macOS and
+ * Windows do. Unknown (the platform not read yet) counts as ignoring case, the
+ * cautious answer for the destination-tab check.
+ */
+export function namesIgnoreCase(platform: string | null): boolean {
+  return platform === null || platform === 'darwin' || platform === 'win32';
+}
+
+/**
+ * Whether a tab other than `path`'s own is open on `newName` in `path`'s
+ * folder. `ignoreCase` compares the way the host's volumes do, so a rename
+ * that only changes the case of a name never finds its own tab.
+ */
+export function destinationTabOpen(
+  tabPaths: readonly string[],
+  path: string,
+  newName: string,
+  ignoreCase: boolean,
+): boolean {
+  const fold = (s: string) => (ignoreCase ? s.toLowerCase() : s);
+  const dir = fold(getParentDir(path));
+  const name = fold(newName);
+  return tabPaths.some(
+    (p) => p !== path && fold(getParentDir(p)) === dir && fold(getPathBasename(p)) === name,
+  );
+}
+
+type ListedFile = { name: string; path: string };
+
+/** The Markdown files listed in `dir`, or null when the listing cannot be read. */
+async function listFolder(dir: string): Promise<ListedFile[] | null> {
+  try {
+    const res = await fetch(`/api/browse?dir=${encodeURIComponent(dir)}`);
+    if (!res.ok) return null;
+    const data = await readJsonResponse<{ files?: unknown }>(res);
+    return Array.isArray(data?.files) ? (data.files as ListedFile[]) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A rename whose answer is unclear (`uncertain`): whether it happened, read
+ * from the folder. The new name there and the old one gone means it did;
+ * null when the listing says it did not, or cannot be read.
+ */
+export async function renameShownByListing(
+  path: string,
+  newName: string,
+): Promise<FileActionResult | null> {
+  const files = await listFolder(getParentDir(path));
+  if (!files) return null;
+  const moved = files.find((f) => f.name === newName);
+  const oldName = getPathBasename(path);
+  if (moved && !files.some((f) => f.name === oldName)) return { ok: true, path: moved.path };
+  return null;
+}
+
+/**
+ * A trash whose answer is unclear (`uncertain`): true when the folder lists
+ * without the file, so it went. False when the file is still listed, or the
+ * listing cannot be read.
+ */
+export async function trashShownByListing(path: string): Promise<boolean> {
+  const files = await listFolder(getParentDir(path));
+  if (!files) return false;
+  const name = getPathBasename(path);
+  return !files.some((f) => f.name === name);
 }
 
 /** `Untitled.md`, then `Untitled 2.md`, ... skipping names in `taken` (any case). */

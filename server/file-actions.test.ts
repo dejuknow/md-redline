@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  chmod,
   link,
   mkdir,
   mkdtemp,
@@ -8,7 +9,9 @@ import {
   realpath,
   rename,
   rm,
+  stat,
   symlink,
+  utimes,
   writeFile,
 } from 'fs/promises';
 import { existsSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'fs';
@@ -454,6 +457,27 @@ describe('POST /api/files/rename', () => {
     expect(await readFile(join(root, 'b.md'), 'utf8')).toBe('A bytes');
     expect(await readFile(join(root, 'c.md'), 'utf8')).toBe('C');
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'keeps the mode and the modified time through the copy fallback',
+    async () => {
+      const src = join(root, 'a.md');
+      await writeFile(src, 'A bytes');
+      await chmod(src, 0o600);
+      const mtime = new Date('2024-03-01T12:00:00Z');
+      await utimes(src, mtime, mtime);
+      const { app } = makeApp({
+        linkImpl: async () => {
+          throw errnoError('EPERM');
+        },
+      });
+      const res = await post(app, '/api/files/rename', { path: src, name: 'b' });
+      expect(res.status).toBe(200);
+      const after = await stat(join(root, 'b.md'));
+      expect(after.mode & 0o7777).toBe(0o600);
+      expect(after.mtime.getTime()).toBe(mtime.getTime());
+    },
+  );
 
   it('never removes a destination that a save replaced during the copy fallback', async () => {
     const src = join(root, 'a.md');

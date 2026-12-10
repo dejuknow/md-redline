@@ -368,7 +368,7 @@ export function registerFileActionRoutes(app: Hono, deps: FileActionDeps): void 
     } catch (err) {
       const code = errnoOf(err);
       if (code === 'EEXIST') return renameAlias(src, dst);
-      if (code && NO_HARD_LINKS.has(code)) return copyThenUnlink(src, dst);
+      if (code && NO_HARD_LINKS.has(code)) return copyThenUnlink(src, dst, srcStat);
       if (isBadNameError(err)) fail(400, COPY.badName, 'BAD_NAME');
       throw err;
     }
@@ -391,15 +391,18 @@ export function registerFileActionRoutes(app: Hono, deps: FileActionDeps): void 
    * For a volume without hard links: an exclusive copy, checked, then the
    * unlink. The copy is written through the handle that created `dst`, so the
    * action knows exactly which inode is its own, and a rollback never removes
-   * a `dst` that someone else's save put there.
+   * a `dst` that someone else's save put there. The copy keeps the source's
+   * permission bits and times (best effort); extended attributes and
+   * ownership are not carried.
    */
-  async function copyThenUnlink(src: string, dst: string): Promise<void> {
+  async function copyThenUnlink(src: string, dst: string, srcStat: Stats): Promise<void> {
     const srcName = basename(src);
     const bytes = await readFile(src);
+    const mode = srcStat.mode & 0o7777;
     let fh: FileHandle;
     try {
       // O_EXCL: fails on any existing name, a link included.
-      fh = await open(dst, 'wx');
+      fh = await open(dst, 'wx', mode);
     } catch (err) {
       if (errnoOf(err) === 'EEXIST') return renameAlias(src, dst);
       if (isBadNameError(err)) fail(400, COPY.badName, 'BAD_NAME');
@@ -419,6 +422,18 @@ export function registerFileActionRoutes(app: Hono, deps: FileActionDeps): void 
       await fh.close().catch(() => undefined);
       await unlinkIfStill(dst, ours);
       throw err;
+    }
+    // The umask may have stripped bits from the mode `open` was given, and
+    // the write set the times to now. Neither is worth failing the rename.
+    try {
+      await fh.chmod(mode);
+    } catch (err) {
+      console.warn(`[file-actions] could not keep the mode of ${src} on ${dst}:`, err);
+    }
+    try {
+      await fh.utimes(srcStat.atime, srcStat.mtime);
+    } catch (err) {
+      console.warn(`[file-actions] could not keep the times of ${src} on ${dst}:`, err);
     }
     try {
       await fh.close();

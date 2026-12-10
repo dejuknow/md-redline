@@ -1229,6 +1229,105 @@ describe('FileExplorer: file actions', () => {
     expect(document.querySelector('.explorer-row-flash')).toBeNull();
   });
 
+  describe('a create request for another folder', () => {
+    const docs = browseResult({ directories: [{ name: 'other', path: '/other' }] });
+    const other = browseResult({
+      dir: '/other',
+      parent: '/',
+      files: [{ name: 'x.md', path: '/other/x.md' }],
+    });
+    const ok = (result: BrowseResult) => ({
+      ok: true,
+      text: () => Promise.resolve(JSON.stringify(result)),
+    });
+    // Waits for the listing of /other to render, then for any effect after it.
+    async function landOther() {
+      fireEvent.click(screen.getByText('other'));
+      await screen.findByText('x.md');
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 0));
+      });
+    }
+    // `otherAnswer` decides how a listing of /other answers; /docs always lists.
+    function stubBrowse(otherAnswer: () => Promise<unknown>) {
+      const fetchMock = vi.fn((url: string) =>
+        String(url).includes(encodeURIComponent('/other'))
+          ? otherAnswer()
+          : Promise.resolve(ok(docs)),
+      );
+      vi.stubGlobal('fetch', fetchMock);
+      return fetchMock;
+    }
+    function withCreate(
+      fileActions: React.ComponentProps<typeof FileExplorer>['fileActions'],
+      extra: Partial<React.ComponentProps<typeof FileExplorer>> = {},
+    ) {
+      return (
+        <FileExplorer
+          initialDir="/docs"
+          activeFilePath={null}
+          onOpenFile={vi.fn()}
+          onClose={vi.fn()}
+          fileActions={fileActions}
+          createRequest={{ dir: '/other', nonce: 1 }}
+          {...extra}
+        />
+      );
+    }
+
+    it('is dropped when the listing of that folder fails', async () => {
+      let otherOk = false;
+      stubBrowse(() =>
+        otherOk
+          ? Promise.resolve(ok(other))
+          : Promise.resolve({ ok: false, status: 500, text: () => Promise.resolve('{}') }),
+      );
+      const { rerender, fileActions } = setup();
+      await screen.findByText('other');
+      rerender(withCreate(fileActions));
+      await waitFor(() =>
+        expect(
+          (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls.some((c) =>
+            String(c[0]).includes(encodeURIComponent('/other')),
+          ),
+        ).toBe(true),
+      );
+      // Let the failed listing settle; the /docs rows stay on screen.
+      await act(async () => {
+        for (let i = 0; i < 3; i++) await new Promise((r) => setTimeout(r, 0));
+      });
+      expect(screen.queryByLabelText('File name')).toBeNull();
+      // Going to that folder later does not open the field.
+      otherOk = true;
+      await landOther();
+      expect(screen.queryByLabelText('File name')).toBeNull();
+    });
+
+    it('is dropped when the next listing to land is another folder', async () => {
+      let otherOk = false;
+      stubBrowse(() => (otherOk ? Promise.resolve(ok(other)) : new Promise(() => {})));
+      const { rerender, fileActions } = setup();
+      await screen.findByText('other');
+      rerender(withCreate(fileActions));
+      // A refresh of the folder on screen supersedes the listing of /other.
+      rerender(withCreate(fileActions, { listingNonce: 1 }));
+      await waitFor(() =>
+        expect(
+          (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls.filter(
+            (c) => !String(c[0]).includes(encodeURIComponent('/other')),
+          ).length,
+        ).toBe(2),
+      );
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 0));
+      });
+      expect(screen.queryByLabelText('File name')).toBeNull();
+      otherOk = true;
+      await landOther();
+      expect(screen.queryByLabelText('File name')).toBeNull();
+    });
+  });
+
   it('returns focus to the New file button when a create is cancelled', async () => {
     setup();
     await screen.findByText('a.md');

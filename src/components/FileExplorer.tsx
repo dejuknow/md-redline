@@ -321,10 +321,16 @@ export function FileExplorer({
   const [field, setField] = useState<NameField | null>(null);
   const [dupFlashPath, setDupFlashPath] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
-  const pendingCreateDirRef = useRef<string | null>(null);
-  // A rename or flash request waits for the first listing that lands after it
-  // (`after` is the one on screen when it arrived), then is served if that
-  // listing has the file and dropped either way.
+  // A create, rename or flash request waits for the first listing that lands
+  // after it (`after` is the one on screen when it arrived), then is served if
+  // that listing is its folder or has its file, and dropped either way. A
+  // create is also dropped when a listing fails (`failsAfter`).
+  const pendingCreateDirRef = useRef<{
+    dir: string;
+    after: BrowseResult | null;
+    failsAfter: number;
+  } | null>(null);
+  const failedListingsRef = useRef(0);
   const pendingRenamePathRef = useRef<{ path: string; after: BrowseResult | null } | null>(null);
   const pendingFlashPathRef = useRef<{ path: string; after: BrowseResult | null } | null>(null);
   const newFileButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -390,6 +396,7 @@ export function FileExplorer({
       rememberRef.current?.({ dir: result.dir, ...placed });
     } catch (err) {
       if (controller.signal.aborted) return;
+      failedListingsRef.current++;
       if (onFail) {
         onFail();
         return;
@@ -506,9 +513,17 @@ export function FileExplorer({
   useEffect(() => {
     if (!createRequest || createRequest.nonce === lastCreateNonceRef.current) return;
     lastCreateNonceRef.current = createRequest.nonce;
-    pendingCreateDirRef.current = createRequest.dir;
-    if (dataRef.current?.dir !== createRequest.dir) browse(createRequest.dir);
-    else openCreateField(createRequest.dir);
+    pendingCreateDirRef.current = null;
+    if (dataRef.current?.dir === createRequest.dir) {
+      openCreateField(createRequest.dir);
+      return;
+    }
+    pendingCreateDirRef.current = {
+      dir: createRequest.dir,
+      after: dataRef.current,
+      failsAfter: failedListingsRef.current,
+    };
+    browse(createRequest.dir);
   }, [createRequest, browse]);
   useEffect(() => {
     if (!renameRequest || renameRequest.nonce === lastRenameNonceRef.current) return;
@@ -539,12 +554,14 @@ export function FileExplorer({
   }, [listingNonce, browse]);
   // Applies whatever request is waiting once the listing on screen has its target.
   useEffect(() => {
-    if (!data) return;
     const create = pendingCreateDirRef.current;
-    if (create !== null && create === data.dir) {
+    if (create !== null && failedListingsRef.current !== create.failsAfter) {
       pendingCreateDirRef.current = null;
-      openCreateField(create);
+    } else if (create !== null && data && create.after !== data) {
+      pendingCreateDirRef.current = null;
+      if (create.dir === data.dir) openCreateField(create.dir);
     }
+    if (!data) return;
     const rename = pendingRenamePathRef.current;
     if (rename !== null && rename.after !== data) {
       pendingRenamePathRef.current = null;
@@ -558,7 +575,7 @@ export function FileExplorer({
       if (data.files.some((f) => f.path === flash.path)) setDupFlashPath(flash.path);
     }
     focusPendingRow();
-  }, [data, flashRequest, renameRequest, createRequest]);
+  }, [data, error, flashRequest, renameRequest, createRequest]);
   useEffect(() => {
     if (!dupFlashPath) return;
     const timer = window.setTimeout(() => setDupFlashPath(null), 1600);

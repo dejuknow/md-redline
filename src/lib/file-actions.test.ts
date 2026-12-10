@@ -1,12 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createFileAt,
+  destinationTabOpen,
   duplicateFileAt,
   nameStemRange,
+  namesIgnoreCase,
   nextUntitledName,
   normalizeNewName,
   renameFileAt,
+  renameShownByListing,
   trashFileAt,
+  trashShownByListing,
 } from './file-actions';
 
 function reply(status: number, body: unknown): Response {
@@ -206,5 +210,81 @@ describe('file action requests', () => {
       code: 'EXISTS',
       error: 'A file named b.md already exists.',
     });
+  });
+});
+
+describe('namesIgnoreCase', () => {
+  it('ignores case on macOS and Windows, and while the platform is unknown', () => {
+    expect(namesIgnoreCase('darwin')).toBe(true);
+    expect(namesIgnoreCase('win32')).toBe(true);
+    expect(namesIgnoreCase(null)).toBe(true);
+  });
+
+  it('compares exactly elsewhere', () => {
+    expect(namesIgnoreCase('linux')).toBe(false);
+    expect(namesIgnoreCase('freebsd')).toBe(false);
+  });
+});
+
+describe('destinationTabOpen', () => {
+  const tabs = ['/d/a.md', '/d/Notes.md', '/e/b.md'];
+
+  it('finds a tab on the new name in the same folder', () => {
+    expect(destinationTabOpen(tabs, '/d/a.md', 'Notes.md', false)).toBe(true);
+    expect(destinationTabOpen(tabs, '/d/a.md', 'b.md', true)).toBe(false);
+  });
+
+  it('matches another spelling only where names ignore case', () => {
+    expect(destinationTabOpen(tabs, '/d/a.md', 'notes.md', true)).toBe(true);
+    expect(destinationTabOpen(tabs, '/d/a.md', 'notes.md', false)).toBe(false);
+    expect(destinationTabOpen(['/D/x.md'], '/d/a.md', 'x.md', true)).toBe(true);
+    expect(destinationTabOpen(['/D/x.md'], '/d/a.md', 'x.md', false)).toBe(false);
+  });
+
+  it("ignores the file's own tab on a rename that only changes case", () => {
+    expect(destinationTabOpen(tabs, '/d/Notes.md', 'NOTES.md', true)).toBe(false);
+    expect(destinationTabOpen(tabs, '/d/Notes.md', 'NOTES.md', false)).toBe(false);
+  });
+});
+
+describe('listing checks after an unclear answer', () => {
+  function listing(files: { name: string; path: string }[]) {
+    return vi.fn().mockResolvedValue(reply(200, { dir: '/d', files }));
+  }
+
+  it('reads a rename as done when the new name is listed and the old one is gone', async () => {
+    const fetchMock = listing([{ name: 'b.md', path: '/d/b.md' }]);
+    vi.stubGlobal('fetch', fetchMock);
+    expect(await renameShownByListing('/d/a.md', 'b.md')).toEqual({ ok: true, path: '/d/b.md' });
+    expect(fetchMock.mock.calls[0][0]).toBe(`/api/browse?dir=${encodeURIComponent('/d')}`);
+  });
+
+  it('reads a rename as not done when both names are listed, or the listing fails', async () => {
+    vi.stubGlobal(
+      'fetch',
+      listing([
+        { name: 'a.md', path: '/d/a.md' },
+        { name: 'b.md', path: '/d/b.md' },
+      ]),
+    );
+    expect(await renameShownByListing('/d/a.md', 'b.md')).toBeNull();
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(reply(500, { error: 'x' })));
+    expect(await renameShownByListing('/d/a.md', 'b.md')).toBeNull();
+  });
+
+  it('reads a trash as done only when the folder lists without the file', async () => {
+    vi.stubGlobal('fetch', listing([{ name: 'b.md', path: '/d/b.md' }]));
+    expect(await trashShownByListing('/d/a.md')).toBe(true);
+    vi.stubGlobal('fetch', listing([{ name: 'a.md', path: '/d/a.md' }]));
+    expect(await trashShownByListing('/d/a.md')).toBe(false);
+  });
+
+  it('reads a trash as not done when the listing cannot be read', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(reply(500, { error: 'x' })));
+    expect(await trashShownByListing('/d/a.md')).toBe(false);
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
+    expect(await trashShownByListing('/d/a.md')).toBe(false);
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('nope', { status: 200 })));
+    expect(await trashShownByListing('/d/a.md')).toBe(false);
   });
 });

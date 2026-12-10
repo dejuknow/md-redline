@@ -148,10 +148,14 @@ import {
 } from './hooks/useScrollMemory';
 import {
   createFileAt,
+  destinationTabOpen,
   duplicateFileAt,
+  namesIgnoreCase,
   normalizeNewName,
   renameFileAt,
+  renameShownByListing,
   trashFileAt,
+  trashShownByListing,
   type FileActionResult,
 } from './lib/file-actions';
 import { useNavHistory } from './hooks/useNavHistory';
@@ -241,30 +245,6 @@ const PAGE_IS_LOCAL = isLocalPage();
 /** A file's name, for the file actions' messages. */
 function fileLabel(path: string): string {
   return getPathBasename(path) || path;
-}
-
-/**
- * A rename whose answer is unclear (no answer, or one with no code: a proxy
- * error, an unreadable body, the server's generic 500): whether it happened,
- * read from the folder. The new name there and the old one gone means it
- * did; null when the listing says it did not, or cannot be read.
- */
-async function renameShownByListing(
-  path: string,
-  newName: string,
-): Promise<FileActionResult | null> {
-  try {
-    const res = await fetch(`/api/browse?dir=${encodeURIComponent(getParentDir(path))}`);
-    if (!res.ok) return null;
-    const data = await readJsonResponse<{ files?: { name: string; path: string }[] }>(res);
-    const files = data?.files ?? [];
-    const moved = files.find((f) => f.name === newName);
-    const oldName = fileLabel(path);
-    if (moved && !files.some((f) => f.name === oldName)) return { ok: true, path: moved.path };
-  } catch {
-    /* unreadable: the rename stays reported as failed */
-  }
-  return null;
 }
 
 /** How long a notification click waits for its thread to load (#244). */
@@ -1271,6 +1251,8 @@ export default function App() {
   // Whether the host can move a file to the Trash (not on Windows yet). Off
   // until the server says so, so Move to Trash never shows where it would fail.
   const [canTrash, setCanTrash] = useState(false);
+  // The host's platform, for whether its file names ignore case; null until read.
+  const hostPlatformRef = useRef<string | null>(null);
   useEffect(() => {
     const controller = new AbortController();
     fetch('/api/platform', { signal: controller.signal })
@@ -1281,6 +1263,7 @@ export default function App() {
       .then((data) => {
         setCanTrash(data?.canTrash === true);
         const platform = data?.platform;
+        if (typeof platform === 'string') hostPlatformRef.current = platform;
         if (platform === 'darwin') setRevealLabel('Show in Finder');
         else if (platform === 'win32') setRevealLabel('Show in File Explorer');
         else setRevealLabel('Show in File Manager');
@@ -5670,13 +5653,14 @@ export default function App() {
    * `to` as another file. The tab and its sync record move first, then the
    * writes held during the rename go out under the new name.
    *
-   * Says whether the tab moved ('moved') or closed ('closed': a tab with
-   * unsaved edits was opened on the new name meanwhile). Any other refusal
-   * from renameTab (a read of `from` still out) is thrown before anything has
+   * Says whether the tab moved ('moved'), or, when a tab with unsaved edits
+   * was opened on the new name meanwhile, stayed behind: 'kept' when it holds
+   * unsaved edits of its own, 'closed' otherwise. Any other refusal from
+   * renameTab (a read of `from` still out) is thrown before anything has
    * changed, holds included, so the caller can wait and call again.
    */
   const migrateFilePath = useCallback(
-    (from: string, to: string): 'moved' | 'closed' => {
+    (from: string, to: string): 'moved' | 'closed' | 'kept' => {
       if (from === to) return 'moved';
       const wasActive = activeFilePathRef.current === from;
       let tabMoved = true;
@@ -5686,21 +5670,26 @@ export default function App() {
         if (!(err instanceof DestinationTabDirtyError)) throw err;
         tabMoved = false;
       }
+      // Two buffers must not merge, so the renamed file's tab cannot follow.
+      // With unsaved edits (each keystroke reaches FileSync at once, debounce
+      // or not) it stays open on the old name, where its released writes
+      // meet the missing file and show the deleted-file notice with the
+      // edits kept. Without, it closes.
+      const keepTab =
+        !tabMoved && fileSync.hasUnsavedUserEdits(getTabSnapshot(from)?.filePath ?? from);
       let fileReleased = false;
       let draftsReleased = false;
       try {
-        if (!tabMoved) {
-          // Two buffers must not merge: the renamed file's tab closes instead.
-          closeTabDirect(from, { forget: true });
-        }
+        if (!tabMoved && !keepTab) closeTabDirect(from, { forget: true });
         // The place being left is saved under the new name when the tab
-        // moved, and nowhere when it closed.
-        if (wasActive) leftPathMovedRef.current.set(from, tabMoved ? to : null);
+        // moved, and nowhere when it closed. A kept tab is not left.
+        if (wasActive && !keepTab) leftPathMovedRef.current.set(from, tabMoved ? to : null);
         fileReleased = true;
-        releaseFile(to);
-        // Typing for the closed tab must not reach the other tab on `to`.
+        releaseFile(keepTab ? from : to);
+        // Typing for the closed tab must not reach the other tab on `to`; a
+        // kept tab keeps its own under the old name.
         if (tabMoved) moveEditPath(from, to);
-        else forgetEditPath(from);
+        else if (!keepTab) forgetEditPath(from);
         migrateUnreadPath(from, to);
         // Link jumps, as onPathResolved moves them.
         const jump = pendingLinkJumpRef.current;
@@ -5721,7 +5710,7 @@ export default function App() {
         restoreReference(getReference(from), to);
         restoreReference(null, from);
         moveBaselinePath(from, to);
-        return tabMoved ? 'moved' : 'closed';
+        return tabMoved ? 'moved' : keepTab ? 'kept' : 'closed';
       } finally {
         // Whatever threw, neither the file's writes nor its drafts' writes are
         // left held (the hold may still sit on `from` if the tab never moved).
@@ -5734,6 +5723,8 @@ export default function App() {
     },
     [
       renameTab,
+      fileSync,
+      getTabSnapshot,
       closeTabDirect,
       releaseFile,
       moveEditPath,
@@ -5798,6 +5789,19 @@ export default function App() {
   );
 
   /**
+   * A rename or trash of `path` ended without moving it. The watcher's frames
+   * for it were dropped while the request was out (pendingFileActionsRef), so
+   * an open tab reads the file again, as a watcher reconnect would.
+   */
+  const resyncAfterFileAction = useCallback(
+    (path: string) => {
+      if (!getTabSnapshot(path)) return;
+      readIntoSync(path).catch(() => {});
+    },
+    [getTabSnapshot, readIntoSync],
+  );
+
+  /**
    * Rename `path` to `name` in its folder (the explorer's name field). The
    * order matters: the file's edits are sent first, and only then are its
    * writes and its drafts' writes held, so nothing names the old path while
@@ -5813,18 +5817,19 @@ export default function App() {
         return { ok: false, error: `${label} is being renamed or moved to the Trash.` };
       }
       // A tab open on the new name could hold edits to a file deleted outside
-      // the app; renaming onto it would merge two buffers.
+      // the app; renaming onto it would merge two buffers. Compared the way the
+      // host's volumes compare names.
       const newName = normalizeNewName(name);
-      if (newName !== null) {
-        const dir = getParentDir(path).toLowerCase();
-        const lowerName = newName.toLowerCase();
-        const open = tabsRef.current.some(
-          (t) =>
-            t.filePath !== path &&
-            getParentDir(t.filePath).toLowerCase() === dir &&
-            fileLabel(t.filePath).toLowerCase() === lowerName,
-        );
-        if (open) return { ok: false, error: `Close ${newName} first.` };
+      if (
+        newName !== null &&
+        destinationTabOpen(
+          tabsRef.current.map((t) => t.filePath),
+          path,
+          newName,
+          namesIgnoreCase(hostPlatformRef.current),
+        )
+      ) {
+        return { ok: false, error: `Close ${newName} first.` };
       }
       const unsaved: FileActionResult = {
         ok: false,
@@ -5832,6 +5837,7 @@ export default function App() {
       };
       pendingFileActionsRef.current.add(path);
       let held = false;
+      let moved = false;
       try {
         flushEditsRef.current?.();
         if (!(await flushSaves(path)).ok) return unsaved;
@@ -5854,6 +5860,7 @@ export default function App() {
           result = (await renameShownByListing(path, newName)) ?? result;
         }
         if (result.ok && result.path !== path) {
+          moved = true;
           const to = result.path;
           const newLabel = fileLabel(to);
           // A held file sends nothing, so only a read of the old path (a
@@ -5861,7 +5868,7 @@ export default function App() {
           // cannot move while it is. Wait for it, and once more if another
           // started meanwhile.
           const syncKey = getTabSnapshot(path)?.filePath ?? path;
-          let outcome: 'moved' | 'closed' | null = null;
+          let outcome: 'moved' | 'closed' | 'kept' | null = null;
           for (let attempt = 0; attempt < 2 && outcome === null; attempt++) {
             await fileSync.whenIdle(syncKey);
             try {
@@ -5878,6 +5885,11 @@ export default function App() {
             showToast(
               `Renamed to ${newLabel}. Its tab could not follow and still shows the old name.`,
               'error',
+            );
+          } else if (outcome === 'kept') {
+            showToast(
+              `Renamed to ${newLabel}. This tab kept your unsaved edits under the old name.`,
+              'info',
             );
           } else if (draftsStayed) {
             showToast(
@@ -5897,10 +5909,12 @@ export default function App() {
           draftStore.release(path);
         }
         pendingFileActionsRef.current.delete(path);
+        if (!moved) resyncAfterFileAction(path);
       }
     },
     [
       inReviewMessage,
+      resyncAfterFileAction,
       flushSaves,
       holdFile,
       releaseFile,
@@ -5967,6 +5981,13 @@ export default function App() {
   /** Duplicate: the explorer shows the copy's row and flashes it; nothing opens. */
   const requestDuplicate = useCallback(
     async (path: string) => {
+      // The copy is made from the file on disk, so the reader's text goes
+      // there first. The source stays put, so nothing is held.
+      flushEditsRef.current?.();
+      if (!(await flushSaves(path)).ok) {
+        showToast(`Save or resolve the changes to ${fileLabel(path)} first.`, 'error');
+        return;
+      }
       const result = await duplicateFileAt(path);
       if (!result.ok) {
         showToast(result.error, 'error');
@@ -5980,7 +6001,7 @@ export default function App() {
       revealDirInExplorer(dir, result.path);
       setExplorerFlashRequest({ path: result.path, nonce: ++explorerRequestNonceRef.current });
     },
-    [showToast, revealDirInExplorer],
+    [flushSaves, showToast, revealDirInExplorer],
   );
 
   // The Move to Trash confirm, for the file it asks about. Its writes and
@@ -6033,28 +6054,43 @@ export default function App() {
     draftStore.release(asked.path);
   }, [trashConfirm, releaseFile, draftStore]);
 
+  // The path joins pendingFileActionsRef only once confirmed: while the
+  // dialog is up its watcher frames still reach the tab, so a cancel has
+  // nothing to replay.
   const confirmTrash = useCallback(async () => {
     const asked = trashConfirm;
     if (!asked) return;
     setTrashConfirm(null);
     const { path } = asked;
     pendingFileActionsRef.current.add(path);
+    let trashed = false;
     try {
       const result = await trashFileAt(path);
-      if (result.ok) {
+      // An unclear answer: the folder says whether the file went.
+      trashed = result.ok || (result.uncertain === true && (await trashShownByListing(path)));
+      if (trashed) {
         forgetFilePath(path);
         refreshExplorerListing();
         showToast(`Moved ${fileLabel(path)} to the Trash`, 'success');
       } else {
         releaseFile(path);
         draftStore.release(path);
-        showToast(result.error, 'error');
+        if (!result.ok) showToast(result.error, 'error');
       }
     } finally {
       pendingFileActionsRef.current.delete(path);
       trashingPathRef.current = null;
+      if (!trashed) resyncAfterFileAction(path);
     }
-  }, [trashConfirm, forgetFilePath, refreshExplorerListing, showToast, releaseFile, draftStore]);
+  }, [
+    trashConfirm,
+    forgetFilePath,
+    refreshExplorerListing,
+    showToast,
+    releaseFile,
+    draftStore,
+    resyncAfterFileAction,
+  ]);
 
   // What the explorer and the menus are handed: nothing while the setting is off.
   const explorerFileActions = useMemo<ExplorerFileActions | undefined>(

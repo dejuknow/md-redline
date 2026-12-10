@@ -102,14 +102,20 @@ export function useRecentFiles() {
     [commit],
   );
 
-  /** A file was renamed: same place in the list, new path and name. */
+  /**
+   * A file was renamed: same place in the list, new path and name. An older
+   * entry already under the new path (a file there once, since gone) is
+   * dropped, so the path is listed once.
+   */
   const renameRecentFile = useCallback(
     (from: string, to: string) =>
       commit((prev) =>
-        prev.some((f) => f.path === from)
-          ? prev.map((f) =>
-              f.path === from ? { ...f, path: to, name: getPathBasename(to) || to } : f,
-            )
+        from !== to && prev.some((f) => f.path === from)
+          ? prev
+              .filter((f) => f.path !== to)
+              .map((f) =>
+                f.path === from ? { ...f, path: to, name: getPathBasename(to) || to } : f,
+              )
           : prev,
       ),
     [commit],
