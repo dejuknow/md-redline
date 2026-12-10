@@ -398,9 +398,12 @@ export class FileSync {
         mtime: result.mtime,
       };
       // The base moves to this write unless a newer version already came in.
+      // A recreate's base is the deletion it was chosen over, stamped like
+      // any version: a write that landed before that deletion (its answer
+      // late) does not take its place, or the recreate would never go.
       const fresh = this.take(r, v);
       if (fresh) r.latest = v;
-      if (fresh || !r.base || r.base.recreate || this.after(v, r.base)) r.base = v;
+      if (fresh || !r.base || this.after(v, r.base)) r.base = v;
       r.goneSeen = null;
       // The newest version settles first: a version held from before this
       // write landed is no longer the disk's, so it is dropped before the
@@ -463,7 +466,13 @@ export class FileSync {
     this.notify(path);
     // More to write (typing during the flight, a derived edit): send it,
     // unless that write failed, which waits for the next edit.
-    if (!r.failed && !r.held && r.base && r.local !== r.base.content && !r.timer) {
+    if (
+      !r.failed &&
+      !r.held &&
+      r.base &&
+      (r.local !== r.base.content || r.base.recreate) &&
+      !r.timer
+    ) {
       void this.pump(path, r);
       return;
     }
@@ -640,8 +649,9 @@ export class FileSync {
     // Still gone, which is what a write recreating the file (Keep my edits or
     // Restore file over a deletion) is built on: nothing new. A write still
     // out from before that choice is refused this way, and the recreate goes
-    // once it answers.
-    if (isGone(v) && r.base?.recreate) return 'ignore';
+    // once it answers. Not while a version is held: a file created meanwhile
+    // and deleted again is news, the deletion then held in its place.
+    if (isGone(v) && r.base?.recreate && !r.held) return 'ignore';
     if (isGone(v)) {
       if (userDirty || r.held) {
         r.held = v;

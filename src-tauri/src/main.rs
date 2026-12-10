@@ -916,12 +916,14 @@ fn reopen_closed_tab(app: &AppHandle) {
 }
 
 /// Set once the first exit request has been held back to let the page save its
-/// comment drafts and documents; a second request exits at once.
+/// comment drafts and documents, and kept once the quit decides to exit, so
+/// that exit's own ExitRequested goes through.
 static EXIT_HELD: AtomicBool = AtomicBool::new(false);
-/// True while the page asks the reader whether to quit with edits that are
-/// not on disk (Keep editing / Quit anyway). Another quit meanwhile brings the
-/// window forward instead of exiting past the question.
-static QUIT_ASKING: AtomicBool = AtomicBool::new(false);
+/// True from a quit's first hold until it decides: the wait for the page's
+/// writes, then the question about edits not on disk (Keep editing / Quit
+/// anyway). Another quit meanwhile only brings the window forward, and an exit
+/// request is held off: a double Cmd+Q must not exit past the question.
+static QUITTING: AtomicBool = AtomicBool::new(false);
 /// Numbers each quit's question, so the page answers a repeated ask within
 /// one quit with the answer already given rather than asking again.
 static QUIT_CYCLE: AtomicU64 = AtomicU64::new(0);
@@ -933,12 +935,13 @@ const QUIT_PAGE_SILENT_LIMIT: std::time::Duration = std::time::Duration::from_se
 const DRAFT_FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(1500);
 const DRAFT_FLUSH_POLL: std::time::Duration = std::time::Duration::from_millis(50);
 
-/// The app menu's Quit (Cmd+Q): the first one saves the page's drafts before
-/// exiting, a second one while that runs exits at once. The exit it ends with
-/// comes back as ExitRequested, which EXIT_HELD lets through.
+/// The app menu's Quit (Cmd+Q): the first one saves the page's drafts and
+/// documents and asks about edits not on disk before exiting; another while
+/// that runs brings the window forward. The exit it ends with comes back as
+/// ExitRequested, which EXIT_HELD lets through.
 #[cfg(target_os = "macos")]
 fn request_quit(app: &AppHandle) {
-    if QUIT_ASKING.load(Ordering::SeqCst) {
+    if QUITTING.load(Ordering::SeqCst) {
         show_main_window(app);
         return;
     }
@@ -975,6 +978,7 @@ fn flush_drafts_then_exit(app: &AppHandle) {
         app.exit(0);
         return;
     };
+    QUITTING.store(true, Ordering::SeqCst);
     let _ = win.eval(
         "window.__mdrFlushDrafts && window.__mdrFlushDrafts(); \
          window.__mdrFlushDocs && window.__mdrFlushDocs(); true",
@@ -982,6 +986,10 @@ fn flush_drafts_then_exit(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
         let deadline = std::time::Instant::now() + DRAFT_FLUSH_TIMEOUT;
+        // Whether the page has answered at all during this quit: one that
+        // has, then goes silent, is busy (its edits may still be saved), not
+        // gone.
+        let mut page_answered = false;
         loop {
             std::thread::sleep(DRAFT_FLUSH_POLL);
             let (tx, rx) = std::sync::mpsc::channel::<String>();
@@ -992,23 +1000,22 @@ fn flush_drafts_then_exit(app: &AppHandle) {
                     let _ = tx.send(result);
                 },
             );
-            let pending = drafts_still_pending(asked, rx.recv_timeout(DRAFT_FLUSH_POLL * 4));
+            let reply = rx.recv_timeout(DRAFT_FLUSH_POLL * 4);
+            page_answered |= asked.is_ok() && reply.is_ok();
+            let pending = drafts_still_pending(asked, reply);
             if !pending || std::time::Instant::now() >= deadline {
                 break;
             }
         }
-        // From the first ask on, another quit must not exit past the
-        // question, even before the page's reply says it is on screen.
-        QUIT_ASKING.store(true, Ordering::SeqCst);
-        if ask_before_quitting(&app, &win) {
-            // Cleared first: ExitRequested holds an exit off while asking.
-            QUIT_ASKING.store(false, Ordering::SeqCst);
+        if ask_before_quitting(&app, &win, page_answered) {
+            // Cleared first: ExitRequested holds an exit off while quitting.
+            QUITTING.store(false, Ordering::SeqCst);
             app.exit(0);
         } else {
             // Keep editing: the next quit starts over, with its own wait.
             // EXIT_HELD first, so no quit in between finds it still set.
             EXIT_HELD.store(false, Ordering::SeqCst);
-            QUIT_ASKING.store(false, Ordering::SeqCst);
+            QUITTING.store(false, Ordering::SeqCst);
         }
     });
 }
@@ -1063,14 +1070,24 @@ fn ask_page(win: &WebviewWindow, script: &str, unknown: QuitAnswer) -> QuitAnswe
     quit_answer(asked, rx.recv_timeout(QUIT_ANSWER_POLL * 4), unknown)
 }
 
+/// What a quit does when the page stops answering for QUIT_PAGE_SILENT_LIMIT.
+/// A page that answered earlier in this quit is busy, not gone: its edits may
+/// still be saved, so the app stays open and the next quit asks again. A page
+/// that never answered at all is hung, and the quit goes through, as it did
+/// before the question existed (Force Quit would be the only way out).
+fn quit_when_silent(page_answered: bool) -> bool {
+    !page_answered
+}
+
 /// After the writes have had their wait: when a file's text is still not on
 /// disk (a version held beside the reader's edits, a failed write, or a write
 /// still out), the page asks the reader (Keep editing / Quit anyway) and this
-/// waits for the answer. True to quit. A page that stops answering for
-/// QUIT_PAGE_SILENT_LIMIT does not keep the app open: it quits.
-fn ask_before_quitting(app: &AppHandle, win: &WebviewWindow) -> bool {
+/// waits for the answer. True to quit. `page_answered` says whether the page
+/// replied during the wait (see quit_when_silent).
+fn ask_before_quitting(app: &AppHandle, win: &WebviewWindow, mut page_answered: bool) -> bool {
     // A page busy right after its flush may not answer at once; asking again
-    // is safe, since the page opens one question however often it is asked.
+    // is safe, since the page opens one question per quit however often it is
+    // asked, and gives the answer already given within that quit.
     let cycle = QUIT_CYCLE.fetch_add(1, Ordering::SeqCst) + 1;
     let confirm = format!("window.__mdrConfirmQuit ? window.__mdrConfirmQuit({cycle}) : 'quit'");
     let started = std::time::Instant::now();
@@ -1082,8 +1099,9 @@ fn ask_before_quitting(app: &AppHandle, win: &WebviewWindow) -> bool {
         std::thread::sleep(QUIT_ANSWER_POLL);
     };
     if answer == QuitAnswer::NoReply {
-        return true;
+        return quit_when_silent(page_answered);
     }
+    page_answered = true;
     if answer == QuitAnswer::Asking {
         show_main_window(app);
     }
@@ -1096,7 +1114,7 @@ fn ask_before_quitting(app: &AppHandle, win: &WebviewWindow) -> bool {
             QuitAnswer::NoReply => {
                 let since = *silent_since.get_or_insert_with(std::time::Instant::now);
                 if since.elapsed() >= QUIT_PAGE_SILENT_LIMIT {
-                    return true;
+                    return quit_when_silent(page_answered);
                 }
             }
         }
@@ -3072,6 +3090,14 @@ mod tests {
     }
 
     #[test]
+    fn a_silent_page_keeps_the_app_open_only_if_it_answered_before() {
+        // Busy, with edits that may still be saved: stay.
+        assert!(!quit_when_silent(true));
+        // Never answered at all: hung, so the quit goes through.
+        assert!(quit_when_silent(false));
+    }
+
+    #[test]
     fn target_from_url_parses_deep_links() {
         let url = Url::parse("mdr://open?file=%2Ftmp%2Fdoc.md").unwrap();
         match target_from_url(&url) {
@@ -3745,9 +3771,9 @@ fn main() {
         .expect("failed to build mdr shell")
         .run(|app, event| match event {
             RunEvent::ExitRequested { api, .. } => {
-                // The reader is being asked about unsaved edits: that answer
-                // decides, not another exit request.
-                if QUIT_ASKING.load(Ordering::SeqCst) {
+                // A quit is waiting on the page or asking the reader about
+                // unsaved edits: that decides, not another exit request.
+                if QUITTING.load(Ordering::SeqCst) {
                     api.prevent_exit();
                 } else if !EXIT_HELD.swap(true, Ordering::SeqCst) {
                     api.prevent_exit();

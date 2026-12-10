@@ -393,6 +393,53 @@ describe('FileSync reader choices', () => {
     expect(calls[1]).toMatchObject({ content: 'A stamped', expectedRev: null });
   });
 
+  it('a late answer to a write that landed before the deletion does not undo Restore file', async () => {
+    const { sync, calls } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'A stamped', { user: false });
+    await tick();
+    // That write lands on disk now, but its answer is slow.
+    const landedSeq = ++seq;
+    sync.observe(P, { gone: true, seq: ++seq, boot: BOOT });
+    expect(sync.keepMine(P, 'gone')).toBe(true);
+    await calls[0].answer({ ok: true, rev: 'rev:A stamped', seq: landedSeq, boot: BOOT });
+    await tick();
+    // The recreate still goes, and the tab reads as unsaved until it lands.
+    expect(calls[1]).toMatchObject({ content: 'A stamped', expectedRev: null });
+    expect(sync.unsavedPaths()).toEqual([P]);
+    await calls[1].land();
+    expect(sync.unsavedPaths()).toEqual([]);
+  });
+
+  it('Keep my edits recreates an emptied file once an earlier write is refused', async () => {
+    const { sync, calls } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, '', { user: true });
+    await tick();
+    expect(calls).toHaveLength(1);
+    sync.observe(P, { gone: true, seq: ++seq, boot: BOOT });
+    expect(sync.keepMine(P, 'gone')).toBe(true);
+    await calls[0].answer({ ok: false, conflict: { gone: true, seq: ++seq, boot: BOOT } });
+    await tick();
+    expect(calls[1]).toMatchObject({ content: '', expectedRev: null });
+  });
+
+  it('a file created over a recreate, then deleted, is held as the deletion', async () => {
+    const { sync, calls } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'mine', { user: true, delay: 300 });
+    sync.observe(P, { gone: true, seq: ++seq, boot: BOOT });
+    expect(sync.keepMine(P, 'gone')).toBe(true);
+    await tick();
+    expect(calls[0]).toMatchObject({ content: 'mine', expectedRev: null });
+    // Someone else created the file first: the recreate is refused and held.
+    await calls[0].answer({ ok: false, conflict: v('B') });
+    expect(sync.heldOf(P)).toMatchObject({ content: 'B' });
+    // Then deleted it: the notice is about the deletion, not the gone B.
+    sync.observe(P, { gone: true, seq: ++seq, boot: BOOT });
+    expect(heldKey(sync.heldOf(P)!)).toBe('gone');
+  });
+
   it('Use the file on disk installs a fresh read and drops the typing it was shown', async () => {
     const { sync, installs } = setup();
     sync.load(P, v('A'));

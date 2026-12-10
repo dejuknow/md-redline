@@ -2151,11 +2151,13 @@ page's reply is late; asked again within the same quit, the page returns the
 answer already given rather than opening the question twice. The shell brings the window
 forward and polls `window.__mdrQuitAnswer` every 100 ms (`ask_before_quitting`
 in `src-tauri/src/main.rs`): `'quit'` exits, `'stay'` keeps the app open and
-the next Cmd+Q starts over with its own wait. A page that stops answering for
-3 seconds, or is gone, does not keep the app open. A second Cmd+Q during the
-wait exits at once; from the first ask on (before the page's reply too) it
-only brings the window forward (`QUIT_ASKING`), and an exit request meanwhile
-is held off. In the browser,
+the next Cmd+Q starts over with its own wait. A page that is gone does not
+keep the app open; one that stops answering for 3 seconds keeps it open if it
+answered earlier in that quit (busy, its edits may still be saved;
+`quit_when_silent`), and lets it quit if it never answered (hung). A second
+Cmd+Q while a quit waits or asks only brings the window forward, and an exit
+request meanwhile is held off (`QUITTING`, set from the quit's first hold), so
+a double Cmd+Q never exits past the question. In the browser,
 leaving or reloading the page asks first (`beforeunload`) while any file's
 text is not known to be on disk (`FileSync.unsavedPaths`: due, out, held or
 failed); the desktop app shows no browser prompt and asks through the quit's
@@ -4556,8 +4558,12 @@ typing into it then holds the deletion and the notice becomes the editing
 one. Restore file is Keep my edits over the noted deletion (`keepMine` with
 `'gone'`): it writes the tab's text back as a new file. While the base is
 such a recreate, a sighting that the file is still gone is nothing new
-(`decide` ignores it), so a write still out from before the choice is refused
-quietly and the recreate goes once it answers. Discard and close and
+(`decide` ignores it, unless a version is held: a file created meanwhile and
+deleted again is held as the deletion), so a write still out from before the
+choice is refused quietly and the recreate goes once it answers. A write that
+landed before the deletion, answering late, does not take the recreate's
+place as the base (the recreate's base carries the deletion's stamp), and an
+emptied file is recreated too. Discard and close and
 Close tab close the tab without the unsaved-changes dialog (the button is the
 confirmation), and only while the file is still gone: one that came back
 meanwhile shows its own notice. A file that comes back is taken in as usual
