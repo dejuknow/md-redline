@@ -4952,8 +4952,13 @@ New file opens the new file in a new active tab with edit mode on.
 it (`<name> is in a review. End the review first.`, which the server also
 enforces). Edits flush first: rename refuses when they cannot be saved
 (`Save or resolve the changes to <name> first.`), trash goes on with ` Unsaved
-changes will be lost.` in its confirm. A tab already open on the destination name
-refuses a rename (`Close <name> first.`). `FileSync.hold(path)` and the draft
+changes will be lost.` in its confirm. Duplicate flushes too and refuses the same
+way, since the copy is made from the file on disk; it holds nothing, as the
+source stays put. A tab already open on the destination name refuses a rename
+(`Close <name> first.`), comparing names case-insensitively only where the host's
+default volumes ignore case (`/api/platform` says `darwin` or `win32`, or has not
+answered yet) and exactly elsewhere; the file's own tab never counts, so a
+case-only rename goes through. `FileSync.hold(path)` and the draft
 store's `hold`/`settle` fence the file from the flush until the answer, so a
 keystroke, comment, reply or draft save made while the request is out is kept and
 goes to the new name afterwards, and a save to the old name can never recreate it
@@ -4973,14 +4978,24 @@ drafts, recent files (same position), Back and Forward history, reading and
 scroll positions, the diff reference, and, on the server, the stored comment
 drafts (`moveDrafts`) and the agent baseline (`BaselineStore.move`). The old
 path's watcher frames are ignored while the request is out, so the tab never
-flashes "file gone". When the answer is unclear (no answer, or a failure with no
+flashes "file gone". A rename or trash that ends without moving the file (it
+failed, was refused after the flush, or an unclear answer was read as not done)
+has its open tab read the file again (`resyncAfterFileAction`, the read a watcher
+reconnect does), since frames dropped meanwhile are never sent again. The trash
+confirm is not part of that window: the path joins `pendingFileActionsRef` only
+once confirmed, so a cancel has nothing to replay. When the answer is unclear (no answer, or a failure with no
 `code`: a proxy's 502 or 504, an unreadable body, the generic 500), the client
 result is `uncertain` and `performRename` lists the folder: the new name present
 and the old gone means the rename happened. A success holds the tab until any
 read of the old path (a reload, "Use the file on disk") is back
 (`FileSync.whenIdle`), since `renameTab` refuses while one is out; a
 `DestinationTabDirtyError` (a tab with unsaved edits opened on the new name
-meanwhile) closes the renamed tab with `Renamed to <name>.`, and any other
+meanwhile) leaves the renamed tab behind while every other store still moves:
+with unsaved edits of its own (typed while the request was out) it stays open on
+the old name, its writes are released and meet the missing file, and it shows
+the deleted-file notice with the edits kept (`Renamed to <name>. This tab kept
+your unsaved edits under the old name.`); with none it closes (`Renamed to
+<name>.`). Any other
 refusal is tried once more after the path is idle, then leaves the tab open on
 the old name with an error toast (`Renamed to <name>. Its tab could not follow
 and still shows the old name.`), never closing it. A `'drafts'` warning on a
@@ -4993,9 +5008,12 @@ diff starts over, or a stale entry is left for a path that is gone).
 Forward (`forgetPath`, so history skips it), reading positions, the diff
 reference, `FileSync`, unread replies and both kinds of comment drafts; the
 server drops its stored drafts and baseline. The server never reports a move it
-made as a failure: a failed follow-up comes back as `warnings`. A rename whose
-answer is lost or unreadable is reconciled by listing the folder; a trash is not,
-so it can still read as failed when it went through.
+made as a failure: a failed follow-up comes back as `warnings`. A rename or
+trash whose answer is lost or unreadable (`uncertain`) is reconciled by listing
+the folder (`renameShownByListing`, `trashShownByListing` in
+`src/lib/file-actions.ts`): a trash counts as done when the folder lists without
+the file, and as failed when the file is still listed or the listing cannot be
+read.
 
 **Rename mechanics.** `fs.rename` replaces an existing name silently, so the
 route never uses it except for a spelling alias. It hard-links the source to the
@@ -5005,8 +5023,10 @@ while it is still our inode. A case-only rename on a case-insensitive volume
 (`spec.md` to `Spec.md`) or a Unicode-normalization variant is a plain `rename`,
 allowed only when the two names are the same file, equal after NFC and
 lowercasing, and the listing holds exactly one spelling. On a volume with no hard
-links (`EPERM`, `ENOTSUP`, `EOPNOTSUPP`, `EXDEV`, `EMLINK`, `ENOSYS`) it copies
-with `COPYFILE_EXCL`, re-reads the source to confirm the bytes, then unlinks it.
+links (`EPERM`, `ENOTSUP`, `EOPNOTSUPP`, `EXDEV`, `EMLINK`, `ENOSYS`) it writes
+an exclusive copy (`open(dst, 'wx', mode)`, then `chmod` past the umask and
+`utimes` to the source's times, both best effort and only logged on failure),
+re-reads the source to confirm the bytes, then unlinks it.
 
 **Move to Trash.** `trashFile` takes its platform and `execFile` as arguments,
 so unit tests never touch a real Trash. macOS runs `/usr/bin/trash -s <path>`
@@ -5031,8 +5051,8 @@ fails unless it does, so a run against a real-Trash server sends no trash reques
 - No moves between folders and no folder actions (create, rename, delete), and
   only Markdown files.
 - Rename is not atomic: it is a link plus an unlink, with a copy fallback on
-  volumes without hard links, where the modified time and permissions are not
-  carried to the new file (and extended attributes are lost). An outside writer
+  volumes without hard links, which keeps the permission bits and times but not
+  extended attributes or ownership. An outside writer
   replacing the file in the microseconds between the identity check and the unlink
   is not caught; Node has no atomic no-replace rename without a native module.
 - An Undo offered before a rename (the shared undo slot for a deleted comment or a
@@ -5041,9 +5061,10 @@ fails unless it does, so a run against a real-Trash server sends no trash reques
   "Keep my edits" choice can recreate the old name. The reader chooses that
   explicitly, as for any outside rename.
 - A rename whose destination tab turns out to hold unsaved edits mid-request
-  closes the old tab, and edits typed during that request are dropped with only an
-  info toast (practically unreachable, since the destination tab is refused up
-  front).
+  cannot move the old tab (practically unreachable, since the destination tab is
+  refused up front). Edits typed during the request are kept, on the old name
+  behind the deleted-file notice; the reader picks "Keep my edits" to write them
+  back there, or copies them over.
 - Desktop quit during a Move to Trash confirm, or a rename slower than the shell's
   1.5 s quit wait, can leave the action unfinished. A rename clears diff mode
   (`RenderedDiffView` is still path-keyed).
