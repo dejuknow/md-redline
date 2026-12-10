@@ -206,6 +206,18 @@ describe('useEditMode: a file renamed or trashed', () => {
     expect(saveFileAt).toHaveBeenLastCalledWith('/a.md', 'a\nb', { delay: 300 });
   });
 
+  it('sends a keystroke made before the next render to the new name', () => {
+    // The rename re-keys the tab at once, but the editor's handler is the
+    // last render's until React renders again.
+    const { hook, updateTab, saveFileAt } = setup('/a.md');
+    act(() => hook.result.current.movePath('/a.md', '/z.md'));
+    act(() => hook.result.current.handleEditorChange('typed'));
+    expect(saveFileAt).toHaveBeenLastCalledWith('/z.md', 'typed', { delay: 300 });
+    act(() => vi.advanceTimersByTime(300));
+    expect(updateTab).toHaveBeenCalledWith('/z.md', { rawMarkdown: 'typed' });
+    expect(updateTab).not.toHaveBeenCalledWith('/a.md', expect.anything());
+  });
+
   it('leaves a pending update for another file alone', () => {
     const { hook, updateTab } = setup('/b.md');
     act(() => hook.result.current.handleEditorChange('typed'));

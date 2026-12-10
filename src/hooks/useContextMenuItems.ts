@@ -544,6 +544,7 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
               { label: 'Duplicate', onClick: () => fileActions.duplicate(info.filePath) },
               ...(fileActions.canTrash
                 ? [
+                    { type: 'divider' as const },
                     {
                       label: 'Move to Trash',
                       danger: true,

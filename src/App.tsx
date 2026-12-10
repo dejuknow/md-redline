@@ -5637,7 +5637,6 @@ export default function App() {
   // start at 1 and App drops a request once a mounted explorer has seen it
   // (the effect beside the panel's render below).
   const explorerRequestNonceRef = useRef(0);
-  const explorerMountedRef = useRef(false);
   const [explorerListingNonce, setExplorerListingNonce] = useState(0);
   const [explorerCreateRequest, setExplorerCreateRequest] = useState<{
     dir: string;
@@ -5673,36 +5672,57 @@ export default function App() {
   const migrateFilePath = useCallback(
     (from: string, to: string) => {
       if (from === to) return;
-      if (activeFilePathRef.current === from) leftPathMovedRef.current.set(from, to);
+      const wasActive = activeFilePathRef.current === from;
+      let fileReleased = false;
+      let draftsReleased = false;
       try {
-        renameTab(from, to);
-      } catch {
-        // A tab with unsaved edits was opened on the new name meanwhile, and
-        // two buffers must not merge: the renamed file's tab closes instead.
-        closeTabDirect(from, { forget: true });
-        showToast(`Renamed to ${fileLabel(to)}.`, 'info');
+        let tabMoved = true;
+        try {
+          renameTab(from, to);
+        } catch {
+          // A tab with unsaved edits was opened on the new name meanwhile, and
+          // two buffers must not merge: the renamed file's tab closes instead.
+          tabMoved = false;
+          closeTabDirect(from, { forget: true });
+          showToast(`Renamed to ${fileLabel(to)}.`, 'info');
+        }
+        // The place being left is saved under the new name when the tab
+        // moved, and nowhere when it closed.
+        if (wasActive) leftPathMovedRef.current.set(from, tabMoved ? to : null);
+        fileReleased = true;
+        releaseFile(to);
+        // Typing for the closed tab must not reach the other tab on `to`.
+        if (tabMoved) moveEditPath(from, to);
+        else forgetEditPath(from);
+        migrateUnreadPath(from, to);
+        // Link jumps, as onPathResolved moves them.
+        const jump = pendingLinkJumpRef.current;
+        if (jump?.file === from) pendingLinkJumpRef.current = { ...jump, file: to };
+        const jumps = backgroundLinkJumpsRef.current;
+        const background = jumps.get(from);
+        if (background) {
+          jumps.delete(from);
+          jumps.set(to, background);
+        }
+        draftsReleased = true;
+        draftStore.release(from, to);
+        renameDraftSessionFile(from, to);
+        renameCardDraftsFile(from, to);
+        renameRecentFile(from, to);
+        navHistory.renamePath(from, to);
+        moveScrollPositions(from, to);
+        restoreReference(getReference(from), to);
+        restoreReference(null, from);
+        moveBaselinePath(from, to);
+      } finally {
+        // Whatever threw, neither the file's writes nor its drafts' writes are
+        // left held (the hold may still sit on `from` if the tab never moved).
+        if (!fileReleased) {
+          releaseFile(from);
+          releaseFile(to);
+        }
+        if (!draftsReleased) draftStore.release(from, to);
       }
-      releaseFile(to);
-      moveEditPath(from, to);
-      migrateUnreadPath(from, to);
-      // Link jumps, as onPathResolved moves them.
-      const jump = pendingLinkJumpRef.current;
-      if (jump?.file === from) pendingLinkJumpRef.current = { ...jump, file: to };
-      const jumps = backgroundLinkJumpsRef.current;
-      const background = jumps.get(from);
-      if (background) {
-        jumps.delete(from);
-        jumps.set(to, background);
-      }
-      draftStore.release(from, to);
-      renameDraftSessionFile(from, to);
-      renameCardDraftsFile(from, to);
-      renameRecentFile(from, to);
-      navHistory.renamePath(from, to);
-      moveScrollPositions(from, to);
-      restoreReference(getReference(from), to);
-      restoreReference(null, from);
-      moveBaselinePath(from, to);
     },
     [
       renameTab,
@@ -5710,6 +5730,7 @@ export default function App() {
       showToast,
       releaseFile,
       moveEditPath,
+      forgetEditPath,
       migrateUnreadPath,
       draftStore,
       renameDraftSessionFile,
@@ -5756,6 +5777,10 @@ export default function App() {
     ],
   );
 
+  // The file a Move to Trash is under way for, from the request until the
+  // confirm's answer is done. One at a time.
+  const trashingPathRef = useRef<string | null>(null);
+
   /** Whether the reader's text for `path` is still not on disk, or on its way. */
   const hasUnsentEdits = useCallback(
     (path: string) => {
@@ -5777,7 +5802,7 @@ export default function App() {
       const label = fileLabel(path);
       const inReview = inReviewMessage(path);
       if (inReview) return { ok: false, code: 'IN_REVIEW', error: inReview };
-      if (pendingFileActionsRef.current.has(path)) {
+      if (pendingFileActionsRef.current.has(path) || trashingPathRef.current === path) {
         return { ok: false, error: `${path} is being renamed or moved to the Trash.` };
       }
       // A tab open on the new name could hold edits to a file deleted outside
@@ -5821,11 +5846,12 @@ export default function App() {
         if (!result.ok && result.network && newName !== null) {
           result = (await renameShownByListing(path, newName)) ?? result;
         }
-        if (result.ok) {
+        if (result.ok && result.path !== path) {
           held = false;
           migrateFilePath(path, result.path);
-          refreshExplorerListing();
         }
+        // The same path back (nothing moved): the holds lift below.
+        if (result.ok) refreshExplorerListing();
         return result;
       } finally {
         if (held) {
@@ -5897,7 +5923,7 @@ export default function App() {
     [openNewFile],
   );
 
-  /** Duplicate: the copy's row flashes in the explorer; nothing opens. */
+  /** Duplicate: the explorer shows the copy's row and flashes it; nothing opens. */
   const requestDuplicate = useCallback(
     async (path: string) => {
       const result = await duplicateFileAt(path);
@@ -5905,48 +5931,62 @@ export default function App() {
         showToast(result.error, 'error');
         return;
       }
-      refreshExplorerListing();
-      // A hidden explorer has no row to flash, and a request kept for it
-      // would flash whenever the panel next opened.
-      if (explorerMountedRef.current) {
-        setExplorerFlashRequest({ path: result.path, nonce: ++explorerRequestNonceRef.current });
-      }
+      // The copy is shown the way a rename's row is: the explorer opens on
+      // its folder, and the flash is asked for together with that reveal, so
+      // the reveal's listing is the first one after the request.
+      const dir = getParentDir(result.path);
+      if (!dir) return;
+      revealDirInExplorer(dir, result.path);
+      setExplorerFlashRequest({ path: result.path, nonce: ++explorerRequestNonceRef.current });
     },
-    [showToast, refreshExplorerListing],
+    [showToast, revealDirInExplorer],
   );
 
   // The Move to Trash confirm, for the file it asks about. Its writes and
   // its drafts' writes are held while the dialog is up, so nothing names it
   // on the wire when the server drops its drafts.
   const [trashConfirm, setTrashConfirm] = useState<{ path: string; unsaved: boolean } | null>(null);
-  // One trash at a time, from the request until the dialog's answer is done.
-  const trashBusyRef = useRef(false);
-
   /** Move to Trash from a menu, the palette or the Delete key: checks, then the confirm. */
   const requestTrash = useCallback(
     async (path: string) => {
-      if (trashBusyRef.current || pendingFileActionsRef.current.has(path)) return;
+      // Not while a rename of it, or another trash, is under way.
+      if (trashingPathRef.current !== null || pendingFileActionsRef.current.has(path)) return;
       const inReview = inReviewMessage(path);
       if (inReview) {
         showToast(inReview, 'error');
         return;
       }
-      trashBusyRef.current = true;
-      flushEditsRef.current?.();
-      // Only says whether the confirm warns that unsaved changes will be lost.
-      const flushed = await flushSaves(path);
-      holdFile(path);
-      draftStore.hold(path);
-      await draftStore.settle(path);
-      setTrashConfirm({ path, unsaved: !flushed.ok });
+      trashingPathRef.current = path;
+      let held = false;
+      let asked = false;
+      try {
+        flushEditsRef.current?.();
+        // Only says whether the confirm warns that unsaved changes will be lost.
+        const flushed = await flushSaves(path);
+        holdFile(path);
+        draftStore.hold(path);
+        held = true;
+        await draftStore.settle(path);
+        setTrashConfirm({ path, unsaved: !flushed.ok });
+        asked = true;
+      } finally {
+        // Anything that threw before the confirm went up leaves nothing held.
+        if (!asked) {
+          trashingPathRef.current = null;
+          if (held) {
+            releaseFile(path);
+            draftStore.release(path);
+          }
+        }
+      }
     },
-    [inReviewMessage, showToast, flushSaves, holdFile, draftStore],
+    [inReviewMessage, showToast, flushSaves, holdFile, releaseFile, draftStore],
   );
 
   const cancelTrash = useCallback(() => {
     const asked = trashConfirm;
     setTrashConfirm(null);
-    trashBusyRef.current = false;
+    trashingPathRef.current = null;
     if (!asked) return;
     releaseFile(asked.path);
     draftStore.release(asked.path);
@@ -5971,7 +6011,7 @@ export default function App() {
       }
     } finally {
       pendingFileActionsRef.current.delete(path);
-      trashBusyRef.current = false;
+      trashingPathRef.current = null;
     }
   }, [trashConfirm, forgetFilePath, refreshExplorerListing, showToast, releaseFile, draftStore]);
 
@@ -7256,7 +7296,6 @@ export default function App() {
   // Exactly when the FileExplorer below is rendered.
   const explorerMounted =
     !focusMode && explorerVisible && leftPanelView === 'explorer' && explorerDirKnown;
-  explorerMountedRef.current = explorerMounted;
   // A request the mounted explorer has seen is dropped: its effects ran
   // before this one in the same commit, and it keeps what it took from the
   // request itself. Left in place, the request would replay at the next

@@ -519,7 +519,9 @@ describe('file actions in the explorer and tab menus', () => {
     expect(file).not.toContain('Move to Trash');
     expect(file.at(-1)).toBe('Copy File Name');
     act(() => result.current.handleTabContextMenu({ filePath: '/docs/a.md', x: 0, y: 0 }));
-    expect(labels(result.current.tabCtxMenuItems)).not.toContain('Move to Trash');
+    const tab = labels(result.current.tabCtxMenuItems);
+    expect(tab).not.toContain('Move to Trash');
+    expect(tab.at(-1)).toBe('Duplicate');
   });
 
   it('adds New File… to the folder and blank menus', () => {
@@ -549,7 +551,8 @@ describe('file actions in the explorer and tab menus', () => {
     const rename = tab.indexOf('Rename…');
     expect(reveal).toBeGreaterThan(-1);
     expect(rename).toBeGreaterThan(reveal);
-    expect(tab.slice(rename, rename + 3)).toEqual(['Rename…', 'Duplicate', 'Move to Trash']);
+    // A divider before Move to Trash, as in the explorer's file menu.
+    expect(tab.slice(rename)).toEqual(['Rename…', 'Duplicate', '-', 'Move to Trash']);
     const trash = (result.current.tabCtxMenuItems as Entry[]).find(
       (e) => e.label === 'Move to Trash',
     );
