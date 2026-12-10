@@ -74,6 +74,8 @@ while it lacks a type or an audience and clears the mark once both are set.
 - `src/lib/fileSync.ts`: `FileSync`, the per-file sync store between a tab and its file on disk (see "Keeping a tab and its file in step")
 - `server/file-version.ts`: `revOf` (a file version's name, the sha256 of its bytes), the version clock (`seq`, `boot`) and `VersionConflict`
 - `server/file-watch.ts`: `followFile`, the watcher behind `/api/watch`. It follows the path, not the inode it attached to: every atomic save replaces the file (a new inode, which a macOS kqueue watcher cannot see past), so it reattaches when any event in a debounce window was a `rename` or when the path now names a different inode. `ensureCurrent()` runs that check on demand
+- `server/routes/file-actions.ts`: New file, Duplicate, Rename and Move to Trash (`/api/files/create|duplicate|rename|trash`): name rules, the no-overwrite rename, and moving comment drafts and baselines with the file
+- `server/trash.ts`: `trashFile`, the Move to Trash implementation per platform (macOS `/usr/bin/trash`, else a fixed `osascript` script; Linux `gio trash`; Windows refused), injectable like `/api/reveal`, plus the e2e folder stand-in
 - `server/review-sessions.ts`: review session store (create, batch, finish, abort, heartbeat, sweep)
 - `server/routes/review-sessions.ts`: HTTP routes for review session endpoints
 - `server/baselines.ts`: in-memory store of agent "before" copies behind `mdr_baseline` (newest copy per path, 64 entries, 2 MiB each, 24h lazy expiry)
@@ -278,6 +280,13 @@ insertion knows about and detection does not, is what silently loses comments.
 
 - `GET /api/file?path=` — read markdown file (`.md` or `.markdown`, any case; anything else is a 400 `Only markdown files (.md, .markdown) are supported`). The rule lives in `src/lib/markdown-path.ts` (`isMarkdownExtension` for the server with Node's `extname`, `isMarkdownPath` for the SPA, `isMarkdownUrlPath` for classifying a decoded link path, where a backslash is part of the name); `vite.config.ts` imports the helper, and only `bin/cli.js` and `src-tauri/src/main.rs` (`is_markdown_ext`) keep their own copy of the list with a pointer to it. Also repairs the file's watcher if it is still bound to a file an atomic save replaced (`ensureCurrent`), so later changes reach it. It does not broadcast: the read catches its caller up, and a broadcast would reach a tab holding unsaved edits that the read deliberately leaves alone. Answers `{ content, path, mtime, rev, seq, boot }`, read under the file's write lock (see "Keeping a tab and its file in step")
 - `PUT /api/file` — write markdown file. With `expectedRev`, the write is refused unless the file still holds that version (or already holds the text being written): 409 `{ code: 'CONFLICT', currentContent, mtime, rev, seq, boot }`, or `{ code: 'CONFLICT', gone: true, seq, boot }` when the file is missing (a versioned save never recreates a deleted file). With `expectedAbsent: true` instead (Keep my edits over a deleted file), the write goes through only while the file is still missing, or already holds exactly this text; a file someone else created meanwhile answers the 409 with its text. The check runs after the new text is staged and again before each rename retry (`atomicWriteFile`'s `beforeRename`). Success answers `{ success, path, mtime, rev, seq, boot }`. The older `expectedMtime` check runs only when `expectedRev` is absent; no client in the repo sends it any more
+- `POST /api/files/create` — `{ dir, name }`. Creates an empty file (`open` with `wx`) in a trusted folder. `.md` is appended unless the name already ends `.md` or `.markdown` (any case). Answers `{ path }`
+- `POST /api/files/duplicate` — `{ path }`. A byte for byte copy (comments included) named `spec copy.md`, then `spec copy 2.md`, up to 1000, with the source's extension kept (`COPYFILE_EXCL`). Answers `{ path }`
+- `POST /api/files/rename` — `{ path, name }`. Renames inside the same folder, never over an existing name. Answers `{ path, warnings? }`
+- `POST /api/files/trash` — `{ path }`. Moves the file to the system Trash (`server/trash.ts`), never deleting it for good. Answers `{ ok: true, warnings? }`
+  - All four are POST with a JSON body, so the Host, Sec-Fetch-Site, CORS and content-type guards cover them with no exception. Every one is refused with 403 unless the `enableEditMode` preference is on (`Editing is off. Turn on "Editing (beta)" in md-redline settings.`), and 403 outside the trusted folders (`resolveAndValidate`; a missing folder is 404). Only Markdown files: 400 `NOT_MARKDOWN`. A name that is empty, `.`, `..`, over 255 bytes, holds a separator, a control character or any of `< > : " | ? *` (refused on every platform, since on NTFS `spec.md:x` would write into an existing file), or that the filesystem refuses (Windows device names), is 400 `BAD_NAME`. Rename, duplicate and trash `lstat` the path as given and refuse a link: 400 `SYMLINK`.
+  - Codes: 409 `EXISTS` (the name is taken), 409 `IN_REVIEW` (rename and trash only: an open review session of either origin has the file), 409 `CHANGED` (rename only: the file was replaced while it moved), 500 `TRASH_FAILED` (the file stays), 501 `TRASH_UNAVAILABLE` (Windows, the file untouched). `warnings` is `'drafts'` and/or `'baseline'` when the file moved but the comment drafts or the agent baseline did not follow it or go with it; the move still counts as done. The exact copy lives in `COPY` in `server/routes/file-actions.ts`.
+  - Rename and trash run under the source's file lock and record the path in the in-flight set that `resolveReviewPaths` reads, so a review cannot be admitted onto a file mid-action (400 `<path> is being renamed or moved to the Trash.`).
 - `GET /api/files?dir=` — list markdown files in a directory
 - `GET /api/browse?dir=` — browse directory structure (files + folders), with `parent` and `ancestors` (the allowed folders above `dir`, outermost first, stopping at the first one outside the allowed roots) and `otherFiles` (`{ name, path }`, the visible non-markdown files, sorted by name; dotfiles are left out)
 - `GET /api/asset?path=` — serve image assets (PNG, JPG, SVG, etc.)
@@ -576,7 +585,7 @@ so the dev setup still sees a plain HTTP error.
   present only when the update checker knows a published version strictly
   newer than `version`; `updateCheckPending: true` is present only while the
   checker's registry fetch is in flight (see Update checks below)
-- `GET /api/platform` — OS platform
+- `GET /api/platform` — `{ platform, canTrash, testTrash? }`. `canTrash` is true on macOS and Linux (and whenever the e2e trash folder is set, below) and false on Windows, so the page shows no Move to Trash there. `testTrash: true` appears only when the server runs with `MD_REDLINE_INTERNAL_TEST_TRASH_DIR`; the file-actions e2e spec refuses to run without it
 - `GET /api/preferences` / `PUT /api/preferences` — user preferences, persisted
   to `~/.md-redline.json`. The server whitelist (`SETTING_SANITIZERS` in
   `server/preferences.ts`) is a mapped type over the client `AppSettings`
@@ -3863,8 +3872,10 @@ preserves full commenting parity (read, create, reply, resolve).
 
 ### Edit mode
 
-**Edit mode is a beta behind the `enableEditMode` setting** ("Edit mode
-(beta)", off by default). While it is off there is no Edit button,
+**Edit mode is a beta behind the `enableEditMode` setting** (labelled
+"Editing (beta)" since the file actions joined it, see "File actions" under the
+file explorer; the stored key kept its name so nobody loses the setting; off by
+default). While it is off there is no Edit button,
 `Cmd+Shift+E` and the palette's "Edit document" do nothing (`canEdit` and
 `editAvailable` in `App.tsx`), and a tab left in edit mode opens for reading
 with no pencil in the tab strip (`tabBarTabs`); turning it off while editing
@@ -4888,6 +4899,134 @@ re-arms the timer instead of tearing it down and leaving the row highlighted for
 good. A row that is both the reveal target and the active file claims both refs,
 so the active-file scroll keeps working after the reveal is spent.
 
+### File actions
+
+New file, Duplicate, Rename and Move to Trash for Markdown files, behind the
+Editing (beta) setting (`settings.enableEditMode`, the key kept its old name).
+While it is off no menu offers them and the server answers 403. The client
+reads it as `fileActionsOn` in `App.tsx`; `FileExplorer` gets a `fileActions`
+prop (`create`, `rename`, `trash?`) that is absent when the feature is off, and
+Move to Trash is also absent where `/api/platform` says `canTrash: false`.
+Markdown only, trusted folders only, never over an existing name, never deleted
+for good, and a rename never leaves its folder; there are no moves and no folder
+actions.
+
+**Where they are.** The explorer's file row menu (Rename…, Duplicate, then Move
+to Trash as a danger item after a divider), its folder and blank-space menus
+(New File…), a New file icon button at the right end of the path row
+(`aria-label="New file"`), the tab menu (Rename…, Duplicate, Move to Trash after
+Reveal in Explorer Sidebar), and the palette ("New file…", "Rename file…",
+"Duplicate file", "Move file to Trash", the last three on the active file). On a
+focused explorer file row, F2 renames and Delete (or Cmd+Backspace) starts Move
+to Trash, never while the name field is open. A row's menu opens from the
+keyboard (the Menu key or Shift+F10, which browsers raise as a `contextmenu`
+event with no pointer position, read by `menuAnchor`) anchored to the row with its
+first item focused. Browsers on macOS bind neither key, so the Shift+F10 e2e case
+skips there and the handler is covered by a dispatched event instead.
+
+**The name field.** `FileExplorer` owns it (`NameFieldRow`): a text row styled
+like a file row. New file prefills `Untitled.md` (`Untitled 2.md` while taken in
+the listing) with the stem selected; Rename turns the file's row into the field
+with the part before the extension selected. Enter commits, Escape cancels, blur
+commits, empty cancels and an unchanged name makes no request. An error (taken
+name, refused name, anything else) keeps the field open with the text and shows
+the message under it as `role="alert"`; the field is read-only while a request is
+out. A rename from the tab menu or palette goes through `requestRename`, which
+reveals the file's folder in the explorer (opening the panel) and sets
+`renameRequest { path, nonce }`; the explorer opens the field once a listing that
+holds the file lands and then drops the request, so hiding and showing the panel
+afterwards does not reopen it. Duplicate from the palette or tab menu does the
+same reveal and flashes the copy's row (`dupFlashPath`); it never opens the copy.
+New file opens the new file in a new active tab with edit mode on.
+
+**Before a rename or a trash.** Every entry point goes through `requestRename`,
+`performRename` and `requestTrash` in `App.tsx`. An open review on the file stops
+it (`<name> is in a review. End the review first.`, which the server also
+enforces). Edits flush first: rename refuses when they cannot be saved
+(`Save or resolve the changes to <name> first.`), trash goes on with ` Unsaved
+changes will be lost.` in its confirm. A tab already open on the destination name
+refuses a rename (`Close <name> first.`). `FileSync.hold(path)` and the draft
+store's `hold`/`settle` fence the file from the flush until the answer, so a
+keystroke, comment, reply or draft save made while the request is out is kept and
+goes to the new name afterwards, and a save to the old name can never recreate it
+(`PUT /api/file` with `expectedRev` answers a missing file 409 `gone`). Move to
+Trash always asks first (`ConfirmDialog`: `Move <name> to the Trash?`, `You can
+restore it from the Trash.`, or `...from the Trash on the host computer.` on a
+remote page, button `Move to Trash`) and ends in a `Moved <name> to the Trash`
+toast.
+
+**What follows a rename.** The tab is re-keyed in place (`useTabs.renameTab`,
+same index, edit mode, view and card drafts; the editor's React key is the tab's
+`instanceId`, not its path, so it is not remounted and Undo keeps working while
+the typing is the editor's). Everything else that names the file moves in one
+synchronous batch: the closed-tab stack, `FileSync` (`rename`), edit-mode line
+endings, unread replies, link-jump bookkeeping, client comment drafts and card
+drafts, recent files (same position), Back and Forward history, reading and
+scroll positions, the diff reference, and, on the server, the stored comment
+drafts (`moveDrafts`) and the agent baseline (`BaselineStore.move`). The old
+path's watcher frames are ignored while the request is out, so the tab never
+flashes "file gone". When the client gets no answer it lists the folder: the new
+name present and the old gone means the rename happened.
+
+**What a delete drops.** The tab closes without joining Reopen Closed Tab
+(`closeTab(..., { forget: true })`), and the file leaves recent files, Back and
+Forward (`forgetPath`, so history skips it), reading positions, the diff
+reference, `FileSync`, unread replies and both kinds of comment drafts; the
+server drops its stored drafts and baseline. A move that already happened is
+never reported as a failure: a failed follow-up on the server comes back as
+`warnings`.
+
+**Rename mechanics.** `fs.rename` replaces an existing name silently, so the
+route never uses it except for a spelling alias. It hard-links the source to the
+destination (fails `EEXIST` atomically), checks the source is still the inode it
+linked, then unlinks the source; every rollback removes the destination only
+while it is still our inode. A case-only rename on a case-insensitive volume
+(`spec.md` to `Spec.md`) or a Unicode-normalization variant is a plain `rename`,
+allowed only when the two names are the same file, equal after NFC and
+lowercasing, and the listing holds exactly one spelling. On a volume with no hard
+links (`EPERM`, `ENOTSUP`, `EOPNOTSUPP`, `EXDEV`, `EMLINK`, `ENOSYS`) it copies
+with `COPYFILE_EXCL`, re-reads the source to confirm the bytes, then unlinks it.
+
+**Move to Trash.** `trashFile` takes its platform and `execFile` as arguments,
+so unit tests never touch a real Trash. macOS runs `/usr/bin/trash -s <path>`
+when it exists (macOS 15 and later) and otherwise `osascript -l JavaScript` with a
+fixed script that reads the path from `argv`; Linux runs `gio trash <path>`;
+paths are never interpolated into a script. After a reported success the route
+checks the file is really gone, and a file still there is a failure. The e2e
+server runs with `MD_REDLINE_INTERNAL_TEST_TRASH_DIR` (the path comes from the
+side-effect-free `e2e/helpers/test-trash.ts`, shared by `playwright.config.ts` and
+`e2e/file-actions.spec.ts`), which makes `trashFile` rename the file into that
+folder; `/api/platform` then answers `testTrash: true`, and the spec's `beforeAll`
+fails unless it does, so a run against a real-Trash server sends no trash request.
+
+**Known limits.**
+
+- Windows: Move to Trash is refused (501 `TRASH_UNAVAILABLE`, no menu item, no
+  palette command). Every recycle API reachable from Node without a native
+  module can delete for good (a non-interactive process, a full or disabled bin),
+  so it waits for a verified recycle-only path. Linux without `gio`, volumes with
+  no Trash folder and macOS before 15 without `osascript` fail with 500
+  `TRASH_FAILED` and the file stays.
+- No moves between folders and no folder actions (create, rename, delete), and
+  only Markdown files.
+- Rename is not atomic: it is a link plus an unlink, with a copy fallback on
+  volumes without hard links, where the modified time and permissions are not
+  carried to the new file (and extended attributes are lost). An outside writer
+  replacing the file in the microseconds between the identity check and the unlink
+  is not caught; Node has no atomic no-replace rename without a native module.
+- An Undo offered before a rename (the shared undo slot for a deleted comment or a
+  reset diff) is unavailable after it: the slot stays tied to the old path.
+- Another md-redline page with the file open sees it as deleted or moved, and its
+  "Keep my edits" choice can recreate the old name. The reader chooses that
+  explicitly, as for any outside rename.
+- A rename whose destination tab turns out to hold unsaved edits mid-request
+  closes the old tab, and edits typed during that request are dropped with only an
+  info toast (practically unreachable, since the destination tab is refused up
+  front).
+- Desktop quit during a Move to Trash confirm, or a rename slower than the shell's
+  1.5 s quit wait, can leave the action unfinished. A rename clears diff mode
+  (`RenderedDiffView` is still path-keyed).
+
 ### Document outline
 
 Sidebar view (`Cmd+Shift+O`) showing heading structure for quick navigation.
@@ -5343,7 +5482,7 @@ stable. The active tab's top lines up with the sidebar's, with or without a revi
 
 | Keys                                          | Action                                                                                                        |
 | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `Cmd+Shift+E`                                 | Toggle edit mode (Edit mode (beta) on, rendered view; works from inside the editor)                           |
+| `Cmd+Shift+E`                                 | Toggle edit mode (Editing (beta) on, rendered view; works from inside the editor)                           |
 | `Cmd+Shift+1`..`6` / `Cmd+Shift+0`            | Edit mode: heading level / paragraph for the selected lines                                                   |
 | `Cmd+Shift+7` / `Cmd+Shift+8` / `Cmd+Shift+9` | Edit mode: toggle numbered / bulleted / task list                                                             |
 | `Cmd+Shift+'` / `Cmd+Alt+C`                   | Edit mode: toggle quote / code block                                                                          |
@@ -5399,7 +5538,7 @@ stable. The active tab's top lines up with the sidebar's, with or without a revi
 - **Author name** — name attached to comments and replies. Also editable in place from the expanded sidebar's footer; with the sidebar collapsed it is edited here only
 - **Enable resolve workflow** — adds the Resolve action and the open/resolved split, and has agents mark addressed comments resolved instead of removing them (off for AI agent workflows). Reopen and the resolved display work in both modes (#159)
 - **Critique (beta)**: boolean `enableFocus`, default `false`. Lets your agent critique a document and hand you the decisions to make, one card at a time, with `mdr_critique`. Agents see the tool after their next restart (see the `mdr_critique` gate paragraph above).
-- **Edit mode (beta)**: boolean `enableEditMode`, default `false`. Adds the Edit button, `Cmd+Shift+E` and the palette's "Edit document" (see Edit mode above).
+- **Editing (beta)**: boolean `enableEditMode` (the key predates the rename), default `false`. Subtitle: "Edit documents in place, and create, duplicate, rename or delete Markdown files." Adds the Edit button, `Cmd+Shift+E` and the palette's "Edit document" (see Edit mode above), and the New file, Duplicate, Rename and Move to Trash actions (see File actions under the file explorer).
 - **Quick comment**: skip the selection pill and open the comment form immediately on text selection
 - **Comment max length** — character limit per comment (long markers confuse AI parsers)
 - **Show templates by default** — when Quick comment opens the form immediately, also show the template picker. When the selection pill is used, the form opens with the grid hidden; toggle it with the footer button to show templates.
