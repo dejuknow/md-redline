@@ -130,12 +130,33 @@ jobs:
         if: steps.specs.outputs.list != ''
         run: npx playwright install --with-deps chromium
 
+      # Five runs each, fewer when the files hold many tests, so a large change
+      # stays near 600 test runs (about 20 minutes), and never fewer than two.
+      # Over 600 tests (a sweeping change) skips the repeat with a notice.
+      # $SPECS unquoted on purpose: one argument per file.
       - name: Changed specs, repeated
         if: steps.specs.outputs.list != ''
         env:
           SPECS: ${{ steps.specs.outputs.list }}
-        # $SPECS unquoted on purpose: one argument per file.
-        run: npx playwright test $SPECS --project=chromium --repeat-each=5 --retries=0
+        run: |
+          count=$(npx playwright test $SPECS --project=chromium --list | sed -n 's/^Total: \([0-9]*\) test.*/\1/p')
+          count=${count:-0}
+          if [ "$count" -gt 600 ]; then
+            echo "::notice title=Changed specs not repeated::$count tests changed, too many to repeat; the full run covers them once"
+            exit 0
+          fi
+          repeat=$(( count > 0 ? 600 / count : 5 ))
+          repeat=$(( repeat > 5 ? 5 : (repeat < 2 ? 2 : repeat) ))
+          echo "$count tests in the changed specs, running each $repeat times"
+          npx playwright test $SPECS --project=chromium --repeat-each=$repeat --retries=0 --trace=retain-on-failure
+
+      - name: Keep traces of failed runs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: changed-specs-test-results
+          path: test-results/
+          retention-days: 7
 
   # Unit and CLI tests across all three OSes. This is where platform-specific
   # behaviour lives: process spawning, path handling, and the browser launcher

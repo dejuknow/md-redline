@@ -16,8 +16,9 @@ import { pathToFileURL } from 'url';
  */
 export function flakyTests(report) {
   const found = [];
-  const walk = (suite, titles) => {
-    const here = suite.title && !suite.title.endsWith('.ts') ? [...titles, suite.title] : titles;
+  // Top-level suites are the spec files; only describe blocks name a test.
+  const walk = (suite, titles, isFile) => {
+    const here = !isFile && suite.title ? [...titles, suite.title] : titles;
     for (const spec of suite.specs ?? []) {
       for (const test of spec.tests ?? []) {
         if (test.status !== 'flaky') continue;
@@ -29,11 +30,16 @@ export function flakyTests(report) {
         });
       }
     }
-    for (const child of suite.suites ?? []) walk(child, here);
+    for (const child of suite.suites ?? []) walk(child, here, false);
   };
-  for (const suite of report?.suites ?? []) walk(suite, []);
+  for (const suite of report?.suites ?? []) walk(suite, [], true);
   return found;
 }
+
+// GitHub's workflow-command escaping: data, and properties on top of it.
+export const escapeData = (text) =>
+  text.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
+const escapeProperty = (text) => escapeData(text).replace(/:/g, '%3A').replace(/,/g, '%2C');
 
 function main(path) {
   if (!path || !existsSync(path)) {
@@ -47,9 +53,9 @@ function main(path) {
     return;
   }
   for (const t of flaky) {
-    console.log(
-      `::warning file=e2e/${t.file},line=${t.line},title=Flaky e2e test::[${t.project}] ${t.title} passed only on retry`,
-    );
+    const file = escapeProperty(`e2e/${t.file}`);
+    const message = escapeData(`[${t.project}] ${t.title} passed only on retry`);
+    console.log(`::warning file=${file},line=${t.line},title=Flaky e2e test::${message}`);
   }
   if (summary) {
     const lines = flaky.map((t) => `- \`e2e/${t.file}:${t.line}\` [${t.project}] ${t.title}`);

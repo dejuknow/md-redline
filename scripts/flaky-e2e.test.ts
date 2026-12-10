@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 // @ts-expect-error - plain .mjs helper without type declarations
-import { flakyTests } from './flaky-e2e.mjs';
+import { escapeData, flakyTests } from './flaky-e2e.mjs';
 
 const test = (status: string, projectName = 'chromium') => ({ status, projectName });
 
@@ -17,7 +17,7 @@ describe('flakyTests', () => {
           ],
           suites: [
             {
-              title: 'a file deleted on disk',
+              title: 'parser.ts edge cases',
               file: 'edit-mode.spec.ts',
               specs: [
                 {
@@ -37,7 +37,7 @@ describe('flakyTests', () => {
       {
         file: 'edit-mode.spec.ts',
         line: 30,
-        title: 'a file deleted on disk › restores',
+        title: 'parser.ts edge cases › restores',
         project: 'webkit',
       },
     ]);
@@ -46,5 +46,9 @@ describe('flakyTests', () => {
   it('copes with an empty or missing report', () => {
     expect(flakyTests({})).toEqual([]);
     expect(flakyTests(null)).toEqual([]);
+  });
+
+  it('escapes what GitHub would read as command syntax', () => {
+    expect(escapeData('keeps 50% width\nnext')).toBe('keeps 50%25 width%0Anext');
   });
 });
