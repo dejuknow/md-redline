@@ -292,6 +292,8 @@ function joinAt(state: EditorState, pos: number): { from: number; to: number } |
  */
 export const insertParagraphBreak: Command = (view) => {
   const start = view.state;
+  // Dispatched unfiltered below, so the read-only filter would not see it.
+  if (start.readOnly) return false;
   if (start.facet(richContext).keepLineBreaks) return false;
   const sel = start.selection.main;
   if (start.selection.ranges.length > 1 || !inParagraph(start, sel.head)) return false;

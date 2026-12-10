@@ -45,9 +45,20 @@ export class FileActionTracker {
   private readonly startedAt = new Map<string, number>();
   private started = 0;
 
+  /**
+   * `key` maps a path to the key its marks are kept under: the server's
+   * fileLockKey, so a spelling alias of a busy name on a volume that ignores
+   * case reads as busy too.
+   */
+  private readonly key: (p: string) => string;
+
+  constructor(key: (p: string) => string = (p) => p) {
+    this.key = key;
+  }
+
   /** Marks `paths` busy until the returned function is called. */
   begin(paths: readonly string[]): () => void {
-    const unique = [...new Set(paths)];
+    const unique = [...new Set(paths.map(this.key))];
     this.started += 1;
     for (const p of unique) {
       this.busy.set(p, (this.busy.get(p) ?? 0) + 1);
@@ -66,7 +77,7 @@ export class FileActionTracker {
   }
 
   isBusy(p: string): boolean {
-    return this.busy.has(p);
+    return this.busy.has(this.key(p));
   }
 
   /** How many actions have started so far. */
@@ -76,7 +87,7 @@ export class FileActionTracker {
 
   /** The clock value when an action last started on `p`, 0 for never. */
   generation(p: string): number {
-    return this.startedAt.get(p) ?? 0;
+    return this.startedAt.get(this.key(p)) ?? 0;
   }
 }
 
@@ -85,6 +96,8 @@ export interface FileActionDeps {
   /** expandHomePath + resolve(cwd, ...): the path as given, before realpath. */
   rawPath: (p: string) => string;
   withFileLock: <T>(resolved: string, fn: () => Promise<T>) => Promise<T>;
+  /** The key withFileLock stores a path's lock under (fileLockKey). */
+  lockKey: (resolved: string) => string;
   isEditingEnabled: () => Promise<boolean>;
   isInOpenReview: (resolved: string) => boolean;
   /** Shared with review admission: the paths each action works on are marked for its length. */
@@ -287,14 +300,20 @@ export function registerFileActionRoutes(app: Hono, deps: FileActionDeps): void 
 
   /**
    * Hold the lock of every path in `paths` and mark them busy for review
-   * admission. The locks are taken in sorted order, so two actions that need
-   * the same two paths (a rename one way, another back) never wait on each
-   * other; a path named twice is locked once.
+   * admission. The locks are taken in sorted order of their lock keys, so two
+   * actions that need the same two paths (a rename one way, another back)
+   * never wait on each other; paths that share a key (one named twice, or a
+   * case-only rename on a volume that ignores case) take one lock.
    */
   function holding<T>(paths: readonly string[], fn: () => Promise<T>): Promise<T> {
-    const sorted = [...new Set(paths)].sort();
+    const byKey = new Map<string, string>();
+    for (const p of paths) {
+      const key = deps.lockKey(p);
+      if (!byKey.has(key)) byKey.set(key, p);
+    }
+    const sorted = [...byKey.keys()].sort().map((key) => byKey.get(key)!);
     const inner = async (): Promise<T> => {
-      const end = deps.tracker.begin(sorted);
+      const end = deps.tracker.begin(paths);
       try {
         return await fn();
       } finally {

@@ -684,10 +684,88 @@ describe('useDraftStore: a file renamed or trashed', () => {
     expect(result.current.draftsFor(B).map((d) => d.text)).toEqual(['two']);
     expect(result.current.draftsFor(A)).toEqual([]);
 
-    // The new path counts as loaded: the drafts are already here.
+    // The new path is read once afresh; the held text, newer than what the
+    // server had when it answered, stays.
     rerender({ files: [B] });
     await advance(0);
-    expect(server.calls.filter((c) => c.method === 'GET')).toHaveLength(1);
+    const gets = server.calls.filter((c) => c.method === 'GET');
+    expect(gets).toHaveLength(2);
+    expect(gets[1].url).toContain('path=%2Fdocs%2Fb.md');
+    expect(result.current.draftsFor(B).map((d) => d.text)).toEqual(['two']);
+  });
+
+  it('reads the new name afresh when the old name answered empty after the move', async () => {
+    server.stored.set('draft:a', { ...draft({ text: 'on disk' }), rev: 1, updatedAt: 1 });
+    let answer!: () => void;
+    server.state.holdGet = new Promise<void>((r) => (answer = r));
+    const { result, rerender } = setup([A]);
+    await advance(0);
+    // The server moves the drafts, then the load of A reads: it finds none.
+    serverMoves(A, B);
+    await act(async () => {
+      answer();
+      await flushMicrotasks();
+    });
+    server.state.holdGet = null;
+    expect(result.current.draftsFor(A)).toEqual([]);
+    act(() => result.current.hold(A));
+    act(() => result.current.release(A, B));
+    rerender({ files: [B] });
+    await advance(0);
+    expect(result.current.draftsFor(B).map((d) => d.text)).toEqual(['on disk']);
+    expect(result.current.draftsFor(A)).toEqual([]);
+  });
+
+  it('reads the new name afresh when a tab on it was loaded earlier', async () => {
+    // B was open once and loaded with nothing; its tab closed, its mark stayed.
+    const { result, rerender } = setup([B]);
+    await advance(0);
+    server.stored.set('draft:a', { ...draft({ text: 'on disk' }), rev: 1, updatedAt: 1 });
+    // A opens; its first load is still out when the rename lands.
+    let answer!: () => void;
+    server.state.holdGet = new Promise<void>((r) => (answer = r));
+    rerender({ files: [A] });
+    await advance(0);
+    act(() => result.current.hold(A));
+    serverMoves(A, B);
+    server.state.holdGet = null;
+    act(() => result.current.release(A, B));
+    rerender({ files: [B] });
+    await advance(0);
+    await act(async () => {
+      answer();
+      await flushMicrotasks();
+    });
+    expect(result.current.draftsFor(B).map((d) => d.text)).toEqual(['on disk']);
+    expect(result.current.draftsFor(A)).toEqual([]);
+  });
+
+  it('keeps local text newer than the fresh read of the new name', async () => {
+    server.stored.set('draft:a', { ...draft({ text: 'on disk' }), rev: 1, updatedAt: 1 });
+    const { result, rerender } = setup([A]);
+    await advance(0);
+    expect(result.current.draftsFor(A).map((d) => d.text)).toEqual(['on disk']);
+    act(() => result.current.hold(A));
+    act(() => {
+      result.current.upsert({ ...draft({ text: 'typed during the rename' }) });
+    });
+    serverMoves(A, B);
+    // The fresh read answers before the held write reaches the server.
+    let letPut!: () => void;
+    server.state.holdNextPut = new Promise<void>((r) => (letPut = r));
+    act(() => result.current.release(A, B));
+    rerender({ files: [B] });
+    await advance(DRAFT_SAVE_MAX_WAIT_MS);
+    expect(result.current.draftsFor(B).map((d) => d.text)).toEqual(['typed during the rename']);
+    await act(async () => {
+      letPut();
+      await flushMicrotasks();
+    });
+    await advance(0);
+    expect(server.stored.get('draft:a')).toMatchObject({
+      file: B,
+      text: 'typed during the rename',
+    });
   });
 
   it('settles at once with nothing in flight', async () => {

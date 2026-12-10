@@ -1,5 +1,6 @@
 import type { execFile } from 'child_process';
 import { link, open, rename, unlink } from 'fs/promises';
+import type { FileHandle } from 'fs/promises';
 import { basename, extname, join } from 'path';
 
 export class TrashError extends Error {}
@@ -55,15 +56,17 @@ async function claimAndMove(path: string, candidate: string): Promise<boolean> {
     const code = errnoOf(err);
     if (code === 'EEXIST') return false;
     if (!code || !NO_HARD_LINKS.has(code)) throw err;
+    let fh: FileHandle;
     try {
-      const fh = await open(candidate, 'wx');
-      await fh.close();
+      fh = await open(candidate, 'wx');
     } catch (claimErr) {
       if (errnoOf(claimErr) === 'EEXIST') return false;
       throw claimErr;
     }
-    // The empty file is ours, so replacing it loses nothing.
+    // The empty file is ours from here, so replacing it loses nothing, and
+    // any failure (closing it included) removes it again.
     try {
+      await fh.close();
       await rename(path, candidate);
     } catch (moveErr) {
       await unlink(candidate).catch(() => undefined);

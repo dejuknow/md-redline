@@ -5634,7 +5634,11 @@ export default function App() {
   const fileActionsOn = settings.enableEditMode === true;
   const reviewSessionsRef = useRef(reviewSessions);
   reviewSessionsRef.current = reviewSessions;
-  const { renameFile: renameDraftSessionFile, forgetFile: forgetDraftSessionFile } = draftSession;
+  const {
+    renameFile: renameDraftSessionFile,
+    setAsideFile: setAsideDraftSessionFile,
+    forgetFile: forgetDraftSessionFile,
+  } = draftSession;
   // Requests to the explorer. It unmounts whenever it is hidden, and takes a
   // request it finds at mount as new when its nonce is above 0, so nonces
   // start at 1 and App drops a request once a mounted explorer has seen it
@@ -5726,7 +5730,10 @@ export default function App() {
         }
         draftsReleased = true;
         draftStore.release(from, draftsStayed ? undefined : to);
-        renameDraftSessionFile(from, to);
+        // Drafts that stayed with the old name cannot be posted from the new
+        // one: an open composer is set aside there instead of following.
+        if (draftsStayed) setAsideDraftSessionFile(from);
+        else renameDraftSessionFile(from, to);
         renameCardDraftsFile(from, to);
         renameRecentFile(from, to);
         navHistory.renamePath(from, to);
@@ -5756,6 +5763,7 @@ export default function App() {
       migrateUnreadPath,
       draftStore,
       renameDraftSessionFile,
+      setAsideDraftSessionFile,
       renameCardDraftsFile,
       renameRecentFile,
       navHistory,

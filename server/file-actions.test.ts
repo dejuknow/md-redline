@@ -70,11 +70,11 @@ const fakeTrash: Seams['trash'] = async (p) => {
   await rename(p, join(trashBin, basename(p)));
 };
 
-function makeApp(seams: Seams = {}) {
+function makeApp(seams: Seams = {}, platformName: NodeJS.Platform = 'linux') {
   return createAppFull({
     cwd: root,
     homeDir: home,
-    platformName: 'linux',
+    platformName,
     fileActionSeams: { trash: fakeTrash, ...seams },
   });
 }
@@ -623,6 +623,46 @@ describe('POST /api/files/rename', () => {
     expect(await readFile(src, 'utf8')).toBe('new source');
   });
 
+  it('makes a save to another spelling of a missing new name wait for the rename on macOS', async () => {
+    // The app is told it runs on macOS, so its lock keys fold case whatever
+    // this volume does: `b.md` (still missing, so it keeps its spelling)
+    // must share `B.md`'s lock.
+    const src = join(root, 'a.md');
+    await writeFile(src, 'original');
+    let entered!: () => void;
+    const inside = new Promise<void>((r) => (entered = r));
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const { app } = makeApp(
+      {
+        linkImpl: async (from, to) => {
+          entered();
+          await gate;
+          await link(from, to);
+        },
+      },
+      'darwin',
+    );
+    const renaming = post(app, '/api/files/rename', { path: src, name: 'B' });
+    await inside;
+    let saved = false;
+    const saving = Promise.resolve(
+      app.request('http://localhost/api/file', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ path: join(root, 'b.md'), content: 'saved' }),
+      }),
+    ).then((r) => {
+      saved = true;
+      return r;
+    });
+    await new Promise((r) => setTimeout(r, 100));
+    expect(saved).toBe(false);
+    release();
+    expect((await renaming).body).toEqual({ path: join(root, 'B.md') });
+    expect((await saving).status).toBe(200);
+  });
+
   it('answers two renames that swap names in opposite directions', async () => {
     await writeFile(join(root, 'a.md'), 'A');
     await writeFile(join(root, 'b.md'), 'B');
@@ -825,6 +865,33 @@ describe('review admission during a file action', () => {
     expect((await renaming).body).toEqual({ path: dst });
     const admitted = await post(app, '/api/review-sessions', { filePaths: [dst] });
     expect(admitted.status).toBe(201);
+  });
+
+  it('refuses a review on another spelling of a missing new name on macOS', async () => {
+    const src = join(root, 'a.md');
+    await writeFile(src, 'A');
+    let entered!: () => void;
+    const inside = new Promise<void>((r) => (entered = r));
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const { app } = makeApp(
+      {
+        linkImpl: async (from, to) => {
+          entered();
+          await gate;
+          await link(from, to);
+        },
+      },
+      'darwin',
+    );
+    const renaming = post(app, '/api/files/rename', { path: src, name: 'B' });
+    await inside;
+    const alias = join(root, 'b.md');
+    const busy = await post(app, '/api/review-sessions', { filePaths: [alias] });
+    expect(busy.status).toBe(400);
+    expect(busy.body.error).toBe(`${alias} is being renamed or moved to the Trash.`);
+    release();
+    expect((await renaming).status).toBe(200);
   });
 
   it('refuses a review, or adding the file to one, mid-trash', async () => {

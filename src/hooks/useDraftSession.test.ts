@@ -612,6 +612,33 @@ describe('useDraftSession', () => {
       expect(h.clearSelection).not.toHaveBeenCalled();
     });
 
+    it('sets the composer aside under the old name when the drafts stayed there', () => {
+      const sel = makeSelection('words');
+      const h = setup({ selection: sel });
+      h.type(sel, 'half a thought');
+      const id = h.result.current.editingId!;
+
+      // The server could not move the drafts: the record keeps the old name.
+      act(() => h.result.current.setAsideFile('/a.md'));
+      expect(h.result.current.editingId).toBeNull();
+      expect(h.fake.map.get(id)).toMatchObject({ file: '/a.md', text: 'half a thought' });
+      h.rerender({ file: '/c.md', selection: null });
+      expect(h.result.current.editingId).toBeNull();
+      expect(h.result.current.views).toEqual([]);
+      // Back on the old name (the drafts' file), it opens again.
+      h.rerender({ file: '/a.md', selection: null });
+      expect(h.result.current.editingId).toBe(id);
+    });
+
+    it('setting aside another file leaves the open composer alone', () => {
+      const sel = makeSelection('words');
+      const h = setup({ selection: sel });
+      h.type(sel, 'half a thought');
+      const id = h.result.current.editingId!;
+      act(() => h.result.current.setAsideFile('/b.md'));
+      expect(h.result.current.editingId).toBe(id);
+    });
+
     it('forgets a remembered draft of a trashed file', () => {
       const selA = makeSelection('in a');
       const h = setup({ selection: selA });

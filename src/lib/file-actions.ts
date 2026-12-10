@@ -52,6 +52,36 @@ export function normalizeNewName(input: string): string | null {
   return name;
 }
 
+/**
+ * How long a file-action request, or the listing that checks one, may take,
+ * body included. A request past it counts as a lost answer (`uncertain`), a
+ * listing past it as unreadable, so no hold or read-only state waits on a
+ * server that never answers.
+ */
+export const FILE_ACTION_DEADLINE_MS = 60_000;
+
+class DeadlineError extends Error {}
+
+/**
+ * Runs `work` with a signal that aborts at the deadline, and rejects with
+ * DeadlineError then even if `work` ignores the signal.
+ */
+async function withDeadline<T>(work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(new DeadlineError('The file action took too long.'));
+    }, FILE_ACTION_DEADLINE_MS);
+  });
+  try {
+    return await Promise.race([work(controller.signal), expired]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 type ActionBody = { path?: unknown; warnings?: unknown; code?: unknown; error?: unknown };
 
 function warningsOf(data: ActionBody | null): string[] {
@@ -70,14 +100,30 @@ async function post(
   body: Record<string, string>,
   okPath?: string,
 ): Promise<FileActionResult> {
+  try {
+    return await withDeadline((signal) => postOnce(url, body, okPath, signal));
+  } catch {
+    // No answer before the deadline: the server may still have acted.
+    return { ok: false, uncertain: true, error: 'md-redline did not answer in time.' };
+  }
+}
+
+async function postOnce(
+  url: string,
+  body: Record<string, string>,
+  okPath: string | undefined,
+  signal: AbortSignal,
+): Promise<FileActionResult> {
   let res: Response;
   try {
     res = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
+      signal,
     });
   } catch {
+    if (signal.aborted) throw new DeadlineError('The file action took too long.');
     return { ok: false, uncertain: true, error: 'Could not reach md-redline.' };
   }
   const data = await readJsonResponse<ActionBody>(res).catch(() => null);
@@ -143,10 +189,12 @@ type ListedFile = { name: string; path: string };
 /** The Markdown files listed in `dir`, or null when the listing cannot be read. */
 async function listFolder(dir: string): Promise<ListedFile[] | null> {
   try {
-    const res = await fetch(`/api/browse?dir=${encodeURIComponent(dir)}`);
-    if (!res.ok) return null;
-    const data = await readJsonResponse<{ files?: unknown }>(res);
-    return Array.isArray(data?.files) ? (data.files as ListedFile[]) : null;
+    return await withDeadline(async (signal) => {
+      const res = await fetch(`/api/browse?dir=${encodeURIComponent(dir)}`, { signal });
+      if (!res.ok) return null;
+      const data = await readJsonResponse<{ files?: unknown }>(res);
+      return Array.isArray(data?.files) ? (data.files as ListedFile[]) : null;
+    });
   } catch {
     return null;
   }

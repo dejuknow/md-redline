@@ -307,6 +307,21 @@ describe('useCardDrafts: a file renamed or trashed', () => {
     expect(view.result.current.api!.readDraft(reply('b1'))?.text).toBe('kept on b');
   });
 
+  it('a rename from a file whose entry holds no draft leaves the new name’s drafts alone', () => {
+    const view = setup({ file: 'b.md', comments: B_COMMENTS });
+    act(() => view.result.current.api!.writeDraft(reply('b1'), 'kept on b', '', [2, 2]));
+    // a.md gets an entry: an editor opened, a draft typed and emptied again.
+    view.rerender({ file: 'a.md', comments: A_COMMENTS });
+    act(() =>
+      view.result.current.api!.setEditor({ mode: 'reply-compose', commentId: 'a1', token: 1 }),
+    );
+    act(() => view.result.current.api!.writeDraft(reply('a1'), 'typed', '', [5, 5]));
+    act(() => view.result.current.api!.writeDraft(reply('a1'), '', '', [0, 0]));
+    act(() => view.result.current.renameFile('a.md', 'b.md'));
+    view.rerender({ file: 'b.md', comments: B_COMMENTS });
+    expect(view.result.current.api!.readDraft(reply('b1'))?.text).toBe('kept on b');
+  });
+
   it('a rename between two files with drafts keeps the renamed file’s', () => {
     const view = setup({ file: 'b.md', comments: A_COMMENTS });
     act(() => view.result.current.api!.writeDraft(reply('a1'), 'the old b', '', [2, 2]));

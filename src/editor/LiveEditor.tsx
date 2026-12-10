@@ -145,13 +145,29 @@ interface Props {
   /** The drafts that could not be placed, after each new set is located. */
   onDraftsUnpainted?: (ids: ReadonlySet<string>) => void;
   /** Takes no typing while set (the file is on its way to the Trash). The
-   *  buffer, its undo history and the scroll position are kept. */
+   *  buffer, its undo history and the scroll position are kept. Table cells
+   *  close and do not open, and no command can change the text: only a sync
+   *  from outside (a reload, an agent's write) still lands. */
   readOnly?: boolean;
 }
 
+/**
+ * While read-only, every transaction that would change the text is dropped
+ * whole (its history and selection with it), unless it is a sync from
+ * outside. This catches what the facets alone do not: commands and table
+ * cells that dispatch changes themselves.
+ */
+const dropLocalChanges = EditorState.transactionFilter.of((tr) =>
+  tr.docChanged && !tr.annotation(externalSync) ? [] : tr,
+);
+
 /** The editor taking typing, or not. */
 function editability(readOnly: boolean) {
-  return [EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly)];
+  return [
+    EditorState.readOnly.of(readOnly),
+    EditorView.editable.of(!readOnly),
+    readOnly ? dropLocalChanges : [],
+  ];
 }
 
 export interface LiveEditorHandle {

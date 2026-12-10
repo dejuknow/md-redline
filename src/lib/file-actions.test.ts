@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  FILE_ACTION_DEADLINE_MS,
   createFileAt,
   destinationTabOpen,
   duplicateFileAt,
@@ -22,6 +23,7 @@ function reply(status: number, body: unknown): Response {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 describe('nextUntitledName', () => {
@@ -311,5 +313,77 @@ describe('listing checks after an unclear answer', () => {
     expect(await trashShownByListing('/d/a.md')).toBe(false);
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('nope', { status: 200 })));
     expect(await trashShownByListing('/d/a.md')).toBe(false);
+  });
+});
+
+describe('the file-action deadline', () => {
+  /** A fetch that never answers, and rejects only when its signal aborts, as fetch does. */
+  function hangingFetch() {
+    const signals: AbortSignal[] = [];
+    const fetchMock = vi.fn((_url: string, init?: RequestInit) => {
+      const signal = init?.signal;
+      if (signal) signals.push(signal);
+      return new Promise<Response>((_, reject) => {
+        signal?.addEventListener('abort', () =>
+          reject(new DOMException('The operation was aborted.', 'AbortError')),
+        );
+      });
+    });
+    return { fetchMock, signals };
+  }
+
+  it('is a minute', () => {
+    expect(FILE_ACTION_DEADLINE_MS).toBe(60_000);
+  });
+
+  it('answers a request with no answer by the deadline as uncertain, and aborts it', async () => {
+    vi.useFakeTimers();
+    const { fetchMock, signals } = hangingFetch();
+    vi.stubGlobal('fetch', fetchMock);
+    let settled = false;
+    const renaming = renameFileAt('/d/a.md', 'b').then((r) => {
+      settled = true;
+      return r;
+    });
+    await vi.advanceTimersByTimeAsync(FILE_ACTION_DEADLINE_MS - 1);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    const result = await renaming;
+    expect(result.ok).toBe(false);
+    expect(result).toMatchObject({ uncertain: true });
+    expect(signals[0].aborted).toBe(true);
+  });
+
+  it('times out a body that never finishes as uncertain', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        const body = new ReadableStream({ start() {} });
+        return new Response(body, { status: 200 });
+      }),
+    );
+    const trashing = trashFileAt('/d/a.md');
+    await vi.advanceTimersByTimeAsync(FILE_ACTION_DEADLINE_MS);
+    expect(await trashing).toMatchObject({ ok: false, uncertain: true });
+  });
+
+  it('reads a listing with no answer by the deadline as unknown: not renamed, not trashed', async () => {
+    vi.useFakeTimers();
+    const { fetchMock, signals } = hangingFetch();
+    vi.stubGlobal('fetch', fetchMock);
+    const renamed = renameShownByListing('/d/a.md', 'b.md');
+    const trashed = trashShownByListing('/d/a.md');
+    await vi.advanceTimersByTimeAsync(FILE_ACTION_DEADLINE_MS);
+    expect(await renamed).toBeNull();
+    expect(await trashed).toBe(false);
+    expect(signals.every((s) => s.aborted)).toBe(true);
+  });
+
+  it('clears its timer when the answer comes in time', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(reply(200, { path: '/d/b.md' })));
+    expect(await renameFileAt('/d/a.md', 'b')).toEqual({ ok: true, path: '/d/b.md' });
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

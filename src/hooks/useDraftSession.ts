@@ -109,6 +109,13 @@ export interface DraftSession {
    * open, since the reader has not left the file.
    */
   renameFile(from: string, to: string): void;
+  /**
+   * The file was renamed but its drafts stayed with the old name (the
+   * server could not move them). Call before the surface switches to the new
+   * name: an open composer is set aside under `file`, as leaving the file
+   * does, and nothing follows the rename.
+   */
+  setAsideFile(file: string): void;
   /** The file was moved to the Trash: nothing is remembered for it any more. */
   forgetFile(path: string): void;
 }
@@ -827,6 +834,18 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
     if (prevSurfaceRef.current === from) prevSurfaceRef.current = to;
   }, []);
 
+  const setAsideFile = useCallback(
+    (file: string) => {
+      if (prevSurfaceRef.current !== file) return;
+      // Left now, while the props still name `file`, so the record the
+      // composer is kept in names it too. The switch that follows comes
+      // from no file.
+      actions.surfaceChanged(file, null);
+      prevSurfaceRef.current = null;
+    },
+    [actions],
+  );
+
   const forgetFile = useCallback((path: string) => {
     editingByFileRef.current.delete(path);
   }, []);
@@ -921,6 +940,7 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
     discard: actions.discard,
     discardAll: actions.discardAll,
     renameFile,
+    setAsideFile,
     forgetFile,
   };
 }

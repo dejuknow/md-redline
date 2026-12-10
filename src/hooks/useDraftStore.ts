@@ -55,9 +55,10 @@ export interface DraftStore {
   settle(file: string): Promise<void>;
   /**
    * Lifts `hold` and sends what queued meanwhile. With `renamedTo`, the
-   * server already moved the drafts there: the drafts in memory, the queued
-   * writes and the loaded mark follow first. A first load of `file` still
-   * out is dropped instead, and `renamedTo` loads its own.
+   * server already moved the drafts there: the drafts in memory and the
+   * queued writes follow first. Loads still out for either name are dropped,
+   * both loaded marks are cleared, and `renamedTo` is read afresh, merged
+   * with what is here by rev.
    */
   release(file: string, renamedTo?: string): void;
   /** The file was moved to the Trash: its drafts go from memory, with no server write. */
@@ -476,10 +477,17 @@ export function useDraftStore(openFiles: readonly string[]): DraftStore {
           if (!e.inflight) e.current = withFile(e.current, file, renamedTo);
           if (e.next) e.next = withFile(e.next, file, renamedTo);
         }
-        // A load still out read the drafts before they moved: its answer is
-        // dropped, and the new name is not marked, so it loads its own.
-        if (loading.current.delete(file)) loaded.current.delete(file);
-        else if (loaded.current.delete(file)) loaded.current.add(renamedTo);
+        // Neither name's loaded mark says anything now: a load of the old
+        // name may have read before or after the server moved the drafts,
+        // and the new name's mark (a tab on it closed earlier) is older than
+        // the move. Loads still out for either are dropped, and the new name
+        // is read afresh below. Its answer merges like any load: a record
+        // here with the same or a newer rev (typing held during the rename)
+        // and a local delete both win over it.
+        for (const f of [file, renamedTo]) {
+          loading.current.delete(f);
+          loaded.current.delete(f);
+        }
         bump();
       }
       const now = Date.now();
@@ -487,6 +495,7 @@ export function useDraftStore(openFiles: readonly string[]): DraftStore {
         if (!e.inflight && e.notBefore <= now) start(id, false);
       }
       schedule();
+      if (renamedTo !== undefined && renamedTo !== file) loadFilesRef.current([renamedTo]);
     },
     [bump, schedule, start],
   );
