@@ -1390,8 +1390,8 @@ area gets shorter instead. It slides up as it mounts (`review-dock-in`, skipped
 under reduced motion) so a review that starts mid-read is noticed. Its two
 menus (More review actions, Other reviews) open upward. While it is mounted it
 sets `--review-dock-offset` to 44px on the root element, and the
-toast (`bottom: calc(3rem + offset)`) and the update notice (`6rem + offset`)
-sit above it, so neither covers Send. It is the review (`ReviewBanner layout="header"`, its wrapper keeps
+corner notices (`bottom: calc(3rem + offset)`, see Corner notices) sit above
+it, so none covers Send. It is the review (`ReviewBanner layout="header"`, its wrapper keeps
 `data-testid="review-banner"`, inside the band's `[data-header-banner]` slot);
 App mounts it only when `shownReviewSessions` is non-empty. Hand off is hidden while the active
 file is in one of the shown reviews, whose own send actions replace it; on a
@@ -1426,7 +1426,9 @@ card, above the diff bar, rendered only when it has something to say:
   flashes it.
 
 The `role="status"` wrapper stays mounted, empty, so screen readers announce a
-notice when it appears.
+notice when it appears. A failed save is not here: it goes to the corner (see
+Corner notices), because a row appearing above the page shoved the document
+down while the reader was typing.
 
 The bar's other jobs moved: the file path to the tab's tooltip (and the folder
 label on same-named tabs, see Tab strip), Exit focus to the tab strip's right
@@ -1437,6 +1439,27 @@ persistent hint for either: a bare key cap in the sidebar footer read as the
 gear's shortcut. Shortcuts is also in the command palette, on `?`, and at the
 foot of the Settings dialog's section list (`settings-open-shortcuts`, styled
 like the section links).
+
+### Corner notices
+
+The toast, the update notice, the draft notice and the failed-save notice
+share one fixed container bottom-right (`[data-corner-notices]` in App,
+`bottom: calc(3rem + var(--review-dock-offset))`), stacked bottom up with
+`flex-col-reverse`, so each sits where the toast does when alone and they
+never overlap. The components carry no position of their own. From the
+bottom: `SaveFailedNotice`, `DraftSaveNotice`, `UpdateNotice`, `Toast`.
+
+`SaveFailedNotice.tsx` (`data-save-failed-notice`) shows while any open
+tab's write failed (`fileSync.failureOf`): "Couldn't save <file>" with the
+server's reason and "Your edits are kept here.", or "Couldn't save N files".
+It stays until a write lands. **Retry** flushes the editor's debounce and
+calls `fileSync.retry` for each failing file, which sends a failed write
+again at once (a no-op while one is out or a newer edit waits out its
+debounce); the next edit retries too. The x dismisses it for the files
+failing now (`dismissedSaveFailures`, pruned as files recover, so a new
+failure shows again); the failed save then stays as the toolbar's save
+icon, and clicking that icon shows the notice again. A failed save leaves
+`tab.error` alone: it is not a failed load, so Done stays enabled.
 
 ### Load-error card
 
@@ -1451,8 +1474,8 @@ or deleted."; any other error shows as worded. Actions: **Try again**
 (`retryLoad`), **Show folder** and **Close tab**.
 
 - The gate is "never loaded" (`!activeTab.lastSaved`), not empty content: an
-  empty file that loaded, or a failed save, keeps its document and reports on
-  the page notice.
+  empty file that loaded keeps its document and reports on the page notice;
+  a failed save keeps it too and reports in the corner (see Corner notices).
 - `retryLoad` (and `reloadFile` on a tab that never loaded, so the Reload file
   command and the focus catch-up too) refetches through the first-load path
   (`refetchTab` in useTabs), which re-keys the tab if the server answers under
@@ -3936,7 +3959,7 @@ not a pressed toggle (its words change, so its accessible name does:
 "Edit document" / "Done editing"). A 16px save slot sits left of it
 whenever it is there, empty while reading, so entering edit mode adds no
 width to a row that may wrap (`data-testid="save-state"`, `data-state` idle /
-saving / saved). While editing, a
+saving / saved / failed). While editing, a
 save that lands within `SAVE_SHOWN_AFTER_MS` (400ms) of the keystroke shows
 nothing; typing still unsaved by then (`useEditMode`'s `saving` for the
 debounce, then `getSaveState` while the write is pending or out) shows a
@@ -3945,7 +3968,10 @@ slot is left of the button in a row aligned right, so neither it nor its
 icons move anything: an earlier "Saving…" / "Saved" label there shifted
 every control to its left. The words go to an always-mounted polite live
 region (`data-testid="save-status"`). A write that was refused or failed
-clears the icon and never shows the check; the page notice reports it. A tab
+never shows the check. A failed one turns the slot into a red warning button
+("Couldn't save. Show details"), in or out of edit mode, until a write
+lands; it is what stays once the corner notice is dismissed, and a click
+shows the notice again (`onShowSaveFailure`). A tab
 switch clears the icon and times the clock afresh, even when both tabs are
 saving. The bordered toolbar controls (this button, the comments pair,
 Critique, Exit focus, a faded Hand off) share `--color-control-border`, the
@@ -4036,6 +4062,7 @@ with nothing after it goes too. Other keys that would otherwise leave
 markdown the reading view cannot show (`enterKey`, `joinAcrossGap`,
 `tabInProse`, `insertLineBreak` in softBreaks.ts, and the
 `caretPlacement` filter):
+
 - Enter on the empty line between blocks does nothing (markdown has no
   empty paragraph); Enter at the start of a paragraph or heading opens a
   line above it with the caret there (in a heading it used to split the
@@ -5610,7 +5637,7 @@ stable. The active tab's top lines up with the sidebar's, with or without a revi
 
 | Keys                                          | Action                                                                                                        |
 | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `Cmd+Shift+E`                                 | Toggle edit mode (Editing (beta) on, rendered view; works from inside the editor)                           |
+| `Cmd+Shift+E`                                 | Toggle edit mode (Editing (beta) on, rendered view; works from inside the editor)                             |
 | `Cmd+Shift+1`..`6` / `Cmd+Shift+0`            | Edit mode: heading level / paragraph for the selected lines                                                   |
 | `Cmd+Shift+7` / `Cmd+Shift+8` / `Cmd+Shift+9` | Edit mode: toggle numbered / bulleted / task list                                                             |
 | `Cmd+Shift+'` / `Cmd+Alt+C`                   | Edit mode: toggle quote / code block                                                                          |
@@ -5886,7 +5913,7 @@ newest waiting list last, so quick removes or a Clear then Undo land in order.
 ### Update notice
 
 A quiet, persistent pill (`UpdateNotice.tsx`, `data-update-notice`) sits
-bottom-right, stacked above the toast slot, when `GET /api/version` reports a
+in the corner stack (see Corner notices), above the draft notice, when `GET /api/version` reports a
 `latest` the user has not already dismissed (`useUpdateNotice.ts`). It shows
 the new version, the upgrade command (`npm install -g md-redline@latest`)
 with a **Copy** button, and a dismiss control; unlike a toast it does not

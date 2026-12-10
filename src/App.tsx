@@ -1553,8 +1553,8 @@ export default function App() {
   // The toolbar's save icon. A save that lands quickly shows nothing; typing
   // that stays unsaved past SAVE_SHOWN_AFTER_MS shows a clock, and once that
   // lands, a check for SAVED_SHOWN_FOR_MS. Only a save that did land gets the
-  // check: a refused or failed write clears the icon (the page notice
-  // reports it).
+  // check: a refused write clears the icon, and a failed one shows as the
+  // failed icon (`activeSaveFailure`) with the corner notice.
   const fileSaveState = activeFilePath ? getSaveState(activeFilePath) : 'saved';
   const editPersisting = editorSaving || fileSaveState === 'saving';
   const fileSaveStateRef = useRef(fileSaveState);
