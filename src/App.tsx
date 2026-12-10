@@ -8,7 +8,13 @@ import {
   type RefObject,
 } from 'react';
 import { DestinationTabDirtyError, useTabs, versionOf } from './hooks/useTabs';
-import { heldKey, isGone, type DiskVersion, type Observation } from './lib/fileSync';
+import {
+  heldKey,
+  isGone,
+  type DiskVersion,
+  type GoneVersion,
+  type Observation,
+} from './lib/fileSync';
 import { useEditMode } from './hooks/useEditMode';
 import { useHandoff } from './hooks/useHandoff';
 import { useSelection } from './hooks/useSelection';
@@ -4895,11 +4901,20 @@ export default function App() {
     if (activeHeldKey) yieldIfCommentWorkRef.current();
   }, [activeFilePath, activeHeldKey, activeSyncText]);
 
+  // The watcher's last "gone" frame for a file, dropped while a rename or
+  // trash of it was out. An action that ends without moving the file
+  // replays it (resyncAfterFileAction): the file may really have gone, by
+  // some other hand, while the action was out.
+  const suppressedGoneRef = useRef(new Map<string, GoneVersion>());
   // A watcher frame: a version of the file for the store to place.
   const onWatchedChange = useCallback(
     (event: WatchedChange) => {
-      // Mid rename or trash: the frame is about the action, not the reader's file.
-      if (pendingFileActionsRef.current.has(event.path)) return;
+      // Mid rename or trash: the frame is about the action, not the reader's
+      // file. A file seen again is not gone.
+      if (pendingFileActionsRef.current.has(event.path)) {
+        suppressedGoneRef.current.delete(event.path);
+        return;
+      }
       const version = versionOf(event);
       if (version) observeDisk(event.path, version);
     },
@@ -4923,8 +4938,12 @@ export default function App() {
       // The old name going away is the rename or the trash itself: the tab
       // must not show the file as deleted while the action is out. A path
       // with no tab goes on to the store, which only notes the sighting.
-      if (pendingFileActionsRef.current.has(event.path)) return;
-      observeDisk(event.path, { gone: true, seq: event.seq, boot: event.boot });
+      const gone: GoneVersion = { gone: true, seq: event.seq, boot: event.boot };
+      if (pendingFileActionsRef.current.has(event.path)) {
+        suppressedGoneRef.current.set(event.path, gone);
+        return;
+      }
+      observeDisk(event.path, gone);
     },
     [observeDisk],
   );
@@ -5658,9 +5677,14 @@ export default function App() {
    * unsaved edits of its own, 'closed' otherwise. Any other refusal from
    * renameTab (a read of `from` still out) is thrown before anything has
    * changed, holds included, so the caller can wait and call again.
+   *
+   * `draftsStayed`: the server could not move the file's stored drafts, so
+   * the draft store's records and queued writes keep naming `from`, where
+   * the server still has them. The composer and card drafts in memory follow
+   * the tab either way.
    */
   const migrateFilePath = useCallback(
-    (from: string, to: string): 'moved' | 'closed' | 'kept' => {
+    (from: string, to: string, draftsStayed = false): 'moved' | 'closed' | 'kept' => {
       if (from === to) return 'moved';
       const wasActive = activeFilePathRef.current === from;
       let tabMoved = true;
@@ -5701,7 +5725,7 @@ export default function App() {
           jumps.set(to, background);
         }
         draftsReleased = true;
-        draftStore.release(from, to);
+        draftStore.release(from, draftsStayed ? undefined : to);
         renameDraftSessionFile(from, to);
         renameCardDraftsFile(from, to);
         renameRecentFile(from, to);
@@ -5718,7 +5742,7 @@ export default function App() {
           releaseFile(from);
           releaseFile(to);
         }
-        if (!draftsReleased) draftStore.release(from, to);
+        if (!draftsReleased) draftStore.release(from, draftsStayed ? undefined : to);
       }
     },
     [
@@ -5791,14 +5815,24 @@ export default function App() {
   /**
    * A rename or trash of `path` ended without moving it. The watcher's frames
    * for it were dropped while the request was out (pendingFileActionsRef), so
-   * an open tab reads the file again, as a watcher reconnect would.
+   * an open tab reads the file again, as a watcher reconnect would. A "gone"
+   * frame dropped meanwhile is handed over after the read: the read answers
+   * 404 without a version when the file is missing, and the frame is how the
+   * tab learns it. The store orders the two by their stamps, so a read that
+   * found the file back wins over the older frame.
    */
   const resyncAfterFileAction = useCallback(
     (path: string) => {
+      const gone = suppressedGoneRef.current.get(path);
+      suppressedGoneRef.current.delete(path);
       if (!getTabSnapshot(path)) return;
-      readIntoSync(path).catch(() => {});
+      void readIntoSync(path)
+        .catch(() => null)
+        .then(() => {
+          if (gone) observeDisk(path, gone);
+        });
     },
-    [getTabSnapshot, readIntoSync],
+    [getTabSnapshot, readIntoSync, observeDisk],
   );
 
   /**
@@ -5868,17 +5902,19 @@ export default function App() {
           // cannot move while it is. Wait for it, and once more if another
           // started meanwhile.
           const syncKey = getTabSnapshot(path)?.filePath ?? path;
+          // The server could not move the stored drafts: they, and the
+          // writes queued for them, stay with the old name.
+          const draftsStayed = result.warnings?.includes('drafts') ?? false;
           let outcome: 'moved' | 'closed' | 'kept' | null = null;
           for (let attempt = 0; attempt < 2 && outcome === null; attempt++) {
             await fileSync.whenIdle(syncKey);
             try {
-              outcome = migrateFilePath(path, to);
+              outcome = migrateFilePath(path, to, draftsStayed);
             } catch (err) {
               console.warn(`[file-actions] tab did not follow ${path} -> ${to}:`, err);
             }
           }
           if (outcome !== null) held = false;
-          const draftsStayed = result.warnings?.includes('drafts') ?? false;
           if (outcome === null) {
             // The file moved but its tab could not: it stays open, with its
             // edits, on the old name (its holds lift below).
@@ -5910,6 +5946,7 @@ export default function App() {
         }
         pendingFileActionsRef.current.delete(path);
         if (!moved) resyncAfterFileAction(path);
+        else suppressedGoneRef.current.delete(path);
       }
     },
     [
@@ -6008,6 +6045,10 @@ export default function App() {
   // its drafts' writes are held while the dialog is up, so nothing names it
   // on the wire when the server drops its drafts.
   const [trashConfirm, setTrashConfirm] = useState<{ path: string; unsaved: boolean } | null>(null);
+  // The file whose writes a trash holds, from the hold until the trash ends.
+  // Its editor takes no typing meanwhile: a held edit to a file that is then
+  // trashed would be lost without a word.
+  const [trashHeldPath, setTrashHeldPath] = useState<string | null>(null);
   /** Move to Trash from a menu, the palette or the Delete key: checks, then the confirm. */
   const requestTrash = useCallback(
     async (path: string) => {
@@ -6023,31 +6064,36 @@ export default function App() {
       let asked = false;
       try {
         flushEditsRef.current?.();
-        // Only says whether the confirm warns that unsaved changes will be lost.
         const flushed = await flushSaves(path);
         holdFile(path);
         draftStore.hold(path);
+        setTrashHeldPath(path);
         held = true;
         await draftStore.settle(path);
-        setTrashConfirm({ path, unsaved: !flushed.ok });
+        // Whether the confirm warns that unsaved changes will be lost, read
+        // only now: typing that landed after the flush and before the hold
+        // is held, and goes with the file.
+        setTrashConfirm({ path, unsaved: !flushed.ok || hasUnsentEdits(path) });
         asked = true;
       } finally {
         // Anything that threw before the confirm went up leaves nothing held.
         if (!asked) {
           trashingPathRef.current = null;
           if (held) {
+            setTrashHeldPath(null);
             releaseFile(path);
             draftStore.release(path);
           }
         }
       }
     },
-    [inReviewMessage, showToast, flushSaves, holdFile, releaseFile, draftStore],
+    [inReviewMessage, showToast, flushSaves, holdFile, releaseFile, draftStore, hasUnsentEdits],
   );
 
   const cancelTrash = useCallback(() => {
     const asked = trashConfirm;
     setTrashConfirm(null);
+    setTrashHeldPath(null);
     trashingPathRef.current = null;
     if (!asked) return;
     releaseFile(asked.path);
@@ -6080,7 +6126,9 @@ export default function App() {
     } finally {
       pendingFileActionsRef.current.delete(path);
       trashingPathRef.current = null;
+      setTrashHeldPath(null);
       if (!trashed) resyncAfterFileAction(path);
+      else suppressedGoneRef.current.delete(path);
     }
   }, [
     trashConfirm,
@@ -8152,6 +8200,10 @@ export default function App() {
                                           onContextMenu={handleViewerContextMenu}
                                           diffLines={diffShowing ? diffLines : null}
                                           newCleanToRawLine={newCleanToRawLine}
+                                          readOnly={
+                                            trashHeldPath !== null &&
+                                            trashHeldPath === activeFilePath
+                                          }
                                         />
                                       </div>
                                     ) : (

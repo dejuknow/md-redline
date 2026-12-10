@@ -118,5 +118,34 @@ describe('trashFile', () => {
         await rm(root, { recursive: true, force: true });
       }
     });
+
+    it('never lets two trashes of the same name overwrite each other', async () => {
+      const root = await mkdtemp(join(tmpdir(), 'mdr-trash-'));
+      try {
+        const { mkdir, readFile } = await import('fs/promises');
+        const bin = join(root, 'bin');
+        await mkdir(bin);
+        const sources: string[] = [];
+        for (let i = 0; i < 6; i++) {
+          const dir = join(root, `d${i}`);
+          await mkdir(dir);
+          const src = join(dir, 'a.md');
+          await writeFile(src, `content ${i}`);
+          sources.push(src);
+        }
+        const { deps } = makeDeps({ platformName: 'win32' });
+        deps.testTrashDir = bin;
+        await Promise.all(sources.map((src) => trashFile(src, deps)));
+        const names = await readdir(bin);
+        expect(names).toHaveLength(6);
+        const contents = await Promise.all(names.map((n) => readFile(join(bin, n), 'utf8')));
+        expect(contents.sort()).toEqual(sources.map((_, i) => `content ${i}`).sort());
+        for (const src of sources) {
+          await expect(lstat(src)).rejects.toThrow();
+        }
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    });
   });
 });

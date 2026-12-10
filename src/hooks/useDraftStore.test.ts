@@ -765,6 +765,57 @@ describe('useDraftStore: a file renamed or trashed', () => {
     expect(result.current.get('draft:a')).toMatchObject({ file: B, text: 'one' });
   });
 
+  it('a rename during the first load drops that load and loads the new file', async () => {
+    server.stored.set('draft:a', { ...draft({ text: 'on disk' }), rev: 1, updatedAt: 1 });
+    // The first load reads the drafts at once and answers only when let go,
+    // like a read made on the server before the rename moved them.
+    const serve = server.fetchMock;
+    let answer!: () => void;
+    const late = new Promise<void>((r) => (answer = r));
+    let first = true;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+        const res = await serve(input, init);
+        if ((init.method ?? 'GET') === 'GET' && first) {
+          first = false;
+          await late;
+        }
+        return res;
+      }),
+    );
+    const { result, rerender } = setup([A]);
+    await advance(0);
+    act(() => result.current.hold(A));
+    serverMoves(A, B);
+    act(() => result.current.release(A, B));
+    rerender({ files: [B] });
+    await advance(0);
+    const gets = server.calls.filter((c) => c.method === 'GET');
+    expect(gets).toHaveLength(2);
+    expect(gets[1].url).toContain('path=%2Fdocs%2Fb.md');
+    await act(async () => {
+      answer();
+      await flushMicrotasks();
+    });
+    expect(result.current.draftsFor(B).map((d) => d.text)).toEqual(['on disk']);
+    expect(result.current.draftsFor(A)).toEqual([]);
+  });
+
+  it('a trash during the first load drops that load', async () => {
+    server.stored.set('draft:a', { ...draft({ text: 'on disk' }), rev: 1, updatedAt: 1 });
+    let answer!: () => void;
+    server.state.holdGet = new Promise<void>((r) => (answer = r));
+    const { result } = setup([A]);
+    await advance(0);
+    act(() => result.current.forgetFile(A));
+    await act(async () => {
+      answer();
+      await flushMicrotasks();
+    });
+    expect(result.current.draftsFor(A)).toEqual([]);
+  });
+
   it("forgets a trashed file's drafts without writing anything", async () => {
     const { result } = setup([A, B]);
     await advance(0);

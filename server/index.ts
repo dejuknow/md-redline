@@ -34,7 +34,11 @@ import { BaselineStore } from './baselines';
 import { registerBaselineRoutes } from './routes/baselines';
 import { PathMissingError } from './path-missing';
 import { registerCommentDraftRoutes } from './routes/comment-drafts';
-import { registerFileActionRoutes, type FileActionDeps } from './routes/file-actions';
+import {
+  FileActionTracker,
+  registerFileActionRoutes,
+  type FileActionDeps,
+} from './routes/file-actions';
 import { trashFile } from './trash';
 import {
   baselinesDirPath,
@@ -611,9 +615,11 @@ export function createAppFull(options: CreateAppOptions = {}) {
 
   const reviewSessions = new ReviewSessionStore();
   const baselines = new BaselineStore();
-  // Files a rename or Move to Trash is working on. Review admission refuses
-  // them, so a review is never opened on a file mid-action.
-  const fileActionsInFlight = new Set<string>();
+  // Files a rename or Move to Trash is working on (a rename's old and new
+  // name both). Review admission refuses them, and any path an action started
+  // on while it was checking, so a review is never opened on a file
+  // mid-action.
+  const fileActions = new FileActionTracker();
 
   // A session can end while asks are still open (heartbeat sweep, abort,
   // finish). Plain asks are throwaway questions, so their markers go. A
@@ -932,7 +938,9 @@ export function createAppFull(options: CreateAppOptions = {}) {
 
   registerReviewSessionRoutes(app, reviewSessions, {
     resolveAndValidate,
-    isFileActionPending: (p) => fileActionsInFlight.has(p),
+    isFileActionPending: (p) => fileActions.isBusy(p),
+    fileActionClock: () => fileActions.clock(),
+    fileActionGeneration: (p) => fileActions.generation(p),
     // The reader's saved setting, so an agent that does not name a mode is
     // instructed in the one the reader is actually looking at. Falls back to
     // the shipped default if preferences cannot be read; a session still has
@@ -966,7 +974,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
     isEditingEnabled: async () =>
       (await readPreferences(homeDir)).settings?.enableEditMode === true,
     isInOpenReview: (p) => reviewSessions.listOpenSessions().some((s) => s.filePaths.includes(p)),
-    inFlight: fileActionsInFlight,
+    tracker: fileActions,
     baselines,
     homeDir,
     trash:

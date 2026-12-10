@@ -1,5 +1,5 @@
 import type { execFile } from 'child_process';
-import { lstat, rename } from 'fs/promises';
+import { link, open, rename, unlink } from 'fs/promises';
 import { basename, extname, join } from 'path';
 
 export class TrashError extends Error {}
@@ -33,28 +33,66 @@ function run(deps: TrashDeps, file: string, args: string[]): Promise<void> {
   });
 }
 
-async function lstatExists(p: string): Promise<boolean> {
+function errnoOf(err: unknown): string | undefined {
+  return (err as NodeJS.ErrnoException | undefined)?.code;
+}
+
+// Errors from `link` that mean the volume has no hard links: claim with an
+// exclusive create instead.
+const NO_HARD_LINKS = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'EXDEV', 'EMLINK', 'ENOSYS']);
+const MAX_TEST_TRASH_NAMES = 10000;
+
+/**
+ * Moves `path` to `candidate` only if no file has that name: false when one
+ * does. The name is claimed atomically (a hard link, or an exclusive create
+ * where links are not available), so two moves of files with the same name
+ * never overwrite each other.
+ */
+async function claimAndMove(path: string, candidate: string): Promise<boolean> {
   try {
-    await lstat(p);
+    await link(path, candidate);
+  } catch (err) {
+    const code = errnoOf(err);
+    if (code === 'EEXIST') return false;
+    if (!code || !NO_HARD_LINKS.has(code)) throw err;
+    try {
+      const fh = await open(candidate, 'wx');
+      await fh.close();
+    } catch (claimErr) {
+      if (errnoOf(claimErr) === 'EEXIST') return false;
+      throw claimErr;
+    }
+    // The empty file is ours, so replacing it loses nothing.
+    try {
+      await rename(path, candidate);
+    } catch (moveErr) {
+      await unlink(candidate).catch(() => undefined);
+      throw moveErr;
+    }
     return true;
-  } catch {
-    return false;
   }
+  try {
+    await unlink(path);
+  } catch (err) {
+    await unlink(candidate).catch(() => undefined);
+    throw err;
+  }
+  return true;
 }
 
 async function moveIntoTestDir(path: string, dir: string): Promise<void> {
   const name = basename(path);
   const ext = extname(name);
   const stem = ext ? name.slice(0, -ext.length) : name;
-  let candidate = join(dir, name);
-  for (let n = 2; await lstatExists(candidate); n++) {
-    candidate = join(dir, `${stem} ${n}${ext}`);
-  }
   try {
-    await rename(path, candidate);
+    for (let n = 1; n <= MAX_TEST_TRASH_NAMES; n++) {
+      const candidate = join(dir, n === 1 ? name : `${stem} ${n}${ext}`);
+      if (await claimAndMove(path, candidate)) return;
+    }
   } catch {
     throw new TrashError('Moving to the Trash failed');
   }
+  throw new TrashError('Moving to the Trash failed');
 }
 
 /** Moves a file to the OS Trash. Never deletes for good. Throws TrashError. */

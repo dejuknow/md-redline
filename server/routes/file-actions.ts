@@ -33,6 +33,53 @@ export type FileActionCode =
 
 export type FileActionWarning = 'drafts' | 'baseline';
 
+/**
+ * What review admission needs to know about file actions: which paths an
+ * action is working on now, and when an action last started on a path. A
+ * review checks a path, awaits other work, then writes its session; an
+ * action that started and even finished in that gap is caught by the
+ * generation, which only ever grows.
+ */
+export class FileActionTracker {
+  private readonly busy = new Map<string, number>();
+  private readonly startedAt = new Map<string, number>();
+  private started = 0;
+
+  /** Marks `paths` busy until the returned function is called. */
+  begin(paths: readonly string[]): () => void {
+    const unique = [...new Set(paths)];
+    this.started += 1;
+    for (const p of unique) {
+      this.busy.set(p, (this.busy.get(p) ?? 0) + 1);
+      this.startedAt.set(p, this.started);
+    }
+    let ended = false;
+    return () => {
+      if (ended) return;
+      ended = true;
+      for (const p of unique) {
+        const n = (this.busy.get(p) ?? 1) - 1;
+        if (n <= 0) this.busy.delete(p);
+        else this.busy.set(p, n);
+      }
+    };
+  }
+
+  isBusy(p: string): boolean {
+    return this.busy.has(p);
+  }
+
+  /** How many actions have started so far. */
+  clock(): number {
+    return this.started;
+  }
+
+  /** The clock value when an action last started on `p`, 0 for never. */
+  generation(p: string): number {
+    return this.startedAt.get(p) ?? 0;
+  }
+}
+
 export interface FileActionDeps {
   resolveAndValidate: (p: string) => Promise<string>;
   /** expandHomePath + resolve(cwd, ...): the path as given, before realpath. */
@@ -40,8 +87,8 @@ export interface FileActionDeps {
   withFileLock: <T>(resolved: string, fn: () => Promise<T>) => Promise<T>;
   isEditingEnabled: () => Promise<boolean>;
   isInOpenReview: (resolved: string) => boolean;
-  /** Shared with review admission; the route adds the source for the action's length. */
-  inFlight: Set<string>;
+  /** Shared with review admission: the paths each action works on are marked for its length. */
+  tracker: FileActionTracker;
   baselines: BaselineStore;
   homeDir: string;
   trash: (resolved: string) => Promise<void>;
@@ -78,7 +125,8 @@ const COPY = {
   notAFile: (name: string) => `${name} is not a file.`,
   trashFailed: (name: string) => `Couldn't move ${name} to the Trash. The file was not deleted.`,
   trashUnavailable: "Moving to the Trash isn't available on Windows yet. The file was not deleted.",
-  changed: (name: string) => `${name} changed while it was being renamed. Try again.`,
+  changed: (name: string, doing: string) =>
+    `${name} changed while it was being ${doing}. Try again.`,
 };
 
 /**
@@ -237,16 +285,37 @@ export function registerFileActionRoutes(app: Hono, deps: FileActionDeps): void 
     return dest;
   }
 
-  /** Hold the source's lock and mark it busy for review admission. */
-  function holding<T>(resolved: string, fn: () => Promise<T>): Promise<T> {
-    return deps.withFileLock(resolved, async () => {
-      deps.inFlight.add(resolved);
+  /**
+   * Hold the lock of every path in `paths` and mark them busy for review
+   * admission. The locks are taken in sorted order, so two actions that need
+   * the same two paths (a rename one way, another back) never wait on each
+   * other; a path named twice is locked once.
+   */
+  function holding<T>(paths: readonly string[], fn: () => Promise<T>): Promise<T> {
+    const sorted = [...new Set(paths)].sort();
+    const inner = async (): Promise<T> => {
+      const end = deps.tracker.begin(sorted);
       try {
         return await fn();
       } finally {
-        deps.inFlight.delete(resolved);
+        end();
       }
-    });
+    };
+    return sorted.reduceRight<() => Promise<T>>(
+      (next, p) => () => deps.withFileLock(p, next),
+      inner,
+    )();
+  }
+
+  /**
+   * Inside the lock: the path as requested must still resolve, inside the
+   * roots, to the file validated before the lock, through the same folder.
+   * A folder swapped for a link meanwhile is refused rather than followed.
+   */
+  async function recheckPath(input: string, resolved: string, doing: string): Promise<void> {
+    const changed = () => fail(409, COPY.changed(basename(resolved), doing), 'CHANGED');
+    if ((await validate(input)) !== resolved) changed();
+    if ((await validate(dirname(deps.rawPath(input)))) !== dirname(resolved)) changed();
   }
 
   function refuseIfInReview(resolved: string): void {
@@ -307,10 +376,12 @@ export function registerFileActionRoutes(app: Hono, deps: FileActionDeps): void 
       c,
       async () => {
         const body = await readJson(c);
-        const src = await resolveSource(requireString(body, 'path'));
+        const pathInput = requireString(body, 'path');
+        const src = await resolveSource(pathInput);
         const folder = dirname(src);
         const srcName = basename(src);
         return deps.withFileLock(src, async () => {
+          await recheckPath(pathInput, src, 'duplicated');
           await recheckSource(src);
           for (let n = 1; n <= MAX_COPIES; n++) {
             const candidate = copyName(srcName, n);
@@ -377,7 +448,7 @@ export function registerFileActionRoutes(app: Hono, deps: FileActionDeps): void 
     const [s, d] = await Promise.all([lstatOrNull(src), lstatOrNull(dst)]);
     if (!s || !d || !sameInode(s, d)) {
       await unlinkIfStill(dst, srcStat);
-      fail(409, COPY.changed(srcName), 'CHANGED');
+      fail(409, COPY.changed(srcName, 'renamed'), 'CHANGED');
     }
     try {
       await unlink(src);
@@ -452,7 +523,7 @@ export function registerFileActionRoutes(app: Hono, deps: FileActionDeps): void 
     const now = same ? await lstatOrNull(dst) : null;
     if (!now || !sameInode(now, ours)) {
       await unlinkIfStill(dst, ours);
-      fail(409, COPY.changed(srcName), 'CHANGED');
+      fail(409, COPY.changed(srcName, 'renamed'), 'CHANGED');
     }
     try {
       await unlink(src);
@@ -472,7 +543,10 @@ export function registerFileActionRoutes(app: Hono, deps: FileActionDeps): void 
         const src = await resolveSource(pathInput);
         const dst = destIn(dirname(src), name);
         if (dst === src) return { path: src };
-        return holding(src, async () => {
+        // Both names: a save to the new name waits until the rename has
+        // committed or rolled back, so a rollback never meets it.
+        return holding([src, dst], async () => {
+          await recheckPath(pathInput, src, 'renamed');
           const srcStat = await recheckSource(src);
           refuseIfInReview(src);
           await moveNoReplace(src, dst, srcStat);
@@ -503,9 +577,11 @@ export function registerFileActionRoutes(app: Hono, deps: FileActionDeps): void 
       c,
       async () => {
         const body = await readJson(c);
-        const src = await resolveSource(requireString(body, 'path'));
+        const pathInput = requireString(body, 'path');
+        const src = await resolveSource(pathInput);
         const name = basename(src);
-        return holding(src, async () => {
+        return holding([src], async () => {
+          await recheckPath(pathInput, src, 'moved to the Trash');
           await recheckSource(src);
           refuseIfInReview(src);
           try {

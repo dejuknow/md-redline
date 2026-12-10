@@ -311,6 +311,60 @@ test('Move to Trash asks first, then closes the tab and forgets the file', async
   await expect(page.getByRole('button', { name: 'Try again' })).toHaveCount(0);
 });
 
+test('the editor takes no typing while a confirmed trash is out, and takes it again when it fails', async ({
+  page,
+}) => {
+  const path = seed('spec.md');
+  await open(page, path);
+  await showExplorer(page);
+  await pencil(page).click();
+  await expect(editor(page)).toBeVisible();
+
+  // Hold the trash request, then answer it with a failure.
+  let release: () => void = () => {};
+  const gate = new Promise<void>((r) => (release = r));
+  let trashInFlight = false;
+  await page.route('**/api/files/trash', async (route) => {
+    trashInFlight = true;
+    await gate;
+    await route.fulfill({
+      status: 500,
+      json: {
+        error: "Couldn't move spec.md to the Trash. The file was not deleted.",
+        code: 'TRASH_FAILED',
+      },
+    });
+  });
+
+  await row(page, path).click({ button: 'right' });
+  await menu(page).getByText('Move to Trash').click();
+  const dialog = page.getByRole('alertdialog');
+  await expect(dialog.getByText('Move spec.md to the Trash?')).toBeVisible();
+  await expect(dialog.getByText('Unsaved changes will be lost.')).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Move to Trash' }).click();
+  await expect.poll(() => trashInFlight).toBe(true);
+
+  // While the trash is out, typing goes nowhere.
+  await expect(editor(page)).toHaveAttribute('contenteditable', 'false');
+  const line = editor(page).locator('.cm-line', { hasText: 'first paragraph' }).first();
+  await line.click();
+  await page.keyboard.press('End');
+  await page.keyboard.type(' lost');
+  await expect(editor(page)).not.toContainText('lost');
+
+  release();
+  await expect(page.getByText("Couldn't move spec.md to the Trash.")).toBeVisible();
+  await expect(tabFor(page, path)).toBeVisible();
+  await expect(editor(page)).toHaveAttribute('contenteditable', 'true');
+  await line.click();
+  await page.keyboard.press('End');
+  await page.keyboard.type(' kept');
+  await expect
+    .poll(() => readFileSync(path, 'utf-8'), { timeout: 10_000 })
+    .toContain('The first paragraph of the spec. kept');
+  expect(readFileSync(path, 'utf-8')).not.toContain('lost');
+});
+
 test('F2 renames and Delete asks to trash from a focused explorer row', async ({ page }) => {
   const path = seed('spec.md');
   await open(page, path);

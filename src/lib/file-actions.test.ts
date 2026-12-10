@@ -196,6 +196,31 @@ describe('file action requests', () => {
     expect(await renameFileAt('/d/a.md', 'b')).toMatchObject({ ok: false, uncertain: true });
   });
 
+  it('treats a success answer without a path as uncertain', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(reply(200, { ok: true })));
+    expect(await renameFileAt('/d/a.md', 'b')).toMatchObject({ ok: false, uncertain: true });
+  });
+
+  it('treats any 4xx as a refusal, with or without a code or a readable body', async () => {
+    for (const res of [
+      reply(404, { error: 'File not found' }),
+      reply(403, { error: 'Access denied: path outside allowed directories' }),
+      reply(400, { error: 'path is required' }),
+      new Response('Not Found', { status: 404 }),
+      new Response('', { status: 415 }),
+    ]) {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(res));
+      const result = await renameFileAt('/d/a.md', 'b');
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.uncertain).toBeUndefined();
+        expect(result.error).toBeTruthy();
+      }
+    }
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(reply(404, { error: 'File not found' })));
+    expect(await renameFileAt('/d/a.md', 'b')).toEqual({ ok: false, error: 'File not found' });
+  });
+
   it('does not mark a refusal with a code as uncertain', async () => {
     vi.stubGlobal(
       'fetch',

@@ -298,6 +298,25 @@ describe('useCardDrafts: a file renamed or trashed', () => {
     expect(view.result.current.api!.readDraft(reply('a1'))?.text).toBe('kept');
   });
 
+  it('a rename from a file with no drafts leaves the new name’s drafts alone', () => {
+    const view = setup({ file: 'b.md', comments: B_COMMENTS });
+    act(() => view.result.current.api!.writeDraft(reply('b1'), 'kept on b', '', [2, 2]));
+    act(() => view.result.current.renameFile('a.md', 'b.md'));
+    view.rerender({ file: 'a.md', comments: B_COMMENTS });
+    view.rerender({ file: 'b.md', comments: B_COMMENTS });
+    expect(view.result.current.api!.readDraft(reply('b1'))?.text).toBe('kept on b');
+  });
+
+  it('a rename between two files with drafts keeps the renamed file’s', () => {
+    const view = setup({ file: 'b.md', comments: A_COMMENTS });
+    act(() => view.result.current.api!.writeDraft(reply('a1'), 'the old b', '', [2, 2]));
+    view.rerender({ file: 'a.md', comments: A_COMMENTS });
+    act(() => view.result.current.api!.writeDraft(reply('a1'), 'the renamed a', '', [3, 3]));
+    act(() => view.result.current.renameFile('a.md', 'b.md'));
+    view.rerender({ file: 'b.md', comments: A_COMMENTS });
+    expect(view.result.current.api!.readDraft(reply('a1'))?.text).toBe('the renamed a');
+  });
+
   it('forgets a trashed file’s drafts', () => {
     const view = setup({ file: 'a.md', comments: A_COMMENTS });
     act(() => view.result.current.api!.writeDraft(reply('a1'), 'gone', '', [4, 4]));

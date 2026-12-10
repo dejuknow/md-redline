@@ -14,10 +14,12 @@ export type FileActionCode =
   | 'TRASH_UNAVAILABLE';
 
 /**
- * A failure with no `code` is `uncertain`: no answer came, or one the client
- * cannot read as a refusal (a proxy's 502 or 504, an unreadable body, the
- * server's generic 500). The server may have acted before it went wrong, so a
- * caller that can look (a rename, by listing the folder) should.
+ * A failure is `uncertain` only when the answer was lost: no answer came, a
+ * 5xx without a code (a proxy's 502 or 504, the server's generic 500), or a
+ * body that cannot be read (a success without a path included). The server
+ * may have acted before it went wrong, so a caller that can look (a rename,
+ * by listing the folder) should. Any 4xx is a refusal, code or not: nothing
+ * was done, and a listing must not be read as the action's result.
  */
 export type FileActionResult =
   | { ok: true; path: string; warnings?: string[] }
@@ -80,13 +82,15 @@ async function post(
   }
   const data = await readJsonResponse<ActionBody>(res).catch(() => null);
   const path = typeof data?.path === 'string' ? data.path : okPath;
-  if (res.ok && path !== undefined) {
+  if (res.ok && data !== null && path !== undefined) {
     const warnings = warningsOf(data);
     return warnings.length > 0 ? { ok: true, path, warnings } : { ok: true, path };
   }
   const error = getApiErrorMessage(res, data, 'The file action failed.');
   const code = typeof data?.code === 'string' ? (data.code as FileActionCode) : undefined;
-  return code ? { ok: false, error, code } : { ok: false, error, uncertain: true };
+  if (code) return { ok: false, error, code };
+  const refused = res.status >= 400 && res.status < 500;
+  return refused ? { ok: false, error } : { ok: false, error, uncertain: true };
 }
 
 export function createFileAt(dir: string, name: string): Promise<FileActionResult> {

@@ -144,6 +144,14 @@ interface Props {
   onDraftClick?: (id: string) => void;
   /** The drafts that could not be placed, after each new set is located. */
   onDraftsUnpainted?: (ids: ReadonlySet<string>) => void;
+  /** Takes no typing while set (the file is on its way to the Trash). The
+   *  buffer, its undo history and the scroll position are kept. */
+  readOnly?: boolean;
+}
+
+/** The editor taking typing, or not. */
+function editability(readOnly: boolean) {
+  return [EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly)];
 }
 
 export interface LiveEditorHandle {
@@ -687,6 +695,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
     drafts,
     onDraftClick,
     onDraftsUnpainted,
+    readOnly = false,
   }: Props,
   ref,
 ) {
@@ -728,6 +737,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
   const sentCompartment = useRef(new Compartment());
   const searchCompartment = useRef(new Compartment());
   const diffCompartment = useRef(new Compartment());
+  const editableCompartment = useRef(new Compartment());
   // The chunk the toolbar's prev/next last went to; reset when the diff changes.
   const diffChunkRef = useRef(-1);
 
@@ -790,6 +800,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
                 : null,
             ),
           ),
+          editableCompartment.current.of(editability(readOnly)),
           diffOverlay(),
           richMarkdown(),
           blockCommands(),
@@ -1027,6 +1038,12 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
       ),
     });
   }, [filePath, mermaidSvgMap, keepLineBreaks, stableExpand]);
+
+  useEffect(() => {
+    viewRef.current?.dispatch({
+      effects: editableCompartment.current.reconfigure(editability(readOnly)),
+    });
+  }, [readOnly]);
 
   useEffect(() => {
     viewRef.current?.dispatch({

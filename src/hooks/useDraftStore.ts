@@ -56,7 +56,8 @@ export interface DraftStore {
   /**
    * Lifts `hold` and sends what queued meanwhile. With `renamedTo`, the
    * server already moved the drafts there: the drafts in memory, the queued
-   * writes and the loaded mark follow first.
+   * writes and the loaded mark follow first. A first load of `file` still
+   * out is dropped instead, and `renamedTo` loads its own.
    */
   release(file: string, renamedTo?: string): void;
   /** The file was moved to the Trash: its drafts go from memory, with no server write. */
@@ -116,6 +117,13 @@ export function useDraftStore(openFiles: readonly string[]): DraftStore {
    *  answers during them goes out with keepalive too. */
   const keepaliveFlushes = useRef(0);
   const loaded = useRef(new Set<string>());
+  /**
+   * Files whose load is on the wire, with the token of that load. A rename
+   * or a trash of the file drops the entry, and the load's answer for it is
+   * then ignored: it describes the file as it was before.
+   */
+  const loading = useRef(new Map<string, number>());
+  const loadSeq = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const loadRetry = useRef<ReturnType<typeof setTimeout> | null>(null);
   const alive = useRef(true);
@@ -468,7 +476,10 @@ export function useDraftStore(openFiles: readonly string[]): DraftStore {
           if (!e.inflight) e.current = withFile(e.current, file, renamedTo);
           if (e.next) e.next = withFile(e.next, file, renamedTo);
         }
-        if (loaded.current.delete(file)) loaded.current.add(renamedTo);
+        // A load still out read the drafts before they moved: its answer is
+        // dropped, and the new name is not marked, so it loads its own.
+        if (loading.current.delete(file)) loaded.current.delete(file);
+        else if (loaded.current.delete(file)) loaded.current.add(renamedTo);
         bump();
       }
       const now = Date.now();
@@ -491,6 +502,7 @@ export function useDraftStore(openFiles: readonly string[]): DraftStore {
         else if (e.next && opFile(e.next) === file) e.next = null;
       }
       loaded.current.delete(file);
+      loading.current.delete(file);
       refreshSaveError();
       schedule();
       bump();
@@ -507,11 +519,20 @@ export function useDraftStore(openFiles: readonly string[]): DraftStore {
     (files: string[]) => {
       const fresh = files.filter((f) => !loaded.current.has(f));
       if (fresh.length === 0) return;
-      for (const f of fresh) loaded.current.add(f);
+      const token = ++loadSeq.current;
+      for (const f of fresh) {
+        loaded.current.add(f);
+        loading.current.set(f, token);
+      }
       void fetchDrafts(fresh).then((result) => {
         if (!alive.current) return;
+        // Files renamed or trashed while this load was out are not this
+        // load's any more (see `loading`).
+        const dropped = new Set(fresh.filter((f) => loading.current.get(f) !== token));
+        const live = fresh.filter((f) => !dropped.has(f));
+        for (const f of live) loading.current.delete(f);
         if (!result) {
-          for (const f of fresh) loaded.current.delete(f);
+          for (const f of live) loaded.current.delete(f);
           // One retry slot covers every file that is still unloaded.
           if (!loadRetry.current) {
             loadRetry.current = setTimeout(() => {
@@ -523,7 +544,9 @@ export function useDraftStore(openFiles: readonly string[]): DraftStore {
         }
         // Files the server skipped as rejected stay marked loaded: no retry.
         let changed = false;
-        for (const d of result.drafts) if (mergeRemote(d)) changed = true;
+        for (const d of result.drafts) {
+          if (!dropped.has(d.file) && mergeRemote(d)) changed = true;
+        }
         if (changed) bump();
       });
     },

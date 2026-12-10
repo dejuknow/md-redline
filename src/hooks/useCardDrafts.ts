@@ -332,7 +332,9 @@ export function useCardDrafts({ file, comments, requestedEditor, onEditorBack }:
   /**
    * The file was renamed: its drafts and open editor now belong to `to`. The
    * reader has not left it, so the switch to `to` that follows is not a file
-   * being left and another coming back.
+   * being left and another coming back. Drafts already kept under `to` (a
+   * tab on that name closed earlier) give way only to the renamed file's
+   * own; a file with none leaves them be.
    */
   const renameFile = useCallback(
     (from: string, to: string) => {
@@ -340,7 +342,6 @@ export function useCardDrafts({ file, comments, requestedEditor, onEditorBack }:
       const moved = filesRef.current.get(from);
       filesRef.current.delete(from);
       if (moved) filesRef.current.set(to, moved);
-      else filesRef.current.delete(to);
       if (prevFileRef.current === from) prevFileRef.current = to;
       if (prevShownRef.current.file === from) {
         prevShownRef.current = { ...prevShownRef.current, file: to };

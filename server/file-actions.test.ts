@@ -19,7 +19,12 @@ import { basename, join } from 'path';
 import { tmpdir } from 'os';
 import { Hono } from 'hono';
 import { createAppFull, type CreateAppOptions } from './index';
-import { copyName, isSpellingAlias, normalizeNewName } from './routes/file-actions';
+import {
+  FileActionTracker,
+  copyName,
+  isSpellingAlias,
+  normalizeNewName,
+} from './routes/file-actions';
 import { registerReviewSessionRoutes } from './routes/review-sessions';
 import { ReviewSessionStore } from './review-sessions';
 import { listDrafts, upsertDraft, type StoredDraft } from './comment-drafts';
@@ -576,6 +581,143 @@ describe('POST /api/files/rename', () => {
     expect(((await response.json()) as { gone?: boolean }).gone).toBe(true);
     expect(existsSync(src)).toBe(false);
   });
+
+  it('makes a save to the new name wait for the rename, and never rolls it back', async () => {
+    const src = join(root, 'a.md');
+    const dst = join(root, 'b.md');
+    await writeFile(src, 'original');
+    let entered!: () => void;
+    const inside = new Promise<void>((r) => (entered = r));
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const { app } = makeApp({
+      linkImpl: async (from, to) => {
+        await link(from, to);
+        entered();
+        await gate;
+        // The source changed after the link: the rename backs out.
+        await replaceFile(from, 'new source');
+      },
+    });
+    const renaming = post(app, '/api/files/rename', { path: src, name: 'b' });
+    await inside;
+    let saved = false;
+    const saving = Promise.resolve(
+      app.request('http://localhost/api/file', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ path: dst, content: 'saved to the new name' }),
+      }),
+    ).then((r) => {
+      saved = true;
+      return r;
+    });
+    await new Promise((r) => setTimeout(r, 100));
+    expect(saved).toBe(false);
+    release();
+    const res = await renaming;
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('CHANGED');
+    expect((await saving).status).toBe(200);
+    expect(await readFile(dst, 'utf8')).toBe('saved to the new name');
+    expect(await readFile(src, 'utf8')).toBe('new source');
+  });
+
+  it('answers two renames that swap names in opposite directions', async () => {
+    await writeFile(join(root, 'a.md'), 'A');
+    await writeFile(join(root, 'b.md'), 'B');
+    const { app } = makeApp();
+    const results = await Promise.all([
+      post(app, '/api/files/rename', { path: join(root, 'a.md'), name: 'b' }),
+      post(app, '/api/files/rename', { path: join(root, 'b.md'), name: 'a' }),
+    ]);
+    expect(results.map((r) => r.body.code)).toEqual(['EXISTS', 'EXISTS']);
+  });
+
+  it('renames a file whose name changes only by case', async () => {
+    const src = join(root, 'a.md');
+    await writeFile(src, 'A');
+    const { app } = makeApp();
+    const res = await post(app, '/api/files/rename', { path: src, name: 'A' });
+    expect(res.status).toBe(200);
+    expect(res.body.path).toBe(join(root, 'A.md'));
+    expect(await readdir(root)).toEqual(['A.md']);
+  });
+});
+
+describe('a file action rechecks its path under the lock', () => {
+  /**
+   * Holds the lock on `src` with a rename that then fails without moving
+   * anything, while `swap` changes what the path names.
+   */
+  async function raceUnderLock(
+    src: string,
+    swap: () => Promise<void>,
+    later: (app: App) => Promise<{ status: number; body: Record<string, unknown> }>,
+  ) {
+    let entered!: () => void;
+    const inside = new Promise<void>((r) => (entered = r));
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const { app } = makeApp({
+      linkImpl: async () => {
+        entered();
+        await gate;
+        throw errnoError('EINVAL');
+      },
+    });
+    const holder = post(app, '/api/files/rename', { path: src, name: 'held' });
+    await inside;
+    const second = later(app);
+    // Long enough for the second request to validate and queue on the lock.
+    await new Promise((r) => setTimeout(r, 100));
+    await swap();
+    release();
+    expect((await holder).body.code).toBe('BAD_NAME');
+    return second;
+  }
+
+  it('refuses when the folder now resolves outside the trusted roots', async () => {
+    const sub = join(root, 'sub');
+    await mkdir(sub);
+    await writeFile(join(sub, 'a.md'), 'inside');
+    await mkdir(join(outside, 'sub'));
+    await writeFile(join(outside, 'sub', 'a.md'), 'outside');
+    const src = join(sub, 'a.md');
+    const res = await raceUnderLock(
+      src,
+      async () => {
+        await rename(sub, join(root, 'sub-old'));
+        await symlink(join(outside, 'sub'), sub);
+      },
+      (app) => post(app, '/api/files/trash', { path: src }),
+    );
+    expect(res.status).toBe(403);
+    expect(await readFile(join(outside, 'sub', 'a.md'), 'utf8')).toBe('outside');
+    expect(await readdir(trashBin)).toEqual([]);
+  });
+
+  it('refuses a rename when the path now names another file in the roots', async () => {
+    const sub = join(root, 'sub');
+    const other = join(root, 'other');
+    await mkdir(sub);
+    await mkdir(other);
+    await writeFile(join(sub, 'a.md'), 'sub');
+    await writeFile(join(other, 'a.md'), 'other');
+    const src = join(sub, 'a.md');
+    const res = await raceUnderLock(
+      src,
+      async () => {
+        await rename(sub, join(root, 'sub-old'));
+        await symlink(other, sub);
+      },
+      (app) => post(app, '/api/files/rename', { path: src, name: 'c' }),
+    );
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('CHANGED');
+    expect(await readdir(other)).toEqual(['a.md']);
+    expect(await readdir(join(root, 'sub-old'))).toEqual(['a.md']);
+  });
 });
 
 describe('POST /api/files/trash', () => {
@@ -676,6 +818,9 @@ describe('review admission during a file action', () => {
     const busy = await post(app, '/api/review-sessions', { filePaths: [src] });
     expect(busy.status).toBe(400);
     expect(busy.body.error).toBe(`${src} is being renamed or moved to the Trash.`);
+    const busyDst = await post(app, '/api/review-sessions', { filePaths: [dst] });
+    expect(busyDst.status).toBe(400);
+    expect(busyDst.body.error).toBe(`${dst} is being renamed or moved to the Trash.`);
     release();
     expect((await renaming).body).toEqual({ path: dst });
     const admitted = await post(app, '/api/review-sessions', { filePaths: [dst] });
@@ -733,16 +878,19 @@ describe('review admission across the awaits before the session write', () => {
     const app = new Hono();
     const store = new ReviewSessionStore();
     const pending = new Set<string>();
+    const tracker = new FileActionTracker();
     registerReviewSessionRoutes(app, store, {
       resolveAndValidate: opts.resolveAndValidate ?? (async (p) => p),
-      isFileActionPending: (p) => pending.has(p),
+      isFileActionPending: (p) => pending.has(p) || tracker.isBusy(p),
+      fileActionClock: () => tracker.clock(),
+      fileActionGeneration: (p) => tracker.generation(p),
       getDefaultEnableResolve: opts.getDefaultEnableResolve ?? (async () => true),
       readFileText: async () => '',
       writeFileText: async () => undefined,
       transformFile: async () => ({ original: '', updated: null }),
       notifyFileChanged: () => undefined,
     });
-    return { app: app as unknown as App, store, pending };
+    return { app: app as unknown as App, store, pending, tracker };
   }
 
   it('refuses a create when the action starts while the resolve mode is read', async () => {
@@ -784,6 +932,86 @@ describe('review admission across the awaits before the session write', () => {
     const res = await creating;
     expect(res).toEqual({ status: 400, body: { error: busyCopy('/docs/a.md') } });
     expect(store.listOpenSessions()).toEqual([]);
+  });
+
+  it('refuses a create when a rename starts and finishes while a later path is checked', async () => {
+    const hold = deferred();
+    const { app, store, tracker } = reviewApp({
+      resolveAndValidate: async (p) => {
+        if (p === '/docs/b.md') {
+          hold.entered();
+          await hold.gate;
+        }
+        return p;
+      },
+    });
+    const creating = post(app, '/api/review-sessions', {
+      filePaths: ['/docs/a.md', '/docs/b.md'],
+      enableResolve: true,
+    });
+    await hold.inside;
+    const done = tracker.begin(['/docs/a.md', '/docs/c.md']);
+    done();
+    expect(tracker.isBusy('/docs/a.md')).toBe(false);
+    hold.release();
+    const res = await creating;
+    expect(res).toEqual({ status: 400, body: { error: busyCopy('/docs/a.md') } });
+    expect(store.listOpenSessions()).toEqual([]);
+  });
+
+  it('refuses adding files when a rename starts and finishes while a later path is checked', async () => {
+    const hold = deferred();
+    const { app, store, tracker } = reviewApp({
+      resolveAndValidate: async (p) => {
+        if (p === '/docs/b.md') {
+          hold.entered();
+          await hold.gate;
+        }
+        return p;
+      },
+    });
+    const session = store.createSession({ filePaths: ['/docs/other.md'], enableResolve: true });
+    const adding = post(app, `/api/review-sessions/${session.id}/files`, {
+      filePaths: ['/docs/a.md', '/docs/b.md'],
+    });
+    await hold.inside;
+    tracker.begin(['/docs/a.md'])();
+    hold.release();
+    const res = await adding;
+    expect(res).toEqual({ status: 400, body: { error: busyCopy('/docs/a.md') } });
+    expect(store.getSession(session.id)?.filePaths).toEqual(['/docs/other.md']);
+  });
+
+  it('refuses a create when a rename starts and finishes while that same path is checked', async () => {
+    const hold = deferred();
+    const { app, store, tracker } = reviewApp({
+      resolveAndValidate: async (p) => {
+        hold.entered();
+        await hold.gate;
+        return p;
+      },
+    });
+    const creating = post(app, '/api/review-sessions', {
+      filePaths: ['/docs/a.md'],
+      enableResolve: true,
+    });
+    await hold.inside;
+    tracker.begin(['/docs/a.md'])();
+    hold.release();
+    const res = await creating;
+    expect(res).toEqual({ status: 400, body: { error: busyCopy('/docs/a.md') } });
+    expect(store.listOpenSessions()).toEqual([]);
+  });
+
+  it('admits a path whose last action ended before it was checked', async () => {
+    const { app, store, tracker } = reviewApp({});
+    tracker.begin(['/docs/a.md'])();
+    const res = await post(app, '/api/review-sessions', {
+      filePaths: ['/docs/a.md'],
+      enableResolve: true,
+    });
+    expect(res.status).toBe(201);
+    expect(store.listOpenSessions()).toHaveLength(1);
   });
 
   it('refuses adding files when the action starts while a later path is checked', async () => {
