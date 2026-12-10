@@ -111,17 +111,3 @@ jobs:
 
       - name: Unit and CLI tests
         run: npm run test:unit
-
-  # TEMPORARY: proves the #373 fix on the Linux leg. Removed before merge.
-  flake-check:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
-      - run: npx playwright install --with-deps chromium
-      - run: npx playwright test e2e/edit-mode.spec.ts --project=chromium --grep "leaving the page asks first|desktop quit asks before dropping typing whose save failed" --repeat-each=20 --retries=0
