@@ -1401,6 +1401,9 @@ export default function App() {
   // shell polls `__mdrQuitAnswer` for it.
   const [quitQuestion, setQuitQuestion] = useState<string[] | null>(null);
   const quitAnswerRef = useRef<QuitAnswer | null>(null);
+  // The quit the answer belongs to (the shell numbers each one): asked again
+  // within it, after a reply that came too late, the page gives the same answer.
+  const quitCycleRef = useRef<number | null>(null);
   const keepEditingOverQuit = useCallback(() => {
     quitAnswerRef.current = 'stay';
     setQuitQuestion(null);
@@ -1410,10 +1413,17 @@ export default function App() {
     setQuitQuestion(null);
   }, []);
   useEffect(() => {
-    const confirmQuit = (): QuitAnswer => {
+    const confirmQuit = (cycle?: number): QuitAnswer => {
       if (quitAnswerRef.current === 'asking') return 'asking';
+      if (cycle !== undefined && cycle === quitCycleRef.current && quitAnswerRef.current) {
+        return quitAnswerRef.current;
+      }
+      quitCycleRef.current = cycle ?? null;
       const unsaved = fileSync.unsavedPaths();
-      if (unsaved.length === 0) return 'quit';
+      if (unsaved.length === 0) {
+        quitAnswerRef.current = 'quit';
+        return 'quit';
+      }
       quitAnswerRef.current = 'asking';
       setQuitQuestion(unsaved);
       return 'asking';

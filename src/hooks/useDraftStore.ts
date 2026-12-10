@@ -28,8 +28,9 @@ declare global {
     __mdrDocsPending?: () => number;
     /** Set by App: the desktop shell calls it once a quit's wait for writes is
      *  over. 'quit' when every file's text is on disk; otherwise it asks the
-     *  reader (Keep editing / Quit anyway) and returns 'asking'. */
-    __mdrConfirmQuit?: () => import('../lib/quit-question').QuitAnswer;
+     *  reader (Keep editing / Quit anyway) and returns 'asking'. `cycle`
+     *  numbers the quit: asked again within one, it returns the answer given. */
+    __mdrConfirmQuit?: (cycle?: number) => import('../lib/quit-question').QuitAnswer;
     /** The reader's answer to that question, polled by the shell while 'asking'. */
     __mdrQuitAnswer?: () => import('../lib/quit-question').QuitAnswer;
   }

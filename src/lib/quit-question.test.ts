@@ -12,6 +12,12 @@ describe('quitQuestionMessage', () => {
     );
   });
 
+  it('tells apart two files of the same name by their folder', () => {
+    expect(quitQuestionMessage(['/a/spec.md', '/b/spec.md'])).toMatch(
+      /^Edits to a\/spec\.md and b\/spec\.md aren't/,
+    );
+  });
+
   it('counts the rest past three', () => {
     expect(quitQuestionMessage(['/a.md', '/b.md', '/c.md', '/d.md'])).toMatch(
       /^Edits to a\.md, b\.md and 2 more files aren't/,

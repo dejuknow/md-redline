@@ -637,6 +637,11 @@ export class FileSync {
     v: Observation,
   ): 'ignore' | 'adopt' | 'install' | 'hold' {
     const userDirty = r.userGen > r.savedGen;
+    // Still gone, which is what a write recreating the file (Keep my edits or
+    // Restore file over a deletion) is built on: nothing new. A write still
+    // out from before that choice is refused this way, and the recreate goes
+    // once it answers.
+    if (isGone(v) && r.base?.recreate) return 'ignore';
     if (isGone(v)) {
       if (userDirty || r.held) {
         r.held = v;

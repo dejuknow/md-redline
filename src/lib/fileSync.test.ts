@@ -377,6 +377,22 @@ describe('FileSync reader choices', () => {
     expect(sync.saveState(P)).toBe('saved');
   });
 
+  it('Restore file while a derived write is still out recreates the file once it answers', async () => {
+    const { sync, calls } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'A stamped', { user: false });
+    await tick();
+    expect(calls).toHaveLength(1);
+    sync.observe(P, { gone: true, seq: ++seq, boot: BOOT });
+    expect(sync.isGoneOnDisk(P)).toBe(true);
+    expect(sync.keepMine(P, 'gone')).toBe(true);
+    // The write still out is refused: the file is gone, as Restore expects.
+    await calls[0].answer({ ok: false, conflict: { gone: true, seq: ++seq, boot: BOOT } });
+    expect(sync.heldOf(P)).toBeNull();
+    await tick();
+    expect(calls[1]).toMatchObject({ content: 'A stamped', expectedRev: null });
+  });
+
   it('Use the file on disk installs a fresh read and drops the typing it was shown', async () => {
     const { sync, installs } = setup();
     sync.load(P, v('A'));

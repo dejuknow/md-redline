@@ -474,7 +474,8 @@ test('leaving the page asks first while typing has not reached the disk', async 
 // __mdrDocsPending reports writes out or due, then asks __mdrConfirmQuit and
 // polls __mdrQuitAnswer. Driven here as the shell's evals do (#359).
 const docsPending = (page: Page) => page.evaluate(() => window.__mdrDocsPending?.());
-const confirmQuit = (page: Page) => page.evaluate(() => window.__mdrConfirmQuit?.());
+const confirmQuit = (page: Page, cycle?: number) =>
+  page.evaluate((n) => window.__mdrConfirmQuit?.(n), cycle);
 const quitAnswer = (page: Page) => page.evaluate(() => window.__mdrQuitAnswer?.());
 const quitDialog = (page: Page) => page.getByRole('alertdialog', { name: 'Unsaved edits' });
 
@@ -502,14 +503,21 @@ test('the desktop quit asks before dropping typing a held version keeps off disk
   await expect(quitDialog(page)).toHaveCount(0);
   expect(await quitAnswer(page)).toBe('stay');
   await expect(editor(page)).toContainText(`Overview${'x'.repeat(20)}`);
-  // A second quit asks again; Quit anyway is the reader's to pick.
-  expect(await confirmQuit(page)).toBe('asking');
+  // A second quit asks again; Quit anyway is the reader's to pick. The shell
+  // asking again within that quit (its first reply came too late) gets the
+  // answer already given, not the question a second time.
+  expect(await confirmQuit(page, 7)).toBe('asking');
   await quitDialog(page).getByRole('button', { name: 'Quit anyway' }).click();
   expect(await quitAnswer(page)).toBe('quit');
-  // Once the typing is on disk there is nothing to ask about.
+  expect(await confirmQuit(page, 7)).toBe('quit');
+  await expect(quitDialog(page)).toHaveCount(0);
+  // Once the typing is on disk there is nothing to ask about. Asking has a
+  // side effect, so it waits for the write to settle rather than polling it.
   await conflictNotice(page).getByRole('button', { name: 'Keep my edits' }).click();
   await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toBe(MINE);
-  await expect.poll(() => confirmQuit(page)).toBe('quit');
+  await expect(conflictNotice(page)).toHaveCount(0);
+  await expect.poll(() => docsPending(page)).toBe(0);
+  expect(await confirmQuit(page, 8)).toBe('quit');
   await expect(quitDialog(page)).toHaveCount(0);
 });
 

@@ -2145,13 +2145,17 @@ any file's text is still not on disk (`FileSync.unsavedPaths`, which also
 counts a write still out after the wait), the page shows "Unsaved edits",
 naming the files (`quitQuestionMessage`, `src/lib/quit-question.ts`), with
 **Keep editing** (focused, and Escape) and **Quit anyway**, and returns
-`'asking'`; otherwise `'quit'` and the app exits. The shell brings the window
+`'asking'`; otherwise `'quit'` and the app exits. The shell numbers each quit
+(`QUIT_CYCLE`, passed as `__mdrConfirmQuit(cycle)`) and asks again while the
+page's reply is late; asked again within the same quit, the page returns the
+answer already given rather than opening the question twice. The shell brings the window
 forward and polls `window.__mdrQuitAnswer` every 100 ms (`ask_before_quitting`
 in `src-tauri/src/main.rs`): `'quit'` exits, `'stay'` keeps the app open and
 the next Cmd+Q starts over with its own wait. A page that stops answering for
 3 seconds, or is gone, does not keep the app open. A second Cmd+Q during the
-wait exits at once; during the question it only brings the window forward
-(`QUIT_ASKING`), and an exit request meanwhile is held off. In the browser,
+wait exits at once; from the first ask on (before the page's reply too) it
+only brings the window forward (`QUIT_ASKING`), and an exit request meanwhile
+is held off. In the browser,
 leaving or reloading the page asks first (`beforeunload`) while any file's
 text is not known to be on disk (`FileSync.unsavedPaths`: due, out, held or
 failed); the desktop app shows no browser prompt and asks through the quit's
@@ -4550,7 +4554,10 @@ mode, as "Deleted on disk" with **Restore file** and **Close tab**
 read as unsaved, and leaving, quitting and Hand off are not held up by it);
 typing into it then holds the deletion and the notice becomes the editing
 one. Restore file is Keep my edits over the noted deletion (`keepMine` with
-`'gone'`): it writes the tab's text back as a new file. Discard and close and
+`'gone'`): it writes the tab's text back as a new file. While the base is
+such a recreate, a sighting that the file is still gone is nothing new
+(`decide` ignores it), so a write still out from before the choice is refused
+quietly and the recreate goes once it answers. Discard and close and
 Close tab close the tab without the unsaved-changes dialog (the button is the
 confirmation), and only while the file is still gone: one that came back
 meanwhile shows its own notice. A file that comes back is taken in as usual
@@ -4598,7 +4605,9 @@ a check and its rename is not caught (agents write files directly, not
 through the server). Once a file is gone, a
 watch stream looks for it to come back about once a second
 (`REWATCH_POLL_MS`), so a file restored and deleted again within that second
-is not seen as deleted again. A server whose clock was set back by more
+is not seen as deleted again, and a file a tool deletes and writes again (an
+unlink before the write, not an atomic rename) shows "Deleted on disk" for up
+to that second. A server whose clock was set back by more
 than the time it took to restart sorts below its predecessor, so an open page
 drops its versions until reloaded (a save shows as failed meanwhile). A GET
 still reading a file through an open descriptor can stamp its text after a

@@ -922,6 +922,9 @@ static EXIT_HELD: AtomicBool = AtomicBool::new(false);
 /// not on disk (Keep editing / Quit anyway). Another quit meanwhile brings the
 /// window forward instead of exiting past the question.
 static QUIT_ASKING: AtomicBool = AtomicBool::new(false);
+/// Numbers each quit's question, so the page answers a repeated ask within
+/// one quit with the answer already given rather than asking again.
+static QUIT_CYCLE: AtomicU64 = AtomicU64::new(0);
 /// How often the page is asked for the reader's answer to the quit question.
 const QUIT_ANSWER_POLL: std::time::Duration = std::time::Duration::from_millis(100);
 /// How long a page that stopped answering may keep the quit waiting.
@@ -994,13 +997,18 @@ fn flush_drafts_then_exit(app: &AppHandle) {
                 break;
             }
         }
+        // From the first ask on, another quit must not exit past the
+        // question, even before the page's reply says it is on screen.
+        QUIT_ASKING.store(true, Ordering::SeqCst);
         if ask_before_quitting(&app, &win) {
+            // Cleared first: ExitRequested holds an exit off while asking.
             QUIT_ASKING.store(false, Ordering::SeqCst);
             app.exit(0);
         } else {
             // Keep editing: the next quit starts over, with its own wait.
-            QUIT_ASKING.store(false, Ordering::SeqCst);
+            // EXIT_HELD first, so no quit in between finds it still set.
             EXIT_HELD.store(false, Ordering::SeqCst);
+            QUIT_ASKING.store(false, Ordering::SeqCst);
         }
     });
 }
@@ -1063,13 +1071,11 @@ fn ask_page(win: &WebviewWindow, script: &str, unknown: QuitAnswer) -> QuitAnswe
 fn ask_before_quitting(app: &AppHandle, win: &WebviewWindow) -> bool {
     // A page busy right after its flush may not answer at once; asking again
     // is safe, since the page opens one question however often it is asked.
+    let cycle = QUIT_CYCLE.fetch_add(1, Ordering::SeqCst) + 1;
+    let confirm = format!("window.__mdrConfirmQuit ? window.__mdrConfirmQuit({cycle}) : 'quit'");
     let started = std::time::Instant::now();
     let mut answer = loop {
-        let first = ask_page(
-            win,
-            "window.__mdrConfirmQuit ? window.__mdrConfirmQuit() : 'quit'",
-            QuitAnswer::Quit,
-        );
+        let first = ask_page(win, &confirm, QuitAnswer::Quit);
         if first != QuitAnswer::NoReply || started.elapsed() >= QUIT_PAGE_SILENT_LIMIT {
             break first;
         }
@@ -1079,7 +1085,6 @@ fn ask_before_quitting(app: &AppHandle, win: &WebviewWindow) -> bool {
         return true;
     }
     if answer == QuitAnswer::Asking {
-        QUIT_ASKING.store(true, Ordering::SeqCst);
         show_main_window(app);
     }
     let mut silent_since: Option<std::time::Instant> = None;
