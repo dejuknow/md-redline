@@ -464,6 +464,9 @@ test('leaving the page asks first while typing has not reached the disk', async 
   expect(page.isClosed()).toBe(false);
   release();
   await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toContain('## OverviewQR');
+  // The disk can show the text before the write's answer reaches the page,
+  // and until it does the page still counts the typing as unsaved.
+  await expect.poll(() => page.evaluate(() => window.__mdrDocsPending?.())).toBe(0);
   // Everything is on disk now: leaving asks nothing.
   await page.close({ runBeforeUnload: true });
   await expect.poll(() => page.isClosed()).toBe(true);
@@ -549,6 +552,9 @@ test('the desktop quit asks before dropping typing whose save failed', async ({ 
   await expect.poll(() => docsPending(page)).toBe(0);
   expect(await confirmQuit(page)).toBe('asking');
   await expect(quitDialog(page)).toContainText('edit-mode-doc.md');
+  // The dialog shows before its Escape listener is attached; focus lands in
+  // the same effect, so wait for it before pressing the key.
+  await expect(quitDialog(page).getByRole('button', { name: 'Keep editing' })).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(quitDialog(page)).toHaveCount(0);
   expect(await quitAnswer(page)).toBe('stay');
