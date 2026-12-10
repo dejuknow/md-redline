@@ -12,9 +12,15 @@ export type FileActionCode =
   | 'TRASH_FAILED'
   | 'TRASH_UNAVAILABLE';
 
+/**
+ * A failure with no `code` is `uncertain`: no answer came, or one the client
+ * cannot read as a refusal (a proxy's 502 or 504, an unreadable body, the
+ * server's generic 500). The server may have acted before it went wrong, so a
+ * caller that can look (a rename, by listing the folder) should.
+ */
 export type FileActionResult =
   | { ok: true; path: string; warnings?: string[] }
-  | { ok: false; error: string; code?: FileActionCode; network?: true };
+  | { ok: false; error: string; code?: FileActionCode; uncertain?: true };
 
 const MAX_NAME_BYTES = 255;
 const MARKDOWN_SUFFIX = /\.(md|markdown)$/i;
@@ -69,7 +75,7 @@ async function post(
       body: JSON.stringify(body),
     });
   } catch {
-    return { ok: false, network: true, error: 'Could not reach md-redline.' };
+    return { ok: false, uncertain: true, error: 'Could not reach md-redline.' };
   }
   const data = await readJsonResponse<ActionBody>(res).catch(() => null);
   const path = typeof data?.path === 'string' ? data.path : okPath;
@@ -79,7 +85,7 @@ async function post(
   }
   const error = getApiErrorMessage(res, data, 'The file action failed.');
   const code = typeof data?.code === 'string' ? (data.code as FileActionCode) : undefined;
-  return code ? { ok: false, error, code } : { ok: false, error };
+  return code ? { ok: false, error, code } : { ok: false, error, uncertain: true };
 }
 
 export function createFileAt(dir: string, name: string): Promise<FileActionResult> {

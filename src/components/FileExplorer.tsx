@@ -164,7 +164,11 @@ function NameFieldRow({
               onCancel();
             }
           }}
-          onBlur={() => void commit()}
+          onBlur={() => {
+            // Only a blur inside the window commits. Switching to another
+            // window keeps the field open with its text, to finish on return.
+            if (document.hasFocus()) void commit();
+          }}
           className="min-w-0 flex-1 rounded bg-transparent px-1 py-0.5 -mx-1 text-xs text-content ring-1 ring-border focus:outline-none focus:ring-content-muted"
         />
       </div>
@@ -476,6 +480,12 @@ export function FileExplorer({
   const dataRef = useRef(data);
   dataRef.current = data;
 
+  // The setting was switched off: an open field goes, and does not come back
+  // when it is switched on again.
+  useEffect(() => {
+    if (!fileActions) setField(null);
+  }, [fileActions]);
+
   // A field belongs to the folder it was opened in; listing another one drops it.
   useEffect(() => {
     if (!data) return;
@@ -771,12 +781,12 @@ export function FileExplorer({
           ))}
 
           {/* The new file's name field, after the folders */}
-          {field?.kind === 'create' && field.dir === data.dir && (
+          {fileActions && field?.kind === 'create' && field.dir === data.dir && (
             <NameFieldRow
               key="new-file"
               mode="create"
               initial={field.name}
-              onCommit={(name) => commitField(fileActions!.create(field.dir, name))}
+              onCommit={(name) => commitField(fileActions.create(field.dir, name))}
               onCancel={() => {
                 setField(null);
                 newFileButtonRef.current?.focus();
@@ -787,14 +797,14 @@ export function FileExplorer({
           {/* Files */}
           {data.files.map((file) => {
             const isActive = file.path === activeFilePath;
-            if (field?.kind === 'rename' && field.path === file.path) {
+            if (fileActions && field?.kind === 'rename' && field.path === file.path) {
               return (
                 <NameFieldRow
                   key={file.path}
                   mode="rename"
                   initial={file.name}
                   currentName={file.name}
-                  onCommit={(name) => commitField(fileActions!.rename(file.path, name), true)}
+                  onCommit={(name) => commitField(fileActions.rename(file.path, name), true)}
                   onCancel={() => {
                     setField(null);
                     pendingFocusPathRef.current = file.path;

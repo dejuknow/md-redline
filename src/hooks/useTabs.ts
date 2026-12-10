@@ -103,6 +103,21 @@ function findTabKey(tabData: Map<string, TabState>, path: string): string | null
  * array when nothing would change (the path is not open, or is already
  * there), so a caller can skip the state update.
  */
+/**
+ * renameTab's refusal when a tab with unsaved edits is already open on the
+ * new path: two buffers must not merge. Its other refusals (a write or a
+ * reload of the old path still out) are plain errors, for a caller that can
+ * wait and try again.
+ */
+export class DestinationTabDirtyError extends Error {
+  readonly path: string;
+  constructor(path: string) {
+    super(`A tab with unsaved changes is already open on ${path}.`);
+    this.name = 'DestinationTabDirtyError';
+    this.path = path;
+  }
+}
+
 export function moveTabInOrder(order: string[], path: string, toIndex: number): string[] {
   const from = order.indexOf(path);
   if (from === -1) return order;
@@ -920,8 +935,9 @@ export function useTabs(options?: {
    *
    * A tab already open under `to` (opened while the rename was out) is closed
    * first when it has nothing unsaved, leaving no closed-tab entry. When it
-   * has, this throws and changes nothing: two buffers must not merge. It also
-   * throws, changing nothing, while a write to `from` is out (FileSync.rename).
+   * has, this throws DestinationTabDirtyError and changes nothing: two
+   * buffers must not merge. It also throws a plain Error, changing nothing,
+   * while a write to `from` or a reload of it is out (FileSync.rename).
    *
    * A tab still loading has nothing to keep: it closes and opens again at
    * `to`, in the same slot.
@@ -933,7 +949,7 @@ export function useTabs(options?: {
       const tab = data.get(from);
       const atTo = data.get(to);
       if (tab && atTo && (sync.isDirty(to) || atTo.dirty === true)) {
-        throw new Error(`A tab with unsaved changes is already open on ${to}.`);
+        throw new DestinationTabDirtyError(to);
       }
       // Still on its first load: no text or record to carry. (A reload shows
       // as loading too, but keeps its record, and FileSync.rename refuses

@@ -159,18 +159,52 @@ describe('file action requests', () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
     expect(await trashFileAt('/d/a.md')).toEqual({
       ok: false,
-      network: true,
+      uncertain: true,
       error: 'Could not reach md-redline.',
     });
   });
 
-  it('falls back to a generic message for an unreadable error body', async () => {
+  it('falls back to a generic message for an unreadable error body, as uncertain', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('boom', { status: 500 })));
     const result = await renameFileAt('/d/a.md', 'b');
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.error).toBeTruthy();
       expect(result.code).toBeUndefined();
+      expect(result.uncertain).toBe(true);
     }
+  });
+
+  it('treats a proxy error or the generic 500 as uncertain: the move may have happened', async () => {
+    for (const res of [
+      new Response('<html>Bad Gateway</html>', { status: 502 }),
+      new Response('', { status: 504 }),
+      reply(500, { error: 'The file action failed.' }),
+    ]) {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(res));
+      const result = await renameFileAt('/d/a.md', 'b');
+      expect(result).toMatchObject({ ok: false, uncertain: true });
+    }
+  });
+
+  it('treats a success answer it cannot read as uncertain', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('not json', { status: 200 })));
+    expect(await renameFileAt('/d/a.md', 'b')).toMatchObject({ ok: false, uncertain: true });
+  });
+
+  it('does not mark a refusal with a code as uncertain', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValue(
+          reply(409, { error: 'A file named b.md already exists.', code: 'EXISTS' }),
+        ),
+    );
+    expect(await renameFileAt('/d/a.md', 'b')).toEqual({
+      ok: false,
+      code: 'EXISTS',
+      error: 'A file named b.md already exists.',
+    });
   });
 });

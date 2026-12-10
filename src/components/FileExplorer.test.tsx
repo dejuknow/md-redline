@@ -972,6 +972,50 @@ describe('FileExplorer: file actions', () => {
     await waitFor(() => expect(fileActions.create).toHaveBeenCalledTimes(1));
   });
 
+  it('keeps the field open with its text when the window loses focus', async () => {
+    const { fileActions } = setup();
+    await screen.findByText('a.md');
+    fireEvent.click(screen.getByLabelText('New file'));
+    const input = (await screen.findByLabelText('File name')) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: 'later.md' } });
+    const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+    try {
+      fireEvent.blur(input);
+    } finally {
+      hasFocus.mockRestore();
+    }
+    await act(async () => {});
+    expect(fileActions.create).not.toHaveBeenCalled();
+    const kept = screen.getByLabelText('File name') as HTMLInputElement;
+    expect(kept.value).toBe('later.md');
+    expect(kept.readOnly).toBe(false);
+    // Back in the window, Enter still commits it.
+    fireEvent.keyDown(kept, { key: 'Enter' });
+    await waitFor(() => expect(fileActions.create).toHaveBeenCalledWith('/docs', 'later.md'));
+  });
+
+  it('drops an open name field when file actions turn off', async () => {
+    const { rerender, fileActions } = setup();
+    const row = (await screen.findByText('a.md')).closest('button')!;
+    fireEvent.keyDown(row, { key: 'F2' });
+    const input = await screen.findByLabelText('File name');
+    fireEvent.change(input, { target: { value: 'z.md' } });
+    const props = {
+      initialDir: '/docs',
+      activeFilePath: null,
+      onOpenFile: vi.fn(),
+      onClose: vi.fn(),
+    };
+    rerender(<FileExplorer {...props} />);
+    await waitFor(() => expect(screen.queryByLabelText('File name')).toBeNull());
+    expect(screen.getByText('a.md')).toBeTruthy();
+    // Turned on again: the old field does not come back.
+    rerender(<FileExplorer {...props} fileActions={fileActions} />);
+    await act(async () => {});
+    expect(screen.queryByLabelText('File name')).toBeNull();
+    expect(fileActions.rename).not.toHaveBeenCalled();
+  });
+
   it('F2 on a row starts rename with the stem selected; unchanged Enter does nothing', async () => {
     const { fileActions } = setup();
     const row = (await screen.findByText('a.md')).closest('button')!;
@@ -1276,7 +1320,7 @@ describe('FileExplorer: file actions', () => {
     const fa = actions({
       create: vi
         .fn()
-        .mockResolvedValue({ ok: false, network: true, error: 'Could not reach md-redline.' }),
+        .mockResolvedValue({ ok: false, uncertain: true, error: 'Could not reach md-redline.' }),
     });
     setup({ fileActions: fa as never });
     await screen.findByText('a.md');

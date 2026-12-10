@@ -7,7 +7,7 @@ import {
   useLayoutEffect,
   type RefObject,
 } from 'react';
-import { useTabs, versionOf } from './hooks/useTabs';
+import { DestinationTabDirtyError, useTabs, versionOf } from './hooks/useTabs';
 import { heldKey, isGone, type DiskVersion, type Observation } from './lib/fileSync';
 import { useEditMode } from './hooks/useEditMode';
 import { useHandoff } from './hooks/useHandoff';
@@ -244,7 +244,8 @@ function fileLabel(path: string): string {
 }
 
 /**
- * A rename that got no answer (the connection dropped): whether it happened,
+ * A rename whose answer is unclear (no answer, or one with no code: a proxy
+ * error, an unreadable body, the server's generic 500): whether it happened,
  * read from the folder. The new name there and the old one gone means it
  * did; null when the listing says it did not, or cannot be read.
  */
@@ -5668,23 +5669,29 @@ export default function App() {
    * the draft session and the card drafts must not see the tab arrive at
    * `to` as another file. The tab and its sync record move first, then the
    * writes held during the rename go out under the new name.
+   *
+   * Says whether the tab moved ('moved') or closed ('closed': a tab with
+   * unsaved edits was opened on the new name meanwhile). Any other refusal
+   * from renameTab (a read of `from` still out) is thrown before anything has
+   * changed, holds included, so the caller can wait and call again.
    */
   const migrateFilePath = useCallback(
-    (from: string, to: string) => {
-      if (from === to) return;
+    (from: string, to: string): 'moved' | 'closed' => {
+      if (from === to) return 'moved';
       const wasActive = activeFilePathRef.current === from;
+      let tabMoved = true;
+      try {
+        renameTab(from, to);
+      } catch (err) {
+        if (!(err instanceof DestinationTabDirtyError)) throw err;
+        tabMoved = false;
+      }
       let fileReleased = false;
       let draftsReleased = false;
       try {
-        let tabMoved = true;
-        try {
-          renameTab(from, to);
-        } catch {
-          // A tab with unsaved edits was opened on the new name meanwhile, and
-          // two buffers must not merge: the renamed file's tab closes instead.
-          tabMoved = false;
+        if (!tabMoved) {
+          // Two buffers must not merge: the renamed file's tab closes instead.
           closeTabDirect(from, { forget: true });
-          showToast(`Renamed to ${fileLabel(to)}.`, 'info');
         }
         // The place being left is saved under the new name when the tab
         // moved, and nowhere when it closed.
@@ -5714,6 +5721,7 @@ export default function App() {
         restoreReference(getReference(from), to);
         restoreReference(null, from);
         moveBaselinePath(from, to);
+        return tabMoved ? 'moved' : 'closed';
       } finally {
         // Whatever threw, neither the file's writes nor its drafts' writes are
         // left held (the hold may still sit on `from` if the tab never moved).
@@ -5727,7 +5735,6 @@ export default function App() {
     [
       renameTab,
       closeTabDirect,
-      showToast,
       releaseFile,
       moveEditPath,
       forgetEditPath,
@@ -5803,7 +5810,7 @@ export default function App() {
       const inReview = inReviewMessage(path);
       if (inReview) return { ok: false, code: 'IN_REVIEW', error: inReview };
       if (pendingFileActionsRef.current.has(path) || trashingPathRef.current === path) {
-        return { ok: false, error: `${path} is being renamed or moved to the Trash.` };
+        return { ok: false, error: `${label} is being renamed or moved to the Trash.` };
       }
       // A tab open on the new name could hold edits to a file deleted outside
       // the app; renaming onto it would merge two buffers.
@@ -5842,13 +5849,44 @@ export default function App() {
           if (!again.ok || hasUnsentEdits(path)) return unsaved;
         }
         let result = await renameFileAt(path, name);
-        // No answer at all: the folder says whether the rename happened.
-        if (!result.ok && result.network && newName !== null) {
+        // An unclear answer: the folder says whether the rename happened.
+        if (!result.ok && result.uncertain && newName !== null) {
           result = (await renameShownByListing(path, newName)) ?? result;
         }
         if (result.ok && result.path !== path) {
-          held = false;
-          migrateFilePath(path, result.path);
+          const to = result.path;
+          const newLabel = fileLabel(to);
+          // A held file sends nothing, so only a read of the old path (a
+          // reload, "Use the file on disk") can still be out, and the tab
+          // cannot move while it is. Wait for it, and once more if another
+          // started meanwhile.
+          const syncKey = getTabSnapshot(path)?.filePath ?? path;
+          let outcome: 'moved' | 'closed' | null = null;
+          for (let attempt = 0; attempt < 2 && outcome === null; attempt++) {
+            await fileSync.whenIdle(syncKey);
+            try {
+              outcome = migrateFilePath(path, to);
+            } catch (err) {
+              console.warn(`[file-actions] tab did not follow ${path} -> ${to}:`, err);
+            }
+          }
+          if (outcome !== null) held = false;
+          const draftsStayed = result.warnings?.includes('drafts') ?? false;
+          if (outcome === null) {
+            // The file moved but its tab could not: it stays open, with its
+            // edits, on the old name (its holds lift below).
+            showToast(
+              `Renamed to ${newLabel}. Its tab could not follow and still shows the old name.`,
+              'error',
+            );
+          } else if (draftsStayed) {
+            showToast(
+              `Renamed to ${newLabel}. Unsent comment drafts stayed with the old name.`,
+              'info',
+            );
+          } else if (outcome === 'closed') {
+            showToast(`Renamed to ${newLabel}.`, 'info');
+          }
         }
         // The same path back (nothing moved): the holds lift below.
         if (result.ok) refreshExplorerListing();
@@ -5868,7 +5906,10 @@ export default function App() {
       releaseFile,
       draftStore,
       hasUnsentEdits,
+      getTabSnapshot,
+      fileSync,
       migrateFilePath,
+      showToast,
       refreshExplorerListing,
     ],
   );

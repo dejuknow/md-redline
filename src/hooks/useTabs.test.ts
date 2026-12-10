@@ -4,6 +4,7 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import {
   applyLoadedTabState,
   applyPendingTabState,
+  DestinationTabDirtyError,
   findAccessDeniedTabs,
   isAccessDeniedError,
   moveTabInOrder,
@@ -1905,7 +1906,7 @@ describe('useTabs: renaming and forgetting a file', () => {
     const { result } = await openAll(['/a.md', '/b.md']);
     act(() => result.current.saveFileAt('/b.md', 'typed', { delay: 300 }));
     expect(result.current.isTabDirty('/b.md')).toBe(true);
-    expect(() => result.current.renameTab('/a.md', '/b.md')).toThrow();
+    expect(() => result.current.renameTab('/a.md', '/b.md')).toThrow(DestinationTabDirtyError);
     expect(order(result)).toEqual(['/a.md', '/b.md']);
     expect(result.current.fileSync.has('/a.md')).toBe(true);
     expect(result.current.fileSync.textOf('/b.md')).toBe('typed');
@@ -1949,12 +1950,51 @@ describe('useTabs: renaming and forgetting a file', () => {
       result.current.saveFileAt('/a.md', 'typed');
       await settle();
     });
-    expect(() => result.current.renameTab('/a.md', '/b.md')).toThrow();
+    let thrown: unknown;
+    try {
+      result.current.renameTab('/a.md', '/b.md');
+    } catch (err) {
+      thrown = err;
+    }
+    expect(thrown).toBeInstanceOf(Error);
+    expect(thrown).not.toBeInstanceOf(DestinationTabDirtyError);
     expect(order(result)).toEqual(['/a.md']);
     await act(async () => {
       releasePut();
       await settle();
     });
+  });
+
+  it('refuses while a reload of the old path is reading, with an error that is not the dirty-destination one', async () => {
+    stubFiles();
+    const { result } = await openAll(['/a.md']);
+    let releaseRead: () => void = () => {};
+    const read = new Promise<null>((resolve) => (releaseRead = () => resolve(null)));
+    let taking!: Promise<unknown>;
+    act(() => {
+      taking = result.current.fileSync.takeDisk('/a.md', () => read);
+    });
+    let thrown: unknown;
+    try {
+      result.current.renameTab('/a.md', '/b.md');
+    } catch (err) {
+      thrown = err;
+    }
+    expect(thrown).toBeInstanceOf(Error);
+    expect(thrown).not.toBeInstanceOf(DestinationTabDirtyError);
+    expect(order(result)).toEqual(['/a.md']);
+    expect(result.current.fileSync.has('/a.md')).toBe(true);
+    // Once the read is back the path is idle, and the rename goes through.
+    let idle = false;
+    void result.current.fileSync.whenIdle('/a.md').then(() => (idle = true));
+    await act(async () => {
+      releaseRead();
+      await taking;
+      await settle();
+    });
+    expect(idle).toBe(true);
+    act(() => result.current.renameTab('/a.md', '/b.md'));
+    expect(order(result)).toEqual(['/b.md']);
   });
 
   it('rewrites closed-tab entries for the old path', async () => {
