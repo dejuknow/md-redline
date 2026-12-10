@@ -2018,6 +2018,54 @@ describe('useTabs: renaming and forgetting a file', () => {
     expect(result.current.fileSync.has('/a.md')).toBe(false);
   });
 
+  it('moves a hold on a file with no tab, so a new file at the old path still saves', async () => {
+    const { puts } = stubFiles();
+    const { result } = renderHook(() => useTabs());
+    act(() => {
+      result.current.holdFile('/a.md');
+      result.current.renameTab('/a.md', '/b.md');
+      result.current.releaseFile('/b.md');
+    });
+    await act(() => result.current.openTab('/a.md'));
+    await act(() => result.current.openTab('/b.md'));
+    await act(async () => {
+      result.current.saveFileAt('/a.md', 'new file');
+      result.current.saveFileAt('/b.md', 'renamed file');
+      await settle();
+    });
+    expect(puts.map((p) => [p.path, p.content])).toEqual([
+      ['/a.md', 'new file'],
+      ['/b.md', 'renamed file'],
+    ]);
+  });
+
+  it('closes the record of a clean tab on the new path when the renamed tab never loaded', async () => {
+    const json = (status: number, body: unknown) =>
+      new Response(JSON.stringify(body), {
+        status,
+        headers: { 'content-type': 'application/json' },
+      });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        const path = decodeURIComponent(String(url).split('path=')[1] ?? '');
+        if (path === '/broken.md') return json(404, { error: 'File not found' });
+        const content = `# ${path}\n`;
+        return json(200, { path, content, mtime: 1, ...stamp(content) });
+      }),
+    );
+    const { result } = await openAll(['/broken.md', '/b.md']);
+    expect(result.current.getTabSnapshot('/broken.md')?.error).toMatch(/not found/);
+    expect(result.current.fileSync.has('/b.md')).toBe(true);
+
+    act(() => result.current.renameTab('/broken.md', '/b.md'));
+    expect(order(result)).toEqual(['/b.md']);
+    // The tab now under /b.md is the one that never loaded: the old tab's
+    // record must not be left behind as if it were its own.
+    expect(result.current.fileSync.has('/b.md')).toBe(false);
+    expect(result.current.canReopenClosedTab).toBe(false);
+  });
+
   it("holds and releases a file's writes by its tab", async () => {
     const { puts } = stubFiles();
     const { result } = await openAll(['/a.md']);

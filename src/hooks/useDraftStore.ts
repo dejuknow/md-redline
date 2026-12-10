@@ -459,8 +459,12 @@ export function useDraftStore(openFiles: readonly string[]): DraftStore {
         }
         for (const t of tombstones.current.values()) if (t.file === file) t.file = renamedTo;
         for (const e of entries.current.values()) {
-          // An op on the wire went out under the old name; its answer sends
-          // it again under the new one if the server refuses it for that.
+          // An op on the wire keeps the old name. Nothing should be: the
+          // caller holds the file and settles it before the rename request,
+          // so the server moves every draft it has. A release while an op is
+          // still out is not covered: a refusal of it is sent again under
+          // the new name, but a put the server takes (a new draft landing
+          // after the move) stays stored under the old one.
           if (!e.inflight) e.current = withFile(e.current, file, renamedTo);
           if (e.next) e.next = withFile(e.next, file, renamedTo);
         }

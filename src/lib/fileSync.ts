@@ -280,8 +280,7 @@ export class FileSync {
     if (r && (r.inFlight || r.paused)) {
       throw new Error(`A write to ${from} is still out; wait for it before moving the file.`);
     }
-    if (this.fenced.delete(from)) this.fenced.add(to);
-    this.early.delete(from);
+    this.moveHold(from, to);
     if (!r) return;
     const prior = this.records.get(to);
     if (prior) {
@@ -296,6 +295,18 @@ export class FileSync {
       this.arm(to, r, 0);
     }
     this.notify(to);
+  }
+
+  /**
+   * Only a hold on `from` moves to `to` (and sightings of `from` are
+   * dropped): for a renamed file with no record of its own here. Without
+   * it, a hold taken before the rename would stay on `from` for good, and a
+   * new file there would never save.
+   */
+  moveHold(from: string, to: string): void {
+    if (from === to) return;
+    if (this.fenced.delete(from)) this.fenced.add(to);
+    this.early.delete(from);
   }
 
   /**

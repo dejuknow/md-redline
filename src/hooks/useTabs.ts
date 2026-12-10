@@ -938,9 +938,13 @@ export function useTabs(options?: {
       // Still on its first load: no text or record to carry. (A reload shows
       // as loading too, but keeps its record, and FileSync.rename refuses
       // while its read is out.)
-      const fresh = tab !== undefined && tab.isLoading && !sync.has(from);
+      const hasRecord = sync.has(from);
+      const fresh = tab !== undefined && tab.isLoading && !hasRecord;
       // Throws while a write to `from` is out, before anything has changed.
-      if (tab && !fresh) sync.rename(from, to);
+      // With no record to move (no tab, or one that never loaded), only a
+      // hold on `from` moves, so it is lifted by a release under `to`.
+      if (hasRecord) sync.rename(from, to);
+      else sync.moveHold(from, to);
 
       const closedBefore = closedTabsRef.current;
       const rewritten = closedBefore.map((t) => (t.path === from ? { ...t, path: to } : t));
@@ -960,9 +964,10 @@ export function useTabs(options?: {
       if (!tab) return;
 
       if (atTo) {
-        // Its sync record was replaced by the rename above (or it has none).
         cancelLoadRequest(to);
-        if (fresh) sync.close(to);
+        // Replaced by the rename above when `from` had a record to move;
+        // otherwise closed here, or it would outlive its tab under `to`.
+        if (!hasRecord) sync.close(to);
       }
       const order = tabOrderRef.current.filter((p) => p !== to);
       const index = order.indexOf(from);

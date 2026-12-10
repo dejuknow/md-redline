@@ -1018,6 +1018,41 @@ describe('FileSync fence (rename and trash)', () => {
     expect(calls).toHaveLength(0);
   });
 
+  it('moves a hold with no record behind it, so a release under the new path lifts it', async () => {
+    const { sync, calls } = setup();
+    sync.hold(P);
+    sync.rename(P, Q);
+    sync.release(Q);
+    // A new file at the old path saves.
+    sync.load(P, v('new at P'));
+    sync.edit(P, 'P1', { user: true, delay: 0 });
+    await tick();
+    expect(calls.map((c) => [c.path, c.content])).toEqual([[P, 'P1']]);
+    await calls[0].land();
+    // So does the file at the new path, which had no record when released.
+    sync.load(Q, v('Q'));
+    sync.edit(Q, 'Q1', { user: true, delay: 0 });
+    await tick();
+    expect(calls.map((c) => [c.path, c.content])).toEqual([
+      [P, 'P1'],
+      [Q, 'Q1'],
+    ]);
+  });
+
+  it('moveHold moves only the hold, leaving records where they are', async () => {
+    const { sync, calls } = setup();
+    sync.load(Q, v('Q'));
+    sync.hold(P);
+    sync.moveHold(P, Q);
+    expect(sync.has(Q)).toBe(true);
+    sync.edit(Q, 'Q1', { user: true });
+    await tick();
+    expect(calls).toHaveLength(0);
+    sync.release(Q);
+    await tick();
+    expect(calls.map((c) => [c.path, c.content])).toEqual([[Q, 'Q1']]);
+  });
+
   it('a discarding close drops the hold with the record', async () => {
     const { sync, calls } = setup();
     sync.load(P, v('A'));
