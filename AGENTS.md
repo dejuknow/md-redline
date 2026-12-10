@@ -1450,15 +1450,20 @@ never overlap. The components carry no position of their own. From the
 bottom: `SaveFailedNotice`, `DraftSaveNotice`, `UpdateNotice`, `Toast`.
 
 `SaveFailedNotice.tsx` (`data-save-failed-notice`) shows while any open
-tab's write failed (`fileSync.failureOf`): "Couldn't save <file>" with the
+tab's write failed (`getSaveFailure` in useTabs, which resolves the tab key
+like `getSaveState`): "Couldn't save <file>" with the
 server's reason and "Your edits are kept here.", or "Couldn't save N files".
 It stays until a write lands. **Retry** flushes the editor's debounce and
-calls `fileSync.retry` for each failing file, which sends a failed write
-again at once (a no-op while one is out or a newer edit waits out its
-debounce); the next edit retries too. The x dismisses it for the files
+calls `retrySave` (`fileSync.retry`) for each failing file, which sends a
+failed write again at once (a no-op while one is out or a newer edit waits
+out its debounce); the next edit retries too. A refusal that moved nothing
+on (`REFUSED_SAVE_FAILURE`, which says to reload) gets no Retry, since
+sending it again would be refused again. The live region (`role="status"`,
+`display: contents`) stays mounted, empty, so the notice is announced. The x dismisses it for the files
 failing now (`dismissedSaveFailures`, pruned as files recover, so a new
 failure shows again); the failed save then stays as the toolbar's save
-icon, and clicking that icon shows the notice again. A failed save leaves
+icon, shown while any open file is failing, with Editing (beta) off too,
+and clicking that icon shows the notice again. A failed save leaves
 `tab.error` alone: it is not a failed load, so Done stays enabled.
 
 ### Load-error card
@@ -3969,8 +3974,9 @@ icons move anything: an earlier "Saving…" / "Saved" label there shifted
 every control to its left. The words go to an always-mounted polite live
 region (`data-testid="save-status"`). A write that was refused or failed
 never shows the check. A failed one turns the slot into a red warning button
-("Couldn't save. Show details"), in or out of edit mode, until a write
-lands; it is what stays once the corner notice is dismissed, and a click
+("Couldn't save. Show details") while any open file's write failed, in or
+out of edit mode and with editing off (the slot is otherwise only there
+when editing is available), until a write lands; it is what stays once the corner notice is dismissed, and a click
 shows the notice again (`onShowSaveFailure`). A tab
 switch clears the icon and times the clock afresh, even when both tabs are
 saving. The bordered toolbar controls (this button, the comments pair,

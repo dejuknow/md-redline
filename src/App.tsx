@@ -11,6 +11,7 @@ import { DestinationTabDirtyError, useTabs, versionOf } from './hooks/useTabs';
 import {
   heldKey,
   isGone,
+  REFUSED_SAVE_FAILURE,
   type DiskVersion,
   type GoneVersion,
   type Observation,
@@ -544,6 +545,8 @@ export default function App() {
     saveFile,
     saveFileAt,
     getSaveState,
+    getSaveFailure,
+    retrySave,
     whenSaved,
     flushSaves,
     getTabSnapshot,
@@ -1529,14 +1532,16 @@ export default function App() {
   const activeGoneOnDisk = activeFilePath ? fileSync.isGoneOnDisk(activeFilePath) : false;
   // Writes that failed go in the corner notice, not the page's notice line:
   // a line appearing above the document would push it down mid-sentence.
+  // A refusal that moved nothing on would only be refused again: no Retry.
   const saveFailures: SaveFailure[] = tabs.flatMap((t) => {
-    const message = t.filePath ? fileSync.failureOf(t.filePath) : null;
-    return t.filePath && message ? [{ path: t.filePath, message }] : [];
+    const message = t.filePath ? getSaveFailure(t.filePath) : null;
+    return t.filePath && message
+      ? [{ path: t.filePath, message, retryable: message !== REFUSED_SAVE_FAILURE }]
+      : [];
   });
-  const activeSaveFailure = activeFilePath ? fileSync.failureOf(activeFilePath) : null;
   // Files whose notice the reader dismissed. Typing on into a file that keeps
-  // failing leaves it dismissed; the toolbar's failed icon stays and brings
-  // the notice back. A file whose write landed leaves the set, so failing
+  // failing leaves it dismissed; the toolbar's failed icon stays (while any
+  // open file is failing, in or out of edit mode) and brings the notice back. A file whose write landed leaves the set, so failing
   // again later is news, and so is another file failing.
   const [dismissedSaveFailures, setDismissedSaveFailures] = useState<ReadonlySet<string>>(
     () => new Set(),
@@ -1554,7 +1559,7 @@ export default function App() {
   // that stays unsaved past SAVE_SHOWN_AFTER_MS shows a clock, and once that
   // lands, a check for SAVED_SHOWN_FOR_MS. Only a save that did land gets the
   // check: a refused write clears the icon, and a failed one shows as the
-  // failed icon (`activeSaveFailure`) with the corner notice.
+  // failed icon (`saveFailures`) with the corner notice.
   const fileSaveState = activeFilePath ? getSaveState(activeFilePath) : 'saved';
   const editPersisting = editorSaving || fileSaveState === 'saving';
   const fileSaveStateRef = useRef(fileSaveState);
@@ -7887,7 +7892,7 @@ export default function App() {
                         : undefined
                   }
                   onLiveEditToggle={editAvailable ? toggleEditMode : undefined}
-                  editSaveState={activeSaveFailure ? 'failed' : saveIndicator}
+                  editSaveState={saveFailures.length > 0 ? 'failed' : saveIndicator}
                   onShowSaveFailure={() => setDismissedSaveFailures(new Set())}
                   onViewModeChange={(mode) => {
                     setViewMode(mode);
@@ -8616,7 +8621,7 @@ export default function App() {
               onDismiss={() => setDismissedSaveFailures(new Set(saveFailures.map((f) => f.path)))}
               onRetry={() => {
                 flushEditorSave();
-                for (const f of saveFailures) fileSync.retry(f.path);
+                for (const f of saveFailures) if (f.retryable) retrySave(f.path);
               }}
             />
             <DraftSaveNotice saveError={draftStore.saveError} />

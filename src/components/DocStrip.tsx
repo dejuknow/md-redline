@@ -453,9 +453,9 @@ export function DocStrip({
   // while, and a check for a moment once it lands. Left of the toggle, in a
   // row aligned right, so its icons move nothing. The words go to a live
   // region that is always there, so screen readers hear each change.
-  // A failed save shows in or out of edit mode, until a write lands: it is
-  // what stays once the corner notice is dismissed, and a click brings the
-  // notice back.
+  // A failed save (of any open file) shows in or out of edit mode, and with
+  // editing off, until a write lands: it is what stays once the corner notice
+  // is dismissed, and a click brings the notice back.
   const shownSave =
     editSaveState === 'failed' ? 'failed' : liveEditPressed ? (editSaveState ?? null) : null;
   const saveLabel =
@@ -467,8 +467,7 @@ export function DocStrip({
           ? "Couldn't save"
           : '';
   const saveState =
-    onLiveEditToggle &&
-    (shownSave === 'failed' ? (
+    shownSave === 'failed' ? (
       <button
         type="button"
         data-testid="save-state"
@@ -481,16 +480,18 @@ export function DocStrip({
         {saveIcon('failed')}
       </button>
     ) : (
-      <span
-        data-testid="save-state"
-        data-state={shownSave ?? 'idle'}
-        className="h-6 w-4 flex items-center justify-center text-content-muted"
-        title={saveLabel || undefined}
-        aria-hidden="true"
-      >
-        {shownSave && saveIcon(shownSave)}
-      </span>
-    ));
+      onLiveEditToggle && (
+        <span
+          data-testid="save-state"
+          data-state={shownSave ?? 'idle'}
+          className="h-6 w-4 flex items-center justify-center text-content-muted"
+          title={saveLabel || undefined}
+          aria-hidden="true"
+        >
+          {shownSave && saveIcon(shownSave)}
+        </span>
+      )
+    );
   const saveAnnouncer = onLiveEditToggle && (
     <span data-testid="save-status" className="sr-only" aria-live="polite">
       {saveLabel}

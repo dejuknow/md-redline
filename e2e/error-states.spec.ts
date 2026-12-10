@@ -1,8 +1,9 @@
 import { test, expect } from '@playwright/test';
-import { writeFileSync } from 'fs';
+import { readFileSync, writeFileSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { TEST_DOC_BASELINE } from './helpers/fixture-baselines';
+import { addComment } from './helpers/comments';
 import { resetTestAppState } from './helpers/test-state';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -246,4 +247,34 @@ test.describe('System file picker refusal', () => {
     await expect(input).toBeHidden();
     await expect(page.getByText(message)).toBeVisible();
   });
+});
+
+test('a failed comment save with editing off can be dismissed and brought back from the toolbar', async ({
+  page,
+}) => {
+  await page.goto(`/?file=${FIXTURE}`);
+  await expect(page.getByRole('heading', { name: 'Test Document' })).toBeVisible({
+    timeout: 10_000,
+  });
+  await page.route('**/api/file', (route) =>
+    route.request().method() === 'PUT'
+      ? route.fulfill({ status: 500, body: '{"error":"Disk full"}' })
+      : route.continue(),
+  );
+  await addComment(page, 'valid credentials', 'Unsaved note');
+  const notice = page.locator('[data-save-failed-notice]');
+  await expect(notice).toContainText("Couldn't save test-doc.md");
+  // No Edit button (the beta is off), and the failed icon still shows.
+  await expect(page.getByTestId('live-edit-toggle')).toHaveCount(0);
+  const failedIcon = page.getByRole('button', { name: "Couldn't save. Show details" });
+  await expect(failedIcon).toBeVisible();
+  await notice.getByRole('button', { name: 'Dismiss notification' }).click();
+  await expect(notice).toHaveCount(0);
+  await failedIcon.click();
+  await expect(notice).toBeVisible();
+  await page.unroute('**/api/file');
+  await notice.getByRole('button', { name: 'Retry' }).click();
+  await expect(notice).toHaveCount(0);
+  await expect(failedIcon).toHaveCount(0);
+  await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toContain('Unsaved note');
 });

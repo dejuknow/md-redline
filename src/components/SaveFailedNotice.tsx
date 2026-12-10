@@ -3,6 +3,8 @@ import { TOAST_BG, TOAST_FG } from './Toast';
 export interface SaveFailure {
   path: string;
   message: string;
+  /** False for a failure sending again cannot fix (the reader must reload). */
+  retryable: boolean;
 }
 
 const ERROR_ICON = 'M12 9v3.75m9-.75a9 9 0 11-18 0 9 9 0 0118 0zm-9 3.75h.008v.008H12v-.008z';
@@ -16,7 +18,8 @@ const baseName = (path: string) => path.split(/[\\/]/).pop() || path;
  * sends them again (so does the next edit).
  *
  * Dismissing is App's to track (the toolbar's failed icon brings it back):
- * an empty list hides the notice.
+ * an empty list hides the notice. A failure sending again cannot fix gets no
+ * Retry; its message says to reload.
  */
 export function SaveFailedNotice({
   failures,
@@ -27,7 +30,26 @@ export function SaveFailedNotice({
   onRetry: () => void;
   onDismiss: () => void;
 }) {
-  if (failures.length === 0) return null;
+  // The live region stays mounted, empty, so a notice appearing in it is
+  // announced; `contents` keeps it out of the corner stack's layout.
+  return (
+    <div role="status" aria-live="polite" className="contents">
+      {failures.length > 0 && (
+        <Notice failures={failures} onRetry={onRetry} onDismiss={onDismiss} />
+      )}
+    </div>
+  );
+}
+
+function Notice({
+  failures,
+  onRetry,
+  onDismiss,
+}: {
+  failures: SaveFailure[];
+  onRetry: () => void;
+  onDismiss: () => void;
+}) {
   const one = failures.length === 1 ? failures[0] : null;
   const headline = one
     ? `Couldn't save ${baseName(one.path)}`
@@ -36,7 +58,7 @@ export function SaveFailedNotice({
     ? `${one.message.replace(/\.$/, '')}. Your edits are kept here.`
     : 'Your edits are kept here.';
   return (
-    <div role="status" aria-live="polite" data-save-failed-notice className="max-w-sm">
+    <div data-save-failed-notice className="max-w-sm">
       <div
         className="flex items-start gap-2 px-4 py-2.5 rounded-lg shadow-lg text-sm"
         style={{ background: TOAST_BG, color: TOAST_FG }}
@@ -57,13 +79,15 @@ export function SaveFailedNotice({
           <div className="font-medium truncate">{headline}</div>
           <div className="text-xs opacity-80">{detail}</div>
         </div>
-        <button
-          type="button"
-          onClick={onRetry}
-          className="ml-1 shrink-0 px-2 py-0.5 rounded text-xs font-semibold bg-current/10 hover:bg-current/20 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
-        >
-          Retry
-        </button>
+        {failures.some((f) => f.retryable) && (
+          <button
+            type="button"
+            onClick={onRetry}
+            className="ml-1 shrink-0 px-2 py-0.5 rounded text-xs font-semibold bg-current/10 hover:bg-current/20 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+          >
+            Retry
+          </button>
+        )}
         <button
           type="button"
           onClick={onDismiss}

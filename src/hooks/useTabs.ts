@@ -331,8 +331,8 @@ export function applyLoadedTabState(
   // only drops its own provisional tab. The open tab's content may be newer
   // than this response, read while a save was on its way (the tab stays on
   // screen and editable while a background open loads); the watcher brings
-  // any later change from disk. A tab whose save failed shows an error but
-  // still holds the reader's edits, so it is kept too.
+  // any later change from disk. A tab whose save failed still holds the
+  // reader's edits, so it is kept too.
   const keptExisting =
     hasLoadedPath && (liveRecord || (!existing.isLoading && existing.error === null));
 
@@ -1152,6 +1152,18 @@ export function useTabs(options?: {
     [sync],
   );
 
+  /** Why the last write to `path` failed, or null; resolved like getSaveState. */
+  const getSaveFailure = useCallback(
+    (path: string): string | null => sync.failureOf(findTabKey(tabDataRef.current, path) ?? path),
+    [sync],
+  );
+
+  /** Sends a failed write to `path` again now; resolved like getSaveState. */
+  const retrySave = useCallback(
+    (path: string): void => sync.retry(findTabKey(tabDataRef.current, path) ?? path),
+    [sync],
+  );
+
   /** Settles once no file has a write in flight or due (held or failed counts as settled). */
   const whenSaved = useCallback((): Promise<void> => sync.whenAllIdle(), [sync]);
 
@@ -1317,6 +1329,8 @@ export function useTabs(options?: {
     saveFile,
     saveFileAt,
     getSaveState,
+    getSaveFailure,
+    retrySave,
     whenSaved,
     flushSaves,
     getTabSnapshot,

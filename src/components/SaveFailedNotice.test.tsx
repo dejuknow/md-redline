@@ -8,17 +8,33 @@ afterEach(cleanup);
 const noop = () => {};
 
 describe('SaveFailedNotice', () => {
-  it('renders nothing without a failure', () => {
+  it('shows nothing without a failure, but keeps its live region mounted', () => {
     const { container } = render(
       <SaveFailedNotice failures={[]} onRetry={noop} onDismiss={noop} />,
     );
-    expect(container.innerHTML).toBe('');
+    expect(container.querySelector('[data-save-failed-notice]')).toBeNull();
+    expect(screen.getByRole('status').textContent).toBe('');
+  });
+
+  it('offers no Retry for a failure sending again cannot fix', () => {
+    render(
+      <SaveFailedNotice
+        failures={[
+          { path: '/a/one.md', message: 'Reload the page to continue.', retryable: false },
+        ]}
+        onRetry={noop}
+        onDismiss={noop}
+      />,
+    );
+    expect(screen.getByText("Couldn't save one.md")).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Dismiss notification' })).toBeTruthy();
   });
 
   it('names the one file, says why, and says the edits are kept', () => {
     render(
       <SaveFailedNotice
-        failures={[{ path: '/docs/ro/spec.md', message: 'Permission denied.' }]}
+        failures={[{ path: '/docs/ro/spec.md', message: 'Permission denied.', retryable: true }]}
         onRetry={noop}
         onDismiss={noop}
       />,
@@ -32,8 +48,8 @@ describe('SaveFailedNotice', () => {
     render(
       <SaveFailedNotice
         failures={[
-          { path: '/a/one.md', message: 'x' },
-          { path: '/a/two.md', message: 'y' },
+          { path: '/a/one.md', message: 'x', retryable: true },
+          { path: '/a/two.md', message: 'y', retryable: true },
         ]}
         onRetry={noop}
         onDismiss={noop}
@@ -48,7 +64,7 @@ describe('SaveFailedNotice', () => {
     const onDismiss = vi.fn();
     render(
       <SaveFailedNotice
-        failures={[{ path: '/a/one.md', message: 'x' }]}
+        failures={[{ path: '/a/one.md', message: 'x', retryable: true }]}
         onRetry={onRetry}
         onDismiss={onDismiss}
       />,
