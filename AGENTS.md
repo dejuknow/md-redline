@@ -68,6 +68,31 @@ share a cause, a regression test or a fix. The `Issue labels` workflow
 (`.github/workflows/issue-labels.yml`) marks an open issue `needs-triage`
 while it lacks a type or an audience and clears the mark once both are set.
 
+## Keeping main green
+
+`main` requires the CI jobs (`checks`, `webkit`, the three `unit` jobs and
+`changed-specs`) to pass before a PR merges, without requiring the branch to
+be up to date.
+Admins are exempt, so the release script can push its version commit.
+
+- **Flaky tests are bugs.** The full e2e run keeps one Playwright retry, and
+  `scripts/flaky-e2e.mjs` lists every test that passed only on that retry as a
+  warning on the PR. Fix one the PR added or touched before merging. Don't
+  rerun the job to green.
+- **New and changed specs run five times.** The `changed-specs` job runs each
+  `e2e/*.spec.ts` file a PR adds or changes with `--repeat-each=5
+--retries=0` on Linux Chromium (fewer runs when the files hold many tests,
+  none past 600). A spec that is new and flaky fails there, not on main after
+  the merge. It does not cover WebKit, or a change to `e2e/helpers` or a
+  fixture alone, so a PR that changes those should repeat the specs that use
+  them by hand.
+- **One merge at a time.** Merge only while main's latest run is green, and
+  let each merge's run on main finish before the next one. A red main gets a
+  fix or a revert before anything else merges.
+- **Runner failures are not test failures.** A job GitHub could not give a
+  runner ("not acquired by Runner", common on macOS) runs no steps. Rerun the
+  failed jobs.
+
 ## High-value files
 
 - `server/index.ts`: file I/O API, preferences, native picker, SSE watch, reveal-in-file-manager
@@ -4036,6 +4061,7 @@ with nothing after it goes too. Other keys that would otherwise leave
 markdown the reading view cannot show (`enterKey`, `joinAcrossGap`,
 `tabInProse`, `insertLineBreak` in softBreaks.ts, and the
 `caretPlacement` filter):
+
 - Enter on the empty line between blocks does nothing (markdown has no
   empty paragraph); Enter at the start of a paragraph or heading opens a
   line above it with the caret there (in a heading it used to split the
@@ -5610,7 +5636,7 @@ stable. The active tab's top lines up with the sidebar's, with or without a revi
 
 | Keys                                          | Action                                                                                                        |
 | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `Cmd+Shift+E`                                 | Toggle edit mode (Editing (beta) on, rendered view; works from inside the editor)                           |
+| `Cmd+Shift+E`                                 | Toggle edit mode (Editing (beta) on, rendered view; works from inside the editor)                             |
 | `Cmd+Shift+1`..`6` / `Cmd+Shift+0`            | Edit mode: heading level / paragraph for the selected lines                                                   |
 | `Cmd+Shift+7` / `Cmd+Shift+8` / `Cmd+Shift+9` | Edit mode: toggle numbered / bulleted / task list                                                             |
 | `Cmd+Shift+'` / `Cmd+Alt+C`                   | Edit mode: toggle quote / code block                                                                          |

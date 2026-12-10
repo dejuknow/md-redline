@@ -46,7 +46,15 @@ jobs:
         run: npx playwright install --with-deps chromium
 
       - name: End-to-end tests
-        run: npm run test:e2e -- --project=chromium
+        run: npm run test:e2e -- --project=chromium --reporter=dot,json
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_NAME: playwright-report/results.json
+
+      # One retry keeps a flaky test from failing the run, so list every test
+      # that needed it as a warning on the PR.
+      - name: Report tests that passed only on retry
+        if: always()
+        run: node scripts/flaky-e2e.mjs playwright-report/results.json
 
   # The selection, copy and context-menu specs in WebKit (Safari's engine). On
   # macOS, not Linux: the behaviours behind #228 and #229 (the word a
@@ -73,7 +81,82 @@ jobs:
         run: npx playwright install webkit
 
       - name: End-to-end tests (WebKit)
-        run: npx playwright test --project=webkit
+        run: npx playwright test --project=webkit --reporter=dot,json
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_NAME: playwright-report/results.json
+
+      - name: Report tests that passed only on retry
+        if: always()
+        run: node scripts/flaky-e2e.mjs playwright-report/results.json
+
+  # The e2e spec files a PR adds or changes, five times over with no retries,
+  # on the Linux Chromium leg where flakes have shown up. Most flaky tests
+  # arrive in the PR that writes them, and one retry in the full run lets
+  # them through to fail on main later. Spec files only, named explicitly:
+  # Playwright's --only-changed would also pull in every spec importing a
+  # changed helper, which can be the whole suite five times.
+  changed-specs:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Find changed e2e spec files
+        id: specs
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          specs=$(git diff --name-only --diff-filter=AMR "origin/$BASE_REF...HEAD" -- 'e2e/*.spec.ts' | tr '\n' ' ')
+          echo "Changed spec files: ${specs:-none}"
+          echo "list=$specs" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Node.js
+        if: steps.specs.outputs.list != ''
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        if: steps.specs.outputs.list != ''
+        run: npm ci
+
+      - name: Install Playwright browser
+        if: steps.specs.outputs.list != ''
+        run: npx playwright install --with-deps chromium
+
+      # Five runs each, fewer when the files hold many tests, so a large change
+      # stays near 600 test runs (about 20 minutes), and never fewer than two.
+      # Over 600 tests (a sweeping change) skips the repeat with a notice.
+      # $SPECS unquoted on purpose: one argument per file.
+      - name: Changed specs, repeated
+        if: steps.specs.outputs.list != ''
+        env:
+          SPECS: ${{ steps.specs.outputs.list }}
+        run: |
+          count=$(npx playwright test $SPECS --project=chromium --list | sed -n 's/^Total: \([0-9]*\) test.*/\1/p')
+          count=${count:-0}
+          if [ "$count" -gt 600 ]; then
+            echo "::notice title=Changed specs not repeated::$count tests changed, too many to repeat; the full run covers them once"
+            exit 0
+          fi
+          repeat=$(( count > 0 ? 600 / count : 5 ))
+          repeat=$(( repeat > 5 ? 5 : (repeat < 2 ? 2 : repeat) ))
+          echo "$count tests in the changed specs, running each $repeat times"
+          npx playwright test $SPECS --project=chromium --repeat-each=$repeat --retries=0 --trace=retain-on-failure
+
+      - name: Keep traces of failed runs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: changed-specs-test-results
+          path: test-results/
+          retention-days: 7
 
   # Unit and CLI tests across all three OSes. This is where platform-specific
   # behaviour lives: process spawning, path handling, and the browser launcher
