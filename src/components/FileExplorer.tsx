@@ -294,6 +294,7 @@ export function FileExplorer({
   // scrolled into view once it renders; in a long folder they start below
   // the fold and the toggle would otherwise look like it did nothing.
   const scrollToOtherRef = useRef(false);
+  const keyMenuAtRef = useRef(0);
   const firstOtherRef = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
     if (!otherOpen || !scrollToOtherRef.current) return;
@@ -741,9 +742,13 @@ export function FileExplorer({
             <button
               key={dir.path}
               onClick={() => browse(dir.path)}
+              onKeyDown={(e) => {
+                openMenuFromKey(e, { type: 'directory', path: dir.path, name: dir.name });
+              }}
               onContextMenu={(e) => {
                 if (!onCtxMenu) return;
                 e.preventDefault();
+                if (trailsKeyMenu()) return;
                 onCtxMenu({ type: 'directory', path: dir.path, name: dir.name, ...menuAnchor(e) });
               }}
               className="w-full text-left px-3 py-1.5 text-xs flex items-center gap-2 hover:bg-tint transition-colors"
@@ -829,9 +834,13 @@ export function FileExplorer({
                 onContextMenu={(e) => {
                   if (!onCtxMenu) return;
                   e.preventDefault();
+                  if (trailsKeyMenu()) return;
                   onCtxMenu({ type: 'file', path: file.path, name: file.name, ...menuAnchor(e) });
                 }}
                 onKeyDown={(e) => {
+                  // The menu exists with the setting off; only F2 and Delete need it.
+                  if (openMenuFromKey(e, { type: 'file', path: file.path, name: file.name }))
+                    return;
                   if (!fileActions || field) return;
                   if (e.key === 'F2') {
                     e.preventDefault();
@@ -925,6 +934,32 @@ export function FileExplorer({
     if (!viaKeyboard) return { x: e.clientX, y: e.clientY };
     const rect = e.currentTarget.getBoundingClientRect();
     return { x: rect.left, y: rect.bottom, viaKeyboard: true };
+  }
+
+  /**
+   * Shift+F10 and the Menu key open the focused row's menu. They are handled
+   * here rather than left to the browser's contextmenu event, which Blink may
+   * raise with a pointer position and button 0 (so it can't be told from a
+   * click) and which a headless or macOS browser may not raise at all. The
+   * menu is anchored to the row's bottom-left with its first item focused. The
+   * native event that can follow the key is ignored for a moment.
+   */
+  function openMenuFromKey(
+    e: React.KeyboardEvent<HTMLElement>,
+    info: { type: 'file' | 'directory'; path: string; name: string },
+  ): boolean {
+    const isKey = (e.key === 'F10' && e.shiftKey) || e.key === 'ContextMenu';
+    if (!isKey || !onCtxMenu) return false;
+    e.preventDefault();
+    keyMenuAtRef.current = Date.now();
+    const rect = e.currentTarget.getBoundingClientRect();
+    onCtxMenu({ ...info, x: rect.left, y: rect.bottom, viaKeyboard: true });
+    return true;
+  }
+
+  /** A native contextmenu that trails a key-opened menu must not open it again. */
+  function trailsKeyMenu(): boolean {
+    return Date.now() - keyMenuAtRef.current < 400;
   }
 
   /** Opens the new-file field in `dir` (the folder on screen), named once, now. */

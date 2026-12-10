@@ -285,7 +285,7 @@ insertion knows about and detection does not, is what silently loses comments.
 - `POST /api/files/rename` — `{ path, name }`. Renames inside the same folder, never over an existing name. Answers `{ path, warnings? }`
 - `POST /api/files/trash` — `{ path }`. Moves the file to the system Trash (`server/trash.ts`), never deleting it for good. Answers `{ ok: true, warnings? }`
   - All four are POST with a JSON body, so the Host, Sec-Fetch-Site, CORS and content-type guards cover them with no exception. Every one is refused with 403 unless the `enableEditMode` preference is on (`Editing is off. Turn on "Editing (beta)" in md-redline settings.`), and 403 outside the trusted folders (`resolveAndValidate`; a missing folder is 404). Only Markdown files: 400 `NOT_MARKDOWN`. A name that is empty, `.`, `..`, over 255 bytes, holds a separator, a control character or any of `< > : " | ? *` (refused on every platform, since on NTFS `spec.md:x` would write into an existing file), or that the filesystem refuses (Windows device names), is 400 `BAD_NAME`. Rename, duplicate and trash `lstat` the path as given and refuse a link: 400 `SYMLINK`.
-  - Codes: 409 `EXISTS` (the name is taken), 409 `IN_REVIEW` (rename and trash only: an open review session of either origin has the file), 409 `CHANGED` (rename only: the file was replaced while it moved), 500 `TRASH_FAILED` (the file stays), 501 `TRASH_UNAVAILABLE` (Windows, the file untouched). `warnings` is `'drafts'` and/or `'baseline'` when the file moved but the comment drafts or the agent baseline did not follow it or go with it; the move still counts as done. The exact copy lives in `COPY` in `server/routes/file-actions.ts`.
+  - Codes: 403 `EDITING_OFF` (the setting is off), 409 `EXISTS` (the name is taken), 409 `IN_REVIEW` (rename and trash only: an open review session of either origin has the file), 409 `CHANGED` (rename only: the file was replaced while it moved), 500 `TRASH_FAILED` (the file stays), 501 `TRASH_UNAVAILABLE` (Windows, the file untouched). `warnings` is `'drafts'` and/or `'baseline'` when the file moved but the comment drafts or the agent baseline did not follow it or go with it; the move still counts as done. The exact copy lives in `COPY` in `server/routes/file-actions.ts`.
   - Rename and trash run under the source's file lock and record the path in the in-flight set that `resolveReviewPaths` reads, so a review cannot be admitted onto a file mid-action (400 `<path> is being renamed or moved to the Trash.`).
 - `GET /api/files?dir=` — list markdown files in a directory
 - `GET /api/browse?dir=` — browse directory structure (files + folders), with `parent` and `ancestors` (the allowed folders above `dir`, outermost first, stopping at the first one outside the allowed roots) and `otherFiles` (`{ name, path }`, the visible non-markdown files, sorted by name; dotfiles are left out)
@@ -4918,11 +4918,16 @@ to Trash as a danger item after a divider), its folder and blank-space menus
 Reveal in Explorer Sidebar), and the palette ("New file…", "Rename file…",
 "Duplicate file", "Move file to Trash", the last three on the active file). On a
 focused explorer file row, F2 renames and Delete (or Cmd+Backspace) starts Move
-to Trash, never while the name field is open. A row's menu opens from the
-keyboard (the Menu key or Shift+F10, which browsers raise as a `contextmenu`
-event with no pointer position, read by `menuAnchor`) anchored to the row with its
-first item focused. Browsers on macOS bind neither key, so the Shift+F10 e2e case
-skips there and the handler is covered by a dispatched event instead.
+to Trash, never while the name field is open. Shift+F10 and the Menu key on a
+focused row (file or folder) open its menu through the row's own `onKeyDown`
+(`openMenuFromKey`), not through the browser's `contextmenu` event, which Blink
+may raise with a pointer position and button 0 and which macOS or headless
+browsers may not raise at all. It calls `preventDefault`, anchors the menu to the
+row's bottom-left with `viaKeyboard: true`, and the first item takes focus. This
+works with the setting off too, since the menu exists then; only F2 and Delete
+are gated. A native `contextmenu` that trails the key within 400 ms is ignored so
+the menu neither opens twice nor re-anchors, and a `contextmenu` with button -1 or
+at (0, 0) is still read as keyboard-opened as a fallback.
 
 **The name field.** `FileExplorer` owns it (`NameFieldRow`): a text row styled
 like a file row. New file prefills `Untitled.md` (`Untitled 2.md` while taken in

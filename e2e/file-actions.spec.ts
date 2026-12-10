@@ -141,8 +141,23 @@ test('rename keeps the tab, edit mode, a held keystroke, a reply and an unsent d
   page,
 }) => {
   const path = seed('spec.md', EDIT_MODE_DOC_BASELINE);
+  const before = seed('a-before.md', '# Before\n');
+  const after = seed('z-after.md', '# After\n');
   const renamed = resolve(dir, 'renamed.md');
-  await open(page, path, 'Product Specification: User Authentication System');
+  // Three tabs, spec.md in the middle, so the rename must keep its position.
+  await open(page, before, 'Before');
+  await showExplorer(page);
+  await row(page, path).click();
+  await row(page, after).click();
+  await tabFor(page, path).click();
+  await expect(
+    page.getByRole('heading', { name: 'Product Specification: User Authentication System' }),
+  ).toBeVisible();
+  const tabPaths = () =>
+    page
+      .locator('[data-doc-strip] button[title^="/"]')
+      .evaluateAll((bs) => bs.map((b) => (b.getAttribute('title') ?? '').split('\n')[0]));
+  await expect.poll(tabPaths).toEqual([before, path, after]);
   // Park a draft before editing: a selection in the rendered view, set aside.
   await selectText(page, 'OAuth 2.0');
   await page.locator('[data-comment-form]').getByRole('button', { name: 'Comment' }).click();
@@ -154,12 +169,13 @@ test('rename keeps the tab, edit mode, a held keystroke, a reply and an unsent d
 
   await pencil(page).click();
   await expect(editor(page)).toBeVisible();
-  await showExplorer(page);
 
   // Hold the rename request so the typing and the reply land while it is out.
   let release: () => void = () => {};
   const gate = new Promise<void>((r) => (release = r));
+  let renameInFlight = false;
   await page.route('**/api/files/rename', async (route) => {
+    renameInFlight = true;
     await gate;
     await route.continue();
   });
@@ -168,6 +184,7 @@ test('rename keeps the tab, edit mode, a held keystroke, a reply and an unsent d
   await menu(page).getByText('Rename…').click();
   await nameField(page).fill('renamed');
   await nameField(page).press('Enter');
+  await expect.poll(() => renameInFlight).toBe(true);
 
   // While the request is held: type into the editor and reply to a comment.
   const line = editor(page).locator('.cm-line', { hasText: 'Overview' }).first();
@@ -180,12 +197,14 @@ test('rename keeps the tab, edit mode, a held keystroke, a reply and an unsent d
   await card.getByText('Write a reply...').click();
   await page.getByPlaceholder('Write a reply...').fill('A reply during the rename');
   await page.getByPlaceholder('Write a reply...').press(withMod('Enter'));
-  await page.waitForTimeout(500);
+  // The reply field closes once the reply is posted; only then let the rename through.
+  await expect(page.getByPlaceholder('Write a reply...')).toHaveCount(0);
   release();
 
   await expect(tabFor(page, renamed)).toBeVisible({ timeout: 10_000 });
   await expect(tabFor(page, path)).toHaveCount(0);
-  // Same position: it is the only tab; still editing.
+  // Same position, still editing.
+  await expect.poll(tabPaths).toEqual([before, renamed, after]);
   await expect(pencil(page)).toHaveAttribute('data-editing', 'true');
   await expect
     .poll(() => (existsSync(renamed) ? readFileSync(renamed, 'utf-8') : ''), { timeout: 10_000 })
@@ -206,6 +225,13 @@ test('rename keeps the tab, edit mode, a held keystroke, a reply and an unsent d
   const opener = page.locator('.fixed.inset-0').last();
   await expect(opener.getByText('renamed.md').first()).toBeVisible();
   await expect(opener.getByText('spec.md', { exact: true })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+
+  // The server moved the stored draft too: a fresh load of the new name has it.
+  await page.goto(`/?file=${renamed}`);
+  await expect(
+    page.locator('[data-draft-card]', { hasText: 'Parked before the rename' }),
+  ).toBeVisible({ timeout: 10_000 });
 });
 
 test('rename onto an existing name shows an inline alert and changes nothing', async ({ page }) => {
@@ -255,16 +281,32 @@ test('Move to Trash asks first, then closes the tab and forgets the file', async
   await expect(opener.getByText('spec.md', { exact: true })).toHaveCount(0);
   await page.keyboard.press('Escape');
 
-  // Reopen Closed Tab has nothing to bring back.
+  // Reopen Closed Tab has nothing to bring back. The control: closing keep.md
+  // normally does put the command in the palette.
+  await page.keyboard.press(withMod('k'));
+  const palette = page.getByPlaceholder('Type a command...');
+  await palette.fill('Reopen closed');
+  await expect(page.locator('.fixed.inset-0').getByText('Reopen closed tab')).toHaveCount(0);
+  await palette.fill('Rename file');
+  await expect(page.locator('.fixed.inset-0').getByText('Rename file…')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await tabFor(page, keep).hover();
+  await tabFor(page, keep).click({ button: 'middle' });
+  await expect(tabFor(page, keep)).toHaveCount(0);
   await page.keyboard.press(withMod('k'));
   await page.getByPlaceholder('Type a command...').fill('Reopen closed');
-  await expect(page.locator('.fixed.inset-0').getByText('Reopen closed tab')).toHaveCount(0);
+  await expect(page.locator('.fixed.inset-0').getByText('Reopen closed tab')).toBeVisible();
   await page.keyboard.press('Escape');
+  await page.keyboard.press(withMod('k'));
+  await page.getByPlaceholder('Type a command...').fill('Reopen closed');
+  await page.getByPlaceholder('Type a command...').press('Enter');
+  await expect(tabFor(page, keep)).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Keep', exact: true })).toBeVisible();
 
-  // The app's Back (Cmd+[) does not go to the trashed file: no tab, no
-  // load-error card.
+  // The app's Back (Cmd+[) does not go to the trashed file. Back is seen to
+  // act first: it lands on a file that is not spec.md.
   await page.keyboard.press('ControlOrMeta+BracketLeft');
-  await page.keyboard.press('ControlOrMeta+BracketLeft');
+  await expect(page.getByRole('heading', { name: 'Keep', exact: true })).toBeVisible();
   await expect(tabFor(page, path)).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Try again' })).toHaveCount(0);
 });
@@ -321,10 +363,6 @@ test('Undo after a rename undoes the typing in the same editor', async ({ page }
 test('Shift+F10 on a focused explorer row opens its menu with the first item focused', async ({
   page,
 }) => {
-  // Browsers on macOS have no Shift+F10 or Menu key binding: Chromium and
-  // WebKit raise no contextmenu event for either (probed with Playwright's
-  // real key presses), so only Windows and Linux can run this one.
-  test.skip(process.platform === 'darwin', 'macOS browsers do not map Shift+F10 to a context menu');
   const path = seed('spec.md');
   await open(page, path);
   await showExplorer(page);
@@ -332,6 +370,8 @@ test('Shift+F10 on a focused explorer row opens its menu with the first item foc
   await page.keyboard.press('Shift+F10');
   await expect(menu(page)).toBeVisible();
   await expect(menu(page).getByRole('button').first()).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(row(page, path)).toBeFocused();
 });
 
 test('a keyboard-raised contextmenu on a row (no pointer position) focuses the menu first item', async ({

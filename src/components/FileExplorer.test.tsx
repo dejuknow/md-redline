@@ -1029,6 +1029,54 @@ describe('FileExplorer: file actions', () => {
     expect(info.type).toBe('file');
   });
 
+  it('opens the row menu from Shift+F10 anchored to the row, and not twice', async () => {
+    const onContextMenu = vi.fn();
+    setup({ onContextMenu });
+    const row = (await screen.findByText('a.md')).closest('button')!;
+    fireEvent.keyDown(row, { key: 'F10', shiftKey: true });
+    expect(onContextMenu).toHaveBeenCalledTimes(1);
+    const info = onContextMenu.mock.calls[0][0] as ExplorerContextMenuInfo;
+    expect(info.viaKeyboard).toBe(true);
+    expect(info.type).toBe('file');
+    expect(info.path).toBe('/docs/a.md');
+    // A native contextmenu that trails the key does not open or move it.
+    fireEvent.contextMenu(row, { button: 0, clientX: 40, clientY: 50 });
+    expect(onContextMenu).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens the row menu from the Menu key, with file actions off too', async () => {
+    const onContextMenu = vi.fn();
+    render(
+      <FileExplorer
+        initialDir="/docs"
+        activeFilePath={null}
+        onOpenFile={vi.fn()}
+        onClose={vi.fn()}
+        onContextMenu={onContextMenu}
+      />,
+    );
+    const row = (await screen.findByText('a.md')).closest('button')!;
+    fireEvent.keyDown(row, { key: 'ContextMenu' });
+    expect(onContextMenu).toHaveBeenCalledTimes(1);
+    expect((onContextMenu.mock.calls[0][0] as ExplorerContextMenuInfo).viaKeyboard).toBe(true);
+    fireEvent.keyDown(row, { key: 'F10' });
+    expect(onContextMenu).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens a folder row menu from Shift+F10', async () => {
+    vi.stubGlobal(
+      'fetch',
+      mockFetchResolving(browseResult({ directories: [{ name: 'sub', path: '/docs/sub' }] })),
+    );
+    const onContextMenu = vi.fn();
+    setup({ onContextMenu });
+    const dirRow = (await screen.findByText('sub')).closest('button')!;
+    fireEvent.keyDown(dirRow, { key: 'F10', shiftKey: true });
+    const info = onContextMenu.mock.calls[0][0] as ExplorerContextMenuInfo;
+    expect(info.type).toBe('directory');
+    expect(info.viaKeyboard).toBe(true);
+  });
+
   it('does not mark a pointer context menu as keyboard', async () => {
     const onContextMenu = vi.fn();
     setup({ onContextMenu });
