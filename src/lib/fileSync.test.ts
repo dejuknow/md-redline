@@ -290,6 +290,39 @@ describe('FileSync.observe', () => {
     expect(calls).toHaveLength(1);
   });
 
+  it('a deletion with nothing unsaved is known at once, without counting as unsaved', () => {
+    const changed: string[] = [];
+    const sync = new FileSync({
+      put: () => new Promise<PutResult>(() => {}),
+      hooks: { install: () => {}, hold: () => {}, changed: (p) => changed.push(p) },
+    });
+    sync.load(P, v('A'));
+    changed.length = 0;
+    expect(sync.isGoneOnDisk(P)).toBe(false);
+    expect(sync.observe(P, { gone: true, seq: ++seq, boot: BOOT })).toBe('ignore');
+    // Shown right away, before any typing.
+    expect(sync.isGoneOnDisk(P)).toBe(true);
+    expect(changed).toEqual([P]);
+    // Nothing of the reader's is lost: no hold, no failed save, nothing to wait for.
+    expect(sync.heldOf(P)).toBeNull();
+    expect(sync.isDirty(P)).toBe(false);
+    expect(sync.unsavedPaths()).toEqual([]);
+    // Typing then holds the deletion, and it still reads as gone.
+    sync.edit(P, 'A mine', { user: true, delay: 300 });
+    expect(heldKey(sync.heldOf(P)!)).toBe('gone');
+    expect(sync.isGoneOnDisk(P)).toBe(true);
+  });
+
+  it('a deleted file that comes back is no longer gone', () => {
+    const { sync, installs } = setup();
+    sync.load(P, v('A'));
+    sync.observe(P, { gone: true, seq: ++seq, boot: BOOT });
+    expect(sync.isGoneOnDisk(P)).toBe(true);
+    expect(sync.observe(P, v('B'))).toBe('install');
+    expect(installs.at(-1)).toMatchObject({ content: 'B' });
+    expect(sync.isGoneOnDisk(P)).toBe(false);
+  });
+
   it('a file recreated after a deletion is taken in as usual', async () => {
     const { sync, calls, installs } = setup();
     sync.load(P, v('A'));
@@ -328,6 +361,97 @@ describe('FileSync reader choices', () => {
     expect(sync.keepMine(P, 'gone')).toBe(true);
     await tick();
     expect(calls[0]).toMatchObject({ content: 'mine', expectedRev: null });
+  });
+
+  it('Restore file writes back a deleted file the reader had not edited', async () => {
+    const { sync, calls } = setup();
+    sync.load(P, v('A'));
+    sync.observe(P, { gone: true, seq: ++seq, boot: BOOT });
+    expect(sync.keepMine(P, 'rev:A')).toBe(false); // not the deletion on screen
+    expect(sync.keepMine(P, 'gone')).toBe(true);
+    expect(sync.isGoneOnDisk(P)).toBe(false);
+    await tick();
+    expect(calls[0]).toMatchObject({ content: 'A', expectedRev: null });
+    await calls[0].land();
+    expect(sync.isDirty(P)).toBe(false);
+    expect(sync.saveState(P)).toBe('saved');
+  });
+
+  it('Restore file while a derived write is still out recreates the file once it answers', async () => {
+    const { sync, calls } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'A stamped', { user: false });
+    await tick();
+    expect(calls).toHaveLength(1);
+    sync.observe(P, { gone: true, seq: ++seq, boot: BOOT });
+    expect(sync.isGoneOnDisk(P)).toBe(true);
+    expect(sync.keepMine(P, 'gone')).toBe(true);
+    // The write still out is refused: the file is gone, as Restore expects.
+    await calls[0].answer({ ok: false, conflict: { gone: true, seq: ++seq, boot: BOOT } });
+    expect(sync.heldOf(P)).toBeNull();
+    await tick();
+    expect(calls[1]).toMatchObject({ content: 'A stamped', expectedRev: null });
+  });
+
+  it('a late answer to a write that landed before the deletion does not undo Restore file', async () => {
+    const { sync, calls } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'A stamped', { user: false });
+    await tick();
+    // That write lands on disk now, but its answer is slow.
+    const landedSeq = ++seq;
+    sync.observe(P, { gone: true, seq: ++seq, boot: BOOT });
+    expect(sync.keepMine(P, 'gone')).toBe(true);
+    await calls[0].answer({ ok: true, rev: 'rev:A stamped', seq: landedSeq, boot: BOOT });
+    await tick();
+    // The recreate still goes, and the tab reads as unsaved until it lands.
+    expect(calls[1]).toMatchObject({ content: 'A stamped', expectedRev: null });
+    expect(sync.unsavedPaths()).toEqual([P]);
+    await calls[1].land();
+    expect(sync.unsavedPaths()).toEqual([]);
+  });
+
+  it('Keep my edits recreates an emptied file once an earlier write is refused', async () => {
+    const { sync, calls } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, '', { user: true });
+    await tick();
+    expect(calls).toHaveLength(1);
+    sync.observe(P, { gone: true, seq: ++seq, boot: BOOT });
+    expect(sync.keepMine(P, 'gone')).toBe(true);
+    await calls[0].answer({ ok: false, conflict: { gone: true, seq: ++seq, boot: BOOT } });
+    await tick();
+    expect(calls[1]).toMatchObject({ content: '', expectedRev: null });
+  });
+
+  it('a file created over a recreate, then deleted, is held as the deletion', async () => {
+    const { sync, calls } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'mine', { user: true, delay: 300 });
+    sync.observe(P, { gone: true, seq: ++seq, boot: BOOT });
+    expect(sync.keepMine(P, 'gone')).toBe(true);
+    await tick();
+    expect(calls[0]).toMatchObject({ content: 'mine', expectedRev: null });
+    // Someone else created the file first: the recreate is refused and held.
+    await calls[0].answer({ ok: false, conflict: v('B') });
+    expect(sync.heldOf(P)).toMatchObject({ content: 'B' });
+    // Then deleted it: the notice is about the deletion, not the gone B.
+    sync.observe(P, { gone: true, seq: ++seq, boot: BOOT });
+    expect(heldKey(sync.heldOf(P)!)).toBe('gone');
+  });
+
+  it('Restore file of an empty file chosen while a reload reads still writes it', async () => {
+    const { sync, calls } = setup();
+    sync.load(P, v(''));
+    sync.observe(P, { gone: true, seq: ++seq, boot: BOOT });
+    let answerRead!: (v: Observation | null) => void;
+    const reload = sync.takeDisk(P, () => new Promise((r) => (answerRead = r)));
+    await flushMicrotasks();
+    expect(sync.keepMine(P, 'gone')).toBe(true);
+    answerRead(null); // the read failed (the file is gone)
+    await reload;
+    await tick();
+    expect(calls[0]).toMatchObject({ content: '', expectedRev: null });
   });
 
   it('Use the file on disk installs a fresh read and drops the typing it was shown', async () => {

@@ -26,6 +26,16 @@ declare global {
     __mdrFlushDocs?: () => void;
     /** Number of document writes in flight or due. Read synchronously by the shell. */
     __mdrDocsPending?: () => number;
+    /** Set by App: the desktop shell calls it once a quit's wait for writes is
+     *  over. 'quit' when every file's text is on disk; otherwise it asks the
+     *  reader (Keep editing / Quit anyway) and returns 'asking'. `cycle`
+     *  numbers the quit: asked again within one, it returns the answer given. */
+    __mdrConfirmQuit?: (cycle?: number) => import('../lib/quit-question').QuitAnswer;
+    /** The reader's answer to that question, polled by the shell while 'asking'. */
+    __mdrQuitAnswer?: () => import('../lib/quit-question').QuitAnswer;
+    /** The shell gave up on quit `cycle` (the page went silent, the app stays
+     *  open): closes the question it opened, if still up. */
+    __mdrCancelQuit?: (cycle?: number) => void;
   }
 }
 
