@@ -1,4 +1,3 @@
-import { useEffect, useState } from 'react';
 import { TOAST_BG, TOAST_FG } from './Toast';
 
 export interface SaveFailure {
@@ -16,30 +15,19 @@ const baseName = (path: string) => path.split(/[\\/]/).pop() || path;
  * moves, and stays until a write lands. The edits stay in their tabs; Retry
  * sends them again (so does the next edit).
  *
- * Dismissing hides it for the files failing now, so typing on into a file
- * that keeps failing does not bring it back each time. Another file failing,
- * or one failing again after a write landed, shows it again. The tab's dot
- * and the quit question still say the edits are not on disk.
+ * Dismissing is App's to track (the toolbar's failed icon brings it back):
+ * an empty list hides the notice.
  */
 export function SaveFailedNotice({
   failures,
   onRetry,
+  onDismiss,
 }: {
   failures: SaveFailure[];
   onRetry: () => void;
+  onDismiss: () => void;
 }) {
-  const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set());
-  const failingKey = failures.map((f) => f.path).join('\n');
-  // A file whose write landed leaves the dismissed set: failing again later
-  // is news.
-  useEffect(() => {
-    const failing = new Set(failingKey ? failingKey.split('\n') : []);
-    setDismissed((prev) => {
-      const kept = [...prev].filter((p) => failing.has(p));
-      return kept.length === prev.size ? prev : new Set(kept);
-    });
-  }, [failingKey]);
-  if (failures.length === 0 || failures.every((f) => dismissed.has(f.path))) return null;
+  if (failures.length === 0) return null;
   const one = failures.length === 1 ? failures[0] : null;
   const headline = one
     ? `Couldn't save ${baseName(one.path)}`
@@ -78,7 +66,7 @@ export function SaveFailedNotice({
         </button>
         <button
           type="button"
-          onClick={() => setDismissed(new Set(failures.map((f) => f.path)))}
+          onClick={onDismiss}
           className="ml-1 mt-0.5 shrink-0 opacity-70 hover:opacity-100 transition-opacity rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
           aria-label="Dismiss notification"
         >

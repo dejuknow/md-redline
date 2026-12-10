@@ -920,9 +920,9 @@ export function useTabs(options?: {
   );
 
   // The store's view of each file, mirrored into its tab: `dirty` (the close
-  // guards and handoff read it), the time of the last landed write, and a
-  // failed write's message. A held conflict is not a tab error: App shows it
-  // from the store with its own buttons.
+  // guards and handoff read it) and the time of the last landed write. A held
+  // conflict and a failed write are not tab errors (those mean the file did
+  // not load, which turns editing off): App shows both from the store.
   syncHooksRef.current = {
     // Without an onDiskInstall the text goes into the tab as is.
     installed: (path, version) =>
@@ -946,7 +946,7 @@ export function useTabs(options?: {
     },
     failed: (path, message) => {
       if (!findTabKey(tabDataRef.current, path)) return;
-      updateTab(path, { error: message, dirty: true });
+      updateTab(path, { dirty: true });
       onSaveErrorRef.current?.(message);
     },
   };

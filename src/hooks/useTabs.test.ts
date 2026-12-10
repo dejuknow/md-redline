@@ -1132,7 +1132,8 @@ describe('useTabs: saves and the file on disk', () => {
       await result.current.whenSaved();
     });
     expect(onSaveError).toHaveBeenCalled();
-    expect(result.current.getTabSnapshot(A)?.error).toBeTruthy();
+    expect(result.current.fileSync.failureOf(A)).toBeTruthy();
+    expect(result.current.getTabSnapshot(A)?.error).toBeNull();
 
     await act(() => result.current.openTab(link));
     expect(result.current.getTabSnapshot(A)?.rawMarkdown).toBe('# A\nmine\n');
@@ -1251,7 +1252,8 @@ describe('useTabs: saves and the file on disk', () => {
       rawMarkdown: '# A\nmine\n',
       isLoading: false,
     });
-    expect(result.current.getTabSnapshot(A)?.error).toBeTruthy();
+    expect(result.current.fileSync.failureOf(A)).toBeTruthy();
+    expect(result.current.getTabSnapshot(A)?.error).toBeNull();
     expect(result.current.isTabDirty(A)).toBe(true);
     expect(disk.get(A)!.content).toBe('# A\n');
   });

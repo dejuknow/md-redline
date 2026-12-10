@@ -63,7 +63,9 @@ export interface DocStripProps {
   /** Why the control is disabled, or undefined when it is enabled. */
   liveEditDisabledReason?: string;
   /** While editing: a save in flight, or one that just landed. Null otherwise. */
-  editSaveState?: 'saving' | 'saved' | null;
+  editSaveState?: 'saving' | 'saved' | 'failed' | null;
+  /** The save slot's failed icon was clicked: show the corner notice again. */
+  onShowSaveFailure?: () => void;
 }
 
 const critiqueIcon = (
@@ -118,7 +120,7 @@ const pencilIcon = (
   </svg>
 );
 
-const saveIcon = (state: 'saving' | 'saved') => (
+const saveIcon = (state: 'saving' | 'saved' | 'failed') => (
   <svg
     className="h-3.5 w-3.5"
     fill="none"
@@ -133,6 +135,12 @@ const saveIcon = (state: 'saving' | 'saved') => (
       <>
         <circle cx="12" cy="12" r="9" />
         <path d="M12 7v5l3 2" />
+      </>
+    ) : state === 'failed' ? (
+      <>
+        <circle cx="12" cy="12" r="9" />
+        <path d="M12 7.5v5" />
+        <path d="M12 16.5h.01" />
       </>
     ) : (
       <path d="M20 6 9 17l-5-5" />
@@ -256,6 +264,7 @@ export function DocStrip({
   onLiveEditToggle,
   liveEditDisabledReason,
   editSaveState = null,
+  onShowSaveFailure,
 }: DocStripProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   // Not measured yet counts as wide: render the wide layout until we know better.
@@ -444,19 +453,44 @@ export function DocStrip({
   // while, and a check for a moment once it lands. Left of the toggle, in a
   // row aligned right, so its icons move nothing. The words go to a live
   // region that is always there, so screen readers hear each change.
-  const shownSave = liveEditPressed ? (editSaveState ?? null) : null;
-  const saveLabel = shownSave === 'saving' ? 'Saving…' : shownSave === 'saved' ? 'Saved' : '';
-  const saveState = onLiveEditToggle && (
-    <span
-      data-testid="save-state"
-      data-state={shownSave ?? 'idle'}
-      className="h-6 w-4 flex items-center justify-center text-content-muted"
-      title={saveLabel || undefined}
-      aria-hidden="true"
-    >
-      {shownSave && saveIcon(shownSave)}
-    </span>
-  );
+  // A failed save shows in or out of edit mode, until a write lands: it is
+  // what stays once the corner notice is dismissed, and a click brings the
+  // notice back.
+  const shownSave =
+    editSaveState === 'failed' ? 'failed' : liveEditPressed ? (editSaveState ?? null) : null;
+  const saveLabel =
+    shownSave === 'saving'
+      ? 'Saving…'
+      : shownSave === 'saved'
+        ? 'Saved'
+        : shownSave === 'failed'
+          ? "Couldn't save"
+          : '';
+  const saveState =
+    onLiveEditToggle &&
+    (shownSave === 'failed' ? (
+      <button
+        type="button"
+        data-testid="save-state"
+        data-state="failed"
+        className="h-6 w-4 flex items-center justify-center rounded text-danger hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+        onClick={onShowSaveFailure}
+        aria-label="Couldn't save. Show details"
+        title="Couldn't save. Show details"
+      >
+        {saveIcon('failed')}
+      </button>
+    ) : (
+      <span
+        data-testid="save-state"
+        data-state={shownSave ?? 'idle'}
+        className="h-6 w-4 flex items-center justify-center text-content-muted"
+        title={saveLabel || undefined}
+        aria-hidden="true"
+      >
+        {shownSave && saveIcon(shownSave)}
+      </span>
+    ));
   const saveAnnouncer = onLiveEditToggle && (
     <span data-testid="save-status" className="sr-only" aria-live="polite">
       {saveLabel}

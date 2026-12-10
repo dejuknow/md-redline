@@ -1479,6 +1479,22 @@ export default function App() {
     return t.filePath && message ? [{ path: t.filePath, message }] : [];
   });
   const activeSaveFailure = activeFilePath ? fileSync.failureOf(activeFilePath) : null;
+  // Files whose notice the reader dismissed. Typing on into a file that keeps
+  // failing leaves it dismissed; the toolbar's failed icon stays and brings
+  // the notice back. A file whose write landed leaves the set, so failing
+  // again later is news, and so is another file failing.
+  const [dismissedSaveFailures, setDismissedSaveFailures] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const failingKey = saveFailures.map((f) => f.path).join('\n');
+  useEffect(() => {
+    const failing = new Set(failingKey ? failingKey.split('\n') : []);
+    setDismissedSaveFailures((prev) => {
+      const kept = [...prev].filter((p) => failing.has(p));
+      return kept.length === prev.size ? prev : new Set(kept);
+    });
+  }, [failingKey]);
+  const saveNoticeShown = saveFailures.some((f) => !dismissedSaveFailures.has(f.path));
   // The toolbar's save icon. A save that lands quickly shows nothing; typing
   // that stays unsaved past SAVE_SHOWN_AFTER_MS shows a clock, and once that
   // lands, a check for SAVED_SHOWN_FOR_MS. Only a save that did land gets the
@@ -7149,7 +7165,8 @@ export default function App() {
                         : undefined
                   }
                   onLiveEditToggle={editAvailable ? toggleEditMode : undefined}
-                  editSaveState={saveIndicator}
+                  editSaveState={activeSaveFailure ? 'failed' : saveIndicator}
+                  onShowSaveFailure={() => setDismissedSaveFailures(new Set())}
                   onViewModeChange={(mode) => {
                     setViewMode(mode);
                     if (mode === 'raw') {
@@ -7236,7 +7253,7 @@ export default function App() {
                       onKeepEdits={keepEditsOverDisk}
                       onTakeDisk={takeDiskOverEdits}
                       onDiscard={discardDeletedFile}
-                      error={error && error === activeSaveFailure ? null : error}
+                      error={error}
                       errorKind={errorKind}
                       accessRequestShown={showAccessRequest}
                       loadErrorShown={showLoadError}
@@ -7867,7 +7884,8 @@ export default function App() {
             className="fixed bottom-[calc(3rem+var(--review-dock-offset,0px))] right-4 z-50 flex flex-col-reverse items-end gap-2 pointer-events-none [&>*]:pointer-events-auto"
           >
             <SaveFailedNotice
-              failures={saveFailures}
+              failures={saveNoticeShown ? saveFailures : []}
+              onDismiss={() => setDismissedSaveFailures(new Set(saveFailures.map((f) => f.path)))}
               onRetry={() => {
                 flushEditorSave();
                 for (const f of saveFailures) fileSync.retry(f.path);
