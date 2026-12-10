@@ -56,6 +56,23 @@ export interface DraftStore {
   remove(id: string): void;
   restore(d: StoredDraft): void;
   flush(): void;
+  /**
+   * Holds the writes for `file`'s drafts while a rename or a trash of it is
+   * out: changes are recorded and queued, not sent.
+   */
+  hold(file: string): void;
+  /** Resolves once no write for `file`'s drafts is on the wire. */
+  settle(file: string): Promise<void>;
+  /**
+   * Lifts `hold` and sends what queued meanwhile. With `renamedTo`, the
+   * server already moved the drafts there: the drafts in memory and the
+   * queued writes follow first. Loads still out for either name are dropped,
+   * both loaded marks are cleared, and `renamedTo` is read afresh, merged
+   * with what is here by rev.
+   */
+  release(file: string, renamedTo?: string): void;
+  /** The file was moved to the Trash: its drafts go from memory, with no server write. */
+  forgetFile(file: string): void;
   saveError: boolean;
 }
 
@@ -76,6 +93,17 @@ interface Entry {
   next: QueuedOp | null;
 }
 
+/** The file an op writes a draft of. */
+function opFile(op: Op): string {
+  return op.kind === 'put' ? op.draft.file : op.file;
+}
+
+/** `op` naming `to` when it names `from`, otherwise `op` itself. */
+function withFile<T extends Op>(op: T, from: string, to: string): T {
+  if (opFile(op) !== from) return op;
+  return op.kind === 'put' ? { ...op, draft: { ...op.draft, file: to } } : { ...op, file: to };
+}
+
 function retryDelay(failures: number): number {
   return RETRY_DELAYS_MS[failures - 1] ?? RETRY_STEADY_MS;
 }
@@ -93,11 +121,20 @@ export function useDraftStore(openFiles: readonly string[]): DraftStore {
    * Attempts a flush sent a newer op past while still on the wire. Their
    * entry has moved on; they are only waited for and counted.
    */
-  const detached = useRef(new Set<Promise<void>>());
+  const detached = useRef(new Map<Promise<void>, string>());
+  /** Files whose draft writes are held by `hold`. */
+  const heldFiles = useRef(new Set<string>());
   /** Flushes with keepalive running now: a write chained after one that
    *  answers during them goes out with keepalive too. */
   const keepaliveFlushes = useRef(0);
   const loaded = useRef(new Set<string>());
+  /**
+   * Files whose load is on the wire, with the token of that load. A rename
+   * or a trash of the file drops the entry, and the load's answer for it is
+   * then ignored: it describes the file as it was before.
+   */
+  const loading = useRef(new Map<string, number>());
+  const loadSeq = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const loadRetry = useRef<ReturnType<typeof setTimeout> | null>(null);
   const alive = useRef(true);
@@ -137,7 +174,9 @@ export function useDraftStore(openFiles: readonly string[]): DraftStore {
     timer.current = null;
     let earliest = Infinity;
     for (const e of entries.current.values()) {
-      if (!e.inflight) earliest = Math.min(earliest, e.notBefore);
+      if (!e.inflight && !heldFiles.current.has(opFile(e.current))) {
+        earliest = Math.min(earliest, e.notBefore);
+      }
     }
     if (earliest === Infinity) return;
     timer.current = setTimeout(
@@ -159,6 +198,28 @@ export function useDraftStore(openFiles: readonly string[]): DraftStore {
       const entry = entries.current.get(id);
       if (!entry || entry.inflight) return;
       const op = entry.current;
+      if (heldFiles.current.has(opFile(op))) return;
+      /**
+       * `op` again under its draft's file now, when a rename moved the draft
+       * while `op` was on the wire; null when it did not move.
+       */
+      const retargeted = (): Op | null => {
+        if (op.kind === 'put') {
+          const local = drafts.current.get(op.draft.id);
+          return local && local.file !== op.draft.file
+            ? { kind: 'put', draft: { ...op.draft, file: local.file } }
+            : null;
+        }
+        const tomb = tombstones.current.get(id);
+        return tomb && tomb.file !== op.file ? { ...op, file: tomb.file } : null;
+      };
+      /** A refusal that only says the draft moved: send it again under its new file. */
+      const resendMoved = () => {
+        const again = retargeted();
+        if (!again || entry.next) return;
+        const now = Date.now();
+        entry.next = { ...again, notBefore: now, queuedAt: now };
+      };
       const run = async () => {
         let ok = false;
         if (op.kind === 'put') {
@@ -166,6 +227,7 @@ export function useDraftStore(openFiles: readonly string[]): DraftStore {
           if (result === REJECTED) {
             // Refused for good: keep the local copy so no text is lost, stop sending it.
             ok = true;
+            resendMoved();
           } else if (result) {
             ok = true;
             if (result.draft) {
@@ -190,6 +252,7 @@ export function useDraftStore(openFiles: readonly string[]): DraftStore {
           if (serverRev === REJECTED) {
             // Refused for good: the local tombstone stays, the op is dropped.
             ok = true;
+            resendMoved();
           } else if (serverRev !== null) {
             ok = true;
             const tomb = tombstones.current.get(id);
@@ -231,6 +294,9 @@ export function useDraftStore(openFiles: readonly string[]): DraftStore {
         } else {
           entry.failures += 1;
           entry.notBefore = Date.now() + retryDelay(entry.failures);
+          // The retry goes to the draft's file as it is by then.
+          const again = retargeted();
+          if (again) entry.current = again;
         }
         refreshSaveError();
         const after = entries.current.get(id);
@@ -299,7 +365,7 @@ export function useDraftStore(openFiles: readonly string[]): DraftStore {
     (id: string, e: Entry, keepalive: boolean) => {
       if (!e.inflight || !e.next || e.current.kind === 'delete') return;
       const sent = e.inflight;
-      detached.current.add(sent);
+      detached.current.set(sent, opFile(e.current));
       void sent.then(() => detached.current.delete(sent));
       const { notBefore, queuedAt, ...rest } = e.next;
       e.next = null;
@@ -328,7 +394,7 @@ export function useDraftStore(openFiles: readonly string[]): DraftStore {
             const latest = entries.current.get(id);
             if (latest?.inflight) waits.push(latest.inflight);
           }
-          waits.push(...detached.current);
+          waits.push(...detached.current.keys());
           if (waits.length === 0) break;
           await Promise.all(waits);
         }
@@ -383,6 +449,86 @@ export function useDraftStore(openFiles: readonly string[]): DraftStore {
     void flushNow(false);
   }, [flushNow]);
 
+  const hold = useCallback(
+    (file: string) => {
+      heldFiles.current.add(file);
+      schedule();
+    },
+    [schedule],
+  );
+
+  const settle = useCallback(async (file: string) => {
+    for (;;) {
+      const waits: Promise<void>[] = [];
+      for (const e of entries.current.values()) {
+        if (e.inflight && opFile(e.current) === file) waits.push(e.inflight);
+      }
+      for (const [sent, f] of detached.current) if (f === file) waits.push(sent);
+      if (waits.length === 0) return;
+      await Promise.all(waits);
+    }
+  }, []);
+
+  const release = useCallback(
+    (file: string, renamedTo?: string) => {
+      heldFiles.current.delete(file);
+      if (renamedTo !== undefined && renamedTo !== file) {
+        for (const [id, d] of drafts.current) {
+          if (d.file === file) drafts.current.set(id, { ...d, file: renamedTo });
+        }
+        for (const t of tombstones.current.values()) if (t.file === file) t.file = renamedTo;
+        for (const e of entries.current.values()) {
+          // An op on the wire keeps the old name. Nothing should be: the
+          // caller holds the file and settles it before the rename request,
+          // so the server moves every draft it has. A release while an op is
+          // still out is not covered: a refusal of it is sent again under
+          // the new name, but a put the server takes (a new draft landing
+          // after the move) stays stored under the old one.
+          if (!e.inflight) e.current = withFile(e.current, file, renamedTo);
+          if (e.next) e.next = withFile(e.next, file, renamedTo);
+        }
+        // Neither name's loaded mark says anything now: a load of the old
+        // name may have read before or after the server moved the drafts,
+        // and the new name's mark (a tab on it closed earlier) is older than
+        // the move. Loads still out for either are dropped, and the new name
+        // is read afresh below. Its answer merges like any load: a record
+        // here with the same or a newer rev (typing held during the rename)
+        // and a local delete both win over it.
+        for (const f of [file, renamedTo]) {
+          loading.current.delete(f);
+          loaded.current.delete(f);
+        }
+        bump();
+      }
+      const now = Date.now();
+      for (const [id, e] of [...entries.current]) {
+        if (!e.inflight && e.notBefore <= now) start(id, false);
+      }
+      schedule();
+      if (renamedTo !== undefined && renamedTo !== file) loadFilesRef.current([renamedTo]);
+    },
+    [bump, schedule, start],
+  );
+
+  const forgetFile = useCallback(
+    (file: string) => {
+      heldFiles.current.delete(file);
+      for (const [id, d] of drafts.current) if (d.file === file) drafts.current.delete(id);
+      for (const [id, t] of tombstones.current) if (t.file === file) tombstones.current.delete(id);
+      for (const [id, e] of [...entries.current]) {
+        // One on the wire finds its entry gone when it answers, and stops there.
+        if (opFile(e.current) === file) entries.current.delete(id);
+        else if (e.next && opFile(e.next) === file) e.next = null;
+      }
+      loaded.current.delete(file);
+      loading.current.delete(file);
+      refreshSaveError();
+      schedule();
+      bump();
+    },
+    [bump, refreshSaveError, schedule],
+  );
+
   // Load every open file's drafts once; a newly opened file fetches only itself.
   const filesKey = openFiles.join('\0');
   const loadFilesRef = useRef<(files: string[]) => void>(() => {});
@@ -392,11 +538,20 @@ export function useDraftStore(openFiles: readonly string[]): DraftStore {
     (files: string[]) => {
       const fresh = files.filter((f) => !loaded.current.has(f));
       if (fresh.length === 0) return;
-      for (const f of fresh) loaded.current.add(f);
+      const token = ++loadSeq.current;
+      for (const f of fresh) {
+        loaded.current.add(f);
+        loading.current.set(f, token);
+      }
       void fetchDrafts(fresh).then((result) => {
         if (!alive.current) return;
+        // Files renamed or trashed while this load was out are not this
+        // load's any more (see `loading`).
+        const dropped = new Set(fresh.filter((f) => loading.current.get(f) !== token));
+        const live = fresh.filter((f) => !dropped.has(f));
+        for (const f of live) loading.current.delete(f);
         if (!result) {
-          for (const f of fresh) loaded.current.delete(f);
+          for (const f of live) loaded.current.delete(f);
           // One retry slot covers every file that is still unloaded.
           if (!loadRetry.current) {
             loadRetry.current = setTimeout(() => {
@@ -408,7 +563,9 @@ export function useDraftStore(openFiles: readonly string[]): DraftStore {
         }
         // Files the server skipped as rejected stay marked loaded: no retry.
         let changed = false;
-        for (const d of result.drafts) if (mergeRemote(d)) changed = true;
+        for (const d of result.drafts) {
+          if (!dropped.has(d.file) && mergeRemote(d)) changed = true;
+        }
         if (changed) bump();
       });
     },
@@ -456,7 +613,11 @@ export function useDraftStore(openFiles: readonly string[]): DraftStore {
       remove,
       restore,
       flush,
+      hold,
+      settle,
+      release,
+      forgetFile,
       saveError,
     };
-  }, [version, saveError, upsert, remove, restore, flush]);
+  }, [version, saveError, upsert, remove, restore, flush, hold, settle, release, forgetFile]);
 }

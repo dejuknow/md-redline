@@ -647,4 +647,30 @@ describe('useNavHistory', () => {
     window.dispatchEvent(new PopStateEvent('popstate', { state: null }));
     expect(scroller.scrollTop).toBe(2000);
   });
+
+  describe('after a file action', () => {
+    const savedPaths = () => {
+      const saved = JSON.parse(
+        sessionStorage.getItem(`md-redline-nav-history:${window.history.state.mdrNav.session}`)!,
+      ) as { entries: ({ path: string } | null)[] };
+      return saved.entries.map((e) => e?.path ?? null);
+    };
+
+    it('renamePath rewrites the saved entries', () => {
+      const { scroller, hook } = setup();
+      scroller.scrollTop = 100;
+      act(() => hook.result.current.record());
+      expect(savedPaths()).toEqual(['a.md', null]);
+      act(() => hook.result.current.renamePath('a.md', 'b.md'));
+      expect(savedPaths()).toEqual(['b.md', null]);
+    });
+
+    it('forgetPath clears the saved entries of the path', () => {
+      const { scroller, hook } = setup();
+      scroller.scrollTop = 100;
+      act(() => hook.result.current.record());
+      act(() => hook.result.current.forgetPath('a.md'));
+      expect(savedPaths()).toEqual([null, null]);
+    });
+  });
 });

@@ -291,3 +291,54 @@ export async function deleteDraft(
     now,
   );
 }
+
+/**
+ * Re-point every draft of `from` at `to` after the file is renamed. Ids, revs
+ * and text stay as they are: a rev only orders writes to one draft, and the
+ * move writes none, so a client's next upsert still wins by its own rev.
+ * No tombstone is needed because no id goes away. Returns how many moved.
+ */
+export async function moveDrafts(
+  homeDir: string,
+  from: string,
+  to: string,
+  opts: DraftStoreOptions = {},
+): Promise<number> {
+  const now = (opts.now ?? Date.now)();
+  return serialized(
+    homeDir,
+    (data) => {
+      let moved = 0;
+      for (const stored of Object.values(data.drafts)) {
+        if (stored.file !== from) continue;
+        stored.file = to;
+        moved += 1;
+      }
+      return moved;
+    },
+    now,
+  );
+}
+
+/** Forget every draft of a file that was moved to the Trash. Returns how many. */
+export async function dropDrafts(
+  homeDir: string,
+  file: string,
+  opts: DraftStoreOptions = {},
+): Promise<number> {
+  const now = (opts.now ?? Date.now)();
+  return serialized(
+    homeDir,
+    (data) => {
+      let dropped = 0;
+      for (const [id, stored] of Object.entries(data.drafts)) {
+        if (stored.file !== file) continue;
+        delete data.drafts[id];
+        data.tombstones[id] = { rev: stored.rev, at: now };
+        dropped += 1;
+      }
+      return dropped;
+    },
+    now,
+  );
+}

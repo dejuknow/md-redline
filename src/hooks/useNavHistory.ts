@@ -3,10 +3,12 @@ import {
   EMPTY_NAV_HISTORY,
   arriveAtNavEntry,
   endNavRun,
+  forgetNavPath,
   goesNowhereWithin,
   leaveNavEntry,
   nextNavEntry,
   recordNavJump,
+  renameNavPath,
   restoreNavHistory,
   saveNavHistory,
   type NavGoesNowhere,
@@ -140,6 +142,10 @@ export interface NavHistoryApi {
   restoreYields: () => boolean;
   /** Drops a Back or Forward still waiting for its file (a link was clicked). */
   cancelPending: () => void;
+  /** A file was renamed: its history entries follow it. */
+  renamePath: (from: string, to: string) => void;
+  /** A file went to the Trash: its history entries lose their place. */
+  forgetPath: (path: string) => void;
 }
 
 /**
@@ -592,10 +598,30 @@ export function useNavHistory(options: NavHistoryOptions): NavHistoryApi {
     };
   }, [navigate]);
 
+  const renamePath = useCallback(
+    (from: string, to: string) => {
+      const next = renameNavPath(history.current, from, to);
+      if (next === history.current) return;
+      history.current = next;
+      persist();
+    },
+    [persist],
+  );
+
+  const forgetPath = useCallback(
+    (path: string) => {
+      const next = forgetNavPath(history.current, path);
+      if (next === history.current) return;
+      history.current = next;
+      persist();
+    },
+    [persist],
+  );
+
   // One object for the life of the page: App lists it in callbacks handed to
   // the memoized viewer.
   return useMemo(
-    () => ({ record, endRun, navigate, restoreYields, cancelPending }),
-    [record, endRun, navigate, restoreYields, cancelPending],
+    () => ({ record, endRun, navigate, restoreYields, cancelPending, renamePath, forgetPath }),
+    [record, endRun, navigate, restoreYields, cancelPending, renamePath, forgetPath],
   );
 }

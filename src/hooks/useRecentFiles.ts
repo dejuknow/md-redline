@@ -102,6 +102,25 @@ export function useRecentFiles() {
     [commit],
   );
 
+  /**
+   * A file was renamed: same place in the list, new path and name. An older
+   * entry already under the new path (a file there once, since gone) is
+   * dropped, so the path is listed once.
+   */
+  const renameRecentFile = useCallback(
+    (from: string, to: string) =>
+      commit((prev) =>
+        from !== to && prev.some((f) => f.path === from)
+          ? prev
+              .filter((f) => f.path !== to)
+              .map((f) =>
+                f.path === from ? { ...f, path: to, name: getPathBasename(to) || to } : f,
+              )
+          : prev,
+      ),
+    [commit],
+  );
+
   /** Empties the list and returns what it held, for an Undo. */
   const clearRecentFiles = useCallback((): RecentFile[] => {
     const removed = listRef.current;
@@ -129,6 +148,7 @@ export function useRecentFiles() {
     addRecentFile,
     addRecentFiles,
     removeRecentFile,
+    renameRecentFile,
     clearRecentFiles,
     restoreRecentFiles,
   };

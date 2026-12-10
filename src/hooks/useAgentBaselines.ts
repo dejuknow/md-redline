@@ -47,6 +47,8 @@ function metasEqual(a: BaselineMeta[], b: BaselineMeta[]): boolean {
 export function useAgentBaselines(opts: Options): {
   baselines: BaselineMeta[];
   refresh: () => Promise<void>;
+  movePath: (from: string, to: string) => void;
+  forgetPath: (path: string) => void;
 } {
   const { openPaths, getReference, seedReference, onSeeded, enabled = true } = opts;
   const [baselines, setBaselines] = useState<BaselineMeta[]>([]);
@@ -151,5 +153,33 @@ export function useAgentBaselines(opts: Options): {
   }, [baselines, openKey, enabled, pollTick]);
 
   const refresh = useCallback(() => fetchMetas(), [fetchMetas]);
-  return { baselines, refresh };
+
+  /**
+   * The file was renamed, and the server moved its copy with it: a copy
+   * already tried under the old name counts as tried under the new one, and
+   * the list is polled again for the new path.
+   */
+  const movePath = useCallback(
+    (from: string, to: string) => {
+      if (from === to) return;
+      const prefix = `${from}@`;
+      for (const key of [...attempted.current]) {
+        if (!key.startsWith(prefix)) continue;
+        attempted.current.delete(key);
+        attempted.current.add(`${to}@${key.slice(prefix.length)}`);
+      }
+      void fetchMetas();
+    },
+    [fetchMetas],
+  );
+
+  /** The file went to the Trash (the server dropped its copy): its attempts go. */
+  const forgetPath = useCallback((path: string) => {
+    const prefix = `${path}@`;
+    for (const key of [...attempted.current]) {
+      if (key.startsWith(prefix)) attempted.current.delete(key);
+    }
+  }, []);
+
+  return { baselines, refresh, movePath, forgetPath };
 }

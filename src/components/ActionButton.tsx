@@ -32,7 +32,7 @@ export const ActionButton = forwardRef<HTMLButtonElement, Props>(function Action
   return (
     <button
       ref={ref}
-      className={`rounded transition-colors ${sizeClasses[size]} ${intentClasses[intent]}`}
+      className={`rounded transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${sizeClasses[size]} ${intentClasses[intent]}`}
       {...rest}
     >
       {children}

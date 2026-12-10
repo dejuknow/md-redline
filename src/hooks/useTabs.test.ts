@@ -4,6 +4,7 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import {
   applyLoadedTabState,
   applyPendingTabState,
+  DestinationTabDirtyError,
   findAccessDeniedTabs,
   isAccessDeniedError,
   moveTabInOrder,
@@ -15,6 +16,7 @@ import {
 function makeTab(path: string, overrides: Partial<TabState> = {}): TabState {
   return {
     filePath: path,
+    instanceId: 0,
     rawMarkdown: '',
     isLoading: true,
     error: null,
@@ -1783,5 +1785,343 @@ describe('useTabs: retrying a tab that never loaded', () => {
     expect(onPathResolved).toHaveBeenCalledWith('/link/gone.md', '/real/gone.md');
     expect(result.current.activeFilePath).toBe('/real/gone.md');
     expect(result.current.tabs.map((t) => t.filePath)).toEqual(['/real/gone.md']);
+  });
+});
+
+// A rename moves a tab to its new path in place: the same slot, the same
+// editor (instanceId), the same text and sync record, so a later save goes to
+// the new path against the version it was built on.
+describe('useTabs: renaming and forgetting a file', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  /**
+   * GETs answer `# <path>` with an order stamp, except `slowPath`, which waits
+   * for `releaseSlow`. PUTs are recorded and land.
+   */
+  function stubFiles(slowPath?: string) {
+    const puts: Array<{ path: string; content: string; expectedRev?: string }> = [];
+    const gets: string[] = [];
+    let releaseSlow: () => void = () => {};
+    const slowGate = new Promise<void>((resolve) => {
+      releaseSlow = resolve;
+    });
+    const json = (status: number, body: unknown) =>
+      new Response(JSON.stringify(body), {
+        status,
+        headers: { 'content-type': 'application/json' },
+      });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (init?.method === 'PUT') {
+          const body = JSON.parse(String(init.body)) as {
+            path: string;
+            content: string;
+            expectedRev?: string;
+          };
+          puts.push(body);
+          return json(200, { success: true, path: body.path, mtime: 2, ...stamp(body.content) });
+        }
+        const path = decodeURIComponent(String(url).split('path=')[1] ?? '');
+        gets.push(path);
+        if (path === slowPath) await slowGate;
+        const content = `# ${path}\n`;
+        return json(200, { path, content, mtime: 1, ...stamp(content) });
+      }),
+    );
+    return { puts, gets, releaseSlow: () => releaseSlow() };
+  }
+
+  async function openAll(paths: string[]) {
+    const hook = renderHook(() => useTabs());
+    for (const path of paths) {
+      await act(() => hook.result.current.openTab(path));
+    }
+    return hook;
+  }
+
+  const order = (r: { current: ReturnType<typeof useTabs> }) =>
+    r.current.tabs.map((t) => t.filePath);
+
+  async function settle() {
+    for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 0));
+  }
+
+  it('gives every open its own instanceId and keeps it once the file loads', async () => {
+    stubFiles();
+    const { result } = await openAll(['/a.md', '/b.md']);
+    const [a, b] = result.current.tabs;
+    expect(typeof a.instanceId).toBe('number');
+    expect(a.instanceId).not.toBe(b.instanceId);
+    act(() => result.current.closeTab('/a.md'));
+    await act(() => result.current.openTab('/a.md'));
+    expect(result.current.tabs[1].instanceId).not.toBe(a.instanceId);
+  });
+
+  it('re-keys the active tab in place, keeping its text, edit mode and editor', async () => {
+    const { puts } = stubFiles();
+    const { result } = await openAll(['/a.md', '/b.md', '/c.md']);
+    act(() => result.current.switchTab('/b.md'));
+    act(() => result.current.updateTab('/b.md', { editMode: true }));
+    const before = result.current.tabs[1];
+
+    act(() => result.current.renameTab('/b.md', '/z.md'));
+
+    expect(order(result)).toEqual(['/a.md', '/z.md', '/c.md']);
+    expect(result.current.activeFilePath).toBe('/z.md');
+    expect(result.current.rawMarkdown).toBe('# /b.md\n');
+    expect(result.current.activeTab?.editMode).toBe(true);
+    expect(result.current.activeTab?.instanceId).toBe(before.instanceId);
+    expect(result.current.isTabDirty('/z.md')).toBe(false);
+    expect(result.current.fileSync.has('/b.md')).toBe(false);
+    expect(result.current.fileSync.has('/z.md')).toBe(true);
+
+    await act(async () => {
+      result.current.saveFileAt('/z.md', '# edited\n');
+      await settle();
+    });
+    expect(puts).toEqual([{ path: '/z.md', content: '# edited\n', expectedRev: 'r:# /b.md\n' }]);
+  });
+
+  it('re-keys a tab whose name changes only in case', async () => {
+    stubFiles();
+    const { result } = await openAll(['/dir/Spec.md', '/dir/other.md']);
+    act(() => result.current.renameTab('/dir/Spec.md', '/dir/spec.md'));
+    expect(order(result)).toEqual(['/dir/spec.md', '/dir/other.md']);
+    expect(result.current.getTabSnapshot('/dir/spec.md')?.rawMarkdown).toBe('# /dir/Spec.md\n');
+    expect(result.current.fileSync.has('/dir/spec.md')).toBe(true);
+    expect(result.current.fileSync.has('/dir/Spec.md')).toBe(false);
+  });
+
+  it('does nothing when the paths are the same', async () => {
+    stubFiles();
+    const { result } = await openAll(['/a.md', '/b.md']);
+    const tabs = result.current.tabs;
+    act(() => result.current.renameTab('/a.md', '/a.md'));
+    expect(result.current.tabs).toBe(tabs);
+  });
+
+  it('refuses to land on an open tab with unsaved edits, and changes nothing', async () => {
+    stubFiles();
+    const { result } = await openAll(['/a.md', '/b.md']);
+    act(() => result.current.saveFileAt('/b.md', 'typed', { delay: 300 }));
+    expect(result.current.isTabDirty('/b.md')).toBe(true);
+    expect(() => result.current.renameTab('/a.md', '/b.md')).toThrow(DestinationTabDirtyError);
+    expect(order(result)).toEqual(['/a.md', '/b.md']);
+    expect(result.current.fileSync.has('/a.md')).toBe(true);
+    expect(result.current.fileSync.textOf('/b.md')).toBe('typed');
+    // Its debounce must not reach a later test's server.
+    act(() => result.current.closeTab('/b.md', { discard: true }));
+  });
+
+  it('closes a clean tab already open on the new path first, without a closed-tab entry', async () => {
+    stubFiles();
+    const { result } = await openAll(['/a.md', '/b.md', '/c.md']);
+    act(() => result.current.renameTab('/a.md', '/b.md'));
+    expect(order(result)).toEqual(['/b.md', '/c.md']);
+    expect(result.current.getTabSnapshot('/b.md')?.rawMarkdown).toBe('# /a.md\n');
+    expect(result.current.fileSync.textOf('/b.md')).toBe('# /a.md\n');
+    expect(result.current.canReopenClosedTab).toBe(false);
+  });
+
+  it('refuses while a write to the old path is out', async () => {
+    let releasePut: () => void = () => {};
+    const gate = new Promise<void>((resolve) => (releasePut = resolve));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (init?.method === 'PUT') {
+          await gate;
+          const body = JSON.parse(String(init.body)) as { path: string; content: string };
+          return new Response(
+            JSON.stringify({ success: true, path: body.path, mtime: 2, ...stamp(body.content) }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        const path = decodeURIComponent(String(url).split('path=')[1] ?? '');
+        return new Response(JSON.stringify({ path, content: 'x', mtime: 1, ...stamp('x') }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }),
+    );
+    const { result } = await openAll(['/a.md']);
+    await act(async () => {
+      result.current.saveFileAt('/a.md', 'typed');
+      await settle();
+    });
+    let thrown: unknown;
+    try {
+      result.current.renameTab('/a.md', '/b.md');
+    } catch (err) {
+      thrown = err;
+    }
+    expect(thrown).toBeInstanceOf(Error);
+    expect(thrown).not.toBeInstanceOf(DestinationTabDirtyError);
+    expect(order(result)).toEqual(['/a.md']);
+    await act(async () => {
+      releasePut();
+      await settle();
+    });
+  });
+
+  it('refuses while a reload of the old path is reading, with an error that is not the dirty-destination one', async () => {
+    stubFiles();
+    const { result } = await openAll(['/a.md']);
+    let releaseRead: () => void = () => {};
+    const read = new Promise<null>((resolve) => (releaseRead = () => resolve(null)));
+    let taking!: Promise<unknown>;
+    act(() => {
+      taking = result.current.fileSync.takeDisk('/a.md', () => read);
+    });
+    let thrown: unknown;
+    try {
+      result.current.renameTab('/a.md', '/b.md');
+    } catch (err) {
+      thrown = err;
+    }
+    expect(thrown).toBeInstanceOf(Error);
+    expect(thrown).not.toBeInstanceOf(DestinationTabDirtyError);
+    expect(order(result)).toEqual(['/a.md']);
+    expect(result.current.fileSync.has('/a.md')).toBe(true);
+    // Once the read is back the path is idle, and the rename goes through.
+    let idle = false;
+    void result.current.fileSync.whenIdle('/a.md').then(() => (idle = true));
+    await act(async () => {
+      releaseRead();
+      await taking;
+      await settle();
+    });
+    expect(idle).toBe(true);
+    act(() => result.current.renameTab('/a.md', '/b.md'));
+    expect(order(result)).toEqual(['/b.md']);
+  });
+
+  it('rewrites closed-tab entries for the old path', async () => {
+    stubFiles();
+    const { result } = await openAll(['/a.md', '/b.md', '/c.md']);
+    act(() => result.current.closeTab('/b.md'));
+    act(() => result.current.renameTab('/b.md', '/y.md'));
+    await act(async () => {
+      result.current.reopenClosedTab();
+    });
+    await waitFor(() => expect(result.current.tabs.every((t) => !t.isLoading)).toBe(true));
+    expect(order(result)).toEqual(['/a.md', '/y.md', '/c.md']);
+  });
+
+  it('closes a tab still loading and opens it again at the new path, in the same slot', async () => {
+    const { releaseSlow, gets } = stubFiles('/slow.md');
+    const { result } = await openAll(['/a.md', '/c.md']);
+    act(() => result.current.switchTab('/a.md'));
+    act(() => {
+      void result.current.openTabInBackground('/slow.md');
+    });
+    act(() => result.current.moveTab('/slow.md', 1));
+    expect(order(result)).toEqual(['/a.md', '/slow.md', '/c.md']);
+
+    act(() => result.current.renameTab('/slow.md', '/fast.md'));
+    await waitFor(() => expect(result.current.tabs.every((t) => !t.isLoading)).toBe(true));
+    expect(order(result)).toEqual(['/a.md', '/fast.md', '/c.md']);
+    expect(result.current.activeFilePath).toBe('/a.md');
+    expect(result.current.getTabSnapshot('/fast.md')?.rawMarkdown).toBe('# /fast.md\n');
+    expect(gets).toContain('/fast.md');
+
+    // The old read answering late changes nothing.
+    await act(async () => {
+      releaseSlow();
+      await settle();
+    });
+    expect(order(result)).toEqual(['/a.md', '/fast.md', '/c.md']);
+    expect(result.current.canReopenClosedTab).toBe(false);
+  });
+
+  it('a forgetting close leaves nothing to reopen and drops an earlier entry for the path', async () => {
+    stubFiles();
+    const { result } = await openAll(['/a.md', '/b.md', '/c.md']);
+    act(() => result.current.closeTab('/c.md'));
+    act(() => result.current.closeTab('/c.md', { forget: true }));
+    act(() => result.current.closeTab('/a.md', { forget: true }));
+    expect(order(result)).toEqual(['/b.md']);
+    expect(result.current.activeFilePath).toBe('/b.md');
+    expect(result.current.canReopenClosedTab).toBe(false);
+  });
+
+  it('a discarding close sends none of the unsent edits', async () => {
+    const { puts } = stubFiles();
+    const { result } = await openAll(['/a.md', '/b.md']);
+    act(() => result.current.saveFileAt('/a.md', 'typed', { delay: 300 }));
+    act(() => result.current.closeTab('/a.md', { discard: true }));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 400));
+    });
+    expect(puts).toEqual([]);
+    expect(result.current.fileSync.has('/a.md')).toBe(false);
+  });
+
+  it('moves a hold on a file with no tab, so a new file at the old path still saves', async () => {
+    const { puts } = stubFiles();
+    const { result } = renderHook(() => useTabs());
+    act(() => {
+      result.current.holdFile('/a.md');
+      result.current.renameTab('/a.md', '/b.md');
+      result.current.releaseFile('/b.md');
+    });
+    await act(() => result.current.openTab('/a.md'));
+    await act(() => result.current.openTab('/b.md'));
+    await act(async () => {
+      result.current.saveFileAt('/a.md', 'new file');
+      result.current.saveFileAt('/b.md', 'renamed file');
+      await settle();
+    });
+    expect(puts.map((p) => [p.path, p.content])).toEqual([
+      ['/a.md', 'new file'],
+      ['/b.md', 'renamed file'],
+    ]);
+  });
+
+  it('closes the record of a clean tab on the new path when the renamed tab never loaded', async () => {
+    const json = (status: number, body: unknown) =>
+      new Response(JSON.stringify(body), {
+        status,
+        headers: { 'content-type': 'application/json' },
+      });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        const path = decodeURIComponent(String(url).split('path=')[1] ?? '');
+        if (path === '/broken.md') return json(404, { error: 'File not found' });
+        const content = `# ${path}\n`;
+        return json(200, { path, content, mtime: 1, ...stamp(content) });
+      }),
+    );
+    const { result } = await openAll(['/broken.md', '/b.md']);
+    expect(result.current.getTabSnapshot('/broken.md')?.error).toMatch(/not found/);
+    expect(result.current.fileSync.has('/b.md')).toBe(true);
+
+    act(() => result.current.renameTab('/broken.md', '/b.md'));
+    expect(order(result)).toEqual(['/b.md']);
+    // The tab now under /b.md is the one that never loaded: the old tab's
+    // record must not be left behind as if it were its own.
+    expect(result.current.fileSync.has('/b.md')).toBe(false);
+    expect(result.current.canReopenClosedTab).toBe(false);
+  });
+
+  it("holds and releases a file's writes by its tab", async () => {
+    const { puts } = stubFiles();
+    const { result } = await openAll(['/a.md']);
+    await act(async () => {
+      result.current.holdFile('/a.md');
+      result.current.saveFileAt('/a.md', 'typed');
+      await settle();
+    });
+    expect(puts).toEqual([]);
+    expect(result.current.isTabDirty('/a.md')).toBe(true);
+    await act(async () => {
+      result.current.releaseFile('/a.md');
+      await settle();
+    });
+    expect(puts.map((p) => [p.path, p.content])).toEqual([['/a.md', 'typed']]);
   });
 });

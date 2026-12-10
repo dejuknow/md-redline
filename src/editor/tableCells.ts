@@ -56,6 +56,8 @@ interface TableCellsHandle {
   paint: () => void;
   /** Drop an untouched added row and align an edited table, now. */
   settle: () => void;
+  /** Close the open cell, if any, keeping what reached the source. */
+  close: () => void;
 }
 const handles = new WeakMap<HTMLElement, TableCellsHandle>();
 
@@ -608,6 +610,8 @@ export function installTableCells(
     // selection lands (blockWidgets' shouldRevealTable), which would take
     // the field away as soon as it opened; the caller opens the source.
     if (view.state.facet(searchConfig).query !== '') return false;
+    // A read-only editor (a file on its way to the Trash) opens no cell.
+    if (view.state.readOnly) return false;
     const cell = cellAt(dom, row, col);
     const raw = rawCell(row, col);
     if (!cell || raw === null || !cellEditableInPlace(raw)) return false;
@@ -775,7 +779,16 @@ export function installTableCells(
     if (at && open(at.row, at.col, 'end')) return;
     open(row, col, 'end');
   };
-  handles.set(dom, { open, reopen, paint, settle });
+  const close = () => {
+    const current = dom.querySelector<HTMLElement>(`[${EDITING}]`);
+    if (!current) return;
+    endEditing(current);
+    if (current.ownerDocument.activeElement === current) current.blur();
+    unlockColumns(dom);
+    grip.hidden = true;
+    refresh();
+  };
+  handles.set(dom, { open, reopen, paint, settle, close });
   // Painted once the widget is in the document and its position is known.
   queueMicrotask(paint);
 
@@ -978,6 +991,18 @@ export function cellSelection(
 export const tableCellRedirect = ViewPlugin.fromClass(
   class {
     update(u: ViewUpdate) {
+      // The editor turned read-only: an open cell closes, and none opens.
+      if (u.state.readOnly) {
+        if (!u.startState.readOnly) {
+          const view = u.view;
+          queueMicrotask(() => {
+            for (const d of view.contentDOM.querySelectorAll<HTMLElement>('.cm-md-block-table')) {
+              handles.get(d)?.close();
+            }
+          });
+        }
+        return;
+      }
       if (!u.view.hasFocus) return;
       if (!(u.selectionSet || u.focusChanged)) return;
       if (u.state.facet(searchConfig).query !== '') return;

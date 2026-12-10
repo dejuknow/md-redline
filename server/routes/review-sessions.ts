@@ -260,6 +260,15 @@ export async function deliverInlineAskReplies(opts: {
 export interface ReviewSessionRoutesDeps {
   resolveAndValidate: (path: string) => Promise<string>;
   /**
+   * True while a rename or Move to Trash holds this canonical path. A review
+   * is not admitted onto a file mid-action. Absent means never.
+   */
+  isFileActionPending?: (resolvedPath: string) => boolean;
+  /** How many file actions have started so far. Absent means none ever do. */
+  fileActionClock?: () => number;
+  /** `fileActionClock`'s value when an action last started on this path, 0 for never. */
+  fileActionGeneration?: (resolvedPath: string) => number;
+  /**
    * Resolve mode for a session whose creator did not specify one. Reads the
    * reader's saved preference, so the mode the agent is instructed in matches
    * the mode the reader is looking at. They used to be independent: the UI
@@ -405,7 +414,10 @@ export function registerReviewSessionRoutes(
    */
   async function resolveReviewPaths(
     filePaths: unknown,
-  ): Promise<{ ok: true; resolved: string[] } | { ok: false; error: string; status: 400 | 403 }> {
+  ): Promise<
+    | { ok: true; resolved: string[]; inputs: string[]; checkedAt: number[] }
+    | { ok: false; error: string; status: 400 | 403 }
+  > {
     if (!Array.isArray(filePaths) || filePaths.length === 0) {
       return { ok: false, error: 'filePaths must be a non-empty array', status: 400 };
     }
@@ -413,19 +425,53 @@ export function registerReviewSessionRoutes(
       return { ok: false, error: 'filePaths must contain non-empty strings', status: 400 };
     }
     const resolved: string[] = [];
+    // The file-action clock before each path is resolved: an action that
+    // starts on the path after this, even one that ends before the session
+    // is written, refuses the review (pendingActionError).
+    const checkedAt: number[] = [];
     for (const p of filePaths as string[]) {
       try {
+        const before = deps.fileActionClock?.() ?? 0;
         const r = await resolveAndValidate(p);
         if (!isMarkdownExtension(extname(r))) {
           return { ok: false, error: `Not a markdown file (.md, .markdown): ${p}`, status: 400 };
         }
+        if (deps.isFileActionPending?.(r)) return { ok: false, error: busyCopy(p), status: 400 };
         resolved.push(r);
+        checkedAt.push(before);
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'invalid path';
         return { ok: false, error: msg, status: msg.startsWith('Access denied') ? 403 : 400 };
       }
     }
-    return { ok: true, resolved };
+    return { ok: true, resolved, inputs: filePaths as string[], checkedAt };
+  }
+
+  function busyCopy(input: string): string {
+    return `${input} is being renamed or moved to the Trash.`;
+  }
+
+  /**
+   * The check above runs before later awaits (the next path's validation,
+   * reading the resolve mode), and a rename or Move to Trash can start in
+   * that gap: its own review check passes while no session holds the file
+   * yet. It can even finish there, moving the file away. So the caller
+   * repeats this check right before the session write, with no await
+   * between the two: a path still busy, or one an action started on since
+   * it was checked, is refused. Returns the busy copy, or null.
+   */
+  function pendingActionError(resolution: {
+    resolved: string[];
+    inputs: string[];
+    checkedAt: number[];
+  }): string | null {
+    const { resolved, inputs, checkedAt } = resolution;
+    const i = resolved.findIndex(
+      (r, k) =>
+        deps.isFileActionPending?.(r) === true ||
+        (deps.fileActionGeneration?.(r) ?? 0) > checkedAt[k],
+    );
+    return i === -1 ? null : busyCopy(inputs[i]);
   }
 
   const MAX_ADD_FILES_PER_CALL = 64;
@@ -457,6 +503,9 @@ export function registerReviewSessionRoutes(
         400,
       );
     }
+    // No await from here to the write: see pendingActionError.
+    const busy = pendingActionError(resolution);
+    if (busy) return c.json({ error: busy }, 400);
     const result = reviewSessions.addFiles(id, resolution.resolved, MAX_SESSION_FILES);
     if (result === 'too_many') {
       return c.json({ error: `a session can cover at most ${MAX_SESSION_FILES} files` }, 400);
@@ -532,10 +581,14 @@ export function registerReviewSessionRoutes(
       });
     }
 
+    const resolveMode =
+      typeof enableResolve === 'boolean' ? enableResolve : await getDefaultEnableResolve();
+    // No await from here to the write: see pendingActionError.
+    const busy = pendingActionError(resolution);
+    if (busy) return c.json({ error: busy }, 400);
     const session = reviewSessions.createSession({
       filePaths: resolved,
-      enableResolve:
-        typeof enableResolve === 'boolean' ? enableResolve : await getDefaultEnableResolve(),
+      enableResolve: resolveMode,
       origin,
       clientId,
     });
