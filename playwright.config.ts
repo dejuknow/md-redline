@@ -2,6 +2,7 @@ import { defineConfig } from '@playwright/test';
 import { mkdirSync, rmSync } from 'fs';
 import { dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
+import { TEST_TRASH_DIR } from './e2e/helpers/test-trash';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const e2eHomeDir = resolve(__dirname, '.playwright-home');
@@ -61,6 +62,9 @@ export default defineConfig({
         // WebKit's selection and layout differ most, and the desktop app
         // runs it in WebKit.
         'edit-mode.spec.ts',
+        // File actions: the explorer's name field and the keyboard-opened
+        // menu, in the engine the desktop app draws with.
+        'file-actions.spec.ts',
       ],
     },
   ],
@@ -79,6 +83,8 @@ export default defineConfig({
       // The home dir above is already wiped per run, but this keeps the
       // server from writing or reading a sessions file at all here.
       MD_REDLINE_PERSIST_SESSIONS: '0',
+      // Move to Trash goes to this folder, never the real Trash.
+      MD_REDLINE_INTERNAL_TEST_TRASH_DIR: TEST_TRASH_DIR,
     },
   },
 });

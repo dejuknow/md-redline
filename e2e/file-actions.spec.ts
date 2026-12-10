@@ -1,0 +1,391 @@
+import { test, expect, type Page } from '@playwright/test';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'fs';
+import { dirname, resolve } from 'path';
+import { fileURLToPath } from 'url';
+import { EDIT_MODE_DOC_BASELINE } from './helpers/fixture-baselines';
+import { selectText } from './helpers/comments';
+import { MOD_LABEL, withMod } from './helpers/shortcuts';
+import { TEST_TRASH_DIR } from './helpers/test-trash';
+import { clearPersistedPreferences, resetTestAppState } from './helpers/test-state';
+
+// File actions (New file, Duplicate, Rename, Move to Trash) sit behind the
+// "Editing (beta)" setting. Each test works in a folder of its own under the
+// e2e home, never the shared fixtures, and Move to Trash goes to a folder in
+// that home (the server runs with MD_REDLINE_INTERNAL_TEST_TRASH_DIR), so no
+// run touches a real Trash.
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const SCRATCH_ROOT = resolve(__dirname, '..', '.playwright-home', 'file-actions');
+
+let dir = '';
+let counter = 0;
+
+test.beforeAll(async ({ request }) => {
+  // Fail before any trash request is sent if this server would use the real Trash.
+  const res = await request.get('/api/platform');
+  const platform = (await res.json()) as { testTrash?: boolean };
+  if (platform.testTrash !== true) {
+    throw new Error('The e2e server is not running with the fake Trash folder; refusing to run.');
+  }
+  mkdirSync(TEST_TRASH_DIR, { recursive: true });
+});
+
+test.beforeEach(async ({ page }, testInfo) => {
+  counter += 1;
+  dir = resolve(SCRATCH_ROOT, `${testInfo.project.name}-${process.pid}-${counter}-${Date.now()}`);
+  mkdirSync(dir, { recursive: true });
+  await page.setViewportSize({ width: 1500, height: 950 });
+  await resetTestAppState(page, { enableEditMode: true });
+});
+
+test.afterAll(() => {
+  clearPersistedPreferences();
+});
+
+const SPEC_DOC = '# Spec\n\nThe first paragraph of the spec.\n\nA second paragraph here.\n';
+
+function seed(name: string, content = SPEC_DOC): string {
+  const path = resolve(dir, name);
+  writeFileSync(path, content);
+  return path;
+}
+
+async function open(page: Page, path: string, heading = 'Spec') {
+  await page.goto(`/?file=${path}`);
+  await expect(page.getByRole('heading', { name: heading, exact: true }).first()).toBeVisible({
+    timeout: 10_000,
+  });
+}
+
+const panel = (page: Page) => page.locator('[data-sidebar-panel]');
+const row = (page: Page, path: string) => page.locator(`[data-file-path="${path}"]`);
+// The title is the path, then a line for edit mode or an error, so it is matched by its start.
+const tabFor = (page: Page, path: string) =>
+  page.locator(`[data-doc-strip] button[title^="${path}"]`);
+const menu = (page: Page) => page.locator('.context-menu-enter');
+const pencil = (page: Page) => page.getByTestId('live-edit-toggle');
+const editor = (page: Page) => page.locator('[data-live-editor] .cm-content');
+const nameField = (page: Page) => page.getByRole('textbox', { name: 'File name' });
+
+async function showExplorer(page: Page) {
+  if ((await panel(page).count()) === 0) {
+    await page
+      .locator(`[data-sidebar-rail] button[title="Show Explorer (${MOD_LABEL}+B)"]`)
+      .click();
+  }
+  await expect(panel(page)).toBeVisible();
+}
+
+async function hideExplorer(page: Page) {
+  await panel(page).locator('button[title="Close panel"]').click();
+  await expect(panel(page)).toHaveCount(0);
+}
+
+async function openPalette(page: Page, query: string) {
+  await page.keyboard.press(withMod('k'));
+  const input = page.getByPlaceholder('Type a command...');
+  await input.fill(query);
+  return input;
+}
+
+test('with the setting off there is no New file button and no Rename in the file menu', async ({
+  page,
+}) => {
+  const path = seed('spec.md');
+  await resetTestAppState(page, { enableEditMode: false });
+  await open(page, path);
+  await showExplorer(page);
+  await expect(panel(page).locator('button[title="New file"]')).toHaveCount(0);
+  await row(page, path).click({ button: 'right' });
+  await expect(menu(page).getByText('Copy Path')).toBeVisible();
+  await expect(menu(page).getByText('Rename…')).toHaveCount(0);
+  await expect(menu(page).getByText('Duplicate', { exact: true })).toHaveCount(0);
+  await expect(menu(page).getByText('Move to Trash')).toHaveCount(0);
+});
+
+test('New file from the header opens an empty file in edit mode', async ({ page }) => {
+  const path = seed('spec.md');
+  await open(page, path);
+  await showExplorer(page);
+  await panel(page).locator('button[title="New file"]').click();
+  await nameField(page).fill('ideas');
+  await nameField(page).press('Enter');
+
+  const created = resolve(dir, 'ideas.md');
+  await expect(tabFor(page, created)).toBeVisible({ timeout: 10_000 });
+  await expect(pencil(page)).toHaveAttribute('data-editing', 'true');
+  await expect(editor(page)).toBeVisible();
+  expect(existsSync(created)).toBe(true);
+  expect(readFileSync(created, 'utf-8')).toBe('');
+});
+
+test('Duplicate twice lists spec copy.md then spec copy 2.md and leaves the original alone', async ({
+  page,
+}) => {
+  const path = seed('spec.md');
+  await open(page, path);
+  await showExplorer(page);
+  for (const copy of ['spec copy.md', 'spec copy 2.md']) {
+    await row(page, path).click({ button: 'right' });
+    await menu(page).getByText('Duplicate', { exact: true }).click();
+    await expect(row(page, resolve(dir, copy))).toBeVisible({ timeout: 10_000 });
+  }
+  expect(readFileSync(path, 'utf-8')).toBe(SPEC_DOC);
+  expect(readFileSync(resolve(dir, 'spec copy.md'), 'utf-8')).toBe(SPEC_DOC);
+  expect(readFileSync(resolve(dir, 'spec copy 2.md'), 'utf-8')).toBe(SPEC_DOC);
+  // Nothing opens: the original is still the only tab.
+  await expect(page.locator('[data-doc-strip] button[title^="/"]')).toHaveCount(1);
+});
+
+test('rename keeps the tab, edit mode, a held keystroke, a reply and an unsent draft', async ({
+  page,
+}) => {
+  const path = seed('spec.md', EDIT_MODE_DOC_BASELINE);
+  const renamed = resolve(dir, 'renamed.md');
+  await open(page, path, 'Product Specification: User Authentication System');
+  // Park a draft before editing: a selection in the rendered view, set aside.
+  await selectText(page, 'OAuth 2.0');
+  await page.locator('[data-comment-form]').getByRole('button', { name: 'Comment' }).click();
+  await page.getByPlaceholder('Add your comment...').fill('Parked before the rename');
+  await page.keyboard.press('Escape');
+  await expect(
+    page.locator('[data-draft-card]', { hasText: 'Parked before the rename' }),
+  ).toBeVisible();
+
+  await pencil(page).click();
+  await expect(editor(page)).toBeVisible();
+  await showExplorer(page);
+
+  // Hold the rename request so the typing and the reply land while it is out.
+  let release: () => void = () => {};
+  const gate = new Promise<void>((r) => (release = r));
+  await page.route('**/api/files/rename', async (route) => {
+    await gate;
+    await route.continue();
+  });
+
+  await row(page, path).click({ button: 'right' });
+  await menu(page).getByText('Rename…').click();
+  await nameField(page).fill('renamed');
+  await nameField(page).press('Enter');
+
+  // While the request is held: type into the editor and reply to a comment.
+  const line = editor(page).locator('.cm-line', { hasText: 'Overview' }).first();
+  await line.click();
+  await page.keyboard.press('End');
+  await page.keyboard.type(' held');
+  const card = page.locator('.group.rounded-lg', { hasText: 'Too aggressive' }).first();
+  await card.getByText('Too aggressive').first().click();
+  // The selected card shows a quiet "Write a reply..." line that opens the field.
+  await card.getByText('Write a reply...').click();
+  await page.getByPlaceholder('Write a reply...').fill('A reply during the rename');
+  await page.getByPlaceholder('Write a reply...').press(withMod('Enter'));
+  await page.waitForTimeout(500);
+  release();
+
+  await expect(tabFor(page, renamed)).toBeVisible({ timeout: 10_000 });
+  await expect(tabFor(page, path)).toHaveCount(0);
+  // Same position: it is the only tab; still editing.
+  await expect(pencil(page)).toHaveAttribute('data-editing', 'true');
+  await expect
+    .poll(() => (existsSync(renamed) ? readFileSync(renamed, 'utf-8') : ''), { timeout: 10_000 })
+    .toContain('## Overview held');
+  await expect
+    .poll(() => readFileSync(renamed, 'utf-8'), { timeout: 10_000 })
+    .toContain('A reply during the rename');
+  expect(existsSync(path)).toBe(false);
+
+  // The parked draft is still there on the new name.
+  await pencil(page).click();
+  await expect(
+    page.locator('[data-draft-card]', { hasText: 'Parked before the rename' }),
+  ).toBeVisible();
+
+  // Recent files list the new name and not the old one.
+  await page.locator('button[title="Open file"]').click();
+  const opener = page.locator('.fixed.inset-0').last();
+  await expect(opener.getByText('renamed.md').first()).toBeVisible();
+  await expect(opener.getByText('spec.md', { exact: true })).toHaveCount(0);
+});
+
+test('rename onto an existing name shows an inline alert and changes nothing', async ({ page }) => {
+  const path = seed('spec.md');
+  const other = seed('other.md', '# Other\n');
+  await open(page, path);
+  await showExplorer(page);
+  await row(page, path).click({ button: 'right' });
+  await menu(page).getByText('Rename…').click();
+  await nameField(page).fill('other');
+  await nameField(page).press('Enter');
+  await expect(page.getByRole('alert')).toHaveText('A file named other.md already exists.');
+  expect(existsSync(path)).toBe(true);
+  expect(readFileSync(other, 'utf-8')).toBe('# Other\n');
+  await expect(tabFor(page, path)).toBeVisible();
+});
+
+test('Move to Trash asks first, then closes the tab and forgets the file', async ({ page }) => {
+  const path = seed('spec.md');
+  const keep = seed('keep.md', '# Keep\n');
+  await open(page, path);
+  await showExplorer(page);
+  // Visit keep.md and come back, so the file is in recent files and in the
+  // app's Back history when it goes.
+  await row(page, keep).click();
+  await expect(tabFor(page, keep)).toBeVisible();
+  await row(page, path).click();
+  await expect(page.getByRole('heading', { name: 'Spec', exact: true })).toBeVisible();
+
+  await row(page, path).click({ button: 'right' });
+  await menu(page).getByText('Move to Trash').click();
+
+  const dialog = page.getByRole('alertdialog');
+  await expect(dialog.getByText('Move spec.md to the Trash?')).toBeVisible();
+  await expect(dialog.getByText('You can restore it from the Trash.')).toBeVisible();
+  await dialog.getByRole('button', { name: 'Move to Trash' }).click();
+
+  await expect(tabFor(page, path)).toHaveCount(0);
+  await expect(row(page, path)).toHaveCount(0);
+  expect(existsSync(path)).toBe(false);
+  expect(readdirSync(TEST_TRASH_DIR).some((n) => n.startsWith('spec'))).toBe(true);
+
+  // Recent files keep keep.md and no longer list spec.md.
+  await page.locator('button[title="Open file"]').click();
+  const opener = page.locator('.fixed.inset-0').last();
+  await expect(opener.getByText('keep.md').first()).toBeVisible();
+  await expect(opener.getByText('spec.md', { exact: true })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+
+  // Reopen Closed Tab has nothing to bring back.
+  await page.keyboard.press(withMod('k'));
+  await page.getByPlaceholder('Type a command...').fill('Reopen closed');
+  await expect(page.locator('.fixed.inset-0').getByText('Reopen closed tab')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+
+  // The app's Back (Cmd+[) does not go to the trashed file: no tab, no
+  // load-error card.
+  await page.keyboard.press('ControlOrMeta+BracketLeft');
+  await page.keyboard.press('ControlOrMeta+BracketLeft');
+  await expect(tabFor(page, path)).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Try again' })).toHaveCount(0);
+});
+
+test('F2 renames and Delete asks to trash from a focused explorer row', async ({ page }) => {
+  const path = seed('spec.md');
+  await open(page, path);
+  await showExplorer(page);
+  await row(page, path).focus();
+  await page.keyboard.press('F2');
+  await expect(nameField(page)).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(nameField(page)).toHaveCount(0);
+  await expect(row(page, path)).toBeVisible();
+
+  await row(page, path).focus();
+  await page.keyboard.press('Delete');
+  await expect(page.getByRole('alertdialog').getByText('Move spec.md to the Trash?')).toBeVisible();
+  await page.keyboard.press('Escape');
+  expect(existsSync(path)).toBe(true);
+});
+
+test('Undo after a rename undoes the typing in the same editor', async ({ page }) => {
+  const path = seed('spec.md');
+  const renamed = resolve(dir, 'renamed.md');
+  await open(page, path);
+  await pencil(page).click();
+  await expect(editor(page)).toBeVisible();
+  const line = editor(page).locator('.cm-line', { hasText: 'The first paragraph' }).first();
+  await line.click();
+  await page.keyboard.press('End');
+  await page.keyboard.type(' typed');
+  await expect(editor(page)).toContainText('The first paragraph of the spec. typed');
+  await showExplorer(page);
+  await row(page, path).click({ button: 'right' });
+  await menu(page).getByText('Rename…').click();
+  await nameField(page).fill('renamed');
+  await nameField(page).press('Enter');
+  await expect(tabFor(page, renamed)).toBeVisible({ timeout: 10_000 });
+
+  // The editor is not remounted: mark its DOM node and check it survives.
+  await editor(page).evaluate((el) => ((el as HTMLElement & { __kept?: boolean }).__kept = true));
+  await editor(page).click();
+  await page.keyboard.press(withMod('z'));
+  await expect(editor(page)).not.toContainText(' typed');
+  expect(
+    await editor(page).evaluate((el) => (el as HTMLElement & { __kept?: boolean }).__kept === true),
+  ).toBe(true);
+  await expect
+    .poll(() => readFileSync(renamed, 'utf-8'), { timeout: 10_000 })
+    .not.toContain(' typed');
+});
+
+test('Shift+F10 on a focused explorer row opens its menu with the first item focused', async ({
+  page,
+}) => {
+  // Browsers on macOS have no Shift+F10 or Menu key binding: Chromium and
+  // WebKit raise no contextmenu event for either (probed with Playwright's
+  // real key presses), so only Windows and Linux can run this one.
+  test.skip(process.platform === 'darwin', 'macOS browsers do not map Shift+F10 to a context menu');
+  const path = seed('spec.md');
+  await open(page, path);
+  await showExplorer(page);
+  await row(page, path).focus();
+  await page.keyboard.press('Shift+F10');
+  await expect(menu(page)).toBeVisible();
+  await expect(menu(page).getByRole('button').first()).toBeFocused();
+});
+
+test('a keyboard-raised contextmenu on a row (no pointer position) focuses the menu first item', async ({
+  page,
+}) => {
+  // The handler half of the test above, for every platform: what a browser
+  // sends for Shift+F10 is a contextmenu event at (0, 0) with no real button.
+  const path = seed('spec.md');
+  await open(page, path);
+  await showExplorer(page);
+  await row(page, path).focus();
+  await row(page, path).evaluate((el) =>
+    el.dispatchEvent(
+      new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 0, clientY: 0 }),
+    ),
+  );
+  await expect(menu(page)).toBeVisible();
+  await expect(menu(page).getByRole('button').first()).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(menu(page)).toHaveCount(0);
+  await expect(row(page, path)).toBeFocused();
+});
+
+test('Duplicate file from the palette with the explorer hidden shows the copy and opens nothing', async ({
+  page,
+}) => {
+  const path = seed('spec.md');
+  await open(page, path);
+  await showExplorer(page);
+  await hideExplorer(page);
+  const input = await openPalette(page, 'Duplicate file');
+  await input.press('Enter');
+  await showExplorerIfNeeded(page);
+  await expect(row(page, resolve(dir, 'spec copy.md'))).toBeVisible({ timeout: 10_000 });
+  await expect(page.locator('[data-doc-strip] button[title^="/"]')).toHaveCount(1);
+});
+
+async function showExplorerIfNeeded(page: Page) {
+  // The palette command opens the explorer on the folder itself.
+  await expect(panel(page)).toBeVisible({ timeout: 10_000 });
+}
+
+test('Rename from the tab menu opens the field in the explorer, and hiding the panel does not reopen it', async ({
+  page,
+}) => {
+  const path = seed('spec.md');
+  await open(page, path);
+  await tabFor(page, path).click({ button: 'right' });
+  await menu(page).getByText('Rename…').click();
+  await expect(nameField(page)).toBeVisible({ timeout: 10_000 });
+  await page.keyboard.press('Escape');
+  await expect(nameField(page)).toHaveCount(0);
+
+  await hideExplorer(page);
+  await showExplorer(page);
+  await expect(nameField(page)).toHaveCount(0);
+});
