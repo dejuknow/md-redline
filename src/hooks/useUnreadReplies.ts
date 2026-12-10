@@ -57,5 +57,15 @@ export function useUnreadReplies() {
     });
   }, []);
 
-  return { unreadByPath, markRepliesUnread, markRepliesRead, migrateUnreadPath };
+  /** The file went to the Trash: its unread marks go with it. */
+  const forgetUnreadPath = useCallback((path: string) => {
+    setUnreadByPath((prev) => {
+      if (!(path in prev)) return prev;
+      const next = { ...prev };
+      delete next[path];
+      return next;
+    });
+  }, []);
+
+  return { unreadByPath, markRepliesUnread, markRepliesRead, migrateUnreadPath, forgetUnreadPath };
 }

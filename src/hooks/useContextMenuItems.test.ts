@@ -442,3 +442,150 @@ describe('other files in the explorer', () => {
     });
   });
 });
+
+describe('file actions in the explorer and tab menus', () => {
+  type Entry = { type?: string; label?: string; danger?: boolean; onClick?: () => void };
+  const labels = (items: unknown[]) =>
+    (items as Entry[]).map((entry) => (entry.type === 'divider' ? '-' : entry.label));
+  const fileInfo = { type: 'file', path: '/docs/a.md', name: 'a.md', x: 10, y: 20 } as const;
+  const dirInfo = { type: 'directory', path: '/docs/sub', name: 'sub', x: 10, y: 20 } as const;
+  const blankInfo = { type: 'blank', path: '/docs', name: 'docs', x: 10, y: 20 } as const;
+
+  function actions(canTrash = true) {
+    return {
+      newFile: vi.fn(),
+      rename: vi.fn(),
+      duplicate: vi.fn(),
+      trash: vi.fn(),
+      canTrash,
+    };
+  }
+
+  function setupWith(fileActions: ReturnType<typeof actions> | null) {
+    const explorerCtxMenu = menu();
+    const tabCtxMenu = menu();
+    const { result } = setup({ text: '' } as SelectionInfo, undefined, [], undefined, {
+      revealLabel: 'Show in Finder',
+      tabs: [{ filePath: '/docs/a.md' }],
+      explorerCtxMenu,
+      tabCtxMenu,
+      fileActions,
+    } as Partial<UseContextMenuItemsParams>);
+    return { result, explorerCtxMenu, tabCtxMenu };
+  }
+
+  it('offers none of them while the setting is off', () => {
+    const { result } = setupWith(null);
+    act(() => result.current.handleExplorerContextMenu(fileInfo));
+    const file = labels(result.current.explorerCtxMenuItems);
+    expect(file).not.toContain('Rename…');
+    expect(file).not.toContain('Duplicate');
+    expect(file).not.toContain('Move to Trash');
+    act(() => result.current.handleExplorerContextMenu(dirInfo));
+    expect(labels(result.current.explorerCtxMenuItems)).not.toContain('New File…');
+    act(() => result.current.handleExplorerContextMenu(blankInfo));
+    expect(labels(result.current.explorerCtxMenuItems)).not.toContain('New File…');
+    act(() => result.current.handleTabContextMenu({ filePath: '/docs/a.md', x: 0, y: 0 }));
+    const tab = labels(result.current.tabCtxMenuItems);
+    expect(tab).not.toContain('Rename…');
+    expect(tab).not.toContain('Duplicate');
+    expect(tab).not.toContain('Move to Trash');
+  });
+
+  it('orders the file menu with the actions and ends on a danger Move to Trash', () => {
+    const { result } = setupWith(actions());
+    act(() => result.current.handleExplorerContextMenu(fileInfo));
+    expect(labels(result.current.explorerCtxMenuItems)).toEqual([
+      'Open',
+      'Open in Background Tab',
+      '-',
+      'Rename…',
+      'Duplicate',
+      '-',
+      'Show in Finder',
+      'Copy Path',
+      'Copy File Name',
+      '-',
+      'Move to Trash',
+    ]);
+    const trash = (result.current.explorerCtxMenuItems as Entry[]).at(-1)!;
+    expect(trash.danger).toBe(true);
+  });
+
+  it('leaves out Move to Trash and its divider where the host cannot trash', () => {
+    const { result } = setupWith(actions(false));
+    act(() => result.current.handleExplorerContextMenu(fileInfo));
+    const file = labels(result.current.explorerCtxMenuItems);
+    expect(file).not.toContain('Move to Trash');
+    expect(file.at(-1)).toBe('Copy File Name');
+    act(() => result.current.handleTabContextMenu({ filePath: '/docs/a.md', x: 0, y: 0 }));
+    expect(labels(result.current.tabCtxMenuItems)).not.toContain('Move to Trash');
+  });
+
+  it('adds New File… to the folder and blank menus', () => {
+    const { result } = setupWith(actions());
+    act(() => result.current.handleExplorerContextMenu(dirInfo));
+    expect(labels(result.current.explorerCtxMenuItems)).toEqual([
+      'Open in Explorer',
+      'New File…',
+      '-',
+      'Show in Finder',
+      'Copy Path',
+    ]);
+    act(() => result.current.handleExplorerContextMenu(blankInfo));
+    expect(labels(result.current.explorerCtxMenuItems)).toEqual([
+      'New File…',
+      '-',
+      'Show in Finder',
+      'Copy Path',
+    ]);
+  });
+
+  it('puts Rename…, Duplicate and Move to Trash after Reveal in Explorer Sidebar in the tab menu', () => {
+    const { result } = setupWith(actions());
+    act(() => result.current.handleTabContextMenu({ filePath: '/docs/a.md', x: 0, y: 0 }));
+    const tab = labels(result.current.tabCtxMenuItems);
+    const reveal = tab.indexOf('Reveal in Explorer Sidebar');
+    const rename = tab.indexOf('Rename…');
+    expect(reveal).toBeGreaterThan(-1);
+    expect(rename).toBeGreaterThan(reveal);
+    expect(tab.slice(rename, rename + 3)).toEqual(['Rename…', 'Duplicate', 'Move to Trash']);
+    const trash = (result.current.tabCtxMenuItems as Entry[]).find(
+      (e) => e.label === 'Move to Trash',
+    );
+    expect(trash?.danger).toBe(true);
+  });
+
+  it('runs each action on the item’s path', () => {
+    const fa = actions();
+    const { result } = setupWith(fa);
+    const click = (items: unknown[], label: string) =>
+      (items as Entry[]).find((e) => e.label === label)!.onClick!();
+    act(() => result.current.handleExplorerContextMenu(fileInfo));
+    click(result.current.explorerCtxMenuItems, 'Rename…');
+    click(result.current.explorerCtxMenuItems, 'Duplicate');
+    click(result.current.explorerCtxMenuItems, 'Move to Trash');
+    expect(fa.rename).toHaveBeenCalledWith('/docs/a.md');
+    expect(fa.duplicate).toHaveBeenCalledWith('/docs/a.md');
+    expect(fa.trash).toHaveBeenCalledWith('/docs/a.md');
+    act(() => result.current.handleExplorerContextMenu(dirInfo));
+    click(result.current.explorerCtxMenuItems, 'New File…');
+    expect(fa.newFile).toHaveBeenCalledWith('/docs/sub');
+    act(() => result.current.handleExplorerContextMenu(blankInfo));
+    click(result.current.explorerCtxMenuItems, 'New File…');
+    expect(fa.newFile).toHaveBeenLastCalledWith('/docs');
+    act(() => result.current.handleTabContextMenu({ filePath: '/docs/a.md', x: 0, y: 0 }));
+    click(result.current.tabCtxMenuItems, 'Duplicate');
+    expect(fa.duplicate).toHaveBeenCalledTimes(2);
+  });
+
+  it('opens a keyboard-asked explorer menu with its first item focused', () => {
+    const { result, explorerCtxMenu } = setupWith(actions());
+    act(() => result.current.handleExplorerContextMenu({ ...fileInfo, viaKeyboard: true }));
+    expect(explorerCtxMenu.open).toHaveBeenLastCalledWith(10, 20, { focusFirst: true });
+    act(() => result.current.handleExplorerContextMenu({ ...dirInfo, viaKeyboard: true }));
+    expect(explorerCtxMenu.open).toHaveBeenLastCalledWith(10, 20, { focusFirst: true });
+    act(() => result.current.handleExplorerContextMenu(blankInfo));
+    expect(explorerCtxMenu.open).toHaveBeenLastCalledWith(10, 20);
+  });
+});

@@ -302,4 +302,43 @@ describe('useAgentBaselines', () => {
 
     expect(renders).toBe(rendersAfterSettle);
   });
+
+  it("keeps a renamed file's attempt under its new name, so the copy is not fetched again", async () => {
+    const metas = [{ path: '/a.md', capturedAt: 200, bytes: 3 }];
+    const fetchMock = mockServer(metas, { '/a.md': 'old', '/b.md': 'old' });
+    const refs = makeRefs();
+    const { result, rerender } = renderHook(
+      ({ open }) => useAgentBaselines({ openPaths: open, ...refs }),
+      { initialProps: { open: ['/a.md'] } },
+    );
+    await waitFor(() => expect(contentCalls(fetchMock)).toBe(1));
+    // The server moved the baseline with the file; the reference moved too,
+    // but take it away so only the attempt mark stands between a refetch.
+    refs.map.delete('/a.md');
+    metas[0] = { path: '/b.md', capturedAt: 200, bytes: 3 };
+    act(() => result.current.movePath('/a.md', '/b.md'));
+    rerender({ open: ['/b.md'] });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(contentCalls(fetchMock)).toBe(1);
+  });
+
+  it("drops a trashed file's attempts", async () => {
+    const fetchMock = mockServer([{ path: '/a.md', capturedAt: 200, bytes: 3 }], {
+      '/a.md': 'old',
+    });
+    const refs = makeRefs();
+    const { result, rerender } = renderHook(
+      ({ open }) => useAgentBaselines({ openPaths: open, ...refs }),
+      { initialProps: { open: ['/a.md'] } },
+    );
+    await waitFor(() => expect(contentCalls(fetchMock)).toBe(1));
+    refs.map.delete('/a.md');
+    act(() => result.current.forgetPath('/a.md'));
+    // A new file under the old name, with a copy of its own at the same time.
+    rerender({ open: [] });
+    rerender({ open: ['/a.md'] });
+    await waitFor(() => expect(contentCalls(fetchMock)).toBe(2));
+  });
 });

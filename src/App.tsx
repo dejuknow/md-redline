@@ -78,7 +78,11 @@ import { ReviewBand } from './components/ReviewBand';
 import { PageNotice } from './components/PageNotice';
 import { CommentsButton } from './components/CommentsButton';
 import { TabBar } from './components/TabBar';
-import { FileExplorer, type ExplorerMemory } from './components/FileExplorer';
+import {
+  FileExplorer,
+  type ExplorerFileActions,
+  type ExplorerMemory,
+} from './components/FileExplorer';
 import { FileOpener } from './components/FileOpener';
 import { AccessRequest } from './components/AccessRequest';
 import { LoadError } from './components/LoadError';
@@ -134,11 +138,26 @@ import { useAgentBaselines } from './hooks/useAgentBaselines';
 import { shouldAdvanceFrontier, formatReferenceLabel } from './lib/review-frontier';
 import { useComments, focusRequestActivates, type CommentFocusOrigin } from './hooks/useComments';
 import { useHeadingTracking, type HeadingSource } from './hooks/useHeadingTracking';
-import { ReadingPositionCapture, useScrollMemory, type ReadingView } from './hooks/useScrollMemory';
+import {
+  ReadingPositionCapture,
+  useScrollMemory,
+  moveScrollPositions,
+  forgetScrollPositions,
+  type CaptureReadingPosition,
+  type ReadingView,
+} from './hooks/useScrollMemory';
+import {
+  createFileAt,
+  duplicateFileAt,
+  normalizeNewName,
+  renameFileAt,
+  trashFileAt,
+  type FileActionResult,
+} from './lib/file-actions';
 import { useNavHistory } from './hooks/useNavHistory';
 import { replaceAppUrl } from './lib/app-url';
 import type { NavStepKind } from './lib/nav-history';
-import { useContextMenuItems } from './hooks/useContextMenuItems';
+import { useContextMenuItems, type MenuFileActions } from './hooks/useContextMenuItems';
 import { getCopySelectionFallbackText } from './lib/copy-selection';
 import { buildNativeCopyFlavors } from './lib/copy-selection-html';
 import {
@@ -218,6 +237,34 @@ import {
 
 /** Whether this page is served from this machine; fixed for the page's life. */
 const PAGE_IS_LOCAL = isLocalPage();
+
+/** A file's name, for the file actions' messages. */
+function fileLabel(path: string): string {
+  return getPathBasename(path) || path;
+}
+
+/**
+ * A rename that got no answer (the connection dropped): whether it happened,
+ * read from the folder. The new name there and the old one gone means it
+ * did; null when the listing says it did not, or cannot be read.
+ */
+async function renameShownByListing(
+  path: string,
+  newName: string,
+): Promise<FileActionResult | null> {
+  try {
+    const res = await fetch(`/api/browse?dir=${encodeURIComponent(getParentDir(path))}`);
+    if (!res.ok) return null;
+    const data = await readJsonResponse<{ files?: { name: string; path: string }[] }>(res);
+    const files = data?.files ?? [];
+    const moved = files.find((f) => f.name === newName);
+    const oldName = fileLabel(path);
+    if (moved && !files.some((f) => f.name === oldName)) return { ok: true, path: moved.path };
+  } catch {
+    /* unreadable: the rename stays reported as failed */
+  }
+  return null;
+}
 
 /** How long a notification click waits for its thread to load (#244). */
 const PENDING_THREAD_MS = 10_000;
@@ -429,6 +476,12 @@ export default function App() {
   // Sends edit mode's debounced keystrokes to the save queue; the tab-close
   // wrappers below run before edit mode's state exists.
   const flushEditsRef = useRef<(() => void) | null>(null);
+  // Files being renamed or moved to the Trash while the request is out. The
+  // watcher's frames for them are dropped meanwhile (the old name going away
+  // is the action itself, not the file being deleted under the tab), and the
+  // desktop app's quit waits for them, since edits typed meanwhile are held
+  // until the action answers.
+  const pendingFileActionsRef = useRef(new Set<string>());
   const migrateUnreadPathRef = useRef<((fromPath: string, toPath: string) => void) | null>(null);
   // Where a link into a Markdown file asked to land (`notes.md:120`, `#setup`),
   // held until that file is the active tab with its body on screen. Dropped
@@ -495,6 +548,9 @@ export default function App() {
     closeOtherTabs: closeOtherTabsDirect,
     closeAllTabs: closeAllTabsDirect,
     closeTabsToRight: closeTabsToRightDirect,
+    renameTab,
+    holdFile,
+    releaseFile,
     reopenClosedTab,
     canReopenClosedTab,
     hasClosedTab,
@@ -740,6 +796,7 @@ export default function App() {
     addRecentFile,
     addRecentFiles,
     removeRecentFile,
+    renameRecentFile,
     clearRecentFiles,
     restoreRecentFiles,
   } = useRecentFiles();
@@ -1210,14 +1267,18 @@ export default function App() {
 
   // Platform info for context menu labels
   const [revealLabel, setRevealLabel] = useState('Reveal in File Manager');
+  // Whether the host can move a file to the Trash (not on Windows yet). Off
+  // until the server says so, so Move to Trash never shows where it would fail.
+  const [canTrash, setCanTrash] = useState(false);
   useEffect(() => {
     const controller = new AbortController();
     fetch('/api/platform', { signal: controller.signal })
       .then((r) => {
         if (!r.ok) throw new Error();
-        return readJsonResponse<{ platform?: string }>(r);
+        return readJsonResponse<{ platform?: string; canTrash?: boolean }>(r);
       })
       .then((data) => {
+        setCanTrash(data?.canTrash === true);
         const platform = data?.platform;
         if (platform === 'darwin') setRevealLabel('Show in Finder');
         else if (platform === 'win32') setRevealLabel('Show in File Explorer');
@@ -1378,6 +1439,8 @@ export default function App() {
     handleEditorChange,
     flush: flushEditorSave,
     discardPending: discardPendingEditorSave,
+    movePath: moveEditPath,
+    forgetPath: forgetEditPath,
     saving: editorSaving,
   } = useEditMode({
     activeFilePath,
@@ -1399,7 +1462,9 @@ export default function App() {
       flushEditorSave();
       fileSync.flushAll();
     };
-    const docsPending = () => fileSync.busyPaths().length;
+    // A rename or a trash still out holds that file's writes (see
+    // performRename), so it counts until it answers and its writes go out.
+    const docsPending = () => fileSync.busyPaths().length + pendingFileActionsRef.current.size;
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
       flushDocs();
       // The desktop app shows no prompt for this; its quit waits instead.
@@ -1493,11 +1558,15 @@ export default function App() {
     const prose = proseRef.current;
     if (scrollEl && prose) applyRenderedAnchor(scrollEl, prose, anchor);
   }, [editMode]);
+  // The editor mounts once per tab (keyed on its instanceId), so a new file
+  // opened straight into edit mode from another tab in edit mode is a mount
+  // too: the focus it was given is spent there.
+  const liveEditorKey = activeTab ? String(activeTab.instanceId) : '';
   useEffect(() => {
     if (!editMode) return;
     scrollAnchorRef.current = null;
     focusEditorOnMountRef.current = false;
-  }, [editMode]);
+  }, [editMode, liveEditorKey]);
   // Focus never lands on nothing while editing: when a comment box, reply or
   // card closes and would leave focus on the body (Escape, Cancel, a sent
   // reply), the editor takes it back with its caret where it was.
@@ -1657,7 +1726,7 @@ export default function App() {
     seedAwaitingLoadRef.current = null;
     if (pending.path === activeFilePath) checkSeedAgainstFile(pending.ref);
   }, [isLoading, activeFilePath, checkSeedAgainstFile]);
-  useAgentBaselines({
+  const { movePath: moveBaselinePath, forgetPath: forgetBaselinePath } = useAgentBaselines({
     openPaths: tabs.map((t) => t.filePath),
     getReference,
     seedReference,
@@ -4261,6 +4330,25 @@ export default function App() {
     restoreYields,
     landArrival,
   });
+  // The active file renamed (to its new path) or moved to the Trash (null).
+  // The commit that shows that saves the place being left: under the new
+  // name, so the restore that follows puts the reader where they were rather
+  // than at an older saved place, and for a trashed file nowhere. Spent by
+  // that one save.
+  const leftPathMovedRef = useRef(new Map<string, string | null>());
+  const captureLeftPosition = useCallback<CaptureReadingPosition>(
+    (path, view) => {
+      const moved = leftPathMovedRef.current;
+      if (!moved.has(path)) {
+        captureReadingPosition(path, view);
+        return;
+      }
+      const to = moved.get(path) ?? null;
+      moved.delete(path);
+      if (to !== null) captureReadingPosition(to, view);
+    },
+    [captureReadingPosition],
+  );
 
   // Land a rendered block below the floating section breadcrumb rather than
   // under it: the pill covers the top of the document once scrolled.
@@ -4475,6 +4563,8 @@ export default function App() {
     api: cardDraftsApi,
     setAside: setAsideCardDrafts,
     discardSetAside: discardSetAsideCardDraft,
+    renameFile: renameCardDraftsFile,
+    forgetFile: forgetCardDraftsFile,
   } = useCardDrafts({
     file: firstLoadInProgress || (error !== null && !rawMarkdown) ? null : activeFilePath,
     comments,
@@ -4528,7 +4618,7 @@ export default function App() {
   // Replies an agent added while the reader was elsewhere. Anchored cards
   // collapse a reply to a one-line summary, so without this the thing the
   // reader handed off for looks identical to a thread they already read.
-  const { unreadByPath, markRepliesUnread, markRepliesRead, migrateUnreadPath } =
+  const { unreadByPath, markRepliesUnread, markRepliesRead, migrateUnreadPath, forgetUnreadPath } =
     useUnreadReplies();
   migrateUnreadPathRef.current = migrateUnreadPath;
 
@@ -4824,6 +4914,8 @@ export default function App() {
   // A watcher frame: a version of the file for the store to place.
   const onWatchedChange = useCallback(
     (event: WatchedChange) => {
+      // Mid rename or trash: the frame is about the action, not the reader's file.
+      if (pendingFileActionsRef.current.has(event.path)) return;
       const version = versionOf(event);
       if (version) observeDisk(event.path, version);
     },
@@ -4844,12 +4936,17 @@ export default function App() {
   // The watcher found the file missing: a sighting of the deletion.
   const onWatchedGone = useCallback(
     (event: WatchedGone) => {
+      // The old name going away is the rename or the trash itself: the tab
+      // must not show the file as deleted while the action is out. A path
+      // with no tab goes on to the store, which only notes the sighting.
+      if (pendingFileActionsRef.current.has(event.path)) return;
       observeDisk(event.path, { gone: true, seq: event.seq, boot: event.boot });
     },
     [observeDisk],
   );
   const onWatcherConnected = useCallback(
     (path: string) => {
+      if (pendingFileActionsRef.current.has(path)) return;
       readIntoSync(path).catch(() => {});
     },
     [readIntoSync],
@@ -5526,6 +5623,384 @@ export default function App() {
     [cleanMarkdown, canPlaceRenderedSelection, selectionUnplaceable, selection, resumedDraftOpen],
   );
 
+  // --- File actions: New file, Duplicate, Rename, Move to Trash ---
+  // Only while "Editing (beta)" is on, the setting edit mode reads (the server
+  // refuses them while it is off too). Every entry point (the explorer's
+  // menus and keys, the tab menu, the palette) goes through the functions
+  // below, so the steps around each action exist once.
+  const fileActionsOn = settings.enableEditMode === true;
+  const reviewSessionsRef = useRef(reviewSessions);
+  reviewSessionsRef.current = reviewSessions;
+  const { renameFile: renameDraftSessionFile, forgetFile: forgetDraftSessionFile } = draftSession;
+  // Requests to the explorer. It unmounts whenever it is hidden, and takes a
+  // request it finds at mount as new when its nonce is above 0, so nonces
+  // start at 1 and App drops a request once a mounted explorer has seen it
+  // (the effect beside the panel's render below).
+  const explorerRequestNonceRef = useRef(0);
+  const explorerMountedRef = useRef(false);
+  const [explorerListingNonce, setExplorerListingNonce] = useState(0);
+  const [explorerCreateRequest, setExplorerCreateRequest] = useState<{
+    dir: string;
+    nonce: number;
+  } | null>(null);
+  const [explorerRenameRequest, setExplorerRenameRequest] = useState<{
+    path: string;
+    nonce: number;
+  } | null>(null);
+  const [explorerFlashRequest, setExplorerFlashRequest] = useState<{
+    path: string;
+    nonce: number;
+  } | null>(null);
+  const refreshExplorerListing = useCallback(() => setExplorerListingNonce((n) => n + 1), []);
+
+  /** The copy for a file in an open review (rename and trash refuse it), or null. */
+  const inReviewMessage = useCallback(
+    (path: string): string | null =>
+      findActiveSessionForFile(reviewSessionsRef.current, path)
+        ? `${fileLabel(path)} is in a review. End the review first.`
+        : null,
+    [],
+  );
+
+  /**
+   * The file under `from` is now `to` on disk: every store that names it
+   * follows (the spec's state table, rename column). One synchronous pass,
+   * so React renders the renamed tab once with every store already moved:
+   * the draft session and the card drafts must not see the tab arrive at
+   * `to` as another file. The tab and its sync record move first, then the
+   * writes held during the rename go out under the new name.
+   */
+  const migrateFilePath = useCallback(
+    (from: string, to: string) => {
+      if (from === to) return;
+      if (activeFilePathRef.current === from) leftPathMovedRef.current.set(from, to);
+      try {
+        renameTab(from, to);
+      } catch {
+        // A tab with unsaved edits was opened on the new name meanwhile, and
+        // two buffers must not merge: the renamed file's tab closes instead.
+        closeTabDirect(from, { forget: true });
+        showToast(`Renamed to ${fileLabel(to)}.`, 'info');
+      }
+      releaseFile(to);
+      moveEditPath(from, to);
+      migrateUnreadPath(from, to);
+      // Link jumps, as onPathResolved moves them.
+      const jump = pendingLinkJumpRef.current;
+      if (jump?.file === from) pendingLinkJumpRef.current = { ...jump, file: to };
+      const jumps = backgroundLinkJumpsRef.current;
+      const background = jumps.get(from);
+      if (background) {
+        jumps.delete(from);
+        jumps.set(to, background);
+      }
+      draftStore.release(from, to);
+      renameDraftSessionFile(from, to);
+      renameCardDraftsFile(from, to);
+      renameRecentFile(from, to);
+      navHistory.renamePath(from, to);
+      moveScrollPositions(from, to);
+      restoreReference(getReference(from), to);
+      restoreReference(null, from);
+      moveBaselinePath(from, to);
+    },
+    [
+      renameTab,
+      closeTabDirect,
+      showToast,
+      releaseFile,
+      moveEditPath,
+      migrateUnreadPath,
+      draftStore,
+      renameDraftSessionFile,
+      renameCardDraftsFile,
+      renameRecentFile,
+      navHistory,
+      restoreReference,
+      getReference,
+      moveBaselinePath,
+    ],
+  );
+
+  /** The file went to the Trash: everything kept for it goes (the trash column). */
+  const forgetFilePath = useCallback(
+    (path: string) => {
+      if (activeFilePathRef.current === path) leftPathMovedRef.current.set(path, null);
+      closeTabDirect(path, { forget: true, discard: true });
+      releaseFile(path);
+      forgetEditPath(path);
+      forgetUnreadPath(path);
+      if (pendingLinkJumpRef.current?.file === path) pendingLinkJumpRef.current = null;
+      backgroundLinkJumpsRef.current.delete(path);
+      draftStore.forgetFile(path);
+      forgetDraftSessionFile(path);
+      forgetCardDraftsFile(path);
+      removeRecentFile(path);
+      navHistory.forgetPath(path);
+      forgetScrollPositions(path);
+      restoreReference(null, path);
+      forgetBaselinePath(path);
+    },
+    [
+      closeTabDirect,
+      releaseFile,
+      forgetEditPath,
+      forgetUnreadPath,
+      draftStore,
+      forgetDraftSessionFile,
+      forgetCardDraftsFile,
+      removeRecentFile,
+      navHistory,
+      restoreReference,
+      forgetBaselinePath,
+    ],
+  );
+
+  /** Whether the reader's text for `path` is still not on disk, or on its way. */
+  const hasUnsentEdits = useCallback(
+    (path: string) => {
+      const key = getTabSnapshot(path)?.filePath ?? path;
+      return fileSync.hasUnsavedUserEdits(key) || fileSync.isBusy(key);
+    },
+    [fileSync, getTabSnapshot],
+  );
+
+  /**
+   * Rename `path` to `name` in its folder (the explorer's name field). The
+   * order matters: the file's edits are sent first, and only then are its
+   * writes and its drafts' writes held, so nothing names the old path while
+   * the server moves the file. Typing meanwhile is kept and goes to the new
+   * name once the rename lands (or back to the old one if it fails).
+   */
+  const performRename = useCallback(
+    async (path: string, name: string): Promise<FileActionResult> => {
+      const label = fileLabel(path);
+      const inReview = inReviewMessage(path);
+      if (inReview) return { ok: false, code: 'IN_REVIEW', error: inReview };
+      if (pendingFileActionsRef.current.has(path)) {
+        return { ok: false, error: `${path} is being renamed or moved to the Trash.` };
+      }
+      // A tab open on the new name could hold edits to a file deleted outside
+      // the app; renaming onto it would merge two buffers.
+      const newName = normalizeNewName(name);
+      if (newName !== null) {
+        const dir = getParentDir(path).toLowerCase();
+        const lowerName = newName.toLowerCase();
+        const open = tabsRef.current.some(
+          (t) =>
+            t.filePath !== path &&
+            getParentDir(t.filePath).toLowerCase() === dir &&
+            fileLabel(t.filePath).toLowerCase() === lowerName,
+        );
+        if (open) return { ok: false, error: `Close ${newName} first.` };
+      }
+      const unsaved: FileActionResult = {
+        ok: false,
+        error: `Save or resolve the changes to ${label} first.`,
+      };
+      pendingFileActionsRef.current.add(path);
+      let held = false;
+      try {
+        flushEditsRef.current?.();
+        if (!(await flushSaves(path)).ok) return unsaved;
+        // Held only now: a hold before the flush would stop the flush itself.
+        holdFile(path);
+        draftStore.hold(path);
+        held = true;
+        await draftStore.settle(path);
+        // An edit that slipped in while the drafts settled: send it, then hold again.
+        if (hasUnsentEdits(path)) {
+          releaseFile(path);
+          flushEditsRef.current?.();
+          const again = await flushSaves(path);
+          holdFile(path);
+          if (!again.ok || hasUnsentEdits(path)) return unsaved;
+        }
+        let result = await renameFileAt(path, name);
+        // No answer at all: the folder says whether the rename happened.
+        if (!result.ok && result.network && newName !== null) {
+          result = (await renameShownByListing(path, newName)) ?? result;
+        }
+        if (result.ok) {
+          held = false;
+          migrateFilePath(path, result.path);
+          refreshExplorerListing();
+        }
+        return result;
+      } finally {
+        if (held) {
+          releaseFile(path);
+          draftStore.release(path);
+        }
+        pendingFileActionsRef.current.delete(path);
+      }
+    },
+    [
+      inReviewMessage,
+      flushSaves,
+      holdFile,
+      releaseFile,
+      draftStore,
+      hasUnsentEdits,
+      migrateFilePath,
+      refreshExplorerListing,
+    ],
+  );
+
+  /** Rename from a menu or the palette: the field opens on the file's row in the explorer. */
+  const requestRename = useCallback(
+    (path: string) => {
+      const inReview = inReviewMessage(path);
+      if (inReview) {
+        showToast(inReview, 'error');
+        return;
+      }
+      const dir = getParentDir(path);
+      if (!dir) return;
+      // Together, so the reveal's listing is the first one after the request.
+      revealDirInExplorer(dir, path);
+      setExplorerRenameRequest({ path, nonce: ++explorerRequestNonceRef.current });
+    },
+    [inReviewMessage, showToast, revealDirInExplorer],
+  );
+
+  /** New file in `dir`: the name field opens there, in the explorer. */
+  const requestNewFile = useCallback(
+    (dir: string) => {
+      revealDirInExplorer(dir);
+      setExplorerCreateRequest({ dir, nonce: ++explorerRequestNonceRef.current });
+    },
+    [revealDirInExplorer],
+  );
+
+  /** A file just made: it opens in a new active tab, in edit mode, with the editor focused. */
+  const openNewFile = useCallback(
+    async (path: string) => {
+      recordFileOpen(path);
+      addRecentFile(path);
+      await openTab(path);
+      const tab = getTabSnapshot(path);
+      if (!tab || tab.isLoading || tab.error) return;
+      focusEditorOnMountRef.current = true;
+      updateTab(path, { editMode: true });
+    },
+    [recordFileOpen, addRecentFile, openTab, getTabSnapshot, updateTab],
+  );
+
+  /** The explorer's name field committing a new file. */
+  const performCreate = useCallback(
+    async (dir: string, name: string): Promise<FileActionResult> => {
+      const result = await createFileAt(dir, name);
+      if (result.ok) void openNewFile(result.path);
+      return result;
+    },
+    [openNewFile],
+  );
+
+  /** Duplicate: the copy's row flashes in the explorer; nothing opens. */
+  const requestDuplicate = useCallback(
+    async (path: string) => {
+      const result = await duplicateFileAt(path);
+      if (!result.ok) {
+        showToast(result.error, 'error');
+        return;
+      }
+      refreshExplorerListing();
+      // A hidden explorer has no row to flash, and a request kept for it
+      // would flash whenever the panel next opened.
+      if (explorerMountedRef.current) {
+        setExplorerFlashRequest({ path: result.path, nonce: ++explorerRequestNonceRef.current });
+      }
+    },
+    [showToast, refreshExplorerListing],
+  );
+
+  // The Move to Trash confirm, for the file it asks about. Its writes and
+  // its drafts' writes are held while the dialog is up, so nothing names it
+  // on the wire when the server drops its drafts.
+  const [trashConfirm, setTrashConfirm] = useState<{ path: string; unsaved: boolean } | null>(null);
+  // One trash at a time, from the request until the dialog's answer is done.
+  const trashBusyRef = useRef(false);
+
+  /** Move to Trash from a menu, the palette or the Delete key: checks, then the confirm. */
+  const requestTrash = useCallback(
+    async (path: string) => {
+      if (trashBusyRef.current || pendingFileActionsRef.current.has(path)) return;
+      const inReview = inReviewMessage(path);
+      if (inReview) {
+        showToast(inReview, 'error');
+        return;
+      }
+      trashBusyRef.current = true;
+      flushEditsRef.current?.();
+      // Only says whether the confirm warns that unsaved changes will be lost.
+      const flushed = await flushSaves(path);
+      holdFile(path);
+      draftStore.hold(path);
+      await draftStore.settle(path);
+      setTrashConfirm({ path, unsaved: !flushed.ok });
+    },
+    [inReviewMessage, showToast, flushSaves, holdFile, draftStore],
+  );
+
+  const cancelTrash = useCallback(() => {
+    const asked = trashConfirm;
+    setTrashConfirm(null);
+    trashBusyRef.current = false;
+    if (!asked) return;
+    releaseFile(asked.path);
+    draftStore.release(asked.path);
+  }, [trashConfirm, releaseFile, draftStore]);
+
+  const confirmTrash = useCallback(async () => {
+    const asked = trashConfirm;
+    if (!asked) return;
+    setTrashConfirm(null);
+    const { path } = asked;
+    pendingFileActionsRef.current.add(path);
+    try {
+      const result = await trashFileAt(path);
+      if (result.ok) {
+        forgetFilePath(path);
+        refreshExplorerListing();
+        showToast(`Moved ${fileLabel(path)} to the Trash`, 'success');
+      } else {
+        releaseFile(path);
+        draftStore.release(path);
+        showToast(result.error, 'error');
+      }
+    } finally {
+      pendingFileActionsRef.current.delete(path);
+      trashBusyRef.current = false;
+    }
+  }, [trashConfirm, forgetFilePath, refreshExplorerListing, showToast, releaseFile, draftStore]);
+
+  // What the explorer and the menus are handed: nothing while the setting is off.
+  const explorerFileActions = useMemo<ExplorerFileActions | undefined>(
+    () =>
+      fileActionsOn
+        ? {
+            create: performCreate,
+            rename: performRename,
+            ...(canTrash ? { trash: (path: string) => void requestTrash(path) } : {}),
+          }
+        : undefined,
+    [fileActionsOn, performCreate, performRename, canTrash, requestTrash],
+  );
+  const menuFileActions = useMemo<MenuFileActions | null>(
+    () =>
+      fileActionsOn
+        ? {
+            newFile: requestNewFile,
+            rename: requestRename,
+            duplicate: (path: string) => void requestDuplicate(path),
+            trash: (path: string) => void requestTrash(path),
+            canTrash,
+          }
+        : null,
+    [fileActionsOn, requestNewFile, requestRename, requestDuplicate, requestTrash, canTrash],
+  );
+
   // Context menu handlers
   const {
     ctxMenuItems,
@@ -5575,6 +6050,7 @@ export default function App() {
     explorerCtxMenu,
     tabCtxMenu,
     sidebarCtxMenu,
+    fileActions: menuFileActions,
   });
 
   const handleLocalOtherLink = useCallback(
@@ -6318,6 +6794,46 @@ export default function App() {
         onExecute: () => revealInFinder(activeFilePath),
       });
     }
+    if (fileActionsOn) {
+      cmds.push({
+        id: 'new-file',
+        label: 'New file…',
+        section: 'File',
+        onExecute: () => {
+          // The folder the explorer was left in, else the active file's.
+          const dir =
+            explorerMemoryRef.current?.dir ||
+            (activeFilePath ? getParentDir(activeFilePath) : '') ||
+            explorerDir ||
+            homeDir;
+          if (dir) requestNewFile(dir);
+        },
+      });
+      if (activeFilePath) {
+        cmds.push(
+          {
+            id: 'rename-file',
+            label: 'Rename file…',
+            section: 'File',
+            onExecute: () => requestRename(activeFilePath),
+          },
+          {
+            id: 'duplicate-file',
+            label: 'Duplicate file',
+            section: 'File',
+            onExecute: () => void requestDuplicate(activeFilePath),
+          },
+        );
+        if (canTrash) {
+          cmds.push({
+            id: 'trash-file',
+            label: 'Move file to Trash',
+            section: 'File',
+            onExecute: () => void requestTrash(activeFilePath),
+          });
+        }
+      }
+    }
     if (recentFiles.length > 0) {
       cmds.push({
         id: 'clear-recent-files',
@@ -6345,6 +6861,14 @@ export default function App() {
     revealInFinder,
     recentFiles.length,
     clearRecentWithUndo,
+    fileActionsOn,
+    explorerDir,
+    homeDir,
+    requestNewFile,
+    requestRename,
+    requestDuplicate,
+    requestTrash,
+    canTrash,
   ]);
 
   const generalCommands = useMemo(
@@ -6729,6 +7253,27 @@ export default function App() {
   // reveal: an overlay revealing the column early would otherwise mount the
   // explorer before start-up has chosen its folder.
   const explorerDirKnown = startupTargetKnown || startupCapElapsed;
+  // Exactly when the FileExplorer below is rendered.
+  const explorerMounted =
+    !focusMode && explorerVisible && leftPanelView === 'explorer' && explorerDirKnown;
+  explorerMountedRef.current = explorerMounted;
+  // A request the mounted explorer has seen is dropped: its effects ran
+  // before this one in the same commit, and it keeps what it took from the
+  // request itself. Left in place, the request would replay at the next
+  // mount (the panel unmounts whenever it is hidden). Turning the setting
+  // off drops them all.
+  useEffect(() => {
+    if (!explorerMounted && fileActionsOn) return;
+    if (explorerCreateRequest) setExplorerCreateRequest(null);
+    if (explorerRenameRequest) setExplorerRenameRequest(null);
+    if (explorerFlashRequest) setExplorerFlashRequest(null);
+  }, [
+    explorerMounted,
+    fileActionsOn,
+    explorerCreateRequest,
+    explorerRenameRequest,
+    explorerFlashRequest,
+  ]);
 
   const page = (
     <div
@@ -6750,7 +7295,7 @@ export default function App() {
         <ReadingPositionCapture
           path={activeFilePath}
           view={readingView}
-          onLeave={captureReadingPosition}
+          onLeave={captureLeftPosition}
         />
         {/* Full-height left sidebar: expanded panel or slim icon rail. It owns
           the window's left edge top to bottom (the chrome row starts to its
@@ -6902,6 +7447,11 @@ export default function App() {
                           memory={getExplorerMemory}
                           onRemember={rememberExplorer}
                           hideHeader
+                          fileActions={explorerFileActions}
+                          listingNonce={explorerListingNonce}
+                          renameRequest={explorerRenameRequest}
+                          createRequest={explorerCreateRequest}
+                          flashRequest={explorerFlashRequest}
                         />
                       )}
                     </div>
@@ -7451,13 +8001,15 @@ export default function App() {
                                       />
                                     ) : editMode ? (
                                       <div className={PROSE_CLASS} data-testid="live-editor-host">
-                                        {/* key on activeFilePath forces a remount when the
-                                            user switches files, so undo history, scroll
+                                        {/* key on the tab's instanceId forces a remount when
+                                            the user switches files, so undo history, scroll
                                             position, and the painted selection all belong
                                             to the document on screen instead of leaking
-                                            from the previous tab. */}
+                                            from the previous tab. A renamed file keeps its
+                                            tab's id, so the editor, its undo history and
+                                            its caret survive the rename. */}
                                         <LiveEditor
-                                          key={activeFilePath ?? ''}
+                                          key={liveEditorKey}
                                           ref={liveEditorRef}
                                           scrollContainerRef={containerRef}
                                           initialAnchor={scrollAnchorRef.current}
@@ -7967,6 +8519,21 @@ export default function App() {
             open={activeModal === 'shortcuts'}
             onClose={() => setActiveModal(null)}
             resolveEnabled={settings.enableResolve}
+          />
+
+          <ConfirmDialog
+            open={trashConfirm !== null}
+            title={trashConfirm ? `Move ${fileLabel(trashConfirm.path)} to the Trash?` : ''}
+            message={
+              (PAGE_IS_LOCAL
+                ? 'You can restore it from the Trash.'
+                : 'You can restore it from the Trash on the host computer.') +
+              (trashConfirm?.unsaved ? ' Unsaved changes will be lost.' : '')
+            }
+            confirmLabel="Move to Trash"
+            cancelLabel="Cancel"
+            onConfirm={() => void confirmTrash()}
+            onCancel={cancelTrash}
           />
 
           <ConfirmDialog

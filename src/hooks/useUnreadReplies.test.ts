@@ -76,4 +76,18 @@ describe('useUnreadReplies', () => {
 
     expect(result.current.unreadByPath['/a.md']).toEqual(['r1', 'r2']);
   });
+
+  it("forgets a trashed file's unread replies", () => {
+    const { result } = renderHook(() => useUnreadReplies());
+
+    act(() => result.current.markRepliesUnread('/a.md', ['r1']));
+    act(() => result.current.markRepliesUnread('/b.md', ['r2']));
+    act(() => result.current.forgetUnreadPath('/a.md'));
+
+    expect(result.current.unreadByPath['/a.md']).toBeUndefined();
+    expect(result.current.unreadByPath['/b.md']).toEqual(['r2']);
+    const before = result.current.unreadByPath;
+    act(() => result.current.forgetUnreadPath('/never-seen.md'));
+    expect(result.current.unreadByPath).toBe(before);
+  });
 });

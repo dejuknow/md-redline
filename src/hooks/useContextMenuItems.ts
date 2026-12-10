@@ -15,6 +15,16 @@ type ContextMenuInstance = {
   close: () => void;
 };
 
+/** New file, rename, duplicate and Move to Trash, while "Editing (beta)" is on. */
+export interface MenuFileActions {
+  newFile: (dir: string) => void;
+  rename: (path: string) => void;
+  duplicate: (path: string) => void;
+  trash: (path: string) => void;
+  /** False where the host has no safe Trash (Windows): no Move to Trash anywhere. */
+  canTrash: boolean;
+}
+
 export interface UseContextMenuItemsParams {
   comments: MdComment[];
   enableResolve: boolean;
@@ -78,6 +88,8 @@ export interface UseContextMenuItemsParams {
   explorerCtxMenu: ContextMenuInstance;
   tabCtxMenu: ContextMenuInstance;
   sidebarCtxMenu: ContextMenuInstance;
+  /** Null while the setting is off: the menus offer none of the file actions. */
+  fileActions?: MenuFileActions | null;
 }
 
 /**
@@ -142,6 +154,7 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
     explorerCtxMenu,
     tabCtxMenu,
     sidebarCtxMenu,
+    fileActions = null,
   } = params;
 
   const [ctxMenuItems, setCtxMenuItems] = useState<ContextMenuEntry[]>([]);
@@ -371,11 +384,16 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
       tabCtxMenu.close();
       sidebarCtxMenu.close();
 
+      const reveal = { label: revealLabel, onClick: () => revealInFinder(info.path) };
+      const copyPath = { label: 'Copy Path', onClick: () => copy(info.path) };
+      const newFile: ContextMenuEntry[] = fileActions
+        ? [{ label: 'New File…', onClick: () => fileActions.newFile(info.path) }]
+        : [];
+      let items: ContextMenuEntry[];
       if (info.type === 'other') {
-        setExplorerCtxMenuItems(otherFileMenuItems(info));
-        explorerCtxMenu.open(info.x, info.y);
+        items = otherFileMenuItems(info);
       } else if (info.type === 'file') {
-        const items: ContextMenuEntry[] = [
+        items = [
           { label: 'Open', onClick: () => handleExplorerOpenFile(info.path) },
           {
             label: 'Open in Background Tab',
@@ -385,32 +403,51 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
             },
           },
           { type: 'divider' as const },
-          { label: revealLabel, onClick: () => revealInFinder(info.path) },
-          { label: 'Copy Path', onClick: () => copy(info.path) },
+          ...(fileActions
+            ? [
+                { label: 'Rename…', onClick: () => fileActions.rename(info.path) },
+                { label: 'Duplicate', onClick: () => fileActions.duplicate(info.path) },
+                { type: 'divider' as const },
+              ]
+            : []),
+          reveal,
+          copyPath,
           { label: 'Copy File Name', onClick: () => copy(info.name) },
+          ...(fileActions?.canTrash
+            ? [
+                { type: 'divider' as const },
+                {
+                  label: 'Move to Trash',
+                  danger: true,
+                  onClick: () => fileActions.trash(info.path),
+                },
+              ]
+            : []),
         ];
-        setExplorerCtxMenuItems(items);
-        explorerCtxMenu.open(info.x, info.y);
       } else if (info.type === 'directory') {
-        const items: ContextMenuEntry[] = [
+        items = [
           {
             label: 'Open in Explorer',
             onClick: () => revealDirInExplorer(info.path),
           },
+          ...newFile,
           { type: 'divider' as const },
-          { label: revealLabel, onClick: () => revealInFinder(info.path) },
-          { label: 'Copy Path', onClick: () => copy(info.path) },
+          reveal,
+          copyPath,
         ];
-        setExplorerCtxMenuItems(items);
-        explorerCtxMenu.open(info.x, info.y);
       } else {
-        const items: ContextMenuEntry[] = [
-          { label: revealLabel, onClick: () => revealInFinder(info.path) },
-          { label: 'Copy Path', onClick: () => copy(info.path) },
+        items = [
+          ...newFile,
+          ...(newFile.length ? [{ type: 'divider' as const }] : []),
+          reveal,
+          copyPath,
         ];
-        setExplorerCtxMenuItems(items);
-        explorerCtxMenu.open(info.x, info.y);
       }
+      setExplorerCtxMenuItems(items);
+      // Asked for from the keyboard (the Menu key, Shift+F10): the first item
+      // takes focus, so the menu can be worked without a pointer.
+      if (info.viaKeyboard) explorerCtxMenu.open(info.x, info.y, { focusFirst: true });
+      else explorerCtxMenu.open(info.x, info.y);
     },
     [
       handleExplorerOpenFile,
@@ -421,6 +458,7 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
       copy,
       revealDirInExplorer,
       otherFileMenuItems,
+      fileActions,
       viewerCtxMenu,
       explorerCtxMenu,
       tabCtxMenu,
@@ -499,6 +537,22 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
         { label: revealLabel, onClick: () => revealInFinder(info.filePath) },
         { label: 'Copy Path', onClick: () => copy(info.filePath) },
         { label: 'Copy File Name', onClick: () => copy(fileName) },
+        ...(fileActions
+          ? [
+              { type: 'divider' as const },
+              { label: 'Rename…', onClick: () => fileActions.rename(info.filePath) },
+              { label: 'Duplicate', onClick: () => fileActions.duplicate(info.filePath) },
+              ...(fileActions.canTrash
+                ? [
+                    {
+                      label: 'Move to Trash',
+                      danger: true,
+                      onClick: () => fileActions.trash(info.filePath),
+                    },
+                  ]
+                : []),
+            ]
+          : []),
       ];
       setTabCtxMenuItems(items);
       tabCtxMenu.open(info.x, info.y);
@@ -515,6 +569,7 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
       revealLabel,
       copy,
       revealDirInExplorer,
+      fileActions,
       viewerCtxMenu,
       explorerCtxMenu,
       tabCtxMenu,
