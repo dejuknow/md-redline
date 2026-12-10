@@ -285,8 +285,9 @@ insertion knows about and detection does not, is what silently loses comments.
 - `POST /api/files/rename` — `{ path, name }`. Renames inside the same folder, never over an existing name. Answers `{ path, warnings? }`
 - `POST /api/files/trash` — `{ path }`. Moves the file to the system Trash (`server/trash.ts`), never deleting it for good. Answers `{ ok: true, warnings? }`
   - All four are POST with a JSON body, so the Host, Sec-Fetch-Site, CORS and content-type guards cover them with no exception. Every one is refused with 403 unless the `enableEditMode` preference is on (`Editing is off. Turn on "Editing (beta)" in md-redline settings.`), and 403 outside the trusted folders (`resolveAndValidate`; a missing folder is 404). Only Markdown files: 400 `NOT_MARKDOWN`. A name that is empty, `.`, `..`, over 255 bytes, holds a separator, a control character or any of `< > : " | ? *` (refused on every platform, since on NTFS `spec.md:x` would write into an existing file), or that the filesystem refuses (Windows device names), is 400 `BAD_NAME`. Rename, duplicate and trash `lstat` the path as given and refuse a link: 400 `SYMLINK` (`<name> is a link. Rename or delete it in your file manager.`). Anything else that is not a regular file, such as a folder named `notes.md`, is the same 400 `SYMLINK` code with `<name> is not a file.`
-  - Codes: 403 `EDITING_OFF` (the setting is off), 409 `EXISTS` (the name is taken), 409 `IN_REVIEW` (rename and trash only: an open review session of either origin has the file), 409 `CHANGED` (rename only: the file was replaced while it moved), 500 `TRASH_FAILED` (the file stays), 501 `TRASH_UNAVAILABLE` (Windows, the file untouched). `warnings` is `'drafts'` and/or `'baseline'` when the file moved but the comment drafts or the agent baseline did not follow it or go with it; the move still counts as done. The exact copy lives in `COPY` in `server/routes/file-actions.ts`.
-  - Rename and trash run under the source's file lock and record the path in the in-flight set that `resolveReviewPaths` reads, so a review cannot be admitted onto a file mid-action (400 `<path> is being renamed or moved to the Trash.`).
+  - Codes: 403 `EDITING_OFF` (the setting is off), 409 `EXISTS` (the name is taken), 409 `IN_REVIEW` (rename and trash only: an open review session of either origin has the file), 409 `CHANGED` (the file was replaced while it moved, or, for rename, duplicate and trash, the path no longer resolves to the file validated before the lock), 500 `TRASH_FAILED` (the file stays), 501 `TRASH_UNAVAILABLE` (Windows, the file untouched). `warnings` is `'drafts'` and/or `'baseline'` when the file moved but the comment drafts or the agent baseline did not follow it or go with it; the move still counts as done. The exact copy lives in `COPY` in `server/routes/file-actions.ts`.
+  - Duplicate and trash run under the source's file lock; rename holds the locks of both the source and the destination (taken in sorted path order, so two renames in opposite directions never wait on each other), so a save to the new name waits until the rename has committed or rolled back. Under the lock each route resolves the requested path and its folder again (`resolveAndValidate`) and refuses when the real path changed (409 `CHANGED`) or now lies outside the trusted folders (403).
+  - Rename and trash mark their paths (rename: both names) busy in a `FileActionTracker` for the action's length, and the tracker also stamps the path with a generation each time an action starts on it. `resolveReviewPaths` notes the tracker's clock before resolving each path, and the session write rechecks, with no await before it, that no path is busy and none had an action start since it was checked, so a review cannot be admitted onto a file mid-action, or onto one an action started and finished on while a later path was being validated (400 `<path> is being renamed or moved to the Trash.`).
 - `GET /api/files?dir=` — list markdown files in a directory
 - `GET /api/browse?dir=` — browse directory structure (files + folders), with `parent` and `ancestors` (the allowed folders above `dir`, outermost first, stopping at the first one outside the allowed roots) and `otherFiles` (`{ name, path }`, the visible non-markdown files, sorted by name; dotfiles are left out)
 - `GET /api/asset?path=` — serve image assets (PNG, JPG, SVG, etc.)
@@ -4952,7 +4953,12 @@ New file opens the new file in a new active tab with edit mode on.
 it (`<name> is in a review. End the review first.`, which the server also
 enforces). Edits flush first: rename refuses when they cannot be saved
 (`Save or resolve the changes to <name> first.`), trash goes on with ` Unsaved
-changes will be lost.` in its confirm. Duplicate flushes too and refuses the same
+changes will be lost.` in its confirm. That warning is decided after the file's
+writes are held and its drafts settled, so typing that landed between the flush
+and the hold counts. From the hold until the trash ends (confirmed or not), the
+file's editor takes no typing (`LiveEditor`'s `readOnly`, which sets CodeMirror's
+`readOnly` and `editable` facets and keeps the buffer, undo history and scroll);
+a cancel or a failed trash makes it editable again. Duplicate flushes too and refuses the same
 way, since the copy is made from the file on disk; it holds nothing, as the
 source stays put. A tab already open on the destination name refuses a rename
 (`Close <name> first.`), comparing names case-insensitively only where the host's
@@ -4981,12 +4987,20 @@ path's watcher frames are ignored while the request is out, so the tab never
 flashes "file gone". A rename or trash that ends without moving the file (it
 failed, was refused after the flush, or an unclear answer was read as not done)
 has its open tab read the file again (`resyncAfterFileAction`, the read a watcher
-reconnect does), since frames dropped meanwhile are never sent again. The trash
+reconnect does), since frames dropped meanwhile are never sent again. A
+`file_gone` frame dropped meanwhile is kept (the latest per path, cleared by a
+later change frame) and handed to `FileSync` after that read, because a read of a
+missing file answers 404 with no version stamp; `FileSync` orders the two by
+`seq`, so a read that found the file back wins. The trash
 confirm is not part of that window: the path joins `pendingFileActionsRef` only
-once confirmed, so a cancel has nothing to replay. When the answer is unclear (no answer, or a failure with no
-`code`: a proxy's 502 or 504, an unreadable body, the generic 500), the client
+once confirmed, so a cancel has nothing to replay. When the answer is lost (no
+answer, a 5xx with no `code` such as a proxy's 502 or 504 or the generic 500, or
+a body that cannot be read, a success without a path included), the client
 result is `uncertain` and `performRename` lists the folder: the new name present
-and the old gone means the rename happened. A success holds the tab until any
+and the old gone means the rename happened. Any 4xx is a refusal, with or
+without a `code`, and is never reconciled by listing: a codeless 404 after the
+source was moved away outside the app must not be read as a rename onto an
+unrelated file that already had the new name. A success holds the tab until any
 read of the old path (a reload, "Use the file on disk") is back
 (`FileSync.whenIdle`), since `renameTab` refuses while one is out; a
 `DestinationTabDirtyError` (a tab with unsaved edits opened on the new name
@@ -5000,7 +5014,13 @@ refusal is tried once more after the path is idle, then leaves the tab open on
 the old name with an error toast (`Renamed to <name>. Its tab could not follow
 and still shows the old name.`), never closing it. A `'drafts'` warning on a
 rename toasts `Renamed to <name>. Unsent comment drafts stayed with the old
-name.`; a `'baseline'` warning, and either warning on a trash, shows nothing (the
+name.`, and the client keeps the draft store's records and queued writes on the
+old name too (`draftStore.release(from)` without `renamedTo`), where the server
+still has them; the composer's and the card drafts in memory follow the tab. A
+card-drafts entry already kept under the new name is replaced only by the renamed
+file's own, never dropped when the renamed file has none. A first draft load of
+the old name still out when the rename lands is dropped (`loading` in
+`useDraftStore`), and the new name loads its own. A `'baseline'` warning, and either warning on a trash, shows nothing (the
 diff starts over, or a stale entry is left for a path that is gone).
 
 **What a delete drops.** The tab closes without joining Reopen Closed Tab
@@ -5037,7 +5057,10 @@ checks the file is really gone, and a file still there is a failure. The e2e
 server runs with `MD_REDLINE_INTERNAL_TEST_TRASH_DIR` (the path comes from the
 side-effect-free `e2e/helpers/test-trash.ts`, shared by `playwright.config.ts` and
 `e2e/file-actions.spec.ts`), which makes `trashFile` rename the file into that
-folder; `/api/platform` then answers `testTrash: true`, and the spec's `beforeAll`
+folder, claiming each name exclusively (a hard link then an unlink, or a `wx`
+create then a rename where links fail; `<stem> 2<ext>` and up on `EEXIST`), so
+two trashes of files with the same name never overwrite each other;
+`/api/platform` then answers `testTrash: true`, and the spec's `beforeAll`
 fails unless it does, so a run against a real-Trash server sends no trash request.
 
 **Known limits.**
@@ -5055,6 +5078,13 @@ fails unless it does, so a run against a real-Trash server sends no trash reques
   extended attributes or ownership. An outside writer
   replacing the file in the microseconds between the identity check and the unlink
   is not caught; Node has no atomic no-replace rename without a native module.
+- The locks serialize md-redline's own writers only. An outside program writing
+  the destination in place (not by an atomic replace) during the commit window,
+  between the link and the source's unlink or a rollback, is not caught: a
+  rollback that still finds our inode there removes it with that write in it.
+- The recheck under the lock narrows but does not close the time-of-check gap:
+  Node has no `openat`-style calls, so a folder swapped for a link after the
+  recheck and before the link or unlink is still followed.
 - An Undo offered before a rename (the shared undo slot for a deleted comment or a
   reset diff) is unavailable after it: the slot stays tied to the old path.
 - Another md-redline page with the file open sees it as deleted or moved, and its
