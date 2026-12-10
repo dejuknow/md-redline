@@ -332,6 +332,13 @@ export class FileSync {
     this.notify(path);
   }
 
+  /** Sends a write that failed again now, instead of at the next edit. */
+  retry(path: string): void {
+    const r = this.records.get(path);
+    if (!r?.failed || r.inFlight || r.timer) return;
+    void this.pump(path, r);
+  }
+
   /** Sends what is due now instead of after its debounce. */
   flush(path: string): void {
     const r = this.records.get(path);

@@ -76,6 +76,7 @@ import { EMPTY_FORMAT_STATE, type BlockKind, type FormatCommand } from './editor
 import { BlockPickerFrame, BlockPickerMenu, menuOrder } from './components/BlockPickerMenu';
 import { ReviewBand } from './components/ReviewBand';
 import { PageNotice } from './components/PageNotice';
+import { SaveFailedNotice, type SaveFailure } from './components/SaveFailedNotice';
 import { CommentsButton } from './components/CommentsButton';
 import { TabBar } from './components/TabBar';
 import { FileExplorer, type ExplorerMemory } from './components/FileExplorer';
@@ -413,10 +414,6 @@ export default function App() {
   // Load saved session lazily (deferred to first render, not module import time)
   const [savedSession] = useState(() => loadSession());
   const showToastRef = useRef<ShowToast | null>(null);
-  const onSaveError = useCallback(
-    (msg: string) => showToastRef.current?.(`Save failed: ${msg}`, 'error'),
-    [],
-  );
 
   // useTabs runs before the reply-tracking state below it exists, so the two
   // hooks it needs are handed over through refs assigned later in this render.
@@ -515,7 +512,6 @@ export default function App() {
     retryAllAccessDenied,
     retryLoad,
   } = useTabs({
-    onSaveError,
     onPathResolved,
     onDiskInstall: (path, version, prior) => diskInstallRef.current?.(path, version, prior),
     onDiskHold: (path, version) => diskHoldRef.current?.(path, version),
@@ -1476,6 +1472,13 @@ export default function App() {
   // The active file is deleted on disk: held beside edits, or with nothing
   // unsaved, which the notice reports as well (Restore file / Close tab).
   const activeGoneOnDisk = activeFilePath ? fileSync.isGoneOnDisk(activeFilePath) : false;
+  // Writes that failed go in the corner notice, not the page's notice line:
+  // a line appearing above the document would push it down mid-sentence.
+  const saveFailures: SaveFailure[] = tabs.flatMap((t) => {
+    const message = t.filePath ? fileSync.failureOf(t.filePath) : null;
+    return t.filePath && message ? [{ path: t.filePath, message }] : [];
+  });
+  const activeSaveFailure = activeFilePath ? fileSync.failureOf(activeFilePath) : null;
   // The toolbar's save icon. A save that lands quickly shows nothing; typing
   // that stays unsaved past SAVE_SHOWN_AFTER_MS shows a clock, and once that
   // lands, a check for SAVED_SHOWN_FOR_MS. Only a save that did land gets the
@@ -7233,7 +7236,7 @@ export default function App() {
                       onKeepEdits={keepEditsOverDisk}
                       onTakeDisk={takeDiskOverEdits}
                       onDiscard={discardDeletedFile}
-                      error={error}
+                      error={error && error === activeSaveFailure ? null : error}
                       errorKind={errorKind}
                       accessRequestShown={showAccessRequest}
                       loadErrorShown={showLoadError}
@@ -7867,6 +7870,14 @@ export default function App() {
           />
 
           <DraftSaveNotice saveError={draftStore.saveError} />
+          <SaveFailedNotice
+            failures={saveFailures}
+            stacked={draftStore.saveError}
+            onRetry={() => {
+              flushEditorSave();
+              for (const f of saveFailures) fileSync.retry(f.path);
+            }}
+          />
 
           {/* Update-available notice: persistent sibling of the toast */}
           <UpdateNotice
