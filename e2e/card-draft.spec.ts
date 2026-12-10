@@ -323,7 +323,7 @@ test.describe('An unsent edit on a comment card', () => {
 
     const field = getCard(page, 'First note').locator('textarea');
     await expect(field).toHaveValue('First note, reworded', { timeout: 5000 });
-    await page.getByRole('button', { name: 'Save' }).click();
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
     await expect
       .poll(() => readFileSync(DOC_A, 'utf8'))
       .toMatch(/"id":"cd-1"[^\n]*"text":"First note, reworded"/);

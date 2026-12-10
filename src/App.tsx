@@ -11,6 +11,7 @@ import { DestinationTabDirtyError, useTabs, versionOf } from './hooks/useTabs';
 import {
   heldKey,
   isGone,
+  REFUSED_SAVE_FAILURE,
   type DiskVersion,
   type GoneVersion,
   type Observation,
@@ -82,6 +83,7 @@ import { EMPTY_FORMAT_STATE, type BlockKind, type FormatCommand } from './editor
 import { BlockPickerFrame, BlockPickerMenu, menuOrder } from './components/BlockPickerMenu';
 import { ReviewBand } from './components/ReviewBand';
 import { PageNotice } from './components/PageNotice';
+import { SaveFailedNotice, type SaveFailure } from './components/SaveFailedNotice';
 import { CommentsButton } from './components/CommentsButton';
 import { TabBar } from './components/TabBar';
 import {
@@ -443,14 +445,13 @@ function finishWidthTransitions(...els: Array<HTMLElement | null>): boolean {
   return finished;
 }
 
+/** The corner notice's reason for a failed file that also changed on disk. */
+const SAVE_FAILED_HELD = 'It also changed on disk. Choose which version to keep on its page.';
+
 export default function App() {
   // Load saved session lazily (deferred to first render, not module import time)
   const [savedSession] = useState(() => loadSession());
   const showToastRef = useRef<ShowToast | null>(null);
-  const onSaveError = useCallback(
-    (msg: string) => showToastRef.current?.(`Save failed: ${msg}`, 'error'),
-    [],
-  );
 
   // useTabs runs before the reply-tracking state below it exists, so the two
   // hooks it needs are handed over through refs assigned later in this render.
@@ -547,6 +548,8 @@ export default function App() {
     saveFile,
     saveFileAt,
     getSaveState,
+    getSaveFailure,
+    retrySave,
     whenSaved,
     flushSaves,
     getTabSnapshot,
@@ -558,7 +561,6 @@ export default function App() {
     retryAllAccessDenied,
     retryLoad,
   } = useTabs({
-    onSaveError,
     onPathResolved,
     onDiskInstall: (path, version, prior) => diskInstallRef.current?.(path, version, prior),
     onDiskHold: (path, version) => diskHoldRef.current?.(path, version),
@@ -1531,11 +1533,47 @@ export default function App() {
   // The active file is deleted on disk: held beside edits, or with nothing
   // unsaved, which the notice reports as well (Restore file / Close tab).
   const activeGoneOnDisk = activeFilePath ? fileSync.isGoneOnDisk(activeFilePath) : false;
+  // Writes that failed go in the corner notice, not the page's notice line:
+  // a line appearing above the document would push it down mid-sentence.
+  // A refusal that moved nothing on would only be refused again, and a file
+  // that also changed on disk sends nothing until the reader chooses on its
+  // page: neither gets Retry, and the second says where to choose.
+  const saveFailures: SaveFailure[] = tabs.flatMap((t) => {
+    const failure = t.filePath ? getSaveFailure(t.filePath) : null;
+    if (!t.filePath || !failure) return [];
+    if (failure.held) {
+      return [{ path: t.filePath, message: SAVE_FAILED_HELD, retryable: false }];
+    }
+    return [
+      {
+        path: t.filePath,
+        message: failure.message,
+        retryable: failure.message !== REFUSED_SAVE_FAILURE,
+      },
+    ];
+  });
+  // Files whose notice the reader dismissed. Typing on into a file that keeps
+  // failing leaves it dismissed; the toolbar's failed icon stays (while any
+  // open file is failing, in or out of edit mode) and brings the notice back.
+  // A file whose write landed leaves the set, so failing again later is news,
+  // and so is another file failing.
+  const [dismissedSaveFailures, setDismissedSaveFailures] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const failingKey = JSON.stringify(saveFailures.map((f) => f.path));
+  useEffect(() => {
+    const failing = new Set(JSON.parse(failingKey) as string[]);
+    setDismissedSaveFailures((prev) => {
+      const kept = [...prev].filter((p) => failing.has(p));
+      return kept.length === prev.size ? prev : new Set(kept);
+    });
+  }, [failingKey]);
+  const saveNoticeShown = saveFailures.some((f) => !dismissedSaveFailures.has(f.path));
   // The toolbar's save icon. A save that lands quickly shows nothing; typing
   // that stays unsaved past SAVE_SHOWN_AFTER_MS shows a clock, and once that
   // lands, a check for SAVED_SHOWN_FOR_MS. Only a save that did land gets the
-  // check: a refused or failed write clears the icon (the page notice
-  // reports it).
+  // check: a refused write clears the icon, and a failed one shows as the
+  // failed icon (`saveFailures`) with the corner notice.
   const fileSaveState = activeFilePath ? getSaveState(activeFilePath) : 'saved';
   const editPersisting = editorSaving || fileSaveState === 'saving';
   const fileSaveStateRef = useRef(fileSaveState);
@@ -7868,7 +7906,8 @@ export default function App() {
                         : undefined
                   }
                   onLiveEditToggle={editAvailable ? toggleEditMode : undefined}
-                  editSaveState={saveIndicator}
+                  editSaveState={saveFailures.length > 0 ? 'failed' : saveIndicator}
+                  onShowSaveFailure={() => setDismissedSaveFailures(new Set())}
                   onViewModeChange={(mode) => {
                     setViewMode(mode);
                     if (mode === 'raw') {
@@ -8584,25 +8623,39 @@ export default function App() {
             )}
           </>
 
-          {/* Toast notification (Feature 8) */}
-          <Toast
-            toastId={toast.id}
-            message={toast.message}
-            visible={toast.visible}
-            onDismiss={dismissToast}
-            action={toast.action}
-            kind={toast.kind}
-          />
-
-          <DraftSaveNotice saveError={draftStore.saveError} />
-
-          {/* Update-available notice: persistent sibling of the toast */}
-          <UpdateNotice
-            latest={updateLatest}
-            reloadReady={reloadReady}
-            onDismiss={dismissUpdateNotice}
-            showToast={showToast}
-          />
+          {/* The corner stack, from the bottom up: notices that stay until
+              their cause clears, then the toast. Whatever shows sits at the
+              bottom, and a toast coming and going never moves a notice. */}
+          <div
+            data-corner-notices
+            className="fixed bottom-[calc(3rem+var(--review-dock-offset,0px))] right-4 z-50 flex flex-col-reverse items-end gap-2 pointer-events-none [&>*]:pointer-events-auto"
+          >
+            <SaveFailedNotice
+              failures={saveNoticeShown ? saveFailures : []}
+              onDismiss={() => setDismissedSaveFailures(new Set(saveFailures.map((f) => f.path)))}
+              onRetry={() => {
+                flushEditorSave();
+                for (const f of saveFailures) if (f.retryable) retrySave(f.path);
+              }}
+            />
+            <DraftSaveNotice saveError={draftStore.saveError} />
+            {/* Update-available notice: persistent sibling of the toast */}
+            <UpdateNotice
+              latest={updateLatest}
+              reloadReady={reloadReady}
+              onDismiss={dismissUpdateNotice}
+              showToast={showToast}
+            />
+            {/* Toast notification (Feature 8) */}
+            <Toast
+              toastId={toast.id}
+              message={toast.message}
+              visible={toast.visible}
+              onDismiss={dismissToast}
+              action={toast.action}
+              kind={toast.kind}
+            />
+          </div>
 
           {/* Comments drawer: the comment surface wherever the rail can't show */}
           <CommentsDrawer

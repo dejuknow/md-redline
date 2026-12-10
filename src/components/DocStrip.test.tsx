@@ -427,6 +427,34 @@ describe('DocStrip edit toggle', () => {
     expect(screen.getByTestId('save-state').querySelector('circle')).toBeNull();
   });
 
+  it('keeps a failed save in the slot in or out of edit mode, as a button that shows the notice', () => {
+    const onShowSaveFailure = vi.fn();
+    const { props, rerender } = renderStrip({
+      onLiveEditToggle: vi.fn(),
+      editSaveState: 'failed',
+      onShowSaveFailure,
+    });
+    const reading = screen.getByTestId('save-state');
+    expect(reading.tagName).toBe('BUTTON');
+    expect(reading.getAttribute('data-state')).toBe('failed');
+    expect(reading.getAttribute('aria-label')).toBe("Couldn't save. Show details");
+    expect(reading.nextElementSibling).toBe(toggle());
+    fireEvent.click(reading);
+    expect(onShowSaveFailure).toHaveBeenCalledTimes(1);
+    rerender(<DocStrip {...props} liveEdit editSaveState="failed" />);
+    expect(screen.getByTestId('save-state').getAttribute('data-state')).toBe('failed');
+    expect(screen.getByTestId('save-status').textContent).toBe("Couldn't save");
+    expect((toggle() as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('shows the failed icon with editing off too, the only way back to a dismissed notice', () => {
+    const onShowSaveFailure = vi.fn();
+    renderStrip({ editSaveState: 'failed', onShowSaveFailure });
+    expect(screen.queryByTestId('live-edit-toggle')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: "Couldn't save. Show details" }));
+    expect(onShowSaveFailure).toHaveBeenCalledTimes(1);
+  });
+
   it('says the save state in a live region that is there before it speaks', () => {
     const { props, rerender } = renderStrip({ onLiveEditToggle: vi.fn() });
     const live = screen.getByTestId('save-status');

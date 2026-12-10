@@ -331,8 +331,8 @@ export function applyLoadedTabState(
   // only drops its own provisional tab. The open tab's content may be newer
   // than this response, read while a save was on its way (the tab stays on
   // screen and editable while a background open loads); the watcher brings
-  // any later change from disk. A tab whose save failed shows an error but
-  // still holds the reader's edits, so it is kept too.
+  // any later change from disk. A tab whose save failed still holds the
+  // reader's edits, so it is kept too.
   const keptExisting =
     hasLoadedPath && (liveRecord || (!existing.isLoading && existing.error === null));
 
@@ -1075,9 +1075,9 @@ export function useTabs(options?: {
   );
 
   // The store's view of each file, mirrored into its tab: `dirty` (the close
-  // guards and handoff read it), the time of the last landed write, and a
-  // failed write's message. A held conflict is not a tab error: App shows it
-  // from the store with its own buttons.
+  // guards and handoff read it) and the time of the last landed write. A held
+  // conflict and a failed write are not tab errors (those mean the file did
+  // not load, which turns editing off): App shows both from the store.
   syncHooksRef.current = {
     // Without an onDiskInstall the text goes into the tab as is.
     installed: (path, version) =>
@@ -1101,7 +1101,7 @@ export function useTabs(options?: {
     },
     failed: (path, message) => {
       if (!findTabKey(tabDataRef.current, path)) return;
-      updateTab(path, { error: message, dirty: true });
+      updateTab(path, { dirty: true });
       onSaveErrorRef.current?.(message);
     },
   };
@@ -1149,6 +1149,26 @@ export function useTabs(options?: {
 
   const getSaveState = useCallback(
     (path: string): SaveState => sync.saveState(findTabKey(tabDataRef.current, path) ?? path),
+    [sync],
+  );
+
+  /**
+   * Why the last write to `path` failed, or null, and whether a version from
+   * disk is held beside the edits (a write is not sent until the reader
+   * chooses); resolved like getSaveState.
+   */
+  const getSaveFailure = useCallback(
+    (path: string): { message: string; held: boolean } | null => {
+      const key = findTabKey(tabDataRef.current, path) ?? path;
+      const message = sync.failureOf(key);
+      return message ? { message, held: sync.heldOf(key) !== null } : null;
+    },
+    [sync],
+  );
+
+  /** Sends a failed write to `path` again now; resolved like getSaveState. */
+  const retrySave = useCallback(
+    (path: string): void => sync.retry(findTabKey(tabDataRef.current, path) ?? path),
     [sync],
   );
 
@@ -1317,6 +1337,8 @@ export function useTabs(options?: {
     saveFile,
     saveFileAt,
     getSaveState,
+    getSaveFailure,
+    retrySave,
     whenSaved,
     flushSaves,
     getTabSnapshot,

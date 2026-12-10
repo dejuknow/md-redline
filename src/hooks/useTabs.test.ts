@@ -1121,6 +1121,21 @@ describe('useTabs: saves and the file on disk', () => {
     expect(onSaveError).not.toHaveBeenCalled();
   });
 
+  it('reports a failed save, and whether the disk changed beside it, through getSaveFailure', async () => {
+    const { disk, failPuts } = stubDisk('');
+    const { result } = await openBoth();
+    expect(result.current.getSaveFailure(A)).toBeNull();
+    failPuts(true);
+    await act(async () => {
+      result.current.saveFileAt(A, '# A\nmine\n');
+      await result.current.whenSaved();
+    });
+    expect(result.current.getSaveFailure(A)).toMatchObject({ held: false });
+    agentWrites(result, disk, '# A rewritten by the agent\n');
+    // Retry has nothing to send now: the reader chooses on the page first.
+    expect(result.current.getSaveFailure(A)).toMatchObject({ held: true });
+  });
+
   it('keeps the edits of a tab whose save failed when a link to it opens', async () => {
     const { disk, aliases, failPuts } = stubDisk('');
     const onSaveError = vi.fn();
@@ -1134,7 +1149,8 @@ describe('useTabs: saves and the file on disk', () => {
       await result.current.whenSaved();
     });
     expect(onSaveError).toHaveBeenCalled();
-    expect(result.current.getTabSnapshot(A)?.error).toBeTruthy();
+    expect(result.current.fileSync.failureOf(A)).toBeTruthy();
+    expect(result.current.getTabSnapshot(A)?.error).toBeNull();
 
     await act(() => result.current.openTab(link));
     expect(result.current.getTabSnapshot(A)?.rawMarkdown).toBe('# A\nmine\n');
@@ -1253,7 +1269,8 @@ describe('useTabs: saves and the file on disk', () => {
       rawMarkdown: '# A\nmine\n',
       isLoading: false,
     });
-    expect(result.current.getTabSnapshot(A)?.error).toBeTruthy();
+    expect(result.current.fileSync.failureOf(A)).toBeTruthy();
+    expect(result.current.getTabSnapshot(A)?.error).toBeNull();
     expect(result.current.isTabDirty(A)).toBe(true);
     expect(disk.get(A)!.content).toBe('# A\n');
   });

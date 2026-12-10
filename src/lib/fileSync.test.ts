@@ -110,6 +110,41 @@ describe('FileSync writer', () => {
     expect(sync.saveState(P)).toBe('saved');
   });
 
+  it('sends a failed write again on retry, and only a failed one', async () => {
+    const { sync, calls } = setup();
+    sync.load(P, v('A'));
+    sync.retry(P); // nothing failed: nothing to send
+    sync.edit(P, 'B', { user: true });
+    await tick();
+    await calls[0].answer({ ok: false, error: 'disk full' });
+    sync.retry(P);
+    await tick();
+    expect(calls).toHaveLength(2);
+    expect(calls[1].content).toBe('B');
+    sync.retry(P); // already out again: not sent twice
+    await tick();
+    expect(calls).toHaveLength(2);
+    await calls[1].land();
+    expect(sync.saveState(P)).toBe('saved');
+    sync.retry(P);
+    await tick();
+    expect(calls).toHaveLength(2);
+  });
+
+  it('leaves a newer edit to its debounce on retry', async () => {
+    const { sync, calls } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'B', { user: true });
+    await tick();
+    await calls[0].answer({ ok: false, error: 'disk full' });
+    sync.edit(P, 'BC', { user: true, delay: 300 });
+    sync.retry(P);
+    await tick();
+    expect(calls).toHaveLength(1);
+    await tick(300);
+    expect(calls[1].content).toBe('BC');
+  });
+
   it('never writes a file it has no version for', async () => {
     const { sync, calls } = setup();
     sync.edit(P, 'B', { user: true });

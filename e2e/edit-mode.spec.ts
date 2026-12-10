@@ -719,6 +719,54 @@ test('Saved shows only once the write has landed', async ({ page }) => {
   await expect(page.getByTestId('save-status')).not.toHaveText('Saved');
 });
 
+test('a failed save shows in the corner, folds into the toolbar when dismissed, and Retry sends it', async ({
+  page,
+}) => {
+  await openFixture(page);
+  await pencil(page).click();
+  await page.route('**/api/file', (route) =>
+    route.request().method() === 'PUT'
+      ? route.fulfill({ status: 500, body: '{"error":"Disk full"}' })
+      : route.continue(),
+  );
+  const line = editor(page).locator('.cm-line', { hasText: 'Overview' }).first();
+  await line.click();
+  await page.keyboard.press('End');
+  await page.keyboard.type('Q');
+  const notice = page.locator('[data-save-failed-notice]');
+  await expect(notice).toContainText("Couldn't save edit-mode-doc.md");
+  await expect(notice).toContainText('Disk full. Your edits are kept here.');
+  // In the corner, not in the line above the page, so the document stays put.
+  await expect(page.locator('[data-page-notices]')).toHaveCount(0);
+  const failedIcon = page.getByRole('button', { name: "Couldn't save. Show details" });
+  await expect(failedIcon).toBeVisible();
+  // A failed save is not a failed load: Done still works.
+  await expect(pencil(page)).toBeEnabled();
+
+  // Dismissed, it stays dismissed through more failing edits; the icon stays.
+  await notice.getByRole('button', { name: 'Dismiss notification' }).click();
+  await expect(notice).toHaveCount(0);
+  const failedAgain = page.waitForResponse(
+    (r) => r.url().includes('/api/file') && r.request().method() === 'PUT',
+  );
+  await line.click();
+  await page.keyboard.press('End');
+  await page.keyboard.type('R');
+  await failedAgain;
+  await expect(failedIcon).toBeVisible();
+  await expect(notice).toHaveCount(0);
+
+  // The icon brings the notice back, and Retry sends the edits once the disk
+  // takes them.
+  await failedIcon.click();
+  await expect(notice).toBeVisible();
+  await page.unroute('**/api/file');
+  await notice.getByRole('button', { name: 'Retry' }).click();
+  await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toContain('## OverviewQR');
+  await expect(notice).toHaveCount(0);
+  await expect(failedIcon).toHaveCount(0);
+});
+
 test('typing in a file written with \\r\\n keeps its line endings', async ({ page }) => {
   const crlf = EDIT_MODE_DOC_BASELINE.replace(/\n/g, '\r\n');
   writeFileSync(FIXTURE, crlf);

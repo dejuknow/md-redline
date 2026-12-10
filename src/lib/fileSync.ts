@@ -126,6 +126,13 @@ const GONE_KEY = 'gone';
 
 const EARLY_LIMIT = 64;
 
+/**
+ * The failure of a write the server refused without moving anything on:
+ * sending it again would only be refused again, so nothing offers a retry.
+ */
+export const REFUSED_SAVE_FAILURE =
+  'The file changed on disk and this save was refused. Reload the page to continue.';
+
 export class FileSync {
   private records = new Map<string, FileRecord>();
   /**
@@ -414,6 +421,13 @@ export class FileSync {
     }, delay);
   }
 
+  /** Sends a write that failed again now, instead of at the next edit. */
+  retry(path: string): void {
+    const r = this.records.get(path);
+    if (!r?.failed || r.inFlight || r.timer) return;
+    void this.pump(path, r);
+  }
+
   /** Sends what is due now instead of after its debounce. */
   flush(path: string): void {
     const r = this.records.get(path);
@@ -531,8 +545,7 @@ export class FileSync {
         r.base &&
         (r.local !== r.base.content || r.base.recreate)
       ) {
-        r.failed =
-          'The file changed on disk and this save was refused. Reload the page to continue.';
+        r.failed = REFUSED_SAVE_FAILURE;
         r.failures++;
         if (r.open) this.hooks.failed?.(path, r.failed);
       }
