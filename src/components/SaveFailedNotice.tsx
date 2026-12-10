@@ -54,15 +54,13 @@ function Notice({
   const headline = one
     ? `Couldn't save ${baseName(one.path)}`
     : `Couldn't save ${failures.length} files`;
-  const detail = one
-    ? `${one.message.replace(/\.$/, '')}. Your edits are kept here.`
-    : 'Your edits are kept here.';
+  const reason = (f: SaveFailure) => f.message.replace(/\.$/, '');
   return (
     <div data-save-failed-notice className="max-w-sm">
       <div
         className="flex items-start gap-2 px-4 py-2.5 rounded-lg shadow-lg text-sm"
         style={{ background: TOAST_BG, color: TOAST_FG }}
-        title={one ? one.path : failures.map((f) => f.path).join('\n')}
+        title={one ? one.path : undefined}
       >
         <svg
           className="w-4 h-4 mt-0.5 shrink-0"
@@ -77,7 +75,22 @@ function Notice({
         </svg>
         <div className="min-w-0">
           <div className="font-medium truncate">{headline}</div>
-          <div className="text-xs opacity-80">{detail}</div>
+          {one ? (
+            <div className="text-xs opacity-80">{reason(one)}. Your edits are kept here.</div>
+          ) : (
+            // Each file's own reason: one may be fixed by Retry and another
+            // not, and the reader needs to see which.
+            <>
+              <ul className="text-xs opacity-80">
+                {failures.map((f) => (
+                  <li key={f.path} className="truncate" title={`${f.path}: ${f.message}`}>
+                    <span className="font-medium">{baseName(f.path)}</span>: {reason(f)}
+                  </li>
+                ))}
+              </ul>
+              <div className="text-xs opacity-80">Your edits are kept here.</div>
+            </>
+          )}
         </div>
         {failures.some((f) => f.retryable) && (
           <button

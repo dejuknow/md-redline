@@ -445,6 +445,9 @@ function finishWidthTransitions(...els: Array<HTMLElement | null>): boolean {
   return finished;
 }
 
+/** The corner notice's reason for a failed file that also changed on disk. */
+const SAVE_FAILED_HELD = 'It also changed on disk. Choose which version to keep on its page.';
+
 export default function App() {
   // Load saved session lazily (deferred to first render, not module import time)
   const [savedSession] = useState(() => loadSession());
@@ -1532,23 +1535,34 @@ export default function App() {
   const activeGoneOnDisk = activeFilePath ? fileSync.isGoneOnDisk(activeFilePath) : false;
   // Writes that failed go in the corner notice, not the page's notice line:
   // a line appearing above the document would push it down mid-sentence.
-  // A refusal that moved nothing on would only be refused again: no Retry.
+  // A refusal that moved nothing on would only be refused again, and a file
+  // that also changed on disk sends nothing until the reader chooses on its
+  // page: neither gets Retry, and the second says where to choose.
   const saveFailures: SaveFailure[] = tabs.flatMap((t) => {
-    const message = t.filePath ? getSaveFailure(t.filePath) : null;
-    return t.filePath && message
-      ? [{ path: t.filePath, message, retryable: message !== REFUSED_SAVE_FAILURE }]
-      : [];
+    const failure = t.filePath ? getSaveFailure(t.filePath) : null;
+    if (!t.filePath || !failure) return [];
+    if (failure.held) {
+      return [{ path: t.filePath, message: SAVE_FAILED_HELD, retryable: false }];
+    }
+    return [
+      {
+        path: t.filePath,
+        message: failure.message,
+        retryable: failure.message !== REFUSED_SAVE_FAILURE,
+      },
+    ];
   });
   // Files whose notice the reader dismissed. Typing on into a file that keeps
   // failing leaves it dismissed; the toolbar's failed icon stays (while any
-  // open file is failing, in or out of edit mode) and brings the notice back. A file whose write landed leaves the set, so failing
-  // again later is news, and so is another file failing.
+  // open file is failing, in or out of edit mode) and brings the notice back.
+  // A file whose write landed leaves the set, so failing again later is news,
+  // and so is another file failing.
   const [dismissedSaveFailures, setDismissedSaveFailures] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
-  const failingKey = saveFailures.map((f) => f.path).join('\n');
+  const failingKey = JSON.stringify(saveFailures.map((f) => f.path));
   useEffect(() => {
-    const failing = new Set(failingKey ? failingKey.split('\n') : []);
+    const failing = new Set(JSON.parse(failingKey) as string[]);
     setDismissedSaveFailures((prev) => {
       const kept = [...prev].filter((p) => failing.has(p));
       return kept.length === prev.size ? prev : new Set(kept);

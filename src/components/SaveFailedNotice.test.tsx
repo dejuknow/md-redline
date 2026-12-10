@@ -56,6 +56,9 @@ describe('SaveFailedNotice', () => {
       />,
     );
     expect(screen.getByText("Couldn't save 2 files")).toBeTruthy();
+    // Each file with its own reason.
+    expect(screen.getByText('one.md').parentElement!.textContent).toBe('one.md: x');
+    expect(screen.getByText('two.md').parentElement!.textContent).toBe('two.md: y');
     expect(screen.getByText('Your edits are kept here.')).toBeTruthy();
   });
 

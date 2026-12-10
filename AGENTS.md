@@ -1452,13 +1452,17 @@ bottom: `SaveFailedNotice`, `DraftSaveNotice`, `UpdateNotice`, `Toast`.
 `SaveFailedNotice.tsx` (`data-save-failed-notice`) shows while any open
 tab's write failed (`getSaveFailure` in useTabs, which resolves the tab key
 like `getSaveState`): "Couldn't save <file>" with the
-server's reason and "Your edits are kept here.", or "Couldn't save N files".
+server's reason and "Your edits are kept here.", or "Couldn't save N files"
+with each file's name and reason, since one may take Retry and another not.
 It stays until a write lands. **Retry** flushes the editor's debounce and
 calls `retrySave` (`fileSync.retry`) for each failing file, which sends a
 failed write again at once (a no-op while one is out or a newer edit waits
 out its debounce); the next edit retries too. A refusal that moved nothing
 on (`REFUSED_SAVE_FAILURE`, which says to reload) gets no Retry, since
-sending it again would be refused again. The live region (`role="status"`,
+sending it again would be refused again. Nor does a failed file that also
+changed on disk (`getSaveFailure`'s `held`): nothing is sent until the
+reader picks a version on its page, so its reason reads "It also changed
+on disk. Choose which version to keep on its page." (`SAVE_FAILED_HELD`). The live region (`role="status"`,
 `display: contents`) stays mounted, empty, so the notice is announced. The x dismisses it for the files
 failing now (`dismissedSaveFailures`, pruned as files recover, so a new
 failure shows again); the failed save then stays as the toolbar's save

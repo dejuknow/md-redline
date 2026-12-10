@@ -1152,9 +1152,17 @@ export function useTabs(options?: {
     [sync],
   );
 
-  /** Why the last write to `path` failed, or null; resolved like getSaveState. */
+  /**
+   * Why the last write to `path` failed, or null, and whether a version from
+   * disk is held beside the edits (a write is not sent until the reader
+   * chooses); resolved like getSaveState.
+   */
   const getSaveFailure = useCallback(
-    (path: string): string | null => sync.failureOf(findTabKey(tabDataRef.current, path) ?? path),
+    (path: string): { message: string; held: boolean } | null => {
+      const key = findTabKey(tabDataRef.current, path) ?? path;
+      const message = sync.failureOf(key);
+      return message ? { message, held: sync.heldOf(key) !== null } : null;
+    },
     [sync],
   );
 

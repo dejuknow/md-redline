@@ -1121,6 +1121,21 @@ describe('useTabs: saves and the file on disk', () => {
     expect(onSaveError).not.toHaveBeenCalled();
   });
 
+  it('reports a failed save, and whether the disk changed beside it, through getSaveFailure', async () => {
+    const { disk, failPuts } = stubDisk('');
+    const { result } = await openBoth();
+    expect(result.current.getSaveFailure(A)).toBeNull();
+    failPuts(true);
+    await act(async () => {
+      result.current.saveFileAt(A, '# A\nmine\n');
+      await result.current.whenSaved();
+    });
+    expect(result.current.getSaveFailure(A)).toMatchObject({ held: false });
+    agentWrites(result, disk, '# A rewritten by the agent\n');
+    // Retry has nothing to send now: the reader chooses on the page first.
+    expect(result.current.getSaveFailure(A)).toMatchObject({ held: true });
+  });
+
   it('keeps the edits of a tab whose save failed when a link to it opens', async () => {
     const { disk, aliases, failPuts } = stubDisk('');
     const onSaveError = vi.fn();
