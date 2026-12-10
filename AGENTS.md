@@ -284,7 +284,7 @@ insertion knows about and detection does not, is what silently loses comments.
 - `POST /api/files/duplicate` — `{ path }`. A byte for byte copy (comments included) named `spec copy.md`, then `spec copy 2.md`, up to 1000, with the source's extension kept (`COPYFILE_EXCL`). Answers `{ path }`
 - `POST /api/files/rename` — `{ path, name }`. Renames inside the same folder, never over an existing name. Answers `{ path, warnings? }`
 - `POST /api/files/trash` — `{ path }`. Moves the file to the system Trash (`server/trash.ts`), never deleting it for good. Answers `{ ok: true, warnings? }`
-  - All four are POST with a JSON body, so the Host, Sec-Fetch-Site, CORS and content-type guards cover them with no exception. Every one is refused with 403 unless the `enableEditMode` preference is on (`Editing is off. Turn on "Editing (beta)" in md-redline settings.`), and 403 outside the trusted folders (`resolveAndValidate`; a missing folder is 404). Only Markdown files: 400 `NOT_MARKDOWN`. A name that is empty, `.`, `..`, over 255 bytes, holds a separator, a control character or any of `< > : " | ? *` (refused on every platform, since on NTFS `spec.md:x` would write into an existing file), or that the filesystem refuses (Windows device names), is 400 `BAD_NAME`. Rename, duplicate and trash `lstat` the path as given and refuse a link: 400 `SYMLINK`.
+  - All four are POST with a JSON body, so the Host, Sec-Fetch-Site, CORS and content-type guards cover them with no exception. Every one is refused with 403 unless the `enableEditMode` preference is on (`Editing is off. Turn on "Editing (beta)" in md-redline settings.`), and 403 outside the trusted folders (`resolveAndValidate`; a missing folder is 404). Only Markdown files: 400 `NOT_MARKDOWN`. A name that is empty, `.`, `..`, over 255 bytes, holds a separator, a control character or any of `< > : " | ? *` (refused on every platform, since on NTFS `spec.md:x` would write into an existing file), or that the filesystem refuses (Windows device names), is 400 `BAD_NAME`. Rename, duplicate and trash `lstat` the path as given and refuse a link: 400 `SYMLINK` (`<name> is a link. Rename or delete it in your file manager.`). Anything else that is not a regular file, such as a folder named `notes.md`, is the same 400 `SYMLINK` code with `<name> is not a file.`
   - Codes: 403 `EDITING_OFF` (the setting is off), 409 `EXISTS` (the name is taken), 409 `IN_REVIEW` (rename and trash only: an open review session of either origin has the file), 409 `CHANGED` (rename only: the file was replaced while it moved), 500 `TRASH_FAILED` (the file stays), 501 `TRASH_UNAVAILABLE` (Windows, the file untouched). `warnings` is `'drafts'` and/or `'baseline'` when the file moved but the comment drafts or the agent baseline did not follow it or go with it; the move still counts as done. The exact copy lives in `COPY` in `server/routes/file-actions.ts`.
   - Rename and trash run under the source's file lock and record the path in the in-flight set that `resolveReviewPaths` reads, so a review cannot be admitted onto a file mid-action (400 `<path> is being renamed or moved to the Trash.`).
 - `GET /api/files?dir=` — list markdown files in a directory
@@ -4914,8 +4914,9 @@ actions.
 **Where they are.** The explorer's file row menu (Rename…, Duplicate, then Move
 to Trash as a danger item after a divider), its folder and blank-space menus
 (New File…), a New file icon button at the right end of the path row
-(`aria-label="New file"`), the tab menu (Rename…, Duplicate, Move to Trash after
-Reveal in Explorer Sidebar), and the palette ("New file…", "Rename file…",
+(`aria-label="New file"`), the tab menu (at its end, after Copy File Name: a
+divider, Rename… and Duplicate, then Move to Trash as a danger item after another
+divider), and the palette ("New file…", "Rename file…",
 "Duplicate file", "Move file to Trash", the last three on the active file). On a
 focused explorer file row, F2 renames and Delete (or Cmd+Backspace) starts Move
 to Trash, never while the name field is open. Shift+F10 and the Menu key on a
@@ -4933,9 +4934,11 @@ at (0, 0) is still read as keyboard-opened as a fallback.
 like a file row. New file prefills `Untitled.md` (`Untitled 2.md` while taken in
 the listing) with the stem selected; Rename turns the file's row into the field
 with the part before the extension selected. Enter commits, Escape cancels, blur
-commits, empty cancels and an unchanged name makes no request. An error (taken
-name, refused name, anything else) keeps the field open with the text and shows
-the message under it as `role="alert"`; the field is read-only while a request is
+commits only while the window has focus (`document.hasFocus()`; switching to
+another window keeps the field open with its text, to finish with Enter), empty
+cancels and an unchanged name makes no request. Switching the setting off drops
+an open field. An error (taken name, refused name, anything else) keeps the field
+open with the text and shows the message under it as `role="alert"`; the field is read-only while a request is
 out. A rename from the tab menu or palette goes through `requestRename`, which
 reveals the file's folder in the explorer (opening the panel) and sets
 `renameRequest { path, nonce }`; the explorer opens the field once a listing that
@@ -4970,16 +4973,29 @@ drafts, recent files (same position), Back and Forward history, reading and
 scroll positions, the diff reference, and, on the server, the stored comment
 drafts (`moveDrafts`) and the agent baseline (`BaselineStore.move`). The old
 path's watcher frames are ignored while the request is out, so the tab never
-flashes "file gone". When the client gets no answer it lists the folder: the new
-name present and the old gone means the rename happened.
+flashes "file gone". When the answer is unclear (no answer, or a failure with no
+`code`: a proxy's 502 or 504, an unreadable body, the generic 500), the client
+result is `uncertain` and `performRename` lists the folder: the new name present
+and the old gone means the rename happened. A success holds the tab until any
+read of the old path (a reload, "Use the file on disk") is back
+(`FileSync.whenIdle`), since `renameTab` refuses while one is out; a
+`DestinationTabDirtyError` (a tab with unsaved edits opened on the new name
+meanwhile) closes the renamed tab with `Renamed to <name>.`, and any other
+refusal is tried once more after the path is idle, then leaves the tab open on
+the old name with an error toast (`Renamed to <name>. Its tab could not follow
+and still shows the old name.`), never closing it. A `'drafts'` warning on a
+rename toasts `Renamed to <name>. Unsent comment drafts stayed with the old
+name.`; a `'baseline'` warning, and either warning on a trash, shows nothing (the
+diff starts over, or a stale entry is left for a path that is gone).
 
 **What a delete drops.** The tab closes without joining Reopen Closed Tab
 (`closeTab(..., { forget: true })`), and the file leaves recent files, Back and
 Forward (`forgetPath`, so history skips it), reading positions, the diff
 reference, `FileSync`, unread replies and both kinds of comment drafts; the
-server drops its stored drafts and baseline. A move that already happened is
-never reported as a failure: a failed follow-up on the server comes back as
-`warnings`.
+server drops its stored drafts and baseline. The server never reports a move it
+made as a failure: a failed follow-up comes back as `warnings`. A rename whose
+answer is lost or unreadable is reconciled by listing the folder; a trash is not,
+so it can still read as failed when it went through.
 
 **Rename mechanics.** `fs.rename` replaces an existing name silently, so the
 route never uses it except for a spelling alias. It hard-links the source to the
@@ -5513,6 +5529,9 @@ stable. The active tab's top lines up with the sidebar's, with or without a revi
 | `Cmd+Shift+O`                                 | Toggle document outline                                                                                       |
 | `Cmd+.`                                       | Toggle focus mode                                                                                             |
 | `Cmd+O`                                       | Open file                                                                                                     |
+| `F2` _(explorer row)_                         | Rename the file (Editing (beta) on)                                                                           |
+| `Delete` / `Cmd+Backspace` _(explorer row)_   | Move the file to the Trash, after a confirm (Editing (beta) on, where the host can trash)                     |
+| `Shift+F10` / Menu key _(explorer row)_       | Open the row's menu (file or folder), first item focused                                                      |
 | `Cmd+,`                                       | Open settings                                                                                                 |
 | `Cmd+[` / `]`, `Alt+←` / `→`                  | Back / forward through jumps; also the mouse Back and Forward buttons                                         |
 | `Cmd+Shift+[` / `]`                           | Previous / next tab (outside text fields, and from the comment form's field)                                  |
