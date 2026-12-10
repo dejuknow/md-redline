@@ -7859,33 +7859,38 @@ export default function App() {
             )}
           </>
 
-          {/* Toast notification (Feature 8) */}
-          <Toast
-            toastId={toast.id}
-            message={toast.message}
-            visible={toast.visible}
-            onDismiss={dismissToast}
-            action={toast.action}
-            kind={toast.kind}
-          />
-
-          <DraftSaveNotice saveError={draftStore.saveError} />
-          <SaveFailedNotice
-            failures={saveFailures}
-            stacked={draftStore.saveError}
-            onRetry={() => {
-              flushEditorSave();
-              for (const f of saveFailures) fileSync.retry(f.path);
-            }}
-          />
-
-          {/* Update-available notice: persistent sibling of the toast */}
-          <UpdateNotice
-            latest={updateLatest}
-            reloadReady={reloadReady}
-            onDismiss={dismissUpdateNotice}
-            showToast={showToast}
-          />
+          {/* The corner stack, from the bottom up: notices that stay until
+              their cause clears, then the toast. Whatever shows sits at the
+              bottom, and a toast coming and going never moves a notice. */}
+          <div
+            data-corner-notices
+            className="fixed bottom-[calc(3rem+var(--review-dock-offset,0px))] right-4 z-50 flex flex-col-reverse items-end gap-2 pointer-events-none [&>*]:pointer-events-auto"
+          >
+            <SaveFailedNotice
+              failures={saveFailures}
+              onRetry={() => {
+                flushEditorSave();
+                for (const f of saveFailures) fileSync.retry(f.path);
+              }}
+            />
+            <DraftSaveNotice saveError={draftStore.saveError} />
+            {/* Update-available notice: persistent sibling of the toast */}
+            <UpdateNotice
+              latest={updateLatest}
+              reloadReady={reloadReady}
+              onDismiss={dismissUpdateNotice}
+              showToast={showToast}
+            />
+            {/* Toast notification (Feature 8) */}
+            <Toast
+              toastId={toast.id}
+              message={toast.message}
+              visible={toast.visible}
+              onDismiss={dismissToast}
+              action={toast.action}
+              kind={toast.kind}
+            />
+          </div>
 
           {/* Comments drawer: the comment surface wherever the rail can't show */}
           <CommentsDrawer

@@ -24,12 +24,7 @@ interface Props {
 export function UpdateNotice({ latest, reloadReady, onDismiss, showToast }: Props) {
   if (reloadReady) {
     return (
-      <div
-        role="status"
-        aria-live="polite"
-        data-reload-notice
-        className="fixed bottom-[calc(6rem+var(--review-dock-offset,0px))] right-4 z-50"
-      >
+      <div role="status" aria-live="polite" data-reload-notice>
         <div
           className="flex items-center gap-3 px-4 py-2.5 rounded-lg shadow-lg text-sm font-medium"
           style={{ background: TOAST_BG, color: TOAST_FG }}
@@ -58,12 +53,7 @@ export function UpdateNotice({ latest, reloadReady, onDismiss, showToast }: Prop
   };
 
   return (
-    <div
-      role="status"
-      aria-live="polite"
-      data-update-notice
-      className="fixed bottom-[calc(6rem+var(--review-dock-offset,0px))] right-4 z-50"
-    >
+    <div role="status" aria-live="polite" data-update-notice>
       <div
         className="flex items-center gap-3 px-4 py-2.5 rounded-lg shadow-lg text-sm font-medium"
         style={{ background: TOAST_BG, color: TOAST_FG }}

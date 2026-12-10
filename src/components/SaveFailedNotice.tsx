@@ -17,12 +17,9 @@ const baseName = (path: string) => path.split(/[\\/]/).pop() || path;
  */
 export function SaveFailedNotice({
   failures,
-  stacked,
   onRetry,
 }: {
   failures: SaveFailure[];
-  /** The draft notice is up too: sit above it. */
-  stacked: boolean;
   onRetry: () => void;
 }) {
   if (failures.length === 0) return null;
@@ -34,16 +31,7 @@ export function SaveFailedNotice({
     ? `${one.message.replace(/\.$/, '')}. Your edits are kept here.`
     : 'Your edits are kept here.';
   return (
-    <div
-      role="status"
-      aria-live="polite"
-      data-save-failed-notice
-      className={`fixed ${
-        stacked
-          ? 'bottom-[calc(12.5rem+var(--review-dock-offset,0px))]'
-          : 'bottom-[calc(9rem+var(--review-dock-offset,0px))]'
-      } right-4 z-50 max-w-sm`}
-    >
+    <div role="status" aria-live="polite" data-save-failed-notice className="max-w-sm">
       <div
         className="flex items-start gap-2 px-4 py-2.5 rounded-lg shadow-lg text-sm"
         style={{ background: TOAST_BG, color: TOAST_FG }}
