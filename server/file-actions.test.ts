@@ -484,74 +484,86 @@ describe('POST /api/files/rename', () => {
     },
   );
 
-  it('never removes a destination that a save replaced during the copy fallback', async () => {
-    const src = join(root, 'a.md');
-    const dst = join(root, 'b.md');
-    await writeFile(src, 'A bytes');
-    // The moment the copy creates b.md, an outside save replaces it (and the
-    // source changes too, so the byte check fails and the rollback runs).
-    // Sync calls, so the swap lands between two of the route's awaits.
-    let stop = false;
-    let swapped = false;
-    const watch = () => {
-      if (stop) return;
-      if (existsSync(dst)) {
-        const tmp = join(outside, 'outside-save');
-        writeFileSync(tmp, 'saved by someone else');
-        renameSync(tmp, dst);
-        const tmpSrc = join(outside, 'outside-src');
-        writeFileSync(tmpSrc, 'new source');
-        renameSync(tmpSrc, src);
-        swapped = true;
-        return;
-      }
-      setImmediate(watch);
-    };
-    const { app } = makeApp({
-      linkImpl: async () => {
+  // Not on Windows: there an outside save cannot replace b.md while the copy
+  // still holds it open (the rename is refused with EPERM), so the race these
+  // two tests stage cannot happen.
+  it.skipIf(process.platform === 'win32')(
+    'never removes a destination that a save replaced during the copy fallback',
+    async () => {
+      const src = join(root, 'a.md');
+      const dst = join(root, 'b.md');
+      await writeFile(src, 'A bytes');
+      // The moment the copy creates b.md, an outside save replaces it (and the
+      // source changes too, so the byte check fails and the rollback runs).
+      // Sync calls, so the swap lands between two of the route's awaits.
+      let stop = false;
+      let swapped = false;
+      const watch = () => {
+        if (stop) return;
+        if (existsSync(dst)) {
+          const tmp = join(outside, 'outside-save');
+          writeFileSync(tmp, 'saved by someone else');
+          renameSync(tmp, dst);
+          const tmpSrc = join(outside, 'outside-src');
+          writeFileSync(tmpSrc, 'new source');
+          renameSync(tmpSrc, src);
+          swapped = true;
+          return;
+        }
         setImmediate(watch);
-        throw errnoError('EPERM');
-      },
-    });
-    const res = await post(app, '/api/files/rename', { path: src, name: 'b' });
-    stop = true;
-    expect(swapped).toBe(true);
-    expect(res.status).toBe(409);
-    expect(res.body.code).toBe('CHANGED');
-    expect(await readFile(dst, 'utf8')).toBe('saved by someone else');
-    expect(await readFile(src, 'utf8')).toBe('new source');
-  });
+      };
+      const { app } = makeApp({
+        linkImpl: async () => {
+          setImmediate(watch);
+          throw errnoError('EPERM');
+        },
+      });
+      const res = await post(app, '/api/files/rename', { path: src, name: 'b' });
+      stop = true;
+      expect(swapped).toBe(true);
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('CHANGED');
+      expect(await readFile(dst, 'utf8')).toBe('saved by someone else');
+      expect(await readFile(src, 'utf8')).toBe('new source');
+    },
+  );
 
-  it('never unlinks the source when the copy fallback lost the new name', async () => {
-    const src = join(root, 'a.md');
-    const dst = join(root, 'b.md');
-    await writeFile(src, 'A bytes');
-    // Only the destination is replaced: the bytes still match, but b.md is no
-    // longer the copy, so the source must stay.
-    let stop = false;
-    const watch = () => {
-      if (stop) return;
-      if (existsSync(dst)) {
-        const tmp = join(outside, 'outside-save');
-        writeFileSync(tmp, 'saved by someone else');
-        renameSync(tmp, dst);
-        return;
-      }
-      setImmediate(watch);
-    };
-    const { app } = makeApp({
-      linkImpl: async () => {
+  // Not on Windows: there an outside save cannot replace b.md while the copy
+  // still holds it open (the rename is refused with EPERM), so the race these
+  // two tests stage cannot happen.
+  it.skipIf(process.platform === 'win32')(
+    'never unlinks the source when the copy fallback lost the new name',
+    async () => {
+      const src = join(root, 'a.md');
+      const dst = join(root, 'b.md');
+      await writeFile(src, 'A bytes');
+      // Only the destination is replaced: the bytes still match, but b.md is no
+      // longer the copy, so the source must stay.
+      let stop = false;
+      const watch = () => {
+        if (stop) return;
+        if (existsSync(dst)) {
+          const tmp = join(outside, 'outside-save');
+          writeFileSync(tmp, 'saved by someone else');
+          renameSync(tmp, dst);
+          return;
+        }
         setImmediate(watch);
-        throw errnoError('EPERM');
-      },
-    });
-    const res = await post(app, '/api/files/rename', { path: src, name: 'b' });
-    stop = true;
-    expect(res.status).toBe(409);
-    expect(res.body.code).toBe('CHANGED');
-    expect(await readFile(dst, 'utf8')).toBe('saved by someone else');
-    expect(await readFile(src, 'utf8')).toBe('A bytes');
-  });
+      };
+      const { app } = makeApp({
+        linkImpl: async () => {
+          setImmediate(watch);
+          throw errnoError('EPERM');
+        },
+      });
+      const res = await post(app, '/api/files/rename', { path: src, name: 'b' });
+      stop = true;
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('CHANGED');
+      expect(await readFile(dst, 'utf8')).toBe('saved by someone else');
+      expect(await readFile(src, 'utf8')).toBe('A bytes');
+    },
+  );
 
   it('answers success with a warning when the drafts cannot follow', async () => {
     const src = join(root, 'a.md');
