@@ -1080,4 +1080,161 @@ describe('FileExplorer: file actions', () => {
     );
     expect(hasClass(screen.getByTitle('/docs/a.md'), 'explorer-row-flash')).toBe(false);
   });
+
+  it('drops a rename request when the listing that lands lacks the file', async () => {
+    const { rerender, fileActions } = setup({
+      renameRequest: { path: '/elsewhere/q.md', nonce: 1 },
+    });
+    await screen.findByText('a.md');
+    expect(screen.queryByLabelText('File name')).toBeNull();
+    // Browsing to that folder later does not resurrect the request.
+    (globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue({
+      ok: true,
+      text: () =>
+        Promise.resolve(
+          JSON.stringify(
+            browseResult({
+              dir: '/elsewhere',
+              files: [{ name: 'q.md', path: '/elsewhere/q.md' }],
+            }),
+          ),
+        ),
+    });
+    rerender(
+      <FileExplorer
+        initialDir="/docs"
+        activeFilePath={null}
+        onOpenFile={vi.fn()}
+        onClose={vi.fn()}
+        fileActions={fileActions}
+        renameRequest={{ path: '/elsewhere/q.md', nonce: 1 }}
+        listingNonce={1}
+      />,
+    );
+    await screen.findByText('q.md');
+    expect(screen.queryByLabelText('File name')).toBeNull();
+  });
+
+  it('serves a rename request when the file is already listed', async () => {
+    const { rerender, fileActions } = setup();
+    await screen.findByText('a.md');
+    rerender(
+      <FileExplorer
+        initialDir="/docs"
+        activeFilePath={null}
+        onOpenFile={vi.fn()}
+        onClose={vi.fn()}
+        fileActions={fileActions}
+        renameRequest={{ path: '/docs/b.md', nonce: 1 }}
+      />,
+    );
+    expect(((await screen.findByLabelText('File name')) as HTMLInputElement).value).toBe('b.md');
+  });
+
+  it('drops a flash request when the listing that lands lacks the file', async () => {
+    setup({ flashRequest: { path: '/docs/nope.md', nonce: 1 } });
+    await screen.findByText('a.md');
+    expect(document.querySelector('.explorer-row-flash')).toBeNull();
+  });
+
+  it('returns focus to the New file button when a create is cancelled', async () => {
+    setup();
+    await screen.findByText('a.md');
+    fireEvent.click(screen.getByLabelText('New file'));
+    fireEvent.keyDown(await screen.findByLabelText('File name'), { key: 'Escape' });
+    expect(document.activeElement).toBe(screen.getByLabelText('New file'));
+  });
+
+  it('cancels a create with an empty name and returns focus', async () => {
+    const { fileActions } = setup();
+    await screen.findByText('a.md');
+    fireEvent.click(screen.getByLabelText('New file'));
+    const input = await screen.findByLabelText('File name');
+    fireEvent.change(input, { target: { value: '  ' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(fileActions.create).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(screen.getByLabelText('New file'));
+  });
+
+  it('keeps the typed text and selection when the listing refreshes mid-typing', async () => {
+    const { rerender, fileActions } = setup({ listingNonce: 0 });
+    await screen.findByText('a.md');
+    fireEvent.click(screen.getByLabelText('New file'));
+    const input = (await screen.findByLabelText('File name')) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: 'draft' } });
+    input.setSelectionRange(5, 5);
+    rerender(
+      <FileExplorer
+        initialDir="/docs"
+        activeFilePath={null}
+        onOpenFile={vi.fn()}
+        onClose={vi.fn()}
+        fileActions={fileActions}
+        listingNonce={1}
+      />,
+    );
+    await waitFor(() => expect(globalThis.fetch).toHaveBeenCalledTimes(2));
+    await flushMicrotasks();
+    const after = screen.getByLabelText('File name') as HTMLInputElement;
+    expect(after.value).toBe('draft');
+    expect(after.selectionStart).toBe(5);
+    expect(after.selectionEnd).toBe(5);
+  });
+
+  it('sends one request for Enter followed by blur', async () => {
+    const { fileActions } = setup();
+    await screen.findByText('a.md');
+    fireEvent.click(screen.getByLabelText('New file'));
+    const input = await screen.findByLabelText('File name');
+    fireEvent.keyDown(input, { key: 'Enter' });
+    fireEvent.blur(input);
+    await flushMicrotasks();
+    expect(fileActions.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not let Escape bubble out of the field', async () => {
+    setup();
+    await screen.findByText('a.md');
+    fireEvent.click(screen.getByLabelText('New file'));
+    const seen = vi.fn();
+    document.addEventListener('keydown', seen);
+    fireEvent.keyDown(await screen.findByLabelText('File name'), { key: 'Escape' });
+    document.removeEventListener('keydown', seen);
+    expect(seen).not.toHaveBeenCalled();
+  });
+
+  it('ignores F2 and Delete on folder rows and while a field is open', async () => {
+    vi.stubGlobal(
+      'fetch',
+      mockFetchResolving(browseResult({ directories: [{ name: 'sub', path: '/docs/sub' }] })),
+    );
+    const { fileActions } = setup();
+    const folder = (await screen.findByText('sub')).closest('button')!;
+    fireEvent.keyDown(folder, { key: 'F2' });
+    fireEvent.keyDown(folder, { key: 'Delete' });
+    expect(screen.queryByLabelText('File name')).toBeNull();
+    expect(fileActions.trash).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByLabelText('New file'));
+    await screen.findByLabelText('File name');
+    const row = screen.getByText('a.md').closest('button')!;
+    fireEvent.keyDown(row, { key: 'F2' });
+    fireEvent.keyDown(row, { key: 'Delete' });
+    expect(screen.getAllByLabelText('File name')).toHaveLength(1);
+    expect(fileActions.trash).not.toHaveBeenCalled();
+  });
+
+  it('shows a network error and keeps the field', async () => {
+    const fa = actions({
+      create: vi
+        .fn()
+        .mockResolvedValue({ ok: false, network: true, error: 'Could not reach md-redline.' }),
+    });
+    setup({ fileActions: fa as never });
+    await screen.findByText('a.md');
+    fireEvent.click(screen.getByLabelText('New file'));
+    fireEvent.keyDown(await screen.findByLabelText('File name'), { key: 'Enter' });
+    expect((await screen.findByRole('alert')).textContent).toBe('Could not reach md-redline.');
+    expect(screen.getByLabelText('File name')).toBeTruthy();
+  });
 });

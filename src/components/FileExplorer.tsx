@@ -68,7 +68,7 @@ export interface ExplorerFileActions {
   trash?: (path: string) => void;
 }
 
-type NameField = { kind: 'create'; dir: string } | { kind: 'rename'; path: string };
+type NameField = { kind: 'create'; dir: string; name: string } | { kind: 'rename'; path: string };
 
 const FILE_ICON_PATH =
   'M19.5 14.25v-2.625a3.375 3.375 0 00-3.375-3.375h-1.5A1.125 1.125 0 0113.5 7.125v-1.5a3.375 3.375 0 00-3.375-3.375H8.25m2.25 0H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 00-9-9z';
@@ -317,8 +317,12 @@ export function FileExplorer({
   const [dupFlashPath, setDupFlashPath] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const pendingCreateDirRef = useRef<string | null>(null);
-  const pendingRenamePathRef = useRef<string | null>(null);
-  const pendingFlashPathRef = useRef<string | null>(null);
+  // A rename or flash request waits for the first listing that lands after it
+  // (`after` is the one on screen when it arrived), then is served if that
+  // listing has the file and dropped either way.
+  const pendingRenamePathRef = useRef<{ path: string; after: BrowseResult | null } | null>(null);
+  const pendingFlashPathRef = useRef<{ path: string; after: BrowseResult | null } | null>(null);
+  const newFileButtonRef = useRef<HTMLButtonElement | null>(null);
   const pendingFocusPathRef = useRef<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
@@ -493,18 +497,28 @@ export function FileExplorer({
     lastCreateNonceRef.current = createRequest.nonce;
     pendingCreateDirRef.current = createRequest.dir;
     if (dataRef.current?.dir !== createRequest.dir) browse(createRequest.dir);
-    else setField({ kind: 'create', dir: createRequest.dir });
+    else openCreateField(createRequest.dir);
   }, [createRequest, browse]);
   useEffect(() => {
     if (!renameRequest || renameRequest.nonce === lastRenameNonceRef.current) return;
     lastRenameNonceRef.current = renameRequest.nonce;
-    pendingRenamePathRef.current = renameRequest.path;
+    const shown = dataRef.current;
+    if (shown?.files.some((f) => f.path === renameRequest.path)) {
+      setField({ kind: 'rename', path: renameRequest.path });
+    } else {
+      pendingRenamePathRef.current = { path: renameRequest.path, after: shown };
+    }
   }, [renameRequest]);
   useEffect(() => {
     if (!flashRequest || flashRequest.nonce === lastFlashNonceRef.current) return;
     lastFlashNonceRef.current = flashRequest.nonce;
-    pendingFlashPathRef.current = flashRequest.path;
     setDupFlashPath(null);
+    const shown = dataRef.current;
+    if (shown?.files.some((f) => f.path === flashRequest.path)) {
+      setDupFlashPath(flashRequest.path);
+    } else {
+      pendingFlashPathRef.current = { path: flashRequest.path, after: shown };
+    }
   }, [flashRequest]);
   useEffect(() => {
     if (listingNonce === lastListingNonceRef.current) return;
@@ -518,17 +532,19 @@ export function FileExplorer({
     const create = pendingCreateDirRef.current;
     if (create !== null && create === data.dir) {
       pendingCreateDirRef.current = null;
-      setField({ kind: 'create', dir: create });
+      openCreateField(create);
     }
     const rename = pendingRenamePathRef.current;
-    if (rename !== null && data.files.some((f) => f.path === rename)) {
+    if (rename !== null && rename.after !== data) {
       pendingRenamePathRef.current = null;
-      setField({ kind: 'rename', path: rename });
+      if (data.files.some((f) => f.path === rename.path)) {
+        setField({ kind: 'rename', path: rename.path });
+      }
     }
     const flash = pendingFlashPathRef.current;
-    if (flash !== null && data.files.some((f) => f.path === flash)) {
+    if (flash !== null && flash.after !== data) {
       pendingFlashPathRef.current = null;
-      setDupFlashPath(flash);
+      if (data.files.some((f) => f.path === flash.path)) setDupFlashPath(flash.path);
     }
     focusPendingRow();
   }, [data, flashRequest, renameRequest, createRequest]);
@@ -616,8 +632,9 @@ export function FileExplorer({
           />
           {fileActions && (
             <button
+              ref={newFileButtonRef}
               type="button"
-              onClick={() => setField({ kind: 'create', dir: data.dir })}
+              onClick={() => openCreateField(data.dir)}
               className="shrink-0 ml-1 p-1 rounded-md text-content-muted hover:text-content-secondary hover:bg-tint transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
               title="New file"
               aria-label="New file"
@@ -753,9 +770,12 @@ export function FileExplorer({
             <NameFieldRow
               key="new-file"
               mode="create"
-              initial={nextUntitledName(data.files.map((f) => f.name))}
+              initial={field.name}
               onCommit={(name) => commitField(fileActions!.create(field.dir, name))}
-              onCancel={() => setField(null)}
+              onCancel={() => {
+                setField(null);
+                newFileButtonRef.current?.focus();
+              }}
             />
           )}
 
@@ -905,6 +925,12 @@ export function FileExplorer({
     if (!viaKeyboard) return { x: e.clientX, y: e.clientY };
     const rect = e.currentTarget.getBoundingClientRect();
     return { x: rect.left, y: rect.bottom, viaKeyboard: true };
+  }
+
+  /** Opens the new-file field in `dir` (the folder on screen), named once, now. */
+  function openCreateField(dir: string) {
+    const files = dataRef.current?.files ?? [];
+    setField({ kind: 'create', dir, name: nextUntitledName(files.map((f) => f.name)) });
   }
 
   function focusPendingRow() {

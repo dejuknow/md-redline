@@ -1,4 +1,4 @@
-@import 'tailwindcss';
+@import "tailwindcss";
 @plugin "@tailwindcss/typography";
 
 /* ========== Semantic Color Tokens ========== */
@@ -102,15 +102,9 @@ body {
    editor reads from inside a heading or a rule line, whose own font-size
    differs: a blank source line is 1.25 of it, and a heading's padding is
    the rendered margin minus that line. */
-:root {
-  --mdr-prose: 1rem;
-}
-[data-prose-size='small'] {
-  --mdr-prose: 0.875rem;
-}
-[data-prose-size='large'] {
-  --mdr-prose: 1.125rem;
-}
+:root { --mdr-prose: 1rem; }
+[data-prose-size='small'] { --mdr-prose: 0.875rem; }
+[data-prose-size='large'] { --mdr-prose: 1.125rem; }
 .prose {
   font-size: var(--mdr-prose);
 }
@@ -141,8 +135,7 @@ body {
 }
 
 /* ========== Light Theme (default) ========== */
-:root,
-[data-theme='light'] {
+:root, [data-theme="light"] {
   color-scheme: light;
   --theme-frame: #ebebee;
   --theme-bg: #ffffff;
@@ -211,7 +204,7 @@ body {
 }
 
 /* ========== Dark Theme ========== */
-[data-theme='dark'] {
+[data-theme="dark"] {
   color-scheme: dark;
   --theme-frame: #141416;
   --theme-bg: #1f1f22;
@@ -287,7 +280,7 @@ body {
 }
 
 /* ========== Sepia Theme ========== */
-[data-theme='sepia'] {
+[data-theme="sepia"] {
   color-scheme: light;
   --theme-frame: #e8dfd0;
   --theme-bg: #faf6f1;
@@ -353,7 +346,7 @@ body {
 }
 
 /* ========== Nord Theme ========== */
-[data-theme='nord'] {
+[data-theme="nord"] {
   color-scheme: dark;
   --theme-frame: #242933;
   --theme-bg: #2e3440;
@@ -424,7 +417,7 @@ body {
 }
 
 /* ========== Rosé Pine Theme ========== */
-[data-theme='rose-pine'] {
+[data-theme="rose-pine"] {
   color-scheme: dark;
   --theme-frame: #0e0c15;
   --theme-bg: #191724;
@@ -494,7 +487,7 @@ body {
 }
 
 /* ========== Solarized Light Theme ========== */
-[data-theme='solarized'] {
+[data-theme="solarized"] {
   color-scheme: light;
   --theme-frame: #e1dbc5;
   --theme-bg: #fdf6e3;
@@ -560,7 +553,7 @@ body {
 }
 
 /* ========== GitHub Theme ========== */
-[data-theme='github'] {
+[data-theme="github"] {
   color-scheme: light;
   --theme-frame: #e6e9ed;
   --theme-bg: #ffffff;
@@ -626,7 +619,7 @@ body {
 }
 
 /* ========== Catppuccin Mocha Theme ========== */
-[data-theme='catppuccin'] {
+[data-theme="catppuccin"] {
   color-scheme: dark;
   --theme-frame: #11111b;
   --theme-bg: #1e1e2e;
@@ -804,7 +797,7 @@ body {
 /* Inline code stays neutral: the crimson accent is budgeted for review
    actions, and red code chips read as errors (especially in tables full of
    identifiers). */
-.prose :where(code):not(:where([class~='not-prose'], [class~='not-prose'] *)) {
+.prose :where(code):not(:where([class~="not-prose"], [class~="not-prose"] *)) {
   color: var(--theme-text);
   background-color: var(--theme-bg-inset);
   font-variant-ligatures: none;
@@ -813,7 +806,7 @@ body {
 /* Links are content, not review chrome: ink text with a quiet accent
    underline. Crimson is reserved for hover so the accent still answers
    the pointer without flooding link-dense documents. */
-.prose :where(a):not(:where([class~='not-prose'], [class~='not-prose'] *)) {
+.prose :where(a):not(:where([class~="not-prose"], [class~="not-prose"] *)) {
   font-weight: 500;
   text-decoration-color: color-mix(in srgb, var(--theme-accent) 45%, transparent);
   text-underline-offset: 2px;
@@ -821,29 +814,29 @@ body {
     color 0.15s ease,
     text-decoration-color 0.15s ease;
 }
-.prose :where(a:hover):not(:where([class~='not-prose'], [class~='not-prose'] *)) {
+.prose :where(a:hover):not(:where([class~="not-prose"], [class~="not-prose"] *)) {
   color: var(--theme-accent-text);
   text-decoration-color: var(--theme-accent);
 }
 
-.prose :where(th):not(:where([class~='not-prose'], [class~='not-prose'] *)) {
+.prose :where(th):not(:where([class~="not-prose"], [class~="not-prose"] *)) {
   background-color: var(--theme-bg-secondary);
 }
 
-.prose :where(td):not(:where([class~='not-prose'], [class~='not-prose'] *)) {
+.prose :where(td):not(:where([class~="not-prose"], [class~="not-prose"] *)) {
   border-color: var(--theme-border);
 }
 
-.prose :where(hr):not(:where([class~='not-prose'], [class~='not-prose'] *)) {
+.prose :where(hr):not(:where([class~="not-prose"], [class~="not-prose"] *)) {
   border-color: var(--theme-border);
 }
 
-.prose :where(pre):not(:where([class~='not-prose'], [class~='not-prose'] *)) {
+.prose :where(pre):not(:where([class~="not-prose"], [class~="not-prose"] *)) {
   background-color: var(--theme-bg-inset);
   color: var(--theme-code-text, var(--theme-text));
 }
 
-.prose :where(pre code):not(:where([class~='not-prose'], [class~='not-prose'] *)) {
+.prose :where(pre code):not(:where([class~="not-prose"], [class~="not-prose"] *)) {
   padding: 0;
   background-color: transparent;
   color: inherit;
@@ -896,11 +889,11 @@ body {
 }
 
 .doc-html-comment::before {
-  content: '<!--';
+  content: "<!--";
 }
 
 .doc-html-comment::after {
-  content: '-->';
+  content: "-->";
 }
 
 .doc-html-comment--block {
@@ -929,7 +922,7 @@ body {
    them at their natural pixel size instead of stretching to fill the
    container. Raster images and explicitly-sized SVGs already render at
    their intrinsic size. */
-.prose :where(img):not(:where([class~='not-prose'], [class~='not-prose'] *)) {
+.prose :where(img):not(:where([class~="not-prose"], [class~="not-prose"] *)) {
   max-width: 100%;
   height: auto;
 }
@@ -972,7 +965,7 @@ body {
 }
 .prose .table-scroll::before,
 .prose .table-scroll::after {
-  content: '';
+  content: "";
   position: absolute;
   top: 0;
   bottom: 0;
@@ -1033,7 +1026,9 @@ mark.comment-highlight {
    without this the same phrase renders two different colors depending on how
    far the selection ran, and the pending-selection preview flickers between
    them mid-drag. Light themes leave --theme-prose-bold unset and are unchanged. */
-.prose strong :is(mark.comment-highlight, mark.comment-highlight-sent, mark.selection-highlight) {
+.prose
+  strong
+  :is(mark.comment-highlight, mark.comment-highlight-sent, mark.selection-highlight) {
   color: var(--theme-prose-bold, var(--theme-text));
 }
 
@@ -1312,9 +1307,7 @@ mark.search-highlight-active {
      slides under it. That looks exactly like the mouse-only bug this replaced,
      which is what makes it worth stating rather than inheriting. */
   touch-action: none;
-  transition:
-    background-color 0.15s ease,
-    transform 0.1s ease;
+  transition: background-color 0.15s ease, transform 0.1s ease;
 }
 
 /* The hit target, which is not the 4px bar you can see. At -8px per side that
@@ -1434,10 +1427,7 @@ body {
   top: 6px;
   right: 6px;
   opacity: 0;
-  transition:
-    opacity 120ms,
-    background-color 120ms,
-    color 120ms;
+  transition: opacity 120ms, background-color 120ms, color 120ms;
   background: var(--theme-bg-secondary, rgba(255, 255, 255, 0.85));
   border: 1px solid var(--theme-border, #e3e3e3);
   border-radius: 4px;
@@ -1453,9 +1443,7 @@ body {
 }
 
 /* Edit mode only: opens the diagram's source, beside the expand button. */
-.mermaid-block-edit {
-  right: 40px;
-}
+.mermaid-block-edit { right: 40px; }
 
 .mermaid-block-expand svg,
 .mermaid-block-edit svg {
@@ -1464,16 +1452,12 @@ body {
 }
 
 .mermaid-block:hover :is(.mermaid-block-expand, .mermaid-block-edit),
-.mermaid-block:has(:focus-visible) :is(.mermaid-block-expand, .mermaid-block-edit) {
-  opacity: 1;
-}
+.mermaid-block:has(:focus-visible) :is(.mermaid-block-expand, .mermaid-block-edit) { opacity: 1; }
 
 /* No hover on a touch screen, so the buttons stay in sight there. */
 @media (hover: none) {
   .mermaid-block-expand,
-  .mermaid-block-edit {
-    opacity: 1;
-  }
+  .mermaid-block-edit { opacity: 1; }
 }
 
 .mermaid-block-expand:hover,
@@ -1520,15 +1504,10 @@ body {
     animation: overlay-pop 140ms ease-out;
   }
   @keyframes overlay-fade {
-    from {
-      opacity: 0;
-    }
+    from { opacity: 0; }
   }
   @keyframes overlay-pop {
-    from {
-      opacity: 0;
-      transform: scale(0.98);
-    }
+    from { opacity: 0; transform: scale(0.98); }
   }
   .selection-pill-enter {
     animation: pill-rise 140ms ease-out;
@@ -1793,17 +1772,9 @@ body {
 
 /* Flash animation when scrolling to a comment marker */
 @keyframes raw-marker-flash {
-  0% {
-    background-color: var(--theme-comment-bg-hover);
-  }
-  30% {
-    background-color: var(--theme-warning-bg);
-    outline: 2px solid var(--theme-warning);
-  }
-  100% {
-    background-color: var(--theme-comment-bg);
-    outline: none;
-  }
+  0% { background-color: var(--theme-comment-bg-hover); }
+  30% { background-color: var(--theme-warning-bg); outline: 2px solid var(--theme-warning); }
+  100% { background-color: var(--theme-comment-bg); outline: none; }
 }
 
 .raw-comment-marker-flash {
@@ -1813,12 +1784,8 @@ body {
 /* A duplicated file's row in the explorer: a tint that fades. Reduced motion
    gets the same tint with no fade. */
 @keyframes explorer-row-flash {
-  from {
-    background-color: var(--theme-tint);
-  }
-  to {
-    background-color: transparent;
-  }
+  from { background-color: var(--theme-tint); }
+  to { background-color: transparent; }
 }
 
 .explorer-row-flash {
@@ -1868,11 +1835,7 @@ body {
 /* CodeMirror wraps with break-spaces and overflow-wrap: anywhere, which keeps
    a trailing space on the line and wraps a word earlier than the rendered
    prose. Match the prose so the same words land on the same lines. */
-.mdr-live-editor .cm-content.cm-lineWrapping {
-  white-space: pre-wrap;
-  overflow-wrap: normal;
-  word-break: normal;
-}
+.mdr-live-editor .cm-content.cm-lineWrapping { white-space: pre-wrap; overflow-wrap: normal; word-break: normal; }
 .mdr-live-editor .cm-content {
   padding: 0;
   caret-color: var(--theme-accent);
@@ -1905,30 +1868,9 @@ body {
    and h3 take text-xl's and text-lg's ratios for the same reason: at 110%
    page zoom in Chrome, 1.75rem rounds to a layout unit more than the ratio
    does, and the lines below drift until one lands a pixel lower. */
-.mdr-live-editor .cm-md-h1 {
-  font-size: 1.5rem;
-  font-weight: 700;
-  line-height: calc(2 / 1.5);
-  padding-top: 0;
-  padding-bottom: 0;
-  letter-spacing: -0.025em;
-}
-.mdr-live-editor .cm-md-h2 {
-  font-size: 1.25rem;
-  font-weight: 600;
-  line-height: calc(1.75 / 1.25);
-  padding-top: calc(var(--mdr-space-h2-top) - var(--mdr-space-text));
-  padding-bottom: 0;
-  letter-spacing: -0.025em;
-}
-.mdr-live-editor .cm-md-h3 {
-  font-size: 1.125rem;
-  font-weight: 500;
-  line-height: calc(1.75 / 1.125);
-  padding-top: calc(var(--mdr-space-h3-top) - var(--mdr-space-text));
-  padding-bottom: 0;
-  letter-spacing: -0.025em;
-}
+.mdr-live-editor .cm-md-h1 { font-size: 1.5rem; font-weight: 700; line-height: calc(2 / 1.5); padding-top: 0; padding-bottom: 0; letter-spacing: -0.025em; }
+.mdr-live-editor .cm-md-h2 { font-size: 1.25rem; font-weight: 600; line-height: calc(1.75 / 1.25); padding-top: calc(var(--mdr-space-h2-top) - var(--mdr-space-text)); padding-bottom: 0; letter-spacing: -0.025em; }
+.mdr-live-editor .cm-md-h3 { font-size: 1.125rem; font-weight: 500; line-height: calc(1.75 / 1.125); padding-top: calc(var(--mdr-space-h3-top) - var(--mdr-space-text)); padding-bottom: 0; letter-spacing: -0.025em; }
 /* line-height as a length, not the scroller's unitless 1.625, on purpose:
    the margin mark inherits it. A unitless value would re-resolve against the
    mark's smaller font and float the hashes above the text (h1 to h3 already
@@ -1936,30 +1878,14 @@ body {
 .mdr-live-editor .cm-md-h4,
 .mdr-live-editor .cm-md-h5,
 /* Rendered headings are all tracking-tight (prose-headings:tracking-tight). */
-.mdr-live-editor .cm-md-h6 {
-  font-weight: 600;
-  padding-top: 0.25em;
-  line-height: 1.625em;
-  letter-spacing: -0.025em;
-}
+.mdr-live-editor .cm-md-h6 { font-weight: 600; padding-top: 0.25em; line-height: 1.625em; letter-spacing: -0.025em; }
 /* The rendered h4 has the typography plugin's 1.5 line height. */
-.mdr-live-editor .cm-md-h4 {
-  line-height: 1.5em;
-}
+.mdr-live-editor .cm-md-h4 { line-height: 1.5em; }
 /* Revealed syntax on the active line is drawn quiet. */
-.mdr-live-editor .cm-activeLine {
-  background: transparent;
-}
-.mdr-live-editor .cm-md-strong {
-  font-weight: var(--theme-prose-bold-weight, 600);
-  color: var(--tw-prose-bold);
-}
-.mdr-live-editor .cm-md-em {
-  font-style: italic;
-}
-.mdr-live-editor .cm-md-strike {
-  text-decoration: line-through;
-}
+.mdr-live-editor .cm-activeLine { background: transparent; }
+.mdr-live-editor .cm-md-strong { font-weight: var(--theme-prose-bold-weight, 600); color: var(--tw-prose-bold); }
+.mdr-live-editor .cm-md-em { font-style: italic; }
+.mdr-live-editor .cm-md-strike { text-decoration: line-through; }
 .mdr-live-editor .cm-md-inline-code {
   font-family: var(--font-mono);
   font-weight: 400;
@@ -1981,12 +1907,8 @@ body {
    before it is often not in the DOM at all. */
 /* The rendered blockquote carries 1.6em margins; the blank source line on
    either side covers 1.25em, so the quote's first and last lines add the rest. */
-.mdr-live-editor .cm-md-quote-first {
-  padding-top: 0.35em;
-}
-.mdr-live-editor .cm-md-quote-last {
-  padding-bottom: 0.35em;
-}
+.mdr-live-editor .cm-md-quote-first { padding-top: 0.35em; }
+.mdr-live-editor .cm-md-quote-last { padding-bottom: 0.35em; }
 .mdr-live-editor .cm-md-quote::before {
   content: '';
   position: absolute;
@@ -1996,21 +1918,13 @@ body {
   width: 0.25rem;
   background: var(--tw-prose-quote-borders);
 }
-.mdr-live-editor .cm-md-quote-first::before {
-  top: 0.35em;
-}
-.mdr-live-editor .cm-md-quote-last::before {
-  bottom: 0.35em;
-}
+.mdr-live-editor .cm-md-quote-first::before { top: 0.35em; }
+.mdr-live-editor .cm-md-quote-last::before { bottom: 0.35em; }
 /* The typography plugin wraps a quote in curly quotes. They sit on the text
    spans richMarkdown.ts marks, not the lines, so the glyph kerns with the
    text like the rendered p::before does. */
-.mdr-live-editor .cm-md-quote-open::before {
-  content: open-quote;
-}
-.mdr-live-editor .cm-md-quote-close::after {
-  content: close-quote;
-}
+.mdr-live-editor .cm-md-quote-open::before { content: open-quote; }
+.mdr-live-editor .cm-md-quote-close::after { content: close-quote; }
 /* The rendered blockquote's border spans its paragraph's line boxes only
    (the paragraph margins collapse through the blockquote), so the rule is a
    pseudo-element inset by the first and last lines' padding rather than a
@@ -2025,10 +1939,7 @@ body {
   color: var(--tw-prose-quotes);
 }
 /* Wrapped list items hang under their text, not under the bullet. */
-.mdr-live-editor .cm-md-li {
-  padding: 0.5em 0 0 2em;
-  text-indent: -2em;
-}
+.mdr-live-editor .cm-md-li { padding: 0.5em 0 0 2em; text-indent: -2em; }
 .mdr-live-editor .cm-md-bullet {
   display: inline-block;
   width: 2em;
@@ -2042,9 +1953,7 @@ body {
    margin. They are the document's own text (editable, and the caret walks
    into them), only drawn out of the line's flow. Lines are positioned so the
    margin marks can hang off them. */
-.mdr-live-editor .cm-line {
-  position: relative;
-}
+.mdr-live-editor .cm-line { position: relative; }
 /* The dash is smaller than the text, so the gutter is sized in its own em:
    2.5em at 0.8em is the line's 2em. */
 .mdr-live-editor .cm-md-bullet-source {
@@ -2056,10 +1965,7 @@ body {
   color: var(--theme-text-secondary, var(--theme-text-muted));
   transition: color 120ms;
 }
-.mdr-live-editor .cm-md-bullet.cm-md-bullet-source::before {
-  content: none;
-  display: none;
-}
+.mdr-live-editor .cm-md-bullet.cm-md-bullet-source::before { content: none; display: none; }
 .mdr-live-editor .cm-md-mark-margin {
   position: absolute;
   font-family: var(--font-mono);
@@ -2070,30 +1976,18 @@ body {
   white-space: nowrap;
   transition: color 120ms;
 }
-.mdr-live-editor .cm-md-h1 .cm-md-mark-margin {
-  line-height: 2rem;
-}
+.mdr-live-editor .cm-md-h1 .cm-md-mark-margin { line-height: 2rem; }
 .mdr-live-editor .cm-md-mark-margin:hover,
-.mdr-live-editor .cm-md-bullet-source:hover {
-  color: var(--theme-accent);
-}
+.mdr-live-editor .cm-md-bullet-source:hover { color: var(--theme-accent); }
 /* The hashes must fit inside the sheet's own padding (3rem): the sheet clips
    to its rounded corners and, flush against a panel, so does the scroller.
    Five hashes fit at full size; six are set tighter. The run stays on one
    line at the line's own line-height, which is what keeps it on the text's
    baseline: a different line-height or a wrapped box floats it. */
-.mdr-live-editor .cm-md-mark-heading {
-  right: calc(100% + 0.5em);
-}
-.mdr-live-editor .cm-md-mark-n5 {
-  letter-spacing: -0.05em;
-}
-.mdr-live-editor .cm-md-mark-n6 {
-  letter-spacing: -0.14em;
-}
-.mdr-live-editor .cm-md-mark-quote {
-  left: 0.45em;
-}
+.mdr-live-editor .cm-md-mark-heading { right: calc(100% + 0.5em); }
+.mdr-live-editor .cm-md-mark-n5 { letter-spacing: -0.05em; }
+.mdr-live-editor .cm-md-mark-n6 { letter-spacing: -0.14em; }
+.mdr-live-editor .cm-md-mark-quote { left: 0.45em; }
 /* A real list marker rather than a drawn circle, and an outside one, as the
    rendered li's: the browser then places and paints it the same way, with
    the same rounding at every page zoom. The rendered marker hangs off the
@@ -2114,31 +2008,18 @@ body {
   /* A disabled input swallows mouse events; the wrapper toggles on click. */
   pointer-events: none;
 }
-.mdr-live-editor .cm-md-checkbox-wrap {
-  cursor: pointer;
-}
-.mdr-live-editor .cm-md-indent {
-  display: inline-block;
-  text-indent: 0;
-}
+.mdr-live-editor .cm-md-checkbox-wrap { cursor: pointer; }
+.mdr-live-editor .cm-md-indent { display: inline-block; text-indent: 0; }
 /* The rendered rule carries 3em margins; the blank source lines on each side
    cover 1.25em, and the rule's own line pads the rest. */
 .mdr-live-editor .cm-md-hr {
   border-top: 1px solid var(--tw-prose-hr);
   padding: 0;
 }
-.mdr-live-editor .cm-line:has(> .cm-md-hr) {
-  padding: calc(1.75 * var(--mdr-prose)) 0;
-  line-height: 0;
-  font-size: 0;
-}
+.mdr-live-editor .cm-line:has(> .cm-md-hr) { padding: calc(1.75 * var(--mdr-prose)) 0; line-height: 0; font-size: 0; }
 /* Right after an h2, h3 or h4 the rendered rule takes no top margin. */
-.mdr-live-editor .cm-line.cm-md-hr-flush:has(> .cm-md-hr) {
-  padding-top: 0;
-}
-.mdr-live-editor .cm-line:has(> .cm-md-hr) .cm-md-hr {
-  font-size: 1rem;
-}
+.mdr-live-editor .cm-line.cm-md-hr-flush:has(> .cm-md-hr) { padding-top: 0; }
+.mdr-live-editor .cm-line:has(> .cm-md-hr) .cm-md-hr { font-size: 1rem; }
 /* Fenced code keeps its source; the lines share one inset slab. */
 .mdr-live-editor .cm-md-code {
   font-family: var(--font-mono);
@@ -2168,34 +2049,16 @@ body {
 }
 /* The code element inside the rendered pre is text-sm; the line above keeps
    the pre's 0.875em strut so the line boxes still match. */
-.mdr-live-editor .cm-md-code-text {
-  font-size: 0.875rem;
-  line-height: 1.25rem;
-}
-.mdr-live-editor .cm-md-fence {
-  color: var(--theme-text-muted);
-}
-.mdr-live-editor .cm-md-fence-open {
-  border-radius: 0.375rem 0.375rem 0 0;
-}
-.mdr-live-editor .cm-md-fence-close {
-  border-radius: 0 0 0.375rem 0.375rem;
-}
+.mdr-live-editor .cm-md-code-text { font-size: 0.875rem; line-height: 1.25rem; }
+.mdr-live-editor .cm-md-fence { color: var(--theme-text-muted); }
+.mdr-live-editor .cm-md-fence-open { border-radius: 0.375rem 0.375rem 0 0; }
+.mdr-live-editor .cm-md-fence-close { border-radius: 0 0 0.375rem 0.375rem; }
 /* Off-cursor, a fence line is only the slab's vertical padding (the rendered
    pre has 0.857em of its 0.875em text), plus a transparent border standing in
    for the pre's 1.714em margin beyond the blank source line's 1.25em. */
-.mdr-live-editor .cm-md-fence-hidden {
-  font-size: 0;
-  line-height: 0;
-  height: var(--mdr-prose);
-  overflow: hidden;
-}
-.mdr-live-editor .cm-md-fence-hidden.cm-md-fence-open {
-  border-top: calc(0.25 * var(--mdr-prose)) solid transparent;
-}
-.mdr-live-editor .cm-md-fence-hidden.cm-md-fence-close {
-  border-bottom: calc(0.25 * var(--mdr-prose)) solid transparent;
-}
+.mdr-live-editor .cm-md-fence-hidden { font-size: 0; line-height: 0; height: var(--mdr-prose); overflow: hidden; }
+.mdr-live-editor .cm-md-fence-hidden.cm-md-fence-open { border-top: calc(0.25 * var(--mdr-prose)) solid transparent; }
+.mdr-live-editor .cm-md-fence-hidden.cm-md-fence-close { border-bottom: calc(0.25 * var(--mdr-prose)) solid transparent; }
 .mdr-live-editor .cm-md-source {
   font-family: var(--font-mono);
   font-size: 0.875em;
@@ -2204,28 +2067,19 @@ body {
 /* Blocks drawn through the app's markdown pipeline (tables, images, mermaid).
    white-space: normal because cm-content is pre-wrap; pipeline HTML carries
    newlines that must collapse. */
-.mdr-live-editor .cm-md-block {
-  cursor: text;
-  padding: 0;
-  white-space: normal;
-}
+.mdr-live-editor .cm-md-block { cursor: text; padding: 0; white-space: normal; }
 /* Widgets carry no vertical padding of their own (a fractional pad puts a
    table on a half pixel): the blank lines on either side are the rendered
    table's and the mermaid panel's margins (--mdr-space-*), collapsed with their
    neighbours' (blankGap in richMarkdown.ts). */
-.mdr-live-editor .cm-md-block-table {
-  padding: 0;
-  position: relative;
-}
+.mdr-live-editor .cm-md-block-table { padding: 0; position: relative; }
 /* The table cell being edited in place: its markdown in a plain field. */
 .mdr-live-editor .cm-md-block-table [data-cell-editing] {
   outline: none;
   box-shadow: inset 0 0 0 2px var(--color-primary-border);
   white-space: pre-wrap;
 }
-.mdr-live-editor .cm-md-block-mermaid {
-  padding: 0;
-}
+.mdr-live-editor .cm-md-block-mermaid { padding: 0; }
 /* The diff overlay while editing (diffOverlay.ts). A changed line keeps its
    place and gets a bar and tint behind it; the tint is a pseudo-element at
    z-index -3 (under CodeMirror's selection layer, like the code slab) so a
@@ -2246,11 +2100,7 @@ body {
   pointer-events: none;
 }
 .mdr-live-editor .cm-diff-modified::after {
-  border-left-color: color-mix(
-    in srgb,
-    var(--color-diff-added-text) 40%,
-    var(--color-diff-removed-text)
-  );
+  border-left-color: color-mix(in srgb, var(--color-diff-added-text) 40%, var(--color-diff-removed-text));
   background: color-mix(in srgb, var(--color-diff-added-bg) 50%, var(--color-diff-removed-bg));
 }
 .mdr-live-editor .cm-diff-removed {
@@ -2258,59 +2108,27 @@ body {
   cursor: default;
   user-select: none;
 }
-.mdr-live-editor .cm-md-block-mermaid.mermaid-block {
-  margin: 0;
-}
-.mdr-live-editor .cm-md-block-mermaid svg {
-  max-width: 100%;
-  height: auto;
-}
+.mdr-live-editor .cm-md-block-mermaid.mermaid-block { margin: 0; }
+.mdr-live-editor .cm-md-block-mermaid svg { max-width: 100%; height: auto; }
 /* A line that is nothing but a hidden comment marker takes no room. */
-.mdr-live-editor .cm-line.cm-md-marker-line {
-  line-height: 0;
-  height: 0;
-  padding: 0;
-  overflow: hidden;
-}
+.mdr-live-editor .cm-line.cm-md-marker-line { line-height: 0; height: 0; padding: 0; overflow: hidden; }
 /* Ordered-list numbers hang in the bullet gutter, right-aligned like the
    rendered counter. */
 /* Laid out as the rendered ::marker is: tabular figures (the UA's marker
    style; with Inter the tabular 1 is a different, wider glyph), then the
    marker's own trailing space, drawn here so it is the prose font's space
    whatever that font is, then the li's 0.375em padding. */
-.mdr-live-editor .cm-md-num {
-  display: inline-block;
-  width: 2em;
-  padding-right: 0.375em;
-  box-sizing: border-box;
-  text-align: right;
-  text-indent: 0;
-  vertical-align: baseline;
-  color: var(--tw-prose-counters);
-  font-variant-numeric: tabular-nums;
-  white-space: pre;
-}
-.mdr-live-editor .cm-md-num::after {
-  content: ' ';
-}
-.mdr-live-editor .cm-md-block > :first-child {
-  margin-top: 0;
-}
-.mdr-live-editor .cm-md-block > :last-child {
-  margin-bottom: 0;
-}
+.mdr-live-editor .cm-md-num { display: inline-block; width: 2em; padding-right: 0.375em; box-sizing: border-box; text-align: right; text-indent: 0; vertical-align: baseline; color: var(--tw-prose-counters); font-variant-numeric: tabular-nums; white-space: pre; }
+.mdr-live-editor .cm-md-num::after { content: ' '; }
+.mdr-live-editor .cm-md-block > :first-child { margin-top: 0; }
+.mdr-live-editor .cm-md-block > :last-child { margin-bottom: 0; }
 /* A table's row grip comes after the table in its block, so the table is
    the last thing drawn there, not the last child. */
-.mdr-live-editor .cm-md-block > :has(+ [data-table-handle]:last-child) {
-  margin-bottom: 0;
-}
+.mdr-live-editor .cm-md-block > :has(+ [data-table-handle]:last-child) { margin-bottom: 0; }
 /* Code tokens inside fences stay plain so the slab reads like the rendered
    pre (issue #40 tracks highlighting there); the classes remain for a theme
    to colour later. */
-.mdr-live-editor .cm-tok-comment {
-  color: var(--theme-text-muted);
-  font-style: italic;
-}
+.mdr-live-editor .cm-tok-comment { color: var(--theme-text-muted); font-style: italic; }
 /* Comment anchors reuse the rendered view's highlight look. */
 .mdr-live-editor .cm-comment-anchor {
   background-color: var(--theme-comment-bg);
@@ -2334,19 +2152,13 @@ body {
 }
 /* The card's "Edit" reads two ways while the document itself is editable;
    the suffix appears only then. */
-.edit-comment-suffix {
-  display: none;
-}
-[data-edit-mode] .edit-comment-suffix {
-  display: inline;
-}
+.edit-comment-suffix { display: none; }
+[data-edit-mode] .edit-comment-suffix { display: inline; }
 /* The line handle: a small grip in the sheet's left padding, at the same x
    on every line, shown for the line under the pointer. It opens the block
    picker for that line. Painted on the sheet's colour, so on a heading it
    covers the start of the hash run only while that line is pointed at. */
-.mdr-live-editor {
-  position: relative;
-}
+.mdr-live-editor { position: relative; }
 .mdr-line-handle {
   position: absolute;
   left: -2.85rem;
@@ -2363,19 +2175,14 @@ body {
   color: var(--theme-text-muted);
   opacity: 0.7;
   cursor: pointer;
-  transition:
-    opacity 120ms,
-    color 120ms,
-    background-color 120ms;
+  transition: opacity 120ms, color 120ms, background-color 120ms;
 }
 .mdr-line-handle:hover {
   opacity: 1;
   color: var(--theme-accent);
   background-color: color-mix(in srgb, var(--theme-accent) 12%, var(--theme-bg));
 }
-.mdr-line-handle[hidden] {
-  display: none;
-}
+.mdr-line-handle[hidden] { display: none; }
 /* While a comment is being composed on a selection in the editor, the
    conversation owns the keyboard: the selection reads in the comment ink,
    not the pen's red, so one surface at a time looks like where typing goes. */
@@ -2384,20 +2191,11 @@ body {
 }
 /* The typography plugin gives every img a 2em margin; CodeMirror's zero-width
    widget buffers are imgs, so they inflated each decorated line. */
-.mdr-live-editor img.cm-widgetBuffer {
-  margin: 0;
-  display: inline;
-  vertical-align: top;
-  height: 0;
-}
+.mdr-live-editor img.cm-widgetBuffer { margin: 0; display: inline; vertical-align: top; height: 0; }
 /* An empty source line between blocks is a paragraph gap, not a full line
    of text. (Blank lines inside a fence or a quote keep their block's own
    line height; richMarkdown.ts only tags the ones between blocks.) */
-.mdr-live-editor .cm-md-blank {
-  --mdr-gap: var(--mdr-space-text);
-  line-height: var(--mdr-gap);
-  height: var(--mdr-gap);
-}
+.mdr-live-editor .cm-md-blank { --mdr-gap: var(--mdr-space-text); line-height: var(--mdr-gap); height: var(--mdr-gap); }
 /* The height repeats the line height because WebKit rounds an empty line's
    box down to a whole pixel: a 10.8px gap came out 10px, and the page drifted
    a little further from the rendered view at every heading. */
@@ -2409,86 +2207,46 @@ body {
    gap, for a blank line next to frontmatter, raw HTML or another blank. */
 /* The typography plugin's `h2 + *`, `h3 + *` and `h4 + *` rule: a heading
    (h3 and smaller) right after one of those takes no top margin. */
-.mdr-live-editor .cm-md-h-flush {
-  padding-top: 0;
-}
+.mdr-live-editor .cm-md-h-flush { padding-top: 0; }
 /* List items keep the plugin's 1.75 line height and 0.5em between items,
    all of it above the item (the rendered items' margins collapse into one
    0.5em): split into two halves, each rounds on its own at page zooms like
    110%, and every item came out a layout unit short. The first item drops
    it, so the list's gap to its neighbours stays one blank line. */
-.mdr-live-editor .cm-md-li {
-  line-height: 1.75;
-}
-.mdr-live-editor .cm-md-li-first {
-  padding-top: 0;
-}
+.mdr-live-editor .cm-md-li { line-height: 1.75; }
+.mdr-live-editor .cm-md-li-first { padding-top: 0; }
 /* A list right after a paragraph line with no blank line between: the gap
    the blank line would have drawn (the rendered paragraph's margin). */
-.mdr-live-editor .cm-md-li-first.cm-md-li-after-text {
-  padding-top: var(--mdr-gap, var(--mdr-space-text));
-}
-.mdr-live-editor .cm-md-li-last {
-  padding-bottom: 0;
-}
+.mdr-live-editor .cm-md-li-first.cm-md-li-after-text { padding-top: var(--mdr-gap, var(--mdr-space-text)); }
+.mdr-live-editor .cm-md-li-last { padding-bottom: 0; }
 /* A nested list carries 0.75em margins inside its parent item: above its
    first item, and above the parent-level item after it. */
 .mdr-live-editor .cm-md-li-nest-in,
-.mdr-live-editor .cm-md-li-after-nest {
-  padding-top: 0.75em;
-}
-.mdr-live-editor .cm-md-li .cm-md-bullet {
-  text-indent: 0;
-}
+.mdr-live-editor .cm-md-li-after-nest { padding-top: 0.75em; }
+.mdr-live-editor .cm-md-li .cm-md-bullet { text-indent: 0; }
 /* A list item's own text on a line after its first (a Shift+Enter break)
    sits under the item's text: the item's 2em plus 2em per nesting level. */
-.mdr-live-editor .cm-md-li-cont {
-  padding-left: 2em;
-  line-height: 1.75;
-}
-.mdr-live-editor .cm-md-li-cont.cm-md-indent-1 {
-  padding-left: 4em;
-}
-.mdr-live-editor .cm-md-li-cont.cm-md-indent-2 {
-  padding-left: 6em;
-}
-.mdr-live-editor .cm-md-li-cont.cm-md-indent-3 {
-  padding-left: 8em;
-}
-.mdr-live-editor .cm-md-li-cont.cm-md-indent-4 {
-  padding-left: 10em;
-}
-.mdr-live-editor .cm-md-li-cont.cm-md-indent-5 {
-  padding-left: 12em;
-}
-.mdr-live-editor .cm-md-li-cont.cm-md-indent-6 {
-  padding-left: 14em;
-}
+.mdr-live-editor .cm-md-li-cont { padding-left: 2em; line-height: 1.75; }
+.mdr-live-editor .cm-md-li-cont.cm-md-indent-1 { padding-left: 4em; }
+.mdr-live-editor .cm-md-li-cont.cm-md-indent-2 { padding-left: 6em; }
+.mdr-live-editor .cm-md-li-cont.cm-md-indent-3 { padding-left: 8em; }
+.mdr-live-editor .cm-md-li-cont.cm-md-indent-4 { padding-left: 10em; }
+.mdr-live-editor .cm-md-li-cont.cm-md-indent-5 { padding-left: 12em; }
+.mdr-live-editor .cm-md-li-cont.cm-md-indent-6 { padding-left: 14em; }
 /* A heading as a list item's text: the list's indent and marker stay in
    prose ems, the line keeps the heading's own line height. */
-.mdr-live-editor
-  .cm-line.cm-md-li:is(.cm-md-h1, .cm-md-h2, .cm-md-h3, .cm-md-h4, .cm-md-h5, .cm-md-h6) {
+.mdr-live-editor .cm-line.cm-md-li:is(.cm-md-h1, .cm-md-h2, .cm-md-h3, .cm-md-h4, .cm-md-h5, .cm-md-h6) {
   padding-left: calc(2 * var(--mdr-prose));
   text-indent: calc(-2 * var(--mdr-prose));
 }
-.mdr-live-editor
-  .cm-md-li:is(.cm-md-h1, .cm-md-h2, .cm-md-h3, .cm-md-h4, .cm-md-h5, .cm-md-h6)
-  .cm-md-bullet {
+.mdr-live-editor .cm-md-li:is(.cm-md-h1, .cm-md-h2, .cm-md-h3, .cm-md-h4, .cm-md-h5, .cm-md-h6) .cm-md-bullet {
   font-size: var(--mdr-prose);
   letter-spacing: normal;
 }
-.mdr-live-editor .cm-line.cm-md-li.cm-md-h1 {
-  line-height: calc(2 / 1.5);
-}
-.mdr-live-editor .cm-line.cm-md-li.cm-md-h2 {
-  line-height: calc(1.75 / 1.25);
-}
-.mdr-live-editor .cm-line.cm-md-li.cm-md-h3 {
-  line-height: calc(1.75 / 1.125);
-}
-.mdr-live-editor .cm-line.cm-md-li.cm-md-h4 {
-  line-height: 1.5em;
-}
+.mdr-live-editor .cm-line.cm-md-li.cm-md-h1 { line-height: calc(2 / 1.5); }
+.mdr-live-editor .cm-line.cm-md-li.cm-md-h2 { line-height: calc(1.75 / 1.25); }
+.mdr-live-editor .cm-line.cm-md-li.cm-md-h3 { line-height: calc(1.75 / 1.125); }
+.mdr-live-editor .cm-line.cm-md-li.cm-md-h4 { line-height: 1.5em; }
 .mdr-live-editor .cm-md-frontmatter {
   font-family: var(--font-mono);
   font-size: 0.8125em;
