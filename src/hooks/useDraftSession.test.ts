@@ -67,6 +67,10 @@ function createFakeStore(initial: StoredDraft[] = []) {
     remove,
     restore: vi.fn(),
     flush: vi.fn(),
+    hold: vi.fn(),
+    settle: vi.fn(async () => {}),
+    release: vi.fn(),
+    forgetFile: vi.fn(),
     saveError: false,
   });
   return {
@@ -575,6 +579,49 @@ describe('useDraftSession', () => {
       expect(h.adoptSelection).toHaveBeenCalledWith(expect.objectContaining({ text: 'in a' }));
       // The hand-back is not the reader asking to go there: no scroll.
       expect(h.revealDraft).not.toHaveBeenCalled();
+    });
+
+    it('resumes a remembered draft under the name its file was renamed to', () => {
+      const selA = makeSelection('in a');
+      const h = setup({ selection: selA });
+      h.type(selA, 'on a');
+      const idA = h.result.current.editingId!;
+      h.rerender({ file: '/b.md', selection: selA });
+      h.rerender({ file: '/b.md', selection: null });
+
+      // The store moved the draft; the session moves what it remembered.
+      h.fake.map.set(idA, { ...h.fake.map.get(idA)!, file: '/c.md' });
+      act(() => h.result.current.renameFile('/a.md', '/c.md'));
+      h.rerender({ file: '/c.md', selection: null });
+      expect(h.result.current.editingId).toBe(idA);
+      expect(h.adoptSelection).toHaveBeenCalledWith(expect.objectContaining({ text: 'in a' }));
+    });
+
+    it('keeps the composer open when the file on screen is renamed', () => {
+      const sel = makeSelection('words');
+      const h = setup({ selection: sel });
+      h.type(sel, 'half a thought');
+      const id = h.result.current.editingId!;
+      const formKey = h.result.current.formKey;
+
+      h.fake.map.set(id, { ...h.fake.map.get(id)!, file: '/c.md' });
+      act(() => h.result.current.renameFile('/a.md', '/c.md'));
+      h.rerender({ file: '/c.md', selection: sel });
+      expect(h.result.current.editingId).toBe(id);
+      expect(h.result.current.formKey).toBe(formKey);
+      expect(h.clearSelection).not.toHaveBeenCalled();
+    });
+
+    it('forgets a remembered draft of a trashed file', () => {
+      const selA = makeSelection('in a');
+      const h = setup({ selection: selA });
+      h.type(selA, 'on a');
+      h.rerender({ file: '/b.md', selection: selA });
+      h.rerender({ file: '/b.md', selection: null });
+      act(() => h.result.current.forgetFile('/a.md'));
+      h.rerender({ file: '/a.md', selection: null });
+      expect(h.result.current.editingId).toBeNull();
+      expect(h.adoptSelection).not.toHaveBeenCalled();
     });
 
     it('does not resume a remembered draft that went stale', () => {

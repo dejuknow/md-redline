@@ -127,5 +127,31 @@ export function useEditMode({
   /** Whether a keystroke in `path` is still waiting to reach its tab. */
   const hasPending = useCallback((path: string) => pending.current?.path === path, []);
 
-  return { handleEditorChange, flush, discardPending, hasPending, saving };
+  /** The file was renamed: its line ending and any typing waiting for its tab follow it. */
+  const movePath = useCallback((from: string, to: string) => {
+    if (from === to) return;
+    const eol = eolRef.current.get(from);
+    eolRef.current.delete(from);
+    if (eol) eolRef.current.set(to, eol);
+    if (pending.current?.path === from) pending.current = { ...pending.current, path: to };
+  }, []);
+
+  /** The file was moved to the Trash: its tab is gone, so nothing is kept for it. */
+  const forgetPath = useCallback(
+    (path: string) => {
+      eolRef.current.delete(path);
+      if (pending.current?.path === path) discardPending();
+    },
+    [discardPending],
+  );
+
+  return {
+    handleEditorChange,
+    flush,
+    discardPending,
+    hasPending,
+    movePath,
+    forgetPath,
+    saving,
+  };
 }

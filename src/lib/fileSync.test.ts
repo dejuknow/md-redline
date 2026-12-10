@@ -13,6 +13,7 @@ const v = (content: string, boot = BOOT): DiskVersion => ({
 });
 
 interface Call {
+  path: string;
   content: string;
   expectedRev: string | null;
   answer(result: PutResult): Promise<void>;
@@ -26,9 +27,10 @@ function setup() {
   const holds: Observation[] = [];
   const failures: string[] = [];
   const sync = new FileSync({
-    put: (_path, content, expectedRev) =>
+    put: (path, content, expectedRev) =>
       new Promise<PutResult>((resolve) => {
         calls.push({
+          path,
           content,
           expectedRev,
           answer: async (result) => {
@@ -897,5 +899,134 @@ describe('leaving the page', () => {
     expect(sync.unsavedPaths()).toContain(Q);
     await calls[1].land();
     expect(sync.unsavedPaths()).not.toContain(Q);
+  });
+});
+
+describe('FileSync fence (rename and trash)', () => {
+  const Q = '/docs/renamed.md';
+
+  it('keeps edits made while held, sends nothing, and sends them once on release', async () => {
+    const { sync, calls } = setup();
+    sync.load(P, v('A'));
+    sync.hold(P);
+    sync.edit(P, 'A1', { user: true, delay: 0 });
+    await tick(1000);
+    expect(calls).toHaveLength(0);
+    expect(sync.isDirty(P)).toBe(true);
+    expect(sync.hasUnsavedUserEdits(P)).toBe(true);
+    expect(sync.textOf(P)).toBe('A1');
+    // Held is not busy: a wait for writes already out does not wait on it.
+    expect(sync.isBusy(P)).toBe(false);
+    await sync.whenIdle(P);
+    sync.release(P);
+    await tick();
+    expect(calls.map((c) => [c.path, c.content])).toEqual([[P, 'A1']]);
+    await calls[0].land();
+    await tick(1000);
+    expect(calls).toHaveLength(1);
+    expect(sync.isDirty(P)).toBe(false);
+  });
+
+  it('stops a debounce already running when the hold starts', async () => {
+    const { sync, calls } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'A1', { user: true, delay: 300 });
+    sync.hold(P);
+    await tick(1000);
+    expect(calls).toHaveLength(0);
+    sync.release(P);
+    await tick();
+    expect(calls.map((c) => c.content)).toEqual(['A1']);
+  });
+
+  it('does not send a follow-up write while held after the write in flight lands', async () => {
+    const { sync, calls } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'A1', { user: true });
+    await tick();
+    expect(calls).toHaveLength(1);
+    sync.hold(P);
+    sync.edit(P, 'A12', { user: true });
+    const landed = await calls[0].land();
+    await tick(1000);
+    expect(calls).toHaveLength(1);
+    sync.release(P);
+    await tick();
+    expect(calls[1]).toMatchObject({ path: P, content: 'A12', expectedRev: landed.rev });
+  });
+
+  it('moves a held record: release under the new path sends once there, on the same base', async () => {
+    const { sync, calls } = setup();
+    const a = v('A');
+    sync.load(P, a);
+    sync.hold(P);
+    sync.edit(P, 'A1', { user: true });
+    sync.rename(P, Q);
+    expect(sync.has(P)).toBe(false);
+    expect(sync.has(Q)).toBe(true);
+    expect(sync.isDirty(Q)).toBe(true);
+    await tick(1000);
+    expect(calls).toHaveLength(0);
+    sync.release(Q);
+    await tick();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ path: Q, content: 'A1', expectedRev: a.rev });
+  });
+
+  it('re-arms a debounce under the new path, so the write is not lost to the old one', async () => {
+    const { sync, calls } = setup();
+    const a = v('A');
+    sync.load(P, a);
+    sync.edit(P, 'A1', { user: true, delay: 300 });
+    sync.rename(P, Q);
+    await tick(1000);
+    expect(calls.map((c) => [c.path, c.content, c.expectedRev])).toEqual([[Q, 'A1', a.rev]]);
+  });
+
+  it('refuses to move a record while a write to the old path is in flight', async () => {
+    const { sync, calls } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'A1', { user: true });
+    await tick();
+    expect(calls).toHaveLength(1);
+    expect(() => sync.rename(P, Q)).toThrow();
+    expect(sync.has(P)).toBe(true);
+    expect(sync.has(Q)).toBe(false);
+    await calls[0].land();
+    expect(() => sync.rename(P, Q)).not.toThrow();
+    expect(sync.has(Q)).toBe(true);
+  });
+
+  it('replaces a record already under the new path', async () => {
+    const { sync, calls } = setup();
+    sync.load(Q, v('old Q'));
+    sync.edit(Q, 'old Q edited', { user: true, delay: 300 });
+    sync.load(P, v('A'));
+    sync.rename(P, Q);
+    expect(sync.textOf(Q)).toBe('A');
+    await tick(1000);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('a release with nothing held or due sends nothing', async () => {
+    const { sync, calls } = setup();
+    sync.load(P, v('A'));
+    sync.hold(P);
+    sync.release(P);
+    sync.release('/docs/never-opened.md');
+    await tick(1000);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('a discarding close drops the hold with the record', async () => {
+    const { sync, calls } = setup();
+    sync.load(P, v('A'));
+    sync.hold(P);
+    sync.edit(P, 'A1', { user: true });
+    sync.close(P, { discard: true });
+    sync.load(P, v('A again'));
+    sync.edit(P, 'A2', { user: true });
+    await tick();
+    expect(calls.map((c) => c.content)).toEqual(['A2']);
   });
 });

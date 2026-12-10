@@ -267,3 +267,43 @@ describe('useCardDrafts', () => {
     expect(view.result.current.api!.editor).toBeNull();
   });
 });
+
+describe('useCardDrafts: a file renamed or trashed', () => {
+  it('a reply draft follows its file to the new name, editor still open', () => {
+    const view = setup({ file: 'a.md', comments: A_COMMENTS });
+    const editor = { mode: 'reply-compose' as const, commentId: 'a1', token: 1 };
+    act(() => view.result.current.api!.setEditor(editor));
+    act(() => view.result.current.api!.writeDraft(reply('a1'), 'half a reply', '', [4, 4]));
+
+    act(() => view.result.current.renameFile('a.md', 'renamed.md'));
+    view.rerender({ file: 'renamed.md', comments: A_COMMENTS });
+    expect(view.result.current.api!.editor).toBe(editor);
+    expect(view.result.current.api!.readDraft(reply('a1'))).toMatchObject({
+      text: 'half a reply',
+      caret: [4, 4],
+    });
+    // Same file, same reader: not a file coming back.
+    expect(view.onEditorBack).not.toHaveBeenCalled();
+
+    view.rerender({ file: 'a.md', comments: A_COMMENTS });
+    expect(view.result.current.api!.readDraft(reply('a1'))).toBeNull();
+  });
+
+  it('a draft in a file in the background follows it too', () => {
+    const view = setup({ file: 'a.md', comments: A_COMMENTS });
+    act(() => view.result.current.api!.writeDraft(reply('a1'), 'kept', '', [4, 4]));
+    view.rerender({ file: 'b.md', comments: B_COMMENTS });
+    act(() => view.result.current.renameFile('a.md', 'renamed.md'));
+    view.rerender({ file: 'renamed.md', comments: A_COMMENTS });
+    expect(view.result.current.api!.readDraft(reply('a1'))?.text).toBe('kept');
+  });
+
+  it('forgets a trashed file’s drafts', () => {
+    const view = setup({ file: 'a.md', comments: A_COMMENTS });
+    act(() => view.result.current.api!.writeDraft(reply('a1'), 'gone', '', [4, 4]));
+    view.rerender({ file: 'b.md', comments: B_COMMENTS });
+    act(() => view.result.current.forgetFile('a.md'));
+    view.rerender({ file: 'a.md', comments: A_COMMENTS });
+    expect(view.result.current.api!.readDraft(reply('a1'))).toBeNull();
+  });
+});

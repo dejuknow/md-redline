@@ -329,6 +329,35 @@ export function useCardDrafts({ file, comments, requestedEditor, onEditorBack }:
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [file, editor]);
 
+  /**
+   * The file was renamed: its drafts and open editor now belong to `to`. The
+   * reader has not left it, so the switch to `to` that follows is not a file
+   * being left and another coming back.
+   */
+  const renameFile = useCallback(
+    (from: string, to: string) => {
+      if (from === to) return;
+      const moved = filesRef.current.get(from);
+      filesRef.current.delete(from);
+      if (moved) filesRef.current.set(to, moved);
+      else filesRef.current.delete(to);
+      if (prevFileRef.current === from) prevFileRef.current = to;
+      if (prevShownRef.current.file === from) {
+        prevShownRef.current = { ...prevShownRef.current, file: to };
+      }
+      bump();
+    },
+    [bump],
+  );
+
+  /** The file was moved to the Trash: its drafts go. */
+  const forgetFile = useCallback(
+    (path: string) => {
+      if (filesRef.current.delete(path)) bump();
+    },
+    [bump],
+  );
+
   const api = useMemo<CardDraftsApi | null>(
     () =>
       file === null
@@ -343,6 +372,8 @@ export function useCardDrafts({ file, comments, requestedEditor, onEditorBack }:
     /** Drafts kept aside in the active file because their card cannot take them. */
     setAside,
     discardSetAside,
+    renameFile,
+    forgetFile,
   };
 }
 

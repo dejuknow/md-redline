@@ -1,4 +1,12 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from 'react';
 import type { CommentDraft, SelectionInfo } from '../types';
 import type { DraftStore } from './useDraftStore';
 import type { SaveState } from './useTabs';
@@ -95,6 +103,14 @@ export interface DraftSession {
    * comment box closes.
    */
   discardAll(): void;
+  /**
+   * The file was renamed (the store moved its drafts already): a draft
+   * remembered for it is now remembered for `to`, and an open composer stays
+   * open, since the reader has not left the file.
+   */
+  renameFile(from: string, to: string): void;
+  /** The file was moved to the Trash: nothing is remembered for it any more. */
+  forgetFile(path: string): void;
 }
 
 export interface DraftSessionParams {
@@ -803,6 +819,18 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
     actions.surfaceChanged(prev, surface);
   }, [surface, actions]);
 
+  const renameFile = useCallback((from: string, to: string) => {
+    if (from === to) return;
+    const remembered = editingByFileRef.current.get(from);
+    editingByFileRef.current.delete(from);
+    if (remembered !== undefined) editingByFileRef.current.set(to, remembered);
+    if (prevSurfaceRef.current === from) prevSurfaceRef.current = to;
+  }, []);
+
+  const forgetFile = useCallback((path: string) => {
+    editingByFileRef.current.delete(path);
+  }, []);
+
   const prevSelectionRef = useRef(p.selection);
   useEffect(() => {
     const prev = prevSelectionRef.current;
@@ -892,5 +920,7 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
     submitComposer: actions.submitComposer,
     discard: actions.discard,
     discardAll: actions.discardAll,
+    renameFile,
+    forgetFile,
   };
 }

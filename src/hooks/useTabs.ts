@@ -4,6 +4,12 @@ import { FileSync, type DiskVersion, type Observation, type PutResult } from '..
 
 export interface TabState {
   filePath: string;
+  /**
+   * Names this open of the tab: new each time a tab opens, kept when a rename
+   * moves it to another path. The live editor is keyed by it, so a rename
+   * does not remount the editor and its undo history survives.
+   */
+  instanceId: number;
   rawMarkdown: string;
   isLoading: boolean;
   error: string | null;
@@ -69,6 +75,13 @@ function batchClosedTabs(order: string[], removed: (path: string) => boolean): C
     if (removed(path)) out.push({ path, index });
   });
   return out;
+}
+
+let lastInstanceId = 0;
+
+/** A fresh TabState.instanceId. */
+function nextInstanceId(): number {
+  return ++lastInstanceId;
 }
 
 interface PendingTabUpdate {
@@ -230,6 +243,7 @@ export function applyPendingTabState(
   const nextData = new Map(prevData);
   nextData.set(path, {
     filePath: path,
+    instanceId: nextInstanceId(),
     rawMarkdown: '',
     isLoading: true,
     error: null,
@@ -261,6 +275,8 @@ export function applyLoadedTabState(
   const nextData = new Map(prevData);
   const loadedTabState: TabState = {
     filePath: loadedPath,
+    // The tab this answer fills keeps its open's id.
+    instanceId: prevData.get(requestedPath)?.instanceId ?? nextInstanceId(),
     rawMarkdown: content,
     isLoading: false,
     error: null,
@@ -657,7 +673,7 @@ export function useTabs(options?: {
   const openTab = useCallback((path: string) => openTabAt(path), [openTabAt]);
 
   const openTabInBackground = useCallback(
-    async (path: string) => {
+    async (path: string, index?: number) => {
       forgetClosedTab(path);
       // If already open, do nothing (don't switch)
       if (findTabKey(tabDataRef.current, path)) return;
@@ -668,6 +684,7 @@ export function useTabs(options?: {
         activeFilePathRef.current,
         path,
         false,
+        index,
       );
       setTabDataState(next.tabData);
       setTabOrderState(next.tabOrder);
@@ -732,15 +749,24 @@ export function useTabs(options?: {
     ],
   );
 
+  /**
+   * `forget`: the file is gone for good (moved to the Trash), so the close
+   * leaves no closed-tab entry and drops any the path already had. `discard`:
+   * its unsent edits are dropped rather than sent.
+   */
   const closeTab = useCallback(
-    (path: string) => {
+    (
+      path: string,
+      { forget = false, discard = false }: { forget?: boolean; discard?: boolean } = {},
+    ) => {
       const tabKey = findTabKey(tabDataRef.current, path) ?? path;
       cancelLoadRequest(tabKey);
-      sync.close(tabKey);
+      sync.close(tabKey, { discard });
       const currentOrder = tabOrderRef.current;
       const idx = currentOrder.indexOf(tabKey);
       const remaining = currentOrder.filter((p) => p !== tabKey);
-      if (idx !== -1) rememberClosedTabs([{ path: tabKey, index: idx }]);
+      if (forget) forgetClosedTab(tabKey);
+      else if (idx !== -1) rememberClosedTabs([{ path: tabKey, index: idx }]);
 
       setTabOrderState(remaining);
       // If closing the active tab, switch to an adjacent one
@@ -757,6 +783,7 @@ export function useTabs(options?: {
     },
     [
       cancelLoadRequest,
+      forgetClosedTab,
       rememberClosedTabs,
       setActiveFilePathState,
       setTabDataState,
@@ -883,6 +910,113 @@ export function useTabs(options?: {
       if (next !== current) setTabOrderState(next);
     },
     [setTabOrderState],
+  );
+
+  /**
+   * The file under `from` was renamed to `to`: its tab moves there in place
+   * (same slot, same instanceId, text and sync record), the active tab
+   * follows, and closed-tab entries for `from` now name `to`. Keys are taken
+   * as given, so a rename that changes only case re-keys too.
+   *
+   * A tab already open under `to` (opened while the rename was out) is closed
+   * first when it has nothing unsaved, leaving no closed-tab entry. When it
+   * has, this throws and changes nothing: two buffers must not merge. It also
+   * throws, changing nothing, while a write to `from` is out (FileSync.rename).
+   *
+   * A tab still loading has nothing to keep: it closes and opens again at
+   * `to`, in the same slot.
+   */
+  const renameTab = useCallback(
+    (from: string, to: string) => {
+      if (from === to) return;
+      const data = tabDataRef.current;
+      const tab = data.get(from);
+      const atTo = data.get(to);
+      if (tab && atTo && (sync.isDirty(to) || atTo.dirty === true)) {
+        throw new Error(`A tab with unsaved changes is already open on ${to}.`);
+      }
+      // Still on its first load: no text or record to carry. (A reload shows
+      // as loading too, but keeps its record, and FileSync.rename refuses
+      // while its read is out.)
+      const fresh = tab !== undefined && tab.isLoading && !sync.has(from);
+      // Throws while a write to `from` is out, before anything has changed.
+      if (tab && !fresh) sync.rename(from, to);
+
+      const closedBefore = closedTabsRef.current;
+      const rewritten = closedBefore.map((t) => (t.path === from ? { ...t, path: to } : t));
+      // One entry per path, the newest; none for a path that is open.
+      const seen = new Set<string>(tab ? [to] : []);
+      const closedNext = rewritten.filter((t) => {
+        if (seen.has(t.path)) return false;
+        seen.add(t.path);
+        return true;
+      });
+      if (
+        closedNext.length !== closedBefore.length ||
+        closedNext.some((t, i) => t !== closedBefore[i])
+      ) {
+        setClosedTabsState(closedNext);
+      }
+      if (!tab) return;
+
+      if (atTo) {
+        // Its sync record was replaced by the rename above (or it has none).
+        cancelLoadRequest(to);
+        if (fresh) sync.close(to);
+      }
+      const order = tabOrderRef.current.filter((p) => p !== to);
+      const index = order.indexOf(from);
+      const wasActive = activeFilePathRef.current === from || activeFilePathRef.current === to;
+
+      if (fresh) {
+        cancelLoadRequest(from);
+        sync.close(from);
+        const nextData = new Map(data);
+        nextData.delete(from);
+        nextData.delete(to);
+        setTabDataState(nextData);
+        setTabOrderState(order.filter((p) => p !== from));
+        if (wasActive) void openTabAt(to, index);
+        else void openTabInBackground(to, index);
+        return;
+      }
+
+      const nextData = new Map(data);
+      nextData.delete(from);
+      nextData.set(to, { ...tab, filePath: to });
+      setTabDataState(nextData);
+      setTabOrderState(order.map((p) => (p === from ? to : p)));
+      if (wasActive) setActiveFilePathState(to);
+
+      const requestId = loadRequestIdsRef.current.get(from);
+      loadRequestIdsRef.current.delete(from);
+      if (requestId !== undefined) loadRequestIdsRef.current.set(to, requestId);
+      const controller = abortControllersRef.current.get(from);
+      abortControllersRef.current.delete(from);
+      if (controller) abortControllersRef.current.set(to, controller);
+    },
+    [
+      cancelLoadRequest,
+      openTabAt,
+      openTabInBackground,
+      setActiveFilePathState,
+      setClosedTabsState,
+      setTabDataState,
+      setTabOrderState,
+      sync,
+    ],
+  );
+
+  /** Holds `path`'s writes for a rename or a trash; see FileSync.hold. */
+  const holdFile = useCallback(
+    (path: string) => sync.hold(findTabKey(tabDataRef.current, path) ?? path),
+    [sync],
+  );
+
+  /** Lifts holdFile; anything typed meanwhile is sent. */
+  const releaseFile = useCallback(
+    (path: string) => sync.release(findTabKey(tabDataRef.current, path) ?? path),
+    [sync],
   );
 
   const activeTab = activeFilePath ? (tabData.get(activeFilePath) ?? null) : null;
@@ -1151,6 +1285,9 @@ export function useTabs(options?: {
     closeOtherTabs,
     closeAllTabs,
     closeTabsToRight,
+    renameTab,
+    holdFile,
+    releaseFile,
     reopenClosedTab,
     canReopenClosedTab,
     hasClosedTab,
