@@ -157,3 +157,73 @@ describe('line endings', () => {
     vi.useRealTimers();
   });
 });
+
+describe('useEditMode: a file renamed or trashed', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  function setup(path: string) {
+    const updateTab = vi.fn();
+    const saveFileAt = vi.fn();
+    const flushSave = vi.fn();
+    const rawMarkdownRef = { current: 'a\r\nb' };
+    const hook = renderHook(
+      ({ path }) =>
+        useEditMode({ activeFilePath: path, updateTab, saveFileAt, flushSave, rawMarkdownRef }),
+      { initialProps: { path } },
+    );
+    return { hook, updateTab, saveFileAt, flushSave, rawMarkdownRef };
+  }
+
+  it('moves the pending tab update and the line ending to the new name', () => {
+    const { hook, updateTab, saveFileAt, rawMarkdownRef } = setup('/a.md');
+    act(() => hook.result.current.handleEditorChange('ab'));
+    act(() => hook.result.current.movePath('/a.md', '/z.md'));
+    expect(hook.result.current.hasPending('/z.md')).toBe(true);
+    expect(hook.result.current.hasPending('/a.md')).toBe(false);
+    act(() => vi.advanceTimersByTime(300));
+    expect(updateTab).toHaveBeenCalledWith('/z.md', { rawMarkdown: 'ab' });
+    expect(updateTab).not.toHaveBeenCalledWith('/a.md', expect.anything());
+
+    hook.rerender({ path: '/z.md' });
+    rawMarkdownRef.current = 'ab';
+    act(() => hook.result.current.handleEditorChange('a\nb'));
+    expect(saveFileAt).toHaveBeenLastCalledWith('/z.md', 'a\r\nb', { delay: 300 });
+  });
+
+  it('forgets the pending tab update and the line ending of a trashed file', () => {
+    const { hook, updateTab, saveFileAt, rawMarkdownRef } = setup('/a.md');
+    act(() => hook.result.current.handleEditorChange('ab'));
+    act(() => hook.result.current.forgetPath('/a.md'));
+    expect(hook.result.current.hasPending('/a.md')).toBe(false);
+    expect(hook.result.current.saving).toBe(false);
+    act(() => vi.advanceTimersByTime(300));
+    expect(updateTab).not.toHaveBeenCalled();
+
+    // A new file of the same name starts with no remembered ending.
+    rawMarkdownRef.current = 'ab';
+    act(() => hook.result.current.handleEditorChange('a\nb'));
+    expect(saveFileAt).toHaveBeenLastCalledWith('/a.md', 'a\nb', { delay: 300 });
+  });
+
+  it('sends a keystroke made before the next render to the new name', () => {
+    // The rename re-keys the tab at once, but the editor's handler is the
+    // last render's until React renders again.
+    const { hook, updateTab, saveFileAt } = setup('/a.md');
+    act(() => hook.result.current.movePath('/a.md', '/z.md'));
+    act(() => hook.result.current.handleEditorChange('typed'));
+    expect(saveFileAt).toHaveBeenLastCalledWith('/z.md', 'typed', { delay: 300 });
+    act(() => vi.advanceTimersByTime(300));
+    expect(updateTab).toHaveBeenCalledWith('/z.md', { rawMarkdown: 'typed' });
+    expect(updateTab).not.toHaveBeenCalledWith('/a.md', expect.anything());
+  });
+
+  it('leaves a pending update for another file alone', () => {
+    const { hook, updateTab } = setup('/b.md');
+    act(() => hook.result.current.handleEditorChange('typed'));
+    act(() => hook.result.current.movePath('/a.md', '/z.md'));
+    act(() => hook.result.current.forgetPath('/c.md'));
+    act(() => vi.advanceTimersByTime(300));
+    expect(updateTab).toHaveBeenCalledWith('/b.md', { rawMarkdown: 'typed' });
+  });
+});

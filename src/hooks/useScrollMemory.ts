@@ -72,6 +72,35 @@ function savePosition(view: ReadingView, path: string, position: SavedPosition):
   }
 }
 
+function writePositions(view: ReadingView, positions: Record<string, SavedPosition>): void {
+  try {
+    sessionStorage.setItem(STORAGE_KEYS[view], JSON.stringify(positions));
+  } catch {
+    /* a full or unavailable store costs the memory, not the review */
+  }
+}
+
+/** A file was renamed: its saved place, in both views, follows it. */
+export function moveScrollPositions(from: string, to: string): void {
+  for (const view of Object.keys(STORAGE_KEYS) as ReadingView[]) {
+    const positions = loadPositions(view);
+    if (!(from in positions)) continue;
+    const { [from]: moved, ...rest } = positions;
+    writePositions(view, { ...rest, [to]: moved });
+  }
+}
+
+/** A file went to the Trash: its saved place, in both views, goes. */
+export function forgetScrollPositions(path: string): void {
+  for (const view of Object.keys(STORAGE_KEYS) as ReadingView[]) {
+    const positions = loadPositions(view);
+    if (!(path in positions)) continue;
+    const rest = { ...positions };
+    delete rest[path];
+    writePositions(view, rest);
+  }
+}
+
 /**
  * Scroll to a saved position: to its block when that block is in the
  * document, otherwise to its pixel offset, which the browser clamps to the

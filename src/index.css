@@ -1781,6 +1781,24 @@ body {
   animation: raw-marker-flash 1.5s ease-out;
 }
 
+/* A duplicated file's row in the explorer: a tint that fades. Reduced motion
+   gets the same tint with no fade. */
+@keyframes explorer-row-flash {
+  from { background-color: var(--theme-tint); }
+  to { background-color: transparent; }
+}
+
+.explorer-row-flash {
+  animation: explorer-row-flash 1.6s ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .explorer-row-flash {
+    animation: none;
+    background-color: var(--theme-tint);
+  }
+}
+
 /* Comment card anchor excerpt: serif italic pull from the document, not a
    mono code chip. Left rule in the highlighter color ties it to the mark. */
 .comment-quote {

@@ -65,6 +65,18 @@ describe('SettingsPanel', () => {
     expect(sw.getAttribute('aria-checked')).toBe('true');
   });
 
+  it('has an Editing (beta) switch, off by default, with its help text', () => {
+    renderPanel({ open: true });
+    expect(
+      screen.getByText(
+        'Edit documents in place, and create, duplicate, rename or delete Markdown files.',
+      ),
+    ).not.toBeNull();
+    const sw = screen.getByRole('switch', { name: 'Editing (beta)' });
+    expect(sw.getAttribute('aria-checked')).toBe('false');
+    expect(screen.queryByText('Edit mode (beta)')).toBeNull();
+  });
+
   it('renders General settings when open=true', () => {
     renderPanel({ open: true });
     expect(screen.getByText(/general/i)).not.toBeNull();

@@ -4,9 +4,11 @@ import {
   NAV_HISTORY_SAVED_LIMIT,
   arriveAtNavEntry,
   endNavRun,
+  forgetNavPath,
   goesNowhereWithin,
   leaveNavEntry,
   nextNavEntry,
+  renameNavPath,
   recordNavJump,
   restoreNavHistory,
   saveNavHistory,
@@ -162,5 +164,37 @@ describe('nav history', () => {
       expect(back.entries[h.index - 1]).toEqual(h.entries[h.index - 1]);
       expect(back.entries[0]).toBeNull();
     });
+  });
+});
+
+describe('nav history after a file action', () => {
+  const history: NavHistory = {
+    entries: [at('a.md', 10), at('b.md', 20), at('a.md', 30), null],
+    index: 3,
+    run: { kind: 'search', path: 'a.md' },
+  };
+
+  it('rewrites every entry and the run when a file is renamed', () => {
+    const next = renameNavPath(history, 'a.md', 'c.md');
+    expect(next.entries).toEqual([at('c.md', 10), at('b.md', 20), at('c.md', 30), null]);
+    expect(next.run).toEqual({ kind: 'search', path: 'c.md' });
+    expect(next.index).toBe(3);
+  });
+
+  it('returns the same history when the path is absent', () => {
+    expect(renameNavPath(history, 'zzz.md', 'c.md')).toBe(history);
+  });
+
+  it('nulls the entries of a deleted file, and Back skips them', () => {
+    const next = forgetNavPath(history, 'a.md');
+    expect(next.entries).toEqual([null, at('b.md', 20), null, null]);
+    expect(next.run).toBeNull();
+    expect(nextNavEntry(next, 3, -1, at('c.md'), exact)).toBe(1);
+    expect(nextNavEntry(next, 1, -1, at('c.md'), exact)).toBeNull();
+  });
+
+  it('keeps a run that belongs to another file', () => {
+    const next = forgetNavPath(history, 'b.md');
+    expect(next.run).toEqual({ kind: 'search', path: 'a.md' });
   });
 });

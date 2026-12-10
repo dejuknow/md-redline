@@ -267,3 +267,77 @@ describe('useCardDrafts', () => {
     expect(view.result.current.api!.editor).toBeNull();
   });
 });
+
+describe('useCardDrafts: a file renamed or trashed', () => {
+  it('a reply draft follows its file to the new name, editor still open', () => {
+    const view = setup({ file: 'a.md', comments: A_COMMENTS });
+    const editor = { mode: 'reply-compose' as const, commentId: 'a1', token: 1 };
+    act(() => view.result.current.api!.setEditor(editor));
+    act(() => view.result.current.api!.writeDraft(reply('a1'), 'half a reply', '', [4, 4]));
+
+    act(() => view.result.current.renameFile('a.md', 'renamed.md'));
+    view.rerender({ file: 'renamed.md', comments: A_COMMENTS });
+    expect(view.result.current.api!.editor).toBe(editor);
+    expect(view.result.current.api!.readDraft(reply('a1'))).toMatchObject({
+      text: 'half a reply',
+      caret: [4, 4],
+    });
+    // Same file, same reader: not a file coming back.
+    expect(view.onEditorBack).not.toHaveBeenCalled();
+
+    view.rerender({ file: 'a.md', comments: A_COMMENTS });
+    expect(view.result.current.api!.readDraft(reply('a1'))).toBeNull();
+  });
+
+  it('a draft in a file in the background follows it too', () => {
+    const view = setup({ file: 'a.md', comments: A_COMMENTS });
+    act(() => view.result.current.api!.writeDraft(reply('a1'), 'kept', '', [4, 4]));
+    view.rerender({ file: 'b.md', comments: B_COMMENTS });
+    act(() => view.result.current.renameFile('a.md', 'renamed.md'));
+    view.rerender({ file: 'renamed.md', comments: A_COMMENTS });
+    expect(view.result.current.api!.readDraft(reply('a1'))?.text).toBe('kept');
+  });
+
+  it('a rename from a file with no drafts leaves the new name’s drafts alone', () => {
+    const view = setup({ file: 'b.md', comments: B_COMMENTS });
+    act(() => view.result.current.api!.writeDraft(reply('b1'), 'kept on b', '', [2, 2]));
+    act(() => view.result.current.renameFile('a.md', 'b.md'));
+    view.rerender({ file: 'a.md', comments: B_COMMENTS });
+    view.rerender({ file: 'b.md', comments: B_COMMENTS });
+    expect(view.result.current.api!.readDraft(reply('b1'))?.text).toBe('kept on b');
+  });
+
+  it('a rename from a file whose entry holds no draft leaves the new name’s drafts alone', () => {
+    const view = setup({ file: 'b.md', comments: B_COMMENTS });
+    act(() => view.result.current.api!.writeDraft(reply('b1'), 'kept on b', '', [2, 2]));
+    // a.md gets an entry: an editor opened, a draft typed and emptied again.
+    view.rerender({ file: 'a.md', comments: A_COMMENTS });
+    act(() =>
+      view.result.current.api!.setEditor({ mode: 'reply-compose', commentId: 'a1', token: 1 }),
+    );
+    act(() => view.result.current.api!.writeDraft(reply('a1'), 'typed', '', [5, 5]));
+    act(() => view.result.current.api!.writeDraft(reply('a1'), '', '', [0, 0]));
+    act(() => view.result.current.renameFile('a.md', 'b.md'));
+    view.rerender({ file: 'b.md', comments: B_COMMENTS });
+    expect(view.result.current.api!.readDraft(reply('b1'))?.text).toBe('kept on b');
+  });
+
+  it('a rename between two files with drafts keeps the renamed file’s', () => {
+    const view = setup({ file: 'b.md', comments: A_COMMENTS });
+    act(() => view.result.current.api!.writeDraft(reply('a1'), 'the old b', '', [2, 2]));
+    view.rerender({ file: 'a.md', comments: A_COMMENTS });
+    act(() => view.result.current.api!.writeDraft(reply('a1'), 'the renamed a', '', [3, 3]));
+    act(() => view.result.current.renameFile('a.md', 'b.md'));
+    view.rerender({ file: 'b.md', comments: A_COMMENTS });
+    expect(view.result.current.api!.readDraft(reply('a1'))?.text).toBe('the renamed a');
+  });
+
+  it('forgets a trashed file’s drafts', () => {
+    const view = setup({ file: 'a.md', comments: A_COMMENTS });
+    act(() => view.result.current.api!.writeDraft(reply('a1'), 'gone', '', [4, 4]));
+    view.rerender({ file: 'b.md', comments: B_COMMENTS });
+    act(() => view.result.current.forgetFile('a.md'));
+    view.rerender({ file: 'a.md', comments: A_COMMENTS });
+    expect(view.result.current.api!.readDraft(reply('a1'))).toBeNull();
+  });
+});

@@ -454,3 +454,19 @@ describe('loading what is on disk (#138)', () => {
     expect(existsSync(dir)).toBe(false);
   });
 });
+
+describe('moving a saved copy to a renamed file', () => {
+  it('keeps only the entry under the new path after a move', async () => {
+    const dir = makeDir();
+    const { store, persister } = wired(dir);
+    store.set({ path: '/docs/a.md', content: 'before', agentName: 'Claude' });
+    await persister.idle();
+    store.move('/docs/a.md', '/docs/b.md');
+    await persister.idle();
+
+    const loaded = await loadPersistedBaselines(dir, new Date());
+    expect(loaded.map((b) => b.path)).toEqual(['/docs/b.md']);
+    expect(loaded[0].content).toBe('before');
+    expect(copyFiles(dir)).toHaveLength(1);
+  });
+});

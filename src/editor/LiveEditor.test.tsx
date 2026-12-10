@@ -321,4 +321,90 @@ describe('LiveEditor', () => {
     );
     expect(container.querySelector('mark.selection-highlight')).toBeNull();
   });
+
+  describe('read-only (a file on its way to the Trash)', () => {
+    const tableDoc = 'intro\n\n| a | b |\n|---|---|\n| alpha | 2 |\n\nafter';
+
+    function mount(readOnly: boolean, rawMarkdown = tableDoc) {
+      const onChange = vi.fn();
+      const props = {
+        onChange,
+        activeCommentId: null,
+        onHighlightClick: () => {},
+      };
+      const r = render(<LiveEditor rawMarkdown={rawMarkdown} readOnly={readOnly} {...props} />);
+      const rerender = (next: { readOnly: boolean; rawMarkdown?: string }) =>
+        r.rerender(
+          <LiveEditor
+            rawMarkdown={next.rawMarkdown ?? rawMarkdown}
+            readOnly={next.readOnly}
+            {...props}
+          />,
+        );
+      return { ...r, rerender, onChange, view: viewOf(r.container) };
+    }
+
+    const settle = () =>
+      act(async () => {
+        for (let i = 0; i < 5; i++) await Promise.resolve();
+      });
+
+    function pressCell(container: HTMLElement, text: string) {
+      const cell = [...container.querySelectorAll<HTMLElement>('.cm-md-block-table td')].find(
+        (c) => c.textContent?.trim() === text,
+      )!;
+      expect(cell).toBeTruthy();
+      act(() => {
+        cell.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }));
+        window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 0 }));
+      });
+      return cell;
+    }
+
+    it('drops changes a command dispatches, history included, and lets a sync from outside in', () => {
+      const { view, rerender, onChange } = mount(true, 'hello');
+      act(() => view.dispatch({ changes: { from: 5, insert: '!' }, userEvent: 'input.type' }));
+      // Not marked as typing at all: a command's own dispatch.
+      act(() => view.dispatch({ changes: { from: 0, insert: '>' } }));
+      expect(view.state.doc.toString()).toBe('hello');
+      expect(undo(view)).toBe(false);
+      rerender({ readOnly: true, rawMarkdown: 'hello from disk' });
+      expect(view.state.doc.toString()).toBe('hello from disk');
+      expect(onChange).not.toHaveBeenCalled();
+      // Taking typing again once the trash fails.
+      rerender({ readOnly: false, rawMarkdown: 'hello from disk' });
+      act(() => view.dispatch({ changes: { from: 0, insert: '>' } }));
+      expect(view.state.doc.toString()).toBe('>hello from disk');
+    });
+
+    it('opens no table cell while read-only', async () => {
+      const { container } = mount(true);
+      await settle();
+      const cell = pressCell(container, 'alpha');
+      await settle();
+      expect(cell.hasAttribute('data-cell-editing')).toBe(false);
+      expect(cell.getAttribute('contenteditable')).toBeNull();
+    });
+
+    it('closes an open table cell when it turns read-only, and its typing changes nothing', async () => {
+      const { container, view, rerender, onChange } = mount(false);
+      await settle();
+      const cell = pressCell(container, 'alpha');
+      await settle();
+      expect(cell.hasAttribute('data-cell-editing')).toBe(true);
+      rerender({ readOnly: true });
+      await settle();
+      expect(cell.hasAttribute('data-cell-editing')).toBe(false);
+      expect(cell.getAttribute('contenteditable')).toBeNull();
+      // Typing that still reaches the cell (a keystroke already on its way)
+      // goes through the grid's input handler, which dispatches the change.
+      cell.textContent = 'alphaX';
+      act(() => {
+        cell.setAttribute('data-cell-editing', '');
+        cell.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
+      });
+      expect(view.state.doc.toString()).toBe(tableDoc);
+      expect(onChange).not.toHaveBeenCalled();
+    });
+  });
 });

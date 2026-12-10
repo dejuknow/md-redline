@@ -2,7 +2,13 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { useCallback, useLayoutEffect, useRef, type RefObject } from 'react';
 import { cleanup, render } from '@testing-library/react';
-import { ReadingPositionCapture, useScrollMemory, type ReadingView } from './useScrollMemory';
+import {
+  ReadingPositionCapture,
+  forgetScrollPositions,
+  moveScrollPositions,
+  useScrollMemory,
+  type ReadingView,
+} from './useScrollMemory';
 
 const RENDERED_KEY = 'md-redline-scroll-positions';
 const RAW_KEY = 'md-redline-raw-scroll-positions';
@@ -723,5 +729,34 @@ describe('useScrollMemory', () => {
     app.update({ docs: { ...docs, '/a.md': doc('rewritten', 60) }, path: '/a.md' });
 
     expect(app.scroller().scrollTop).toBe(1250);
+  });
+});
+
+describe('scroll positions after a file action', () => {
+  beforeEach(() => sessionStorage.clear());
+  afterEach(() => sessionStorage.clear());
+
+  const read = (key: string) => JSON.parse(sessionStorage.getItem(key) ?? '{}');
+
+  it('moves both views to the new path', () => {
+    sessionStorage.setItem(
+      RENDERED_KEY,
+      JSON.stringify({ '/a.md': { top: 10 }, '/b.md': { top: 5 } }),
+    );
+    sessionStorage.setItem(RAW_KEY, JSON.stringify({ '/a.md': { top: 99 } }));
+    moveScrollPositions('/a.md', '/c.md');
+    expect(read(RENDERED_KEY)).toEqual({ '/b.md': { top: 5 }, '/c.md': { top: 10 } });
+    expect(read(RAW_KEY)).toEqual({ '/c.md': { top: 99 } });
+  });
+
+  it('forgets both views of a path', () => {
+    sessionStorage.setItem(
+      RENDERED_KEY,
+      JSON.stringify({ '/a.md': { top: 10 }, '/b.md': { top: 5 } }),
+    );
+    sessionStorage.setItem(RAW_KEY, JSON.stringify({ '/a.md': { top: 99 } }));
+    forgetScrollPositions('/a.md');
+    expect(read(RENDERED_KEY)).toEqual({ '/b.md': { top: 5 } });
+    expect(read(RAW_KEY)).toEqual({});
   });
 });

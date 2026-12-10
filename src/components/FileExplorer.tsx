@@ -2,6 +2,8 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { getApiErrorMessage, readJsonResponse, type ApiErrorPayload } from '../lib/http';
 import { getParentDir, getPathBasename } from '../lib/path-utils';
 import { isBackgroundOpenClick } from '../lib/platform';
+import { nameStemRange, nextUntitledName, normalizeNewName } from '../lib/file-actions';
+import type { FileActionResult } from '../lib/file-actions';
 import { AccessRequest } from './AccessRequest';
 import { ExplorerPath } from './ExplorerPath';
 
@@ -55,6 +57,131 @@ export interface ExplorerContextMenuInfo {
   name: string;
   x: number;
   y: number;
+  /** The menu was asked for from the keyboard: anchor it to the row and focus its first item. */
+  viaKeyboard?: boolean;
+}
+
+export interface ExplorerFileActions {
+  create: (dir: string, name: string) => Promise<FileActionResult>;
+  rename: (path: string, name: string) => Promise<FileActionResult>;
+  /** Delete key on a focused row: App confirms and trashes. Absent where the host can't trash (Windows). */
+  trash?: (path: string) => void;
+}
+
+type NameField = { kind: 'create'; dir: string; name: string } | { kind: 'rename'; path: string };
+
+const FILE_ICON_PATH =
+  'M19.5 14.25v-2.625a3.375 3.375 0 00-3.375-3.375h-1.5A1.125 1.125 0 0113.5 7.125v-1.5a3.375 3.375 0 00-3.375-3.375H8.25m2.25 0H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 00-9-9z';
+
+/** A row that looks like a file row but holds the name field. */
+function NameFieldRow({
+  initial,
+  mode,
+  currentName,
+  onCommit,
+  onCancel,
+}: {
+  initial: string;
+  mode: 'create' | 'rename';
+  currentName?: string;
+  onCommit: (name: string) => Promise<FileActionResult>;
+  onCancel: () => void;
+}) {
+  const [value, setValue] = useState(initial);
+  const [error, setError] = useState<string | null>(null);
+  const [pending, setPending] = useState(false);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const settledRef = useRef(false);
+  const pendingRef = useRef(false);
+
+  useEffect(() => {
+    const input = inputRef.current;
+    if (!input) return;
+    input.focus();
+    const [start, end] = nameStemRange(initial);
+    input.setSelectionRange(start, end);
+  }, [initial]);
+
+  const commit = async () => {
+    if (settledRef.current || pendingRef.current) return;
+    const name = value.trim();
+    const unchanged =
+      mode === 'rename' && (name === currentName || normalizeNewName(name) === currentName);
+    if (name === '' || unchanged) {
+      settledRef.current = true;
+      onCancel();
+      return;
+    }
+    pendingRef.current = true;
+    setPending(true);
+    setError(null);
+    const result = await onCommit(name);
+    pendingRef.current = false;
+    if (result.ok) {
+      settledRef.current = true;
+      return;
+    }
+    setPending(false);
+    setError(result.error);
+    inputRef.current?.focus();
+  };
+
+  return (
+    <div>
+      <div className="w-full px-3 py-1.5 text-xs flex items-center gap-2">
+        <svg
+          className="w-3.5 h-3.5 shrink-0 text-content-muted"
+          fill="none"
+          viewBox="0 0 24 24"
+          stroke="currentColor"
+          strokeWidth={2}
+          aria-hidden
+        >
+          <path strokeLinecap="round" strokeLinejoin="round" d={FILE_ICON_PATH} />
+        </svg>
+        <input
+          ref={inputRef}
+          type="text"
+          aria-label="File name"
+          aria-invalid={error ? true : undefined}
+          value={value}
+          readOnly={pending}
+          spellCheck={false}
+          autoComplete="off"
+          onChange={(e) => {
+            setValue(e.target.value);
+            if (error) setError(null);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              void commit();
+            } else if (e.key === 'Escape') {
+              e.preventDefault();
+              e.stopPropagation();
+              if (pendingRef.current) return;
+              settledRef.current = true;
+              onCancel();
+            }
+          }}
+          onBlur={() => {
+            // Only a blur inside the window commits. Switching to another
+            // window keeps the field open with its text, to finish on return.
+            if (document.hasFocus()) void commit();
+          }}
+          className="min-w-0 flex-1 rounded bg-transparent px-1 py-0.5 -mx-1 text-xs text-content ring-1 ring-border focus:outline-none focus:ring-content-muted"
+        />
+      </div>
+      {error && (
+        <div
+          role="alert"
+          className="pl-[2.125rem] pr-3 pb-1 text-[11px] leading-snug text-danger-text"
+        >
+          {error}
+        </div>
+      )}
+    </div>
+  );
 }
 
 interface Props {
@@ -120,6 +247,16 @@ interface Props {
   memory?: () => ExplorerMemory | null;
   /** Reports each folder the panel lists. */
   onRemember?: (memory: ExplorerMemory) => void;
+  /** New file and rename from the explorer, plus the Delete key. Absent: the feature is off. */
+  fileActions?: ExplorerFileActions;
+  /** Bumped by the app after an action made elsewhere: re-lists the folder on screen. */
+  listingNonce?: number;
+  /** Start the name field on this file once a listing containing it lands. */
+  renameRequest?: { path: string; nonce: number } | null;
+  /** Start the new-file field in this folder (browsing to it first). */
+  createRequest?: { dir: string; nonce: number } | null;
+  /** Flash this file's row once (a duplicate). */
+  flashRequest?: { path: string; nonce: number } | null;
 }
 
 export function FileExplorer({
@@ -144,6 +281,11 @@ export function FileExplorer({
   grantedDir = null,
   memory,
   onRemember,
+  fileActions,
+  listingNonce = 0,
+  renameRequest = null,
+  createRequest = null,
+  flashRequest = null,
 }: Props) {
   const [data, setData] = useState<BrowseResult | null>(null);
   const [loading, setLoading] = useState(false);
@@ -156,6 +298,7 @@ export function FileExplorer({
   // scrolled into view once it renders; in a long folder they start below
   // the fold and the toggle would otherwise look like it did nothing.
   const scrollToOtherRef = useRef(false);
+  const keyMenuAtRef = useRef(0);
   const firstOtherRef = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
     if (!otherOpen || !scrollToOtherRef.current) return;
@@ -174,6 +317,24 @@ export function FileExplorer({
     const timer = window.setTimeout(() => setLoadingIsSlow(true), LOADING_INDICATOR_DELAY_MS);
     return () => window.clearTimeout(timer);
   }, [loading]);
+
+  const [field, setField] = useState<NameField | null>(null);
+  const [dupFlashPath, setDupFlashPath] = useState<string | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  // A create, rename or flash request waits for the first listing that lands
+  // after it (`after` is the one on screen when it arrived), then is served if
+  // that listing is its folder or has its file, and dropped either way. A
+  // create is also dropped when a listing fails (`failsAfter`).
+  const pendingCreateDirRef = useRef<{
+    dir: string;
+    after: BrowseResult | null;
+    failsAfter: number;
+  } | null>(null);
+  const failedListingsRef = useRef(0);
+  const pendingRenamePathRef = useRef<{ path: string; after: BrowseResult | null } | null>(null);
+  const pendingFlashPathRef = useRef<{ path: string; after: BrowseResult | null } | null>(null);
+  const newFileButtonRef = useRef<HTMLButtonElement | null>(null);
+  const pendingFocusPathRef = useRef<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
   const activeFileRef = useRef<HTMLButtonElement | null>(null);
@@ -235,6 +396,7 @@ export function FileExplorer({
       rememberRef.current?.({ dir: result.dir, ...placed });
     } catch (err) {
       if (controller.signal.aborted) return;
+      failedListingsRef.current++;
       if (onFail) {
         onFail();
         return;
@@ -322,6 +484,104 @@ export function FileExplorer({
     setFlashPath(revealPath === activeFilePath ? null : (revealPath ?? null));
   }, [data, activeFilePath, revealPath, revealNonce, onRevealConsumed]);
 
+  const dataRef = useRef(data);
+  dataRef.current = data;
+
+  // The setting was switched off: an open field goes, and does not come back
+  // when it is switched on again.
+  useEffect(() => {
+    if (!fileActions) setField(null);
+  }, [fileActions]);
+
+  // A field belongs to the folder it was opened in; listing another one drops it.
+  useEffect(() => {
+    if (!data) return;
+    setField((f) => {
+      if (!f) return f;
+      const home = f.kind === 'create' ? f.dir : getParentDir(f.path);
+      return home === data.dir ? f : null;
+    });
+  }, [data]);
+
+  // Requests from the app wait for a listing that can show them. A request
+  // already present at mount is fresh (nonces start above 0); the app clears
+  // one it has seen served, since this panel unmounts whenever it is hidden.
+  const lastCreateNonceRef = useRef(0);
+  const lastRenameNonceRef = useRef(0);
+  const lastFlashNonceRef = useRef(0);
+  const lastListingNonceRef = useRef(listingNonce);
+  useEffect(() => {
+    if (!createRequest || createRequest.nonce === lastCreateNonceRef.current) return;
+    lastCreateNonceRef.current = createRequest.nonce;
+    pendingCreateDirRef.current = null;
+    if (dataRef.current?.dir === createRequest.dir) {
+      openCreateField(createRequest.dir);
+      return;
+    }
+    pendingCreateDirRef.current = {
+      dir: createRequest.dir,
+      after: dataRef.current,
+      failsAfter: failedListingsRef.current,
+    };
+    browse(createRequest.dir);
+  }, [createRequest, browse]);
+  useEffect(() => {
+    if (!renameRequest || renameRequest.nonce === lastRenameNonceRef.current) return;
+    lastRenameNonceRef.current = renameRequest.nonce;
+    const shown = dataRef.current;
+    if (shown?.files.some((f) => f.path === renameRequest.path)) {
+      setField({ kind: 'rename', path: renameRequest.path });
+    } else {
+      pendingRenamePathRef.current = { path: renameRequest.path, after: shown };
+    }
+  }, [renameRequest]);
+  useEffect(() => {
+    if (!flashRequest || flashRequest.nonce === lastFlashNonceRef.current) return;
+    lastFlashNonceRef.current = flashRequest.nonce;
+    setDupFlashPath(null);
+    const shown = dataRef.current;
+    if (shown?.files.some((f) => f.path === flashRequest.path)) {
+      setDupFlashPath(flashRequest.path);
+    } else {
+      pendingFlashPathRef.current = { path: flashRequest.path, after: shown };
+    }
+  }, [flashRequest]);
+  useEffect(() => {
+    if (listingNonce === lastListingNonceRef.current) return;
+    lastListingNonceRef.current = listingNonce;
+    const dir = dataRef.current?.dir;
+    if (dir) browse(dir);
+  }, [listingNonce, browse]);
+  // Applies whatever request is waiting once the listing on screen has its target.
+  useEffect(() => {
+    const create = pendingCreateDirRef.current;
+    if (create !== null && failedListingsRef.current !== create.failsAfter) {
+      pendingCreateDirRef.current = null;
+    } else if (create !== null && data && create.after !== data) {
+      pendingCreateDirRef.current = null;
+      if (create.dir === data.dir) openCreateField(create.dir);
+    }
+    if (!data) return;
+    const rename = pendingRenamePathRef.current;
+    if (rename !== null && rename.after !== data) {
+      pendingRenamePathRef.current = null;
+      if (data.files.some((f) => f.path === rename.path)) {
+        setField({ kind: 'rename', path: rename.path });
+      }
+    }
+    const flash = pendingFlashPathRef.current;
+    if (flash !== null && flash.after !== data) {
+      pendingFlashPathRef.current = null;
+      if (data.files.some((f) => f.path === flash.path)) setDupFlashPath(flash.path);
+    }
+    focusPendingRow();
+  }, [data, error, flashRequest, renameRequest, createRequest]);
+  useEffect(() => {
+    if (!dupFlashPath) return;
+    const timer = window.setTimeout(() => setDupFlashPath(null), 1600);
+    return () => window.clearTimeout(timer);
+  }, [dupFlashPath]);
+
   // The flash expires on its own clock. Owning the timer here rather than in
   // the reveal effect above means an interruption (the user opening another
   // file mid-flash) re-arms the timer instead of tearing it down and leaving
@@ -398,6 +658,27 @@ export function FileExplorer({
             onGo={(path) => browse(path)}
             listFolders={listFolders}
           />
+          {fileActions && (
+            <button
+              ref={newFileButtonRef}
+              type="button"
+              onClick={() => openCreateField(data.dir)}
+              className="shrink-0 ml-1 p-1 rounded-md text-content-muted hover:text-content-secondary hover:bg-tint transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+              title="New file"
+              aria-label="New file"
+            >
+              <svg
+                className="w-3.5 h-3.5"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth={2}
+                aria-hidden
+              >
+                <path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
+              </svg>
+            </button>
+          )}
         </div>
       )}
 
@@ -438,6 +719,7 @@ export function FileExplorer({
       {/* File listing */}
       {data && (
         <div
+          ref={listRef}
           className="flex-1 overflow-y-auto py-1"
           onContextMenu={(e) => {
             // Fire on blank space — skip if a file/dir button already handled it
@@ -487,16 +769,14 @@ export function FileExplorer({
             <button
               key={dir.path}
               onClick={() => browse(dir.path)}
+              onKeyDown={(e) => {
+                openMenuFromKey(e, { type: 'directory', path: dir.path, name: dir.name });
+              }}
               onContextMenu={(e) => {
                 if (!onCtxMenu) return;
                 e.preventDefault();
-                onCtxMenu({
-                  type: 'directory',
-                  path: dir.path,
-                  name: dir.name,
-                  x: e.clientX,
-                  y: e.clientY,
-                });
+                if (trailsKeyMenu()) return;
+                onCtxMenu({ type: 'directory', path: dir.path, name: dir.name, ...menuAnchor(e) });
               }}
               className="w-full text-left px-3 py-1.5 text-xs flex items-center gap-2 hover:bg-tint transition-colors"
             >
@@ -517,11 +797,42 @@ export function FileExplorer({
             </button>
           ))}
 
+          {/* The new file's name field, after the folders */}
+          {fileActions && field?.kind === 'create' && field.dir === data.dir && (
+            <NameFieldRow
+              key="new-file"
+              mode="create"
+              initial={field.name}
+              onCommit={(name) => commitField(fileActions.create(field.dir, name))}
+              onCancel={() => {
+                setField(null);
+                newFileButtonRef.current?.focus();
+              }}
+            />
+          )}
+
           {/* Files */}
           {data.files.map((file) => {
             const isActive = file.path === activeFilePath;
+            if (fileActions && field?.kind === 'rename' && field.path === file.path) {
+              return (
+                <NameFieldRow
+                  key={file.path}
+                  mode="rename"
+                  initial={file.name}
+                  currentName={file.name}
+                  onCommit={(name) => commitField(fileActions.rename(file.path, name), true)}
+                  onCancel={() => {
+                    setField(null);
+                    pendingFocusPathRef.current = file.path;
+                    requestAnimationFrame(() => focusPendingRow());
+                  }}
+                />
+              );
+            }
             return (
               <button
+                data-file-path={file.path}
                 key={file.path}
                 ref={(el) => {
                   // A row can be both the reveal target and the active file, so
@@ -550,15 +861,28 @@ export function FileExplorer({
                 onContextMenu={(e) => {
                   if (!onCtxMenu) return;
                   e.preventDefault();
-                  onCtxMenu({
-                    type: 'file',
-                    path: file.path,
-                    name: file.name,
-                    x: e.clientX,
-                    y: e.clientY,
-                  });
+                  if (trailsKeyMenu()) return;
+                  onCtxMenu({ type: 'file', path: file.path, name: file.name, ...menuAnchor(e) });
+                }}
+                onKeyDown={(e) => {
+                  // The menu exists with the setting off; only F2 and Delete need it.
+                  if (openMenuFromKey(e, { type: 'file', path: file.path, name: file.name }))
+                    return;
+                  if (!fileActions || field) return;
+                  if (e.key === 'F2') {
+                    e.preventDefault();
+                    setField({ kind: 'rename', path: file.path });
+                  } else if (
+                    (e.key === 'Delete' || (e.key === 'Backspace' && e.metaKey)) &&
+                    fileActions.trash
+                  ) {
+                    e.preventDefault();
+                    fileActions.trash(file.path);
+                  }
                 }}
                 className={`w-full text-left px-3 py-1.5 text-xs flex items-center gap-2 transition-colors ${
+                  file.path === dupFlashPath ? 'explorer-row-flash ' : ''
+                }${
                   isActive
                     ? 'bg-primary-bg text-primary-text font-medium'
                     : file.path === flashPath
@@ -626,6 +950,77 @@ export function FileExplorer({
       )}
     </div>
   );
+
+  /** Where a row's menu goes: the pointer, or the row's bottom-left for a key press. */
+  function menuAnchor(e: React.MouseEvent<HTMLElement>): {
+    x: number;
+    y: number;
+    viaKeyboard?: true;
+  } {
+    const viaKeyboard = e.nativeEvent.button === -1 || (e.clientX === 0 && e.clientY === 0);
+    if (!viaKeyboard) return { x: e.clientX, y: e.clientY };
+    const rect = e.currentTarget.getBoundingClientRect();
+    return { x: rect.left, y: rect.bottom, viaKeyboard: true };
+  }
+
+  /**
+   * Shift+F10 and the Menu key open the focused row's menu. They are handled
+   * here rather than left to the browser's contextmenu event, which Blink may
+   * raise with a pointer position and button 0 (so it can't be told from a
+   * click) and which a headless or macOS browser may not raise at all. The
+   * menu is anchored to the row's bottom-left with its first item focused. The
+   * native event that can follow the key is ignored for a moment.
+   */
+  function openMenuFromKey(
+    e: React.KeyboardEvent<HTMLElement>,
+    info: { type: 'file' | 'directory'; path: string; name: string },
+  ): boolean {
+    const isKey = (e.key === 'F10' && e.shiftKey) || e.key === 'ContextMenu';
+    if (!isKey || !onCtxMenu) return false;
+    e.preventDefault();
+    keyMenuAtRef.current = Date.now();
+    const rect = e.currentTarget.getBoundingClientRect();
+    onCtxMenu({ ...info, x: rect.left, y: rect.bottom, viaKeyboard: true });
+    return true;
+  }
+
+  /** A native contextmenu that trails a key-opened menu must not open it again. */
+  function trailsKeyMenu(): boolean {
+    return Date.now() - keyMenuAtRef.current < 400;
+  }
+
+  /** Opens the new-file field in `dir` (the folder on screen), named once, now. */
+  function openCreateField(dir: string) {
+    const files = dataRef.current?.files ?? [];
+    setField({ kind: 'create', dir, name: nextUntitledName(files.map((f) => f.name)) });
+  }
+
+  function focusPendingRow() {
+    const focus = pendingFocusPathRef.current;
+    if (focus === null) return;
+    const row = Array.from(
+      listRef.current?.querySelectorAll<HTMLElement>('[data-file-path]') ?? [],
+    ).find((el) => el.dataset.filePath === focus);
+    if (row) {
+      pendingFocusPathRef.current = null;
+      row.focus();
+    }
+  }
+
+  /** Runs an action; on success closes the field and re-lists the folder on screen. */
+  async function commitField(
+    request: Promise<FileActionResult>,
+    focusResult = false,
+  ): Promise<FileActionResult> {
+    const result = await request;
+    if (result.ok) {
+      setField(null);
+      if (focusResult) pendingFocusPathRef.current = result.path;
+      const dir = dataRef.current?.dir;
+      if (dir) browse(dir);
+    }
+    return result;
+  }
 
   function renderOtherRow(file: { name: string; path: string }, first: boolean) {
     return (

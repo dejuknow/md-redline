@@ -846,3 +846,586 @@ describe('FileExplorer: other files', () => {
     expect(empty.compareDocumentPosition(header) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });
+
+describe('FileExplorer: file actions', () => {
+  function actions(overrides: Record<string, unknown> = {}) {
+    return {
+      create: vi.fn().mockResolvedValue({ ok: true, path: '/docs/Untitled.md' }),
+      rename: vi.fn().mockResolvedValue({ ok: true, path: '/docs/z.md' }),
+      trash: vi.fn(),
+      ...overrides,
+    };
+  }
+
+  function setup(props: Partial<React.ComponentProps<typeof FileExplorer>> = {}) {
+    const fileActions = (props.fileActions ?? actions()) as NonNullable<
+      React.ComponentProps<typeof FileExplorer>['fileActions']
+    >;
+    const utils = render(
+      <FileExplorer
+        initialDir="/docs"
+        activeFilePath={null}
+        onOpenFile={vi.fn()}
+        onClose={vi.fn()}
+        fileActions={fileActions}
+        {...props}
+      />,
+    );
+    return { ...utils, fileActions };
+  }
+
+  it('has no New file button without fileActions', async () => {
+    render(
+      <FileExplorer
+        initialDir="/docs"
+        activeFilePath={null}
+        onOpenFile={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    await screen.findByText('a.md');
+    expect(screen.queryByLabelText('New file')).toBeNull();
+  });
+
+  it('shows the field with Untitled selected from the New file button', async () => {
+    setup();
+    await screen.findByText('a.md');
+    fireEvent.click(screen.getByLabelText('New file'));
+    const input = (await screen.findByLabelText('File name')) as HTMLInputElement;
+    expect(input.value).toBe('Untitled.md');
+    expect(input.selectionStart).toBe(0);
+    expect(input.selectionEnd).toBe(8);
+  });
+
+  it('skips a taken Untitled name', async () => {
+    vi.stubGlobal(
+      'fetch',
+      mockFetchResolving(
+        browseResult({ files: [{ name: 'Untitled.md', path: '/docs/Untitled.md' }] }),
+      ),
+    );
+    setup();
+    await screen.findByText('Untitled.md');
+    fireEvent.click(screen.getByLabelText('New file'));
+    expect(((await screen.findByLabelText('File name')) as HTMLInputElement).value).toBe(
+      'Untitled 2.md',
+    );
+  });
+
+  it('commits a new file on Enter', async () => {
+    const { fileActions } = setup();
+    await screen.findByText('a.md');
+    fireEvent.click(screen.getByLabelText('New file'));
+    const input = await screen.findByLabelText('File name');
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(fileActions.create).toHaveBeenCalledWith('/docs', 'Untitled.md'));
+    await waitFor(() => expect(screen.queryByLabelText('File name')).toBeNull());
+  });
+
+  it('keeps the field and shows the error when the action fails', async () => {
+    const fa = actions({
+      create: vi.fn().mockResolvedValue({ ok: false, error: 'A file named x.md already exists.' }),
+    });
+    setup({ fileActions: fa as never });
+    await screen.findByText('a.md');
+    fireEvent.click(screen.getByLabelText('New file'));
+    const input = (await screen.findByLabelText('File name')) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: 'x.md' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      'A file named x.md already exists.',
+    );
+    expect((screen.getByLabelText('File name') as HTMLInputElement).value).toBe('x.md');
+    expect((screen.getByLabelText('File name') as HTMLInputElement).readOnly).toBe(false);
+  });
+
+  it('ignores a second commit while the request is out', async () => {
+    let resolve!: (v: unknown) => void;
+    const fa = actions({ create: vi.fn().mockReturnValue(new Promise((r) => (resolve = r))) });
+    setup({ fileActions: fa as never });
+    await screen.findByText('a.md');
+    fireEvent.click(screen.getByLabelText('New file'));
+    const input = (await screen.findByLabelText('File name')) as HTMLInputElement;
+    fireEvent.keyDown(input, { key: 'Enter' });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    fireEvent.blur(input);
+    expect(fa.create).toHaveBeenCalledTimes(1);
+    expect(input.readOnly).toBe(true);
+    await act(async () => resolve({ ok: true, path: '/docs/Untitled.md' }));
+  });
+
+  it('cancels on Escape without calling anything', async () => {
+    const { fileActions } = setup();
+    await screen.findByText('a.md');
+    fireEvent.click(screen.getByLabelText('New file'));
+    const input = await screen.findByLabelText('File name');
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(screen.queryByLabelText('File name')).toBeNull();
+    expect(fileActions.create).not.toHaveBeenCalled();
+  });
+
+  it('commits on blur', async () => {
+    const { fileActions } = setup();
+    await screen.findByText('a.md');
+    fireEvent.click(screen.getByLabelText('New file'));
+    fireEvent.blur(await screen.findByLabelText('File name'));
+    await waitFor(() => expect(fileActions.create).toHaveBeenCalledTimes(1));
+  });
+
+  it('keeps the field open with its text when the window loses focus', async () => {
+    const { fileActions } = setup();
+    await screen.findByText('a.md');
+    fireEvent.click(screen.getByLabelText('New file'));
+    const input = (await screen.findByLabelText('File name')) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: 'later.md' } });
+    const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+    try {
+      fireEvent.blur(input);
+    } finally {
+      hasFocus.mockRestore();
+    }
+    await act(async () => {});
+    expect(fileActions.create).not.toHaveBeenCalled();
+    const kept = screen.getByLabelText('File name') as HTMLInputElement;
+    expect(kept.value).toBe('later.md');
+    expect(kept.readOnly).toBe(false);
+    // Back in the window, Enter still commits it.
+    fireEvent.keyDown(kept, { key: 'Enter' });
+    await waitFor(() => expect(fileActions.create).toHaveBeenCalledWith('/docs', 'later.md'));
+  });
+
+  it('drops an open name field when file actions turn off', async () => {
+    const { rerender, fileActions } = setup();
+    const row = (await screen.findByText('a.md')).closest('button')!;
+    fireEvent.keyDown(row, { key: 'F2' });
+    const input = await screen.findByLabelText('File name');
+    fireEvent.change(input, { target: { value: 'z.md' } });
+    const props = {
+      initialDir: '/docs',
+      activeFilePath: null,
+      onOpenFile: vi.fn(),
+      onClose: vi.fn(),
+    };
+    rerender(<FileExplorer {...props} />);
+    await waitFor(() => expect(screen.queryByLabelText('File name')).toBeNull());
+    expect(screen.getByText('a.md')).toBeTruthy();
+    // Turned on again: the old field does not come back.
+    rerender(<FileExplorer {...props} fileActions={fileActions} />);
+    await act(async () => {});
+    expect(screen.queryByLabelText('File name')).toBeNull();
+    expect(fileActions.rename).not.toHaveBeenCalled();
+  });
+
+  it('F2 on a row starts rename with the stem selected; unchanged Enter does nothing', async () => {
+    const { fileActions } = setup();
+    const row = (await screen.findByText('a.md')).closest('button')!;
+    fireEvent.keyDown(row, { key: 'F2' });
+    const input = (await screen.findByLabelText('File name')) as HTMLInputElement;
+    expect(input.value).toBe('a.md');
+    expect(input.selectionStart).toBe(0);
+    expect(input.selectionEnd).toBe(1);
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(fileActions.rename).not.toHaveBeenCalled();
+    expect(screen.queryByLabelText('File name')).toBeNull();
+    expect(screen.getByText('a.md')).toBeTruthy();
+  });
+
+  it('commits a rename with the file path and new name', async () => {
+    const { fileActions } = setup();
+    const row = (await screen.findByText('a.md')).closest('button')!;
+    fireEvent.keyDown(row, { key: 'F2' });
+    const input = await screen.findByLabelText('File name');
+    fireEvent.change(input, { target: { value: 'z.md' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(fileActions.rename).toHaveBeenCalledWith('/docs/a.md', 'z.md'));
+  });
+
+  it('Delete and Cmd+Backspace on a row call trash', async () => {
+    const { fileActions } = setup();
+    const row = (await screen.findByText('b.md')).closest('button')!;
+    fireEvent.keyDown(row, { key: 'Delete' });
+    fireEvent.keyDown(row, { key: 'Backspace', metaKey: true });
+    expect(fileActions.trash).toHaveBeenCalledTimes(2);
+    expect(fileActions.trash).toHaveBeenCalledWith('/docs/b.md');
+  });
+
+  it('does nothing on F2 or Delete without fileActions', async () => {
+    render(
+      <FileExplorer
+        initialDir="/docs"
+        activeFilePath={null}
+        onOpenFile={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    const row = (await screen.findByText('a.md')).closest('button')!;
+    fireEvent.keyDown(row, { key: 'F2' });
+    expect(screen.queryByLabelText('File name')).toBeNull();
+  });
+
+  it('reports a keyboard context menu anchored to the row', async () => {
+    const onContextMenu = vi.fn();
+    setup({ onContextMenu });
+    const row = (await screen.findByText('a.md')).closest('button')!;
+    fireEvent.contextMenu(row, { button: -1 });
+    const info = onContextMenu.mock.calls[0][0] as ExplorerContextMenuInfo;
+    expect(info.viaKeyboard).toBe(true);
+    expect(info.type).toBe('file');
+  });
+
+  it('opens the row menu from Shift+F10 anchored to the row, and not twice', async () => {
+    const onContextMenu = vi.fn();
+    setup({ onContextMenu });
+    const row = (await screen.findByText('a.md')).closest('button')!;
+    fireEvent.keyDown(row, { key: 'F10', shiftKey: true });
+    expect(onContextMenu).toHaveBeenCalledTimes(1);
+    const info = onContextMenu.mock.calls[0][0] as ExplorerContextMenuInfo;
+    expect(info.viaKeyboard).toBe(true);
+    expect(info.type).toBe('file');
+    expect(info.path).toBe('/docs/a.md');
+    // A native contextmenu that trails the key does not open or move it.
+    fireEvent.contextMenu(row, { button: 0, clientX: 40, clientY: 50 });
+    expect(onContextMenu).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens the row menu from the Menu key, with file actions off too', async () => {
+    const onContextMenu = vi.fn();
+    render(
+      <FileExplorer
+        initialDir="/docs"
+        activeFilePath={null}
+        onOpenFile={vi.fn()}
+        onClose={vi.fn()}
+        onContextMenu={onContextMenu}
+      />,
+    );
+    const row = (await screen.findByText('a.md')).closest('button')!;
+    fireEvent.keyDown(row, { key: 'ContextMenu' });
+    expect(onContextMenu).toHaveBeenCalledTimes(1);
+    expect((onContextMenu.mock.calls[0][0] as ExplorerContextMenuInfo).viaKeyboard).toBe(true);
+    fireEvent.keyDown(row, { key: 'F10' });
+    expect(onContextMenu).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens a folder row menu from Shift+F10', async () => {
+    vi.stubGlobal(
+      'fetch',
+      mockFetchResolving(browseResult({ directories: [{ name: 'sub', path: '/docs/sub' }] })),
+    );
+    const onContextMenu = vi.fn();
+    setup({ onContextMenu });
+    const dirRow = (await screen.findByText('sub')).closest('button')!;
+    fireEvent.keyDown(dirRow, { key: 'F10', shiftKey: true });
+    const info = onContextMenu.mock.calls[0][0] as ExplorerContextMenuInfo;
+    expect(info.type).toBe('directory');
+    expect(info.viaKeyboard).toBe(true);
+  });
+
+  it('does not mark a pointer context menu as keyboard', async () => {
+    const onContextMenu = vi.fn();
+    setup({ onContextMenu });
+    const row = (await screen.findByText('a.md')).closest('button')!;
+    fireEvent.contextMenu(row, { button: 2, clientX: 40, clientY: 50 });
+    const info = onContextMenu.mock.calls[0][0] as ExplorerContextMenuInfo;
+    expect(info.viaKeyboard).toBeUndefined();
+    expect(info.x).toBe(40);
+  });
+
+  it('opens a rename field for a renameRequest on a listed file', async () => {
+    setup({ renameRequest: { path: '/docs/c.md', nonce: 1 } });
+    const input = (await screen.findByLabelText('File name')) as HTMLInputElement;
+    expect(input.value).toBe('c.md');
+  });
+
+  it('opens the new-file field for a createRequest', async () => {
+    setup({ createRequest: { dir: '/docs', nonce: 1 } });
+    expect(((await screen.findByLabelText('File name')) as HTMLInputElement).value).toBe(
+      'Untitled.md',
+    );
+  });
+
+  it('re-fetches the folder on screen when listingNonce changes', async () => {
+    const { rerender, fileActions } = setup({ listingNonce: 0 });
+    await screen.findByText('a.md');
+    expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+    rerender(
+      <FileExplorer
+        initialDir="/docs"
+        activeFilePath={null}
+        onOpenFile={vi.fn()}
+        onClose={vi.fn()}
+        fileActions={fileActions}
+        listingNonce={1}
+      />,
+    );
+    await waitFor(() => expect(globalThis.fetch).toHaveBeenCalledTimes(2));
+    expect(String((globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls[1][0])).toContain(
+      encodeURIComponent('/docs'),
+    );
+  });
+
+  it('flashes a row for a flashRequest', async () => {
+    setup({ flashRequest: { path: '/docs/b.md', nonce: 1 } });
+    await screen.findByText('b.md');
+    await waitFor(() =>
+      expect(hasClass(screen.getByTitle('/docs/b.md'), 'explorer-row-flash')).toBe(true),
+    );
+    expect(hasClass(screen.getByTitle('/docs/a.md'), 'explorer-row-flash')).toBe(false);
+  });
+
+  it('drops a rename request when the listing that lands lacks the file', async () => {
+    const { rerender, fileActions } = setup({
+      renameRequest: { path: '/elsewhere/q.md', nonce: 1 },
+    });
+    await screen.findByText('a.md');
+    expect(screen.queryByLabelText('File name')).toBeNull();
+    // Browsing to that folder later does not resurrect the request.
+    (globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue({
+      ok: true,
+      text: () =>
+        Promise.resolve(
+          JSON.stringify(
+            browseResult({
+              dir: '/elsewhere',
+              files: [{ name: 'q.md', path: '/elsewhere/q.md' }],
+            }),
+          ),
+        ),
+    });
+    rerender(
+      <FileExplorer
+        initialDir="/docs"
+        activeFilePath={null}
+        onOpenFile={vi.fn()}
+        onClose={vi.fn()}
+        fileActions={fileActions}
+        renameRequest={{ path: '/elsewhere/q.md', nonce: 1 }}
+        listingNonce={1}
+      />,
+    );
+    await screen.findByText('q.md');
+    expect(screen.queryByLabelText('File name')).toBeNull();
+  });
+
+  it('serves a rename request when the file is already listed', async () => {
+    const { rerender, fileActions } = setup();
+    await screen.findByText('a.md');
+    rerender(
+      <FileExplorer
+        initialDir="/docs"
+        activeFilePath={null}
+        onOpenFile={vi.fn()}
+        onClose={vi.fn()}
+        fileActions={fileActions}
+        renameRequest={{ path: '/docs/b.md', nonce: 1 }}
+      />,
+    );
+    expect(((await screen.findByLabelText('File name')) as HTMLInputElement).value).toBe('b.md');
+  });
+
+  it('drops a flash request when the listing that lands lacks the file', async () => {
+    setup({ flashRequest: { path: '/docs/nope.md', nonce: 1 } });
+    await screen.findByText('a.md');
+    expect(document.querySelector('.explorer-row-flash')).toBeNull();
+  });
+
+  describe('a create request for another folder', () => {
+    const docs = browseResult({ directories: [{ name: 'other', path: '/other' }] });
+    const other = browseResult({
+      dir: '/other',
+      parent: '/',
+      files: [{ name: 'x.md', path: '/other/x.md' }],
+    });
+    const ok = (result: BrowseResult) => ({
+      ok: true,
+      text: () => Promise.resolve(JSON.stringify(result)),
+    });
+    // Waits for the listing of /other to render, then for any effect after it.
+    async function landOther() {
+      fireEvent.click(screen.getByText('other'));
+      await screen.findByText('x.md');
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 0));
+      });
+    }
+    // `otherAnswer` decides how a listing of /other answers; /docs always lists.
+    function stubBrowse(otherAnswer: () => Promise<unknown>) {
+      const fetchMock = vi.fn((url: string) =>
+        String(url).includes(encodeURIComponent('/other'))
+          ? otherAnswer()
+          : Promise.resolve(ok(docs)),
+      );
+      vi.stubGlobal('fetch', fetchMock);
+      return fetchMock;
+    }
+    function withCreate(
+      fileActions: React.ComponentProps<typeof FileExplorer>['fileActions'],
+      extra: Partial<React.ComponentProps<typeof FileExplorer>> = {},
+    ) {
+      return (
+        <FileExplorer
+          initialDir="/docs"
+          activeFilePath={null}
+          onOpenFile={vi.fn()}
+          onClose={vi.fn()}
+          fileActions={fileActions}
+          createRequest={{ dir: '/other', nonce: 1 }}
+          {...extra}
+        />
+      );
+    }
+
+    it('is dropped when the listing of that folder fails', async () => {
+      let otherOk = false;
+      stubBrowse(() =>
+        otherOk
+          ? Promise.resolve(ok(other))
+          : Promise.resolve({ ok: false, status: 500, text: () => Promise.resolve('{}') }),
+      );
+      const { rerender, fileActions } = setup();
+      await screen.findByText('other');
+      rerender(withCreate(fileActions));
+      await waitFor(() =>
+        expect(
+          (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls.some((c) =>
+            String(c[0]).includes(encodeURIComponent('/other')),
+          ),
+        ).toBe(true),
+      );
+      // Let the failed listing settle; the /docs rows stay on screen.
+      await act(async () => {
+        for (let i = 0; i < 3; i++) await new Promise((r) => setTimeout(r, 0));
+      });
+      expect(screen.queryByLabelText('File name')).toBeNull();
+      // Going to that folder later does not open the field.
+      otherOk = true;
+      await landOther();
+      expect(screen.queryByLabelText('File name')).toBeNull();
+    });
+
+    it('is dropped when the next listing to land is another folder', async () => {
+      let otherOk = false;
+      stubBrowse(() => (otherOk ? Promise.resolve(ok(other)) : new Promise(() => {})));
+      const { rerender, fileActions } = setup();
+      await screen.findByText('other');
+      rerender(withCreate(fileActions));
+      // A refresh of the folder on screen supersedes the listing of /other.
+      rerender(withCreate(fileActions, { listingNonce: 1 }));
+      await waitFor(() =>
+        expect(
+          (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls.filter(
+            (c) => !String(c[0]).includes(encodeURIComponent('/other')),
+          ).length,
+        ).toBe(2),
+      );
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 0));
+      });
+      expect(screen.queryByLabelText('File name')).toBeNull();
+      otherOk = true;
+      await landOther();
+      expect(screen.queryByLabelText('File name')).toBeNull();
+    });
+  });
+
+  it('returns focus to the New file button when a create is cancelled', async () => {
+    setup();
+    await screen.findByText('a.md');
+    fireEvent.click(screen.getByLabelText('New file'));
+    fireEvent.keyDown(await screen.findByLabelText('File name'), { key: 'Escape' });
+    expect(document.activeElement).toBe(screen.getByLabelText('New file'));
+  });
+
+  it('cancels a create with an empty name and returns focus', async () => {
+    const { fileActions } = setup();
+    await screen.findByText('a.md');
+    fireEvent.click(screen.getByLabelText('New file'));
+    const input = await screen.findByLabelText('File name');
+    fireEvent.change(input, { target: { value: '  ' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(fileActions.create).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(screen.getByLabelText('New file'));
+  });
+
+  it('keeps the typed text and selection when the listing refreshes mid-typing', async () => {
+    const { rerender, fileActions } = setup({ listingNonce: 0 });
+    await screen.findByText('a.md');
+    fireEvent.click(screen.getByLabelText('New file'));
+    const input = (await screen.findByLabelText('File name')) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: 'draft' } });
+    input.setSelectionRange(5, 5);
+    rerender(
+      <FileExplorer
+        initialDir="/docs"
+        activeFilePath={null}
+        onOpenFile={vi.fn()}
+        onClose={vi.fn()}
+        fileActions={fileActions}
+        listingNonce={1}
+      />,
+    );
+    await waitFor(() => expect(globalThis.fetch).toHaveBeenCalledTimes(2));
+    await flushMicrotasks();
+    const after = screen.getByLabelText('File name') as HTMLInputElement;
+    expect(after.value).toBe('draft');
+    expect(after.selectionStart).toBe(5);
+    expect(after.selectionEnd).toBe(5);
+  });
+
+  it('sends one request for Enter followed by blur', async () => {
+    const { fileActions } = setup();
+    await screen.findByText('a.md');
+    fireEvent.click(screen.getByLabelText('New file'));
+    const input = await screen.findByLabelText('File name');
+    fireEvent.keyDown(input, { key: 'Enter' });
+    fireEvent.blur(input);
+    await flushMicrotasks();
+    expect(fileActions.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not let Escape bubble out of the field', async () => {
+    setup();
+    await screen.findByText('a.md');
+    fireEvent.click(screen.getByLabelText('New file'));
+    const seen = vi.fn();
+    document.addEventListener('keydown', seen);
+    fireEvent.keyDown(await screen.findByLabelText('File name'), { key: 'Escape' });
+    document.removeEventListener('keydown', seen);
+    expect(seen).not.toHaveBeenCalled();
+  });
+
+  it('ignores F2 and Delete on folder rows and while a field is open', async () => {
+    vi.stubGlobal(
+      'fetch',
+      mockFetchResolving(browseResult({ directories: [{ name: 'sub', path: '/docs/sub' }] })),
+    );
+    const { fileActions } = setup();
+    const folder = (await screen.findByText('sub')).closest('button')!;
+    fireEvent.keyDown(folder, { key: 'F2' });
+    fireEvent.keyDown(folder, { key: 'Delete' });
+    expect(screen.queryByLabelText('File name')).toBeNull();
+    expect(fileActions.trash).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByLabelText('New file'));
+    await screen.findByLabelText('File name');
+    const row = screen.getByText('a.md').closest('button')!;
+    fireEvent.keyDown(row, { key: 'F2' });
+    fireEvent.keyDown(row, { key: 'Delete' });
+    expect(screen.getAllByLabelText('File name')).toHaveLength(1);
+    expect(fileActions.trash).not.toHaveBeenCalled();
+  });
+
+  it('shows a network error and keeps the field', async () => {
+    const fa = actions({
+      create: vi
+        .fn()
+        .mockResolvedValue({ ok: false, uncertain: true, error: 'Could not reach md-redline.' }),
+    });
+    setup({ fileActions: fa as never });
+    await screen.findByText('a.md');
+    fireEvent.click(screen.getByLabelText('New file'));
+    fireEvent.keyDown(await screen.findByLabelText('File name'), { key: 'Enter' });
+    expect((await screen.findByRole('alert')).textContent).toBe('Could not reach md-redline.');
+    expect(screen.getByLabelText('File name')).toBeTruthy();
+  });
+});

@@ -2191,7 +2191,7 @@ describe('/api/platform', () => {
     const { response, body } = await requestJson(app, '/api/platform');
 
     expect(response.status).toBe(200);
-    expect(body).toEqual({ platform: 'linux' });
+    expect(body).toEqual({ platform: 'linux', canTrash: true });
   });
 });
 

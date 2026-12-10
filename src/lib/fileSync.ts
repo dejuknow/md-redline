@@ -110,6 +110,8 @@ interface FileRecord {
   failures: number;
   /** Writes wait while the reader's "take the disk" read is out. */
   paused: number;
+  /** A write came due while the path was held (see `hold`); sent on release. */
+  due: boolean;
   /** False once the tab closed: the record lives until its write settles. */
   open: boolean;
   /** Settles waiters when the record stops being busy. */
@@ -131,6 +133,12 @@ export class FileSync {
    * before the first load does, and must not be lost to it.
    */
   private early = new Map<string, Observation>();
+  /**
+   * Paths held by `hold`: their edits are kept but nothing is sent, so no
+   * write names a path that a rename or a trash is moving. Kept apart from
+   * the records so a hold outlives a record replaced by a reload.
+   */
+  private fenced = new Set<string>();
   /**
    * The newest server process seen. One server serves every file, so this
    * is the store's, not a file's: a tab closed and reopened across a restart
@@ -192,7 +200,7 @@ export class FileSync {
     const r = this.records.get(path);
     if (!r) return 'saved';
     if (r.held || r.failed) return 'failed';
-    if (this.busy(r)) return 'saving';
+    if (this.busy(r) || r.due) return 'saving';
     return 'saved';
   }
 
@@ -216,6 +224,7 @@ export class FileSync {
       .filter(
         ([, r]) =>
           this.busy(r) ||
+          r.due ||
           (r.open && (r.userGen > r.savedGen || r.held != null || r.failed != null)),
       )
       .map(([p]) => p);
@@ -240,7 +249,7 @@ export class FileSync {
   load(path: string, version: DiskVersion): void {
     const prior = this.records.get(path);
     if (prior?.timer) clearTimeout(prior.timer);
-    if (prior) this.release(prior);
+    if (prior) this.retire(prior);
     if (this.boot === null || version.boot > this.boot) this.boot = version.boot;
     const early = this.early.get(path);
     this.early.delete(path);
@@ -258,6 +267,7 @@ export class FileSync {
       failed: null,
       failures: 0,
       paused: 0,
+      due: false,
       open: true,
       waiters: [],
       flightWaiters: [],
@@ -268,12 +278,75 @@ export class FileSync {
     if (early && this.after(early, version)) this.observe(path, early);
   }
 
-  /** A tab under `from` turned out to be `to` (a symlink, a case variant). */
+  /**
+   * The file under `from` is now `to`: a symlink or a case variant resolved,
+   * or the reader renamed it. The record keeps its base, text and edits, and
+   * a hold on `from` moves with it. Refuses while a write to `from` is out or
+   * a reload of it is reading: that answer is for the old path. A record
+   * already under `to` is replaced, and a debounce still running is armed
+   * again under `to`, since its timer would send to `from`.
+   */
   rename(from: string, to: string): void {
+    if (from === to) return;
     const r = this.records.get(from);
-    if (!r || from === to) return;
+    if (r && (r.inFlight || r.paused)) {
+      throw new Error(`A write to ${from} is still out; wait for it before moving the file.`);
+    }
+    this.moveHold(from, to);
+    if (!r) return;
+    const prior = this.records.get(to);
+    if (prior) {
+      this.records.delete(to);
+      this.retire(prior);
+    }
+    this.early.delete(to);
     this.records.delete(from);
     this.records.set(to, r);
+    if (r.timer) {
+      clearTimeout(r.timer);
+      this.arm(to, r, 0);
+    }
+    this.notify(to);
+  }
+
+  /**
+   * Only a hold on `from` moves to `to` (and sightings of `from` are
+   * dropped): for a renamed file with no record of its own here. Without
+   * it, a hold taken before the rename would stay on `from` for good, and a
+   * new file there would never save.
+   */
+  moveHold(from: string, to: string): void {
+    if (from === to) return;
+    if (this.fenced.delete(from)) this.fenced.add(to);
+    this.early.delete(from);
+  }
+
+  /**
+   * Holds `path`'s writes: edits still update the record (its text, what is
+   * dirty) but nothing is sent and no debounce runs. A write already out
+   * finishes. Held is not busy, so `whenIdle` waits only for that write.
+   */
+  hold(path: string): void {
+    this.fenced.add(path);
+    const r = this.records.get(path);
+    if (!r) return;
+    if (r.timer) {
+      clearTimeout(r.timer);
+      r.timer = null;
+      r.due = true;
+    }
+    this.notify(path);
+    this.settle(r);
+  }
+
+  /** Lifts a hold; a write that came due meanwhile is sent as an edit would send it. */
+  release(path: string): void {
+    this.fenced.delete(path);
+    const r = this.records.get(path);
+    if (!r?.due) return;
+    r.due = false;
+    if (r.open) this.arm(path, r, 0);
+    this.notify(path);
   }
 
   /**
@@ -283,14 +356,16 @@ export class FileSync {
    */
   close(path: string, { discard = false }: { discard?: boolean } = {}): void {
     this.early.delete(path);
+    this.fenced.delete(path);
     const r = this.records.get(path);
     if (!r) return;
     r.open = false;
+    r.due = false;
     if (r.timer) clearTimeout(r.timer);
     r.timer = null;
     if (discard || !r.inFlight) {
       this.records.delete(path);
-      this.release(r);
+      this.retire(r);
     }
   }
 
@@ -325,11 +400,18 @@ export class FileSync {
     }
     this.reconcileText(r);
     if (r.timer) clearTimeout(r.timer);
+    r.timer = null;
+    if (this.fenced.has(path)) r.due = true;
+    else this.arm(path, r, delay);
+    this.notify(path);
+  }
+
+  /** Starts the write debounce for `r`, which lives under `path`. */
+  private arm(path: string, r: FileRecord, delay: number): void {
     r.timer = setTimeout(() => {
       r.timer = null;
       void this.pump(path, r);
     }, delay);
-    this.notify(path);
   }
 
   /** Sends what is due now instead of after its debounce. */
@@ -363,6 +445,12 @@ export class FileSync {
       return;
     }
     if (r.timer) return; // a newer edit is still waiting out its debounce
+    if (this.fenced.has(path)) {
+      // Held for a rename or a trash: sent once released.
+      r.due = true;
+      this.settle(r);
+      return;
+    }
     if (r.local === r.base.content && !r.base.recreate) {
       if (r.savedGen !== r.userGen || r.failed) {
         r.savedGen = r.userGen;
@@ -777,8 +865,10 @@ export class FileSync {
     for (const w of waiters) w();
   }
 
-  private release(r: FileRecord): void {
+  /** Retires a record that is no longer the path's: nothing more is sent for it. */
+  private retire(r: FileRecord): void {
     r.open = false;
+    r.due = false;
     if (r.timer) clearTimeout(r.timer);
     r.timer = null;
     for (const w of r.waiters.splice(0)) w();

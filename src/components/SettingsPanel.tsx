@@ -830,19 +830,19 @@ export function SettingsPanel({
                   </label>
                 </div>
 
-                {/* Edit mode (beta) */}
+                {/* Editing (beta) */}
                 <div>
                   <label className="flex items-center justify-between gap-4">
                     <div>
-                      <h3 className="text-sm font-semibold text-content">Edit mode (beta)</h3>
+                      <h3 className="text-sm font-semibold text-content">Editing (beta)</h3>
                       <p className="text-xs text-content-muted mt-0.5">
-                        Adds a Read | Edit switch to the toolbar, so you can edit a document where
-                        you read it, tables included.
+                        Edit documents in place, and create, duplicate, rename or delete Markdown
+                        files.
                       </p>
                     </div>
                     <button
                       role="switch"
-                      aria-label="Edit mode (beta)"
+                      aria-label="Editing (beta)"
                       aria-checked={settings.enableEditMode}
                       onClick={() => updateEnableEditMode(!settings.enableEditMode)}
                       className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${

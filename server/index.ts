@@ -35,6 +35,13 @@ import { registerBaselineRoutes } from './routes/baselines';
 import { PathMissingError } from './path-missing';
 import { registerCommentDraftRoutes } from './routes/comment-drafts';
 import {
+  FileActionTracker,
+  registerFileActionRoutes,
+  type FileActionDeps,
+} from './routes/file-actions';
+import { trashFile } from './trash';
+import { fileLockKey } from './file-lock-key';
+import {
   baselinesDirPath,
   createBaselinePersister,
   loadPersistedBaselines,
@@ -125,6 +132,12 @@ export interface CreateAppOptions {
   allowedHosts?: string[];
   /** Test seam: the largest file the server reads, and the largest a critique deck may leave. */
   maxFileBytes?: number;
+  /** Test hook (e2e): Move to Trash renames files into this folder instead of
+   * the OS Trash. Set from MD_REDLINE_INTERNAL_TEST_TRASH_DIR in the boot path
+   * only. */
+  testTrashDir?: string;
+  /** Test seams for the file-action routes. */
+  fileActionSeams?: Partial<Pick<FileActionDeps, 'trash' | 'linkImpl'>>;
 }
 
 function canonicalize(p: string): string {
@@ -258,6 +271,9 @@ export function createAppFull(options: CreateAppOptions = {}) {
   const getLatestVersion = options.getLatestVersion;
   const isUpdateCheckPending = options.isUpdateCheckPending;
   const caseInsensitivePaths = platformName === 'win32';
+  // Every per-file lock and file-action mark is keyed through this. See
+  // fileLockKey: on macOS and Windows two spellings of one name share a key.
+  const lockKey = (p: string) => fileLockKey(p, platformName);
   const rawAllowedHosts =
     options.allowedHosts ?? (process.env.MD_REDLINE_ALLOWED_HOSTS ?? '').split(',');
   const extraAllowedHosts = rawAllowedHosts.map(normalizeHostname).filter(Boolean);
@@ -603,6 +619,11 @@ export function createAppFull(options: CreateAppOptions = {}) {
 
   const reviewSessions = new ReviewSessionStore();
   const baselines = new BaselineStore();
+  // Files a rename or Move to Trash is working on (a rename's old and new
+  // name both). Review admission refuses them, and any path an action started
+  // on while it was checking, so a review is never opened on a file
+  // mid-action.
+  const fileActions = new FileActionTracker(lockKey);
 
   // A session can end while asks are still open (heartbeat sweep, abort,
   // finish). Plain asks are throwaway questions, so their markers go. A
@@ -737,7 +758,8 @@ export function createAppFull(options: CreateAppOptions = {}) {
   // chain the user-edit handler uses. Lets the agent-comments route do
   // read-modify-write atomically against concurrent user edits.
   async function withFileLock<T>(resolved: string, fn: () => Promise<T>): Promise<T> {
-    const prevLock = writeLocks.get(resolved) ?? Promise.resolve();
+    const key = lockKey(resolved);
+    const prevLock = writeLocks.get(key) ?? Promise.resolve();
     let result!: T;
     const currentWrite = prevLock
       // Wait for the write ahead of us to SETTLE, not to succeed. Chaining
@@ -751,11 +773,11 @@ export function createAppFull(options: CreateAppOptions = {}) {
         result = await fn();
       })
       .finally(() => {
-        if (writeLocks.get(resolved) === currentWrite) {
-          writeLocks.delete(resolved);
+        if (writeLocks.get(key) === currentWrite) {
+          writeLocks.delete(key);
         }
       });
-    writeLocks.set(resolved, currentWrite);
+    writeLocks.set(key, currentWrite);
     await currentWrite;
     return result;
   }
@@ -921,6 +943,9 @@ export function createAppFull(options: CreateAppOptions = {}) {
 
   registerReviewSessionRoutes(app, reviewSessions, {
     resolveAndValidate,
+    isFileActionPending: (p) => fileActions.isBusy(p),
+    fileActionClock: () => fileActions.clock(),
+    fileActionGeneration: (p) => fileActions.generation(p),
     // The reader's saved setting, so an agent that does not name a mode is
     // instructed in the one the reader is actually looking at. Falls back to
     // the shipped default if preferences cannot be read; a session still has
@@ -946,6 +971,39 @@ export function createAppFull(options: CreateAppOptions = {}) {
 
   registerBaselineRoutes(app, baselines, { resolveAndValidate });
   registerCommentDraftRoutes(app, { homeDir, resolveAndValidate });
+
+  registerFileActionRoutes(app, {
+    resolveAndValidate,
+    rawPath: (p) => resolve(cwd, expandHomePath(p, homeDir)),
+    withFileLock,
+    lockKey,
+    isEditingEnabled: async () =>
+      (await readPreferences(homeDir)).settings?.enableEditMode === true,
+    isInOpenReview: (p) =>
+      reviewSessions
+        .listOpenSessions()
+        .some((s) => s.filePaths.some((f) => lockKey(f) === lockKey(p))),
+    tracker: fileActions,
+    baselines,
+    homeDir,
+    trash:
+      options.fileActionSeams?.trash ??
+      ((p) =>
+        trashFile(p, {
+          execFileImpl,
+          platformName,
+          exists: async (target) => {
+            try {
+              await lstat(target);
+              return true;
+            } catch {
+              return false;
+            }
+          },
+          testTrashDir: options.testTrashDir,
+        })),
+    linkImpl: options.fileActionSeams?.linkImpl,
+  });
 
   registerFocusRoutes(app, reviewSessions, {
     resolveAndValidate,
@@ -1139,7 +1197,8 @@ export function createAppFull(options: CreateAppOptions = {}) {
       }
       // Serialize writes to the same path to prevent concurrent write races
       const commentCount = (body.content.match(/@comment\{/g) ?? []).length;
-      const prevLock = writeLocks.get(resolved) ?? Promise.resolve();
+      const lockKeyOfSave = lockKey(resolved);
+      const prevLock = writeLocks.get(lockKeyOfSave) ?? Promise.resolve();
       let conflictResponse: Response | null = null;
       let writtenMtime = 0;
       let writtenSeq = 0;
@@ -1255,11 +1314,11 @@ export function createAppFull(options: CreateAppOptions = {}) {
           );
         })
         .finally(() => {
-          if (writeLocks.get(resolved) === currentWrite) {
-            writeLocks.delete(resolved);
+          if (writeLocks.get(lockKeyOfSave) === currentWrite) {
+            writeLocks.delete(lockKeyOfSave);
           }
         });
-      writeLocks.set(resolved, currentWrite);
+      writeLocks.set(lockKeyOfSave, currentWrite);
       await currentWrite;
       if (conflictResponse) return conflictResponse;
       // If this save answered every question of a pending agent ask (the
@@ -2066,7 +2125,11 @@ export function createAppFull(options: CreateAppOptions = {}) {
   });
 
   app.get('/api/platform', (c) => {
-    return c.json({ platform: platformName });
+    // Windows is refused by trashFile (its recycle APIs can delete for good),
+    // so the page hides Move to Trash there. The e2e trash folder works anywhere.
+    const testTrash = Boolean(options.testTrashDir);
+    const canTrash = testTrash || platformName === 'darwin' || platformName === 'linux';
+    return c.json({ platform: platformName, canTrash, ...(testTrash ? { testTrash: true } : {}) });
   });
 
   app.post('/api/reveal', async (c) => {
@@ -2397,6 +2460,7 @@ const { app, reviewSessions, baselines, sweepRestoredFollowUps, restoreReviewSes
     staticDir: detectStaticDir(),
     defaultTrustHome: true,
     trustCwd: process.env.MD_REDLINE_INTERNAL_NO_CWD_TRUST !== '1',
+    testTrashDir: process.env.MD_REDLINE_INTERNAL_TEST_TRASH_DIR || undefined,
     getLatestVersion: updatesEnabled ? updateChecker.getLatest : undefined,
     isUpdateCheckPending: updatesEnabled ? updateChecker.isPending : undefined,
   });

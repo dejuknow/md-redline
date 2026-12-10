@@ -160,4 +160,46 @@ describe('useRecentFiles', () => {
     expect(result.current.recentFiles.map((f) => f.path)).toEqual(['/docs/a.md']);
     expect(save).not.toHaveBeenCalled();
   });
+
+  it('renames a recent file in place, keeping its position and time', async () => {
+    const saved = ['/docs/a.md', '/docs/b.md', '/docs/c.md'].map((path, i) => ({
+      path,
+      name: path.slice(6),
+      openedAt: `2026-11-0${i + 1}T00:00:00.000Z`,
+    }));
+    readPrefs = () => Promise.resolve({ recentFiles: saved });
+    const { result } = await mount();
+    act(() => result.current.renameRecentFile('/docs/b.md', '/docs/renamed.md'));
+    expect(result.current.recentFiles).toEqual([
+      saved[0],
+      { path: '/docs/renamed.md', name: 'renamed.md', openedAt: saved[1].openedAt },
+      saved[2],
+    ]);
+    expect(save).toHaveBeenCalledWith({ recentFiles: result.current.recentFiles });
+  });
+
+  it('drops a stale entry already under the new name, keeping the renamed one in place', async () => {
+    const saved = ['/docs/a.md', '/docs/b.md', '/docs/c.md'].map((path, i) => ({
+      path,
+      name: path.slice(6),
+      openedAt: `2026-11-0${i + 1}T00:00:00.000Z`,
+    }));
+    readPrefs = () => Promise.resolve({ recentFiles: saved });
+    const { result } = await mount();
+    act(() => result.current.renameRecentFile('/docs/c.md', '/docs/a.md'));
+    expect(result.current.recentFiles).toEqual([
+      saved[1],
+      { path: '/docs/a.md', name: 'a.md', openedAt: saved[2].openedAt },
+    ]);
+  });
+
+  it('ignores a rename of a file that is not in the list', async () => {
+    const { result } = await mount();
+    act(() => result.current.addRecentFile('/docs/a.md'));
+    await settle();
+    save.mockClear();
+    act(() => result.current.renameRecentFile('/docs/zzz.md', '/docs/y.md'));
+    expect(result.current.recentFiles.map((f) => f.path)).toEqual(['/docs/a.md']);
+    expect(save).not.toHaveBeenCalled();
+  });
 });

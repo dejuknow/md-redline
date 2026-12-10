@@ -62,6 +62,8 @@ function installServer() {
         await hold;
       }
       const d = body as unknown as StoredDraft;
+      // Like the real store: a draft stays with its file (DraftFileMismatch).
+      if (stored.get(id) && stored.get(id)!.file !== d.file) return json({ error: 'moved' }, 409);
       const t = tombs.get(id);
       if (t !== undefined && d.rev <= t) return json({ applied: false, draft: null });
       const s = stored.get(id);
@@ -75,6 +77,7 @@ function installServer() {
       state.holdNextDelete = null;
       await hold;
     }
+    if (stored.get(id) && stored.get(id)!.file !== body!.file) return json({ error: 'moved' }, 409);
     // Unconditional, like the real route: whatever is stored goes.
     const rev = Math.max(body!.rev as number, stored.get(id)?.rev ?? 0) + state.deleteRevBump;
     stored.delete(id);
@@ -621,5 +624,288 @@ describe('useDraftStore', () => {
     await advance(5000);
     expect(result.current.countFor('/docs/a.md')).toBe(1);
     expect(result.current.countFor('/docs/b.md')).toBe(1);
+  });
+});
+
+// A rename or a trash fences the file's drafts: nothing naming the old path
+// is on the wire while the server moves or drops them, and what was typed
+// meanwhile follows the file.
+describe('useDraftStore: a file renamed or trashed', () => {
+  const A = '/docs/a.md';
+  const B = '/docs/b.md';
+
+  /** The server moved the file's drafts, as the rename route does. */
+  function serverMoves(from: string, to: string) {
+    for (const d of server.stored.values()) {
+      if (d.file === from) server.stored.set(d.id, { ...d, file: to });
+    }
+  }
+
+  it('holds new writes, settles after the one in flight, and sends them to the new file on release', async () => {
+    const { result, rerender } = setup([A]);
+    await advance(0);
+    let release!: () => void;
+    server.state.holdNextPut = new Promise<void>((r) => (release = r));
+    act(() => {
+      result.current.upsert(draft({ text: 'one' }), { immediate: true });
+    });
+    await act(async () => {
+      await flushMicrotasks();
+    });
+    expect(writes(server.calls)).toHaveLength(1);
+
+    let settled = false;
+    act(() => {
+      result.current.hold(A);
+      result.current.upsert(draft({ text: 'two' }), { immediate: true });
+      void result.current.settle(A).then(() => {
+        settled = true;
+      });
+    });
+    await act(async () => {
+      await flushMicrotasks();
+    });
+    expect(settled).toBe(false);
+    await act(async () => {
+      release();
+      await flushMicrotasks();
+    });
+    expect(settled).toBe(true);
+    await advance(5000);
+    expect(writes(server.calls)).toHaveLength(1);
+
+    serverMoves(A, B);
+    act(() => result.current.release(A, B));
+    await advance(0);
+    const w = writes(server.calls);
+    expect(w).toHaveLength(2);
+    expect(w[1].body).toMatchObject({ file: B, text: 'two' });
+    expect(server.stored.get('draft:a')).toMatchObject({ file: B, text: 'two' });
+    expect(result.current.draftsFor(B).map((d) => d.text)).toEqual(['two']);
+    expect(result.current.draftsFor(A)).toEqual([]);
+
+    // The new path is read once afresh; the held text, newer than what the
+    // server had when it answered, stays.
+    rerender({ files: [B] });
+    await advance(0);
+    const gets = server.calls.filter((c) => c.method === 'GET');
+    expect(gets).toHaveLength(2);
+    expect(gets[1].url).toContain('path=%2Fdocs%2Fb.md');
+    expect(result.current.draftsFor(B).map((d) => d.text)).toEqual(['two']);
+  });
+
+  it('reads the new name afresh when the old name answered empty after the move', async () => {
+    server.stored.set('draft:a', { ...draft({ text: 'on disk' }), rev: 1, updatedAt: 1 });
+    let answer!: () => void;
+    server.state.holdGet = new Promise<void>((r) => (answer = r));
+    const { result, rerender } = setup([A]);
+    await advance(0);
+    // The server moves the drafts, then the load of A reads: it finds none.
+    serverMoves(A, B);
+    await act(async () => {
+      answer();
+      await flushMicrotasks();
+    });
+    server.state.holdGet = null;
+    expect(result.current.draftsFor(A)).toEqual([]);
+    act(() => result.current.hold(A));
+    act(() => result.current.release(A, B));
+    rerender({ files: [B] });
+    await advance(0);
+    expect(result.current.draftsFor(B).map((d) => d.text)).toEqual(['on disk']);
+    expect(result.current.draftsFor(A)).toEqual([]);
+  });
+
+  it('reads the new name afresh when a tab on it was loaded earlier', async () => {
+    // B was open once and loaded with nothing; its tab closed, its mark stayed.
+    const { result, rerender } = setup([B]);
+    await advance(0);
+    server.stored.set('draft:a', { ...draft({ text: 'on disk' }), rev: 1, updatedAt: 1 });
+    // A opens; its first load is still out when the rename lands.
+    let answer!: () => void;
+    server.state.holdGet = new Promise<void>((r) => (answer = r));
+    rerender({ files: [A] });
+    await advance(0);
+    act(() => result.current.hold(A));
+    serverMoves(A, B);
+    server.state.holdGet = null;
+    act(() => result.current.release(A, B));
+    rerender({ files: [B] });
+    await advance(0);
+    await act(async () => {
+      answer();
+      await flushMicrotasks();
+    });
+    expect(result.current.draftsFor(B).map((d) => d.text)).toEqual(['on disk']);
+    expect(result.current.draftsFor(A)).toEqual([]);
+  });
+
+  it('keeps local text newer than the fresh read of the new name', async () => {
+    server.stored.set('draft:a', { ...draft({ text: 'on disk' }), rev: 1, updatedAt: 1 });
+    const { result, rerender } = setup([A]);
+    await advance(0);
+    expect(result.current.draftsFor(A).map((d) => d.text)).toEqual(['on disk']);
+    act(() => result.current.hold(A));
+    act(() => {
+      result.current.upsert({ ...draft({ text: 'typed during the rename' }) });
+    });
+    serverMoves(A, B);
+    // The fresh read answers before the held write reaches the server.
+    let letPut!: () => void;
+    server.state.holdNextPut = new Promise<void>((r) => (letPut = r));
+    act(() => result.current.release(A, B));
+    rerender({ files: [B] });
+    await advance(DRAFT_SAVE_MAX_WAIT_MS);
+    expect(result.current.draftsFor(B).map((d) => d.text)).toEqual(['typed during the rename']);
+    await act(async () => {
+      letPut();
+      await flushMicrotasks();
+    });
+    await advance(0);
+    expect(server.stored.get('draft:a')).toMatchObject({
+      file: B,
+      text: 'typed during the rename',
+    });
+  });
+
+  it('settles at once with nothing in flight', async () => {
+    const { result } = setup([A]);
+    await advance(0);
+    let settled = false;
+    act(() => {
+      result.current.hold(A);
+      void result.current.settle(A).then(() => {
+        settled = true;
+      });
+    });
+    await act(async () => {
+      await flushMicrotasks();
+    });
+    expect(settled).toBe(true);
+  });
+
+  it('a release without a new name sends what was held to the same file', async () => {
+    const { result } = setup([A]);
+    await advance(0);
+    act(() => {
+      result.current.hold(A);
+      result.current.upsert(draft({ text: 'kept' }), { immediate: true });
+    });
+    await advance(5000);
+    expect(writes(server.calls)).toHaveLength(0);
+    act(() => result.current.release(A));
+    await advance(0);
+    const w = writes(server.calls);
+    expect(w).toHaveLength(1);
+    expect(w[0].body).toMatchObject({ file: A, text: 'kept' });
+  });
+
+  it('a hold leaves other files alone', async () => {
+    const { result } = setup([A, B]);
+    await advance(0);
+    act(() => {
+      result.current.hold(A);
+      result.current.upsert(draft({ id: 'draft:b', file: B, text: 'other' }), { immediate: true });
+    });
+    await advance(0);
+    expect(writes(server.calls).map((c) => c.body?.file)).toEqual([B]);
+  });
+
+  it('re-sends to the new file a write refused because its draft moved meanwhile', async () => {
+    const { result } = setup([A]);
+    await advance(0);
+    act(() => {
+      result.current.upsert(draft({ text: 'zero' }), { immediate: true });
+    });
+    await advance(0);
+    expect(server.stored.get('draft:a')?.file).toBe(A);
+
+    let release!: () => void;
+    server.state.holdNextPut = new Promise<void>((r) => (release = r));
+    act(() => {
+      result.current.upsert(draft({ text: 'one' }), { immediate: true });
+    });
+    await act(async () => {
+      await flushMicrotasks();
+    });
+    // The file is renamed while that write is out: the server moves the
+    // stored draft, and the client follows.
+    serverMoves(A, B);
+    act(() => result.current.release(A, B));
+    await act(async () => {
+      release();
+      await flushMicrotasks();
+    });
+    await advance(0);
+    const w = writes(server.calls);
+    expect(w.map((c) => c.body?.file)).toEqual([A, A, B]);
+    expect(server.stored.get('draft:a')).toMatchObject({ file: B, text: 'one' });
+    expect(result.current.get('draft:a')).toMatchObject({ file: B, text: 'one' });
+  });
+
+  it('a rename during the first load drops that load and loads the new file', async () => {
+    server.stored.set('draft:a', { ...draft({ text: 'on disk' }), rev: 1, updatedAt: 1 });
+    // The first load reads the drafts at once and answers only when let go,
+    // like a read made on the server before the rename moved them.
+    const serve = server.fetchMock;
+    let answer!: () => void;
+    const late = new Promise<void>((r) => (answer = r));
+    let first = true;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+        const res = await serve(input, init);
+        if ((init.method ?? 'GET') === 'GET' && first) {
+          first = false;
+          await late;
+        }
+        return res;
+      }),
+    );
+    const { result, rerender } = setup([A]);
+    await advance(0);
+    act(() => result.current.hold(A));
+    serverMoves(A, B);
+    act(() => result.current.release(A, B));
+    rerender({ files: [B] });
+    await advance(0);
+    const gets = server.calls.filter((c) => c.method === 'GET');
+    expect(gets).toHaveLength(2);
+    expect(gets[1].url).toContain('path=%2Fdocs%2Fb.md');
+    await act(async () => {
+      answer();
+      await flushMicrotasks();
+    });
+    expect(result.current.draftsFor(B).map((d) => d.text)).toEqual(['on disk']);
+    expect(result.current.draftsFor(A)).toEqual([]);
+  });
+
+  it('a trash during the first load drops that load', async () => {
+    server.stored.set('draft:a', { ...draft({ text: 'on disk' }), rev: 1, updatedAt: 1 });
+    let answer!: () => void;
+    server.state.holdGet = new Promise<void>((r) => (answer = r));
+    const { result } = setup([A]);
+    await advance(0);
+    act(() => result.current.forgetFile(A));
+    await act(async () => {
+      answer();
+      await flushMicrotasks();
+    });
+    expect(result.current.draftsFor(A)).toEqual([]);
+  });
+
+  it("forgets a trashed file's drafts without writing anything", async () => {
+    const { result } = setup([A, B]);
+    await advance(0);
+    act(() => {
+      result.current.upsert(draft({ text: 'unsent' }));
+      result.current.upsert(draft({ id: 'draft:b', file: B, text: 'stays' }));
+    });
+    act(() => result.current.forgetFile(A));
+    expect(result.current.draftsFor(A)).toEqual([]);
+    expect(result.current.countFor(A)).toBe(0);
+    await advance(5000);
+    expect(writes(server.calls).map((c) => c.body?.file)).toEqual([B]);
+    expect(result.current.draftsFor(B)).toHaveLength(1);
   });
 });
