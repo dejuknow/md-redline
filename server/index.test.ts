@@ -6542,7 +6542,10 @@ describe('/api/review-sessions/:id/agent-done + /agent-wait', () => {
     const waitBody = (await waitRes.json()) as { status: string; reason?: string };
     expect(waitBody.status).toBe('aborted');
     expect(waitBody.reason).toBe('user_cancelled');
-  });
+    // The wait's own budget is 5s, as long as vitest's default: on a slow
+    // Windows runner the test timed out before the answer could say whether
+    // the abort woke it. With room to spare, a missed wake fails on 'pending'.
+  }, 15_000);
 
   it("GET /agent-wait returns done for a session that was marked done before the store gc'd it", async () => {
     const tmp = await realpath(await mkdtemp(join(tmpdir(), 'mdr-agent-wait-late-')));

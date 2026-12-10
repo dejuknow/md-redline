@@ -68,6 +68,28 @@ share a cause, a regression test or a fix. The `Issue labels` workflow
 (`.github/workflows/issue-labels.yml`) marks an open issue `needs-triage`
 while it lacks a type or an audience and clears the mark once both are set.
 
+## Keeping main green
+
+`main` requires the CI jobs (`checks`, `webkit`, the three `unit` jobs and
+`changed-specs`) to pass before a PR merges, without requiring the branch to
+be up to date.
+Admins are exempt, so the release script can push its version commit.
+
+- **Flaky tests are bugs.** The full e2e run keeps one Playwright retry, and
+  `scripts/flaky-e2e.mjs` lists every test that passed only on that retry as a
+  warning on the PR. Fix one the PR added or touched before merging. Don't
+  rerun the job to green.
+- **New and changed specs run five times.** The `changed-specs` job runs each
+  `e2e/*.spec.ts` file a PR adds or changes with `--repeat-each=5
+  --retries=0` on Linux Chromium. A spec that is new and flaky fails there,
+  not on main after the merge.
+- **One merge at a time.** Merge only while main's latest run is green, and
+  let each merge's run on main finish before the next one. A red main gets a
+  fix or a revert before anything else merges.
+- **Runner failures are not test failures.** A job GitHub could not give a
+  runner ("not acquired by Runner", common on macOS) runs no steps. Rerun the
+  failed jobs.
+
 ## High-value files
 
 - `server/index.ts`: file I/O API, preferences, native picker, SSE watch, reveal-in-file-manager
