@@ -1429,11 +1429,23 @@ export default function App() {
       return 'asking';
     };
     const quitAnswer = (): QuitAnswer => quitAnswerRef.current ?? 'stay';
+    // The shell gave up on this quit (the page went silent and the app stays
+    // open). Scripts run in order, so this lands after an ask still queued
+    // behind the stall: a question it opened goes again, or its Quit anyway
+    // would answer nobody.
+    const cancelQuit = (cycle?: number) => {
+      if (cycle !== undefined && cycle !== quitCycleRef.current) return;
+      if (quitAnswerRef.current !== 'asking') return;
+      quitAnswerRef.current = 'stay';
+      setQuitQuestion(null);
+    };
     window.__mdrConfirmQuit = confirmQuit;
     window.__mdrQuitAnswer = quitAnswer;
+    window.__mdrCancelQuit = cancelQuit;
     return () => {
       if (window.__mdrConfirmQuit === confirmQuit) delete window.__mdrConfirmQuit;
       if (window.__mdrQuitAnswer === quitAnswer) delete window.__mdrQuitAnswer;
+      if (window.__mdrCancelQuit === cancelQuit) delete window.__mdrCancelQuit;
     };
   }, [fileSync]);
   useEffect(() => {

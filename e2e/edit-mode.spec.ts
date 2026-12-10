@@ -511,13 +511,21 @@ test('the desktop quit asks before dropping typing a held version keeps off disk
   expect(await quitAnswer(page)).toBe('quit');
   expect(await confirmQuit(page, 7)).toBe('quit');
   await expect(quitDialog(page)).toHaveCount(0);
+  // A quit the shell gave up on (the page went silent) closes the question
+  // it opened; another quit's cancel leaves it alone.
+  expect(await confirmQuit(page, 9)).toBe('asking');
+  await page.evaluate(() => window.__mdrCancelQuit?.(3));
+  await expect(quitDialog(page)).toBeVisible();
+  await page.evaluate(() => window.__mdrCancelQuit?.(9));
+  await expect(quitDialog(page)).toHaveCount(0);
+  expect(await quitAnswer(page)).toBe('stay');
   // Once the typing is on disk there is nothing to ask about. Asking has a
   // side effect, so it waits for the write to settle rather than polling it.
   await conflictNotice(page).getByRole('button', { name: 'Keep my edits' }).click();
   await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toBe(MINE);
   await expect(conflictNotice(page)).toHaveCount(0);
   await expect.poll(() => docsPending(page)).toBe(0);
-  expect(await confirmQuit(page, 8)).toBe('quit');
+  expect(await confirmQuit(page, 10)).toBe('quit');
   await expect(quitDialog(page)).toHaveCount(0);
 });
 

@@ -566,9 +566,10 @@ export class FileSync {
     if (this.records.get(path) !== r) return 'stale-choice';
     const finish = (result: TakeDiskResult) => {
       this.notify(path);
-      // Writes resume if nothing is held.
-      if (!r.held && r.base && r.local !== r.base.content) void this.pump(path, r);
-      else this.settle(r);
+      // Writes resume if nothing is held (a recreate too, even of empty text).
+      if (!r.held && r.base && (r.local !== r.base.content || r.base.recreate)) {
+        void this.pump(path, r);
+      } else this.settle(r);
       return result;
     };
     // A plain reload asked for before a write still out was refused: the

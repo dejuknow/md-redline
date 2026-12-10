@@ -440,6 +440,20 @@ describe('FileSync reader choices', () => {
     expect(heldKey(sync.heldOf(P)!)).toBe('gone');
   });
 
+  it('Restore file of an empty file chosen while a reload reads still writes it', async () => {
+    const { sync, calls } = setup();
+    sync.load(P, v(''));
+    sync.observe(P, { gone: true, seq: ++seq, boot: BOOT });
+    let answerRead!: (v: Observation | null) => void;
+    const reload = sync.takeDisk(P, () => new Promise((r) => (answerRead = r)));
+    await flushMicrotasks();
+    expect(sync.keepMine(P, 'gone')).toBe(true);
+    answerRead(null); // the read failed (the file is gone)
+    await reload;
+    await tick();
+    expect(calls[0]).toMatchObject({ content: '', expectedRev: null });
+  });
+
   it('Use the file on disk installs a fresh read and drops the typing it was shown', async () => {
     const { sync, installs } = setup();
     sync.load(P, v('A'));

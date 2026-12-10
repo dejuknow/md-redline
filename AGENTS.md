@@ -2154,7 +2154,10 @@ in `src-tauri/src/main.rs`): `'quit'` exits, `'stay'` keeps the app open and
 the next Cmd+Q starts over with its own wait. A page that is gone does not
 keep the app open; one that stops answering for 3 seconds keeps it open if it
 answered earlier in that quit (busy, its edits may still be saved;
-`quit_when_silent`), and lets it quit if it never answered (hung). A second
+`quit_when_silent`), and lets it quit if it never answered (hung). Giving up
+while the app stays open, the shell sends `window.__mdrCancelQuit(cycle)`,
+which lands after an ask still queued behind the stall and closes the question
+it opened, so its Quit anyway never answers nobody. A second
 Cmd+Q while a quit waits or asks only brings the window forward, and an exit
 request meanwhile is held off (`QUITTING`, set from the quit's first hold), so
 a double Cmd+Q never exits past the question. In the browser,

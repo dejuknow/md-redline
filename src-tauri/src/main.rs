@@ -1098,8 +1098,21 @@ fn ask_before_quitting(app: &AppHandle, win: &WebviewWindow, mut page_answered: 
         }
         std::thread::sleep(QUIT_ANSWER_POLL);
     };
+    // Giving up on a silent page that keeps the app open: the ask may still
+    // be queued behind the stall, so the page is told this quit is over and
+    // closes any question it opens (scripts run in order). Its Quit anyway
+    // would otherwise answer nobody.
+    let abandon = |page_answered: bool| {
+        let quit = quit_when_silent(page_answered);
+        if !quit {
+            let _ = win.eval(format!(
+                "window.__mdrCancelQuit && window.__mdrCancelQuit({cycle})"
+            ));
+        }
+        quit
+    };
     if answer == QuitAnswer::NoReply {
-        return quit_when_silent(page_answered);
+        return abandon(page_answered);
     }
     page_answered = true;
     if answer == QuitAnswer::Asking {
@@ -1114,7 +1127,7 @@ fn ask_before_quitting(app: &AppHandle, win: &WebviewWindow, mut page_answered: 
             QuitAnswer::NoReply => {
                 let since = *silent_since.get_or_insert_with(std::time::Instant::now);
                 if since.elapsed() >= QUIT_PAGE_SILENT_LIMIT {
-                    return quit_when_silent(page_answered);
+                    return abandon(page_answered);
                 }
             }
         }

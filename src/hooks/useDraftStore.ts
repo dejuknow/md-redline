@@ -33,6 +33,9 @@ declare global {
     __mdrConfirmQuit?: (cycle?: number) => import('../lib/quit-question').QuitAnswer;
     /** The reader's answer to that question, polled by the shell while 'asking'. */
     __mdrQuitAnswer?: () => import('../lib/quit-question').QuitAnswer;
+    /** The shell gave up on quit `cycle` (the page went silent, the app stays
+     *  open): closes the question it opened, if still up. */
+    __mdrCancelQuit?: (cycle?: number) => void;
   }
 }
 
