@@ -173,6 +173,18 @@ export class FileSync {
     return this.records.get(path)?.held ?? null;
   }
 
+  /**
+   * The newest sighting says the file is deleted or moved: held beside the
+   * reader's edits, or noted with nothing of theirs to keep. Only the held
+   * case counts as unsaved; a tab with nothing to lose still says so.
+   */
+  isGoneOnDisk(path: string): boolean {
+    const r = this.records.get(path);
+    if (!r) return false;
+    if (r.held) return isGone(r.held);
+    return this.goneNoted(r) != null;
+  }
+
   /** The reader's edits that are not on disk, a held version, or a failed write. */
   isDirty(path: string): boolean {
     const r = this.records.get(path);
@@ -474,9 +486,12 @@ export class FileSync {
         mtime: result.mtime,
       };
       // The base moves to this write unless a newer version already came in.
+      // A recreate's base is the deletion it was chosen over, stamped like
+      // any version: a write that landed before that deletion (its answer
+      // late) does not take its place, or the recreate would never go.
       const fresh = this.take(r, v);
       if (fresh) r.latest = v;
-      if (fresh || !r.base || r.base.recreate || this.after(v, r.base)) r.base = v;
+      if (fresh || !r.base || this.after(v, r.base)) r.base = v;
       r.goneSeen = null;
       // The newest version settles first: a version held from before this
       // write landed is no longer the disk's, so it is dropped before the
@@ -539,7 +554,13 @@ export class FileSync {
     this.notify(path);
     // More to write (typing during the flight, a derived edit): send it,
     // unless that write failed, which waits for the next edit.
-    if (!r.failed && !r.held && r.base && r.local !== r.base.content && !r.timer) {
+    if (
+      !r.failed &&
+      !r.held &&
+      r.base &&
+      (r.local !== r.base.content || r.base.recreate) &&
+      !r.timer
+    ) {
       void this.pump(path, r);
       return;
     }
@@ -573,11 +594,15 @@ export class FileSync {
     return this.decide(path, r, v);
   }
 
-  /** Keep my edits: write the tab's text over the held version it was shown. */
+  /**
+   * Keep my edits: write the tab's text over the held version it was shown.
+   * Over a deletion noted with nothing unsaved (Restore file), the tab's text
+   * recreates the file the same way.
+   */
   keepMine(path: string, shownKey: string): boolean {
     const r = this.records.get(path);
-    if (!r?.held || heldKey(r.held) !== shownKey) return false;
-    const held = r.held;
+    const held = r ? (r.held ?? this.goneNoted(r)) : null;
+    if (!r || !held || heldKey(held) !== shownKey) return false;
     r.held = null;
     r.goneSeen = null;
     r.failed = null;
@@ -629,9 +654,10 @@ export class FileSync {
     if (this.records.get(path) !== r) return 'stale-choice';
     const finish = (result: TakeDiskResult) => {
       this.notify(path);
-      // Writes resume if nothing is held.
-      if (!r.held && r.base && r.local !== r.base.content) void this.pump(path, r);
-      else this.settle(r);
+      // Writes resume if nothing is held (a recreate too, even of empty text).
+      if (!r.held && r.base && (r.local !== r.base.content || r.base.recreate)) {
+        void this.pump(path, r);
+      } else this.settle(r);
       return result;
     };
     // A plain reload asked for before a write still out was refused: the
@@ -709,6 +735,12 @@ export class FileSync {
     v: Observation,
   ): 'ignore' | 'adopt' | 'install' | 'hold' {
     const userDirty = r.userGen > r.savedGen;
+    // Still gone, which is what a write recreating the file (Keep my edits or
+    // Restore file over a deletion) is built on: nothing new. A write still
+    // out from before that choice is refused this way, and the recreate goes
+    // once it answers. Not while a version is held: a file created meanwhile
+    // and deleted again is news, the deletion then held in its place.
+    if (isGone(v) && r.base?.recreate && !r.held) return 'ignore';
     if (isGone(v)) {
       if (userDirty || r.held) {
         r.held = v;
@@ -774,6 +806,11 @@ export class FileSync {
     return 'hold';
   }
 
+  /** A deletion taken in while nothing of the reader's was off disk, still standing. */
+  private goneNoted(r: FileRecord): GoneVersion | null {
+    return !r.base && !r.held ? r.goneSeen : null;
+  }
+
   /** Calls `changed` when anything a reader of the state could see moved. */
   private notify(path: string): void {
     const r = this.records.get(path);
@@ -786,6 +823,7 @@ export class FileSync {
       this.saveState(path),
       r.held ? heldKey(r.held) : '',
       r.failed ?? '',
+      this.isGoneOnDisk(path),
     ].join('|');
     if (summary === r.summary) return;
     r.summary = summary;

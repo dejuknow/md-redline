@@ -2147,15 +2147,36 @@ straight into `RunEvent::Exit`): it calls `window.__mdrFlushDrafts` and
 `window.__mdrFlushDocs` (App: sends the document writes waiting out their
 debounce), then polls `window.__mdrDraftsPending` plus `window.__mdrDocsPending`
 (document writes out or due, `FileSync.busyPaths`) until nothing is left or
-1.5 seconds pass (a poll with no reply in time counts as pending), then exits,
-so Cmd+Q right after typing keeps the draft and the edit-mode text. A version
-held beside unsaved edits, or a failed write, is not waited for: quitting then
-drops those edits. A second Cmd+Q meanwhile exits at once. In the browser,
+1.5 seconds pass (a poll with no reply in time counts as pending), so Cmd+Q
+right after typing keeps the draft and the edit-mode text. A version held
+beside unsaved edits, or a failed write, is not waited for (nothing will be
+sent), so the shell then asks the page (`window.__mdrConfirmQuit`, App): when
+any file's text is still not on disk (`FileSync.unsavedPaths`, which also
+counts a write still out after the wait), the page shows "Unsaved edits",
+naming the files (`quitQuestionMessage`, `src/lib/quit-question.ts`), with
+**Keep editing** (focused, and Escape) and **Quit anyway**, and returns
+`'asking'`; otherwise `'quit'` and the app exits. The shell numbers each quit
+(`QUIT_CYCLE`, passed as `__mdrConfirmQuit(cycle)`) and asks again while the
+page's reply is late; asked again within the same quit, the page returns the
+answer already given rather than opening the question twice. The shell brings the window
+forward and polls `window.__mdrQuitAnswer` every 100 ms (`ask_before_quitting`
+in `src-tauri/src/main.rs`): `'quit'` exits, `'stay'` keeps the app open and
+the next Cmd+Q starts over with its own wait. A page that is gone does not
+keep the app open; one that stops answering for 3 seconds keeps it open if it
+answered earlier in that quit (busy, its edits may still be saved;
+`quit_when_silent`), and lets it quit if it never answered (hung). Giving up
+while the app stays open, the shell sends `window.__mdrCancelQuit(cycle)`,
+which lands after an ask still queued behind the stall and closes the question
+it opened, so its Quit anyway never answers nobody. A second
+Cmd+Q while a quit waits or asks only brings the window forward, and an exit
+request meanwhile is held off (`QUITTING`, set from the quit's first hold), so
+a double Cmd+Q never exits past the question. In the browser,
 leaving or reloading the page asks first (`beforeunload`) while any file's
 text is not known to be on disk (`FileSync.unsavedPaths`: due, out, held or
-failed); the desktop app shows no prompt and relies on the quit's wait. An exit
-request that reaches `RunEvent::ExitRequested` gets the same hold. Quit from
-the Dock and logout still send `terminate:` and skip the hold; on Windows and
+failed); the desktop app shows no browser prompt and asks through the quit's
+question instead. An exit request that reaches `RunEvent::ExitRequested` gets
+the same hold and question. Quit from
+the Dock and logout still send `terminate:` and skip both; on Windows and
 Linux, closing the last window relies on `pagehide` and `keepalive`. Drafts
 load per open tab when it opens; the stale check runs once the file's text is
 ready. The browser and the desktop app read the same store, so a draft
@@ -4542,8 +4563,26 @@ comment saved", with Use the file on disk alone.
 Otherwise a held version shows as a page notice with **Keep my edits** and
 **Use the file on disk**, reading "Changed on disk while you were editing"
 (in Read mode too, when the unsaved change includes prose typed in Edit
-mode); for a deleted file, "Deleted on disk while you were editing", without
-Use the file on disk. Both buttons act on the version the
+mode); for a deleted file, "Deleted on disk while you were editing", with
+**Keep my edits** and **Discard and close** in place of Use the file on disk.
+A file deleted while its tab has nothing unsaved says so at once, in either
+mode, as "Deleted on disk" with **Restore file** and **Close tab**
+(`FileSync.isGoneOnDisk`: the deletion is noted, not held, so the tab does not
+read as unsaved, and leaving, quitting and Hand off are not held up by it);
+typing into it then holds the deletion and the notice becomes the editing
+one. Restore file is Keep my edits over the noted deletion (`keepMine` with
+`'gone'`): it writes the tab's text back as a new file. While the base is
+such a recreate, a sighting that the file is still gone is nothing new
+(`decide` ignores it, unless a version is held: a file created meanwhile and
+deleted again is held as the deletion), so a write still out from before the
+choice is refused quietly and the recreate goes once it answers. A write that
+landed before the deletion, answering late, does not take the recreate's
+place as the base (the recreate's base carries the deletion's stamp), and an
+emptied file is recreated too. Discard and close and
+Close tab close the tab without the unsaved-changes dialog (the button is the
+confirmation), and only while the file is still gone: one that came back
+meanwhile shows its own notice. A file that comes back is taken in as usual
+and the notice goes. Both buttons act on the version the
 notice showed when clicked (`heldKey`): one replaced meanwhile by a newer
 change does nothing, and the notice then shows the newer one. Keep my edits
 (`keepMine`) builds on the held version (recreating a deleted file) and saves
@@ -4584,10 +4623,12 @@ and stops there, so the version check never
 reads the write's own bytes as someone else's and the rewrite is not made
 twice. Known limit: an agent writing the file in the instant between
 a check and its rename is not caught (agents write files directly, not
-through the server). A tab
-showing a file deleted on disk with nothing unsaved shows no notice until
-the reader types into it, and the deleted-file notice offers only Keep my
-edits (closing the tab discards). A server whose clock was set back by more
+through the server). Once a file is gone, a
+watch stream looks for it to come back about once a second
+(`REWATCH_POLL_MS`), so a file restored and deleted again within that second
+is not seen as deleted again, and a file a tool deletes and writes again (an
+unlink before the write, not an atomic rename) shows "Deleted on disk" for up
+to that second. A server whose clock was set back by more
 than the time it took to restart sorts below its predecessor, so an open page
 drops its versions until reloaded (a save shows as failed meanwhile). A GET
 still reading a file through an open descriptor can stamp its text after a

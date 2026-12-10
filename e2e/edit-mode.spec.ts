@@ -7,6 +7,7 @@ import {
   type Page,
 } from '@playwright/test';
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -467,6 +468,156 @@ test('leaving the page asks first while typing has not reached the disk', async 
   await page.close({ runBeforeUnload: true });
   await expect.poll(() => page.isClosed()).toBe(true);
   expect(asked).toEqual(['beforeunload']);
+});
+
+// The desktop shell's quit (src-tauri/src/main.rs) waits while
+// __mdrDocsPending reports writes out or due, then asks __mdrConfirmQuit and
+// polls __mdrQuitAnswer. Driven here as the shell's evals do (#359).
+const docsPending = (page: Page) => page.evaluate(() => window.__mdrDocsPending?.());
+const confirmQuit = (page: Page, cycle?: number) =>
+  page.evaluate((n) => window.__mdrConfirmQuit?.(n), cycle);
+const quitAnswer = (page: Page) => page.evaluate(() => window.__mdrQuitAnswer?.());
+const quitDialog = (page: Page) => page.getByRole('alertdialog', { name: 'Unsaved edits' });
+
+test('the desktop quit asks before dropping typing a held version keeps off disk', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    window.__mdrDesktop = true;
+  });
+  await openFixture(page);
+  await pencil(page).click();
+  await typeThroughAgentWrite(page, AGENT_TEXT);
+  await expect(conflictNotice(page)).toBeVisible();
+  // Nothing will be sent while the version is held, so the quit's wait ends.
+  await page.evaluate(() => window.__mdrFlushDocs?.());
+  expect(await docsPending(page)).toBe(0);
+  // Then the quit asks, rather than exiting with the typing.
+  expect(await confirmQuit(page)).toBe('asking');
+  await expect(quitDialog(page)).toContainText('edit-mode-doc.md');
+  await expect(quitDialog(page).getByRole('button', { name: 'Keep editing' })).toBeFocused();
+  // Asked again while it is up: still the one question.
+  expect(await confirmQuit(page)).toBe('asking');
+  expect(await quitAnswer(page)).toBe('asking');
+  await quitDialog(page).getByRole('button', { name: 'Keep editing' }).click();
+  await expect(quitDialog(page)).toHaveCount(0);
+  expect(await quitAnswer(page)).toBe('stay');
+  await expect(editor(page)).toContainText(`Overview${'x'.repeat(20)}`);
+  // A second quit asks again; Quit anyway is the reader's to pick. The shell
+  // asking again within that quit (its first reply came too late) gets the
+  // answer already given, not the question a second time.
+  expect(await confirmQuit(page, 7)).toBe('asking');
+  await quitDialog(page).getByRole('button', { name: 'Quit anyway' }).click();
+  expect(await quitAnswer(page)).toBe('quit');
+  expect(await confirmQuit(page, 7)).toBe('quit');
+  await expect(quitDialog(page)).toHaveCount(0);
+  // A quit the shell gave up on (the page went silent) closes the question
+  // it opened; another quit's cancel leaves it alone.
+  expect(await confirmQuit(page, 9)).toBe('asking');
+  await page.evaluate(() => window.__mdrCancelQuit?.(3));
+  await expect(quitDialog(page)).toBeVisible();
+  await page.evaluate(() => window.__mdrCancelQuit?.(9));
+  await expect(quitDialog(page)).toHaveCount(0);
+  expect(await quitAnswer(page)).toBe('stay');
+  // Once the typing is on disk there is nothing to ask about. Asking has a
+  // side effect, so it waits for the write to settle rather than polling it.
+  await conflictNotice(page).getByRole('button', { name: 'Keep my edits' }).click();
+  await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toBe(MINE);
+  await expect(conflictNotice(page)).toHaveCount(0);
+  await expect.poll(() => docsPending(page)).toBe(0);
+  expect(await confirmQuit(page, 10)).toBe('quit');
+  await expect(quitDialog(page)).toHaveCount(0);
+});
+
+test('the desktop quit asks before dropping typing whose save failed', async ({ page }) => {
+  await page.addInitScript(() => {
+    window.__mdrDesktop = true;
+  });
+  await openFixture(page);
+  await pencil(page).click();
+  await page.route('**/api/file', (route) =>
+    route.request().method() === 'PUT'
+      ? route.fulfill({ status: 500, body: JSON.stringify({ error: 'Disk full' }) })
+      : route.continue(),
+  );
+  const line = editor(page).locator('.cm-line', { hasText: 'Overview' }).first();
+  await line.click();
+  await page.keyboard.press('End');
+  await page.keyboard.type('Q');
+  await page.evaluate(() => window.__mdrFlushDocs?.());
+  // The failed write is not retried until the next edit: the wait ends.
+  await expect.poll(() => docsPending(page)).toBe(0);
+  expect(await confirmQuit(page)).toBe('asking');
+  await expect(quitDialog(page)).toContainText('edit-mode-doc.md');
+  await page.keyboard.press('Escape');
+  await expect(quitDialog(page)).toHaveCount(0);
+  expect(await quitAnswer(page)).toBe('stay');
+  await expect(editor(page)).toContainText('OverviewQ');
+});
+
+/** A file of its own, so deleting it leaves the shared fixtures alone. */
+const DELETED = resolve(__dirname, 'fixtures/deleted-on-disk.md');
+const closeDeletedTab = (page: Page) =>
+  page.getByRole('button', { name: 'Close deleted-on-disk.md', exact: true });
+
+async function openDeletable(page: Page) {
+  writeFileSync(DELETED, EDIT_MODE_DOC_BASELINE);
+  await page.goto(`/?file=${DELETED}`);
+  await expect(page.getByRole('heading', { name: /Product Specification/ })).toBeVisible({
+    timeout: 10_000,
+  });
+}
+
+test.describe('a file deleted on disk', () => {
+  test.afterEach(() => rmSync(DELETED, { force: true }));
+
+  test('says so at once with nothing unsaved, and can be restored or closed', async ({ page }) => {
+    await openDeletable(page);
+    rmSync(DELETED);
+    // No typing first: the notice comes from the deletion alone (#358).
+    await expect(conflictNotice(page)).toContainText('Deleted on disk');
+    await expect(conflictNotice(page)).not.toContainText('while you were editing');
+    // Nothing of the reader's is at risk, so leaving asks nothing.
+    expect(await page.evaluate(() => window.__mdrConfirmQuit?.())).toBe('quit');
+    // The watch stream looks for a deleted file to come back about once a
+    // second, and reads it once it has: only then is a second deletion seen.
+    const watchedAgain = page.waitForRequest(
+      (r) => r.method() === 'GET' && r.url().includes('/api/file?path='),
+      { timeout: 5000 },
+    );
+    await conflictNotice(page).getByRole('button', { name: 'Restore file' }).click();
+    await expect
+      .poll(() => existsSync(DELETED) && readFileSync(DELETED, 'utf-8'))
+      .toBe(EDIT_MODE_DOC_BASELINE);
+    await expect(conflictNotice(page)).toHaveCount(0);
+    await watchedAgain;
+    // Deleted again: Close tab closes it without asking.
+    rmSync(DELETED);
+    await expect(conflictNotice(page)).toContainText('Deleted on disk');
+    await conflictNotice(page).getByRole('button', { name: 'Close tab' }).click();
+    await expect(closeDeletedTab(page)).toHaveCount(0);
+    await expect(page.getByRole('alertdialog')).toHaveCount(0);
+    expect(existsSync(DELETED)).toBe(false);
+  });
+
+  test('while typing, offers to keep the edits or discard them and close', async ({ page }) => {
+    await openDeletable(page);
+    await pencil(page).click();
+    const line = editor(page).locator('.cm-line', { hasText: 'Overview' }).first();
+    await line.click();
+    await page.keyboard.press('End');
+    await page.keyboard.type('xxxxx');
+    // Inside the save debounce: the deletion lands before the save.
+    rmSync(DELETED);
+    await expect(conflictNotice(page)).toContainText('Deleted on disk while you were editing');
+    await expect(conflictNotice(page).getByRole('button', { name: 'Keep my edits' })).toBeVisible();
+    await conflictNotice(page).getByRole('button', { name: 'Discard and close' }).click();
+    await expect(closeDeletedTab(page)).toHaveCount(0);
+    // Closed without the unsaved-changes dialog, and nothing written back.
+    await expect(page.getByRole('alertdialog')).toHaveCount(0);
+    await page.waitForTimeout(600);
+    expect(existsSync(DELETED)).toBe(false);
+  });
 });
 
 test('typing while Use the file on disk reads the file keeps the typing', async ({ page }) => {
