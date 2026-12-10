@@ -7,7 +7,7 @@ export const PAGE_LOADING_DELAY_MS = 300;
 const NOTICE_BUTTON =
   'h-[22px] shrink-0 px-1.5 rounded-md text-primary-text font-medium hover:bg-tint-primary transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40';
 
-export type EditConflictKind = 'edit' | 'read' | 'gone';
+export type EditConflictKind = 'edit' | 'read' | 'gone' | 'deleted';
 
 const CONFLICT_COPY: Record<EditConflictKind, { line: string; title: string }> = {
   edit: {
@@ -24,19 +24,40 @@ const CONFLICT_COPY: Record<EditConflictKind, { line: string; title: string }> =
   },
   gone: {
     line: 'Deleted on disk while you were editing',
-    title: 'The file was deleted or moved on disk. Keep my edits saves it again.',
+    title:
+      'The file was deleted or moved on disk. Keep my edits saves it again; Discard and close drops them.',
   },
+  // Deleted with nothing unsaved: nothing is lost, but the tab no longer
+  // shows a file that exists.
+  deleted: {
+    line: 'Deleted on disk',
+    title: 'The file was deleted or moved on disk. Restore file saves this text to it again.',
+  },
+};
+
+/** The notice's buttons per kind: keep the tab's text, take the disk's, or drop the tab. */
+const CONFLICT_ACTIONS: Record<
+  EditConflictKind,
+  { keep?: string; take?: string; discard?: string }
+> = {
+  edit: { keep: 'Keep my edits', take: 'Use the file on disk' },
+  read: { take: 'Use the file on disk' },
+  gone: { keep: 'Keep my edits', discard: 'Discard and close' },
+  deleted: { keep: 'Restore file', discard: 'Close tab' },
 };
 
 export interface PageNoticeProps {
   /**
    * The file changed on disk while the reader's edits were not on it yet:
-   * typing in edit mode, a comment in reading mode, or the file was deleted.
-   * The notice then offers the two versions in place of the error line.
+   * typing in edit mode, a comment in reading mode, or the file was deleted
+   * (`deleted` when the tab had nothing unsaved). The notice then offers the
+   * choices in place of the error line.
    */
   editConflict?: EditConflictKind | null;
   onKeepEdits?(): void;
   onTakeDisk?(): void;
+  /** A deleted file: close the tab, dropping any edits. */
+  onDiscard?(): void;
   error: string | null;
   errorKind: 'access-denied' | 'generic' | null;
   /**
@@ -65,6 +86,7 @@ export function PageNotice({
   editConflict = null,
   onKeepEdits,
   onTakeDisk,
+  onDiscard,
   error,
   errorKind,
   accessRequestShown,
@@ -110,14 +132,19 @@ export function PageNotice({
               >
                 {CONFLICT_COPY[editConflict].line}
               </span>
-              {editConflict !== 'read' && (
+              {CONFLICT_ACTIONS[editConflict].keep && (
                 <button type="button" onClick={onKeepEdits} className={NOTICE_BUTTON}>
-                  Keep my edits
+                  {CONFLICT_ACTIONS[editConflict].keep}
                 </button>
               )}
-              {editConflict !== 'gone' && (
+              {CONFLICT_ACTIONS[editConflict].take && (
                 <button type="button" onClick={onTakeDisk} className={NOTICE_BUTTON}>
-                  Use the file on disk
+                  {CONFLICT_ACTIONS[editConflict].take}
+                </button>
+              )}
+              {CONFLICT_ACTIONS[editConflict].discard && (
+                <button type="button" onClick={onDiscard} className={NOTICE_BUTTON}>
+                  {CONFLICT_ACTIONS[editConflict].discard}
                 </button>
               )}
             </span>

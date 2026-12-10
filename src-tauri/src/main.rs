@@ -918,6 +918,14 @@ fn reopen_closed_tab(app: &AppHandle) {
 /// Set once the first exit request has been held back to let the page save its
 /// comment drafts and documents; a second request exits at once.
 static EXIT_HELD: AtomicBool = AtomicBool::new(false);
+/// True while the page asks the reader whether to quit with edits that are
+/// not on disk (Keep editing / Quit anyway). Another quit meanwhile brings the
+/// window forward instead of exiting past the question.
+static QUIT_ASKING: AtomicBool = AtomicBool::new(false);
+/// How often the page is asked for the reader's answer to the quit question.
+const QUIT_ANSWER_POLL: std::time::Duration = std::time::Duration::from_millis(100);
+/// How long a page that stopped answering may keep the quit waiting.
+const QUIT_PAGE_SILENT_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
 /// How long a quit waits for the page to finish saving drafts and documents.
 const DRAFT_FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(1500);
 const DRAFT_FLUSH_POLL: std::time::Duration = std::time::Duration::from_millis(50);
@@ -927,6 +935,10 @@ const DRAFT_FLUSH_POLL: std::time::Duration = std::time::Duration::from_millis(5
 /// comes back as ExitRequested, which EXIT_HELD lets through.
 #[cfg(target_os = "macos")]
 fn request_quit(app: &AppHandle) {
+    if QUIT_ASKING.load(Ordering::SeqCst) {
+        show_main_window(app);
+        return;
+    }
     if EXIT_HELD.swap(true, Ordering::SeqCst) {
         app.exit(0);
     } else {
@@ -982,8 +994,124 @@ fn flush_drafts_then_exit(app: &AppHandle) {
                 break;
             }
         }
-        app.exit(0);
+        if ask_before_quitting(&app, &win) {
+            QUIT_ASKING.store(false, Ordering::SeqCst);
+            app.exit(0);
+        } else {
+            // Keep editing: the next quit starts over, with its own wait.
+            QUIT_ASKING.store(false, Ordering::SeqCst);
+            EXIT_HELD.store(false, Ordering::SeqCst);
+        }
     });
+}
+
+/// The reader's answer to the quit question, as the page reports it.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+enum QuitAnswer {
+    /// Nothing to ask about, or the reader chose Quit anyway.
+    Quit,
+    /// The question is on screen.
+    Asking,
+    /// The reader chose Keep editing.
+    Stay,
+    /// The page did not answer in time (busy, or hung).
+    NoReply,
+}
+
+/// One answer from the page: the eval itself, then its reply, a JSON string
+/// ("quit", "asking" or "stay"). An eval that fails, or a callback dropped
+/// unanswered, has no page left to ask: quit. Anything else unknown (an older
+/// page without the hooks reads as their defaults in the script) is taken as
+/// Quit for the question and Stay for a poll, so an answer is never invented
+/// that would drop edits the page still holds.
+fn quit_answer<E>(
+    asked: Result<(), E>,
+    reply: Result<String, std::sync::mpsc::RecvTimeoutError>,
+    unknown: QuitAnswer,
+) -> QuitAnswer {
+    match (asked, reply) {
+        (Err(_), _) => QuitAnswer::Quit,
+        (Ok(()), Err(std::sync::mpsc::RecvTimeoutError::Timeout)) => QuitAnswer::NoReply,
+        (Ok(()), Err(std::sync::mpsc::RecvTimeoutError::Disconnected)) => QuitAnswer::Quit,
+        (Ok(()), Ok(raw)) => {
+            let raw = raw.trim();
+            let text = serde_json::from_str::<String>(raw).unwrap_or_else(|_| raw.to_string());
+            match text.as_str() {
+                "quit" => QuitAnswer::Quit,
+                "asking" => QuitAnswer::Asking,
+                "stay" => QuitAnswer::Stay,
+                _ => unknown,
+            }
+        }
+    }
+}
+
+/// Asks the page once, waiting a bounded time for its reply.
+fn ask_page(win: &WebviewWindow, script: &str, unknown: QuitAnswer) -> QuitAnswer {
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    let asked = win.eval_with_callback(script, move |result| {
+        let _ = tx.send(result);
+    });
+    quit_answer(asked, rx.recv_timeout(QUIT_ANSWER_POLL * 4), unknown)
+}
+
+/// After the writes have had their wait: when a file's text is still not on
+/// disk (a version held beside the reader's edits, a failed write, or a write
+/// still out), the page asks the reader (Keep editing / Quit anyway) and this
+/// waits for the answer. True to quit. A page that stops answering for
+/// QUIT_PAGE_SILENT_LIMIT does not keep the app open: it quits.
+fn ask_before_quitting(app: &AppHandle, win: &WebviewWindow) -> bool {
+    // A page busy right after its flush may not answer at once; asking again
+    // is safe, since the page opens one question however often it is asked.
+    let started = std::time::Instant::now();
+    let mut answer = loop {
+        let first = ask_page(
+            win,
+            "window.__mdrConfirmQuit ? window.__mdrConfirmQuit() : 'quit'",
+            QuitAnswer::Quit,
+        );
+        if first != QuitAnswer::NoReply || started.elapsed() >= QUIT_PAGE_SILENT_LIMIT {
+            break first;
+        }
+        std::thread::sleep(QUIT_ANSWER_POLL);
+    };
+    if answer == QuitAnswer::NoReply {
+        return true;
+    }
+    if answer == QuitAnswer::Asking {
+        QUIT_ASKING.store(true, Ordering::SeqCst);
+        show_main_window(app);
+    }
+    let mut silent_since: Option<std::time::Instant> = None;
+    loop {
+        match answer {
+            QuitAnswer::Quit => return true,
+            QuitAnswer::Stay => return false,
+            QuitAnswer::Asking => silent_since = None,
+            QuitAnswer::NoReply => {
+                let since = *silent_since.get_or_insert_with(std::time::Instant::now);
+                if since.elapsed() >= QUIT_PAGE_SILENT_LIMIT {
+                    return true;
+                }
+            }
+        }
+        std::thread::sleep(QUIT_ANSWER_POLL);
+        answer = ask_page(
+            win,
+            "window.__mdrQuitAnswer ? window.__mdrQuitAnswer() : 'stay'",
+            QuitAnswer::Stay,
+        );
+    }
+}
+
+/// Brings the main window forward (it may be hidden: closing its last tab or
+/// the window hides it on macOS).
+fn show_main_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
 }
 
 /// True once the main window has navigated away from the bundled loading
@@ -2910,6 +3038,35 @@ mod tests {
     }
 
     #[test]
+    fn the_quit_question_reads_the_pages_answer() {
+        use std::sync::mpsc::RecvTimeoutError;
+        let ok = || Ok::<(), ()>(());
+        let read = |reply: &str, unknown| quit_answer(ok(), Ok(reply.into()), unknown);
+        // eval_with_callback hands back the value as JSON.
+        assert_eq!(read("\"quit\"", QuitAnswer::Stay), QuitAnswer::Quit);
+        assert_eq!(read("\"asking\"", QuitAnswer::Quit), QuitAnswer::Asking);
+        assert_eq!(read(" \"stay\"\n", QuitAnswer::Quit), QuitAnswer::Stay);
+        assert_eq!(read("stay", QuitAnswer::Quit), QuitAnswer::Stay);
+        // Unknown replies take the caller's default.
+        assert_eq!(read("null", QuitAnswer::Stay), QuitAnswer::Stay);
+        assert_eq!(read("null", QuitAnswer::Quit), QuitAnswer::Quit);
+        // A slow page is not an answer: the caller keeps asking.
+        assert_eq!(
+            quit_answer(ok(), Err(RecvTimeoutError::Timeout), QuitAnswer::Stay),
+            QuitAnswer::NoReply
+        );
+        // No page left to ask: nothing on it can be kept.
+        assert_eq!(
+            quit_answer(ok(), Err(RecvTimeoutError::Disconnected), QuitAnswer::Stay),
+            QuitAnswer::Quit
+        );
+        assert_eq!(
+            quit_answer(Err(()), Err(RecvTimeoutError::Timeout), QuitAnswer::Stay),
+            QuitAnswer::Quit
+        );
+    }
+
+    #[test]
     fn target_from_url_parses_deep_links() {
         let url = Url::parse("mdr://open?file=%2Ftmp%2Fdoc.md").unwrap();
         match target_from_url(&url) {
@@ -3583,7 +3740,11 @@ fn main() {
         .expect("failed to build mdr shell")
         .run(|app, event| match event {
             RunEvent::ExitRequested { api, .. } => {
-                if !EXIT_HELD.swap(true, Ordering::SeqCst) {
+                // The reader is being asked about unsaved edits: that answer
+                // decides, not another exit request.
+                if QUIT_ASKING.load(Ordering::SeqCst) {
+                    api.prevent_exit();
+                } else if !EXIT_HELD.swap(true, Ordering::SeqCst) {
                     api.prevent_exit();
                     flush_drafts_then_exit(app);
                 }

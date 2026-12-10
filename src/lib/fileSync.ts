@@ -165,6 +165,18 @@ export class FileSync {
     return this.records.get(path)?.held ?? null;
   }
 
+  /**
+   * The newest sighting says the file is deleted or moved: held beside the
+   * reader's edits, or noted with nothing of theirs to keep. Only the held
+   * case counts as unsaved; a tab with nothing to lose still says so.
+   */
+  isGoneOnDisk(path: string): boolean {
+    const r = this.records.get(path);
+    if (!r) return false;
+    if (r.held) return isGone(r.held);
+    return this.goneNoted(r) != null;
+  }
+
   /** The reader's edits that are not on disk, a held version, or a failed write. */
   isDirty(path: string): boolean {
     const r = this.records.get(path);
@@ -485,11 +497,15 @@ export class FileSync {
     return this.decide(path, r, v);
   }
 
-  /** Keep my edits: write the tab's text over the held version it was shown. */
+  /**
+   * Keep my edits: write the tab's text over the held version it was shown.
+   * Over a deletion noted with nothing unsaved (Restore file), the tab's text
+   * recreates the file the same way.
+   */
   keepMine(path: string, shownKey: string): boolean {
     const r = this.records.get(path);
-    if (!r?.held || heldKey(r.held) !== shownKey) return false;
-    const held = r.held;
+    const held = r ? (r.held ?? this.goneNoted(r)) : null;
+    if (!r || !held || heldKey(held) !== shownKey) return false;
     r.held = null;
     r.goneSeen = null;
     r.failed = null;
@@ -686,6 +702,11 @@ export class FileSync {
     return 'hold';
   }
 
+  /** A deletion taken in while nothing of the reader's was off disk, still standing. */
+  private goneNoted(r: FileRecord): GoneVersion | null {
+    return !r.base && !r.held ? r.goneSeen : null;
+  }
+
   /** Calls `changed` when anything a reader of the state could see moved. */
   private notify(path: string): void {
     const r = this.records.get(path);
@@ -698,6 +719,7 @@ export class FileSync {
       this.saveState(path),
       r.held ? heldKey(r.held) : '',
       r.failed ?? '',
+      this.isGoneOnDisk(path),
     ].join('|');
     if (summary === r.summary) return;
     r.summary = summary;

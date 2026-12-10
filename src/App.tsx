@@ -103,6 +103,7 @@ import { ContextMenu } from './components/ContextMenu';
 import { SettingsPanel, type SettingsSection } from './components/SettingsPanel';
 import { SearchBar } from './components/SearchBar';
 import { ConfirmDialog } from './components/ConfirmDialog';
+import { quitQuestionMessage, type QuitAnswer } from './lib/quit-question';
 import { KeyboardShortcutsPanel } from './components/KeyboardShortcutsPanel';
 import { useDragHandles } from './hooks/useDragHandles';
 import { useAuthor } from './hooks/useAuthor';
@@ -1393,7 +1394,38 @@ export default function App() {
   // next one back until it answers, and a held version or a failed write is
   // only in this page. So the browser asks before leaving while any of that
   // is so, and the desktop app's quit waits for the writes (`__mdrDocsPending`,
-  // polled beside the drafts' own hooks in src-tauri/src/main.rs).
+  // polled beside the drafts' own hooks in src-tauri/src/main.rs). A held
+  // version or a failed write is not waited for (nothing will be sent), so once
+  // the wait is over the shell asks here (`__mdrConfirmQuit`): with any file's
+  // text still off disk, the reader picks Keep editing or Quit anyway, and the
+  // shell polls `__mdrQuitAnswer` for it.
+  const [quitQuestion, setQuitQuestion] = useState<string[] | null>(null);
+  const quitAnswerRef = useRef<QuitAnswer | null>(null);
+  const keepEditingOverQuit = useCallback(() => {
+    quitAnswerRef.current = 'stay';
+    setQuitQuestion(null);
+  }, []);
+  const quitAnyway = useCallback(() => {
+    quitAnswerRef.current = 'quit';
+    setQuitQuestion(null);
+  }, []);
+  useEffect(() => {
+    const confirmQuit = (): QuitAnswer => {
+      if (quitAnswerRef.current === 'asking') return 'asking';
+      const unsaved = fileSync.unsavedPaths();
+      if (unsaved.length === 0) return 'quit';
+      quitAnswerRef.current = 'asking';
+      setQuitQuestion(unsaved);
+      return 'asking';
+    };
+    const quitAnswer = (): QuitAnswer => quitAnswerRef.current ?? 'stay';
+    window.__mdrConfirmQuit = confirmQuit;
+    window.__mdrQuitAnswer = quitAnswer;
+    return () => {
+      if (window.__mdrConfirmQuit === confirmQuit) delete window.__mdrConfirmQuit;
+      if (window.__mdrQuitAnswer === quitAnswer) delete window.__mdrQuitAnswer;
+    };
+  }, [fileSync]);
   useEffect(() => {
     const flushDocs = () => {
       flushEditorSave();
@@ -1419,6 +1451,9 @@ export default function App() {
   // A version on disk held beside the reader's edits to the active file,
   // shown with Keep my edits / Use the file on disk (see FileSync).
   const activeHeld = activeFilePath ? fileSync.heldOf(activeFilePath) : null;
+  // The active file is deleted on disk: held beside edits, or with nothing
+  // unsaved, which the notice reports as well (Restore file / Close tab).
+  const activeGoneOnDisk = activeFilePath ? fileSync.isGoneOnDisk(activeFilePath) : false;
   // The toolbar's save icon. A save that lands quickly shows nothing; typing
   // that stays unsaved past SAVE_SHOWN_AFTER_MS shows a clock, and once that
   // lands, a check for SAVED_SHOWN_FOR_MS. Only a save that did land gets the
@@ -4858,7 +4893,7 @@ export default function App() {
   // Keep my edits / Use the file on disk act on the version the notice
   // showed when it was clicked: one replaced since by a newer change does
   // nothing, and the notice then shows the newer one.
-  const shownHeldKey = activeHeld ? heldKey(activeHeld) : null;
+  const shownHeldKey = activeHeld ? heldKey(activeHeld) : activeGoneOnDisk ? 'gone' : null;
   const keepEditsOverDisk = useCallback(() => {
     const path = activeFilePathRef.current;
     if (!path || !shownHeldKey) return;
@@ -4885,6 +4920,17 @@ export default function App() {
       showToast("Couldn't read the file on disk. Your edits are kept.", 'error');
     }
   }, [shownHeldKey, showToast, takeDisk]);
+
+  // Discard and close / Close tab on a deleted file's notice: the button is
+  // the confirmation, so the unsaved-changes dialog does not ask again. Only
+  // while the file is still gone: one that came back meanwhile shows its own
+  // notice, and its edits are not dropped for a choice made about a deletion.
+  const discardDeletedFile = useCallback(() => {
+    const path = activeFilePathRef.current;
+    if (!path || !fileSync.isGoneOnDisk(path)) return;
+    discardPendingEditorSave();
+    closeTabDirect(path);
+  }, [closeTabDirect, discardPendingEditorSave, fileSync]);
 
   // Reload file from the palette: the reader asked for the disk's text, so
   // edits not on disk give way to it (typing made while the read is out is
@@ -7153,7 +7199,9 @@ export default function App() {
                     <PageNotice
                       editConflict={
                         !activeHeld
-                          ? null
+                          ? activeGoneOnDisk
+                            ? 'deleted'
+                            : null
                           : isGone(activeHeld)
                             ? 'gone'
                             : activeFilePath && heldCommentWork(activeFilePath)
@@ -7162,6 +7210,7 @@ export default function App() {
                       }
                       onKeepEdits={keepEditsOverDisk}
                       onTakeDisk={takeDiskOverEdits}
+                      onDiscard={discardDeletedFile}
                       error={error}
                       errorKind={errorKind}
                       accessRequestShown={showAccessRequest}
@@ -7967,6 +8016,18 @@ export default function App() {
             open={activeModal === 'shortcuts'}
             onClose={() => setActiveModal(null)}
             resolveEnabled={settings.enableResolve}
+          />
+
+          {/* The desktop app's quit, with edits not on disk (see __mdrConfirmQuit). */}
+          <ConfirmDialog
+            open={quitQuestion !== null}
+            title="Unsaved edits"
+            message={quitQuestion ? quitQuestionMessage(quitQuestion) : ''}
+            confirmLabel="Quit anyway"
+            cancelLabel="Keep editing"
+            focusCancel
+            onConfirm={quitAnyway}
+            onCancel={keepEditingOverQuit}
           />
 
           <ConfirmDialog

@@ -290,6 +290,39 @@ describe('FileSync.observe', () => {
     expect(calls).toHaveLength(1);
   });
 
+  it('a deletion with nothing unsaved is known at once, without counting as unsaved', () => {
+    const changed: string[] = [];
+    const sync = new FileSync({
+      put: () => new Promise<PutResult>(() => {}),
+      hooks: { install: () => {}, hold: () => {}, changed: (p) => changed.push(p) },
+    });
+    sync.load(P, v('A'));
+    changed.length = 0;
+    expect(sync.isGoneOnDisk(P)).toBe(false);
+    expect(sync.observe(P, { gone: true, seq: ++seq, boot: BOOT })).toBe('ignore');
+    // Shown right away, before any typing.
+    expect(sync.isGoneOnDisk(P)).toBe(true);
+    expect(changed).toEqual([P]);
+    // Nothing of the reader's is lost: no hold, no failed save, nothing to wait for.
+    expect(sync.heldOf(P)).toBeNull();
+    expect(sync.isDirty(P)).toBe(false);
+    expect(sync.unsavedPaths()).toEqual([]);
+    // Typing then holds the deletion, and it still reads as gone.
+    sync.edit(P, 'A mine', { user: true, delay: 300 });
+    expect(heldKey(sync.heldOf(P)!)).toBe('gone');
+    expect(sync.isGoneOnDisk(P)).toBe(true);
+  });
+
+  it('a deleted file that comes back is no longer gone', () => {
+    const { sync, installs } = setup();
+    sync.load(P, v('A'));
+    sync.observe(P, { gone: true, seq: ++seq, boot: BOOT });
+    expect(sync.isGoneOnDisk(P)).toBe(true);
+    expect(sync.observe(P, v('B'))).toBe('install');
+    expect(installs.at(-1)).toMatchObject({ content: 'B' });
+    expect(sync.isGoneOnDisk(P)).toBe(false);
+  });
+
   it('a file recreated after a deletion is taken in as usual', async () => {
     const { sync, calls, installs } = setup();
     sync.load(P, v('A'));
@@ -328,6 +361,20 @@ describe('FileSync reader choices', () => {
     expect(sync.keepMine(P, 'gone')).toBe(true);
     await tick();
     expect(calls[0]).toMatchObject({ content: 'mine', expectedRev: null });
+  });
+
+  it('Restore file writes back a deleted file the reader had not edited', async () => {
+    const { sync, calls } = setup();
+    sync.load(P, v('A'));
+    sync.observe(P, { gone: true, seq: ++seq, boot: BOOT });
+    expect(sync.keepMine(P, 'rev:A')).toBe(false); // not the deletion on screen
+    expect(sync.keepMine(P, 'gone')).toBe(true);
+    expect(sync.isGoneOnDisk(P)).toBe(false);
+    await tick();
+    expect(calls[0]).toMatchObject({ content: 'A', expectedRev: null });
+    await calls[0].land();
+    expect(sync.isDirty(P)).toBe(false);
+    expect(sync.saveState(P)).toBe('saved');
   });
 
   it('Use the file on disk installs a fresh read and drops the typing it was shown', async () => {

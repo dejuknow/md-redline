@@ -7,6 +7,8 @@ interface Props {
   message: string;
   confirmLabel?: string;
   cancelLabel?: string;
+  /** Focus Cancel on open, when confirming loses something (Enter keeps it). */
+  focusCancel?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -17,15 +19,17 @@ export function ConfirmDialog({
   message,
   confirmLabel = 'Delete',
   cancelLabel = 'Cancel',
+  focusCancel = false,
   onConfirm,
   onCancel,
 }: Props) {
   const confirmRef = useRef<HTMLButtonElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
   const titleId = useId();
 
   useEffect(() => {
     if (!open) return;
-    confirmRef.current?.focus();
+    (focusCancel ? cancelRef : confirmRef).current?.focus();
     const handler = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -34,7 +38,7 @@ export function ConfirmDialog({
     };
     document.addEventListener('keydown', handler);
     return () => document.removeEventListener('keydown', handler);
-  }, [open, onCancel]);
+  }, [open, onCancel, focusCancel]);
 
   if (!open) return null;
 
@@ -59,7 +63,7 @@ export function ConfirmDialog({
         <p className="text-xs text-content-secondary mb-5">{message}</p>
 
         <div className="flex justify-end gap-2">
-          <ActionButton size="sm" intent="neutral" onClick={onCancel}>
+          <ActionButton ref={cancelRef} size="sm" intent="neutral" onClick={onCancel}>
             {cancelLabel}
           </ActionButton>
           <ActionButton ref={confirmRef} size="sm" intent="danger" onClick={onConfirm}>
