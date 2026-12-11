@@ -8,6 +8,7 @@ import {
   StateEffect,
   StateField,
   type Text,
+  type Transaction,
   findClusterBreak,
 } from '@codemirror/state';
 import {
@@ -71,16 +72,142 @@ const INLINE_SPANS = new Set([
   'Escape',
 ]);
 
+type Span = { from: number; to: number };
+
 /**
- * Whether a selection range touches the span `from`..`to`: a caret inside it
- * or on either edge (so Backspace right after a closing `**` sees the marks
- * it deletes), or a non-empty range that overlaps it.
+ * The inline spans a selection range touches: a caret inside one or on
+ * either edge (so Backspace right after a closing `**` sees the marks it
+ * deletes), or a non-empty range that overlaps one. A caret in bold inside
+ * a link touches both.
  */
-function touchesSpan(state: EditorState, from: number, to: number): boolean {
-  return state.selection.ranges.some((r) =>
-    r.empty ? r.from >= from && r.from <= to : r.from < to && r.to > from,
-  );
+function touchedSpans(state: EditorState): Span[] {
+  const out: Span[] = [];
+  const tree = syntaxTree(state);
+  for (const r of state.selection.ranges) {
+    tree.iterate({
+      from: r.from,
+      to: r.to,
+      enter: (n) => {
+        if (!INLINE_SPANS.has(n.name)) return;
+        if (hasAncestor(n.node, VERBATIM_PARENTS)) return false;
+        const touch = r.empty ? n.from <= r.from && r.from <= n.to : n.from < r.to && n.to > r.from;
+        if (touch && !out.some((s) => s.from === n.from && s.to === n.to))
+          out.push({ from: n.from, to: n.to });
+      },
+    });
+  }
+  return out;
 }
+
+/**
+ * Holds the reveal still where following the selection would move text
+ * under the reader. `pinned` is the spans that stay revealed: those revealed
+ * before an edit (typing right after `**bold**` puts the caret past the
+ * span, and the marks vanishing on the first keystroke would jump the word)
+ * or before a mouse selection began (marks appearing mid-drag would move the
+ * text under the pointer, and the selection would end at the wrong
+ * offset). `drag` and `compose` freeze the set: while a mouse selection is
+ * in progress or an input method is composing, only `pinned` shows.
+ */
+interface RevealState {
+  pinned: readonly Span[] | null;
+  drag: boolean;
+  compose: boolean;
+}
+
+/** Starts or ends a freeze of the reveal set (see RevealState). */
+export const setRevealFreeze = StateEffect.define<{ drag?: boolean; compose?: boolean }>();
+
+/** The inline spans whose marks show in `state`: the pinned ones, plus,
+ *  unless frozen, those the selection touches. None while unfocused. */
+function revealedSpans(state: EditorState): Span[] {
+  if (!state.field(focusField, false)) return [];
+  const v = state.field(revealField, false);
+  const pinned = v?.pinned ?? [];
+  if (v && (v.drag || v.compose)) return [...pinned];
+  const out = touchedSpans(state);
+  for (const s of pinned) if (!out.some((o) => o.from === s.from && o.to === s.to)) out.push(s);
+  return out;
+}
+
+/** A span through a change: text typed at either edge stays outside it. */
+const mapSpans = (spans: readonly Span[], tr: Transaction): Span[] =>
+  spans
+    .map((s) => ({ from: tr.changes.mapPos(s.from, 1), to: tr.changes.mapPos(s.to, -1) }))
+    .filter((s) => s.from < s.to);
+
+export const revealField = StateField.define<RevealState>({
+  create: () => ({ pinned: null, drag: false, compose: false }),
+  update(value, tr) {
+    let { drag, compose } = value;
+    let focusChanged = false;
+    for (const e of tr.effects) {
+      if (e.is(setRevealFreeze)) {
+        if (e.value.drag !== undefined) drag = e.value.drag;
+        if (e.value.compose !== undefined) compose = e.value.compose;
+      }
+      if (e.is(setFocus)) focusChanged = true;
+    }
+    const wasFrozen = value.drag || value.compose;
+    if (focusChanged) return { pinned: null, drag, compose };
+    // A mouse selection that ends shows what it now touches, once.
+    if (value.drag && !drag && !compose) return { pinned: null, drag, compose };
+    // Entering a freeze, or an edit: what was revealed stays revealed.
+    const edit = tr.docChanged && (tr.isUserEvent('input') || tr.isUserEvent('delete'));
+    if ((drag || compose) && !wasFrozen) {
+      const pinned = revealedSpans(tr.startState);
+      return { pinned: tr.docChanged ? mapSpans(pinned, tr) : pinned, drag, compose };
+    }
+    if (drag || compose || edit) {
+      const before = wasFrozen ? (value.pinned ?? []) : revealedSpans(tr.startState);
+      let pinned = tr.docChanged ? mapSpans(before, tr) : before;
+      if (edit && !(drag || compose)) {
+        // The caret leaving the line (Enter) lets go of what it revealed.
+        const doc = tr.newDoc;
+        const lines = tr.newSelection.ranges.map((r) => ({
+          from: doc.lineAt(r.from).from,
+          to: doc.lineAt(r.to).to,
+        }));
+        pinned = pinned.filter((s) => lines.some((l) => s.from <= l.to && s.to >= l.from));
+      }
+      return { pinned, drag, compose };
+    }
+    // A selection moved by a click, an arrow or a command: follow it.
+    if (tr.selection) return value.pinned || wasFrozen ? { pinned: null, drag, compose } : value;
+    if (tr.docChanged && value.pinned) return { pinned: mapSpans(value.pinned, tr), drag, compose };
+    return drag === value.drag && compose === value.compose ? value : { ...value, drag, compose };
+  },
+});
+
+/**
+ * Freezes the reveal set for the length of a mouse selection (from the
+ * press in the editor to the release anywhere) and of an input method's
+ * composition. The release is handled on the window after CodeMirror's own
+ * mouseup, which places the selection's end on the layout the reader saw.
+ */
+const revealFreeze = EditorView.domEventHandlers({
+  mousedown(e, view) {
+    if (e.button !== 0) return false;
+    view.dispatch({ effects: setRevealFreeze.of({ drag: true }) });
+    const end = () => {
+      window.removeEventListener('mouseup', end);
+      window.removeEventListener('blur', end);
+      if (view.dom.isConnected && view.state.field(revealField).drag)
+        view.dispatch({ effects: setRevealFreeze.of({ drag: false }) });
+    };
+    window.addEventListener('mouseup', end);
+    window.addEventListener('blur', end);
+    return false;
+  },
+  compositionstart(_e, view) {
+    view.dispatch({ effects: setRevealFreeze.of({ compose: true }) });
+    return false;
+  },
+  compositionend(_e, view) {
+    view.dispatch({ effects: setRevealFreeze.of({ compose: false }) });
+    return false;
+  },
+});
 
 /**
  * The inline spans that start or end on `line`, or cover it, whose marks hide
@@ -384,6 +511,7 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
   // unfocused document reads as pure prose.
   const focused = state.field(focusField);
   const active = focused ? selectionLines(state) : new Set<number>();
+  const revealed = revealedSpans(state);
   const decos: Range<Decoration>[] = [];
   const atomic: Range<Decoration>[] = [];
   const blockMarks: BlockMark[] = [];
@@ -597,10 +725,11 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
         // they sit in the margin, so the line keeps its place either way.
         const hidden = !onActiveLine(n.from);
         // Inline syntax reveals per span, only for the span the selection
-        // touches, so a click elsewhere on the line moves nothing.
+        // touches (or one held revealed, see revealField), so a click
+        // elsewhere on the line moves nothing.
         const spanHidden = () => {
           const span = name === 'Escape' ? node : node.parent;
-          return !(focused && span && touchesSpan(state, span.from, span.to));
+          return !(span && revealed.some((s) => s.from === span.from && s.to === span.to));
         };
 
         if (name === 'StrongEmphasis')
@@ -1152,6 +1281,8 @@ const hashInput = EditorView.inputHandler.of((view, from, to, text) => {
 export function richMarkdown(): Extension {
   return [
     focusField,
+    revealField,
+    revealFreeze,
     richPlugin,
     EditorView.atomicRanges.of((view) => view.plugin(richPlugin)?.atomic ?? Decoration.none),
     markerKeymap,
@@ -1182,9 +1313,9 @@ const richPlugin = ViewPlugin.fromClass(
     }
     update(u: ViewUpdate) {
       // The set covers the whole document, so a rebuild is only needed when
-      // its inputs change: the text, the parse, the context, or the
-      // selection (which lines and inline spans are revealed; any caret move
-      // counts, so moving between spans on one line updates). A scroll on its
+      // its inputs change: the text, the parse, the context, the selection
+      // (which lines and inline spans are revealed; any caret move counts,
+      // so moving between spans on one line updates) or the held reveal. A scroll on its
       // own is none of those.
       const key = richKey(u.state);
       if (
@@ -1192,6 +1323,7 @@ const richPlugin = ViewPlugin.fromClass(
         key !== this.key ||
         u.startState.facet(richContext) !== u.state.facet(richContext) ||
         u.startState.field(blockWidgetsField) !== u.state.field(blockWidgetsField) ||
+        u.startState.field(revealField) !== u.state.field(revealField) ||
         syntaxTree(u.startState) !== syntaxTree(u.state)
       ) {
         ({

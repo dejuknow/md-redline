@@ -4,7 +4,13 @@ import { EditorState, Text } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { cursorCharLeft, cursorCharRight } from '@codemirror/commands';
-import { richMarkdown, setFocus, frontmatterLines, caretOffSpans } from './richMarkdown';
+import {
+  richMarkdown,
+  setFocus,
+  frontmatterLines,
+  caretOffSpans,
+  setRevealFreeze,
+} from './richMarkdown';
 import { blockWidgets } from './blockWidgets';
 import { commentLayer } from './comments';
 
@@ -221,6 +227,107 @@ describe('inline syntax reveals per span', () => {
       left.push(v.state.selection.main.head);
     }
     expect(left).toEqual([10, 9, 8, 7, 6, 5, 4, 3, 2]);
+    v.destroy();
+  });
+});
+
+describe('a revealed span holds still while it is typed beside or dragged over', () => {
+  const shown = (v: EditorView) => v.contentDOM.textContent ?? '';
+  const type = (v: EditorView, text: string, userEvent = 'input.type') => {
+    const at = v.state.selection.main.head;
+    v.dispatch({
+      changes: { from: at, insert: text },
+      selection: { anchor: at + text.length },
+      userEvent,
+    });
+  };
+
+  it('typing right after a closing mark keeps the marks shown until the caret moves', () => {
+    const doc = 'Say **bold** then more';
+    const v = make(doc);
+    const end = doc.indexOf('** then') + 2;
+    v.dispatch({ effects: setFocus.of(true), selection: { anchor: end } });
+    expect(shown(v)).toContain('**bold**');
+    type(v, 'X');
+    type(v, 'Y');
+    expect(shown(v)).toContain('**bold**XY');
+    // Backspace is an edit too.
+    v.dispatch({
+      changes: { from: end + 1, to: end + 2 },
+      selection: { anchor: end + 1 },
+      userEvent: 'delete.backward',
+    });
+    expect(shown(v)).toContain('**bold**X');
+    // An arrow key lets go: the caret no longer touches the span.
+    cursorCharRight(v);
+    expect(shown(v)).not.toContain('**');
+    expect(shown(v)).toContain('Say boldX then');
+    v.destroy();
+  });
+  it('a click elsewhere after typing hides the marks', () => {
+    const doc = 'Say **bold** then more';
+    const v = make(doc);
+    v.dispatch({ effects: setFocus.of(true), selection: { anchor: doc.indexOf('** then') + 2 } });
+    type(v, 'X');
+    v.dispatch({ selection: { anchor: 1 }, userEvent: 'select.pointer' });
+    expect(shown(v)).not.toContain('**');
+    v.destroy();
+  });
+  it('Enter after the span lets go of it on the new line', () => {
+    const doc = 'Say **bold**';
+    const v = make(doc);
+    v.dispatch({ effects: setFocus.of(true), selection: { anchor: doc.length } });
+    type(v, '\n\nNext');
+    expect(shown(v)).not.toContain('**');
+    v.destroy();
+  });
+  it('an input method composition keeps the reveal, selection moves included', () => {
+    const doc = 'Say **bold** then more';
+    const v = make(doc);
+    const end = doc.indexOf('** then') + 2;
+    v.dispatch({ effects: setFocus.of(true), selection: { anchor: end } });
+    v.dispatch({ effects: setRevealFreeze.of({ compose: true }) });
+    type(v, 'k', 'input.type.compose');
+    v.dispatch({ selection: { anchor: end + 1 }, userEvent: 'select' });
+    expect(shown(v)).toContain('**bold**k');
+    v.dispatch({ effects: setRevealFreeze.of({ compose: false }) });
+    // The composed text is typing: it stays shown until the caret moves.
+    expect(shown(v)).toContain('**bold**k');
+    cursorCharRight(v);
+    expect(shown(v)).not.toContain('**');
+    v.destroy();
+  });
+  it('a mouse selection shows nothing new until the button is released', () => {
+    const doc = 'Start [a link](https://example.test/long/path) and end';
+    const v = make(doc);
+    v.dispatch({ effects: setFocus.of(true), selection: { anchor: 2 } });
+    v.dispatch({ effects: setRevealFreeze.of({ drag: true }) });
+    v.dispatch({
+      selection: { anchor: 2, head: doc.indexOf('end') },
+      userEvent: 'select.pointer',
+    });
+    expect(shown(v)).not.toContain('https://example.test');
+    v.dispatch({ effects: setRevealFreeze.of({ drag: false }) });
+    expect(shown(v)).toContain('[a link](https://example.test/long/path)');
+    v.destroy();
+  });
+  it('a span revealed when the drag began stays revealed through it', () => {
+    const doc = 'Start **bold** and [a link](https://example.test) end';
+    const v = make(doc);
+    v.dispatch({ effects: setFocus.of(true), selection: { anchor: doc.indexOf('bold') + 1 } });
+    v.dispatch({ effects: setRevealFreeze.of({ drag: true }) });
+    v.dispatch({ selection: { anchor: 1 }, userEvent: 'select.pointer' });
+    expect(shown(v)).toContain('**bold**');
+    v.dispatch({ effects: setRevealFreeze.of({ drag: false }) });
+    expect(shown(v)).not.toContain('**');
+    v.destroy();
+  });
+  it('keyboard selection reveals as it goes', () => {
+    const doc = 'Start [a link](https://example.test) end';
+    const v = make(doc);
+    v.dispatch({ effects: setFocus.of(true), selection: { anchor: 2 } });
+    v.dispatch({ selection: { anchor: 2, head: doc.indexOf('a link') + 1 }, userEvent: 'select' });
+    expect(shown(v)).toContain('https://example.test');
     v.destroy();
   });
 });

@@ -2448,3 +2448,53 @@ test('entering edit mode on a line that opens with bold moves nothing', async ({
   const editing = await Promise.all(phrases.map((p) => phraseAt(page, '[data-live-editor]', p)));
   expect(editing).toEqual(reading);
 });
+
+/** The left and right edges of `word` in the editor, at its row's middle. */
+async function wordEdges(page: Page, word: string) {
+  const at = await page.evaluate((want) => {
+    const root = document.querySelector('[data-live-editor] .cm-content')!;
+    const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+      const i = (n.textContent ?? '').indexOf(want);
+      if (i < 0) continue;
+      const range = document.createRange();
+      range.setStart(n, i);
+      range.setEnd(n, i + want.length);
+      const r = range.getBoundingClientRect();
+      return { left: r.left, right: r.right, y: r.top + r.height / 2 };
+    }
+    return null;
+  }, word);
+  expect(at, word).not.toBeNull();
+  return at!;
+}
+
+test('a mouse selection across a link ends where the pointer is released', async ({ page }) => {
+  writeFileSync(
+    FIXTURE,
+    [
+      '# Product Specification',
+      '',
+      'Begin here then [a link](https://example.test/a/rather/long/path/to/push/words) and release on target now.',
+      '',
+      'Another paragraph below.',
+      '',
+    ].join('\n'),
+  );
+  await openFixture(page);
+  await pencil(page).click();
+  await expect(editor(page)).toBeVisible();
+  const from = await wordEdges(page, 'here');
+  const to = await wordEdges(page, 'target');
+  const before = await phraseAt(page, '[data-live-editor]', 'target');
+  await page.mouse.move(from.left + 1, from.y);
+  await page.mouse.down();
+  await page.mouse.move((from.left + to.right) / 2, to.y, { steps: 5 });
+  await page.mouse.move(to.right - 1, to.y, { steps: 5 });
+  // Mid-drag nothing has been revealed, so the words have not moved.
+  expect(await phraseAt(page, '[data-live-editor]', 'target')).toEqual(before);
+  await page.mouse.up();
+  const selected = await page.evaluate(() => getSelection()!.toString());
+  expect(selected.startsWith('here')).toBe(true);
+  expect(selected.endsWith('target')).toBe(true);
+});
