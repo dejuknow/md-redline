@@ -4786,7 +4786,14 @@ Architecture, all under `src/editor/`:
   paragraph by a font-rounded amount (Chromium pushes it down, WebKit grows
   its first line at both ends), so each item's first line starts with an
   invisible copy of the rendered item (`LooseItemStrut`) that each engine
-  lays out the same way. A setext heading's
+  lays out the same way. In a quote, a `>`-only line between two items (or
+  two blocks of one item) is the list's blank line (`quoteGaps`), the
+  quote's 0.35em edges sit above its first item and below its last, and its
+  curly quotes go on the first and last paragraph of the quote and of each
+  loose item, as the plugin's `p:first-of-type` and `p:last-of-type` rules
+  put them. A comment marker on its own line, indented or not, collapses to
+  nothing (`cm-md-marker-line`), and an item's content ends before the
+  markers that close it. A setext heading's
   underline is stepped over like a hidden comment marker and takes no room
   unless the caret is on it. Two or more blank
   lines in a row still each draw a paragraph gap, where the rendered view
