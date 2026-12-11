@@ -1005,7 +1005,8 @@ export interface ListSpacing {
    *  bullet list (see itemParagraph). */
   items: Map<number, { list: number; loose: boolean; ulRoot: boolean }>;
   /** The lines of a loose list's item text, set as paragraphs: each item's
-   *  first line and the lines of the paragraphs directly in it. */
+   *  first line and the lines of the paragraphs directly in it, and a line
+   *  Shift+Enter just opened below one of them. */
   looseText: Set<number>;
   /** The first line of a paragraph that is not its item's first block. */
   paraStarts: Set<number>;
@@ -1032,7 +1033,8 @@ export function listSpacing(state: EditorState): ListSpacing {
   const quoteGaps = new Set<number>();
   // The empty line a key just opened is drawn as the line it becomes, so it
   // does not loosen the list it sits in.
-  const open = openLine(state)?.line.number ?? 0;
+  const opened = openLine(state);
+  const open = opened?.line.number ?? 0;
   // A blank line strictly between the line `end` is on and the line `start`
   // is on (only blank lines and comment markers can lie between siblings).
   const blankBetween = (end: number, start: number) => {
@@ -1130,6 +1132,9 @@ export function listSpacing(state: EditorState): ListSpacing {
     items.set(line, { list: group.id, loose: group.loose, ulRoot });
     if (group.loose) for (const ln of text) looseText.add(ln);
   }
+  // A line Shift+Enter opened in a loose item's text is already a line of
+  // that paragraph, so typing into it moves nothing.
+  if (opened?.afterBreak && looseText.has(open - 1)) looseText.add(open);
   return { items, looseText, paraStarts, quoteGaps };
 }
 

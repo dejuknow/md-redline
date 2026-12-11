@@ -1888,6 +1888,29 @@ test('an empty line opened to type into keeps its height and goes if left empty'
   await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toBe(doc);
 });
 
+test('a line Shift+Enter opens in a loose list item moves nothing below when typed in', async ({
+  page,
+}) => {
+  const doc = '# Product Specification\n\n- Alpha\n\n- Bravo\n\nThe last paragraph.\n';
+  writeFileSync(FIXTURE, doc);
+  await openFixture(page);
+  await pencil(page).click();
+  const line = (text: string) => editor(page).locator('.cm-line', { hasText: text }).first();
+  const top = async (text: string) => (await line(text).boundingBox())!.y;
+  await line('Alpha').click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Shift+Enter');
+  // The open line already has the item paragraph's line height.
+  const item = await top('Bravo');
+  const last = await top('The last paragraph.');
+  await page.keyboard.type('x');
+  await expect
+    .poll(() => readFileSync(FIXTURE, 'utf-8'))
+    .toBe(doc.replace('Alpha', 'Alpha  \n  x'));
+  expect(await top('Bravo')).toBe(item);
+  expect(await top('The last paragraph.')).toBe(last);
+});
+
 test('moving through blank lines already in the file never changes it', async ({ page }) => {
   // A code line ending in a backslash and a loose list item ending in a line
   // break both sit above a blank line that is the file's own, not one a key

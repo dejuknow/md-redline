@@ -167,6 +167,22 @@ describe('loose lists', () => {
     expect([...listSpacing(v.state).items.values()].map((i) => i.loose)).toEqual([false, false]);
     v.destroy();
   });
+  it("sets the line Shift+Enter opens in a loose item as the item's paragraph", () => {
+    const v = make('- a\n\n- b');
+    v.dispatch({
+      changes: { from: 3, insert: '  \n  ' },
+      selection: { anchor: 8 },
+      effects: [setFocus.of(true), markOpenLine.of({ afterBreak: true })],
+    });
+    expect(listSpacing(v.state).looseText.has(2)).toBe(true);
+    // Drawn at the paragraph's line height before the first keystroke, as
+    // after it, so nothing below moves.
+    const open = v.contentDOM.querySelectorAll<HTMLElement>('.cm-line')[1];
+    expect([...open.classList]).toEqual(
+      expect.arrayContaining(['cm-md-li-cont', 'cm-md-li-loose']),
+    );
+    v.destroy();
+  });
   it('a task list is loose like any other', () => {
     expect(looseness('- [ ] a\n\n- [x] b')).toEqual({ 1: true, 3: true });
   });

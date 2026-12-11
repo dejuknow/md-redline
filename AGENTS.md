@@ -4775,7 +4775,8 @@ Architecture, all under `src/editor/`:
   reads it from the syntax tree, counting the lists a standalone comment
   marker splits as one, since the reading view strips the marker) sets every
   item's text as a paragraph, as the reading view does: line height 1.625
-  (`cm-md-li-loose`), and the gap above each item set inline as the
+  (`cm-md-li-loose`, also on a line Shift+Enter just opened in that text,
+  so the first keystroke moves nothing), and the gap above each item set inline as the
   paragraphs' collapsed margins (1.25em at the top level and in numbered
   lists; 0.75em between paragraphs inside a top-level bullet list, the
   plugin's `> ul > li p`), which a blank line between items draws instead.
