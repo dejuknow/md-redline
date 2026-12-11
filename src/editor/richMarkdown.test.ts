@@ -228,6 +228,13 @@ describe('loose lists', () => {
     expect(v.contentDOM.querySelectorAll('.cm-md-marker-line')).toHaveLength(1);
     v.destroy();
   });
+  it('keeps a comment marker line inside a code block, as the reading view does', () => {
+    const marker =
+      '<!-- @comment{"id":"c1","text":"x","author":"A","timestamp":"2026-01-01T00:00:00.000Z","anchor":"b"} -->';
+    const v = make(`- step\n  \`\`\`html\n  ${marker}\n  \`\`\`\n\nP\n\n    let x;\n    ${marker}`);
+    expect(v.contentDOM.querySelectorAll('.cm-md-marker-line')).toHaveLength(0);
+    v.destroy();
+  });
   it('sets an item that opens with no paragraph apart from its loose list', () => {
     const out = spacing('- a\n\n- ```\n  code\n  ```\n\n-\n\n- b');
     expect(out.items.get(1)).toMatchObject({ loose: true, para: true });
