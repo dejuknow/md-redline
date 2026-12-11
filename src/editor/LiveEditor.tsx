@@ -545,13 +545,24 @@ function caretForViewport(view: EditorView, scrollEl: HTMLElement): number {
     line = at ? doc.lineAt(Math.min(at.to + 1, doc.length)) : doc.line(line.number + 1);
   }
   // Nothing eligible in the viewport (blank or marker lines, lines that are
-  // one link or bold phrase): the nearest eligible line above it, or the top
-  // line, past any span it opens with.
+  // one link or bold phrase): the nearest eligible line above it.
   for (let n = start.number - 1; n >= 1; n--) {
     const at = entryCaretOn(state, doc.line(n), covered);
     if (typeof at === 'number') return at;
   }
-  return caretOffSpans(state, start) ?? start.from;
+  // Nothing above either. The top line, past any span it opens with, unless
+  // a widget covers it (a table or diagram taller than the viewport at the
+  // document's start): a caret there would open the widget and move the
+  // page, so the first eligible line after it, wherever that is.
+  if (!covered.some((r) => start.from >= r.from && start.from < r.to))
+    return caretOffSpans(state, start) ?? start.from;
+  for (line = start; ; ) {
+    const at = entryCaretOn(state, line, covered);
+    if (typeof at === 'number') return at;
+    if (line.number >= doc.lines) break;
+    line = at ? doc.lineAt(Math.min(at.to + 1, doc.length)) : doc.line(line.number + 1);
+  }
+  return start.from;
 }
 
 /**

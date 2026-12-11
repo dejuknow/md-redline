@@ -2559,3 +2559,49 @@ test('the line handle on an item that opens with bold leaves the bold hidden', a
   expect(await caretLineText(page)).not.toContain('**');
   await page.keyboard.press('Escape');
 });
+
+test('a table taller than the viewport at the top of the file stays drawn on entering edit mode', async ({
+  page,
+}) => {
+  writeFileSync(
+    FIXTURE,
+    [
+      '| Item | Note |',
+      '| --- | --- |',
+      ...Array.from({ length: 40 }, (_, i) => `| Row ${i + 1} | Plain cell text |`),
+      '',
+      'The paragraph after the table.',
+      '',
+    ].join('\n'),
+  );
+  await page.goto(`/?file=${FIXTURE}`);
+  await expect(page.locator('[data-doc-page] table')).toBeVisible({ timeout: 10_000 });
+  const scroller = page.locator('[data-doc-page]').locator('..');
+  await scroller.evaluate((el) => {
+    el.style.scrollBehavior = 'auto';
+    el.scrollTop = 0;
+  });
+  await page.mouse.move(2, 2);
+  await page.waitForTimeout(300);
+  // The table fills the viewport and runs past its bottom.
+  expect(
+    await page.evaluate(() => {
+      const t = document.querySelector('[data-doc-page] table')!.getBoundingClientRect();
+      const s = document.querySelector('[data-doc-page]')!.parentElement!.getBoundingClientRect();
+      return t.bottom > s.bottom;
+    }),
+  ).toBe(true);
+  await pencil(page).click();
+  await page.mouse.move(2, 2);
+  await expect(editor(page)).toBeVisible();
+  await page.waitForTimeout(500);
+  // The caret goes past the table, which stays drawn; nothing moves.
+  await expect.poll(() => caretLineText(page)).toBe('The paragraph after the table.');
+  await expect(page.locator('[data-live-editor] .cm-md-block-table')).toHaveCount(1);
+  expect(await scroller.evaluate((el) => el.scrollTop)).toBe(0);
+  // Still drawn a moment later: the caret did not open it.
+  const row = await phraseAt(page, '[data-live-editor]', 'Row 3');
+  await page.waitForTimeout(300);
+  expect(await phraseAt(page, '[data-live-editor]', 'Row 3')).toEqual(row);
+  expect(await editor(page).textContent()).not.toContain('| Row 3 |');
+});
