@@ -178,6 +178,17 @@ describe('loose lists', () => {
     // A different bullet starts a list of its own, in the reading view too.
     expect(looseness(`- a\n\n- b\n${marker}\n* c`)).toEqual({ 1: true, 3: true, 5: false });
   });
+  it('a blank line before a comment marker closing an item still loosens the list', () => {
+    const marker =
+      '<!-- @comment{"id":"c1","text":"x","author":"A","timestamp":"2026-01-01T00:00:00.000Z","anchor":"b"} -->';
+    expect(looseness(`- a\n\n  ${marker}\n- b`)).toEqual({ 1: true, 4: true });
+    // Without the blank line the marker alone separates nothing.
+    expect(looseness(`- a\n  ${marker}\n- b`)).toEqual({ 1: false, 3: false });
+    // Its line collapses like a marker at the start of a line.
+    const v = make(`- a\n\n  ${marker}\n- b`);
+    expect(v.contentDOM.querySelectorAll('.cm-md-marker-line')).toHaveLength(1);
+    v.destroy();
+  });
   it('knows which lists the plugin narrows to 0.75em paragraphs', () => {
     const items = (doc: string) => [...spacing(doc).items.values()].map((i) => i.ulRoot);
     expect(items('- a\n  1. x\n\n  2. y')).toEqual([true, true, true]);

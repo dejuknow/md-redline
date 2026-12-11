@@ -2310,7 +2310,15 @@ function blockPairsDoc(): string {
     '<!-- @comment{"id":"loose-c1","text":"Note","author":"Tester","timestamp":"2026-01-01T00:00:00.000Z","anchor":"Marked"} -->',
     '- Marked k940 item, one list with the two above in the reading view',
     '',
-    'Para k941 at the end.',
+    'Para k941 between lists.',
+    '',
+    '- Item k942 before a blank line and an indented marker',
+    '',
+    '  <!-- @comment{"id":"loose-c2","text":"Note","author":"Tester","timestamp":"2026-01-01T00:00:00.000Z","anchor":"Indented"} -->',
+    '- Indented k943 marker above, loose like the rest',
+    '- Item k944 last',
+    '',
+    'Para k945 at the end.',
     '',
     // Not here: a heading as a list item's text. Its spacing is modelled,
     // but at large prose the rendered item's marker line is taller than the
@@ -2375,7 +2383,7 @@ for (const proseSize of ['small', 'default', 'large'] as const) {
       ...walk.flatMap((kind, i) =>
         kind === 'HR' ? [] : kind === 'UL' || kind === 'OL' ? [key(i), `${key(i)}b`] : [key(i)],
       ),
-      ...Array.from({ length: 42 }, (_, i) => key(900 + i)),
+      ...Array.from({ length: 46 }, (_, i) => key(900 + i)),
       ...walk.filter((kind) => kind === 'HR').map((_, i) => `rule${i}`),
     ];
     expect(Object.keys(reading).sort()).toEqual([...expected].sort());

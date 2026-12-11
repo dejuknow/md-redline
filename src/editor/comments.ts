@@ -189,12 +189,17 @@ function build(state: EditorState, prev?: Layer, docChanged = true): Layer {
     markers = markerRanges(text);
     ({ anchors, frozen, resolved } = locateAnchors(text));
     // A marker that owns its whole line (the parser's placement for a bullet
-    // or a fence) would otherwise draw as an empty line the rendered view
-    // never shows; the line class lets the stylesheet collapse it.
+    // or a fence, indented inside a list item) would otherwise draw as an
+    // empty line the rendered view never shows; the line class lets the
+    // stylesheet collapse it.
     const decos = markers.map((m) => Decoration.replace({}).range(m.from, m.to));
     for (const m of markers) {
       const line = state.doc.lineAt(m.from);
-      if (line.from === m.from && line.to === m.to) {
+      if (
+        !state.sliceDoc(line.from, m.from).trim() &&
+        !state.sliceDoc(m.to, line.to).trim() &&
+        m.to <= line.to
+      ) {
         decos.push(Decoration.line({ class: 'cm-md-marker-line' }).range(line.from));
       }
     }

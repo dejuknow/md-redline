@@ -998,6 +998,16 @@ export function listSpacing(state: EditorState): ListSpacing {
       if (!MARKER_ONLY_LINE.test(doc.line(m).text)) return false;
     return true;
   };
+  // Where a list's or an item's own content ends: before the comment markers
+  // closing it, which the reading view strips (a blank line above one still
+  // separates the item from the next).
+  const contentEnd = (node: SyntaxNode): number => {
+    if (node.name !== 'ListItem' && !LIST_NODES.has(node.name)) return node.to;
+    let last: SyntaxNode | null = null;
+    for (let c = node.firstChild; c; c = c.nextSibling)
+      if (c.name !== 'ListMark' && !markerBlock(c)) last = c;
+    return last ? contentEnd(last) : node.to;
+  };
   // A bullet list goes on only with the same bullet, a numbered one with the
   // same delimiter.
   const markOf = (list: SyntaxNode) => {
@@ -1024,7 +1034,7 @@ export function listSpacing(state: EditorState): ListSpacing {
       }
       if (marker && before && before.name === list.name && markOf(before) === markOf(list)) {
         group = groupOf.get(before.from);
-        if (group && blankBetween(before.to, list.from)) group.loose = true;
+        if (group && blankBetween(contentEnd(before), list.from)) group.loose = true;
       }
       group ??= { id: list.from, loose: false };
       groupOf.set(list.from, group);
@@ -1037,14 +1047,14 @@ export function listSpacing(state: EditorState): ListSpacing {
       let prevItem: SyntaxNode | null = null;
       for (let item = list.firstChild; item; item = item.nextSibling) {
         if (item.name !== 'ListItem') continue;
-        if (prevItem && blankBetween(prevItem.to, item.from)) group.loose = true;
+        if (prevItem && blankBetween(contentEnd(prevItem), item.from)) group.loose = true;
         prevItem = item;
         const first = doc.lineAt(item.from).number;
         const text = [first];
         let prevBlock: SyntaxNode | null = null;
         for (let c = item.firstChild; c; c = c.nextSibling) {
           if (c.name === 'ListMark' || markerBlock(c)) continue;
-          if (prevBlock && blankBetween(prevBlock.to, c.from)) group.loose = true;
+          if (prevBlock && blankBetween(contentEnd(prevBlock), c.from)) group.loose = true;
           if (c.name === 'Paragraph' || c.name === 'Task') {
             const from = doc.lineAt(c.from).number;
             const to = doc.lineAt(c.to).number;
