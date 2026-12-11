@@ -527,21 +527,28 @@ function caretForViewport(view: EditorView, scrollEl: HTMLElement): number {
   if (view.documentTop + first.top < top - 1 && line.number < doc.lines)
     line = doc.line(line.number + 1);
   const start = line;
+  // The walk down stops at the last line fully inside the viewport: a caret
+  // below it would sit off screen.
+  const bottom = scrollEl.getBoundingClientRect().bottom;
+  const lastBlock = view.lineBlockAtHeight(bottom - view.documentTop);
+  let last = doc.lineAt(lastBlock.from).number;
+  if (view.documentTop + lastBlock.bottom > bottom + 1) last -= 1;
   const covered = coveredRanges(view);
   const { state } = view;
-  for (;;) {
+  while (line.number <= last) {
     const at = entryCaretOn(state, line, covered);
     if (typeof at === 'number') return at;
     if (line.number >= doc.lines) break;
     line = at ? doc.lineAt(Math.min(at.to + 1, doc.length)) : doc.line(line.number + 1);
   }
-  // Nothing eligible below the viewport's top (the document ends in blank or
-  // marker lines): the nearest eligible line above it, or the top line.
+  // Nothing eligible in the viewport (blank or marker lines, lines that are
+  // one link or bold phrase): the nearest eligible line above it, or the top
+  // line, past any span it opens with.
   for (let n = start.number - 1; n >= 1; n--) {
     const at = entryCaretOn(state, doc.line(n), covered);
     if (typeof at === 'number') return at;
   }
-  return start.from;
+  return caretOffSpans(state, start) ?? start.from;
 }
 
 /**

@@ -2498,3 +2498,43 @@ test('a mouse selection across a link ends where the pointer is released', async
   expect(selected.startsWith('here')).toBe(true);
   expect(selected.endsWith('target')).toBe(true);
 });
+
+test('a viewport of lines that are each one link keeps the entry caret off the page below', async ({
+  page,
+}) => {
+  writeFileSync(
+    FIXTURE,
+    [
+      '# Product Specification',
+      '',
+      'Plain paragraph above the links.',
+      '',
+      ...Array.from({ length: 40 }, (_, i) => [
+        `[Link number ${i + 1}](https://example.test/${i + 1})`,
+        '',
+      ]).flat(),
+      'Plain paragraph far below.',
+      '',
+    ].join('\n'),
+  );
+  await openFixture(page);
+  const scroller = page.locator('[data-doc-page]').locator('..');
+  await scroller.evaluate((el) => {
+    el.style.scrollBehavior = 'auto';
+    const p = [...el.querySelectorAll('[data-doc-page] p')].find(
+      (x) => x.textContent === 'Link number 1',
+    )!;
+    el.scrollTop += p.getBoundingClientRect().top - el.getBoundingClientRect().top - 8;
+  });
+  await page.mouse.move(2, 2);
+  await page.waitForTimeout(300);
+  const scrollTop = await scroller.evaluate((el) => el.scrollTop);
+  await pencil(page).click();
+  await page.mouse.move(2, 2);
+  await expect(editor(page)).toBeVisible();
+  // Every line in view is all link, so the caret takes the nearest line
+  // above, never the paragraph far below the viewport.
+  await expect.poll(() => caretLineText(page)).toBe('Plain paragraph above the links.');
+  expect(await scroller.evaluate((el) => el.scrollTop)).toBe(scrollTop);
+  expect(await editor(page).textContent()).not.toContain('https://example.test');
+});
