@@ -2,6 +2,8 @@
 import { describe, it, expect } from 'vitest';
 import { EditorState, Text } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
+import { ensureSyntaxTree } from '@codemirror/language';
+import { Tree } from '@lezer/common';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import {
   richMarkdown,
@@ -375,6 +377,16 @@ describe('loose lists', () => {
     expect(lineOf(v, 'more').classes).toContain('cm-md-li-loose');
     // The next item looks past that paragraph to its own item.
     expect(lineOf(v, 'd').style).toContain('padding-top: var(--mdr-space-text)');
+    v.destroy();
+  });
+  it('reads the lists from the tree it is given, one result per tree', () => {
+    const v = make('- a\n\n- b');
+    const full = ensureSyntaxTree(v.state, v.state.doc.length, 1000)!;
+    const out = listSpacing(v.state, full);
+    expect(listSpacing(v.state, full)).toBe(out);
+    expect(out.items.size).toBe(2);
+    // Another tree (here an empty one) is read on its own.
+    expect(listSpacing(v.state, Tree.empty).items.size).toBe(0);
     v.destroy();
   });
   it('looks past a later paragraph after more than one blank line', () => {

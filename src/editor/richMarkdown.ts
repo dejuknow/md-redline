@@ -388,9 +388,6 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
     }
   };
 
-  // Which lists are loose, read once when a quote needs it (markEnds).
-  let quoteLists: ListSpacing | null = null;
-
   const fm = frontmatterLines(state.doc);
   const fmRange = fm ? { from: state.doc.line(fm.from).from, to: state.doc.line(fm.to).to } : null;
   if (fm)
@@ -412,6 +409,8 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
   // to cover the document; the work is incremental, and when it runs out of
   // time the plugin rebuilds as the tree grows.
   const tree = ensureSyntaxTree(state, state.doc.length, 100) ?? syntaxTree(state);
+  // Read from that same tree, so the lists' spacing and this walk agree.
+  const lists = listSpacing(state, tree);
 
   for (const { from, to } of merged) {
     tree.iterate({
@@ -494,8 +493,7 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
           const markEnds = (parent: SyntaxNode) => {
             const loose =
               parent.name !== 'ListItem' ||
-              !!(quoteLists ??= listSpacing(state)).items.get(state.doc.lineAt(parent.from).number)
-                ?.loose;
+              !!lists.items.get(state.doc.lineAt(parent.from).number)?.loose;
             const paras: SyntaxNode[] = [];
             for (let c = parent.firstChild; c; c = c.nextSibling) {
               if (c.name === 'Paragraph' || (c.name === 'Task' && parent.name === 'ListItem'))
@@ -683,13 +681,22 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
   }
 
   const lineStyles = new Map<number, string>();
-  addContextClasses(state, merged, replaced, lineDecos, openText, addLineClass, (pos, style) => {
-    const from = state.doc.lineAt(pos).from;
-    const had = lineStyles.get(from);
-    lineStyles.set(from, had ? `${had}; ${style}` : style);
-    // A line with no class of its own still needs its decoration.
-    if (!lineDecos.has(from)) lineDecos.set(from, []);
-  });
+  addContextClasses(
+    state,
+    lists,
+    merged,
+    replaced,
+    lineDecos,
+    openText,
+    addLineClass,
+    (pos, style) => {
+      const from = state.doc.lineAt(pos).from;
+      const had = lineStyles.get(from);
+      lineStyles.set(from, had ? `${had}; ${style}` : style);
+      // A line with no class of its own still needs its decoration.
+      if (!lineDecos.has(from)) lineDecos.set(from, []);
+    },
+  );
 
   for (const [pos, classes] of lineDecos) {
     if (inReplaced(pos)) continue;
@@ -698,10 +705,7 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
       (classes.includes('cm-md-li-loose') || classes.some((c) => /^cm-md-h[1-4]$/.test(c)))
     )
       decos.push(Decoration.widget({ widget: new LooseItemStrut(), side: -1 }).range(pos));
-    else if (
-      classes.includes('cm-md-code') &&
-      (quoteLists ??= listSpacing(state)).fenceFirst.has(state.doc.lineAt(pos).number)
-    )
+    else if (classes.includes('cm-md-code') && lists.fenceFirst.has(state.doc.lineAt(pos).number))
       decos.push(Decoration.widget({ widget: new LooseItemStrut(true), side: -1 }).range(pos));
     const style = lineStyles.get(pos);
     decos.push(
@@ -1064,11 +1068,11 @@ export interface ListSpacing {
  * marker first, so the lists on either side of one count as one list.
  * One walk over the containers, never into a paragraph.
  */
-export function listSpacing(state: EditorState): ListSpacing {
-  // The result depends on the text, its parse and the line a key just
-  // opened, never on the caret alone: a move of the caret, or the rebuild
-  // a focus change starts, reuses the last one.
-  const tree = syntaxTree(state);
+export function listSpacing(state: EditorState, tree: Tree = syntaxTree(state)): ListSpacing {
+  // The result depends on the text, the parse it is read from (the one the
+  // decoration walk uses) and the line a key just opened, never on the caret
+  // alone: a move of the caret, or the rebuild a focus change starts, reuses
+  // the last one.
   const opened = openLine(state);
   const open = opened ? `${opened.line.number}:${opened.afterBreak}` : '';
   const hit = listSpacingCache.get(tree);
@@ -1221,6 +1225,7 @@ function computeListSpacing(
 
 function addContextClasses(
   state: EditorState,
+  lists: ListSpacing,
   ranges: readonly { from: number; to: number }[],
   replaced: readonly { from: number; to: number; kind: string }[],
   lineDecos: ReadonlyMap<number, string[]>,
@@ -1235,7 +1240,6 @@ function addContextClasses(
   // line, so, like a marker-only line, it is stepped over: the block ends (or
   // goes on) where the visual line does.
   const joined = joinedLines(state);
-  const lists = listSpacing(state);
   // Which block widget, if any, covers each line: looked up per line, not
   // scanned per line (that made the rebuild O(lines x widgets)).
   const replacedByLine = new Map<number, { from: number; to: number; kind: string }>();
