@@ -33,6 +33,7 @@ import {
   MARKER_ONLY_LINE,
   caretOffSpans,
   frontmatterLines,
+  quietReveal,
   richMarkdown,
   setFocus,
 } from './richMarkdown';
@@ -416,8 +417,10 @@ function installLineHandle(
       // The text's start, or past an inline span it opens with: on
       // `- **Bold** item` the lead is the bold's opening edge, which would
       // reveal its marks under the open menu.
+      // Never inside a review marker or another hidden atomic range either.
       const lead = line.from + (BLOCK_LEAD.exec(line.text)?.[0].length ?? 0);
-      view.dispatch({ selection: { anchor: caretOffSpans(view.state, line, lead) ?? lead } });
+      const at = caretOffSpans(view.state, line, lead, atomicOnLine(view, line));
+      view.dispatch({ selection: { anchor: at ?? lead } });
     }
     view.focus();
     pinned = line.from;
@@ -504,14 +507,25 @@ function coveredRanges(view: EditorView): Array<{ from: number; to: number }> {
  * width. Null when the line is skipped, or every position touches a span.
  */
 function entryCaretOn(
-  state: EditorState,
+  view: EditorView,
   line: Line,
   covered: Array<{ from: number; to: number }>,
 ): { from: number; to: number } | number | null {
   const skip = skipsCaret(line, covered);
   if (typeof skip === 'object') return skip;
   if (skip) return null;
-  return caretOffSpans(state, line);
+  return caretOffSpans(view.state, line, line.from, atomicOnLine(view, line));
+}
+
+/** The view's atomic ranges (review markers, hidden marker spaces, joins)
+ *  that reach into `line`, for caretOffSpans. */
+function atomicOnLine(view: EditorView, line: Line): Array<{ from: number; to: number }> {
+  const out: Array<{ from: number; to: number }> = [];
+  for (const source of view.state.facet(EditorView.atomicRanges))
+    source(view).between(line.from, line.to, (from, to) => {
+      if (to > from) out.push({ from, to });
+    });
+  return out;
 }
 
 /**
@@ -533,13 +547,17 @@ function caretForViewport(view: EditorView, scrollEl: HTMLElement): number {
   // The walk down stops at the last line fully inside the viewport: a caret
   // below it would sit off screen.
   const bottom = scrollEl.getBoundingClientRect().bottom;
+  // A visual block can hold several source lines (a hard-wrapped paragraph
+  // joined into one), so the bound is the block's last line, or the line
+  // before the block when it runs past the bottom.
   const lastBlock = view.lineBlockAtHeight(bottom - view.documentTop);
-  let last = doc.lineAt(lastBlock.from).number;
-  if (view.documentTop + lastBlock.bottom > bottom + 1) last -= 1;
+  const last =
+    view.documentTop + lastBlock.bottom > bottom + 1
+      ? doc.lineAt(lastBlock.from).number - 1
+      : doc.lineAt(lastBlock.to).number;
   const covered = coveredRanges(view);
-  const { state } = view;
   while (line.number <= last) {
-    const at = entryCaretOn(state, line, covered);
+    const at = entryCaretOn(view, line, covered);
     if (typeof at === 'number') return at;
     if (line.number >= doc.lines) break;
     line = at ? doc.lineAt(Math.min(at.to + 1, doc.length)) : doc.line(line.number + 1);
@@ -547,7 +565,7 @@ function caretForViewport(view: EditorView, scrollEl: HTMLElement): number {
   // Nothing eligible in the viewport (blank or marker lines, lines that are
   // one link or bold phrase): the nearest eligible line above it.
   for (let n = start.number - 1; n >= 1; n--) {
-    const at = entryCaretOn(state, doc.line(n), covered);
+    const at = entryCaretOn(view, doc.line(n), covered);
     if (typeof at === 'number') return at;
   }
   // Nothing above either. The top line, past any span it opens with, unless
@@ -555,9 +573,9 @@ function caretForViewport(view: EditorView, scrollEl: HTMLElement): number {
   // document's start): a caret there would open the widget and move the
   // page, so the first eligible line after it, wherever that is.
   if (!covered.some((r) => start.from >= r.from && start.from < r.to))
-    return caretOffSpans(state, start) ?? start.from;
+    return caretOffSpans(view.state, start, start.from, atomicOnLine(view, start)) ?? start.from;
   for (line = start; ; ) {
-    const at = entryCaretOn(state, line, covered);
+    const at = entryCaretOn(view, line, covered);
     if (typeof at === 'number') return at;
     if (line.number >= doc.lines) break;
     line = at ? doc.lineAt(Math.min(at.to + 1, doc.length)) : doc.line(line.number + 1);
@@ -1045,7 +1063,13 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
     // would land in the file, so the reader clicks into the text first. A
     // text field that already has focus (the search box, a comment form)
     // keeps it either way.
-    view.dispatch({ selection: { anchor: scrollEl ? caretForViewport(view, scrollEl) : 0 } });
+    // Quiet: the entry caret reveals no inline syntax, even where it had to
+    // land on a span (a file that is one link), until the reader moves it or
+    // types.
+    view.dispatch({
+      selection: { anchor: scrollEl ? caretForViewport(view, scrollEl) : 0 },
+      effects: quietReveal(),
+    });
     const active = document.activeElement;
     const inField =
       active instanceof HTMLElement &&

@@ -3988,9 +3988,12 @@ below the viewport unless a widget taller than the viewport covers the top
 line, when it is the first eligible line after the widget), unless a text field such as the search box already
 holds focus. The caret goes at the line's start, or, when the start
 touches an inline span (a line that opens with `**Bold**`), at the first
-position past the spans (`caretOffSpans` in richMarkdown.ts), so it
-reveals no inline syntax; a line that is all span is skipped. The page
-does not move.
+position past the spans and outside any hidden atomic range such as a
+review marker (`caretOffSpans` in richMarkdown.ts); a line with no such
+position is skipped. The caret also enters quiet (`quietReveal`): no
+inline span reveals until the reader's first selection move or edit, so
+even a caret the fallbacks put on a span (a file that is one link) draws
+no syntax. The page does not move.
 Coming back to a tab left in edit mode does not take focus (a keystroke
 meant for the page would land in the file); the reader clicks into the text.
 The button is one fixed width for both words, its pencil pinned to the left
@@ -4395,7 +4398,13 @@ word; and a mouse selection freezes the set from the press to the release
 under the pointer mid-drag. A press with no release (a drag of the
 selected text, a Ctrl+click menu) ends the freeze on dragstart, dragend,
 drop, pointercancel, contextmenu, any key (ahead of the key's command), a
-keyboard selection move or an edit. The reveal reads the same parse the
+keyboard selection move or an edit; one set of window listeners per view
+(`RevealGuard`) is removed on every ending and when the view goes. A
+composition's freeze starts with CodeMirror's compose edits and ends on
+the first selection move or edit while `view.composing` is false, or on a
+focus change, not on compositionend (Safari can leave it out). A held span
+is let go when a change rewrites its text or leaves it off the caret's
+lines, a file sync included. The reveal reads the same parse the
 decorations are drawn from (`richTree`). Shift+arrow selection reveals as it goes. Block markers
 reveal for the whole line holding the cursor, beside the line, not in it,
 so the line keeps its place while it is edited: the bullet gutter shows the source dash, a heading's hashes and a
@@ -4429,8 +4438,9 @@ on the line's first row from the line's own geometry
 (text top plus half the line-height), not from a glyph's coordinates: the
 first character may be a hidden mark whose coordinates
 land above the row. Pressing it puts the caret on that line's content if
-it is not there already (past any inline span the text opens with, so the
-menu does not open over revealed marks) and calls `onBlockMenu` with the handle's rect;
+it is not there already (past any inline span the text opens with and
+never inside a review marker, so the menu does not open over revealed
+marks and a paste there is not refused) and calls `onBlockMenu` with the handle's rect;
 `App.tsx` opens
 `BlockPickerMenu` there, which closes on a pick, Escape or a press
 elsewhere and returns focus to the editor.

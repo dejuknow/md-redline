@@ -2605,3 +2605,77 @@ test('a table taller than the viewport at the top of the file stays drawn on ent
   expect(await phraseAt(page, '[data-live-editor]', 'Row 3')).toEqual(row);
   expect(await editor(page).textContent()).not.toContain('| Row 3 |');
 });
+
+test('a file that is one long link enters edit mode with the URL still hidden', async ({
+  page,
+}) => {
+  const url = `https://example.test/${'segment/'.repeat(20)}end`;
+  writeFileSync(FIXTURE, `[A single link as the whole file](${url})\n`);
+  await page.goto(`/?file=${FIXTURE}`);
+  await expect(page.locator('[data-doc-page] a')).toBeVisible({ timeout: 10_000 });
+  await page.mouse.move(2, 2);
+  await page.waitForTimeout(300);
+  const reading = await phraseAt(page, '[data-doc-page]', 'A single link');
+  await pencil(page).click();
+  await page.mouse.move(2, 2);
+  await expect(editor(page)).toBeVisible();
+  await page.waitForTimeout(300);
+  // The caret had nowhere safe to go; it entered quiet, so nothing shows.
+  await expect.poll(() => caretLineText(page)).toBe('A single link as the whole file');
+  expect(await editor(page).textContent()).not.toContain('https://');
+  const line = editor(page).locator('.cm-line', { hasText: 'A single link' });
+  const height = (await line.boundingBox())!.height;
+  expect((await phraseAt(page, '[data-live-editor]', 'A single link'))!.left).toBe(reading!.left);
+  // The reader's first move ends quiet entry: the link's source shows.
+  await page.keyboard.press('ArrowRight');
+  await expect(editor(page)).toContainText(url);
+  expect((await line.boundingBox())!.height).toBeGreaterThan(height);
+});
+
+test('the line handle never puts the caret inside a review marker', async ({ page }) => {
+  const marker =
+    '<!-- @comment{"id":"handle-marker","text":"Check","author":"Reviewer","timestamp":"2026-12-07T10:00:00.000Z","anchor":"then plain"} -->';
+  writeFileSync(
+    FIXTURE,
+    [
+      '# Product Specification',
+      '',
+      'A plain paragraph.',
+      '',
+      `- **Bold**${marker}, then plain text`,
+      '',
+    ].join('\n'),
+  );
+  await openFixture(page);
+  await pencil(page).click();
+  await expect(editor(page)).toBeVisible();
+  await editor(page).locator('.cm-line', { hasText: 'then plain' }).hover();
+  const handle = page.locator('[data-live-editor] [data-line-handle]');
+  await expect(handle).toBeVisible();
+  await handle.click();
+  await expect(page.getByRole('menuitemradio', { name: /Heading 3/ })).toBeVisible();
+  // The caret sits right after the marker, before the comma: on neither
+  // the bold's edge nor inside the atomic marker. Read from the editor's
+  // own state (CodeMirror's internal tile link; the DOM selection cannot
+  // say which side of a hidden range it is on).
+  const around = await page.evaluate(() => {
+    type Tile = {
+      root?: {
+        view?: {
+          state: {
+            selection: { main: { head: number } };
+            doc: { sliceString: (a: number, b: number) => string };
+          };
+        };
+      };
+    };
+    const content = document.querySelector('[data-live-editor] .cm-content') as
+      | (Element & { cmTile?: Tile })
+      | null;
+    const state = content?.cmTile?.root?.view?.state;
+    if (!state) return null;
+    const head = state.selection.main.head;
+    return [state.doc.sliceString(head - 4, head), state.doc.sliceString(head, head + 6)];
+  });
+  expect(around).toEqual([' -->', ', then']);
+});
