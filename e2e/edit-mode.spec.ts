@@ -2380,7 +2380,19 @@ function blockPairsDoc(): string {
     '- ## Head k966 after text',
     '- Tight k967 after',
     '',
-    'Para k968 at the end.',
+    'Para k968 between lists.',
+    '',
+    // A quoted list: a nested item's line after a break, and a heading item.
+    '> - Quoted k969 outer',
+    '>   - Quoted k970 nested  ',
+    '>     cont k971 line',
+    '',
+    'Para k972 between quotes.',
+    '',
+    '> - Quoted k973 plain',
+    '> - ## Head k974 in a quote',
+    '',
+    'Para k975 between lists.',
     '',
   );
   return out.join('\n');
@@ -2396,7 +2408,7 @@ for (const proseSize of ['small', 'default', 'large'] as const) {
     // and blocks with no blank line between, checked in one document.
     writeFileSync(FIXTURE, blockPairsDoc());
     await resetTestAppState(page, { enableEditMode: true, proseSize });
-    await page.setViewportSize({ width: 1440, height: 13000 });
+    await page.setViewportSize({ width: 1440, height: 15000 });
     await page.goto(`/?file=${FIXTURE}`);
     await expect(page.getByRole('heading', { name: 'Block pairs' })).toBeVisible();
     await expect(page.locator('.mermaid-block .mermaid-svg svg')).toHaveCount(11, {
@@ -2442,7 +2454,7 @@ for (const proseSize of ['small', 'default', 'large'] as const) {
       ...walk.flatMap((kind, i) =>
         kind === 'HR' ? [] : kind === 'UL' || kind === 'OL' ? [key(i), `${key(i)}b`] : [key(i)],
       ),
-      ...Array.from({ length: 69 }, (_, i) => key(900 + i)),
+      ...Array.from({ length: 76 }, (_, i) => key(900 + i)),
       ...walk.filter((kind) => kind === 'HR').map((_, i) => `rule${i}`),
     ];
     expect(Object.keys(reading).sort()).toEqual([...expected].sort());

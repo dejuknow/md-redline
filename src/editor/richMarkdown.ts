@@ -547,9 +547,12 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
                 const cont = state.doc.line(ln);
                 addLineClass(cont.from, 'cm-md-li-cont');
                 addLineClass(cont.from, `cm-md-indent-${Math.min(depth, 6)}`);
-                const lead = /^[ \t]*/.exec(cont.text)![0].length;
+                // In a quote, past its `>` marks and the space each hides.
+                const quote = /^(?:[ \t]*>[ \t]?)*/.exec(cont.text)![0].length;
+                const lead = /^[ \t]*/.exec(cont.text.slice(quote))![0].length;
                 if (lead > 0) {
-                  const deco = Decoration.replace({}).range(cont.from, cont.from + lead);
+                  const from = cont.from + quote;
+                  const deco = Decoration.replace({}).range(from, from + lead);
                   decos.push(deco);
                   atomic.push(deco);
                 }

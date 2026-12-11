@@ -2236,6 +2236,12 @@ body {
 /* A list in a quote: the quote's own inset (1em and its rule) comes first. */
 .mdr-live-editor .cm-md-quote.cm-md-li,
 .mdr-live-editor .cm-md-quote.cm-md-li-cont.cm-md-indent-0 { padding-left: calc(3em + 0.25rem); }
+.mdr-live-editor .cm-md-quote.cm-md-li-cont.cm-md-indent-1 { padding-left: calc(5em + 0.25rem); }
+.mdr-live-editor .cm-md-quote.cm-md-li-cont.cm-md-indent-2 { padding-left: calc(7em + 0.25rem); }
+.mdr-live-editor .cm-md-quote.cm-md-li-cont.cm-md-indent-3 { padding-left: calc(9em + 0.25rem); }
+.mdr-live-editor .cm-md-quote.cm-md-li-cont.cm-md-indent-4 { padding-left: calc(11em + 0.25rem); }
+.mdr-live-editor .cm-md-quote.cm-md-li-cont.cm-md-indent-5 { padding-left: calc(13em + 0.25rem); }
+.mdr-live-editor .cm-md-quote.cm-md-li-cont.cm-md-indent-6 { padding-left: calc(15em + 0.25rem); }
 /* A loose list (a blank line between items, or between two blocks in one)
    sets every item's text as a paragraph, at the paragraph's line height;
    richMarkdown.ts gives each item its gap above (the paragraphs' margins)
@@ -2264,6 +2270,10 @@ body {
 .mdr-live-editor .cm-line.cm-md-li:is(.cm-md-h1, .cm-md-h2, .cm-md-h3, .cm-md-h4, .cm-md-h5, .cm-md-h6) {
   padding-left: calc(2 * var(--mdr-prose));
   text-indent: calc(-2 * var(--mdr-prose));
+}
+/* And in a quote, after the quote's inset, in the list's ems too. */
+.mdr-live-editor .cm-line.cm-md-quote.cm-md-li:is(.cm-md-h1, .cm-md-h2, .cm-md-h3, .cm-md-h4, .cm-md-h5, .cm-md-h6) {
+  padding-left: calc(3 * var(--mdr-prose) + 0.25rem);
 }
 .mdr-live-editor .cm-md-li:is(.cm-md-h1, .cm-md-h2, .cm-md-h3, .cm-md-h4, .cm-md-h5, .cm-md-h6) .cm-md-bullet {
   font-size: var(--mdr-prose);
