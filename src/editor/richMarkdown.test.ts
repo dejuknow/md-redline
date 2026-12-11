@@ -12,6 +12,7 @@ import {
   setRevealFreeze,
   revealField,
   revealedSpans,
+  quietReveal,
   INLINE_SPANS,
   inlineMarkSpan,
 } from './richMarkdown';
@@ -412,7 +413,170 @@ describe('the reveal reads the tree the decorations are drawn from', () => {
     // The stored tree stops short of the end, as right after a load.
     expect(syntaxTree(state).length).toBeLessThan(doc.length);
     const start = doc.indexOf('**end');
-    expect(revealedSpans(state)).toContainEqual({ from: start, to: start + '**end bold**'.length });
+    expect([...revealedSpans(state).values()]).toContainEqual({
+      from: start,
+      to: start + '**end bold**'.length,
+    });
+  });
+});
+
+describe('round four fixes', () => {
+  const MARKER =
+    '<!-- @comment{"id":"c1","text":"Note","author":"Reviewer","timestamp":"2026-01-01T00:00:00.000Z","anchor":"then plain"} -->';
+  const shown = (v: EditorView) => v.contentDOM.textContent ?? '';
+  const flush = () => new Promise<void>((r) => queueMicrotask(r));
+
+  it('caretOffSpans steps over a review marker after a span (handle and entry)', () => {
+    const doc = `- **Bold**${MARKER}, then plain text`;
+    const state = EditorState.create({ doc, extensions: [markdown({ base: markdownLanguage })] });
+    const line = state.doc.line(1);
+    const after = doc.indexOf(', then');
+    // The line handle searches from the text's start, past the list marker.
+    expect(caretOffSpans(state, line, 2)).toBe(after);
+    // The entry caret searches from the line's start.
+    const bare = `**Bold**${MARKER}, then plain text`;
+    const s2 = EditorState.create({
+      doc: bare,
+      extensions: [markdown({ base: markdownLanguage })],
+    });
+    expect(caretOffSpans(s2, s2.doc.line(1))).toBe(bare.indexOf(', then'));
+    // Other atomic ranges the view supplies are stepped over too.
+    expect(
+      caretOffSpans(s2, s2.doc.line(1), 0, [{ from: 9, to: bare.indexOf(', then') + 2 }]),
+    ).toBe(bare.indexOf(', then') + 2);
+  });
+
+  it('a composition with no compositionend ends on the next selection move', async () => {
+    const doc = 'Say **bold** then more';
+    const v = make(doc);
+    const end = doc.indexOf('** then') + 2;
+    v.dispatch({ effects: setFocus.of(true), selection: { anchor: end } });
+    v.dispatch({
+      changes: { from: end, insert: 'k' },
+      selection: { anchor: end + 1 },
+      userEvent: 'input.type.compose',
+    });
+    expect(v.state.field(revealField).compose).toBe(true);
+    expect(shown(v)).toContain('**bold**k');
+    // No compositionend ever comes; the view is not composing.
+    v.dispatch({ selection: { anchor: 1 }, userEvent: 'select' });
+    await flush();
+    expect(v.state.field(revealField).compose).toBe(false);
+    expect(shown(v)).not.toContain('**');
+    v.destroy();
+  });
+
+  it('focus moving ends a composition freeze', () => {
+    const doc = 'Say **bold** then more';
+    const v = make(doc);
+    v.dispatch({ effects: setFocus.of(true), selection: { anchor: 1 } });
+    v.dispatch({ effects: setRevealFreeze.of({ compose: true }) });
+    v.dispatch({ effects: setFocus.of(false) });
+    expect(v.state.field(revealField).compose).toBe(false);
+    v.destroy();
+  });
+
+  it('select-all over thousands of spans stays linear', () => {
+    const doc = Array.from(
+      { length: 5000 },
+      (_, i) => `Line ${i} has **a** and *b* and \`c\` and [d](https://x.test/${i}).`,
+    ).join('\n\n');
+    const v = make(doc);
+    v.dispatch({ effects: setFocus.of(true), selection: { anchor: 0 } });
+    const t0 = performance.now();
+    v.dispatch({ selection: { anchor: 0, head: doc.length }, userEvent: 'select' });
+    const took = performance.now() - t0;
+    expect(revealedSpans(v.state).size).toBe(20000);
+    // Linear takes tens of milliseconds here; the old pairwise scans took
+    // seconds.
+    expect(took).toBeLessThan(1000);
+    v.destroy();
+  });
+
+  it('a sync that puts a line break before the caret drops the pin', () => {
+    const doc = 'Say **bold** then more';
+    const v = make(doc);
+    const end = doc.indexOf('** then') + 2;
+    v.dispatch({ effects: setFocus.of(true), selection: { anchor: end } });
+    v.dispatch({
+      changes: { from: end, insert: 'X' },
+      selection: { anchor: end + 1 },
+      userEvent: 'input.type',
+    });
+    expect(shown(v)).toContain('**bold**X');
+    // Like an external sync: no user event, no selection of its own.
+    v.dispatch({ changes: { from: end, insert: '\n' } });
+    expect(v.state.doc.lineAt(v.state.selection.main.head).number).toBe(2);
+    expect(v.state.field(revealField).pinned).toBeNull();
+    expect(shown(v)).not.toContain('**');
+    v.destroy();
+  });
+
+  it('a sync that rewrites a pinned span drops the pin', () => {
+    const doc = 'Say **bold** then more';
+    const v = make(doc);
+    const end = doc.indexOf('** then') + 2;
+    v.dispatch({ effects: setFocus.of(true), selection: { anchor: end } });
+    v.dispatch({
+      changes: { from: end, insert: 'X' },
+      selection: { anchor: end + 1 },
+      userEvent: 'input.type',
+    });
+    v.dispatch({
+      changes: { from: doc.indexOf('bold'), to: doc.indexOf('bold') + 4, insert: 'heavy' },
+    });
+    expect(v.state.field(revealField).pinned).toBeNull();
+    v.destroy();
+  });
+
+  it('the entry caret starts quiet: nothing inline reveals until the reader moves or types', () => {
+    const doc = '[a link](https://example.test/a/long/path)';
+    const v = make(doc);
+    v.dispatch({ selection: { anchor: 0 }, effects: quietReveal() });
+    v.dispatch({ effects: setFocus.of(true) });
+    expect(shown(v)).toBe('a link');
+    cursorCharRight(v);
+    expect(shown(v)).toContain('https://example.test');
+    v.destroy();
+  });
+
+  it('repeated presses with no release keep one listener set, and destroy removes it', () => {
+    const added: string[] = [];
+    const removed: string[] = [];
+    const add = window.addEventListener.bind(window);
+    const remove = window.removeEventListener.bind(window);
+    window.addEventListener = ((type: string, ...rest: unknown[]) => {
+      added.push(type);
+      return (add as (...a: unknown[]) => void)(type, ...rest);
+    }) as typeof window.addEventListener;
+    window.removeEventListener = ((type: string, ...rest: unknown[]) => {
+      removed.push(type);
+      return (remove as (...a: unknown[]) => void)(type, ...rest);
+    }) as typeof window.removeEventListener;
+    try {
+      const v = make('Say **bold** then more');
+      v.dispatch({ effects: setFocus.of(true), selection: { anchor: 1 } });
+      for (let i = 0; i < 3; i++)
+        v.contentDOM.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true }));
+      expect(added.filter((t) => t === 'mouseup')).toHaveLength(1);
+      expect(added.filter((t) => t === 'mousemove')).toHaveLength(1);
+      v.destroy();
+      expect(removed.filter((t) => t === 'mouseup')).toHaveLength(1);
+      expect(removed.filter((t) => t === 'mousemove')).toHaveLength(1);
+    } finally {
+      window.addEventListener = add;
+      window.removeEventListener = remove;
+    }
+  });
+
+  it('a move with no button held ends a press whose release was lost', () => {
+    const v = make('Say **bold** then more');
+    v.dispatch({ effects: setFocus.of(true), selection: { anchor: 1 } });
+    v.contentDOM.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true }));
+    expect(v.state.field(revealField).drag).toBe(true);
+    window.dispatchEvent(new MouseEvent('mousemove', { buttons: 0 }));
+    expect(v.state.field(revealField).drag).toBe(false);
+    v.destroy();
   });
 });
 
