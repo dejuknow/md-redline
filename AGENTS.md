@@ -3984,7 +3984,8 @@ on the first line fully inside the viewport (skipping blank lines,
 marker-only lines, lines a block widget covers and lines holding inline
 HTML or an image, which draw at another height once their source shows;
 when nothing in the viewport qualifies, the nearest line above, never one
-below the viewport), unless a text field such as the search box already
+below the viewport unless a widget taller than the viewport covers the top
+line, when it is the first eligible line after the widget), unless a text field such as the search box already
 holds focus. The caret goes at the line's start, or, when the start
 touches an inline span (a line that opens with `**Bold**`), at the first
 position past the spans (`caretOffSpans` in richMarkdown.ts), so it
@@ -4391,7 +4392,11 @@ revealed until the selection moves some other way or the caret leaves the
 line, so typing after a closing `**` does not hide the marks and jump the
 word; and a mouse selection freezes the set from the press to the release
 (`revealFreeze`), then reveals what it touches, so source never appears
-under the pointer mid-drag. Shift+arrow selection reveals as it goes. Block markers
+under the pointer mid-drag. A press with no release (a drag of the
+selected text, a Ctrl+click menu) ends the freeze on dragstart, dragend,
+drop, pointercancel, contextmenu, any key (ahead of the key's command), a
+keyboard selection move or an edit. The reveal reads the same parse the
+decorations are drawn from (`richTree`). Shift+arrow selection reveals as it goes. Block markers
 reveal for the whole line holding the cursor, beside the line, not in it,
 so the line keeps its place while it is edited: the bullet gutter shows the source dash, a heading's hashes and a
 quote's chevron sit in the margin (`cm-md-mark-margin`). They are the
