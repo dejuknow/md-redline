@@ -21,7 +21,7 @@ import {
   WidgetType,
 } from '@codemirror/view';
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
-import type { SyntaxNode } from '@lezer/common';
+import type { SyntaxNode, Tree } from '@lezer/common';
 import { setFocus, focusField } from './focus';
 import { blockWidgetsField, richContext } from './blockWidgets';
 import { deleteSoftBreak, joinedLines } from './softBreaks';
@@ -96,14 +96,26 @@ export function inlineMarkSpan(node: SyntaxNode): SyntaxNode | null {
 type Span = { from: number; to: number };
 
 /**
+ * The tree the decorations are drawn from. The parse only advances in idle
+ * time, so right after mount the stored tree (syntaxTree) can stop partway
+ * through the document; this asks the parser to cover it, as far as 100ms
+ * allows. The reveal set reads the same tree, or a span past the stored
+ * tree's end would be hidden by the decorations and never revealed. The
+ * work is kept by the parse context, so a second call on the same state
+ * returns at once.
+ */
+function richTree(state: EditorState): Tree {
+  return ensureSyntaxTree(state, state.doc.length, 100) ?? syntaxTree(state);
+}
+
+/**
  * The inline spans a selection range touches: a caret inside one or on
  * either edge (so Backspace right after a closing `**` sees the marks it
  * deletes), or a non-empty range that overlaps one. A caret in bold inside
  * a link touches both.
  */
-function touchedSpans(state: EditorState): Span[] {
+function touchedSpans(state: EditorState, tree: Tree): Span[] {
   const out: Span[] = [];
-  const tree = syntaxTree(state);
   for (const r of state.selection.ranges) {
     tree.iterate({
       from: r.from,
@@ -141,12 +153,12 @@ export const setRevealFreeze = StateEffect.define<{ drag?: boolean; compose?: bo
 
 /** The inline spans whose marks show in `state`: the pinned ones, plus,
  *  unless frozen, those the selection touches. None while unfocused. */
-function revealedSpans(state: EditorState): Span[] {
+export function revealedSpans(state: EditorState, tree: Tree = richTree(state)): Span[] {
   if (!state.field(focusField, false)) return [];
   const v = state.field(revealField, false);
   const pinned = v?.pinned ?? [];
   if (v && (v.drag || v.compose)) return [...pinned];
-  const out = touchedSpans(state);
+  const out = touchedSpans(state, tree);
   for (const s of pinned) if (!out.some((o) => o.from === s.from && o.to === s.to)) out.push(s);
   return out;
 }
@@ -561,7 +573,7 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
   // unfocused document reads as pure prose.
   const focused = state.field(focusField);
   const active = focused ? selectionLines(state) : new Set<number>();
-  const revealed = revealedSpans(state);
+
   const decos: Range<Decoration>[] = [];
   const atomic: Range<Decoration>[] = [];
   const blockMarks: BlockMark[] = [];
@@ -622,7 +634,8 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
   // plain text (and be measured at a plain line's height). Ask the parser
   // to cover the document; the work is incremental, and when it runs out of
   // time the plugin rebuilds as the tree grows.
-  const tree = ensureSyntaxTree(state, state.doc.length, 100) ?? syntaxTree(state);
+  const tree = richTree(state);
+  const revealed = revealedSpans(state, tree);
 
   for (const { from, to } of merged) {
     tree.iterate({

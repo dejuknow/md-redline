@@ -11,10 +11,11 @@ import {
   caretOffSpans,
   setRevealFreeze,
   revealField,
+  revealedSpans,
   INLINE_SPANS,
   inlineMarkSpan,
 } from './richMarkdown';
-import { ensureSyntaxTree } from '@codemirror/language';
+import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
 import { blockWidgets } from './blockWidgets';
 import { commentLayer } from './comments';
 
@@ -395,6 +396,23 @@ describe('a mouse selection whose release never arrives', () => {
     window.dispatchEvent(new MouseEvent('mouseup', { button: 0 }));
     released(v);
     v.destroy();
+  });
+});
+
+describe('the reveal reads the tree the decorations are drawn from', () => {
+  it('reveals a span past the end of the stored parse in a large file', () => {
+    const doc =
+      'A plain paragraph of words.\n\n'.repeat(20000) + 'Last line with **end bold** here.';
+    const at = doc.indexOf('end bold') + 2;
+    const state = EditorState.create({
+      doc,
+      selection: { anchor: at },
+      extensions: [markdown({ base: markdownLanguage }), richMarkdown()],
+    }).update({ effects: setFocus.of(true) }).state;
+    // The stored tree stops short of the end, as right after a load.
+    expect(syntaxTree(state).length).toBeLessThan(doc.length);
+    const start = doc.indexOf('**end');
+    expect(revealedSpans(state)).toContainEqual({ from: start, to: start + '**end bold**'.length });
   });
 });
 
