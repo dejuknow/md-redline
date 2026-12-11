@@ -169,6 +169,15 @@ export const revealField = StateField.define<RevealState>({
       }
       if (e.is(setFocus)) focusChanged = true;
     }
+    // A selection the keyboard moved, or an edit, means the mouse selection
+    // is over even if its release never arrived (see revealFreeze).
+    if (
+      drag &&
+      ((tr.isUserEvent('select') && !tr.isUserEvent('select.pointer')) ||
+        tr.isUserEvent('input') ||
+        tr.isUserEvent('delete'))
+    )
+      drag = false;
     const wasFrozen = value.drag || value.compose;
     if (focusChanged) return { pinned: null, drag, compose };
     // A mouse selection that ends shows what it now touches, once.
@@ -200,35 +209,55 @@ export const revealField = StateField.define<RevealState>({
   },
 });
 
+/** Ends a mouse selection's freeze, if one is on. */
+function endDrag(view: EditorView): false {
+  if (view.dom.isConnected && view.state.field(revealField).drag)
+    view.dispatch({ effects: setRevealFreeze.of({ drag: false }) });
+  return false;
+}
+
 /**
  * Freezes the reveal set for the length of a mouse selection (from the
  * press in the editor to the release anywhere) and of an input method's
  * composition. The release is handled on the window after CodeMirror's own
  * mouseup, which places the selection's end on the layout the reader saw.
+ * Some presses never get a mouseup (a drag of the selected text, a
+ * Ctrl+click that opens the context menu), so a drag, a drop, a cancelled
+ * pointer, the context menu and any key end the freeze too, and so does a
+ * selection the keyboard moves (revealField). Highest precedence so a key
+ * ends it before a command (Backspace after a closing `**`) acts on a span
+ * whose marks are still hidden.
  */
-const revealFreeze = EditorView.domEventHandlers({
-  mousedown(e, view) {
-    if (e.button !== 0) return false;
-    view.dispatch({ effects: setRevealFreeze.of({ drag: true }) });
-    const end = () => {
-      window.removeEventListener('mouseup', end);
-      window.removeEventListener('blur', end);
-      if (view.dom.isConnected && view.state.field(revealField).drag)
-        view.dispatch({ effects: setRevealFreeze.of({ drag: false }) });
-    };
-    window.addEventListener('mouseup', end);
-    window.addEventListener('blur', end);
-    return false;
-  },
-  compositionstart(_e, view) {
-    view.dispatch({ effects: setRevealFreeze.of({ compose: true }) });
-    return false;
-  },
-  compositionend(_e, view) {
-    view.dispatch({ effects: setRevealFreeze.of({ compose: false }) });
-    return false;
-  },
-});
+const revealFreeze = Prec.highest(
+  EditorView.domEventHandlers({
+    mousedown(e, view) {
+      if (e.button !== 0) return false;
+      view.dispatch({ effects: setRevealFreeze.of({ drag: true }) });
+      const end = () => {
+        window.removeEventListener('mouseup', end);
+        window.removeEventListener('blur', end);
+        endDrag(view);
+      };
+      window.addEventListener('mouseup', end);
+      window.addEventListener('blur', end);
+      return false;
+    },
+    dragstart: (_e, view) => endDrag(view),
+    dragend: (_e, view) => endDrag(view),
+    drop: (_e, view) => endDrag(view),
+    pointercancel: (_e, view) => endDrag(view),
+    contextmenu: (_e, view) => endDrag(view),
+    keydown: (_e, view) => endDrag(view),
+    compositionstart(_e, view) {
+      view.dispatch({ effects: setRevealFreeze.of({ compose: true }) });
+      return false;
+    },
+    compositionend(_e, view) {
+      view.dispatch({ effects: setRevealFreeze.of({ compose: false }) });
+      return false;
+    },
+  }),
+);
 
 /**
  * The inline spans that start or end on `line`, or cover it, whose marks hide

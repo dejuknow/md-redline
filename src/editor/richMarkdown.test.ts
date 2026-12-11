@@ -10,6 +10,7 @@ import {
   frontmatterLines,
   caretOffSpans,
   setRevealFreeze,
+  revealField,
   INLINE_SPANS,
   inlineMarkSpan,
 } from './richMarkdown';
@@ -331,6 +332,68 @@ describe('a revealed span holds still while it is typed beside or dragged over',
     v.dispatch({ effects: setFocus.of(true), selection: { anchor: 2 } });
     v.dispatch({ selection: { anchor: 2, head: doc.indexOf('a link') + 1 }, userEvent: 'select' });
     expect(shown(v)).toContain('https://example.test');
+    v.destroy();
+  });
+});
+
+describe('a mouse selection whose release never arrives', () => {
+  const DOC = 'Say **bold** then more';
+  const END = DOC.indexOf('** then') + 2;
+  // Frozen while the caret was in plain text, then moved (by the pointer)
+  // to just after the closing marks, which stay hidden while frozen.
+  const stuck = () => {
+    const v = make(DOC);
+    v.dispatch({ effects: setFocus.of(true), selection: { anchor: 1 } });
+    v.dispatch({ effects: setRevealFreeze.of({ drag: true }) });
+    v.dispatch({ selection: { anchor: END }, userEvent: 'select.pointer' });
+    expect(v.contentDOM.textContent).not.toContain('**');
+    return v;
+  };
+  const released = (v: EditorView) => {
+    expect(v.state.field(revealField).drag).toBe(false);
+    expect(v.contentDOM.textContent).toContain('**bold**');
+  };
+
+  for (const type of ['dragstart', 'dragend', 'drop', 'pointercancel', 'contextmenu']) {
+    it(`ends on ${type}`, () => {
+      const v = stuck();
+      v.contentDOM.dispatchEvent(new Event(type, { bubbles: true, cancelable: true }));
+      released(v);
+      v.destroy();
+    });
+  }
+  it('ends on a key, before the key acts', () => {
+    const v = stuck();
+    v.contentDOM.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Shift', bubbles: true, cancelable: true }),
+    );
+    released(v);
+    v.destroy();
+  });
+  it('ends on a selection the keyboard moves', () => {
+    const v = stuck();
+    v.dispatch({ selection: { anchor: END }, userEvent: 'select' });
+    released(v);
+    v.destroy();
+  });
+  it('ends on an edit', () => {
+    const v = stuck();
+    v.dispatch({
+      changes: { from: END, insert: 'X' },
+      selection: { anchor: END + 1 },
+      userEvent: 'input.type',
+    });
+    expect(v.state.field(revealField).drag).toBe(false);
+    v.destroy();
+  });
+  it('ends on the mouse button coming up', () => {
+    const v = make(DOC);
+    v.dispatch({ effects: setFocus.of(true), selection: { anchor: 1 } });
+    v.contentDOM.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true }));
+    expect(v.state.field(revealField).drag).toBe(true);
+    v.dispatch({ selection: { anchor: END }, userEvent: 'select.pointer' });
+    window.dispatchEvent(new MouseEvent('mouseup', { button: 0 }));
+    released(v);
     v.destroy();
   });
 });
