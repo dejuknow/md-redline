@@ -2365,6 +2365,7 @@ async function taggedRuns(page: Page, root: string) {
 for (const proseSize of ['small', 'default', 'large'] as const) {
   test(`HTML comments and quoted paragraphs do not move or restyle (${proseSize} prose)`, async ({
     page,
+    browserName,
   }) => {
     writeFileSync(FIXTURE, COMMENTS_AND_QUOTES);
     await resetTestAppState(page, { enableEditMode: true, proseSize });
@@ -2379,11 +2380,15 @@ for (const proseSize of ['small', 'default', 'large'] as const) {
     await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
     await page.waitForTimeout(500);
     const editing = await taggedRuns(page, '[data-live-editor]');
+    // Chromium reports sub-pixel lefts and the two views agree within one
+    // layout unit (0.02px). WebKit snaps a glyph run to whole pixels, so that
+    // same 0.02px can land either side of a pixel boundary and read as 1px.
+    const leftTolerance = browserName === 'webkit' ? 1 : 0.5;
     const moved = Object.keys(reading).filter(
       (k) =>
         !editing[k] ||
         Math.abs(editing[k].top - reading[k].top) > 0.5 ||
-        Math.abs(editing[k].left - reading[k].left) > 0.5,
+        Math.abs(editing[k].left - reading[k].left) > leftTolerance,
     );
     expect(moved.map((k) => ({ k, reading: reading[k], editing: editing[k] }))).toEqual([]);
     // Family, size, style, weight, colour and ligatures of every comment.

@@ -652,10 +652,13 @@ test.describe('Multiple comment drafts', () => {
     await lostDone;
     expect(readFileSync(fixturePath, 'utf8')).toContain('Saved, but the answer was lost');
     // The page saw a failed save, so the draft is back, waiting on that save.
-    await expect(card.getByRole('button', { name: 'Post draft' })).toHaveAttribute(
-      'title',
-      'Waiting for the file to save',
-    );
+    // That state lasts only until the file watcher reports the disk content,
+    // which is the content the tab holds: the tab adopts it, the save counts
+    // as done and the card goes. Either way the draft never offers Post.
+    const post = card.getByRole('button', { name: 'Post draft' });
+    await expect
+      .poll(() => post.evaluateAll((els) => (els.length === 0 ? 'adopted' : els[0].title)))
+      .toMatch(/^(adopted|Waiting for the file to save)$/);
 
     await page.unroute('**/api/file');
     await page.reload();
