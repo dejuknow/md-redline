@@ -1368,8 +1368,10 @@ function addContextClasses(
       } else if (k.t === 'quote') {
         // The quote's own first and last lines: not a block's beside one of
         // its empty lines inside a list (a blank line as far as spacing goes).
-        if (!inQuote(n, -1)) addLineClass(line.from, 'cm-md-quote-first');
-        if (!inQuote(n, 1)) addLineClass(line.from, 'cm-md-quote-last');
+        const inside = (s: { n: number; kind: LineKind }) =>
+          s.kind.t === 'quote' || lists.quoteGaps.has(s.n);
+        if (!inside(step(n, -1))) addLineClass(line.from, 'cm-md-quote-first');
+        if (!inside(step(n, 1))) addLineClass(line.from, 'cm-md-quote-last');
       } else if (k.t === 'li') {
         const prev = above(n).kind;
         const next = step(n, 1).kind;

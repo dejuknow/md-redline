@@ -267,6 +267,16 @@ describe('loose lists', () => {
     expect(gap).toContain('max(var(--mdr-space-text), var(--mdr-space-code))');
     expect(gap).not.toContain('--mdr-space-quote');
     expect(gap).not.toContain('0.35');
+    // Its edges stay on its own first and last lines, the fence's last.
+    const lines = [...v.contentDOM.querySelectorAll<HTMLElement>('.cm-line')];
+    expect(lines.map((l) => l.classList.contains('cm-md-quote-first'))).toEqual([
+      true,
+      false,
+      false,
+      false,
+      false,
+    ]);
+    expect(lines[4].classList.contains('cm-md-quote-last')).toBe(true);
     v.destroy();
   });
   it("a quote's empty line between two items loosens its list and draws the gap", () => {
