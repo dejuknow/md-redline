@@ -2318,7 +2318,19 @@ function blockPairsDoc(): string {
     '- Indented k943 marker above, loose like the rest',
     '- Item k944 last',
     '',
-    'Para k945 at the end.',
+    'Para k945 between blocks.',
+    '',
+    '> - Quoted k946 loose list',
+    '> - Quoted k947 second',
+    '>',
+    '> - Quoted k948 after the empty quote line',
+    '',
+    'Para k949 between quotes.',
+    '',
+    '> - Quoted k950 tight list',
+    '> - Quoted k951 second',
+    '',
+    'Para k952 at the end.',
     '',
     // Not here: a heading as a list item's text. Its spacing is modelled,
     // but at large prose the rendered item's marker line is taller than the
@@ -2383,7 +2395,7 @@ for (const proseSize of ['small', 'default', 'large'] as const) {
       ...walk.flatMap((kind, i) =>
         kind === 'HR' ? [] : kind === 'UL' || kind === 'OL' ? [key(i), `${key(i)}b`] : [key(i)],
       ),
-      ...Array.from({ length: 46 }, (_, i) => key(900 + i)),
+      ...Array.from({ length: 53 }, (_, i) => key(900 + i)),
       ...walk.filter((kind) => kind === 'HR').map((_, i) => `rule${i}`),
     ];
     expect(Object.keys(reading).sort()).toEqual([...expected].sort());

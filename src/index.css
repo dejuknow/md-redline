@@ -2233,6 +2233,9 @@ body {
 .mdr-live-editor .cm-md-li-cont.cm-md-indent-4 { padding-left: 10em; }
 .mdr-live-editor .cm-md-li-cont.cm-md-indent-5 { padding-left: 12em; }
 .mdr-live-editor .cm-md-li-cont.cm-md-indent-6 { padding-left: 14em; }
+/* A list in a quote: the quote's own inset (1em and its rule) comes first. */
+.mdr-live-editor .cm-md-quote.cm-md-li,
+.mdr-live-editor .cm-md-quote.cm-md-li-cont.cm-md-indent-0 { padding-left: calc(3em + 0.25rem); }
 /* A loose list (a blank line between items, or between two blocks in one)
    sets every item's text as a paragraph, at the paragraph's line height;
    richMarkdown.ts gives each item its gap above (the paragraphs' margins)

@@ -189,6 +189,42 @@ describe('loose lists', () => {
     expect(v.contentDOM.querySelectorAll('.cm-md-marker-line')).toHaveLength(1);
     v.destroy();
   });
+  it("a quote's empty line between two items loosens its list and draws the gap", () => {
+    const out = spacing('> - a\n> - b\n>\n> - c');
+    expect([...out.items.values()].map((i) => i.loose)).toEqual([true, true, true]);
+    expect(out.quoteGaps).toEqual(new Set([3]));
+    const v = make('Intro\n\n> - a\n> - b\n>\n> - c\n\nAfter');
+    const gap = [...v.contentDOM.querySelectorAll<HTMLElement>('.cm-line')][4];
+    expect(gap.classList).toContain('cm-md-blank');
+    expect(gap.getAttribute('style')).toContain('--mdr-gap: var(--mdr-space-text)');
+    // The item after it draws no gap of its own; the one before it draws a
+    // paragraph's above it.
+    expect(lineOf(v, 'c').style).toContain('padding-top: 0px');
+    expect(lineOf(v, 'b').style).toContain('padding-top: var(--mdr-space-text)');
+    // The list opens and closes the quote: the quote's edges are on its items.
+    expect(lineOf(v, 'a').classes).toContain('cm-md-quote-first');
+    expect(lineOf(v, 'a').style).toContain('padding-top: calc(0px + 0.35 * var(--mdr-prose))');
+    expect(lineOf(v, 'c').classes).toContain('cm-md-quote-last');
+    expect(lineOf(v, 'c').style).toContain('padding-bottom: calc(0.35 * var(--mdr-prose))');
+    v.destroy();
+  });
+  it("puts a quote's curly quotes on its paragraphs, a loose list's items included", () => {
+    const marks = (doc: string) => {
+      const v = make(doc);
+      const out = (cls: string) =>
+        [...v.contentDOM.querySelectorAll(`.${cls}`)].map((m) => m.textContent);
+      const res = { open: out('cm-md-quote-open'), close: out('cm-md-quote-close') };
+      v.destroy();
+      return res;
+    };
+    // Each loose item's paragraph is the first and last of its item.
+    expect(marks('> - a\n>\n> - b')).toEqual({ open: ['a', 'b'], close: ['a', 'b'] });
+    // A tight item holds no paragraph.
+    expect(marks('> - a\n> - b')).toEqual({ open: [], close: [] });
+    // A paragraph then a tight list: the paragraph is the quote's only one.
+    expect(marks('> Lead\n>\n> - a\n> - b')).toEqual({ open: ['Lead'], close: ['Lead'] });
+    expect(marks('> one\n>\n> two')).toEqual({ open: ['one'], close: ['two'] });
+  });
   it('knows which lists the plugin narrows to 0.75em paragraphs', () => {
     const items = (doc: string) => [...spacing(doc).items.values()].map((i) => i.ulRoot);
     expect(items('- a\n  1. x\n\n  2. y')).toEqual([true, true, true]);
