@@ -4776,9 +4776,16 @@ Architecture, all under `src/editor/`:
   inside a quote or list item only marks its run
   (`cm-md-html-comment-text`). A `>` line between two quoted paragraphs is
   their margin, not a text line (`cm-md-quote-gap`), except while a key has
-  just opened it to type into. A comment whose `<!--` shares its line with a
+  just opened it to type into, and only beside a paragraph or a comment the
+  reader sees (not one that is only a review marker). Comment styling stops
+  at a table's revealed source, and a quote's curly glyphs go to its
+  paragraphs, never to a comment (none at all when no paragraph is past the
+  comment). Known limits: a comment whose `<!--` shares its line with a
   multi-line body still shows the delimiters there, where the rendered view
-  gives them lines of their own. "every pair of
+  gives them lines of their own, and a line of several comments
+  (`<!-- a --><!-- b -->`) is one line here where the rendered view stacks
+  them as block comments; both need a widget to match, so the line keeps the
+  comment font on one line. "every pair of
   blocks is spaced as in the reading view" walks every ordered pair of
   block kinds, plus the no-blank-line cases, at all three prose sizes in
   both engines, checking every block's first and second line (a list's

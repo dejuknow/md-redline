@@ -456,41 +456,22 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
           // still the quote's last line.)
           if (last.number > first.number && last.from === n.to)
             last = state.doc.line(last.number - 1);
-          // The glyphs belong to the paragraphs, not to a comment around them.
-          const opening = paragraphPastComments(node.firstChild, 'nextSibling');
+          // The glyphs belong to the paragraphs, not to a comment around them:
+          // on the paragraph behind it, or nowhere when none is (null).
+          const opening = edgeParagraph(state, node.firstChild, 'nextSibling');
           if (opening) first = state.doc.lineAt(opening.from);
-          const closing = paragraphPastComments(node.lastChild, 'prevSibling');
+          const closing = edgeParagraph(state, node.lastChild, 'prevSibling');
           if (closing) last = state.doc.lineAt(closing.to);
           const a = textFrom(first);
-          if (a < first.to)
+          if (opening !== null && a < first.to)
             decos.push(Decoration.mark({ class: 'cm-md-quote-open' }).range(a, first.to));
           const b = textFrom(last);
-          if (b < last.to)
+          if (closing !== null && b < last.to)
             decos.push(Decoration.mark({ class: 'cm-md-quote-close' }).range(b, last.to));
           const opened = state.field(openLineField, false)?.from;
           // A line a key just opened to type into stays a line.
           for (const from of quoteGapLines(state, node))
             if (from !== opened) addLineClass(from, 'cm-md-quote-gap');
-        }
-        // ---- HTML comments, drawn as the rendered view draws them ----
-        if (name === 'CommentBlock' || name === 'Comment') {
-          const text = withoutMarkers(state, n.from, n.to);
-          // A review marker on its own is not one.
-          if (!text) return false;
-          // A comment that is a whole top-level block takes the line's font
-          // and spacing; one beside other text only restyles its own run.
-          if (node.parent?.name === 'Document' && ONE_HTML_COMMENT.test(text)) {
-            addLineClassRange(n.from, n.to, 'cm-md-html-comment');
-            addLineClass(n.from, 'cm-md-html-comment-first');
-            if (text.includes('\n')) addLineClassRange(n.from, n.to, 'cm-md-html-comment-pre');
-          } else {
-            decos.push(Decoration.mark({ class: 'cm-md-html-comment-text' }).range(n.from, n.to));
-            // On a quote line of its own it is still a block, of its own height.
-            const alone = ONE_HTML_COMMENT.test(text) && !text.includes('\n');
-            if (node.parent?.name === 'Blockquote' && alone)
-              addLineClass(n.from, 'cm-md-quote-comment');
-          }
-          return false;
         }
         if (name === 'ListItem') {
           addLineClass(n.from, 'cm-md-li');
@@ -551,6 +532,27 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
         }
         // ---- Inline marks ----
         if (hasAncestor(node, VERBATIM_PARENTS)) return true;
+        // ---- HTML comments, drawn as the rendered view draws them ----
+        // (Below the guard: a comment in a revealed table is source, like its row.)
+        if (name === 'CommentBlock' || name === 'Comment') {
+          const text = withoutMarkers(state, n.from, n.to);
+          // A review marker on its own is not one.
+          if (!text) return false;
+          // A comment that is a whole top-level block takes the line's font
+          // and spacing; one beside other text only restyles its own run.
+          if (node.parent?.name === 'Document' && ONE_HTML_COMMENT.test(text)) {
+            addLineClassRange(n.from, n.to, 'cm-md-html-comment');
+            addLineClass(n.from, 'cm-md-html-comment-first');
+            if (text.includes('\n')) addLineClassRange(n.from, n.to, 'cm-md-html-comment-pre');
+          } else {
+            decos.push(Decoration.mark({ class: 'cm-md-html-comment-text' }).range(n.from, n.to));
+            // On a quote line of its own it is still a block, of its own height.
+            const alone = ONE_HTML_COMMENT.test(text) && !text.includes('\n');
+            if (node.parent?.name === 'Blockquote' && alone)
+              addLineClass(n.from, 'cm-md-quote-comment');
+          }
+          return false;
+        }
         const hidden = !onActiveLine(n.from);
 
         if (name === 'StrongEmphasis')
@@ -691,20 +693,25 @@ function withoutMarkers(state: EditorState, from: number, to: number): string {
   return state.sliceDoc(from, to).replace(createCommentMarkerRegex(), '').trim();
 }
 
+/** Whether a CommentBlock is a comment the reader sees: more than the
+ *  review markers, which both views strip. */
+function shownComment(state: EditorState, node: SyntaxNode): boolean {
+  return node.name === 'CommentBlock' && withoutMarkers(state, node.from, node.to) !== '';
+}
+
 /** The lines of a quote that only separate two of its paragraphs (the `>`
  *  between them). In the reading view that is the paragraphs' margin, not a
  *  line of text. Blank lines beside a list, a code block or a nested quote
- *  are left at their full height. */
+ *  are left at their full height, and so are those beside a block that is
+ *  only a review marker, which the reading view does not draw. */
 function quoteGapLines(state: EditorState, quote: SyntaxNode): number[] {
   const lines: number[] = [];
   let prev: SyntaxNode | null = null;
+  const drawn = (c: SyntaxNode | null) =>
+    c?.name === 'Paragraph' || (!!c && shownComment(state, c));
   for (let c = quote.firstChild; c; c = c.nextSibling) {
     if (c.name === 'QuoteMark') continue;
-    const names = [prev?.name, c.name];
-    if (
-      names.includes('Paragraph') &&
-      names.every((name) => name === 'Paragraph' || name === 'CommentBlock')
-    ) {
+    if ((prev?.name === 'Paragraph' || c.name === 'Paragraph') && drawn(prev) && drawn(c)) {
       const end = state.doc.lineAt(c.from).number;
       for (let n = state.doc.lineAt(prev!.to).number + 1; n < end; n++) {
         const line = state.doc.line(n);
@@ -716,17 +723,21 @@ function quoteGapLines(state: EditorState, quote: SyntaxNode): number[] {
   return lines;
 }
 
-/** The paragraph behind the comments at one edge of a quote, or null when
- *  that edge is not a comment. */
-function paragraphPastComments(
+/** Where a quote's curly glyph goes when a comment the reader sees stands at
+ *  one edge of it: the paragraph behind the comments, or null when none
+ *  follows (the reading view puts glyphs on paragraphs only). undefined when
+ *  no such comment is there, and the glyph keeps the edge line. */
+function edgeParagraph(
+  state: EditorState,
   from: SyntaxNode | null,
   step: 'nextSibling' | 'prevSibling',
-): SyntaxNode | null {
+): SyntaxNode | null | undefined {
   let comment = false;
   let c = from;
   for (; c && (c.name === 'QuoteMark' || c.name === 'CommentBlock'); c = c[step])
-    comment ||= c.name === 'CommentBlock';
-  return comment && c?.name === 'Paragraph' ? c : null;
+    comment ||= shownComment(state, c);
+  if (!comment) return undefined;
+  return c?.name === 'Paragraph' ? c : null;
 }
 
 /** The prose size, as a length: the em of body text, which the editor's

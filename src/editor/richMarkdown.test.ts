@@ -139,6 +139,17 @@ describe('HTML comments', () => {
     v.destroy();
   });
 
+  it('leaves a comment in a table row as source, like the row', () => {
+    const v = make('Text\n\n| a <!-- note --> | b |\n|---|---|\n| c | d |\n');
+    // A cell holding HTML opens the table to its source, where a second
+    // 0.875em on the comment would put the pipes out of line.
+    v.dispatch({ effects: setFocus.of(true), selection: { anchor: 8, head: 12 } });
+    expect(v.contentDOM.querySelectorAll('.cm-md-source').length).toBeGreaterThan(0);
+    expect(v.contentDOM.querySelector('.cm-md-html-comment-text')).toBeNull();
+    expect(v.contentDOM.querySelector('.cm-md-html-comment')).toBeNull();
+    v.destroy();
+  });
+
   it('leaves review markers alone', () => {
     const marker =
       '<!-- @comment{"id":"a","text":"t","author":"A","timestamp":"2026-01-01T00:00:00.000Z","anchor":"Two"} -->';
@@ -163,6 +174,14 @@ describe('blank lines in a quote', () => {
     expect(gaps('> > a\n> >\n> > b')).toBe(1);
   });
 
+  it('stay full lines beside a block that is only a review marker', () => {
+    const marker =
+      '<!-- @comment{"id":"a","text":"t","author":"A","timestamp":"2026-01-01T00:00:00.000Z","anchor":"a"} -->';
+    expect(gaps(`> a\n>\n> ${marker}`)).toBe(0);
+    expect(gaps(`> ${marker}\n>\n> a`)).toBe(0);
+    expect(gaps(`> a\n>\n> ${marker}\n>\n> b`)).toBe(0);
+  });
+
   it('stay full lines beside anything else', () => {
     expect(gaps('> ```\n> a\n>\n> b\n> ```')).toBe(0);
     expect(gaps('> a\n>\n> - item')).toBe(0);
@@ -171,6 +190,15 @@ describe('blank lines in a quote', () => {
 });
 
 describe('quote glyphs', () => {
+  it('are left off when no paragraph follows the comments at an edge', () => {
+    const v = make('> <!-- a -->\n>\n> - item');
+    expect(v.contentDOM.querySelector('.cm-md-quote-open')).toBeNull();
+    v.destroy();
+    const w = make('> - item\n>\n> <!-- a -->');
+    expect(w.contentDOM.querySelector('.cm-md-quote-close')).toBeNull();
+    w.destroy();
+  });
+
   it('stay on the paragraphs when a comment opens or closes the quote', () => {
     const v = make('> <!-- a -->\n>\n> first\n>\n> last\n>\n> <!-- b -->');
     expect(v.contentDOM.querySelector('.cm-md-quote-open')?.textContent).toBe('first');

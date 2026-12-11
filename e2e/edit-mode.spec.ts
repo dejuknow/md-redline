@@ -2412,6 +2412,20 @@ for (const proseSize of ['small', 'default', 'large'] as const) {
   });
 }
 
+test('a `>` line beside a review marker is not a paragraph margin', async ({ page }) => {
+  // The reading view strips the marker, so the quote holds one paragraph and
+  // the `>` is no gap between two.
+  const marker =
+    '<!-- @comment{"id":"q1","text":"note","author":"A","timestamp":"2026-01-01T00:00:00.000Z","anchor":"Quote only"} -->';
+  writeFileSync(FIXTURE, `# Notes\n\n> Quote only k01.\n>\n> ${marker}\n\nAfter k02.\n`);
+  await page.goto(`/?file=${FIXTURE}`);
+  await expect(page.getByRole('heading', { name: 'Notes' })).toBeVisible();
+  await pencil(page).click();
+  await expect(editor(page)).toBeVisible();
+  await expect(editor(page).locator('.cm-md-quote')).not.toHaveCount(0);
+  await expect(editor(page).locator('.cm-md-quote-gap')).toHaveCount(0);
+});
+
 test('a line opened between quoted paragraphs is full height before it is typed in', async ({
   page,
 }) => {
