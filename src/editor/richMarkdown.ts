@@ -551,8 +551,20 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
                 const cont = state.doc.line(ln);
                 addLineClass(cont.from, 'cm-md-li-cont');
                 addLineClass(cont.from, `cm-md-indent-${Math.min(depth, 6)}`);
-                // In a quote, past its `>` marks and the space each hides.
-                const quote = /^(?:[ \t]*>[ \t]?)*/.exec(cont.text)![0].length;
+                // In a quote, past its parsed `>` marks (not a `>` in the
+                // text) and the space the last one hides.
+                let quote = 0;
+                if (cont.text.includes('>')) {
+                  tree.iterate({
+                    from: cont.from,
+                    to: cont.to,
+                    enter: (q) => {
+                      if (q.name === 'QuoteMark' && q.from >= cont.from && q.to <= cont.to)
+                        quote = Math.max(quote, q.to - cont.from);
+                    },
+                  });
+                  if (quote && cont.text[quote] === ' ') quote += 1;
+                }
                 const lead = /^[ \t]*/.exec(cont.text.slice(quote))![0].length;
                 if (lead > 0) {
                   const from = cont.from + quote;

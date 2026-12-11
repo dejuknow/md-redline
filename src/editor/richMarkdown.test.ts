@@ -400,6 +400,19 @@ describe('loose lists', () => {
     expect(style).toContain('padding-top: var(--mdr-space-text)');
     v.destroy();
   });
+  it("hides an item's later line's indent past the quote marks the parser reads", () => {
+    const text = (v: EditorView, n: number) =>
+      v.contentDOM.querySelectorAll<HTMLElement>('.cm-line')[n].textContent;
+    // Six spaces put the `>` past where it could open a quote: it is text,
+    // and the indent before it is hidden as on any later line.
+    const literal = make('- alpha  \n      > literal\n- omega');
+    expect(text(literal, 1)).toBe('> literal');
+    literal.destroy();
+    // In a quote, the indent after its mark is hidden too.
+    const quoted = make('> - alpha  \n>   more\n\nP');
+    expect(text(quoted, 1)).toBe('more');
+    quoted.destroy();
+  });
   it('reads the lists from the tree it is given, one result per tree', () => {
     const v = make('- a\n\n- b');
     const full = ensureSyntaxTree(v.state, v.state.doc.length, 1000)!;
