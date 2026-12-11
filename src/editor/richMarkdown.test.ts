@@ -410,7 +410,10 @@ describe('the reveal reads the tree the decorations are drawn from', () => {
       selection: { anchor: at },
       extensions: [markdown({ base: markdownLanguage }), richMarkdown()],
     }).update({ effects: setFocus.of(true) }).state;
-    // The stored tree stops short of the end, as right after a load.
+    // The decorations' parse reaches the end (pushed here with a generous
+    // budget, so the test does not depend on the 100ms one under load), while
+    // the stored tree stops short of it, as right after a load.
+    expect(ensureSyntaxTree(state, doc.length, 10_000)?.length).toBe(doc.length);
     expect(syntaxTree(state).length).toBeLessThan(doc.length);
     const start = doc.indexOf('**end');
     expect([...revealedSpans(state).values()]).toContainEqual({
