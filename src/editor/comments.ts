@@ -7,8 +7,6 @@ import {
   type Extension,
 } from '@codemirror/state';
 import { Decoration, type DecorationSet, EditorView } from '@codemirror/view';
-import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
-import type { SyntaxNode, Tree } from '@lezer/common';
 import {
   createCommentMarkerRegex,
   findAnchorSpans,
@@ -178,13 +176,6 @@ function buildAnchorDecos(
   return Decoration.set(ranges, true);
 }
 
-/** Whether `pos` lies in a fenced or indented code block. */
-function inCode(tree: Tree, pos: number): boolean {
-  for (let n: SyntaxNode | null = tree.resolveInner(pos, 1); n; n = n.parent)
-    if (n.name === 'FencedCode' || n.name === 'CodeBlock') return true;
-  return false;
-}
-
 function build(state: EditorState, prev?: Layer, docChanged = true): Layer {
   let markers: Span[];
   let anchors: Map<string, Span>;
@@ -198,23 +189,12 @@ function build(state: EditorState, prev?: Layer, docChanged = true): Layer {
     markers = markerRanges(text);
     ({ anchors, frozen, resolved } = locateAnchors(text));
     // A marker that owns its whole line (the parser's placement for a bullet
-    // or a fence, indented inside a list item) would otherwise draw as an
-    // empty line the rendered view never shows; the line class lets the
-    // stylesheet collapse it. Not one inside a code block, whose line the
-    // rendered view keeps.
+    // or a fence) would otherwise draw as an empty line the rendered view
+    // never shows; the line class lets the stylesheet collapse it.
     const decos = markers.map((m) => Decoration.replace({}).range(m.from, m.to));
-    let tree: Tree | null = null;
     for (const m of markers) {
       const line = state.doc.lineAt(m.from);
-      if (
-        !state.sliceDoc(line.from, m.from).trim() &&
-        !state.sliceDoc(m.to, line.to).trim() &&
-        m.to <= line.to &&
-        !inCode(
-          (tree ??= ensureSyntaxTree(state, state.doc.length, 100) ?? syntaxTree(state)),
-          m.from,
-        )
-      ) {
+      if (line.from === m.from && line.to === m.to) {
         decos.push(Decoration.line({ class: 'cm-md-marker-line' }).range(line.from));
       }
     }

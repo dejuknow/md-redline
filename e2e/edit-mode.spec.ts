@@ -2335,8 +2335,8 @@ function blockPairsDoc(): string {
     '',
     'Para k941 between lists.',
     '',
-    '- Item k942 before a blank line and an indented marker',
-    '',
+    // The parser strips an indented marker but keeps its line, blank.
+    '- Item k942 before an indented marker',
     '  <!-- @comment{"id":"loose-c2","text":"Note","author":"Tester","timestamp":"2026-01-01T00:00:00.000Z","anchor":"Indented"} -->',
     '- Indented k943 marker above, loose like the rest',
     '- Item k944 last',

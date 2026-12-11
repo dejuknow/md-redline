@@ -987,6 +987,25 @@ type LineKind =
 export const MARKER_ONLY_LINE = new RegExp(`^\\s*${createCommentMarkerRegex().source}\\s*$`);
 
 /**
+ * A line the comment parser removes whole, line break and all: one marker
+ * from the line's first column to its end (getStandaloneStripEnd). The
+ * reading view never sees it, so it is transparent to its neighbours.
+ */
+const MARKER_GONE_LINE = new RegExp(`^${createCommentMarkerRegex().source}$`);
+const MARKER_ANYWHERE = new RegExp(createCommentMarkerRegex().source, 'g');
+
+/**
+ * A line with a comment marker and nothing else but whitespace (or a
+ * quote's marks), which the parser does not remove whole: it strips only the
+ * marker, so the reading view gets a blank line there, indentation and all.
+ */
+function markerBlankLine(text: string): boolean {
+  if (!text.includes('<!--') || MARKER_GONE_LINE.test(text)) return false;
+  const rest = text.replace(MARKER_ANYWHERE, '');
+  return rest !== text && BLANKISH.test(rest);
+}
+
+/**
  * Spacing between blocks in the rendered view comes from collapsing margins,
  * so a line's padding here depends on what precedes and follows it: the blank
  * line after an h2 is the heading's margin, not a paragraph gap; a list's
@@ -1082,7 +1101,9 @@ function computeListSpacing(
     let blank = false;
     for (let m = doc.lineAt(end).number + 1; m <= last; m++) {
       const text = doc.line(m).text;
-      if (m === open || !BLANKISH.test(text)) continue;
+      // A line the parser leaves blank once it strips a marker counts; one
+      // it removes whole does not.
+      if (m === open || !(BLANKISH.test(text) || markerBlankLine(text))) continue;
       blank = true;
       if (text.includes('>')) quoteGaps.add(m);
     }
@@ -1096,7 +1117,8 @@ function computeListSpacing(
     if (node.name !== 'CommentBlock') return false;
     const last = doc.lineAt(node.to).number;
     for (let m = doc.lineAt(node.from).number; m <= last; m++)
-      if (!MARKER_ONLY_LINE.test(doc.line(m).text)) return false;
+      if (!MARKER_ONLY_LINE.test(doc.line(m).text) && !markerBlankLine(doc.line(m).text))
+        return false;
     return true;
   };
   // Where a list's or an item's own content ends: before the comment markers
@@ -1263,7 +1285,9 @@ function addContextClasses(
     else if (classes.includes('cm-md-source')) kind = { t: 'table' };
     else if (classes.includes('cm-md-frontmatter')) kind = { t: 'frontmatter' };
     else if (classes.includes('cm-md-hr-line')) kind = { t: 'hr' };
-    else if (MARKER_ONLY_LINE.test(line.text)) kind = { t: 'marker' };
+    // A marker line as the reading view gets it: gone, or a blank line.
+    else if (MARKER_GONE_LINE.test(line.text)) kind = { t: 'marker' };
+    else if (markerBlankLine(line.text)) kind = { t: 'blank' };
     else if (n === openText) kind = { t: 'text' };
     else if (line.text.trim() === '') kind = { t: 'blank' };
     kinds.set(n, kind);
@@ -1293,7 +1317,7 @@ function addContextClasses(
   // is in a quote.
   const inQuote = (n: number, dir: 1 | -1) => {
     let m = n + dir;
-    while (m >= 1 && m <= doc.lines && MARKER_ONLY_LINE.test(doc.line(m).text)) m += dir;
+    while (m >= 1 && m <= doc.lines && MARKER_GONE_LINE.test(doc.line(m).text)) m += dir;
     return (
       m >= 1 && m <= doc.lines && (lineDecos.get(doc.line(m).from) ?? []).includes('cm-md-quote')
     );

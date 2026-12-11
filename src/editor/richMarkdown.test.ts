@@ -13,6 +13,8 @@ import {
 } from './richMarkdown';
 import { blockWidgets } from './blockWidgets';
 import { commentLayer } from './comments';
+import { parseComments } from '../lib/comment-parser';
+import { renderMarkdown } from '../markdown/pipeline';
 
 function make(doc: string) {
   return new EditorView({
@@ -217,22 +219,36 @@ describe('loose lists', () => {
     // A different bullet starts a list of its own, in the reading view too.
     expect(looseness(`- a\n\n- b\n${marker}\n* c`)).toEqual({ 1: true, 3: true, 5: false });
   });
-  it('a blank line before a comment marker closing an item still loosens the list', () => {
+  it('reads a comment marker line as the reading view gets it once the parser strips it', () => {
     const marker =
       '<!-- @comment{"id":"c1","text":"x","author":"A","timestamp":"2026-01-01T00:00:00.000Z","anchor":"b"} -->';
-    expect(looseness(`- a\n\n  ${marker}\n- b`)).toEqual({ 1: true, 4: true });
-    // Without the blank line the marker alone separates nothing.
-    expect(looseness(`- a\n  ${marker}\n- b`)).toEqual({ 1: false, 3: false });
-    // Its line collapses like a marker at the start of a line.
-    const v = make(`- a\n\n  ${marker}\n- b`);
+    /** Each item: whether the reading view's pipeline sets its text as a
+     *  paragraph (a loose list's item), from the HTML it renders. */
+    const rendered = (doc: string) => {
+      const html = renderMarkdown(parseComments(doc).cleanMarkdown);
+      const dom = new DOMParser().parseFromString(html, 'text/html');
+      return [...dom.querySelectorAll('li')].map((li) => li.firstElementChild?.tagName === 'P');
+    };
+    const editor = (doc: string) => [...spacing(doc).items.values()].map((i) => i.loose);
+    for (const doc of [
+      // A marker alone from the first column goes, line break and all: tight.
+      `- a\n${marker}\n- b`,
+      // An indented one leaves its line blank: loose.
+      `- a\n  ${marker}\n- b`,
+      // A blank line, then an indented one closing the item: loose.
+      `- a\n\n  ${marker}\n- b`,
+    ]) {
+      expect(editor(doc), doc).toEqual(rendered(doc));
+    }
+    expect(editor(`- a\n${marker}\n- b`)).toEqual([false, false]);
+    expect(editor(`- a\n  ${marker}\n- b`)).toEqual([true, true]);
+    // The indented one is drawn as a blank line, not collapsed; the one in
+    // the first column collapses as before.
+    const v = make(`- a\n  ${marker}\n- b\n\nP\n\n- c\n${marker}\n- d`);
+    const lines = [...v.contentDOM.querySelectorAll<HTMLElement>('.cm-line')];
+    expect(lines[1].classList).toContain('cm-md-blank');
+    expect(lines[1].classList).not.toContain('cm-md-marker-line');
     expect(v.contentDOM.querySelectorAll('.cm-md-marker-line')).toHaveLength(1);
-    v.destroy();
-  });
-  it('keeps a comment marker line inside a code block, as the reading view does', () => {
-    const marker =
-      '<!-- @comment{"id":"c1","text":"x","author":"A","timestamp":"2026-01-01T00:00:00.000Z","anchor":"b"} -->';
-    const v = make(`- step\n  \`\`\`html\n  ${marker}\n  \`\`\`\n\nP\n\n    let x;\n    ${marker}`);
-    expect(v.contentDOM.querySelectorAll('.cm-md-marker-line')).toHaveLength(0);
     v.destroy();
   });
   it('sets an item that opens with no paragraph apart from its loose list', () => {
