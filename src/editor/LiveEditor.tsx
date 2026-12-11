@@ -29,7 +29,15 @@ import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { languages } from '@codemirror/language-data';
 import { syntaxHighlighting, HighlightStyle } from '@codemirror/language';
 import { tags as t } from '@lezer/highlight';
-import { MARKER_ONLY_LINE, frontmatterLines, richMarkdown, setFocus } from './richMarkdown';
+import {
+  MARKER_ONLY_LINE,
+  caretOffSpans,
+  frontmatterLines,
+  quietReveal,
+  visibleTextStart,
+  richMarkdown,
+  setFocus,
+} from './richMarkdown';
 import { syntaxTree } from '@codemirror/language';
 import type { SyntaxNode } from '@lezer/common';
 import {
@@ -349,9 +357,9 @@ function installLineHandle(
       return;
     }
     // Centre on the line's first row, from the line's own geometry rather
-    // than a glyph's coordinates: off the active line the first character
-    // may be a hidden mark (a heading's hashes, an emphasis star), whose
-    // coordinates land above the row.
+    // than a glyph's coordinates: the first character may be a hidden mark
+    // (a heading's hashes, an emphasis star), whose coordinates land above
+    // the row.
     const hostTop = host.getBoundingClientRect().top;
     const at = view.domAtPos(line.from).node;
     const lineEl = (at instanceof Element ? at : at.parentElement)?.closest('.cm-line');
@@ -407,8 +415,13 @@ function installLineHandle(
     const line = view.state.doc.lineAt(Number(handle.dataset.line ?? 0));
     const caretLine = view.state.doc.lineAt(view.state.selection.main.head);
     if (caretLine.number !== line.number) {
-      const lead = BLOCK_LEAD.exec(line.text)?.[0].length ?? 0;
-      view.dispatch({ selection: { anchor: line.from + lead } });
+      // The text's start, or past an inline span it opens with: on
+      // `- **Bold** item` the lead is the bold's opening edge, which would
+      // reveal its marks under the open menu.
+      // Never inside a review marker or another hidden atomic range either.
+      const lead = line.from + (BLOCK_LEAD.exec(line.text)?.[0].length ?? 0);
+      const at = caretOffSpans(view.state, line, lead, atomicOnLine(view, line));
+      view.dispatch({ selection: { anchor: at ?? lead } });
     }
     view.focus();
     pinned = line.from;
@@ -465,13 +478,6 @@ function recordAnchorOffsets(view: EditorView, anchors: Map<string, Span>): Map<
   return offsets;
 }
 
-/**
- * Where the caret goes when edit mode opens: the start of the first line of
- * text that is fully inside the viewport, skipping blank lines, marker-only
- * lines and anything a block widget covers (a caret inside a table's source
- * would open the table). A blinking caret is what makes the mode visible,
- * since the page itself draws exactly like the rendered view.
- */
 /** Lines the entry caret and the scroll anchor stay off: blank, a marker
  *  on its own, covered by a block widget, or holding inline HTML or an image
  *  (such a line draws taller or shorter once its source is revealed, and
@@ -495,6 +501,42 @@ function coveredRanges(view: EditorView): Array<{ from: number; to: number }> {
   return covered;
 }
 
+/**
+ * Where on `line` the entry caret goes: its start, or, when the start touches
+ * an inline span (a line that opens with `**Bold**`), the first position past
+ * the spans, so the caret reveals no inline syntax and the line keeps its
+ * width. Null when the line is skipped, or every position touches a span.
+ */
+function entryCaretOn(
+  view: EditorView,
+  line: Line,
+  covered: Array<{ from: number; to: number }>,
+): { from: number; to: number } | number | null {
+  const skip = skipsCaret(line, covered);
+  if (typeof skip === 'object') return skip;
+  if (skip) return null;
+  return caretOffSpans(view.state, line, line.from, atomicOnLine(view, line));
+}
+
+/** The view's atomic ranges (review markers, hidden marker spaces, joins)
+ *  that reach into `line`, for caretOffSpans. */
+function atomicOnLine(view: EditorView, line: Line): Array<{ from: number; to: number }> {
+  const out: Array<{ from: number; to: number }> = [];
+  for (const source of view.state.facet(EditorView.atomicRanges))
+    source(view).between(line.from, line.to, (from, to) => {
+      if (to > from) out.push({ from, to });
+    });
+  return out;
+}
+
+/**
+ * Where the caret goes when edit mode opens: the first line of text that is
+ * fully inside the viewport, skipping blank lines, marker-only lines and
+ * anything a block widget covers (a caret inside a table's source would open
+ * the table), at the line's start or past the inline spans it opens with
+ * (entryCaretOn). A blinking caret is what makes the mode visible, since the
+ * page itself draws exactly like the rendered view.
+ */
 function caretForViewport(view: EditorView, scrollEl: HTMLElement): number {
   const { doc } = view.state;
   const top = scrollEl.getBoundingClientRect().top;
@@ -503,21 +545,46 @@ function caretForViewport(view: EditorView, scrollEl: HTMLElement): number {
   if (view.documentTop + first.top < top - 1 && line.number < doc.lines)
     line = doc.line(line.number + 1);
   const start = line;
+  // The walk down stops at the last line fully inside the viewport: a caret
+  // below it would sit off screen.
+  const bottom = scrollEl.getBoundingClientRect().bottom;
+  // A visual block can hold several source lines (a hard-wrapped paragraph
+  // joined into one), so the bound is the block's last line, or the line
+  // before the block when it runs past the bottom.
+  const lastBlock = view.lineBlockAtHeight(bottom - view.documentTop);
+  const last =
+    view.documentTop + lastBlock.bottom > bottom + 1
+      ? doc.lineAt(lastBlock.from).number - 1
+      : doc.lineAt(lastBlock.to).number;
   const covered = coveredRanges(view);
-  for (;;) {
-    const skip = skipsCaret(line, covered);
-    if (!skip) return line.from;
+  while (line.number <= last) {
+    const at = entryCaretOn(view, line, covered);
+    if (typeof at === 'number') return at;
     if (line.number >= doc.lines) break;
-    line =
-      typeof skip === 'object'
-        ? doc.lineAt(Math.min(skip.to + 1, doc.length))
-        : doc.line(line.number + 1);
+    line = at ? doc.lineAt(Math.min(at.to + 1, doc.length)) : doc.line(line.number + 1);
   }
-  // Nothing eligible below the viewport's top (the document ends in blank or
-  // marker lines): the nearest eligible line above it, or the top line.
+  // Nothing eligible in the viewport (blank or marker lines, lines that are
+  // one link or bold phrase): the nearest eligible line above it.
   for (let n = start.number - 1; n >= 1; n--) {
-    const l = doc.line(n);
-    if (!skipsCaret(l, covered)) return l.from;
+    const at = entryCaretOn(view, doc.line(n), covered);
+    if (typeof at === 'number') return at;
+  }
+  // Nothing above either. The top line, past any span it opens with, unless
+  // a widget covers it (a table or diagram taller than the viewport at the
+  // document's start): a caret there would open the widget and move the
+  // page, so the first eligible line after it, wherever that is.
+  if (!covered.some((r) => start.from >= r.from && start.from < r.to))
+    return (
+      caretOffSpans(view.state, start, start.from, atomicOnLine(view, start)) ??
+      // No safe position (a file that is one link): on its visible text,
+      // never on a hidden opening mark. Quiet entry keeps the span hidden.
+      visibleTextStart(view.state, start)
+    );
+  for (line = start; ; ) {
+    const at = entryCaretOn(view, line, covered);
+    if (typeof at === 'number') return at;
+    if (line.number >= doc.lines) break;
+    line = at ? doc.lineAt(Math.min(at.to + 1, doc.length)) : doc.line(line.number + 1);
   }
   return start.from;
 }
@@ -1002,7 +1069,13 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
     // would land in the file, so the reader clicks into the text first. A
     // text field that already has focus (the search box, a comment form)
     // keeps it either way.
-    view.dispatch({ selection: { anchor: scrollEl ? caretForViewport(view, scrollEl) : 0 } });
+    // Quiet: the entry caret reveals no inline syntax, even where it had to
+    // land on a span (a file that is one link), until the reader moves it or
+    // types.
+    view.dispatch({
+      selection: { anchor: scrollEl ? caretForViewport(view, scrollEl) : 0 },
+      effects: quietReveal(),
+    });
     const active = document.activeElement;
     const inField =
       active instanceof HTMLElement &&
