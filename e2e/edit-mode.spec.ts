@@ -2503,3 +2503,371 @@ for (const proseSize of ['small', 'default', 'large'] as const) {
     expect(moved).toEqual([]);
   });
 }
+
+/** Clicks the middle of the second letter of `word` in the editor. */
+async function clickInWord(page: Page, word: string) {
+  const at = await page.evaluate((want) => {
+    const root = document.querySelector('[data-live-editor] .cm-content')!;
+    const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+      const i = (n.textContent ?? '').indexOf(want);
+      if (i < 0) continue;
+      const range = document.createRange();
+      range.setStart(n, i + 1);
+      range.setEnd(n, i + 2);
+      const r = range.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    }
+    return null;
+  }, word);
+  expect(at, word).not.toBeNull();
+  await page.mouse.click(at!.x, at!.y);
+}
+
+test('inline syntax shows only for the span the caret touches', async ({ page }) => {
+  writeFileSync(
+    FIXTURE,
+    [
+      '# Product Specification',
+      '',
+      'Plain words then **a bold phrase** and [a link](https://example.test/page) to finish.',
+      '',
+      'Another paragraph below.',
+      '',
+    ].join('\n'),
+  );
+  await openFixture(page);
+  await pencil(page).click();
+  await expect(editor(page)).toBeVisible();
+  const before = await phraseAt(page, '[data-live-editor]', 'to finish');
+  // A plain word on the line: nothing inline reveals, so nothing moves.
+  await clickInWord(page, 'words');
+  await expect.poll(() => caretLineText(page)).toContain('Plain words');
+  expect(await caretLineText(page)).toBe('Plain words then a bold phrase and a link to finish.');
+  expect(await phraseAt(page, '[data-live-editor]', 'to finish')).toEqual(before);
+  // Into the bold: its marks show, the link's URL stays hidden.
+  await clickInWord(page, 'bold');
+  await expect
+    .poll(() => caretLineText(page))
+    .toBe('Plain words then **a bold phrase** and a link to finish.');
+  // Back to the plain text: the bold hides again.
+  await clickInWord(page, 'Plain');
+  await expect
+    .poll(() => caretLineText(page))
+    .toBe('Plain words then a bold phrase and a link to finish.');
+});
+
+test('entering edit mode on a line that opens with bold moves nothing', async ({ page }) => {
+  const filler = (n: number) =>
+    `Filler paragraph ${n} holds plain words so the page has room to scroll past the line under test.`;
+  writeFileSync(
+    FIXTURE,
+    [
+      '# Product Specification',
+      '',
+      filler(1),
+      '',
+      filler(2),
+      '',
+      '**Bold opening** then words that carry the paragraph on long enough to wrap onto a second row in the column, so marks shown at its start would push words along and move the text below it.',
+      '',
+      'Following paragraph under the bold one.',
+      '',
+      ...Array.from({ length: 30 }, (_, i) => [filler(i + 3), '']).flat(),
+    ].join('\n'),
+  );
+  await openFixture(page);
+  await page.evaluate(() => document.fonts.ready);
+  // Scroll the reading view so the bold paragraph is the first line fully
+  // inside the viewport, where the entry caret goes.
+  const scroller = page.locator('[data-doc-page]').locator('..');
+  await scroller.evaluate((el) => {
+    el.style.scrollBehavior = 'auto';
+    const p = [...el.querySelectorAll('[data-doc-page] p')].find((x) =>
+      x.textContent?.startsWith('Bold opening'),
+    )!;
+    el.scrollTop += p.getBoundingClientRect().top - el.getBoundingClientRect().top - 8;
+  });
+  await page.mouse.move(2, 2);
+  await page.waitForTimeout(300);
+  const phrases = ['Bold opening', 'then words that', 'Following paragraph'];
+  const reading = await Promise.all(phrases.map((p) => phraseAt(page, '[data-doc-page]', p)));
+  await pencil(page).click();
+  await page.mouse.move(2, 2);
+  await expect(editor(page)).toBeVisible();
+  await page.waitForTimeout(500);
+  // The caret is on that line, past the bold, which stays hidden.
+  await expect.poll(() => caretLineText(page)).toContain('Bold opening then words');
+  expect(await caretLineText(page)).not.toContain('**');
+  const editing = await Promise.all(phrases.map((p) => phraseAt(page, '[data-live-editor]', p)));
+  expect(editing).toEqual(reading);
+});
+
+/** The left and right edges of `word` in the editor, at its row's middle. */
+async function wordEdges(page: Page, word: string) {
+  const at = await page.evaluate((want) => {
+    const root = document.querySelector('[data-live-editor] .cm-content')!;
+    const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+      const i = (n.textContent ?? '').indexOf(want);
+      if (i < 0) continue;
+      const range = document.createRange();
+      range.setStart(n, i);
+      range.setEnd(n, i + want.length);
+      const r = range.getBoundingClientRect();
+      return { left: r.left, right: r.right, y: r.top + r.height / 2 };
+    }
+    return null;
+  }, word);
+  expect(at, word).not.toBeNull();
+  return at!;
+}
+
+test('a mouse selection across a link ends where the pointer is released', async ({ page }) => {
+  writeFileSync(
+    FIXTURE,
+    [
+      '# Product Specification',
+      '',
+      'Begin here then [a link](https://example.test/a/rather/long/path/to/push/words) and release on target now.',
+      '',
+      'Another paragraph below.',
+      '',
+    ].join('\n'),
+  );
+  await openFixture(page);
+  await pencil(page).click();
+  await expect(editor(page)).toBeVisible();
+  const from = await wordEdges(page, 'here');
+  const to = await wordEdges(page, 'target');
+  const before = await phraseAt(page, '[data-live-editor]', 'target');
+  await page.mouse.move(from.left + 1, from.y);
+  await page.mouse.down();
+  await page.mouse.move((from.left + to.right) / 2, to.y, { steps: 5 });
+  await page.mouse.move(to.right - 1, to.y, { steps: 5 });
+  // Mid-drag nothing has been revealed, so the words have not moved.
+  expect(await phraseAt(page, '[data-live-editor]', 'target')).toEqual(before);
+  await page.mouse.up();
+  const selected = await page.evaluate(() => getSelection()!.toString());
+  expect(selected.startsWith('here')).toBe(true);
+  expect(selected.endsWith('target')).toBe(true);
+});
+
+test('a viewport of lines that are each one link keeps the entry caret off the page below', async ({
+  page,
+}) => {
+  writeFileSync(
+    FIXTURE,
+    [
+      '# Product Specification',
+      '',
+      'Plain paragraph above the links.',
+      '',
+      ...Array.from({ length: 40 }, (_, i) => [
+        `[Link number ${i + 1}](https://example.test/${i + 1})`,
+        '',
+      ]).flat(),
+      'Plain paragraph far below.',
+      '',
+    ].join('\n'),
+  );
+  await openFixture(page);
+  const scroller = page.locator('[data-doc-page]').locator('..');
+  await scroller.evaluate((el) => {
+    el.style.scrollBehavior = 'auto';
+    const p = [...el.querySelectorAll('[data-doc-page] p')].find(
+      (x) => x.textContent === 'Link number 1',
+    )!;
+    el.scrollTop += p.getBoundingClientRect().top - el.getBoundingClientRect().top - 8;
+  });
+  await page.mouse.move(2, 2);
+  await page.waitForTimeout(300);
+  const scrollTop = await scroller.evaluate((el) => el.scrollTop);
+  await pencil(page).click();
+  await page.mouse.move(2, 2);
+  await expect(editor(page)).toBeVisible();
+  // Every line in view is all link, so the caret takes the nearest line
+  // above, never the paragraph far below the viewport.
+  await expect.poll(() => caretLineText(page)).toBe('Plain paragraph above the links.');
+  expect(await scroller.evaluate((el) => el.scrollTop)).toBe(scrollTop);
+  expect(await editor(page).textContent()).not.toContain('https://example.test');
+});
+
+test('the line handle on an item that opens with bold leaves the bold hidden', async ({ page }) => {
+  writeFileSync(
+    FIXTURE,
+    ['# Product Specification', '', 'A plain paragraph.', '', '- **Bold** item text', ''].join(
+      '\n',
+    ),
+  );
+  await openFixture(page);
+  await pencil(page).click();
+  await expect(editor(page)).toBeVisible();
+  await editor(page).locator('.cm-line', { hasText: 'item text' }).hover();
+  const handle = page.locator('[data-live-editor] [data-line-handle]');
+  await expect(handle).toBeVisible();
+  await handle.click();
+  await expect(page.getByRole('menuitemradio', { name: /Heading 3/ })).toBeVisible();
+  // The caret moved to the item, past the bold, which stays hidden.
+  await expect.poll(() => caretLineText(page)).toContain('item text');
+  expect(await caretLineText(page)).not.toContain('**');
+  await page.keyboard.press('Escape');
+});
+
+test('a table taller than the viewport at the top of the file stays drawn on entering edit mode', async ({
+  page,
+}) => {
+  writeFileSync(
+    FIXTURE,
+    [
+      '| Item | Note |',
+      '| --- | --- |',
+      ...Array.from({ length: 40 }, (_, i) => `| Row ${i + 1} | Plain cell text |`),
+      '',
+      'The paragraph after the table.',
+      '',
+    ].join('\n'),
+  );
+  await page.goto(`/?file=${FIXTURE}`);
+  await expect(page.locator('[data-doc-page] table')).toBeVisible({ timeout: 10_000 });
+  const scroller = page.locator('[data-doc-page]').locator('..');
+  await scroller.evaluate((el) => {
+    el.style.scrollBehavior = 'auto';
+    el.scrollTop = 0;
+  });
+  await page.mouse.move(2, 2);
+  await page.waitForTimeout(300);
+  // The table fills the viewport and runs past its bottom.
+  expect(
+    await page.evaluate(() => {
+      const t = document.querySelector('[data-doc-page] table')!.getBoundingClientRect();
+      const s = document.querySelector('[data-doc-page]')!.parentElement!.getBoundingClientRect();
+      return t.bottom > s.bottom;
+    }),
+  ).toBe(true);
+  await pencil(page).click();
+  await page.mouse.move(2, 2);
+  await expect(editor(page)).toBeVisible();
+  await page.waitForTimeout(500);
+  // The caret goes past the table, which stays drawn; nothing moves.
+  await expect.poll(() => caretLineText(page)).toBe('The paragraph after the table.');
+  await expect(page.locator('[data-live-editor] .cm-md-block-table')).toHaveCount(1);
+  expect(await scroller.evaluate((el) => el.scrollTop)).toBe(0);
+  // Still drawn a moment later: the caret did not open it.
+  const row = await phraseAt(page, '[data-live-editor]', 'Row 3');
+  await page.waitForTimeout(300);
+  expect(await phraseAt(page, '[data-live-editor]', 'Row 3')).toEqual(row);
+  expect(await editor(page).textContent()).not.toContain('| Row 3 |');
+});
+
+test('a file that is one long link enters edit mode with the URL still hidden', async ({
+  page,
+}) => {
+  const url = `https://example.test/${'segment/'.repeat(20)}end`;
+  writeFileSync(FIXTURE, `[A single link as the whole file](${url})\n`);
+  await page.goto(`/?file=${FIXTURE}`);
+  await expect(page.locator('[data-doc-page] a')).toBeVisible({ timeout: 10_000 });
+  await page.mouse.move(2, 2);
+  await page.waitForTimeout(300);
+  const reading = await phraseAt(page, '[data-doc-page]', 'A single link');
+  await pencil(page).click();
+  await page.mouse.move(2, 2);
+  await expect(editor(page)).toBeVisible();
+  await page.waitForTimeout(300);
+  // The caret had nowhere safe to go; it entered quiet, so nothing shows.
+  await expect.poll(() => caretLineText(page)).toBe('A single link as the whole file');
+  expect(await editor(page).textContent()).not.toContain('https://');
+  const line = editor(page).locator('.cm-line', { hasText: 'A single link' });
+  const height = (await line.boundingBox())!.height;
+  expect((await phraseAt(page, '[data-live-editor]', 'A single link'))!.left).toBe(reading!.left);
+  // The reader's first move ends quiet entry: the link's source shows.
+  await page.keyboard.press('ArrowRight');
+  await expect(editor(page)).toContainText(url);
+  expect((await line.boundingBox())!.height).toBeGreaterThan(height);
+});
+
+test('the line handle never puts the caret inside a review marker', async ({ page }) => {
+  const marker =
+    '<!-- @comment{"id":"handle-marker","text":"Check","author":"Reviewer","timestamp":"2026-12-07T10:00:00.000Z","anchor":"then plain"} -->';
+  writeFileSync(
+    FIXTURE,
+    [
+      '# Product Specification',
+      '',
+      'A plain paragraph.',
+      '',
+      `- **Bold**${marker}, then plain text`,
+      '',
+    ].join('\n'),
+  );
+  await openFixture(page);
+  await pencil(page).click();
+  await expect(editor(page)).toBeVisible();
+  await editor(page).locator('.cm-line', { hasText: 'then plain' }).hover();
+  const handle = page.locator('[data-live-editor] [data-line-handle]');
+  await expect(handle).toBeVisible();
+  await handle.click();
+  await expect(page.getByRole('menuitemradio', { name: /Heading 3/ })).toBeVisible();
+  // The caret sits right after the marker, before the comma: on neither
+  // the bold's edge nor inside the atomic marker. Read from the editor's
+  // own state (CodeMirror's internal tile link; the DOM selection cannot
+  // say which side of a hidden range it is on).
+  const around = await page.evaluate(() => {
+    type Tile = {
+      root?: {
+        view?: {
+          state: {
+            selection: { main: { head: number } };
+            doc: { sliceString: (a: number, b: number) => string };
+          };
+        };
+      };
+    };
+    const content = document.querySelector('[data-live-editor] .cm-content') as
+      | (Element & { cmTile?: Tile })
+      | null;
+    const state = content?.cmTile?.root?.view?.state;
+    if (!state) return null;
+    const head = state.selection.main.head;
+    return [state.doc.sliceString(head - 4, head), state.doc.sliceString(head, head + 6)];
+  });
+  expect(around).toEqual([' -->', ', then']);
+});
+
+test('on a file that is one link, the first keys edit what the reader sees', async ({ page }) => {
+  writeFileSync(FIXTURE, '[a link](https://example.test/path)\n');
+  await page.goto(`/?file=${FIXTURE}`);
+  await expect(page.locator('[data-doc-page] a')).toBeVisible({ timeout: 10_000 });
+  await pencil(page).click();
+  await expect(editor(page)).toBeVisible();
+  await expect.poll(() => caretLineText(page)).toBe('a link');
+  // Delete takes the first visible letter, not the hidden `[`; the edit
+  // also ends quiet entry, so the link's source shows from here on.
+  await page.keyboard.press('Delete');
+  await expect
+    .poll(() => readFileSync(FIXTURE, 'utf-8'))
+    .toBe('[ link](https://example.test/path)\n');
+  await expect(editor(page)).toContainText('[ link](https://example.test/path)');
+  // Backspace then takes the `[` the reader can now see.
+  await page.keyboard.press('Backspace');
+  await expect
+    .poll(() => readFileSync(FIXTURE, 'utf-8'))
+    .toBe(' link](https://example.test/path)\n');
+});
+
+test('on a file that is one link, a first Backspace shows the hidden bracket and keeps the file', async ({
+  page,
+}) => {
+  writeFileSync(FIXTURE, '[a link](https://example.test/path)\n');
+  await page.goto(`/?file=${FIXTURE}`);
+  await expect(page.locator('[data-doc-page] a')).toBeVisible({ timeout: 10_000 });
+  await pencil(page).click();
+  await expect(editor(page)).toBeVisible();
+  await expect.poll(() => caretLineText(page)).toBe('a link');
+  await page.keyboard.press('Backspace');
+  await expect(editor(page)).toContainText('[a link](https://example.test/path)');
+  await page.keyboard.press('Backspace');
+  await expect
+    .poll(() => readFileSync(FIXTURE, 'utf-8'))
+    .toBe('a link](https://example.test/path)\n');
+});
