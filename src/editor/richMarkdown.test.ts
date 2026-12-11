@@ -423,7 +423,7 @@ describe('the reveal reads the tree the decorations are drawn from', () => {
   });
 });
 
-describe('round four fixes', () => {
+describe('the reveal against markers, lost events, syncs and scale', () => {
   const MARKER =
     '<!-- @comment{"id":"c1","text":"Note","author":"Reviewer","timestamp":"2026-01-01T00:00:00.000Z","anchor":"then plain"} -->';
   const shown = (v: EditorView) => v.contentDOM.textContent ?? '';
