@@ -4772,10 +4772,10 @@ Architecture, all under `src/editor/`:
   Nested items are indented in prose ems (`IndentWidget`), a heading's
   too. A loose list (a blank line
   between two of its items, or between two blocks in one item; `listSpacing`
-  reads it from the syntax tree, counting the lists a standalone comment
-  marker splits as one, since the reading view strips the marker, and
-  keeping its last result for the same tree, text and open line, so a caret
-  move reuses it) sets every
+  reads it from the tree the decoration pass walks, counting the lists a
+  standalone comment marker splits as one, since the reading view strips
+  the marker, and keeping its last result for the same tree, text and open
+  line, so a caret move reuses it) sets every
   item's text as a paragraph, as the reading view does: line height 1.625
   (`cm-md-li-loose`, also on a line Shift+Enter just opened in that text,
   so the first keystroke moves nothing), and the gap above each item set inline as the
@@ -4800,10 +4800,15 @@ Architecture, all under `src/editor/`:
   a heading item there keeps the inset in prose ems. Its
   curly quotes go on the first and last paragraph of the quote and of each
   loose item, as the plugin's `p:first-of-type` and `p:last-of-type` rules
-  put them. A comment marker on its own line, indented or not, collapses to
-  nothing (`cm-md-marker-line`) unless it sits in a code block, whose line
-  the reading view keeps, and an item's content ends before the markers
-  that close it. Not modelled: code in a list item is not indented to the
+  put them. A comment marker line is read as the reading view gets it once
+  the comment parser strips it: a marker alone from the first column goes,
+  line break and all (transparent, and collapsed by `cm-md-marker-line`),
+  while an indented one, or one with other markers or spaces beside it,
+  leaves a blank line (kind `blank`, drawn as one, and a loose list's
+  separator). An item's content ends before the markers that close it. An
+  item's later lines hide their indent past the quote marks the parser
+  reads, and the block above an item's later paragraphs is found once per
+  pass, not once per blank line. Not modelled: code in a list item is not indented to the
   item's text, and a quote whose last line is a fence's misses its bottom
   0.35em (the code line's own padding wins). A setext heading's
   underline is stepped over like a hidden comment marker and takes no room
