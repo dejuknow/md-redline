@@ -1140,11 +1140,14 @@ function addContextClasses(
   };
 
   // The nearest block above, as step has it, except that an item's later
-  // paragraph (a blank line, then lines read as the item's own) is passed
-  // over whole: the block above it is the item.
+  // paragraph (blank lines, then lines read as the item's own) is passed
+  // over whole, blank lines and all: the block above it is the item.
   const above = (n: number) => {
     let prev = step(n, -1);
-    while (prev.kind.t === 'blank' && lists.paraStarts.has(prev.n + 1)) prev = step(prev.n, -1);
+    while (prev.kind.t === 'blank' && lists.paraStarts.has(prev.n + 1)) {
+      prev = step(prev.n, -1);
+      while (prev.kind.t === 'blank') prev = step(prev.n, -1);
+    }
     return prev;
   };
 

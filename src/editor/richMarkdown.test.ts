@@ -224,4 +224,10 @@ describe('loose lists', () => {
     expect(lineOf(v, 'd').style).toContain('padding-top: var(--mdr-space-text)');
     v.destroy();
   });
+  it('looks past a later paragraph after more than one blank line', () => {
+    const v = make('1. a\n\n\n   more\n2. b');
+    expect(lineOf(v, 'b').classes).not.toContain('cm-md-li-first');
+    expect(lineOf(v, 'b').style).toContain('padding-top: var(--mdr-space-text)');
+    v.destroy();
+  });
 });
