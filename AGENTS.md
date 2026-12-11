@@ -4773,7 +4773,9 @@ Architecture, all under `src/editor/`:
   too. A loose list (a blank line
   between two of its items, or between two blocks in one item; `listSpacing`
   reads it from the syntax tree, counting the lists a standalone comment
-  marker splits as one, since the reading view strips the marker) sets every
+  marker splits as one, since the reading view strips the marker, and
+  keeping its last result for the same tree, text and open line, so a caret
+  move reuses it) sets every
   item's text as a paragraph, as the reading view does: line height 1.625
   (`cm-md-li-loose`, also on a line Shift+Enter just opened in that text,
   so the first keystroke moves nothing), and the gap above each item set inline as the

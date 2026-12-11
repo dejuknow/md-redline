@@ -19,7 +19,7 @@ import {
   WidgetType,
 } from '@codemirror/view';
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
-import type { SyntaxNode } from '@lezer/common';
+import type { SyntaxNode, Tree } from '@lezer/common';
 import { setFocus, focusField } from './focus';
 import { blockWidgetsField, richContext } from './blockWidgets';
 import { deleteSoftBreak, joinedLines } from './softBreaks';
@@ -1026,6 +1026,26 @@ export interface ListSpacing {
  * One walk over the containers, never into a paragraph.
  */
 export function listSpacing(state: EditorState): ListSpacing {
+  // The result depends on the text, its parse and the line a key just
+  // opened, never on the caret alone: a move of the caret, or the rebuild
+  // a focus change starts, reuses the last one.
+  const tree = syntaxTree(state);
+  const opened = openLine(state);
+  const open = opened ? `${opened.line.number}:${opened.afterBreak}` : '';
+  const hit = listSpacingCache.get(tree);
+  if (hit && hit.doc === state.doc && hit.open === open) return hit.value;
+  const value = computeListSpacing(state, tree, opened);
+  listSpacingCache.set(tree, { doc: state.doc, open, value });
+  return value;
+}
+
+const listSpacingCache = new WeakMap<Tree, { doc: Text; open: string; value: ListSpacing }>();
+
+function computeListSpacing(
+  state: EditorState,
+  tree: Tree,
+  opened: ReturnType<typeof openLine>,
+): ListSpacing {
   const { doc } = state;
   const items: ListSpacing['items'] = new Map();
   const looseText = new Set<number>();
@@ -1033,7 +1053,6 @@ export function listSpacing(state: EditorState): ListSpacing {
   const quoteGaps = new Set<number>();
   // The empty line a key just opened is drawn as the line it becomes, so it
   // does not loosen the list it sits in.
-  const opened = openLine(state);
   const open = opened?.line.number ?? 0;
   // A blank line strictly between the line `end` is on and the line `start`
   // is on (only blank lines and comment markers can lie between siblings).
@@ -1080,7 +1099,7 @@ export function listSpacing(state: EditorState): ListSpacing {
   // the top of the document: the one the plugin's `> ul > li p` reaches.
   const ulRootOf = new Map<number, boolean>();
   const pending: { line: number; group: Group; ulRoot: boolean; text: number[] }[] = [];
-  syntaxTree(state).iterate({
+  tree.iterate({
     enter: (n) => {
       if (!LIST_WALK.has(n.name)) return false;
       if (!LIST_NODES.has(n.name)) return true;

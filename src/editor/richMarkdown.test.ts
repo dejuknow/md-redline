@@ -183,6 +183,29 @@ describe('loose lists', () => {
     );
     v.destroy();
   });
+  it('reuses the last result while only the caret moves', () => {
+    const v = make('- a\n\n- b\n\nAfter');
+    const first = listSpacing(v.state);
+    expect(listSpacing(v.state)).toBe(first);
+    v.dispatch({ selection: { anchor: 7 } });
+    expect(listSpacing(v.state)).toBe(first);
+    // An edit, or a line a key opens, works it out again.
+    v.dispatch({ changes: { from: 3, insert: 'x' } });
+    const edited = listSpacing(v.state);
+    expect(edited).not.toBe(first);
+    expect(edited.items.get(3)?.loose).toBe(true);
+    v.dispatch({
+      changes: { from: 4, insert: '  \n  ' },
+      selection: { anchor: 9 },
+      effects: [setFocus.of(true), markOpenLine.of({ afterBreak: true })],
+    });
+    const opened = listSpacing(v.state);
+    expect(opened.looseText.has(2)).toBe(true);
+    v.dispatch({ selection: { anchor: 0 } });
+    expect(listSpacing(v.state)).not.toBe(opened);
+    expect(listSpacing(v.state).looseText.has(2)).toBe(false);
+    v.destroy();
+  });
   it('a task list is loose like any other', () => {
     expect(looseness('- [ ] a\n\n- [x] b')).toEqual({ 1: true, 3: true });
   });
