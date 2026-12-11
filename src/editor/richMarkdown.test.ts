@@ -106,3 +106,75 @@ describe('editing block markers', () => {
     v.destroy();
   });
 });
+
+describe('HTML comments', () => {
+  const classed = (v: EditorView, cls: string) =>
+    [...v.contentDOM.querySelectorAll(`.cm-line.${cls}`)].map((l) => l.textContent);
+
+  it('classes the lines of a comment that is a block of its own', () => {
+    const v = make('One\n\n<!-- note -->\n\n<!--\nfirst\n\nsecond\n-->\n\nTwo');
+    expect(classed(v, 'cm-md-html-comment')).toEqual([
+      '<!-- note -->',
+      '<!--',
+      'first',
+      '',
+      'second',
+      '-->',
+    ]);
+    // A blank line inside a comment is its text, not the space between blocks.
+    expect(classed(v, 'cm-md-blank')).toHaveLength(3);
+    expect(classed(v, 'cm-md-html-comment-pre')).toHaveLength(5);
+    v.destroy();
+  });
+
+  it('styles only the run of a comment beside text or inside a container', () => {
+    const v = make('Text <!-- inline --> here.\n\n> <!-- quoted -->\n\n<!-- a --> trailing');
+    expect(classed(v, 'cm-md-html-comment')).toEqual([]);
+    const runs = [...v.contentDOM.querySelectorAll('.cm-md-html-comment-text')];
+    expect(runs.map((r) => r.textContent)).toEqual([
+      '<!-- inline -->',
+      '<!-- quoted -->',
+      '<!-- a --> trailing',
+    ]);
+    v.destroy();
+  });
+
+  it('leaves review markers alone', () => {
+    const marker =
+      '<!-- @comment{"id":"a","text":"t","author":"A","timestamp":"2026-01-01T00:00:00.000Z","anchor":"Two"} -->';
+    const v = make(`One\n\n${marker}\nTwo ${marker}end\n\n${marker}<!-- note -->`);
+    expect(classed(v, 'cm-md-html-comment')).toHaveLength(1);
+    expect(v.contentDOM.querySelector('.cm-md-html-comment-text')).toBeNull();
+    v.destroy();
+  });
+});
+
+describe('blank lines in a quote', () => {
+  const gaps = (doc: string) => {
+    const v = make(doc);
+    const count = v.contentDOM.querySelectorAll('.cm-md-quote-gap').length;
+    v.destroy();
+    return count;
+  };
+
+  it('are paragraph margins between two paragraphs', () => {
+    expect(gaps('> a\n>\n> b\n>\n> c')).toBe(2);
+    expect(gaps('> a\n>\n> <!-- note -->')).toBe(1);
+    expect(gaps('> > a\n> >\n> > b')).toBe(1);
+  });
+
+  it('stay full lines beside anything else', () => {
+    expect(gaps('> ```\n> a\n>\n> b\n> ```')).toBe(0);
+    expect(gaps('> a\n>\n> - item')).toBe(0);
+    expect(gaps('> a\n>')).toBe(0);
+  });
+});
+
+describe('quote glyphs', () => {
+  it('stay on the paragraphs when a comment opens or closes the quote', () => {
+    const v = make('> <!-- a -->\n>\n> first\n>\n> last\n>\n> <!-- b -->');
+    expect(v.contentDOM.querySelector('.cm-md-quote-open')?.textContent).toBe('first');
+    expect(v.contentDOM.querySelector('.cm-md-quote-close')?.textContent).toBe('last');
+    v.destroy();
+  });
+});

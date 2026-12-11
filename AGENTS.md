@@ -4768,7 +4768,17 @@ Architecture, all under `src/editor/`:
   underline is stepped over like a hidden comment marker and takes no room
   unless the caret is on it. Two or more blank
   lines in a row still each draw a paragraph gap, where the rendered view
-  collapses them (a zero-height line would hide the caret). "every pair of
+  collapses them (a zero-height line would hide the caret). An ordinary HTML
+  comment is set as the reading view sets it (mono, no ligatures, no italic):
+  one that is a whole top-level block classes its lines
+  `cm-md-html-comment` (plus `-pre` when its body spans lines; kind
+  `comment`, spaced from `--mdr-space-comment*`), one beside other text or
+  inside a quote or list item only marks its run
+  (`cm-md-html-comment-text`). A `>` line between two quoted paragraphs is
+  their margin, not a text line (`cm-md-quote-gap`), except while a key has
+  just opened it to type into. A comment whose `<!--` shares its line with a
+  multi-line body still shows the delimiters there, where the rendered view
+  gives them lines of their own. "every pair of
   blocks is spaced as in the reading view" walks every ordered pair of
   block kinds, plus the no-blank-line cases, at all three prose sizes in
   both engines, checking every block's first and second line (a list's

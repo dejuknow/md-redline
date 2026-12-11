@@ -2270,6 +2270,164 @@ function blockPairsDoc(): string {
   return out.join('\n');
 }
 
+/**
+ * HTML comments and quoted paragraphs, each line tagged k##. Comments sit
+ * between paragraphs, beside each other, under a heading, against other
+ * blocks with no blank line, and inside a quote and a sentence.
+ */
+const COMMENTS_AND_QUOTES = [
+  '# Notes',
+  '',
+  'Alpha k01.',
+  '',
+  '<!-- note k02 -->',
+  '',
+  'Bravo k03.',
+  '',
+  '<!-- /answer k04 -->',
+  '<!-- answer: How does it work k05 -->',
+  'Charlie k06.',
+  '<!-- straight after text k07 -->',
+  '',
+  '<!--',
+  'first body line k08',
+  '',
+  'after a blank line k09',
+  '-->',
+  '',
+  '> Quote first k10.',
+  '>',
+  '> Quote second k11.',
+  '>',
+  '> Quote third k12.',
+  '<!-- straight after a quote k13 -->',
+  '> Quote again k14.',
+  '',
+  '## Head k15',
+  '',
+  '<!--',
+  'under a heading k16',
+  '-->',
+  '',
+  'Delta k17.',
+  '',
+  '> In a quote <!-- inline k18 --> here.',
+  '>',
+  '> <!-- quoted k19 -->',
+  '',
+  'Text with <!-- inline k20 --> inside.',
+  '',
+  '- item k21',
+  '',
+  '<!-- after a list k22 -->',
+  '```',
+  'code k23',
+  '```',
+  '<!-- after code k24 -->',
+  '',
+  'Last k25.',
+  '',
+].join('\n');
+
+/** Where each k## tag is drawn, and the type it is set in. */
+async function taggedRuns(page: Page, root: string) {
+  return page.evaluate((sel) => {
+    const out: Record<string, { top: number; left: number; type: string[] }> = {};
+    const base = document.querySelector('[data-doc-page]')!.getBoundingClientRect();
+    const walk = document.createTreeWalker(document.querySelector(sel)!, NodeFilter.SHOW_TEXT);
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+      // One text node can hold several tags (a comment body spanning lines).
+      for (const m of (n.textContent ?? '').matchAll(/k\d\d/g)) {
+        if (m[0] in out) continue;
+        const range = document.createRange();
+        range.setStart(n, m.index);
+        range.setEnd(n, m.index + 1);
+        const r = range.getBoundingClientRect();
+        const cs = getComputedStyle(n.parentElement!);
+        out[m[0]] = {
+          top: r.top - base.top,
+          left: r.left - base.left,
+          type: [
+            cs.fontFamily,
+            cs.fontSize,
+            cs.fontStyle,
+            cs.fontWeight,
+            cs.color,
+            cs.fontVariantLigatures,
+          ],
+        };
+      }
+    }
+    return out;
+  }, root);
+}
+
+for (const proseSize of ['small', 'default', 'large'] as const) {
+  test(`HTML comments and quoted paragraphs do not move or restyle (${proseSize} prose)`, async ({
+    page,
+  }) => {
+    writeFileSync(FIXTURE, COMMENTS_AND_QUOTES);
+    await resetTestAppState(page, { enableEditMode: true, proseSize });
+    await page.setViewportSize({ width: 1440, height: 4000 });
+    await page.goto(`/?file=${FIXTURE}`);
+    await expect(page.getByRole('heading', { name: 'Notes' })).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    const reading = await taggedRuns(page, '[data-doc-page]');
+    expect(Object.keys(reading)).toHaveLength(25);
+    await pencil(page).click();
+    await expect(editor(page)).toBeVisible();
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await page.waitForTimeout(500);
+    const editing = await taggedRuns(page, '[data-live-editor]');
+    const moved = Object.keys(reading).filter(
+      (k) =>
+        !editing[k] ||
+        Math.abs(editing[k].top - reading[k].top) > 0.5 ||
+        Math.abs(editing[k].left - reading[k].left) > 0.5,
+    );
+    expect(moved.map((k) => ({ k, reading: reading[k], editing: editing[k] }))).toEqual([]);
+    // Family, size, style, weight, colour and ligatures of every comment.
+    const comments = ['02', '04', '05', '07', '08', '09', '13', '16', '18', '19', '20', '22', '24'];
+    for (const k of comments.map((n) => `k${n}`))
+      expect(editing[k].type, k).toEqual(reading[k].type);
+
+    // The caret's line keeps its font and height, on a comment and on the
+    // `>` between two quoted paragraphs.
+    const lines = editor(page).locator('.cm-line');
+    const boxes = () =>
+      lines.evaluateAll((els) =>
+        els.map((el) => {
+          const r = el.getBoundingClientRect();
+          return [r.top, r.height];
+        }),
+      );
+    const before = await boxes();
+    await lines.filter({ hasText: 'note k02' }).click();
+    expect(await boxes()).toEqual(before);
+    const gap = editor(page).locator('.cm-md-quote-gap').first();
+    const box = (await gap.boundingBox())!;
+    await page.mouse.click(box.x + 40, box.y + box.height / 2);
+    await expect(editor(page).locator('.cm-md-quote-gap .cm-md-mark-quote')).toHaveText('>');
+    expect(await boxes()).toEqual(before);
+  });
+}
+
+test('a line opened between quoted paragraphs is full height before it is typed in', async ({
+  page,
+}) => {
+  writeFileSync(FIXTURE, '# Notes\n\n> Quote first.\n>\n> Quote second.\n');
+  await page.goto(`/?file=${FIXTURE}`);
+  await expect(page.getByRole('heading', { name: 'Notes' })).toBeVisible();
+  await pencil(page).click();
+  await editor(page).locator('.cm-line', { hasText: 'Quote first.' }).click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Enter');
+  const second = async () => (await phraseAt(page, '[data-live-editor]', 'Quote second.'))!.top;
+  const opened = await second();
+  await page.keyboard.type('x');
+  expect(await second()).toBe(opened);
+});
+
 for (const proseSize of ['small', 'default', 'large'] as const) {
   test(`every pair of blocks is spaced as in the reading view (${proseSize} prose)`, async ({
     page,
