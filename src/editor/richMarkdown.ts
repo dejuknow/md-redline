@@ -1332,11 +1332,27 @@ function addContextClasses(
   // over whole, blank lines and all: the block above it is the item.
   const above = (n: number) => {
     let prev = step(n, -1);
-    while (prev.kind.t === 'blank' && lists.paraStarts.has(prev.n + 1)) {
-      prev = step(prev.n, -1);
-      while (prev.kind.t === 'blank') prev = step(prev.n, -1);
-    }
+    while (prev.kind.t === 'blank' && lists.paraStarts.has(prev.n + 1)) prev = pastBlanks(prev.n);
     return prev;
+  };
+  // The nearest line above blank line `m` that is neither blank nor stepped
+  // over. Every blank line of an item with many paragraphs asks it, so each
+  // answer is kept for every blank line on the way: one walk in all, not one
+  // per blank line.
+  const pastBlankLines = new Map<number, { n: number; kind: LineKind }>();
+  const pastBlanks = (m: number) => {
+    const seen: number[] = [];
+    let prev: { n: number; kind: LineKind } = { n: m, kind: kindOf(m) };
+    let found: { n: number; kind: LineKind } | undefined;
+    while (prev.kind.t === 'blank') {
+      found = pastBlankLines.get(prev.n);
+      if (found) break;
+      seen.push(prev.n);
+      prev = step(prev.n, -1);
+    }
+    found ??= prev;
+    for (const s of seen) pastBlankLines.set(s, found);
+    return found;
   };
 
   for (const { from, to } of ranges) {

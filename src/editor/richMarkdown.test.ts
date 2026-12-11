@@ -10,6 +10,7 @@ import {
   setFocus,
   frontmatterLines,
   listSpacing,
+  buildRichDecorations,
   markOpenLine,
   openLineField,
 } from './richMarkdown';
@@ -377,6 +378,26 @@ describe('loose lists', () => {
     expect(lineOf(v, 'more').classes).toContain('cm-md-li-loose');
     // The next item looks past that paragraph to its own item.
     expect(lineOf(v, 'd').style).toContain('padding-top: var(--mdr-space-text)');
+    v.destroy();
+  });
+  it('spaces an item with thousands of paragraphs in time linear in its lines', () => {
+    const v = make(
+      '- Intro' +
+        '\n\n  Another paragraph\n  that runs on\n  over four\n  lines.'.repeat(3000) +
+        '\n- Next',
+    );
+    // Each blank line looks back past the item's earlier paragraphs to the
+    // item; done once per blank line, that was quadratic (about 0.8s here).
+    const t = performance.now();
+    const { decorations } = buildRichDecorations(v);
+    expect(performance.now() - t).toBeLessThan(400);
+    // And the item after them still takes its gap from the item above.
+    const next = v.state.doc.line(v.state.doc.lines).from;
+    let style = '';
+    decorations.between(next, next, (from, _to, deco) => {
+      if (from === next) style ||= String(deco.spec.attributes?.style ?? '');
+    });
+    expect(style).toContain('padding-top: var(--mdr-space-text)');
     v.destroy();
   });
   it('reads the lists from the tree it is given, one result per tree', () => {
