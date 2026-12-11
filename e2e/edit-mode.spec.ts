@@ -2442,6 +2442,22 @@ test('a line opened between quoted paragraphs is full height before it is typed 
   expect(await second()).toBe(opened);
 });
 
+test('Enter at the end of a quote moves nothing below on the first keystroke', async ({ page }) => {
+  writeFileSync(FIXTURE, '# Notes\n\n> Alpha k01.\n\nAfter k02.\n');
+  await page.goto(`/?file=${FIXTURE}`);
+  await expect(page.getByRole('heading', { name: 'Notes' })).toBeVisible();
+  await pencil(page).click();
+  await editor(page).locator('.cm-line', { hasText: 'Alpha k01.' }).click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Enter');
+  const after = async () => (await phraseAt(page, '[data-live-editor]', 'After k02.'))!.top;
+  const opened = await after();
+  await page.keyboard.type('x');
+  expect(await after()).toBe(opened);
+  await page.keyboard.type('yz');
+  expect(await after()).toBe(opened);
+});
+
 for (const proseSize of ['small', 'default', 'large'] as const) {
   test(`every pair of blocks is spaced as in the reading view (${proseSize} prose)`, async ({
     page,

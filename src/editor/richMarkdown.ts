@@ -449,25 +449,29 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
             const m = /^\s*>\s?/.exec(line.text);
             return line.from + (m ? m[0].length : 0);
           };
-          let first = state.doc.lineAt(n.from);
-          let last = state.doc.lineAt(n.to);
-          // A node ending exactly at a line start ends on the line before.
-          // (A last line without its own `>` is a lazy continuation and
-          // still the quote's last line.)
-          if (last.number > first.number && last.from === n.to)
-            last = state.doc.line(last.number - 1);
-          // The glyphs belong to the paragraphs, not to a comment around them:
-          // on the paragraph behind it, or nowhere when none is (null).
-          const opening = edgeParagraph(state, node.firstChild, 'nextSibling');
-          if (opening) first = state.doc.lineAt(opening.from);
-          const closing = edgeParagraph(state, node.lastChild, 'prevSibling');
-          if (closing) last = state.doc.lineAt(closing.to);
-          const a = textFrom(first);
-          if (opening !== null && a < first.to)
-            decos.push(Decoration.mark({ class: 'cm-md-quote-open' }).range(a, first.to));
-          const b = textFrom(last);
-          if (closing !== null && b < last.to)
-            decos.push(Decoration.mark({ class: 'cm-md-quote-close' }).range(b, last.to));
+          // The typography plugin's `blockquote p:first-of-type::before` and
+          // `p:last-of-type::after`: the first and last paragraph of the
+          // quote, whatever stands before or after them (a comment, a list, a
+          // fence); none at all when it holds no paragraph.
+          let opening: SyntaxNode | null = null;
+          let closing: SyntaxNode | null = null;
+          for (let c = node.firstChild; c; c = c.nextSibling) {
+            if (c.name !== 'Paragraph') continue;
+            opening ??= c;
+            closing = c;
+          }
+          if (opening) {
+            const first = state.doc.lineAt(opening.from);
+            const a = textFrom(first);
+            if (a < first.to)
+              decos.push(Decoration.mark({ class: 'cm-md-quote-open' }).range(a, first.to));
+          }
+          if (closing) {
+            const last = state.doc.lineAt(closing.to);
+            const b = textFrom(last);
+            if (b < last.to)
+              decos.push(Decoration.mark({ class: 'cm-md-quote-close' }).range(b, last.to));
+          }
           const opened = state.field(openLineField, false)?.from;
           // A line a key just opened to type into stays a line.
           for (const from of quoteGapLines(state, node))
@@ -545,7 +549,18 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
             addLineClass(n.from, 'cm-md-html-comment-first');
             if (text.includes('\n')) addLineClassRange(n.from, n.to, 'cm-md-html-comment-pre');
           } else {
-            decos.push(Decoration.mark({ class: 'cm-md-html-comment-text' }).range(n.from, n.to));
+            // Only the comments: lezer's block runs to the end of the line,
+            // and the text after `-->` keeps its prose style.
+            for (const m of state.sliceDoc(n.from, n.to).matchAll(COMMENT_OR_MARKER)) {
+              if (m[1]) continue; // a review marker, hidden in both views
+              const from = n.from + m.index;
+              decos.push(
+                Decoration.mark({ class: 'cm-md-html-comment-text' }).range(
+                  from,
+                  from + m[0].length,
+                ),
+              );
+            }
             // On a quote line of its own it is still a block, of its own height.
             const alone = ONE_HTML_COMMENT.test(text) && !text.includes('\n');
             if (node.parent?.name === 'Blockquote' && alone)
@@ -688,6 +703,9 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
 /** One HTML comment and nothing else. */
 const ONE_HTML_COMMENT = /^<!--(?:(?!-->)[\s\S])*-->$/;
 
+/** Each HTML comment in a run of text; a review marker is captured in group 1. */
+const COMMENT_OR_MARKER = /(<!-- @comment\{.*?\} -->)|<!--[\s\S]*?-->/gs;
+
 /** A node's text without review markers, which are hidden in both views. */
 function withoutMarkers(state: EditorState, from: number, to: number): string {
   return state.sliceDoc(from, to).replace(createCommentMarkerRegex(), '').trim();
@@ -703,41 +721,60 @@ function shownComment(state: EditorState, node: SyntaxNode): boolean {
  *  between them). In the reading view that is the paragraphs' margin, not a
  *  line of text. Blank lines beside a list, a code block or a nested quote
  *  are left at their full height, and so are those beside a block that is
- *  only a review marker, which the reading view does not draw. */
+ *  only a review marker, which the reading view does not draw. The line a
+ *  key just opened to type into counts as the paragraph it will become, so
+ *  the first character moves nothing. */
 function quoteGapLines(state: EditorState, quote: SyntaxNode): number[] {
-  const lines: number[] = [];
-  let prev: SyntaxNode | null = null;
-  const drawn = (c: SyntaxNode | null) =>
-    c?.name === 'Paragraph' || (!!c && shownComment(state, c));
+  const { doc } = state;
+  interface Kid {
+    drawn: boolean;
+    para: boolean;
+    from: number;
+    to: number;
+  }
+  const kids: Kid[] = [];
   for (let c = quote.firstChild; c; c = c.nextSibling) {
     if (c.name === 'QuoteMark') continue;
-    if ((prev?.name === 'Paragraph' || c.name === 'Paragraph') && drawn(prev) && drawn(c)) {
-      const end = state.doc.lineAt(c.from).number;
-      for (let n = state.doc.lineAt(prev!.to).number + 1; n < end; n++) {
-        const line = state.doc.line(n);
-        if (/^[ \t>]*$/.test(line.text)) lines.push(line.from);
-      }
+    const para = c.name === 'Paragraph';
+    kids.push({
+      drawn: para || shownComment(state, c),
+      para,
+      from: doc.lineAt(c.from).number,
+      to: doc.lineAt(c.to).number,
+    });
+  }
+  const open = openQuoteLine(state);
+  if (
+    open &&
+    open.number >= doc.lineAt(quote.from).number &&
+    open.number <= doc.lineAt(quote.to).number
+  ) {
+    const at = kids.findIndex((k) => k.from > open.number);
+    const virtual = { drawn: true, para: true, from: open.number, to: open.number };
+    const before = kids[at < 0 ? kids.length - 1 : at - 1];
+    if (!before || before.to < open.number) kids.splice(at < 0 ? kids.length : at, 0, virtual);
+  }
+  const lines: number[] = [];
+  for (let i = 1; i < kids.length; i++) {
+    const prev = kids[i - 1];
+    const next = kids[i];
+    if (!(prev.para || next.para) || !prev.drawn || !next.drawn) continue;
+    for (let n = prev.to + 1; n < next.from; n++) {
+      const line = doc.line(n);
+      if (/^[ \t>]*$/.test(line.text)) lines.push(line.from);
     }
-    prev = c;
   }
   return lines;
 }
 
-/** Where a quote's curly glyph goes when a comment the reader sees stands at
- *  one edge of it: the paragraph behind the comments, or null when none
- *  follows (the reading view puts glyphs on paragraphs only). undefined when
- *  no such comment is there, and the glyph keeps the edge line. */
-function edgeParagraph(
-  state: EditorState,
-  from: SyntaxNode | null,
-  step: 'nextSibling' | 'prevSibling',
-): SyntaxNode | null | undefined {
-  let comment = false;
-  let c = from;
-  for (; c && (c.name === 'QuoteMark' || c.name === 'CommentBlock'); c = c[step])
-    comment ||= shownComment(state, c);
-  if (!comment) return undefined;
-  return c?.name === 'Paragraph' ? c : null;
+/** The empty line a key just opened inside a quote, while the caret is on it
+ *  (openLineField): a paragraph in waiting. */
+function openQuoteLine(state: EditorState): Line | null {
+  const mark = state.field(openLineField, false);
+  const sel = state.selection;
+  if (!mark || sel.ranges.length > 1 || !sel.main.empty) return null;
+  const line = state.doc.lineAt(sel.main.head);
+  return line.from === mark.from && /^[ \t]*>[ \t>]*$/.test(line.text) ? line : null;
 }
 
 /** The prose size, as a length: the em of body text, which the editor's

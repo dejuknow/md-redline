@@ -1,9 +1,15 @@
 // @vitest-environment jsdom
 import { describe, it, expect } from 'vitest';
-import { EditorState, Text } from '@codemirror/state';
+import { EditorState, StateEffect, Text } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
-import { richMarkdown, setFocus, frontmatterLines } from './richMarkdown';
+import {
+  richMarkdown,
+  setFocus,
+  frontmatterLines,
+  markOpenLine,
+  openLineField,
+} from './richMarkdown';
 import { blockWidgets } from './blockWidgets';
 import { commentLayer } from './comments';
 
@@ -134,8 +140,18 @@ describe('HTML comments', () => {
     expect(runs.map((r) => r.textContent)).toEqual([
       '<!-- inline -->',
       '<!-- quoted -->',
-      '<!-- a --> trailing',
+      '<!-- a -->',
     ]);
+    // `trailing` is not among the runs: it keeps the paragraph's own style.
+    v.destroy();
+  });
+
+  it('marks each comment on a line, and not the text around them', () => {
+    const marker =
+      '<!-- @comment{"id":"a","text":"t","author":"A","timestamp":"2026-01-01T00:00:00.000Z","anchor":"x"} -->';
+    const v = make(`<!-- a --> between <!-- b --> trailing\n\n${marker}<!-- c --> after`);
+    const runs = [...v.contentDOM.querySelectorAll('.cm-md-html-comment-text')];
+    expect(runs.map((r) => r.textContent)).toEqual(['<!-- a -->', '<!-- b -->', '<!-- c -->']);
     v.destroy();
   });
 
@@ -190,19 +206,59 @@ describe('blank lines in a quote', () => {
 });
 
 describe('quote glyphs', () => {
-  it('are left off when no paragraph follows the comments at an edge', () => {
-    const v = make('> <!-- a -->\n>\n> - item');
-    expect(v.contentDOM.querySelector('.cm-md-quote-open')).toBeNull();
+  const glyphs = (doc: string) => {
+    const v = make(doc);
+    const text = (cls: string) =>
+      [...v.contentDOM.querySelectorAll(`.${cls}`)].map((e) => e.textContent);
+    const out = { open: text('cm-md-quote-open'), close: text('cm-md-quote-close') };
     v.destroy();
-    const w = make('> - item\n>\n> <!-- a -->');
-    expect(w.contentDOM.querySelector('.cm-md-quote-close')).toBeNull();
-    w.destroy();
+    return out;
+  };
+
+  it('go to the first and last paragraph of a quote, as the reading view selects them', () => {
+    expect(glyphs('> <!-- a -->\n>\n> first\n>\n> last\n>\n> <!-- b -->')).toEqual({
+      open: ['first'],
+      close: ['last'],
+    });
+    // Past a list, and past a fenced block.
+    expect(glyphs('> <!-- note -->\n>\n> - Item\n>\n> Alpha')).toEqual({
+      open: ['Alpha'],
+      close: ['Alpha'],
+    });
+    expect(glyphs('> ```\n> code\n> ```\n>\n> Alpha\n>\n> ```\n> more\n> ```')).toEqual({
+      open: ['Alpha'],
+      close: ['Alpha'],
+    });
   });
 
-  it('stay on the paragraphs when a comment opens or closes the quote', () => {
-    const v = make('> <!-- a -->\n>\n> first\n>\n> last\n>\n> <!-- b -->');
-    expect(v.contentDOM.querySelector('.cm-md-quote-open')?.textContent).toBe('first');
-    expect(v.contentDOM.querySelector('.cm-md-quote-close')?.textContent).toBe('last');
+  it('are left off a quote with no paragraph, and off a comment', () => {
+    expect(glyphs('> <!-- a -->\n>\n> - item')).toEqual({ open: [], close: [] });
+    expect(glyphs('> - item\n>\n> <!-- a -->')).toEqual({ open: [], close: [] });
+  });
+});
+
+describe('a line opened in a quote', () => {
+  const gaps = (doc: string, caretLine: number, opened: boolean) => {
+    const v = make(doc);
+    v.dispatch({ effects: StateEffect.appendConfig.of(openLineField) });
+    const line = v.state.doc.line(caretLine);
+    v.dispatch({
+      effects: [setFocus.of(true), ...(opened ? [markOpenLine.of({ afterBreak: false })] : [])],
+      selection: { anchor: line.to },
+    });
+    const out = [...v.contentDOM.querySelectorAll('.cm-md-quote-gap')].length;
     v.destroy();
+    return out;
+  };
+
+  it('counts as the paragraph it becomes, so the line before it is already a margin', () => {
+    // Enter at the end of a quote's last paragraph.
+    const doc = '> Alpha\n>\n> \n\nAfter';
+    expect(gaps(doc, 3, true)).toBe(1);
+    expect(gaps(doc, 3, false)).toBe(0);
+  });
+
+  it('between two paragraphs, leaves the opened line itself a full line', () => {
+    expect(gaps('> a\n>\n> \n>\n> b', 3, true)).toBe(2);
   });
 });

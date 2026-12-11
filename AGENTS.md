@@ -4769,8 +4769,10 @@ Architecture, all under `src/editor/`:
   unless the caret is on it. Two or more blank
   lines in a row still each draw a paragraph gap, where the rendered view
   collapses them (a zero-height line would hide the caret). An ordinary HTML
-  comment is set as the reading view sets it (mono, no ligatures, no italic):
-  one that is a whole top-level block classes its lines
+  comment is set as the reading view sets it (mono, no ligatures; a
+  standalone top-level one is not italic, while one beside text or in a quote
+  inherits the italic and weight around it, in both views): one that is a
+  whole top-level block classes its lines
   `cm-md-html-comment` (plus `-pre` when its body spans lines; kind
   `comment`, spaced from `--mdr-space-comment*`), one beside other text or
   inside a quote or list item only marks its run
@@ -4779,8 +4781,12 @@ Architecture, all under `src/editor/`:
   just opened it to type into, and only beside a paragraph or a comment the
   reader sees (not one that is only a review marker). Comment styling stops
   at a table's revealed source, and a quote's curly glyphs go to its
-  paragraphs, never to a comment (none at all when no paragraph is past the
-  comment). Known limits: a comment whose `<!--` shares its line with a
+  paragraphs, never to a comment: the first and last paragraph child of the
+  quote, as the typography plugin's `blockquote p:first-of-type::before` and
+  `p:last-of-type::after` select them (none when it holds no paragraph). The
+  line a key just opened in a quote counts as the paragraph it becomes when
+  gaps are computed, so the first character moves nothing. A comment's mono
+  style covers `<!--` through `-->` only, not text after it on the line. Known limits: a comment whose `<!--` shares its line with a
   multi-line body still shows the delimiters there, where the rendered view
   gives them lines of their own, and a line of several comments
   (`<!-- a --><!-- b -->`) is one line here where the rendered view stacks
