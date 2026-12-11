@@ -29,7 +29,13 @@ import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { languages } from '@codemirror/language-data';
 import { syntaxHighlighting, HighlightStyle } from '@codemirror/language';
 import { tags as t } from '@lezer/highlight';
-import { MARKER_ONLY_LINE, frontmatterLines, richMarkdown, setFocus } from './richMarkdown';
+import {
+  MARKER_ONLY_LINE,
+  caretOffSpans,
+  frontmatterLines,
+  richMarkdown,
+  setFocus,
+} from './richMarkdown';
 import { syntaxTree } from '@codemirror/language';
 import type { SyntaxNode } from '@lezer/common';
 import {
@@ -465,13 +471,6 @@ function recordAnchorOffsets(view: EditorView, anchors: Map<string, Span>): Map<
   return offsets;
 }
 
-/**
- * Where the caret goes when edit mode opens: the start of the first line of
- * text that is fully inside the viewport, skipping blank lines, marker-only
- * lines and anything a block widget covers (a caret inside a table's source
- * would open the table). A blinking caret is what makes the mode visible,
- * since the page itself draws exactly like the rendered view.
- */
 /** Lines the entry caret and the scroll anchor stay off: blank, a marker
  *  on its own, covered by a block widget, or holding inline HTML or an image
  *  (such a line draws taller or shorter once its source is revealed, and
@@ -495,6 +494,31 @@ function coveredRanges(view: EditorView): Array<{ from: number; to: number }> {
   return covered;
 }
 
+/**
+ * Where on `line` the entry caret goes: its start, or, when the start touches
+ * an inline span (a line that opens with `**Bold**`), the first position past
+ * the spans, so the caret reveals no inline syntax and the line keeps its
+ * width. Null when the line is skipped, or every position touches a span.
+ */
+function entryCaretOn(
+  state: EditorState,
+  line: Line,
+  covered: Array<{ from: number; to: number }>,
+): { from: number; to: number } | number | null {
+  const skip = skipsCaret(line, covered);
+  if (typeof skip === 'object') return skip;
+  if (skip) return null;
+  return caretOffSpans(state, line);
+}
+
+/**
+ * Where the caret goes when edit mode opens: the first line of text that is
+ * fully inside the viewport, skipping blank lines, marker-only lines and
+ * anything a block widget covers (a caret inside a table's source would open
+ * the table), at the line's start or past the inline spans it opens with
+ * (entryCaretOn). A blinking caret is what makes the mode visible, since the
+ * page itself draws exactly like the rendered view.
+ */
 function caretForViewport(view: EditorView, scrollEl: HTMLElement): number {
   const { doc } = view.state;
   const top = scrollEl.getBoundingClientRect().top;
@@ -504,20 +528,18 @@ function caretForViewport(view: EditorView, scrollEl: HTMLElement): number {
     line = doc.line(line.number + 1);
   const start = line;
   const covered = coveredRanges(view);
+  const { state } = view;
   for (;;) {
-    const skip = skipsCaret(line, covered);
-    if (!skip) return line.from;
+    const at = entryCaretOn(state, line, covered);
+    if (typeof at === 'number') return at;
     if (line.number >= doc.lines) break;
-    line =
-      typeof skip === 'object'
-        ? doc.lineAt(Math.min(skip.to + 1, doc.length))
-        : doc.line(line.number + 1);
+    line = at ? doc.lineAt(Math.min(at.to + 1, doc.length)) : doc.line(line.number + 1);
   }
   // Nothing eligible below the viewport's top (the document ends in blank or
   // marker lines): the nearest eligible line above it, or the top line.
   for (let n = start.number - 1; n >= 1; n--) {
-    const l = doc.line(n);
-    if (!skipsCaret(l, covered)) return l.from;
+    const at = entryCaretOn(state, doc.line(n), covered);
+    if (typeof at === 'number') return at;
   }
   return start.from;
 }

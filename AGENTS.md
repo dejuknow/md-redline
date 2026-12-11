@@ -3980,11 +3980,15 @@ editing, filled with the neutral tint every pressed toolbar button uses (no
 crimson: that is for the review actions), the tab carries its pencil, and
 there is a caret; nothing on the page moves or recolours. Entering edit mode
 focuses the editor and puts the caret
-at the start of the first line fully inside the viewport (skipping blank
-lines, marker-only lines, lines a block widget covers and lines holding
-inline HTML or an image, which draw at another height once their source
-shows; when nothing below qualifies, the nearest line above), unless a text
-field such as the search box already holds focus. The page does not move.
+on the first line fully inside the viewport (skipping blank lines,
+marker-only lines, lines a block widget covers and lines holding inline
+HTML or an image, which draw at another height once their source shows;
+when nothing below qualifies, the nearest line above), unless a text field
+such as the search box already holds focus. The caret goes at the line's
+start, or, when the start touches an inline span (a line that opens with
+`**Bold**`), at the first position past the spans (`caretOffSpans` in
+richMarkdown.ts), so it reveals no inline syntax; a line that is all span
+is skipped. The page does not move.
 Coming back to a tab left in edit mode does not take focus (a keystroke
 meant for the page would land in the file); the reader clicks into the text.
 The button is one fixed width for both words, its pencil pinned to the left
@@ -4371,10 +4375,17 @@ not move the page on mount. Focus never lands on nothing while editing: when
 a comment box, reply or card closes (Escape, Cancel, a sent reply) the editor
 takes focus back with its caret where it was.
 
-Markdown syntax (emphasis marks, link brackets, and the rest) is revealed
-only on the line holding the cursor and hidden everywhere else. Block markers
-reveal beside the line, not in it, so the line keeps its place while it is
-edited: the bullet gutter shows the source dash, a heading's hashes and a
+Inline syntax (emphasis, strikethrough and code marks, link brackets and
+URLs, autolink brackets, escapes) is revealed per span, as in Obsidian: a
+span shows its marks only while a selection touches it (the caret inside it
+or on either edge, so Backspace after a closing `**` sees what it deletes,
+or a non-empty selection overlapping it), and a caret in bold inside a link
+reveals both. The rest of the line stays drawn, so a click in plain text
+moves nothing (`INLINE_SPANS` and `touchesSpan` in richMarkdown.ts). The
+marks are hidden, not atomic: a caret arrowing onto a span's edge reveals it
+and then walks through its marks a character at a time. Block markers
+reveal for the whole line holding the cursor, beside the line, not in it,
+so the line keeps its place while it is edited: the bullet gutter shows the source dash, a heading's hashes and a
 quote's chevron sit in the margin (`cm-md-mark-margin`). They are the
 document's own text, only drawn out of the line's flow by CSS, so they can be
 edited directly: the caret walks into them (Left from the content's start),
@@ -4402,8 +4413,8 @@ would break the block (`VERBATIM_BLOCKS`, read from the syntax tree, so a
 revealed fence still shows none). A revealed table's lines keep the handle,
 which opens the table's own command menu there. It is centred
 on the line's first row from the line's own geometry
-(text top plus half the line-height), not from a glyph's coordinates: off
-the active line the first character may be a hidden mark whose coordinates
+(text top plus half the line-height), not from a glyph's coordinates: the
+first character may be a hidden mark whose coordinates
 land above the row. Pressing it puts the caret on that line's content if
 it is not there already and calls `onBlockMenu` with the handle's rect;
 `App.tsx` opens

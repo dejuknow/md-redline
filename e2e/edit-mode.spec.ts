@@ -2349,3 +2349,102 @@ for (const proseSize of ['small', 'default', 'large'] as const) {
     expect(moved).toEqual([]);
   });
 }
+
+/** Clicks the middle of the second letter of `word` in the editor. */
+async function clickInWord(page: Page, word: string) {
+  const at = await page.evaluate((want) => {
+    const root = document.querySelector('[data-live-editor] .cm-content')!;
+    const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+      const i = (n.textContent ?? '').indexOf(want);
+      if (i < 0) continue;
+      const range = document.createRange();
+      range.setStart(n, i + 1);
+      range.setEnd(n, i + 2);
+      const r = range.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    }
+    return null;
+  }, word);
+  expect(at, word).not.toBeNull();
+  await page.mouse.click(at!.x, at!.y);
+}
+
+test('inline syntax shows only for the span the caret touches', async ({ page }) => {
+  writeFileSync(
+    FIXTURE,
+    [
+      '# Product Specification',
+      '',
+      'Plain words then **a bold phrase** and [a link](https://example.test/page) to finish.',
+      '',
+      'Another paragraph below.',
+      '',
+    ].join('\n'),
+  );
+  await openFixture(page);
+  await pencil(page).click();
+  await expect(editor(page)).toBeVisible();
+  const before = await phraseAt(page, '[data-live-editor]', 'to finish');
+  // A plain word on the line: nothing inline reveals, so nothing moves.
+  await clickInWord(page, 'words');
+  await expect.poll(() => caretLineText(page)).toContain('Plain words');
+  expect(await caretLineText(page)).toBe('Plain words then a bold phrase and a link to finish.');
+  expect(await phraseAt(page, '[data-live-editor]', 'to finish')).toEqual(before);
+  // Into the bold: its marks show, the link's URL stays hidden.
+  await clickInWord(page, 'bold');
+  await expect
+    .poll(() => caretLineText(page))
+    .toBe('Plain words then **a bold phrase** and a link to finish.');
+  // Back to the plain text: the bold hides again.
+  await clickInWord(page, 'Plain');
+  await expect
+    .poll(() => caretLineText(page))
+    .toBe('Plain words then a bold phrase and a link to finish.');
+});
+
+test('entering edit mode on a line that opens with bold moves nothing', async ({ page }) => {
+  const filler = (n: number) =>
+    `Filler paragraph ${n} holds plain words so the page has room to scroll past the line under test.`;
+  writeFileSync(
+    FIXTURE,
+    [
+      '# Product Specification',
+      '',
+      filler(1),
+      '',
+      filler(2),
+      '',
+      '**Bold opening** then words that carry the paragraph on long enough to wrap onto a second row in the column, so marks shown at its start would push words along and move the text below it.',
+      '',
+      'Following paragraph under the bold one.',
+      '',
+      ...Array.from({ length: 30 }, (_, i) => [filler(i + 3), '']).flat(),
+    ].join('\n'),
+  );
+  await openFixture(page);
+  await page.evaluate(() => document.fonts.ready);
+  // Scroll the reading view so the bold paragraph is the first line fully
+  // inside the viewport, where the entry caret goes.
+  const scroller = page.locator('[data-doc-page]').locator('..');
+  await scroller.evaluate((el) => {
+    el.style.scrollBehavior = 'auto';
+    const p = [...el.querySelectorAll('[data-doc-page] p')].find((x) =>
+      x.textContent?.startsWith('Bold opening'),
+    )!;
+    el.scrollTop += p.getBoundingClientRect().top - el.getBoundingClientRect().top - 8;
+  });
+  await page.mouse.move(2, 2);
+  await page.waitForTimeout(300);
+  const phrases = ['Bold opening', 'then words that', 'Following paragraph'];
+  const reading = await Promise.all(phrases.map((p) => phraseAt(page, '[data-doc-page]', p)));
+  await pencil(page).click();
+  await page.mouse.move(2, 2);
+  await expect(editor(page)).toBeVisible();
+  await page.waitForTimeout(500);
+  // The caret is on that line, past the bold, which stays hidden.
+  await expect.poll(() => caretLineText(page)).toContain('Bold opening then words');
+  expect(await caretLineText(page)).not.toContain('**');
+  const editing = await Promise.all(phrases.map((p) => phraseAt(page, '[data-live-editor]', p)));
+  expect(editing).toEqual(reading);
+});

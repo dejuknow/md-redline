@@ -8,6 +8,7 @@ import {
   StateEffect,
   StateField,
   type Text,
+  findClusterBreak,
 } from '@codemirror/state';
 import {
   Decoration,
@@ -31,13 +32,15 @@ export { setFocus, focusField };
  * Obsidian-style live preview for the whole document. Everything below is a
  * decoration over the raw markdown buffer: the source bytes are never touched,
  * only how they are drawn. A construct reads as rendered prose until the
- * cursor lands on its line, at which point the source shows so it can be
- * edited. Block-level constructs (tables, Mermaid diagrams, lone images) are
+ * cursor reaches it, at which point the source shows so it can be edited: an
+ * inline span (emphasis, code, a link) when the selection touches that span,
+ * a block marker when the cursor is on its line. Block-level constructs (tables, Mermaid diagrams, lone images) are
  * decorated by their own state field in blockWidgets.ts; this file only
  * handles inline syntax, frontmatter, and focus tracking.
  */
 
-// Inline syntax hidden off the active line.
+// Syntax hidden until revealed: a heading's or quote's marker off the active
+// line, every other mark while the selection does not touch its span.
 const HIDDEN_INLINE_MARKS = new Set([
   'HeaderMark',
   'EmphasisMark',
@@ -47,9 +50,76 @@ const HIDDEN_INLINE_MARKS = new Set([
   'QuoteMark',
 ]);
 
-// Nodes whose whole range disappears off the active line (the URL half of a
-// link, an escape backslash).
+// Nodes whose whole range disappears while their link is not touched (the
+// URL half of a link and its title).
 const HIDDEN_INLINE_NODES = new Set(['URL', 'LinkTitle']);
+
+/**
+ * The inline constructs whose syntax hides. Each one reveals its own marks
+ * only while a selection touches it, so the rest of the line keeps its width
+ * and does not reflow (Obsidian's live preview does the same). A hidden mark
+ * belongs to its parent node; an escape is its own span.
+ */
+const INLINE_SPANS = new Set([
+  'StrongEmphasis',
+  'Emphasis',
+  'Strikethrough',
+  'InlineCode',
+  'Link',
+  'Image',
+  'Autolink',
+  'Escape',
+]);
+
+/**
+ * Whether a selection range touches the span `from`..`to`: a caret inside it
+ * or on either edge (so Backspace right after a closing `**` sees the marks
+ * it deletes), or a non-empty range that overlaps it.
+ */
+function touchesSpan(state: EditorState, from: number, to: number): boolean {
+  return state.selection.ranges.some((r) =>
+    r.empty ? r.from >= from && r.from <= to : r.from < to && r.to > from,
+  );
+}
+
+/**
+ * The inline spans that start or end on `line`, or cover it, whose marks hide
+ * while untouched. Spans inside a table or a code or HTML block are drawn
+ * verbatim and left out.
+ */
+export function inlineSpansOn(state: EditorState, line: Line): Array<{ from: number; to: number }> {
+  const spans: Array<{ from: number; to: number }> = [];
+  const tree = ensureSyntaxTree(state, line.to, 50) ?? syntaxTree(state);
+  tree.iterate({
+    from: line.from,
+    to: line.to,
+    enter: (n) => {
+      if (!INLINE_SPANS.has(n.name)) return;
+      if (hasAncestor(n.node, VERBATIM_PARENTS)) return false;
+      spans.push({ from: n.from, to: n.to });
+    },
+  });
+  return spans;
+}
+
+/**
+ * The first caret position on `line` that touches no inline span, so a caret
+ * put there reveals no inline syntax and the line keeps its width; null when
+ * every position up to the line's end touches one (a line that is one bold
+ * phrase). The line's end itself does not count: on a hard-wrapped line it
+ * sits inside the hidden join to the next line.
+ */
+export function caretOffSpans(state: EditorState, line: Line): number | null {
+  const spans = inlineSpansOn(state, line);
+  let pos = line.from;
+  for (;;) {
+    const hit = spans.find((s) => s.from <= pos && pos <= s.to);
+    if (!hit) break;
+    if (hit.to >= line.to) return null;
+    pos = line.from + findClusterBreak(line.text, hit.to - line.from);
+  }
+  return pos < line.to ? pos : null;
+}
 
 // A revealed table shows its source verbatim too: hiding a cell's inline
 // marks would throw its columns out of line.
@@ -312,7 +382,8 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
   const { state } = view;
   // Syntax is revealed at the cursor only while the editor is focused; an
   // unfocused document reads as pure prose.
-  const active = state.field(focusField) ? selectionLines(state) : new Set<number>();
+  const focused = state.field(focusField);
+  const active = focused ? selectionLines(state) : new Set<number>();
   const decos: Range<Decoration>[] = [];
   const atomic: Range<Decoration>[] = [];
   const blockMarks: BlockMark[] = [];
@@ -522,7 +593,15 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
         }
         // ---- Inline marks ----
         if (hasAncestor(node, VERBATIM_PARENTS)) return true;
+        // Block markers (list, heading, quote, task) reveal with their line:
+        // they sit in the margin, so the line keeps its place either way.
         const hidden = !onActiveLine(n.from);
+        // Inline syntax reveals per span, only for the span the selection
+        // touches, so a click elsewhere on the line moves nothing.
+        const spanHidden = () => {
+          const span = name === 'Escape' ? node : node.parent;
+          return !(focused && span && touchesSpan(state, span.from, span.to));
+        };
 
         if (name === 'StrongEmphasis')
           decos.push(Decoration.mark({ class: 'cm-md-strong' }).range(n.from, n.to));
@@ -583,7 +662,10 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
           const cls = `cm-md-mark-margin cm-md-mark-${kind} cm-md-mark-n${n.to - n.from}`;
           decos.push(Decoration.mark({ class: cls }).range(n.from, n.to));
           addBlockMark({ from: n.from, to: n.to, end: hideMarkerSpace(n.to), kind });
-        } else if (hidden && HIDDEN_INLINE_MARKS.has(name)) {
+        } else if (
+          HIDDEN_INLINE_MARKS.has(name) &&
+          (name === 'HeaderMark' || name === 'QuoteMark' ? hidden : spanHidden())
+        ) {
           if (n.from === n.to) return;
           let end = n.to;
           // Swallow the single space after `#`, `>` so headings/quotes align.
@@ -593,12 +675,12 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
           )
             end += 1;
           decos.push(Decoration.replace({}).range(n.from, end));
-        } else if (hidden && HIDDEN_INLINE_NODES.has(name)) {
+        } else if (HIDDEN_INLINE_NODES.has(name) && spanHidden()) {
           // Only the URL half of a `[text](url)` link hides; a bare URL on its
           // own (an autolink) is the whole line's content.
           if (n.from < n.to && (name !== 'URL' || node.parent?.name === 'Link'))
             decos.push(Decoration.replace({}).range(n.from, n.to));
-        } else if (hidden && name === 'Escape') {
+        } else if (name === 'Escape' && spanHidden()) {
           decos.push(Decoration.replace({}).range(n.from, n.from + 1));
         }
         return true;
@@ -1100,8 +1182,10 @@ const richPlugin = ViewPlugin.fromClass(
     }
     update(u: ViewUpdate) {
       // The set covers the whole document, so a rebuild is only needed when
-      // its inputs change: the text, the parse, the context, or the lines
-      // whose syntax is revealed. A scroll on its own is none of those.
+      // its inputs change: the text, the parse, the context, or the
+      // selection (which lines and inline spans are revealed; any caret move
+      // counts, so moving between spans on one line updates). A scroll on its
+      // own is none of those.
       const key = richKey(u.state);
       if (
         u.docChanged ||
