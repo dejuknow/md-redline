@@ -132,6 +132,8 @@ body {
   --mdr-space-h3-bottom: 0.675rem; /* 0.6em at text-lg */
   --mdr-space-h4-top: calc(1.5 * var(--mdr-prose)); /* 1.5em */
   --mdr-space-h4-bottom: calc(0.5 * var(--mdr-prose)); /* 0.5em */
+  --mdr-space-comment: calc(0.35 * var(--mdr-prose)); /* .doc-html-comment--block 0.4em at 0.875em */
+  --mdr-space-comment-pre: calc(1.5 * var(--mdr-prose)); /* --pre 1.7143em at 0.875em */
 }
 
 /* ========== Light Theme (default) ========== */
@@ -1881,6 +1883,38 @@ body {
 .mdr-live-editor .cm-md-h6 { font-weight: 600; padding-top: 0.25em; line-height: 1.625em; letter-spacing: -0.025em; }
 /* The rendered h4 has the typography plugin's 1.5 line height. */
 .mdr-live-editor .cm-md-h4 { line-height: 1.5em; }
+/* Ordinary HTML comments set as the rendered view's .doc-html-comment, so
+   they keep their font, size and height on the switch. The caret's line too:
+   a change of font there would change its width. A top-level comment styles
+   its lines (richMarkdown.ts spaces them from --mdr-space-comment*); one
+   beside other text, or inside a quote or list item, styles only its run and
+   keeps the italic and weight around it. */
+.mdr-live-editor .cm-line.cm-md-html-comment,
+.mdr-live-editor .cm-md-html-comment-text {
+  color: var(--theme-text-secondary);
+  font-family: var(--font-mono);
+  font-variant-ligatures: none;
+  font-size: 0.875em;
+}
+.mdr-live-editor .cm-line.cm-md-html-comment { font-weight: 400; line-height: 1.75; }
+.mdr-live-editor .cm-line.cm-md-html-comment-pre { line-height: 1.7143; }
+/* A quote line's line height is a length, which a smaller run would inherit
+   whole and push the line down; the rendered span takes the ratio. */
+.mdr-live-editor .cm-md-quote .cm-md-html-comment-text { line-height: 1.625; }
+/* A comment alone on a quote line is the rendered block span: its own 1.75 at
+   0.875em. The line keeps the quote's font size, which its padding is in. */
+.mdr-live-editor .cm-line.cm-md-quote-comment { line-height: calc(1.53125 * var(--mdr-prose)); }
+.mdr-live-editor .cm-md-quote.cm-md-quote-comment .cm-md-html-comment-text {
+  line-height: calc(1.53125 * var(--mdr-prose));
+  vertical-align: top;
+}
+/* The highlighter's grey italic (cm-tok-comment) is for code; give way to
+   the comment's own look, whichever of the two spans is outside. */
+.mdr-live-editor :is(.cm-md-html-comment, .cm-md-html-comment-text) .cm-tok-comment,
+.mdr-live-editor .cm-tok-comment:is(.cm-md-html-comment-text, :has(.cm-md-html-comment-text)) {
+  color: inherit;
+  font-style: inherit;
+}
 /* Revealed syntax on the active line is drawn quiet. */
 .mdr-live-editor .cm-activeLine { background: transparent; }
 .mdr-live-editor .cm-md-strong { font-weight: var(--theme-prose-bold-weight, 600); color: var(--tw-prose-bold); }
@@ -1889,6 +1923,7 @@ body {
 .mdr-live-editor .cm-md-inline-code {
   font-family: var(--font-mono);
   font-weight: 400;
+  font-variant-ligatures: none;
   font-size: 0.875rem;
   background: var(--theme-bg-inset);
   border-radius: 0.25rem;
@@ -1909,6 +1944,12 @@ body {
    either side covers 1.25em, so the quote's first and last lines add the rest. */
 .mdr-live-editor .cm-md-quote-first { padding-top: 0.35em; }
 .mdr-live-editor .cm-md-quote-last { padding-bottom: 0.35em; }
+/* A `>` line between two quoted paragraphs is their margin, not a line of
+   text (the height too, as for a blank line, see .cm-md-blank). */
+.mdr-live-editor .cm-line.cm-md-quote-gap {
+  line-height: var(--mdr-space-text);
+  height: var(--mdr-space-text);
+}
 .mdr-live-editor .cm-md-quote::before {
   content: '';
   position: absolute;
@@ -2049,7 +2090,12 @@ body {
 }
 /* The code element inside the rendered pre is text-sm; the line above keeps
    the pre's 0.875em strut so the line boxes still match. */
-.mdr-live-editor .cm-md-code-text { font-size: 0.875rem; line-height: 1.25rem; }
+.mdr-live-editor .cm-md-code-text {
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  /* The reading view turns ligatures off for every code element. */
+  font-variant-ligatures: none;
+}
 .mdr-live-editor .cm-md-fence { color: var(--theme-text-muted); }
 .mdr-live-editor .cm-md-fence-open { border-radius: 0.375rem 0.375rem 0 0; }
 .mdr-live-editor .cm-md-fence-close { border-radius: 0 0 0.375rem 0.375rem; }

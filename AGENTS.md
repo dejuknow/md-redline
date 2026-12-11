@@ -4861,7 +4861,30 @@ Architecture, all under `src/editor/`:
   underline is stepped over like a hidden comment marker and takes no room
   unless the caret is on it. Two or more blank
   lines in a row still each draw a paragraph gap, where the rendered view
-  collapses them (a zero-height line would hide the caret). "every pair of
+  collapses them (a zero-height line would hide the caret). An ordinary HTML
+  comment is set as the reading view sets it (mono, no ligatures; a
+  standalone top-level one is not italic, while one beside text or in a quote
+  inherits the italic and weight around it, in both views): one that is a
+  whole top-level block classes its lines
+  `cm-md-html-comment` (plus `-pre` when its body spans lines; kind
+  `comment`, spaced from `--mdr-space-comment*`), one beside other text or
+  inside a quote or list item only marks its run
+  (`cm-md-html-comment-text`). A `>` line between two quoted paragraphs is
+  their margin, not a text line (`cm-md-quote-gap`), except while a key has
+  just opened it to type into, and only beside a paragraph or a comment the
+  reader sees (not one that is only a review marker). Comment styling stops
+  at a table's revealed source. A quote's curly glyphs are the one rule
+  above (`markEnds`: direct paragraph children, so never a comment, a fence
+  or a tight list's item, and none when the quote holds no paragraph). The
+  `>` lines of a list in a quote are `quoteGaps`'s, never `cm-md-quote-gap`,
+  which only lies between the quote's own paragraphs. The line a key just opened in a quote counts as the paragraph it becomes when
+  gaps are computed, so the first character moves nothing. A comment's mono
+  style covers `<!--` through `-->` only, not text after it on the line. Known limits: a comment whose `<!--` shares its line with a
+  multi-line body still shows the delimiters there, where the rendered view
+  gives them lines of their own, and a line of several comments
+  (`<!-- a --><!-- b -->`) is one line here where the rendered view stacks
+  them as block comments; both need a widget to match, so the line keeps the
+  comment font on one line. "every pair of
   blocks is spaced as in the reading view" walks every ordered pair of
   block kinds, plus the no-blank-line cases, loose lists and headings as
   list items, at all three prose sizes in
