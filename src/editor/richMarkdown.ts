@@ -151,8 +151,9 @@ class IndentWidget extends WidgetType {
     const s = document.createElement('span');
     s.className = 'cm-md-indent';
     // Each rendered level is the nested list's 1.625em padding plus the
-    // item's own 0.375em.
-    s.style.width = `${this.depth * 2}em`;
+    // item's own 0.375em, in the list's ems even when the item's text is a
+    // heading.
+    s.style.width = `calc(${this.depth * 2} * var(--mdr-prose))`;
     return s;
   }
   eq(other: IndentWidget) {
@@ -683,7 +684,10 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
 
   for (const [pos, classes] of lineDecos) {
     if (inReplaced(pos)) continue;
-    if (classes.includes('cm-md-li') && classes.includes('cm-md-li-loose'))
+    if (
+      classes.includes('cm-md-li') &&
+      (classes.includes('cm-md-li-loose') || classes.some((c) => /^cm-md-h[1-4]$/.test(c)))
+    )
       decos.push(Decoration.widget({ widget: new LooseItemStrut(), side: -1 }).range(pos));
     const style = lineStyles.get(pos);
     decos.push(
@@ -721,40 +725,57 @@ function itemParagraph(k: { ulRoot?: boolean }): string {
   return k.ulRoot ? NEST_GAP : S('text');
 }
 
-/** The larger of a few lengths, each either a paragraph's or 0.75em. */
+/** An item's own margin, which every gap between items collapses with. */
+const ITEM_GAP = `calc(0.5 * ${P})`;
+
+/** The larger of a few lengths, as their margins collapse: one of the three
+ *  list lengths where it can be, else the CSS max of them all. */
 function widest(gaps: string[]): string {
-  return gaps.includes(S('text')) ? S('text') : NEST_GAP;
+  const ranked = [ITEM_GAP, NEST_GAP, S('text')];
+  const all = [...new Set(gaps)];
+  if (all.every((g) => ranked.includes(g)))
+    return ranked[Math.max(...all.map((g) => ranked.indexOf(g)))];
+  return `max(${all.join(', ')})`;
+}
+
+/**
+ * What one item line brings to the gap on its `side`: a heading's margin
+ * when the item's text is a heading, a paragraph's when its list is loose
+ * (`inner` for one beside a nested list rather than at the item's edge),
+ * else the item's own 0.5em.
+ */
+function itemEdge(k: LineKind, side: 'top' | 'bottom', inner: boolean): string {
+  if (k.t !== 'li') return ITEM_GAP;
+  if (k.h) {
+    const m = blockMargins({ t: 'h', level: k.h });
+    return m ? m[side] : ITEM_GAP;
+  }
+  if (!k.loose) return ITEM_GAP;
+  return k.depth === 0 && !inner ? S('text') : itemParagraph(k);
 }
 
 /**
  * The gap between two list item lines, `prev` above `next`, as the reading
  * view draws it, when it differs from what the item classes give a tight
- * list (0.5em between items, 0.75em into or out of a nested list). In a
- * loose list every item's text is a paragraph, whose margins collapse with
- * the item's 0.5em and a nested list's 0.75em. Null leaves the classes, or
- * for a blank line its default, to it.
+ * list of plain items (0.5em between items, 0.75em into or out of a nested
+ * list): next to a loose list's item, whose text is a paragraph, or an item
+ * whose text is a heading. The margins collapse: the items' 0.5em, a nested
+ * list's 0.75em, and the paragraphs' or headings' own. Null leaves the
+ * classes, or for a blank line its default, to it.
  */
 function listGap(prev: LineKind, next: LineKind): string | null {
   if (prev.t !== 'li' || next.t !== 'li') return null;
-  const edge = next.depth === 0 ? S('text') : itemParagraph(next);
-  // Into a nested list: its margin, and either side's paragraph's.
-  if (next.depth > prev.depth) {
-    const gaps = [NEST_GAP];
-    if (prev.loose) gaps.push(itemParagraph(prev));
-    if (next.loose) gaps.push(itemParagraph(next));
-    return widest(gaps);
-  }
-  // Back out of one: its margin, the paragraph that closed it, and the next
+  if (!prev.loose && !next.loose && !prev.h && !next.h) return null;
+  // Into a nested list: its margin, and the paragraph or heading above it.
+  if (next.depth > prev.depth)
+    return widest([NEST_GAP, itemEdge(prev, 'bottom', true), itemEdge(next, 'top', true)]);
+  // Back out of one: its margin, the block that closed it, and the next
   // item's.
-  if (next.depth < prev.depth) {
-    if (!prev.loose && !next.loose) return null;
-    const gaps = [NEST_GAP];
-    if (prev.loose) gaps.push(itemParagraph(prev));
-    if (next.loose) gaps.push(edge);
-    return widest(gaps);
-  }
+  if (next.depth < prev.depth)
+    return widest([NEST_GAP, itemEdge(prev, 'bottom', false), itemEdge(next, 'top', false)]);
   // The next item of the same list.
-  return next.loose && prev.list === next.list ? edge : null;
+  if (prev.list !== next.list) return null;
+  return widest([ITEM_GAP, itemEdge(prev, 'bottom', false), itemEdge(next, 'top', false)]);
 }
 
 /**
@@ -1282,10 +1303,14 @@ function addContextClasses(
         if (quoteTop) addLineClass(line.from, 'cm-md-quote-first');
         // Next to a loose list's item: the gap above as one length (a blank
         // line above draws it instead). Tight lists keep their classes.
-        if (k.loose || (prev.t === 'li' && prev.loose) || quoteTop) {
+        if (k.loose || k.h || (prev.t === 'li' && (prev.loose || prev.h)) || quoteTop) {
           const gap =
             listGap(prev, k) ??
-            (afterText ? S('text') : prev.t === 'li' ? `calc(0.5 * ${P})` : '0px');
+            (afterText
+              ? widest([S('text'), itemEdge(k, 'top', false)])
+              : prev.t === 'li'
+                ? ITEM_GAP
+                : '0px');
           addLineStyle(line.from, `padding-top: ${quoteTop ? `calc(${gap} + 0.35 * ${P})` : gap}`);
         }
       }

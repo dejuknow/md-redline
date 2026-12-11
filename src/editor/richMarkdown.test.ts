@@ -277,4 +277,24 @@ describe('loose lists', () => {
     expect(lineOf(v, 'b').style).toContain('padding-top: var(--mdr-space-text)');
     v.destroy();
   });
+  it("gives a heading item's gaps the heading's margins beside loose items", () => {
+    const v = make('- one\n\n- two\n- ## Head\n- after\n\nP\n\n- a\n\n  - ## Sub\n  - more');
+    // The heading's own top and bottom margins collapse with the items' and
+    // the paragraphs'.
+    expect(lineOf(v, 'Head').style).toContain(
+      'padding-top: max(calc(0.5 * var(--mdr-prose)), var(--mdr-space-text), var(--mdr-space-h2-top))',
+    );
+    expect(lineOf(v, 'after').style).toContain(
+      'padding-top: max(calc(0.5 * var(--mdr-prose)), var(--mdr-space-h2-bottom), var(--mdr-space-text))',
+    );
+    // Into a nested heading item after a blank line: the heading's top
+    // margin and the nested list's 0.75em.
+    const blank = [...v.contentDOM.querySelectorAll<HTMLElement>('.cm-md-blank')].at(-1)!;
+    expect(blank.getAttribute('style')).toContain(
+      '--mdr-gap: max(calc(0.75 * var(--mdr-prose)), var(--mdr-space-h2-top))',
+    );
+    // The heading item's marker strut grows its line as the rendered one.
+    expect(v.contentDOM.querySelectorAll('.cm-md-loose-strut')).toHaveLength(6);
+    v.destroy();
+  });
 });

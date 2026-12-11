@@ -2330,11 +2330,35 @@ function blockPairsDoc(): string {
     '> - Quoted k950 tight list',
     '> - Quoted k951 second',
     '',
-    'Para k952 at the end.',
+    'Para k952 between lists.',
     '',
-    // Not here: a heading as a list item's text. Its spacing is modelled,
-    // but at large prose the rendered item's marker line is taller than the
-    // heading's and pushes it down 2px, which the editor does not copy.
+    // A heading as an item's text, in a loose list and nested under a
+    // loose item, and in a tight list.
+    '- Loose k953 item',
+    '',
+    '- Loose k954 item',
+    '- ## Head k955 item',
+    '- After k956 the heading',
+    '',
+    'Para k957 between lists.',
+    '',
+    '- Loose k958 outer',
+    '',
+    '  - ## Sub k959 heading',
+    '  - Sub k960 after it',
+    '',
+    'Para k961 between lists.',
+    '',
+    '- Tight k962 item',
+    '- ### Head k963 tight',
+    '- Tight k964 after',
+    '',
+    'Para k965 straight before a heading item.',
+    '- ## Head k966 after text',
+    '- Tight k967 after',
+    '',
+    'Para k968 at the end.',
+    '',
   );
   return out.join('\n');
 }
@@ -2349,7 +2373,7 @@ for (const proseSize of ['small', 'default', 'large'] as const) {
     // and blocks with no blank line between, checked in one document.
     writeFileSync(FIXTURE, blockPairsDoc());
     await resetTestAppState(page, { enableEditMode: true, proseSize });
-    await page.setViewportSize({ width: 1440, height: 12000 });
+    await page.setViewportSize({ width: 1440, height: 13000 });
     await page.goto(`/?file=${FIXTURE}`);
     await expect(page.getByRole('heading', { name: 'Block pairs' })).toBeVisible();
     await expect(page.locator('.mermaid-block .mermaid-svg svg')).toHaveCount(11, {
@@ -2395,7 +2419,7 @@ for (const proseSize of ['small', 'default', 'large'] as const) {
       ...walk.flatMap((kind, i) =>
         kind === 'HR' ? [] : kind === 'UL' || kind === 'OL' ? [key(i), `${key(i)}b`] : [key(i)],
       ),
-      ...Array.from({ length: 53 }, (_, i) => key(900 + i)),
+      ...Array.from({ length: 69 }, (_, i) => key(900 + i)),
       ...walk.filter((kind) => kind === 'HR').map((_, i) => `rule${i}`),
     ];
     expect(Object.keys(reading).sort()).toEqual([...expected].sort());

@@ -4764,7 +4764,13 @@ Architecture, all under `src/editor/`:
   whether or not its source shows, but only the drawn widget's line
   (`cm-md-hr-drawn`) carries the rule's padding. A heading as a list item's
   text is kind `li` with the heading's level, so its margins collapse with
-  the list's and it never takes `cm-md-h-flush`. A loose list (a blank line
+  the list's and it never takes `cm-md-h-flush`; next to it the gap above
+  an item is set inline as the collapsed margins (`listGap`: the items'
+  0.5em, a nested list's 0.75em, the heading's own top or bottom margin),
+  and its line starts with the marker strut below, holding the heading's
+  size and line height, since the rendered marker grows the heading's line.
+  Nested items are indented in prose ems (`IndentWidget`), a heading's
+  too. A loose list (a blank line
   between two of its items, or between two blocks in one item; `listSpacing`
   reads it from the syntax tree, counting the lists a standalone comment
   marker splits as one, since the reading view strips the marker) sets every
@@ -4783,11 +4789,11 @@ Architecture, all under `src/editor/`:
   lines in a row still each draw a paragraph gap, where the rendered view
   collapses them (a zero-height line would hide the caret). "every pair of
   blocks is spaced as in the reading view" walks every ordered pair of
-  block kinds, plus the no-blank-line cases and loose lists, at all three prose sizes in
+  block kinds, plus the no-blank-line cases, loose lists and headings as
+  list items, at all three prose sizes in
   both engines, checking every block's first and second line (a list's
   second item too) for top and left, and every rule's position. Known
-  limits it leaves out: at large prose the rendered marker of a list item
-  whose text is a heading pushes the heading 2px down, and WebKit snaps a
+  limit it allows for: WebKit snaps a
   rendered list item's box before placing its text (list text up to 0.75px
   left at small prose, so left is checked to 1px). The spacing itself is derived from the rendered view's: headings and tables carry rem margins there and
   paragraphs, lists, quotes and code em margins, so an editor rule that
