@@ -61,7 +61,7 @@ const HIDDEN_INLINE_NODES = new Set(['URL', 'LinkTitle']);
  * and does not reflow (Obsidian's live preview does the same). A hidden mark
  * belongs to its parent node; an escape is its own span.
  */
-const INLINE_SPANS = new Set([
+export const INLINE_SPANS = new Set([
   'StrongEmphasis',
   'Emphasis',
   'Strikethrough',
@@ -69,8 +69,29 @@ const INLINE_SPANS = new Set([
   'Link',
   'Image',
   'Autolink',
+  // A reference definition, `[ref]: https://x "Title"`: its colon and title.
+  'LinkReference',
   'Escape',
 ]);
+
+/** The inline marks that hide per span (heading and quote marks reveal with
+ *  their line instead). */
+const SPAN_MARKS = new Set(['EmphasisMark', 'CodeMark', 'StrikethroughMark', 'LinkMark']);
+
+/**
+ * The span whose reveal shows `node`, for a node the decorations hide per
+ * span (a mark, a link's URL or title, an escape), else null. Every span
+ * this returns must be in INLINE_SPANS, or the caret rules that read that
+ * set (touchedSpans, caretOffSpans) would miss it; a test checks.
+ */
+export function inlineMarkSpan(node: SyntaxNode): SyntaxNode | null {
+  if (node.name === 'Escape') return node;
+  // Only the URL half of a `[text](url)` link hides; a bare URL on its own
+  // (an autolink) is the whole line's content.
+  if (node.name === 'URL') return node.parent?.name === 'Link' ? node.parent : null;
+  if (SPAN_MARKS.has(node.name) || node.name === 'LinkTitle') return node.parent;
+  return null;
+}
 
 type Span = { from: number; to: number };
 
@@ -728,7 +749,7 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
         // touches (or one held revealed, see revealField), so a click
         // elsewhere on the line moves nothing.
         const spanHidden = () => {
-          const span = name === 'Escape' ? node : node.parent;
+          const span = inlineMarkSpan(node);
           return !(span && revealed.some((s) => s.from === span.from && s.to === span.to));
         };
 
@@ -804,11 +825,8 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
           )
             end += 1;
           decos.push(Decoration.replace({}).range(n.from, end));
-        } else if (HIDDEN_INLINE_NODES.has(name) && spanHidden()) {
-          // Only the URL half of a `[text](url)` link hides; a bare URL on its
-          // own (an autolink) is the whole line's content.
-          if (n.from < n.to && (name !== 'URL' || node.parent?.name === 'Link'))
-            decos.push(Decoration.replace({}).range(n.from, n.to));
+        } else if (HIDDEN_INLINE_NODES.has(name) && inlineMarkSpan(node) && spanHidden()) {
+          if (n.from < n.to) decos.push(Decoration.replace({}).range(n.from, n.to));
         } else if (name === 'Escape' && spanHidden()) {
           decos.push(Decoration.replace({}).range(n.from, n.from + 1));
         }

@@ -10,7 +10,10 @@ import {
   frontmatterLines,
   caretOffSpans,
   setRevealFreeze,
+  INLINE_SPANS,
+  inlineMarkSpan,
 } from './richMarkdown';
+import { ensureSyntaxTree } from '@codemirror/language';
 import { blockWidgets } from './blockWidgets';
 import { commentLayer } from './comments';
 
@@ -328,6 +331,48 @@ describe('a revealed span holds still while it is typed beside or dragged over',
     v.dispatch({ effects: setFocus.of(true), selection: { anchor: 2 } });
     v.dispatch({ selection: { anchor: 2, head: doc.indexOf('a link') + 1 }, userEvent: 'select' });
     expect(shown(v)).toContain('https://example.test');
+    v.destroy();
+  });
+});
+
+describe('the spans the caret rules know', () => {
+  const RICH = [
+    '*em* **strong** ~~gone~~ `code` [inline](https://a.test "T") [full][ref] [collapsed][]',
+    '![img](https://i.test "I") <https://auto.test> https://bare.test \\* x^sup^ ~sub~',
+    '[**bold** in a link](https://n.test) and *emphasis with `code` inside*',
+    '',
+    '[ref]: https://r.test "Ref title"',
+    '[collapsed]: <https://c.test>',
+  ].join('\n');
+
+  it('include every span a hidden mark belongs to', () => {
+    const state = EditorState.create({
+      doc: RICH,
+      extensions: [markdown({ base: markdownLanguage })],
+    });
+    const tree = ensureSyntaxTree(state, RICH.length, 5000)!;
+    const missing = new Set<string>();
+    let marks = 0;
+    tree.iterate({
+      enter: (n) => {
+        const span = inlineMarkSpan(n.node);
+        if (!span) return;
+        marks++;
+        if (!INLINE_SPANS.has(span.name)) missing.add(`${n.name} in ${span.name}`);
+      },
+    });
+    expect(marks).toBeGreaterThan(20);
+    expect([...missing]).toEqual([]);
+  });
+  it("a reference definition's syntax reveals while the caret is on it", () => {
+    const doc = 'Text [ref] here.\n\n[ref]: https://r.test "Ref title"';
+    const v = make(doc);
+    v.dispatch({ effects: setFocus.of(true), selection: { anchor: 1 } });
+    expect(v.contentDOM.textContent).not.toContain('Ref title');
+    v.dispatch({ selection: { anchor: doc.indexOf('https') + 2 } });
+    expect(v.contentDOM.textContent).toContain('"Ref title"');
+    const line = v.state.doc.line(3);
+    expect(caretOffSpans(v.state, line)).toBeNull();
     v.destroy();
   });
 });
