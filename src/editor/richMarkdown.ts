@@ -170,12 +170,18 @@ class IndentWidget extends WidgetType {
  * half-leading, WebKit sets the marker in the paragraph's first line box and
  * grows it at the top and the bottom. Each engine lays this copy out the way
  * it lays out its own reading view, so the line grows by the same amounts,
- * rounded by the same font metrics.
+ * rounded by the same font metrics. For an item that opens with a fence
+ * (`code`), the copy's text is a code line, where the rendered marker sits.
  */
 class LooseItemStrut extends WidgetType {
+  readonly code: boolean;
+  constructor(code = false) {
+    super();
+    this.code = code;
+  }
   toDOM() {
     const strut = document.createElement('span');
-    strut.className = 'cm-md-loose-strut';
+    strut.className = this.code ? 'cm-md-loose-strut cm-md-loose-strut-code' : 'cm-md-loose-strut';
     strut.setAttribute('aria-hidden', 'true');
     const item = strut.appendChild(document.createElement('span'));
     item.className = 'cm-md-loose-strut-item';
@@ -184,8 +190,8 @@ class LooseItemStrut extends WidgetType {
     text.textContent = '\u200b';
     return strut;
   }
-  eq() {
-    return true;
+  eq(other: LooseItemStrut) {
+    return other.code === this.code;
   }
 }
 
@@ -692,6 +698,11 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
       (classes.includes('cm-md-li-loose') || classes.some((c) => /^cm-md-h[1-4]$/.test(c)))
     )
       decos.push(Decoration.widget({ widget: new LooseItemStrut(), side: -1 }).range(pos));
+    else if (
+      classes.includes('cm-md-code') &&
+      (quoteLists ??= listSpacing(state)).fenceFirst.has(state.doc.lineAt(pos).number)
+    )
+      decos.push(Decoration.widget({ widget: new LooseItemStrut(true), side: -1 }).range(pos));
     const style = lineStyles.get(pos);
     decos.push(
       (style
@@ -1004,9 +1015,12 @@ const LIST_WALK = new Set(['Document', 'Blockquote', 'BulletList', 'OrderedList'
 
 export interface ListSpacing {
   /** Each list item's first line: its list (the start of the list's first
-   *  item), whether that list is loose, and whether it sits in a top-level
-   *  bullet list (see itemParagraph). */
-  items: Map<number, { list: number; loose: boolean; ulRoot: boolean }>;
+   *  item), whether that list is loose, whether the item's text on that line
+   *  is a paragraph (its first block is one, starting there), and whether it
+   *  sits in a top-level bullet list (see itemParagraph). Where two items
+   *  start on one line (`- - a`), the outer one, whose indent the line
+   *  takes. */
+  items: Map<number, { list: number; loose: boolean; para: boolean; ulRoot: boolean }>;
   /** The lines of a loose list's item text, set as paragraphs: each item's
    *  first line and the lines of the paragraphs directly in it, and a line
    *  Shift+Enter just opened below one of them. */
@@ -1016,6 +1030,9 @@ export interface ListSpacing {
   /** A quote's empty lines (`>` and nothing else) between two items of a list
    *  in it, or two blocks of one item: the quote's blank lines. */
   quoteGaps: Set<number>;
+  /** The first code line of a fence that opens a list item on the item's
+   *  line: the rendered item's marker sits on it. */
+  fenceFirst: Set<number>;
 }
 
 /**
@@ -1054,6 +1071,7 @@ function computeListSpacing(
   const looseText = new Set<number>();
   const paraStarts = new Set<number>();
   const quoteGaps = new Set<number>();
+  const fenceFirst = new Set<number>();
   // The empty line a key just opened is drawn as the line it becomes, so it
   // does not loosen the list it sits in.
   const open = opened?.line.number ?? 0;
@@ -1101,7 +1119,13 @@ function computeListSpacing(
   // Whether each list (by its start) is, or is nested in, a bullet list at
   // the top of the document: the one the plugin's `> ul > li p` reaches.
   const ulRootOf = new Map<number, boolean>();
-  const pending: { line: number; group: Group; ulRoot: boolean; text: number[] }[] = [];
+  const pending: {
+    line: number;
+    group: Group;
+    ulRoot: boolean;
+    para: boolean;
+    text: number[];
+  }[] = [];
   tree.iterate({
     enter: (n) => {
       if (!LIST_WALK.has(n.name)) return false;
@@ -1132,10 +1156,21 @@ function computeListSpacing(
         if (prevItem && blankBetween(contentEnd(prevItem), item.from)) group.loose = true;
         prevItem = item;
         const first = doc.lineAt(item.from).number;
-        const text = [first];
+        // The item's first line is a paragraph only when its first block is
+        // one, starting there: an empty item, or one that opens with a fence,
+        // a quote or a table, has none in the reading view.
+        let para = false;
+        const text: number[] = [];
         let prevBlock: SyntaxNode | null = null;
         for (let c = item.firstChild; c; c = c.nextSibling) {
           if (notBlock(c)) continue;
+          if (!prevBlock && (c.name === 'Paragraph' || c.name === 'Task')) {
+            para = doc.lineAt(c.from).number === first;
+            if (para) text.push(first);
+          }
+          const code = !prevBlock && c.name === 'FencedCode' && c.getChild('CodeText');
+          if (code && doc.lineAt(c.from).number === first)
+            fenceFirst.add(doc.lineAt(code.from).number);
           if (prevBlock && blankBetween(contentEnd(prevBlock), c.from)) group.loose = true;
           if (c.name === 'Paragraph' || c.name === 'Task') {
             const from = doc.lineAt(c.from).number;
@@ -1145,19 +1180,21 @@ function computeListSpacing(
           }
           prevBlock = c;
         }
-        pending.push({ line: first, group, ulRoot, text });
+        pending.push({ line: first, group, ulRoot, para, text });
       }
       return true;
     },
   });
-  for (const { line, group, ulRoot, text } of pending) {
-    items.set(line, { list: group.id, loose: group.loose, ulRoot });
+  // Outer lists are walked first, so the first item set on a line is the
+  // outermost.
+  for (const { line, group, ulRoot, para, text } of pending) {
+    if (!items.has(line)) items.set(line, { list: group.id, loose: group.loose, para, ulRoot });
     if (group.loose) for (const ln of text) looseText.add(ln);
   }
   // A line Shift+Enter opened in a loose item's text is already a line of
   // that paragraph, so typing into it moves nothing.
   if (opened?.afterBreak && looseText.has(open - 1)) looseText.add(open);
-  return { items, looseText, paraStarts, quoteGaps };
+  return { items, looseText, paraStarts, quoteGaps, fenceFirst };
 }
 
 function addContextClasses(
@@ -1213,8 +1250,9 @@ function addContextClasses(
         depth: indent ? Number(indent[1]) : 0,
         h: heading ? Number(heading[1]) : undefined,
         list: item?.list,
-        // A heading as an item's text is no paragraph, loose list or not.
-        loose: !!item?.loose && !heading,
+        // An item's text is a paragraph only in a loose list, and only when
+        // the item opens with one (a heading, a fence or nothing is none).
+        loose: !!item?.loose && !!item?.para && !heading,
         ulRoot: item?.ulRoot,
         quote: classes.includes('cm-md-quote'),
       };

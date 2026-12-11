@@ -2394,6 +2394,21 @@ function blockPairsDoc(): string {
     '',
     'Para k975 between lists.',
     '',
+    // A loose list's items that open with a fence, or with nothing, have no
+    // paragraph on their first line. (Not tagged: the code in a list item,
+    // which the editor does not indent to the item's text.)
+    '- Loose k976 item',
+    '',
+    '- ```',
+    '  fence code first',
+    '  ```',
+    '',
+    '-',
+    '',
+    '- After k977 the empty item',
+    '',
+    'Para k978 between lists.',
+    '',
   );
   return out.join('\n');
 }
@@ -2454,7 +2469,7 @@ for (const proseSize of ['small', 'default', 'large'] as const) {
       ...walk.flatMap((kind, i) =>
         kind === 'HR' ? [] : kind === 'UL' || kind === 'OL' ? [key(i), `${key(i)}b`] : [key(i)],
       ),
-      ...Array.from({ length: 76 }, (_, i) => key(900 + i)),
+      ...Array.from({ length: 79 }, (_, i) => key(900 + i)),
       ...walk.filter((kind) => kind === 'HR').map((_, i) => `rule${i}`),
     ];
     expect(Object.keys(reading).sort()).toEqual([...expected].sort());

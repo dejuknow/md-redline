@@ -2260,6 +2260,19 @@ body {
   line-height: 1.75;
 }
 .mdr-live-editor .cm-md-loose-strut-item { display: list-item; list-style: disc outside; }
+/* An item that opens with a fence: the marker, in the item's type, sits on
+   the code's first line. */
+.mdr-live-editor .cm-md-loose-strut-code { font-family: var(--font-sans); font-weight: 400; }
+[data-prose-font='serif'] .mdr-live-editor .cm-md-loose-strut-code { font-family: var(--font-serif); }
+.mdr-live-editor .cm-md-loose-strut-code .cm-md-loose-strut-item {
+  margin-top: calc(-0.75 * var(--mdr-prose));
+}
+.mdr-live-editor .cm-md-loose-strut-code .cm-md-loose-strut-text {
+  font-family: var(--font-mono);
+  font-size: calc(0.875 * var(--mdr-prose));
+  line-height: 1.7142857;
+  padding-top: calc(0.75 * var(--mdr-prose));
+}
 .mdr-live-editor .cm-md-loose-strut-text {
   display: block;
   font-size: var(--mdr-strut-size, var(--mdr-prose));

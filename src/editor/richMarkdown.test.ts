@@ -228,6 +228,31 @@ describe('loose lists', () => {
     expect(v.contentDOM.querySelectorAll('.cm-md-marker-line')).toHaveLength(1);
     v.destroy();
   });
+  it('sets an item that opens with no paragraph apart from its loose list', () => {
+    const out = spacing('- a\n\n- ```\n  code\n  ```\n\n-\n\n- b');
+    expect(out.items.get(1)).toMatchObject({ loose: true, para: true });
+    // A fence first, or nothing: the list is loose, the item's line no
+    // paragraph.
+    expect(out.items.get(3)).toMatchObject({ loose: true, para: false });
+    expect(out.items.get(7)).toMatchObject({ loose: true, para: false });
+    expect([...out.looseText].sort((x, y) => x - y)).toEqual([1, 9]);
+    const v = make('- a\n\n- ```\n  code\n  ```\n\n-\n\n- b');
+    expect(
+      v.contentDOM.querySelectorAll('.cm-md-loose-strut:not(.cm-md-loose-strut-code)'),
+    ).toHaveLength(2);
+    expect(v.contentDOM.querySelectorAll('.cm-md-li-loose')).toHaveLength(2);
+    // The fence's first code line carries the marker, as in the reading view.
+    const code = v.contentDOM.querySelector('.cm-md-loose-strut-code')!;
+    expect(code.closest('.cm-line')!.textContent).toContain('code');
+    expect(spacing('- a\n\n- ```\n  code\n  ```').fenceFirst).toEqual(new Set([4]));
+    v.destroy();
+  });
+  it('reads two items opening one line as the outer one', () => {
+    const out = spacing('- - a\n\n- b');
+    expect(out.items.get(1)).toEqual({ list: 0, loose: true, para: false, ulRoot: true });
+    expect(out.items.get(3)?.list).toBe(0);
+    expect(out.looseText.has(1)).toBe(false);
+  });
   it("a quote's empty line between two items loosens its list and draws the gap", () => {
     const out = spacing('> - a\n> - b\n>\n> - c');
     expect([...out.items.values()].map((i) => i.loose)).toEqual([true, true, true]);
