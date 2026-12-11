@@ -3983,12 +3983,13 @@ focuses the editor and puts the caret
 on the first line fully inside the viewport (skipping blank lines,
 marker-only lines, lines a block widget covers and lines holding inline
 HTML or an image, which draw at another height once their source shows;
-when nothing below qualifies, the nearest line above), unless a text field
-such as the search box already holds focus. The caret goes at the line's
-start, or, when the start touches an inline span (a line that opens with
-`**Bold**`), at the first position past the spans (`caretOffSpans` in
-richMarkdown.ts), so it reveals no inline syntax; a line that is all span
-is skipped. The page does not move.
+when nothing in the viewport qualifies, the nearest line above, never one
+below the viewport), unless a text field such as the search box already
+holds focus. The caret goes at the line's start, or, when the start
+touches an inline span (a line that opens with `**Bold**`), at the first
+position past the spans (`caretOffSpans` in richMarkdown.ts), so it
+reveals no inline syntax; a line that is all span is skipped. The page
+does not move.
 Coming back to a tab left in edit mode does not take focus (a keystroke
 meant for the page would land in the file); the reader clicks into the text.
 The button is one fixed width for both words, its pencil pinned to the left
@@ -4381,9 +4382,16 @@ span shows its marks only while a selection touches it (the caret inside it
 or on either edge, so Backspace after a closing `**` sees what it deletes,
 or a non-empty selection overlapping it), and a caret in bold inside a link
 reveals both. The rest of the line stays drawn, so a click in plain text
-moves nothing (`INLINE_SPANS` and `touchesSpan` in richMarkdown.ts). The
-marks are hidden, not atomic: a caret arrowing onto a span's edge reveals it
-and then walks through its marks a character at a time. Block markers
+moves nothing (`INLINE_SPANS`, `inlineMarkSpan` and `touchedSpans` in
+richMarkdown.ts). The marks are hidden, not atomic: a caret arrowing onto a
+span's edge reveals it and then walks through its marks a character at a
+time. Two things hold the reveal still (`revealField`): a span revealed
+before an edit (typing, deleting, an input method's composition) stays
+revealed until the selection moves some other way or the caret leaves the
+line, so typing after a closing `**` does not hide the marks and jump the
+word; and a mouse selection freezes the set from the press to the release
+(`revealFreeze`), then reveals what it touches, so source never appears
+under the pointer mid-drag. Shift+arrow selection reveals as it goes. Block markers
 reveal for the whole line holding the cursor, beside the line, not in it,
 so the line keeps its place while it is edited: the bullet gutter shows the source dash, a heading's hashes and a
 quote's chevron sit in the margin (`cm-md-mark-margin`). They are the
@@ -4416,7 +4424,8 @@ on the line's first row from the line's own geometry
 (text top plus half the line-height), not from a glyph's coordinates: the
 first character may be a hidden mark whose coordinates
 land above the row. Pressing it puts the caret on that line's content if
-it is not there already and calls `onBlockMenu` with the handle's rect;
+it is not there already (past any inline span the text opens with, so the
+menu does not open over revealed marks) and calls `onBlockMenu` with the handle's rect;
 `App.tsx` opens
 `BlockPickerMenu` there, which closes on a pick, Escape or a press
 elsewhere and returns focus to the editor.

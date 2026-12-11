@@ -2538,3 +2538,24 @@ test('a viewport of lines that are each one link keeps the entry caret off the p
   expect(await scroller.evaluate((el) => el.scrollTop)).toBe(scrollTop);
   expect(await editor(page).textContent()).not.toContain('https://example.test');
 });
+
+test('the line handle on an item that opens with bold leaves the bold hidden', async ({ page }) => {
+  writeFileSync(
+    FIXTURE,
+    ['# Product Specification', '', 'A plain paragraph.', '', '- **Bold** item text', ''].join(
+      '\n',
+    ),
+  );
+  await openFixture(page);
+  await pencil(page).click();
+  await expect(editor(page)).toBeVisible();
+  await editor(page).locator('.cm-line', { hasText: 'item text' }).hover();
+  const handle = page.locator('[data-live-editor] [data-line-handle]');
+  await expect(handle).toBeVisible();
+  await handle.click();
+  await expect(page.getByRole('menuitemradio', { name: /Heading 3/ })).toBeVisible();
+  // The caret moved to the item, past the bold, which stays hidden.
+  await expect.poll(() => caretLineText(page)).toContain('item text');
+  expect(await caretLineText(page)).not.toContain('**');
+  await page.keyboard.press('Escape');
+});

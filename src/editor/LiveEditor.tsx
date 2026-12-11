@@ -355,9 +355,9 @@ function installLineHandle(
       return;
     }
     // Centre on the line's first row, from the line's own geometry rather
-    // than a glyph's coordinates: off the active line the first character
-    // may be a hidden mark (a heading's hashes, an emphasis star), whose
-    // coordinates land above the row.
+    // than a glyph's coordinates: the first character may be a hidden mark
+    // (a heading's hashes, an emphasis star), whose coordinates land above
+    // the row.
     const hostTop = host.getBoundingClientRect().top;
     const at = view.domAtPos(line.from).node;
     const lineEl = (at instanceof Element ? at : at.parentElement)?.closest('.cm-line');
@@ -413,8 +413,11 @@ function installLineHandle(
     const line = view.state.doc.lineAt(Number(handle.dataset.line ?? 0));
     const caretLine = view.state.doc.lineAt(view.state.selection.main.head);
     if (caretLine.number !== line.number) {
-      const lead = BLOCK_LEAD.exec(line.text)?.[0].length ?? 0;
-      view.dispatch({ selection: { anchor: line.from + lead } });
+      // The text's start, or past an inline span it opens with: on
+      // `- **Bold** item` the lead is the bold's opening edge, which would
+      // reveal its marks under the open menu.
+      const lead = line.from + (BLOCK_LEAD.exec(line.text)?.[0].length ?? 0);
+      view.dispatch({ selection: { anchor: caretOffSpans(view.state, line, lead) ?? lead } });
     }
     view.focus();
     pinned = line.from;

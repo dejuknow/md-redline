@@ -251,15 +251,15 @@ export function inlineSpansOn(state: EditorState, line: Line): Array<{ from: num
 }
 
 /**
- * The first caret position on `line` that touches no inline span, so a caret
- * put there reveals no inline syntax and the line keeps its width; null when
- * every position up to the line's end touches one (a line that is one bold
- * phrase). The line's end itself does not count: on a hard-wrapped line it
- * sits inside the hidden join to the next line.
+ * The first caret position on `line`, from `from` on, that touches no inline
+ * span, so a caret put there reveals no inline syntax and the line keeps its
+ * width; null when every position up to the line's end touches one (a line
+ * that is one bold phrase). The line's end itself does not count: on a
+ * hard-wrapped line it sits inside the hidden join to the next line.
  */
-export function caretOffSpans(state: EditorState, line: Line): number | null {
+export function caretOffSpans(state: EditorState, line: Line, from = line.from): number | null {
   const spans = inlineSpansOn(state, line);
-  let pos = line.from;
+  let pos = from;
   for (;;) {
     const hit = spans.find((s) => s.from <= pos && pos <= s.to);
     if (!hit) break;

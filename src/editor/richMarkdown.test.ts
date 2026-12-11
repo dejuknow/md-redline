@@ -397,6 +397,15 @@ describe('caretOffSpans', () => {
   it('moves past spans that follow each other', () => {
     expect(pos('**a** _b_ c')).toBe('**a** _b_ '.length);
   });
+  it('starts the search where it is told to', () => {
+    const state = EditorState.create({
+      doc: '- **Bold** item',
+      extensions: [markdown({ base: markdownLanguage })],
+    });
+    const line = state.doc.line(1);
+    // From the text's start, past the list marker: past the bold.
+    expect(caretOffSpans(state, line, 2)).toBe('- **Bold** '.length);
+  });
   it('gives up on a line that is all span', () => {
     expect(pos('**Only bold**')).toBeNull();
     expect(pos('**Bold**.')).toBeNull();
