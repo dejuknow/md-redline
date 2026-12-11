@@ -8,6 +8,8 @@ import {
   StateEffect,
   StateField,
   type Text,
+  Transaction,
+  findClusterBreak,
 } from '@codemirror/state';
 import {
   Decoration,
@@ -19,7 +21,7 @@ import {
   WidgetType,
 } from '@codemirror/view';
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
-import type { SyntaxNode } from '@lezer/common';
+import type { SyntaxNode, Tree } from '@lezer/common';
 import { setFocus, focusField } from './focus';
 import { blockWidgetsField, richContext } from './blockWidgets';
 import { deleteSoftBreak, joinedLines } from './softBreaks';
@@ -31,13 +33,15 @@ export { setFocus, focusField };
  * Obsidian-style live preview for the whole document. Everything below is a
  * decoration over the raw markdown buffer: the source bytes are never touched,
  * only how they are drawn. A construct reads as rendered prose until the
- * cursor lands on its line, at which point the source shows so it can be
- * edited. Block-level constructs (tables, Mermaid diagrams, lone images) are
+ * cursor reaches it, at which point the source shows so it can be edited: an
+ * inline span (emphasis, code, a link) when the selection touches that span,
+ * a block marker when the cursor is on its line. Block-level constructs (tables, Mermaid diagrams, lone images) are
  * decorated by their own state field in blockWidgets.ts; this file only
  * handles inline syntax, frontmatter, and focus tracking.
  */
 
-// Inline syntax hidden off the active line.
+// Syntax hidden until revealed: a heading's or quote's marker off the active
+// line, every other mark while the selection does not touch its span.
 const HIDDEN_INLINE_MARKS = new Set([
   'HeaderMark',
   'EmphasisMark',
@@ -47,9 +51,494 @@ const HIDDEN_INLINE_MARKS = new Set([
   'QuoteMark',
 ]);
 
-// Nodes whose whole range disappears off the active line (the URL half of a
-// link, an escape backslash).
+// Nodes whose whole range disappears while their link is not touched (the
+// URL half of a link and its title).
 const HIDDEN_INLINE_NODES = new Set(['URL', 'LinkTitle']);
+
+/**
+ * The inline constructs whose syntax hides. Each one reveals its own marks
+ * only while a selection touches it, so the rest of the line keeps its width
+ * and does not reflow (Obsidian's live preview does the same). A hidden mark
+ * belongs to its parent node; an escape is its own span.
+ */
+export const INLINE_SPANS = new Set([
+  'StrongEmphasis',
+  'Emphasis',
+  'Strikethrough',
+  'InlineCode',
+  'Link',
+  'Image',
+  'Autolink',
+  // A reference definition, `[ref]: https://x "Title"`: its colon and title.
+  'LinkReference',
+  'Escape',
+]);
+
+/** The inline marks that hide per span (heading and quote marks reveal with
+ *  their line instead). */
+const SPAN_MARKS = new Set(['EmphasisMark', 'CodeMark', 'StrikethroughMark', 'LinkMark']);
+
+/**
+ * The span whose reveal shows `node`, for a node the decorations hide per
+ * span (a mark, a link's URL or title, an escape), else null. Every span
+ * this returns must be in INLINE_SPANS, or the caret rules that read that
+ * set (touchedSpans, caretOffSpans) would miss it; a test checks.
+ */
+export function inlineMarkSpan(node: SyntaxNode): SyntaxNode | null {
+  if (node.name === 'Escape') return node;
+  // Only the URL half of a `[text](url)` link hides; a bare URL on its own
+  // (an autolink) is the whole line's content.
+  if (node.name === 'URL') return node.parent?.name === 'Link' ? node.parent : null;
+  if (SPAN_MARKS.has(node.name) || node.name === 'LinkTitle') return node.parent;
+  return null;
+}
+
+type Span = { from: number; to: number };
+
+/**
+ * The tree the decorations are drawn from. The parse only advances in idle
+ * time, so right after mount the stored tree (syntaxTree) can stop partway
+ * through the document; this asks the parser to cover it, as far as 100ms
+ * allows. The reveal set reads the same tree, or a span past the stored
+ * tree's end would be hidden by the decorations and never revealed. The
+ * work is kept by the parse context, so a second call on the same state
+ * returns at once.
+ */
+function richTree(state: EditorState): Tree {
+  return ensureSyntaxTree(state, state.doc.length, 100) ?? syntaxTree(state);
+}
+
+/** A revealed span: its range and its node's name, so a span held through
+ *  a change shows only while the parse still has that kind of node there. */
+type RevealSpan = Span & { name: string };
+const spanKey = (s: RevealSpan) => `${s.name}@${s.from}:${s.to}`;
+
+/**
+ * The inline spans a selection range touches: a caret inside one or on
+ * either edge (so Backspace right after a closing `**` sees the marks it
+ * deletes), or a non-empty range that overlaps one. A caret in bold inside
+ * a link touches both. Keyed by `spanKey`, so a select-all over thousands
+ * of spans stays linear.
+ */
+function touchedSpans(state: EditorState, tree: Tree, out: Map<string, RevealSpan>): void {
+  for (const r of state.selection.ranges) {
+    tree.iterate({
+      from: r.from,
+      to: r.to,
+      enter: (n) => {
+        if (!INLINE_SPANS.has(n.name)) return;
+        if (hasAncestor(n.node, VERBATIM_PARENTS)) return false;
+        const touch = r.empty ? n.from <= r.from && r.from <= n.to : n.from < r.to && n.to > r.from;
+        if (touch) {
+          const span = { from: n.from, to: n.to, name: n.name };
+          out.set(spanKey(span), span);
+        }
+      },
+    });
+  }
+}
+
+/**
+ * Holds the reveal still where following the selection would move text
+ * under the reader. `pinned` is the spans that stay revealed: those revealed
+ * before an edit (typing right after `**bold**` puts the caret past the
+ * span, and the marks vanishing on the first keystroke would jump the word)
+ * or before a mouse selection began (marks appearing mid-drag would move the
+ * text under the pointer, and the selection would end at the wrong
+ * offset). `drag` and `compose` freeze the set: while a mouse selection is
+ * in progress or an input method is composing, only `pinned` shows.
+ * `quiet` reveals no inline span at all: the caret edit mode opens with
+ * (LiveEditor) sets it, so entering never draws syntax, and the reader's
+ * first selection move or edit ends it.
+ */
+interface RevealState {
+  pinned: readonly RevealSpan[] | null;
+  drag: boolean;
+  compose: boolean;
+  quiet: boolean;
+}
+
+/**
+ * Starts or ends a freeze of the reveal set, or quiet entry (see
+ * RevealState). `reset` drops the pinned spans as the freeze ends: a stale
+ * composition found on a selection move.
+ */
+export const setRevealFreeze = StateEffect.define<{
+  drag?: boolean;
+  compose?: boolean;
+  quiet?: boolean;
+  reset?: boolean;
+}>();
+
+/** The inline spans whose marks show in `state`, keyed by `spanKey`: the
+ *  pinned ones, plus, unless frozen, those the selection touches. None
+ *  while unfocused or quiet. */
+export function revealedSpans(
+  state: EditorState,
+  tree: Tree = richTree(state),
+): Map<string, RevealSpan> {
+  const out = new Map<string, RevealSpan>();
+  if (!state.field(focusField, false)) return out;
+  const v = state.field(revealField, false);
+  if (v?.quiet) return out;
+  if (!v || !(v.drag || v.compose)) touchedSpans(state, tree, out);
+  for (const s of v?.pinned ?? []) out.set(spanKey(s), s);
+  return out;
+}
+
+/**
+ * Pinned spans through a change. A span the change replaces text in is
+ * dropped (a sync rewriting the line, a deletion into its marks), and so is
+ * one no longer on a line the selection is on (Enter, or a sync that put a
+ * line break before the caret). Text typed at either edge stays outside.
+ * While an input method composes, its replacements land inside the span
+ * (each new candidate replaces the last), so a span is only mapped: the
+ * decorations show it only if the new parse still has a node of its kind
+ * at the mapped range (spanKey), which is the re-check.
+ */
+function mapPins(spans: readonly RevealSpan[], tr: Transaction, composing: boolean): RevealSpan[] {
+  const replaced: Span[] = [];
+  tr.changes.iterChangedRanges((fromA, toA) => {
+    if (toA > fromA) replaced.push({ from: fromA, to: toA });
+  });
+  const doc = tr.newDoc;
+  const lines = tr.newSelection.ranges.map((r) => ({
+    from: doc.lineAt(r.from).from,
+    to: doc.lineAt(r.to).to,
+  }));
+  return spans
+    .filter((s) => composing || !replaced.some((r) => r.from < s.to && r.to > s.from))
+    .map((s) => ({
+      name: s.name,
+      from: tr.changes.mapPos(s.from, 1),
+      to: tr.changes.mapPos(s.to, -1),
+    }))
+    .filter((s) => s.from < s.to && lines.some((l) => s.from <= l.to && s.to >= l.from));
+}
+
+export const revealField = StateField.define<RevealState>({
+  create: () => ({ pinned: null, drag: false, compose: false, quiet: false }),
+  update(value, tr) {
+    let { drag, compose, quiet } = value;
+    let focusChanged = false;
+    let reset = false;
+    for (const e of tr.effects) {
+      if (e.is(setRevealFreeze)) {
+        if (e.value.drag !== undefined) drag = e.value.drag;
+        if (e.value.compose !== undefined) compose = e.value.compose;
+        if (e.value.quiet !== undefined) quiet = e.value.quiet;
+        if (e.value.reset) reset = true;
+      }
+      if (e.is(setFocus)) focusChanged = true;
+    }
+    // CodeMirror tags an input method's edits; that is what starts a
+    // composition's freeze (revealGuard ends a stale one). Focus moving in
+    // or out ends one too.
+    if (tr.isUserEvent('input.type.compose')) compose = true;
+    else if (focusChanged) compose = false;
+    // A click or tap ends a composition in every browser, whatever the
+    // view still reports (an EditContext can lose compositionend). Only
+    // the flag: what follows is the click's own business.
+    else if (tr.isUserEvent('select.pointer')) compose = false;
+    // A selection the keyboard moved, or an edit, means the mouse selection
+    // is over even if its release never arrived (see revealGuard).
+    if (
+      drag &&
+      ((tr.isUserEvent('select') && !tr.isUserEvent('select.pointer')) ||
+        tr.isUserEvent('input') ||
+        tr.isUserEvent('delete'))
+    )
+      drag = false;
+    // Quiet entry lasts until the reader moves the selection or edits.
+    const byUser = tr.annotation(Transaction.userEvent) !== undefined;
+    if (quiet && byUser && (tr.selection || tr.docChanged)) quiet = false;
+
+    const wasFrozen = value.drag || value.compose;
+    const frozen = drag || compose;
+    const edit = tr.docChanged && (tr.isUserEvent('input') || tr.isUserEvent('delete'));
+    let pinned: readonly RevealSpan[] | null;
+    // A stale composition's reset leaves a mouse selection's freeze alone.
+    if (focusChanged || (reset && !drag)) pinned = null;
+    // A mouse selection that ends shows what it now touches, once.
+    else if (value.drag && !drag && !compose) pinned = null;
+    // Entering a freeze, or an edit: what was revealed stays revealed.
+    else if (frozen && !wasFrozen) pinned = [...revealedSpans(tr.startState).values()];
+    else if (frozen || edit)
+      pinned = wasFrozen ? (value.pinned ?? []) : [...revealedSpans(tr.startState).values()];
+    // A selection moved by a click, an arrow or a command: follow it.
+    else if (tr.selection) pinned = null;
+    else pinned = value.pinned;
+    if (pinned && tr.docChanged)
+      pinned = mapPins(pinned, tr, compose || tr.isUserEvent('input.type.compose'));
+    if (pinned && pinned.length === 0) pinned = null;
+    if (
+      pinned === value.pinned &&
+      drag === value.drag &&
+      compose === value.compose &&
+      quiet === value.quiet
+    )
+      return value;
+    return { pinned, drag, compose, quiet };
+  },
+});
+
+/** The character a plain Backspace or Delete would remove at a caret, or
+ *  null for a selection or at the document's edge. */
+function deletionTarget(state: EditorState, forward: boolean): Span | null {
+  const sel = state.selection;
+  if (sel.ranges.length > 1 || !sel.main.empty) return null;
+  const head = sel.main.head;
+  const line = state.doc.lineAt(head);
+  if (forward) {
+    if (head >= line.to) return null;
+    return { from: head, to: line.from + findClusterBreak(line.text, head - line.from) };
+  }
+  if (head <= line.from) return null;
+  return { from: line.from + findClusterBreak(line.text, head - line.from, false), to: head };
+}
+
+/** Whether `range` lies in syntax the decorations hide per span. */
+function hidesInline(state: EditorState, range: Span): boolean {
+  const tree = richTree(state);
+  for (let n: SyntaxNode | null = tree.resolveInner(range.from, 1); n; n = n.parent) {
+    if (n.from > range.from || n.to < range.to) continue;
+    if (!inlineMarkSpan(n) || hasAncestor(n, VERBATIM_PARENTS)) continue;
+    // An escape hides only its backslash.
+    if (n.name === 'Escape') return range.from === n.from;
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Freezes the reveal set for the length of a mouse selection, from the
+ * press in the editor to its end, and ends a stale composition freeze.
+ *
+ * The end of a mouse selection is its release, handled on the window after
+ * CodeMirror's own mouseup, which places the selection's end on the layout
+ * the reader saw. Some presses never get one (a drag of the selected text,
+ * a Ctrl+click that opens the context menu), so a drag, a drop, a cancelled
+ * pointer, the context menu, any key, a move with no button held or the
+ * window losing focus ends it too, and so does a selection the keyboard
+ * moves (revealField). One set of window listeners per view, installed by
+ * the first press and removed on every ending and when the view goes.
+ *
+ * A composition's freeze starts with CodeMirror's compose edits
+ * (revealField). Its end is read from CodeMirror too, not from
+ * compositionend, which Safari can leave out and which an EditContext
+ * delivers elsewhere: the first selection move or edit while the view is
+ * not composing ends it.
+ */
+class RevealGuard {
+  private cleanup: (() => void) | null = null;
+  private pending = false;
+  private reset = false;
+  private readonly view: EditorView;
+  constructor(view: EditorView) {
+    this.view = view;
+  }
+
+  /** Ends a mouse selection's freeze, if one is on, and its listeners. */
+  finish = (): false => {
+    this.cleanup?.();
+    this.cleanup = null;
+    const { view } = this;
+    if (view.dom.isConnected && view.state.field(revealField).drag)
+      view.dispatch({ effects: setRevealFreeze.of({ drag: false }) });
+    return false;
+  };
+
+  start() {
+    this.view.dispatch({ effects: setRevealFreeze.of({ drag: true }) });
+    if (this.cleanup) return;
+    const finish = this.finish;
+    const move = (e: MouseEvent) => {
+      if (e.buttons === 0) finish();
+    };
+    const capture = ['keydown', 'contextmenu', 'dragstart', 'dragend', 'drop', 'pointercancel'];
+    // Bubble phase on the window: after CodeMirror's own mouseup.
+    window.addEventListener('mouseup', finish);
+    window.addEventListener('blur', finish);
+    window.addEventListener('mousemove', move);
+    for (const type of capture) window.addEventListener(type, finish, true);
+    this.cleanup = () => {
+      window.removeEventListener('mouseup', finish);
+      window.removeEventListener('blur', finish);
+      window.removeEventListener('mousemove', move);
+      for (const type of capture) window.removeEventListener(type, finish, true);
+    };
+  }
+
+  /**
+   * A key ends a stuck mouse selection, and quiet entry, before its own
+   * command runs, so a Delete or Backspace never takes syntax the reader
+   * cannot see. One that would take a hidden character (Backspace right
+   * after a link's hidden `[`) only reveals, and the reader presses it
+   * again; one that takes a visible character is left to its own edit,
+   * which ends quiet in the same transaction (revealing in the keydown as
+   * well made WebKit read its caret back one place early).
+   */
+  key = (e: KeyboardEvent): boolean => {
+    this.finish();
+    const { view } = this;
+    if (!view.dom.isConnected || !view.state.field(revealField).quiet) return false;
+    const plain = !(e.ctrlKey || e.metaKey || e.altKey);
+    const del = plain && (e.key === 'Backspace' || e.key === 'Delete');
+    const target = del ? deletionTarget(view.state, e.key === 'Delete') : null;
+    if (del && target && !hidesInline(view.state, target)) return false;
+    view.dispatch({ effects: setRevealFreeze.of({ quiet: false }) });
+    return del && target !== null;
+  };
+
+  update(u: ViewUpdate) {
+    const v = u.state.field(revealField);
+    // However the drag ended (a keyboard selection, an edit), its window
+    // listeners go with it.
+    if (!v.drag && this.cleanup) {
+      this.cleanup();
+      this.cleanup = null;
+    }
+    if (!v.compose || !(u.selectionSet || u.docChanged)) return;
+    if (u.view.composing || u.view.compositionStarted) return;
+    if (u.transactions.some((tr) => tr.isUserEvent('input.type.compose'))) return;
+    // A selection move with no edit lets go of what the composition held,
+    // as any other selection move does; an edit keeps it, as typing does.
+    if (!u.docChanged) this.reset = true;
+    if (this.pending) return;
+    this.pending = true;
+    queueMicrotask(() => {
+      const reset = this.reset;
+      this.pending = false;
+      this.reset = false;
+      const { view } = this;
+      if (!view.dom.isConnected || view.composing || view.compositionStarted) return;
+      if (view.state.field(revealField).compose)
+        view.dispatch({ effects: setRevealFreeze.of({ compose: false, reset }) });
+    });
+  }
+
+  destroy() {
+    this.cleanup?.();
+    this.cleanup = null;
+  }
+}
+
+// Highest precedence so a key ends a stuck freeze before a command
+// (Backspace after a closing `**`) acts on a span whose marks are hidden.
+const revealGuard = Prec.highest(
+  ViewPlugin.fromClass(RevealGuard, {
+    eventHandlers: {
+      mousedown(e) {
+        if (e.button === 0) this.start();
+        return false;
+      },
+      dragstart() {
+        return this.finish();
+      },
+      dragend() {
+        return this.finish();
+      },
+      drop() {
+        return this.finish();
+      },
+      pointercancel() {
+        return this.finish();
+      },
+      contextmenu() {
+        return this.finish();
+      },
+      keydown(e) {
+        return this.key(e);
+      },
+    },
+  }),
+);
+
+/** The effect that starts quiet entry (see RevealState), for the caret
+ *  edit mode opens with (LiveEditor). */
+export const quietReveal = (): StateEffect<unknown> => setRevealFreeze.of({ quiet: true });
+
+/**
+ * The inline spans that start or end on `line`, or cover it, whose marks hide
+ * while untouched. Spans inside a table or a code or HTML block are drawn
+ * verbatim and left out.
+ */
+export function inlineSpansOn(state: EditorState, line: Line): Array<{ from: number; to: number }> {
+  const spans: Array<{ from: number; to: number }> = [];
+  const tree = ensureSyntaxTree(state, line.to, 50) ?? syntaxTree(state);
+  tree.iterate({
+    from: line.from,
+    to: line.to,
+    enter: (n) => {
+      if (!INLINE_SPANS.has(n.name)) return;
+      if (hasAncestor(n.node, VERBATIM_PARENTS)) return false;
+      spans.push({ from: n.from, to: n.to });
+    },
+  });
+  return spans;
+}
+
+/**
+ * The first position on `line`, from `from` on, that is visible text: past
+ * the hidden marks that open the spans starting there (`[`, `**`, a
+ * backtick, an escape's backslash, nested ones in turn). A caret that has
+ * to land on a span (a line that is one link) goes here rather than on a
+ * hidden mark, so a Delete takes a visible character.
+ */
+export function visibleTextStart(state: EditorState, line: Line, from = line.from): number {
+  const tree = ensureSyntaxTree(state, line.to, 50) ?? syntaxTree(state);
+  let pos = from;
+  for (;;) {
+    let next = pos;
+    for (let n: SyntaxNode | null = tree.resolveInner(pos, 1); n; n = n.parent) {
+      if (n.from !== pos || n.to <= pos) continue;
+      const span = inlineMarkSpan(n);
+      if (span && span.from === pos && !hasAncestor(n, VERBATIM_PARENTS)) {
+        next = n.name === 'Escape' ? n.from + 1 : n.to;
+        break;
+      }
+    }
+    if (next === pos || next > line.to) return pos;
+    pos = next;
+  }
+}
+
+/**
+ * The first caret position on `line`, from `from` on, that touches no inline
+ * span and is not inside a hidden atomic range, so a caret put there reveals
+ * no inline syntax, the line keeps its width, and typing or pasting there is
+ * not refused: a review marker (`<!-- @comment ... -->`) is atomic and its
+ * filter rejects a change inside it. `atomic` adds the view's other atomic
+ * ranges on the line; the markers are found here from the line's text.
+ * Null when no such position comes before the line's end (a line that is
+ * one bold phrase). The end itself does not count: on a hard-wrapped line it
+ * sits inside the hidden join to the next line.
+ */
+export function caretOffSpans(
+  state: EditorState,
+  line: Line,
+  from = line.from,
+  atomic: readonly Span[] = [],
+): number | null {
+  const spans = inlineSpansOn(state, line);
+  const hidden: Span[] = [...atomic];
+  const re = createCommentMarkerRegex();
+  for (let m = re.exec(line.text); m; m = re.exec(line.text))
+    hidden.push({ from: line.from + m.index, to: line.from + m.index + m[0].length });
+  let pos = from;
+  for (;;) {
+    const hit = spans.find((s) => s.from <= pos && pos <= s.to);
+    if (hit) {
+      if (hit.to >= line.to) return null;
+      pos = line.from + findClusterBreak(line.text, hit.to - line.from);
+      continue;
+    }
+    const inside = hidden.find((r) => r.from < pos && pos < r.to);
+    if (!inside) break;
+    pos = inside.to;
+  }
+  return pos < line.to ? pos : null;
+}
 
 // A revealed table shows its source verbatim too: hiding a cell's inline
 // marks would throw its columns out of line.
@@ -312,7 +801,9 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
   const { state } = view;
   // Syntax is revealed at the cursor only while the editor is focused; an
   // unfocused document reads as pure prose.
-  const active = state.field(focusField) ? selectionLines(state) : new Set<number>();
+  const focused = state.field(focusField);
+  const active = focused ? selectionLines(state) : new Set<number>();
+
   const decos: Range<Decoration>[] = [];
   const atomic: Range<Decoration>[] = [];
   const blockMarks: BlockMark[] = [];
@@ -373,7 +864,8 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
   // plain text (and be measured at a plain line's height). Ask the parser
   // to cover the document; the work is incremental, and when it runs out of
   // time the plugin rebuilds as the tree grows.
-  const tree = ensureSyntaxTree(state, state.doc.length, 100) ?? syntaxTree(state);
+  const tree = richTree(state);
+  const revealed = revealedSpans(state, tree);
 
   for (const { from, to } of merged) {
     tree.iterate({
@@ -568,7 +1060,18 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
           }
           return false;
         }
+        // Block markers (list, heading, quote, task) reveal with their line:
+        // they sit in the margin, so the line keeps its place either way.
         const hidden = !onActiveLine(n.from);
+        // Inline syntax reveals per span, only for the span the selection
+        // touches (or one held revealed, see revealField), so a click
+        // elsewhere on the line moves nothing.
+        const spanHidden = () => {
+          const span = inlineMarkSpan(node);
+          return !(
+            span && revealed.has(spanKey({ from: span.from, to: span.to, name: span.name }))
+          );
+        };
 
         if (name === 'StrongEmphasis')
           decos.push(Decoration.mark({ class: 'cm-md-strong' }).range(n.from, n.to));
@@ -629,7 +1132,10 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
           const cls = `cm-md-mark-margin cm-md-mark-${kind} cm-md-mark-n${n.to - n.from}`;
           decos.push(Decoration.mark({ class: cls }).range(n.from, n.to));
           addBlockMark({ from: n.from, to: n.to, end: hideMarkerSpace(n.to), kind });
-        } else if (hidden && HIDDEN_INLINE_MARKS.has(name)) {
+        } else if (
+          HIDDEN_INLINE_MARKS.has(name) &&
+          (name === 'HeaderMark' || name === 'QuoteMark' ? hidden : spanHidden())
+        ) {
           if (n.from === n.to) return;
           let end = n.to;
           // Swallow the single space after `#`, `>` so headings/quotes align.
@@ -639,12 +1145,9 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
           )
             end += 1;
           decos.push(Decoration.replace({}).range(n.from, end));
-        } else if (hidden && HIDDEN_INLINE_NODES.has(name)) {
-          // Only the URL half of a `[text](url)` link hides; a bare URL on its
-          // own (an autolink) is the whole line's content.
-          if (n.from < n.to && (name !== 'URL' || node.parent?.name === 'Link'))
-            decos.push(Decoration.replace({}).range(n.from, n.to));
-        } else if (hidden && name === 'Escape') {
+        } else if (HIDDEN_INLINE_NODES.has(name) && inlineMarkSpan(node) && spanHidden()) {
+          if (n.from < n.to) decos.push(Decoration.replace({}).range(n.from, n.to));
+        } else if (name === 'Escape' && spanHidden()) {
           decos.push(Decoration.replace({}).range(n.from, n.from + 1));
         }
         return true;
@@ -1211,6 +1714,8 @@ const hashInput = EditorView.inputHandler.of((view, from, to, text) => {
 export function richMarkdown(): Extension {
   return [
     focusField,
+    revealField,
+    revealGuard,
     richPlugin,
     EditorView.atomicRanges.of((view) => view.plugin(richPlugin)?.atomic ?? Decoration.none),
     markerKeymap,
@@ -1241,14 +1746,17 @@ const richPlugin = ViewPlugin.fromClass(
     }
     update(u: ViewUpdate) {
       // The set covers the whole document, so a rebuild is only needed when
-      // its inputs change: the text, the parse, the context, or the lines
-      // whose syntax is revealed. A scroll on its own is none of those.
+      // its inputs change: the text, the parse, the context, the selection
+      // (which lines and inline spans are revealed; any caret move counts,
+      // so moving between spans on one line updates) or the held reveal. A scroll on its
+      // own is none of those.
       const key = richKey(u.state);
       if (
         u.docChanged ||
         key !== this.key ||
         u.startState.facet(richContext) !== u.state.facet(richContext) ||
         u.startState.field(blockWidgetsField) !== u.state.field(blockWidgetsField) ||
+        u.startState.field(revealField) !== u.state.field(revealField) ||
         syntaxTree(u.startState) !== syntaxTree(u.state)
       ) {
         ({

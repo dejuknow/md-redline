@@ -3980,11 +3980,28 @@ editing, filled with the neutral tint every pressed toolbar button uses (no
 crimson: that is for the review actions), the tab carries its pencil, and
 there is a caret; nothing on the page moves or recolours. Entering edit mode
 focuses the editor and puts the caret
-at the start of the first line fully inside the viewport (skipping blank
-lines, marker-only lines, lines a block widget covers and lines holding
-inline HTML or an image, which draw at another height once their source
-shows; when nothing below qualifies, the nearest line above), unless a text
-field such as the search box already holds focus. The page does not move.
+on the first line fully inside the viewport (skipping blank lines,
+marker-only lines, lines a block widget covers and lines holding inline
+HTML or an image, which draw at another height once their source shows;
+when nothing in the viewport qualifies, the nearest line above, never one
+below the viewport unless a widget taller than the viewport covers the top
+line, when it is the first eligible line after the widget), unless a text field such as the search box already
+holds focus. The caret goes at the line's start, or, when the start
+touches an inline span (a line that opens with `**Bold**`), at the first
+position past the spans and outside any hidden atomic range such as a
+review marker (`caretOffSpans` in richMarkdown.ts); a line with no such
+position is skipped. When no line qualifies at all, the caret goes past
+the start line's hidden opening marks (`visibleTextStart`: after a link's
+`[`, a `**`, an escape's backslash), so it sits at visible text. The caret
+also enters quiet (`quietReveal`): no inline span reveals until the
+reader's first selection move or edit, so even a caret the fallbacks put
+on a span (a file that is one link) draws no syntax. The first key ends
+quiet before its command runs, so a deletion never takes syntax the
+reader cannot see: a plain Backspace or Delete that would remove a hidden
+character (Backspace right after a link's hidden `[`) only reveals and is
+swallowed, one that removes a visible character ends quiet in its own
+edit, and any other key ends it in the keydown (`RevealGuard`). The page
+does not move.
 Coming back to a tab left in edit mode does not take focus (a keystroke
 meant for the page would land in the file); the reader clicks into the text.
 The button is one fixed width for both words, its pencil pinned to the left
@@ -4371,10 +4388,38 @@ not move the page on mount. Focus never lands on nothing while editing: when
 a comment box, reply or card closes (Escape, Cancel, a sent reply) the editor
 takes focus back with its caret where it was.
 
-Markdown syntax (emphasis marks, link brackets, and the rest) is revealed
-only on the line holding the cursor and hidden everywhere else. Block markers
-reveal beside the line, not in it, so the line keeps its place while it is
-edited: the bullet gutter shows the source dash, a heading's hashes and a
+Inline syntax (emphasis, strikethrough and code marks, link brackets and
+URLs, autolink brackets, escapes) is revealed per span, as in Obsidian: a
+span shows its marks only while a selection touches it (the caret inside it
+or on either edge, so Backspace after a closing `**` sees what it deletes,
+or a non-empty selection overlapping it), and a caret in bold inside a link
+reveals both. The rest of the line stays drawn, so a click in plain text
+moves nothing (`INLINE_SPANS`, `inlineMarkSpan` and `touchedSpans` in
+richMarkdown.ts). The marks are hidden, not atomic: a caret arrowing onto a
+span's edge reveals it and then walks through its marks a character at a
+time. Two things hold the reveal still (`revealField`): a span revealed
+before an edit (typing, deleting, an input method's composition) stays
+revealed until the selection moves some other way or the caret leaves the
+line, so typing after a closing `**` does not hide the marks and jump the
+word; and a mouse selection freezes the set from the press to the release
+(`revealFreeze`), then reveals what it touches, so source never appears
+under the pointer mid-drag. A press with no release (a drag of the
+selected text, a Ctrl+click menu) ends the freeze on dragstart, dragend,
+drop, pointercancel, contextmenu, any key (ahead of the key's command), a
+keyboard selection move or an edit; one set of window listeners per view
+(`RevealGuard`) is removed on every ending, whichever path ends it, and
+when the view goes. A composition's freeze starts with CodeMirror's
+compose edits and ends on the first selection move or edit while
+`view.composing` is false, on a click or tap (`select.pointer`, whatever
+the view reports), or on a focus change, not on compositionend (Safari can
+leave it out); ending it leaves a mouse selection's freeze alone. A held
+span is let go when a change rewrites its text or leaves it off the
+caret's lines, a file sync included, except while composing: each
+candidate replaces the last, so the span is only mapped and shows while
+the parse still has a node of its kind there. The reveal reads the same parse the
+decorations are drawn from (`richTree`). Shift+arrow selection reveals as it goes. Block markers
+reveal for the whole line holding the cursor, beside the line, not in it,
+so the line keeps its place while it is edited: the bullet gutter shows the source dash, a heading's hashes and a
 quote's chevron sit in the margin (`cm-md-mark-margin`). They are the
 document's own text, only drawn out of the line's flow by CSS, so they can be
 edited directly: the caret walks into them (Left from the content's start),
@@ -4402,10 +4447,12 @@ would break the block (`VERBATIM_BLOCKS`, read from the syntax tree, so a
 revealed fence still shows none). A revealed table's lines keep the handle,
 which opens the table's own command menu there. It is centred
 on the line's first row from the line's own geometry
-(text top plus half the line-height), not from a glyph's coordinates: off
-the active line the first character may be a hidden mark whose coordinates
+(text top plus half the line-height), not from a glyph's coordinates: the
+first character may be a hidden mark whose coordinates
 land above the row. Pressing it puts the caret on that line's content if
-it is not there already and calls `onBlockMenu` with the handle's rect;
+it is not there already (past any inline span the text opens with and
+never inside a review marker, so the menu does not open over revealed
+marks and a paste there is not refused) and calls `onBlockMenu` with the handle's rect;
 `App.tsx` opens
 `BlockPickerMenu` there, which closes on a pick, Escape or a press
 elsewhere and returns focus to the editor.
