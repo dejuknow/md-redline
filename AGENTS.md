@@ -4811,7 +4811,53 @@ Architecture, all under `src/editor/`:
   whether or not its source shows, but only the drawn widget's line
   (`cm-md-hr-drawn`) carries the rule's padding. A heading as a list item's
   text is kind `li` with the heading's level, so its margins collapse with
-  the list's and it never takes `cm-md-h-flush`. A setext heading's
+  the list's and it never takes `cm-md-h-flush`; next to it the gap above
+  an item is set inline as the collapsed margins (`listGap`: the items'
+  0.5em, a nested list's 0.75em, the heading's own top or bottom margin),
+  and its line starts with the marker strut below, holding the heading's
+  size and line height, since the rendered marker grows the heading's line.
+  Nested items are indented in prose ems (`IndentWidget`), a heading's
+  too. A loose list (a blank line
+  between two of its items, or between two blocks in one item; `listSpacing`
+  reads it from the tree the decoration pass walks (`richTree`), counting the lists a
+  standalone comment marker splits as one, since the reading view strips
+  the marker, and keeping its last result for the same tree, text and open
+  line, so a caret move reuses it) sets every
+  item's text as a paragraph, as the reading view does: line height 1.625
+  (`cm-md-li-loose`, also on a line Shift+Enter just opened in that text,
+  so the first keystroke moves nothing), and the gap above each item set inline as the
+  paragraphs' collapsed margins (1.25em at the top level and in numbered
+  lists; 0.75em between paragraphs inside a top-level bullet list, the
+  plugin's `> ul > li p`), which a blank line between items draws instead.
+  The rendered marker keeps the item's 1.75 line height and moves the
+  paragraph by a font-rounded amount (Chromium pushes it down, WebKit grows
+  its first line at both ends), so each item's first line starts with an
+  invisible copy of the rendered item (`LooseItemStrut`) that each engine
+  lays out the same way. Only an item whose first block is a paragraph
+  starting on its line is set so (`para` in `listSpacing`); an empty item or
+  one opening with a fence, quote or table is not, and one opening with a
+  fence starts its first code line with a code-type copy of the strut
+  (`fenceFirst`), since the rendered marker sits on the code's first line.
+  Two items opening one line (`- - a`) read as the outer one. In a quote, a
+  `>`-only line between two items (or two blocks of one item) is the list's
+  blank line (`quoteGaps`), and the blocks beside it are spaced as inside
+  the quote (`insideQuote`), the quote's 0.35em edges sitting only on its
+  own first and last lines; a later line of an item in a quote takes the
+  quote's inset at every depth, its leading spaces hidden past the `>`, and
+  a heading item there keeps the inset in prose ems. Its
+  curly quotes go on the first and last paragraph of the quote and of each
+  loose item, as the plugin's `p:first-of-type` and `p:last-of-type` rules
+  put them. A comment marker line is read as the reading view gets it once
+  the comment parser strips it: a marker alone from the first column goes,
+  line break and all (transparent, and collapsed by `cm-md-marker-line`),
+  while an indented one, or one with other markers or spaces beside it,
+  leaves a blank line (kind `blank`, drawn as one, and a loose list's
+  separator). An item's content ends before the markers that close it. An
+  item's later lines hide their indent past the quote marks the parser
+  reads, and the block above an item's later paragraphs is found once per
+  pass, not once per blank line. Not modelled: code in a list item is not indented to the
+  item's text, and a quote whose last line is a fence's misses its bottom
+  0.35em (the code line's own padding wins). A setext heading's
   underline is stepped over like a hidden comment marker and takes no room
   unless the caret is on it. Two or more blank
   lines in a row still each draw a paragraph gap, where the rendered view
@@ -4827,11 +4873,11 @@ Architecture, all under `src/editor/`:
   their margin, not a text line (`cm-md-quote-gap`), except while a key has
   just opened it to type into, and only beside a paragraph or a comment the
   reader sees (not one that is only a review marker). Comment styling stops
-  at a table's revealed source, and a quote's curly glyphs go to its
-  paragraphs, never to a comment: the first and last paragraph child of the
-  quote, as the typography plugin's `blockquote p:first-of-type::before` and
-  `p:last-of-type::after` select them (none when it holds no paragraph). The
-  line a key just opened in a quote counts as the paragraph it becomes when
+  at a table's revealed source. A quote's curly glyphs are the one rule
+  above (`markEnds`: direct paragraph children, so never a comment, a fence
+  or a tight list's item, and none when the quote holds no paragraph). The
+  `>` lines of a list in a quote are `quoteGaps`'s, never `cm-md-quote-gap`,
+  which only lies between the quote's own paragraphs. The line a key just opened in a quote counts as the paragraph it becomes when
   gaps are computed, so the first character moves nothing. A comment's mono
   style covers `<!--` through `-->` only, not text after it on the line. Known limits: a comment whose `<!--` shares its line with a
   multi-line body still shows the delimiters there, where the rendered view
@@ -4840,11 +4886,11 @@ Architecture, all under `src/editor/`:
   them as block comments; both need a widget to match, so the line keeps the
   comment font on one line. "every pair of
   blocks is spaced as in the reading view" walks every ordered pair of
-  block kinds, plus the no-blank-line cases, at all three prose sizes in
+  block kinds, plus the no-blank-line cases, loose lists and headings as
+  list items, at all three prose sizes in
   both engines, checking every block's first and second line (a list's
   second item too) for top and left, and every rule's position. Known
-  limits it leaves out: at large prose the rendered marker of a list item
-  whose text is a heading pushes the heading 2px down, and WebKit snaps a
+  limit it allows for: WebKit snaps a
   rendered list item's box before placing its text (list text up to 0.75px
   left at small prose, so left is checked to 1px). The spacing itself is derived from the rendered view's: headings and tables carry rem margins there and
   paragraphs, lists, quotes and code em margins, so an editor rule that

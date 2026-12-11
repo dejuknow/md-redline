@@ -1888,6 +1888,29 @@ test('an empty line opened to type into keeps its height and goes if left empty'
   await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toBe(doc);
 });
 
+test('a line Shift+Enter opens in a loose list item moves nothing below when typed in', async ({
+  page,
+}) => {
+  const doc = '# Product Specification\n\n- Alpha\n\n- Bravo\n\nThe last paragraph.\n';
+  writeFileSync(FIXTURE, doc);
+  await openFixture(page);
+  await pencil(page).click();
+  const line = (text: string) => editor(page).locator('.cm-line', { hasText: text }).first();
+  const top = async (text: string) => (await line(text).boundingBox())!.y;
+  await line('Alpha').click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Shift+Enter');
+  // The open line already has the item paragraph's line height.
+  const item = await top('Bravo');
+  const last = await top('The last paragraph.');
+  await page.keyboard.type('x');
+  await expect
+    .poll(() => readFileSync(FIXTURE, 'utf-8'))
+    .toBe(doc.replace('Alpha', 'Alpha  \n  x'));
+  expect(await top('Bravo')).toBe(item);
+  expect(await top('The last paragraph.')).toBe(last);
+});
+
 test('moving through blank lines already in the file never changes it', async ({ page }) => {
   // A code line ending in a backslash and a loose list item ending in a line
   // break both sit above a blank line that is the file's own, not one a key
@@ -2263,9 +2286,140 @@ function blockPairsDoc(): string {
     '',
     'Para k913 after a setext heading.',
     '',
-    // Not here: a heading as a list item's text. Its spacing is modelled,
-    // but at large prose the rendered item's marker line is taller than the
-    // heading's and pushes it down 2px, which the editor does not copy.
+    // Loose lists: one blank line anywhere in a list sets every item's text
+    // as a paragraph, so every item takes paragraph spacing and line height.
+    'Intro k914 to a loose list:',
+    '',
+    '- **One.** k915 first item, long enough to wrap onto a second line in the column at every prose size, so the line height of item text shows in the items below it.',
+    '- **Two.** k916 second item.',
+    '',
+    '- **Three.** k917 after the only blank line.',
+    '- [ ] Task k918 in the loose list',
+    '',
+    'Para k919 after the loose list.',
+    '',
+    '- Tight k920 parent',
+    '  - Nested k921 loose',
+    '',
+    '  - Nested k922 second',
+    '- Tight k923 again',
+    '',
+    'Para k924 between lists.',
+    '',
+    '1. Numbered k925 loose',
+    '',
+    '   Second k926 paragraph of the item.',
+    '2. Numbered k927 next',
+    '   - Inner k928 tight',
+    '3. Numbered k929 last',
+    '',
+    '### Head k930 before a loose list',
+    '- Loose k931 straight after a heading',
+    '',
+    '- Loose k932 second',
+    '',
+    'Para k933 between lists.',
+    '',
+    '- Parent k934 text',
+    '',
+    '  - Child k935 after a blank',
+    '- Parent k936 next',
+    '',
+    'Para k937 between lists.',
+    '',
+    '- Before k938 a blank',
+    '',
+    '- Before k939 the marker',
+    '<!-- @comment{"id":"loose-c1","text":"Note","author":"Tester","timestamp":"2026-01-01T00:00:00.000Z","anchor":"Marked"} -->',
+    '- Marked k940 item, one list with the two above in the reading view',
+    '',
+    'Para k941 between lists.',
+    '',
+    // The parser strips an indented marker but keeps its line, blank.
+    '- Item k942 before an indented marker',
+    '  <!-- @comment{"id":"loose-c2","text":"Note","author":"Tester","timestamp":"2026-01-01T00:00:00.000Z","anchor":"Indented"} -->',
+    '- Indented k943 marker above, loose like the rest',
+    '- Item k944 last',
+    '',
+    'Para k945 between blocks.',
+    '',
+    '> - Quoted k946 loose list',
+    '> - Quoted k947 second',
+    '>',
+    '> - Quoted k948 after the empty quote line',
+    '',
+    'Para k949 between quotes.',
+    '',
+    '> - Quoted k950 tight list',
+    '> - Quoted k951 second',
+    '',
+    'Para k952 between lists.',
+    '',
+    // A heading as an item's text, in a loose list and nested under a
+    // loose item, and in a tight list.
+    '- Loose k953 item',
+    '',
+    '- Loose k954 item',
+    '- ## Head k955 item',
+    '- After k956 the heading',
+    '',
+    'Para k957 between lists.',
+    '',
+    '- Loose k958 outer',
+    '',
+    '  - ## Sub k959 heading',
+    '  - Sub k960 after it',
+    '',
+    'Para k961 between lists.',
+    '',
+    '- Tight k962 item',
+    '- ### Head k963 tight',
+    '- Tight k964 after',
+    '',
+    'Para k965 straight before a heading item.',
+    '- ## Head k966 after text',
+    '- Tight k967 after',
+    '',
+    'Para k968 between lists.',
+    '',
+    // A quoted list: a nested item's line after a break, and a heading item.
+    '> - Quoted k969 outer',
+    '>   - Quoted k970 nested  ',
+    '>     cont k971 line',
+    '',
+    'Para k972 between quotes.',
+    '',
+    '> - Quoted k973 plain',
+    '> - ## Head k974 in a quote',
+    '',
+    'Para k975 between lists.',
+    '',
+    // A loose list's items that open with a fence, or with nothing, have no
+    // paragraph on their first line. (Not tagged: the code in a list item,
+    // which the editor does not indent to the item's text.)
+    '- Loose k976 item',
+    '',
+    '- ```',
+    '  fence code first',
+    '  ```',
+    '',
+    '-',
+    '',
+    '- After k977 the empty item',
+    '',
+    'Para k978 between lists.',
+    '',
+    // A quote's empty lines between blocks of one item, one of them a fence.
+    '> - Quoted k979 item',
+    '>',
+    '>   ```',
+    '>   code in the item',
+    '>   ```',
+    '>',
+    '>   After k980 the fence',
+    '',
+    'Para k981 at the end.',
+    '',
   );
   return out.join('\n');
 }
@@ -2473,7 +2627,7 @@ for (const proseSize of ['small', 'default', 'large'] as const) {
     // and blocks with no blank line between, checked in one document.
     writeFileSync(FIXTURE, blockPairsDoc());
     await resetTestAppState(page, { enableEditMode: true, proseSize });
-    await page.setViewportSize({ width: 1440, height: 12000 });
+    await page.setViewportSize({ width: 1440, height: 15000 });
     await page.goto(`/?file=${FIXTURE}`);
     await expect(page.getByRole('heading', { name: 'Block pairs' })).toBeVisible();
     await expect(page.locator('.mermaid-block .mermaid-svg svg')).toHaveCount(11, {
@@ -2519,7 +2673,7 @@ for (const proseSize of ['small', 'default', 'large'] as const) {
       ...walk.flatMap((kind, i) =>
         kind === 'HR' ? [] : kind === 'UL' || kind === 'OL' ? [key(i), `${key(i)}b`] : [key(i)],
       ),
-      ...Array.from({ length: 14 }, (_, i) => key(900 + i)),
+      ...Array.from({ length: 82 }, (_, i) => key(900 + i)),
       ...walk.filter((kind) => kind === 'HR').map((_, i) => `rule${i}`),
     ];
     expect(Object.keys(reading).sort()).toEqual([...expected].sort());

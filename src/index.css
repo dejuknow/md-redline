@@ -2279,11 +2279,60 @@ body {
 .mdr-live-editor .cm-md-li-cont.cm-md-indent-4 { padding-left: 10em; }
 .mdr-live-editor .cm-md-li-cont.cm-md-indent-5 { padding-left: 12em; }
 .mdr-live-editor .cm-md-li-cont.cm-md-indent-6 { padding-left: 14em; }
+/* A list in a quote: the quote's own inset (1em and its rule) comes first. */
+.mdr-live-editor .cm-md-quote.cm-md-li,
+.mdr-live-editor .cm-md-quote.cm-md-li-cont.cm-md-indent-0 { padding-left: calc(3em + 0.25rem); }
+.mdr-live-editor .cm-md-quote.cm-md-li-cont.cm-md-indent-1 { padding-left: calc(5em + 0.25rem); }
+.mdr-live-editor .cm-md-quote.cm-md-li-cont.cm-md-indent-2 { padding-left: calc(7em + 0.25rem); }
+.mdr-live-editor .cm-md-quote.cm-md-li-cont.cm-md-indent-3 { padding-left: calc(9em + 0.25rem); }
+.mdr-live-editor .cm-md-quote.cm-md-li-cont.cm-md-indent-4 { padding-left: calc(11em + 0.25rem); }
+.mdr-live-editor .cm-md-quote.cm-md-li-cont.cm-md-indent-5 { padding-left: calc(13em + 0.25rem); }
+.mdr-live-editor .cm-md-quote.cm-md-li-cont.cm-md-indent-6 { padding-left: calc(15em + 0.25rem); }
+/* A loose list (a blank line between items, or between two blocks in one)
+   sets every item's text as a paragraph, at the paragraph's line height;
+   richMarkdown.ts gives each item its gap above (the paragraphs' margins)
+   inline, and starts its first line with an invisible copy of the rendered
+   item (LooseItemStrut): an item at 1.75 with its marker, around a 1.625
+   paragraph line. The engine moves the line by what its own marker does to
+   the rendered paragraph, so the text lands where it does in Read. */
+.mdr-live-editor .cm-md-li-loose { line-height: 1.625; }
+.mdr-live-editor .cm-md-loose-strut {
+  display: inline-block;
+  font-size: var(--mdr-prose);
+  width: 0;
+  vertical-align: baseline;
+  visibility: hidden;
+  text-indent: 0;
+  line-height: 1.75;
+}
+.mdr-live-editor .cm-md-loose-strut-item { display: list-item; list-style: disc outside; }
+/* An item that opens with a fence: the marker, in the item's type, sits on
+   the code's first line. */
+.mdr-live-editor .cm-md-loose-strut-code { font-family: var(--font-sans); font-weight: 400; }
+[data-prose-font='serif'] .mdr-live-editor .cm-md-loose-strut-code { font-family: var(--font-serif); }
+.mdr-live-editor .cm-md-loose-strut-code .cm-md-loose-strut-item {
+  margin-top: calc(-0.75 * var(--mdr-prose));
+}
+.mdr-live-editor .cm-md-loose-strut-code .cm-md-loose-strut-text {
+  font-family: var(--font-mono);
+  font-size: calc(0.875 * var(--mdr-prose));
+  line-height: 1.7142857;
+  padding-top: calc(0.75 * var(--mdr-prose));
+}
+.mdr-live-editor .cm-md-loose-strut-text {
+  display: block;
+  font-size: var(--mdr-strut-size, var(--mdr-prose));
+  line-height: var(--mdr-strut-leading, 1.625);
+}
 /* A heading as a list item's text: the list's indent and marker stay in
    prose ems, the line keeps the heading's own line height. */
 .mdr-live-editor .cm-line.cm-md-li:is(.cm-md-h1, .cm-md-h2, .cm-md-h3, .cm-md-h4, .cm-md-h5, .cm-md-h6) {
   padding-left: calc(2 * var(--mdr-prose));
   text-indent: calc(-2 * var(--mdr-prose));
+}
+/* And in a quote, after the quote's inset, in the list's ems too. */
+.mdr-live-editor .cm-line.cm-md-quote.cm-md-li:is(.cm-md-h1, .cm-md-h2, .cm-md-h3, .cm-md-h4, .cm-md-h5, .cm-md-h6) {
+  padding-left: calc(3 * var(--mdr-prose) + 0.25rem);
 }
 .mdr-live-editor .cm-md-li:is(.cm-md-h1, .cm-md-h2, .cm-md-h3, .cm-md-h4, .cm-md-h5, .cm-md-h6) .cm-md-bullet {
   font-size: var(--mdr-prose);
@@ -2293,6 +2342,12 @@ body {
 .mdr-live-editor .cm-line.cm-md-li.cm-md-h2 { line-height: calc(1.75 / 1.25); }
 .mdr-live-editor .cm-line.cm-md-li.cm-md-h3 { line-height: calc(1.75 / 1.125); }
 .mdr-live-editor .cm-line.cm-md-li.cm-md-h4 { line-height: 1.5em; }
+/* The item's marker strut (above) holds the heading's text, so the marker
+   line grows the heading's line box as the rendered item's does. */
+.mdr-live-editor .cm-line.cm-md-li.cm-md-h1 { --mdr-strut-size: 1.5rem; --mdr-strut-leading: calc(2 / 1.5); }
+.mdr-live-editor .cm-line.cm-md-li.cm-md-h2 { --mdr-strut-size: 1.25rem; --mdr-strut-leading: calc(1.75 / 1.25); }
+.mdr-live-editor .cm-line.cm-md-li.cm-md-h3 { --mdr-strut-size: 1.125rem; --mdr-strut-leading: calc(1.75 / 1.125); }
+.mdr-live-editor .cm-line.cm-md-li.cm-md-h4 { --mdr-strut-size: var(--mdr-prose); --mdr-strut-leading: 1.5; }
 .mdr-live-editor .cm-md-frontmatter {
   font-family: var(--font-mono);
   font-size: 0.8125em;
