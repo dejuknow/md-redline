@@ -1276,6 +1276,19 @@ function addContextClasses(
     return { n: m, kind: kindOf(m) };
   };
 
+  // A line in a quote, as the block it is inside the quote: an item's own,
+  // a fence's, a table's or a paragraph's line.
+  const insideQuote = (n: number, k: LineKind): LineKind => {
+    if (k.t === 'li') return { ...k, quote: false };
+    if (k.t !== 'quote' || n < 1 || n > doc.lines) return k;
+    const classes = lineDecos.get(doc.line(n).from) ?? [];
+    const heading = classes.map((c) => /^cm-md-h(\d)$/.exec(c)).find(Boolean);
+    if (heading) return { t: 'h', level: Number(heading[1]) };
+    if (classes.includes('cm-md-mermaid')) return { t: 'mermaid' };
+    if (classes.includes('cm-md-code')) return { t: 'code' };
+    if (classes.includes('cm-md-source')) return { t: 'table' };
+    return { t: 'text' };
+  };
   // Whether the line beside line `n` (above or below, past comment markers)
   // is in a quote.
   const inQuote = (n: number, dir: 1 | -1) => {
@@ -1324,8 +1337,15 @@ function addContextClasses(
         addLineClass(line.from, 'cm-md-li-loose');
       if (k.t === 'blank') {
         addLineClass(line.from, 'cm-md-blank');
-        const prev = above(n);
-        const next = step(n, 1);
+        let prev = above(n);
+        let next = step(n, 1);
+        // A quote's own blank line between two blocks of a list in it: the
+        // blocks are spaced as inside the quote, whose margins and edges lie
+        // beyond its first and last lines.
+        if (lists.quoteGaps.has(n)) {
+          prev = { n: prev.n, kind: insideQuote(prev.n, prev.kind) };
+          next = { n: next.n, kind: insideQuote(next.n, next.kind) };
+        }
         // A second paragraph in an item: the paragraphs' margins (step
         // passes over its lines, which read as the item's own).
         const gap =
@@ -1346,10 +1366,10 @@ function addContextClasses(
         if (dropsNextMargin(before))
           addLineClass(line.from, k.t === 'hr' ? 'cm-md-hr-flush' : 'cm-md-h-flush');
       } else if (k.t === 'quote') {
-        const prev = step(n, -1);
-        const next = step(n, 1).kind;
-        if (prev.kind.t !== 'quote') addLineClass(line.from, 'cm-md-quote-first');
-        if (next.t !== 'quote') addLineClass(line.from, 'cm-md-quote-last');
+        // The quote's own first and last lines: not a block's beside one of
+        // its empty lines inside a list (a blank line as far as spacing goes).
+        if (!inQuote(n, -1)) addLineClass(line.from, 'cm-md-quote-first');
+        if (!inQuote(n, 1)) addLineClass(line.from, 'cm-md-quote-last');
       } else if (k.t === 'li') {
         const prev = above(n).kind;
         const next = step(n, 1).kind;

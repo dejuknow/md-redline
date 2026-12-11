@@ -2409,6 +2409,17 @@ function blockPairsDoc(): string {
     '',
     'Para k978 between lists.',
     '',
+    // A quote's empty lines between blocks of one item, one of them a fence.
+    '> - Quoted k979 item',
+    '>',
+    '>   ```',
+    '>   code in the item',
+    '>   ```',
+    '>',
+    '>   After k980 the fence',
+    '',
+    'Para k981 at the end.',
+    '',
   );
   return out.join('\n');
 }
@@ -2469,7 +2480,7 @@ for (const proseSize of ['small', 'default', 'large'] as const) {
       ...walk.flatMap((kind, i) =>
         kind === 'HR' ? [] : kind === 'UL' || kind === 'OL' ? [key(i), `${key(i)}b`] : [key(i)],
       ),
-      ...Array.from({ length: 79 }, (_, i) => key(900 + i)),
+      ...Array.from({ length: 82 }, (_, i) => key(900 + i)),
       ...walk.filter((kind) => kind === 'HR').map((_, i) => `rule${i}`),
     ];
     expect(Object.keys(reading).sort()).toEqual([...expected].sort());

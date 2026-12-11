@@ -253,6 +253,15 @@ describe('loose lists', () => {
     expect(out.items.get(3)?.list).toBe(0);
     expect(out.looseText.has(1)).toBe(false);
   });
+  it("spaces a fence after a quote's empty line in one item as inside the quote", () => {
+    const v = make('> - item\n>\n>   ```\n>   code\n>   ```');
+    const gap = v.contentDOM.querySelectorAll<HTMLElement>('.cm-line')[1].getAttribute('style');
+    // The paragraph's and the fence's margins: the quote's edges are not here.
+    expect(gap).toContain('max(var(--mdr-space-text), var(--mdr-space-code))');
+    expect(gap).not.toContain('--mdr-space-quote');
+    expect(gap).not.toContain('0.35');
+    v.destroy();
+  });
   it("a quote's empty line between two items loosens its list and draws the gap", () => {
     const out = spacing('> - a\n> - b\n>\n> - c');
     expect([...out.items.values()].map((i) => i.loose)).toEqual([true, true, true]);
