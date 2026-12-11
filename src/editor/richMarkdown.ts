@@ -108,7 +108,10 @@ function richTree(state: EditorState): Tree {
   return ensureSyntaxTree(state, state.doc.length, 100) ?? syntaxTree(state);
 }
 
-const spanKey = (s: Span) => `${s.from}:${s.to}`;
+/** A revealed span: its range and its node's name, so a span held through
+ *  a change shows only while the parse still has that kind of node there. */
+type RevealSpan = Span & { name: string };
+const spanKey = (s: RevealSpan) => `${s.name}@${s.from}:${s.to}`;
 
 /**
  * The inline spans a selection range touches: a caret inside one or on
@@ -117,7 +120,7 @@ const spanKey = (s: Span) => `${s.from}:${s.to}`;
  * a link touches both. Keyed by `spanKey`, so a select-all over thousands
  * of spans stays linear.
  */
-function touchedSpans(state: EditorState, tree: Tree, out: Map<string, Span>): void {
+function touchedSpans(state: EditorState, tree: Tree, out: Map<string, RevealSpan>): void {
   for (const r of state.selection.ranges) {
     tree.iterate({
       from: r.from,
@@ -126,7 +129,10 @@ function touchedSpans(state: EditorState, tree: Tree, out: Map<string, Span>): v
         if (!INLINE_SPANS.has(n.name)) return;
         if (hasAncestor(n.node, VERBATIM_PARENTS)) return false;
         const touch = r.empty ? n.from <= r.from && r.from <= n.to : n.from < r.to && n.to > r.from;
-        if (touch) out.set(`${n.from}:${n.to}`, { from: n.from, to: n.to });
+        if (touch) {
+          const span = { from: n.from, to: n.to, name: n.name };
+          out.set(spanKey(span), span);
+        }
       },
     });
   }
@@ -146,7 +152,7 @@ function touchedSpans(state: EditorState, tree: Tree, out: Map<string, Span>): v
  * first selection move or edit ends it.
  */
 interface RevealState {
-  pinned: readonly Span[] | null;
+  pinned: readonly RevealSpan[] | null;
   drag: boolean;
   compose: boolean;
   quiet: boolean;
@@ -167,8 +173,11 @@ export const setRevealFreeze = StateEffect.define<{
 /** The inline spans whose marks show in `state`, keyed by `spanKey`: the
  *  pinned ones, plus, unless frozen, those the selection touches. None
  *  while unfocused or quiet. */
-export function revealedSpans(state: EditorState, tree: Tree = richTree(state)): Map<string, Span> {
-  const out = new Map<string, Span>();
+export function revealedSpans(
+  state: EditorState,
+  tree: Tree = richTree(state),
+): Map<string, RevealSpan> {
+  const out = new Map<string, RevealSpan>();
   if (!state.field(focusField, false)) return out;
   const v = state.field(revealField, false);
   if (v?.quiet) return out;
@@ -182,8 +191,12 @@ export function revealedSpans(state: EditorState, tree: Tree = richTree(state)):
  * dropped (a sync rewriting the line, a deletion into its marks), and so is
  * one no longer on a line the selection is on (Enter, or a sync that put a
  * line break before the caret). Text typed at either edge stays outside.
+ * While an input method composes, its replacements land inside the span
+ * (each new candidate replaces the last), so a span is only mapped: the
+ * decorations show it only if the new parse still has a node of its kind
+ * at the mapped range (spanKey), which is the re-check.
  */
-function mapPins(spans: readonly Span[], tr: Transaction): Span[] {
+function mapPins(spans: readonly RevealSpan[], tr: Transaction, composing: boolean): RevealSpan[] {
   const replaced: Span[] = [];
   tr.changes.iterChangedRanges((fromA, toA) => {
     if (toA > fromA) replaced.push({ from: fromA, to: toA });
@@ -194,8 +207,12 @@ function mapPins(spans: readonly Span[], tr: Transaction): Span[] {
     to: doc.lineAt(r.to).to,
   }));
   return spans
-    .filter((s) => !replaced.some((r) => r.from < s.to && r.to > s.from))
-    .map((s) => ({ from: tr.changes.mapPos(s.from, 1), to: tr.changes.mapPos(s.to, -1) }))
+    .filter((s) => composing || !replaced.some((r) => r.from < s.to && r.to > s.from))
+    .map((s) => ({
+      name: s.name,
+      from: tr.changes.mapPos(s.from, 1),
+      to: tr.changes.mapPos(s.to, -1),
+    }))
     .filter((s) => s.from < s.to && lines.some((l) => s.from <= l.to && s.to >= l.from));
 }
 
@@ -219,6 +236,10 @@ export const revealField = StateField.define<RevealState>({
     // or out ends one too.
     if (tr.isUserEvent('input.type.compose')) compose = true;
     else if (focusChanged) compose = false;
+    // A click or tap ends a composition in every browser, whatever the
+    // view still reports (an EditContext can lose compositionend). Only
+    // the flag: what follows is the click's own business.
+    else if (tr.isUserEvent('select.pointer')) compose = false;
     // A selection the keyboard moved, or an edit, means the mouse selection
     // is over even if its release never arrived (see revealGuard).
     if (
@@ -235,8 +256,9 @@ export const revealField = StateField.define<RevealState>({
     const wasFrozen = value.drag || value.compose;
     const frozen = drag || compose;
     const edit = tr.docChanged && (tr.isUserEvent('input') || tr.isUserEvent('delete'));
-    let pinned: readonly Span[] | null;
-    if (focusChanged || reset) pinned = null;
+    let pinned: readonly RevealSpan[] | null;
+    // A stale composition's reset leaves a mouse selection's freeze alone.
+    if (focusChanged || (reset && !drag)) pinned = null;
     // A mouse selection that ends shows what it now touches, once.
     else if (value.drag && !drag && !compose) pinned = null;
     // Entering a freeze, or an edit: what was revealed stays revealed.
@@ -246,7 +268,8 @@ export const revealField = StateField.define<RevealState>({
     // A selection moved by a click, an arrow or a command: follow it.
     else if (tr.selection) pinned = null;
     else pinned = value.pinned;
-    if (pinned && tr.docChanged) pinned = mapPins(pinned, tr);
+    if (pinned && tr.docChanged)
+      pinned = mapPins(pinned, tr, compose || tr.isUserEvent('input.type.compose'));
     if (pinned && pinned.length === 0) pinned = null;
     if (
       pinned === value.pinned &&
@@ -258,6 +281,34 @@ export const revealField = StateField.define<RevealState>({
     return { pinned, drag, compose, quiet };
   },
 });
+
+/** The character a plain Backspace or Delete would remove at a caret, or
+ *  null for a selection or at the document's edge. */
+function deletionTarget(state: EditorState, forward: boolean): Span | null {
+  const sel = state.selection;
+  if (sel.ranges.length > 1 || !sel.main.empty) return null;
+  const head = sel.main.head;
+  const line = state.doc.lineAt(head);
+  if (forward) {
+    if (head >= line.to) return null;
+    return { from: head, to: line.from + findClusterBreak(line.text, head - line.from) };
+  }
+  if (head <= line.from) return null;
+  return { from: line.from + findClusterBreak(line.text, head - line.from, false), to: head };
+}
+
+/** Whether `range` lies in syntax the decorations hide per span. */
+function hidesInline(state: EditorState, range: Span): boolean {
+  const tree = richTree(state);
+  for (let n: SyntaxNode | null = tree.resolveInner(range.from, 1); n; n = n.parent) {
+    if (n.from > range.from || n.to < range.to) continue;
+    if (!inlineMarkSpan(n) || hasAncestor(n, VERBATIM_PARENTS)) continue;
+    // An escape hides only its backslash.
+    if (n.name === 'Escape') return range.from === n.from;
+    return true;
+  }
+  return false;
+}
 
 /**
  * Freezes the reveal set for the length of a mouse selection, from the
@@ -318,8 +369,35 @@ class RevealGuard {
     };
   }
 
+  /**
+   * A key ends a stuck mouse selection, and quiet entry, before its own
+   * command runs, so a Delete or Backspace never takes syntax the reader
+   * cannot see. One that would take a hidden character (Backspace right
+   * after a link's hidden `[`) only reveals, and the reader presses it
+   * again; one that takes a visible character is left to its own edit,
+   * which ends quiet in the same transaction (revealing in the keydown as
+   * well made WebKit read its caret back one place early).
+   */
+  key = (e: KeyboardEvent): boolean => {
+    this.finish();
+    const { view } = this;
+    if (!view.dom.isConnected || !view.state.field(revealField).quiet) return false;
+    const plain = !(e.ctrlKey || e.metaKey || e.altKey);
+    const del = plain && (e.key === 'Backspace' || e.key === 'Delete');
+    const target = del ? deletionTarget(view.state, e.key === 'Delete') : null;
+    if (del && target && !hidesInline(view.state, target)) return false;
+    view.dispatch({ effects: setRevealFreeze.of({ quiet: false }) });
+    return del && target !== null;
+  };
+
   update(u: ViewUpdate) {
     const v = u.state.field(revealField);
+    // However the drag ended (a keyboard selection, an edit), its window
+    // listeners go with it.
+    if (!v.drag && this.cleanup) {
+      this.cleanup();
+      this.cleanup = null;
+    }
     if (!v.compose || !(u.selectionSet || u.docChanged)) return;
     if (u.view.composing || u.view.compositionStarted) return;
     if (u.transactions.some((tr) => tr.isUserEvent('input.type.compose'))) return;
@@ -369,8 +447,8 @@ const revealGuard = Prec.highest(
       contextmenu() {
         return this.finish();
       },
-      keydown() {
-        return this.finish();
+      keydown(e) {
+        return this.key(e);
       },
     },
   }),
@@ -398,6 +476,31 @@ export function inlineSpansOn(state: EditorState, line: Line): Array<{ from: num
     },
   });
   return spans;
+}
+
+/**
+ * The first position on `line`, from `from` on, that is visible text: past
+ * the hidden marks that open the spans starting there (`[`, `**`, a
+ * backtick, an escape's backslash, nested ones in turn). A caret that has
+ * to land on a span (a line that is one link) goes here rather than on a
+ * hidden mark, so a Delete takes a visible character.
+ */
+export function visibleTextStart(state: EditorState, line: Line, from = line.from): number {
+  const tree = ensureSyntaxTree(state, line.to, 50) ?? syntaxTree(state);
+  let pos = from;
+  for (;;) {
+    let next = pos;
+    for (let n: SyntaxNode | null = tree.resolveInner(pos, 1); n; n = n.parent) {
+      if (n.from !== pos || n.to <= pos) continue;
+      const span = inlineMarkSpan(n);
+      if (span && span.from === pos && !hasAncestor(n, VERBATIM_PARENTS)) {
+        next = n.name === 'Escape' ? n.from + 1 : n.to;
+        break;
+      }
+    }
+    if (next === pos || next > line.to) return pos;
+    pos = next;
+  }
 }
 
 /**
@@ -919,7 +1022,9 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
         // elsewhere on the line moves nothing.
         const spanHidden = () => {
           const span = inlineMarkSpan(node);
-          return !(span && revealed.has(`${span.from}:${span.to}`));
+          return !(
+            span && revealed.has(spanKey({ from: span.from, to: span.to, name: span.name }))
+          );
         };
 
         if (name === 'StrongEmphasis')

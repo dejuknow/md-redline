@@ -3990,10 +3990,18 @@ holds focus. The caret goes at the line's start, or, when the start
 touches an inline span (a line that opens with `**Bold**`), at the first
 position past the spans and outside any hidden atomic range such as a
 review marker (`caretOffSpans` in richMarkdown.ts); a line with no such
-position is skipped. The caret also enters quiet (`quietReveal`): no
-inline span reveals until the reader's first selection move or edit, so
-even a caret the fallbacks put on a span (a file that is one link) draws
-no syntax. The page does not move.
+position is skipped. When no line qualifies at all, the caret goes past
+the start line's hidden opening marks (`visibleTextStart`: after a link's
+`[`, a `**`, an escape's backslash), so it sits at visible text. The caret
+also enters quiet (`quietReveal`): no inline span reveals until the
+reader's first selection move or edit, so even a caret the fallbacks put
+on a span (a file that is one link) draws no syntax. The first key ends
+quiet before its command runs, so a deletion never takes syntax the
+reader cannot see: a plain Backspace or Delete that would remove a hidden
+character (Backspace right after a link's hidden `[`) only reveals and is
+swallowed, one that removes a visible character ends quiet in its own
+edit, and any other key ends it in the keydown (`RevealGuard`). The page
+does not move.
 Coming back to a tab left in edit mode does not take focus (a keystroke
 meant for the page would land in the file); the reader clicks into the text.
 The button is one fixed width for both words, its pencil pinned to the left
@@ -4399,12 +4407,16 @@ under the pointer mid-drag. A press with no release (a drag of the
 selected text, a Ctrl+click menu) ends the freeze on dragstart, dragend,
 drop, pointercancel, contextmenu, any key (ahead of the key's command), a
 keyboard selection move or an edit; one set of window listeners per view
-(`RevealGuard`) is removed on every ending and when the view goes. A
-composition's freeze starts with CodeMirror's compose edits and ends on
-the first selection move or edit while `view.composing` is false, or on a
-focus change, not on compositionend (Safari can leave it out). A held span
-is let go when a change rewrites its text or leaves it off the caret's
-lines, a file sync included. The reveal reads the same parse the
+(`RevealGuard`) is removed on every ending, whichever path ends it, and
+when the view goes. A composition's freeze starts with CodeMirror's
+compose edits and ends on the first selection move or edit while
+`view.composing` is false, on a click or tap (`select.pointer`, whatever
+the view reports), or on a focus change, not on compositionend (Safari can
+leave it out); ending it leaves a mouse selection's freeze alone. A held
+span is let go when a change rewrites its text or leaves it off the
+caret's lines, a file sync included, except while composing: each
+candidate replaces the last, so the span is only mapped and shows while
+the parse still has a node of its kind there. The reveal reads the same parse the
 decorations are drawn from (`richTree`). Shift+arrow selection reveals as it goes. Block markers
 reveal for the whole line holding the cursor, beside the line, not in it,
 so the line keeps its place while it is edited: the bullet gutter shows the source dash, a heading's hashes and a

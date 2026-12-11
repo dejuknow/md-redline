@@ -34,6 +34,7 @@ import {
   caretOffSpans,
   frontmatterLines,
   quietReveal,
+  visibleTextStart,
   richMarkdown,
   setFocus,
 } from './richMarkdown';
@@ -573,7 +574,12 @@ function caretForViewport(view: EditorView, scrollEl: HTMLElement): number {
   // document's start): a caret there would open the widget and move the
   // page, so the first eligible line after it, wherever that is.
   if (!covered.some((r) => start.from >= r.from && start.from < r.to))
-    return caretOffSpans(view.state, start, start.from, atomicOnLine(view, start)) ?? start.from;
+    return (
+      caretOffSpans(view.state, start, start.from, atomicOnLine(view, start)) ??
+      // No safe position (a file that is one link): on its visible text,
+      // never on a hidden opening mark. Quiet entry keeps the span hidden.
+      visibleTextStart(view.state, start)
+    );
   for (line = start; ; ) {
     const at = entryCaretOn(view, line, covered);
     if (typeof at === 'number') return at;

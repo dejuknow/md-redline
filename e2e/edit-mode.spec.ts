@@ -2679,3 +2679,41 @@ test('the line handle never puts the caret inside a review marker', async ({ pag
   });
   expect(around).toEqual([' -->', ', then']);
 });
+
+test('on a file that is one link, the first keys edit what the reader sees', async ({ page }) => {
+  writeFileSync(FIXTURE, '[a link](https://example.test/path)\n');
+  await page.goto(`/?file=${FIXTURE}`);
+  await expect(page.locator('[data-doc-page] a')).toBeVisible({ timeout: 10_000 });
+  await pencil(page).click();
+  await expect(editor(page)).toBeVisible();
+  await expect.poll(() => caretLineText(page)).toBe('a link');
+  // Delete takes the first visible letter, not the hidden `[`; the edit
+  // also ends quiet entry, so the link's source shows from here on.
+  await page.keyboard.press('Delete');
+  await expect
+    .poll(() => readFileSync(FIXTURE, 'utf-8'))
+    .toBe('[ link](https://example.test/path)\n');
+  await expect(editor(page)).toContainText('[ link](https://example.test/path)');
+  // Backspace then takes the `[` the reader can now see.
+  await page.keyboard.press('Backspace');
+  await expect
+    .poll(() => readFileSync(FIXTURE, 'utf-8'))
+    .toBe(' link](https://example.test/path)\n');
+});
+
+test('on a file that is one link, a first Backspace shows the hidden bracket and keeps the file', async ({
+  page,
+}) => {
+  writeFileSync(FIXTURE, '[a link](https://example.test/path)\n');
+  await page.goto(`/?file=${FIXTURE}`);
+  await expect(page.locator('[data-doc-page] a')).toBeVisible({ timeout: 10_000 });
+  await pencil(page).click();
+  await expect(editor(page)).toBeVisible();
+  await expect.poll(() => caretLineText(page)).toBe('a link');
+  await page.keyboard.press('Backspace');
+  await expect(editor(page)).toContainText('[a link](https://example.test/path)');
+  await page.keyboard.press('Backspace');
+  await expect
+    .poll(() => readFileSync(FIXTURE, 'utf-8'))
+    .toBe('a link](https://example.test/path)\n');
+});

@@ -3,7 +3,7 @@ import { describe, it, expect } from 'vitest';
 import { EditorState, Text } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
-import { cursorCharLeft, cursorCharRight } from '@codemirror/commands';
+import { cursorCharLeft, cursorCharRight, deleteCharForward } from '@codemirror/commands';
 import {
   richMarkdown,
   setFocus,
@@ -13,10 +13,32 @@ import {
   revealField,
   revealedSpans,
   quietReveal,
+  visibleTextStart,
   INLINE_SPANS,
   inlineMarkSpan,
 } from './richMarkdown';
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
+
+// jsdom's Range has no geometry, which CodeMirror's mouse handling and line
+// measuring ask for; zero-size rects instead of uncaught errors (the same
+// stubs as LiveEditor.test.tsx).
+if (!Range.prototype.getClientRects) {
+  Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
+}
+if (!Range.prototype.getBoundingClientRect) {
+  Range.prototype.getBoundingClientRect = () =>
+    ({
+      x: 0,
+      y: 0,
+      width: 0,
+      height: 0,
+      top: 0,
+      right: 0,
+      bottom: 0,
+      left: 0,
+      toJSON: () => {},
+    }) as DOMRect;
+}
 import { blockWidgets } from './blockWidgets';
 import { commentLayer } from './comments';
 
@@ -417,6 +439,7 @@ describe('the reveal reads the tree the decorations are drawn from', () => {
     expect(syntaxTree(state).length).toBeLessThan(doc.length);
     const start = doc.indexOf('**end');
     expect([...revealedSpans(state).values()]).toContainEqual({
+      name: 'StrongEmphasis',
       from: start,
       to: start + '**end bold**'.length,
     });
@@ -580,6 +603,130 @@ describe('the reveal against markers, lost events, syncs and scale', () => {
     window.dispatchEvent(new MouseEvent('mousemove', { buttons: 0 }));
     expect(v.state.field(revealField).drag).toBe(false);
     v.destroy();
+  });
+});
+
+describe('the reveal at the edges of quiet entry, composition and drags', () => {
+  const shown = (v: EditorView) => v.contentDOM.textContent ?? '';
+  const key = (v: EditorView, k: string) =>
+    v.contentDOM.dispatchEvent(
+      new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }),
+    );
+  const flush = () => new Promise<void>((r) => queueMicrotask(r));
+  const compose = (v: EditorView, from: number, to: number, insert: string) =>
+    v.dispatch({
+      changes: { from, to, insert },
+      selection: { anchor: from + insert.length },
+      userEvent: 'input.type.compose',
+    });
+
+  it('a fallback caret goes on visible text, past hidden opening marks', () => {
+    const at = (doc: string) => {
+      const state = EditorState.create({ doc, extensions: [markdown({ base: markdownLanguage })] });
+      return visibleTextStart(state, state.doc.line(1));
+    };
+    expect(at('[a link](https://example.test)')).toBe(1);
+    expect(at('**Bold**')).toBe(2);
+    expect(at('[**bold** link](https://example.test)')).toBe(3);
+    expect(at('\\*escaped')).toBe(1);
+    expect(at('Plain [a link](https://example.test)')).toBe(0);
+  });
+
+  it('quiet entry and the first key: deletions never take hidden syntax', () => {
+    const doc = '[a link](https://example.test)';
+    const enter = () => {
+      const v = make(doc);
+      v.dispatch({ selection: { anchor: 1 }, effects: quietReveal() });
+      v.dispatch({ effects: setFocus.of(true) });
+      expect(shown(v)).toBe('a link');
+      return v;
+    };
+    // Backspace would take the hidden `[`: the key only reveals it.
+    let v = enter();
+    const bs = new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true, cancelable: true });
+    v.contentDOM.dispatchEvent(bs);
+    expect(bs.defaultPrevented).toBe(true);
+    expect(v.state.doc.toString()).toBe(doc);
+    expect(shown(v)).toBe(doc);
+    v.destroy();
+    // Delete takes the visible `a`; its own edit ends quiet. (This editor
+    // has no default keymap, so the command is run by hand.)
+    v = enter();
+    key(v, 'Delete');
+    deleteCharForward(v);
+    expect(v.state.doc.toString()).toBe('[ link](https://example.test)');
+    expect(v.state.field(revealField).quiet).toBe(false);
+    expect(shown(v)).toBe('[ link](https://example.test)');
+    v.destroy();
+    // Any other key ends quiet before it acts.
+    v = enter();
+    key(v, 'Shift');
+    expect(v.state.field(revealField).quiet).toBe(false);
+    expect(shown(v)).toBe(doc);
+    v.destroy();
+  });
+
+  it('an input method replacing its candidate inside a revealed span keeps it revealed', () => {
+    const doc = 'Say **bold** more';
+    const v = make(doc);
+    const at = doc.indexOf('ld');
+    v.dispatch({ effects: setFocus.of(true), selection: { anchor: at } });
+    expect(shown(v)).toContain('**bold**');
+    compose(v, at, at, 'k');
+    compose(v, at, at + 1, 'ka');
+    compose(v, at, at + 2, 'kan');
+    expect(v.state.field(revealField).compose).toBe(true);
+    expect(shown(v)).toContain('**bokanld**');
+    v.destroy();
+  });
+
+  it("a stale composition's reset leaves a drag's held spans alone", () => {
+    const doc = 'Say **bold** more';
+    const v = make(doc);
+    v.dispatch({ effects: setFocus.of(true), selection: { anchor: doc.indexOf('old') } });
+    v.dispatch({ effects: setRevealFreeze.of({ compose: true }) });
+    v.dispatch({ effects: setRevealFreeze.of({ drag: true }) });
+    v.dispatch({ effects: setRevealFreeze.of({ compose: false, reset: true }) });
+    expect(v.state.field(revealField).pinned).not.toBeNull();
+    expect(shown(v)).toContain('**bold**');
+    v.destroy();
+  });
+
+  it('a click ends a composition even while the view still reports composing', async () => {
+    const doc = 'Say **bold** more';
+    const v = make(doc);
+    v.dispatch({ effects: setFocus.of(true), selection: { anchor: doc.indexOf('old') } });
+    compose(v, doc.indexOf('old'), doc.indexOf('old'), 'k');
+    expect(v.state.field(revealField).compose).toBe(true);
+    v.dispatch({ selection: { anchor: 1 }, userEvent: 'select.pointer' });
+    // Synchronously, from the transaction alone.
+    expect(v.state.field(revealField).compose).toBe(false);
+    await flush();
+    expect(shown(v)).not.toContain('**');
+    v.destroy();
+  });
+
+  it('a drag ended by a keyboard selection removes its window listeners', () => {
+    const removed: string[] = [];
+    const remove = window.removeEventListener.bind(window);
+    window.removeEventListener = ((type: string, ...rest: unknown[]) => {
+      removed.push(type);
+      return (remove as (...a: unknown[]) => void)(type, ...rest);
+    }) as typeof window.removeEventListener;
+    try {
+      const v = make('Say **bold** more');
+      v.dispatch({ effects: setFocus.of(true), selection: { anchor: 1 } });
+      v.contentDOM.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true }));
+      expect(v.state.field(revealField).drag).toBe(true);
+      v.dispatch({ selection: { anchor: 2 }, userEvent: 'select' });
+      expect(v.state.field(revealField).drag).toBe(false);
+      expect(removed.filter((t) => t === 'mouseup')).toHaveLength(1);
+      v.destroy();
+      // Nothing left to remove on destroy.
+      expect(removed.filter((t) => t === 'mouseup')).toHaveLength(1);
+    } finally {
+      window.removeEventListener = remove;
+    }
   });
 });
 
