@@ -3,7 +3,14 @@ import { describe, it, expect } from 'vitest';
 import { EditorState, Text } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
-import { richMarkdown, setFocus, frontmatterLines } from './richMarkdown';
+import {
+  richMarkdown,
+  setFocus,
+  frontmatterLines,
+  listSpacing,
+  markOpenLine,
+  openLineField,
+} from './richMarkdown';
 import { blockWidgets } from './blockWidgets';
 import { commentLayer } from './comments';
 
@@ -12,6 +19,7 @@ function make(doc: string) {
     state: EditorState.create({
       doc,
       extensions: [
+        openLineField,
         markdown({ base: markdownLanguage }),
         commentLayer(),
         blockWidgets(),
@@ -103,6 +111,117 @@ describe('editing block markers', () => {
     v.dispatch({ effects: setFocus.of(true), selection: { anchor: 2 } });
     press(v, 'Backspace');
     expect(v.state.doc.toString()).toBe('item');
+    v.destroy();
+  });
+});
+
+describe('loose lists', () => {
+  const spacing = (doc: string) => {
+    const v = make(doc);
+    const out = listSpacing(v.state);
+    v.destroy();
+    return out;
+  };
+  /** Each item's first line: whether its list is loose. */
+  const looseness = (doc: string) =>
+    Object.fromEntries([...spacing(doc).items].map(([line, item]) => [line, item.loose]));
+  /** The line holding `text`, with its classes and inline style. */
+  const lineOf = (v: EditorView, text: string) => {
+    const line = [...v.contentDOM.querySelectorAll<HTMLElement>('.cm-line')].find((l) =>
+      l.textContent?.includes(text),
+    )!;
+    return { classes: [...line.classList], style: line.getAttribute('style') ?? '' };
+  };
+
+  it('a tight list stays tight', () => {
+    expect(looseness('- a\n- b\n- c')).toEqual({ 1: false, 2: false, 3: false });
+  });
+  it('one blank line between two items makes every item loose', () => {
+    expect(looseness('- a\n- b\n\n- c\n- d')).toEqual({ 1: true, 2: true, 4: true, 5: true });
+  });
+  it('a blank line between two blocks in one item makes the list loose', () => {
+    expect(looseness('1. a\n\n   second\n2. b')).toEqual({ 1: true, 4: true });
+    expect(spacing('1. a\n\n   second\n2. b').paraStarts).toEqual(new Set([3]));
+  });
+  it('a blank line after the last item leaves the list tight', () => {
+    expect(looseness('- a\n- b\n\nAfter')).toEqual({ 1: false, 2: false });
+  });
+  it('a nested list is loose or tight on its own', () => {
+    // The blank line is between the nested items: the parent list stays tight.
+    expect(looseness('- a\n  - x\n\n  - y\n- b')).toEqual({
+      1: false,
+      2: true,
+      4: true,
+      5: false,
+    });
+    // Between the parent's items, past a nested list: the nested one stays tight.
+    expect(looseness('- a\n  - x\n\n- b')).toEqual({ 1: true, 2: false, 4: true });
+  });
+  it('the empty line Shift+Enter just opened in an item does not loosen its list', () => {
+    const v = make('- one\n- two');
+    v.dispatch({
+      changes: { from: 5, insert: '  \n  ' },
+      selection: { anchor: 10 },
+      effects: [setFocus.of(true), markOpenLine.of({ afterBreak: true })],
+    });
+    expect([...listSpacing(v.state).items.values()].map((i) => i.loose)).toEqual([false, false]);
+    v.destroy();
+  });
+  it('a task list is loose like any other', () => {
+    expect(looseness('- [ ] a\n\n- [x] b')).toEqual({ 1: true, 3: true });
+  });
+  it('a comment marker between items does not split the list', () => {
+    const marker = '<!-- @comment{"id":"c1","text":"x","author":"A","anchor":"c"} -->';
+    const out = spacing(`- a\n\n- b\n${marker}\n- c`);
+    expect([...out.items.values()].map((i) => i.loose)).toEqual([true, true, true]);
+    expect(new Set([...out.items.values()].map((i) => i.list)).size).toBe(1);
+    // A different bullet starts a list of its own, in the reading view too.
+    expect(looseness(`- a\n\n- b\n${marker}\n* c`)).toEqual({ 1: true, 3: true, 5: false });
+  });
+  it('knows which lists the plugin narrows to 0.75em paragraphs', () => {
+    const items = (doc: string) => [...spacing(doc).items.values()].map((i) => i.ulRoot);
+    expect(items('- a\n  1. x\n\n  2. y')).toEqual([true, true, true]);
+    expect(items('1. a\n   - x\n\n   - y')).toEqual([false, false, false]);
+    expect(items('> - a\n>\n> - b')).toEqual([false, false]);
+  });
+
+  it('sets every item of a loose list as a paragraph, the gap above as one length', () => {
+    const v = make('Intro\n\n- one\n- two\n\n- three\n- four\n\nAfter');
+    for (const t of ['one', 'two', 'three', 'four'])
+      expect(lineOf(v, t).classes).toContain('cm-md-li-loose');
+    // The first item and the one after the blank line: the blank line above
+    // is the gap. The others carry a paragraph's margin.
+    expect(lineOf(v, 'one').style).toContain('padding-top: 0px');
+    expect(lineOf(v, 'two').style).toContain('padding-top: var(--mdr-space-text)');
+    expect(lineOf(v, 'three').style).toContain('padding-top: 0px');
+    expect(lineOf(v, 'four').style).toContain('padding-top: var(--mdr-space-text)');
+    // Each item's first line starts with the marker's strut.
+    expect(v.contentDOM.querySelectorAll('.cm-md-loose-strut')).toHaveLength(4);
+    const blank = [...v.contentDOM.querySelectorAll<HTMLElement>('.cm-md-blank')][1];
+    expect(blank.getAttribute('style')).toContain('--mdr-gap: var(--mdr-space-text)');
+    v.destroy();
+  });
+  it('leaves a tight list to its classes', () => {
+    const v = make('Intro\n\n- one\n- two\n  - nested\n- three');
+    for (const t of ['one', 'two', 'nested', 'three']) {
+      expect(lineOf(v, t).classes).not.toContain('cm-md-li-loose');
+      expect(lineOf(v, t).style).toBe('');
+    }
+    expect(v.contentDOM.querySelector('.cm-md-loose-strut')).toBeNull();
+    v.destroy();
+  });
+  it('spaces nested loose items and a second paragraph as the plugin does', () => {
+    const v = make('- a\n  - x\n\n  - y\n- b\n\nP\n\n1. c\n\n   more\n2. d');
+    // A nested loose list in a bullet list: 0.75em between its items.
+    const blanks = [...v.contentDOM.querySelectorAll<HTMLElement>('.cm-md-blank')];
+    expect(blanks[0].getAttribute('style')).toContain('--mdr-gap: calc(0.75 * var(--mdr-prose))');
+    expect(lineOf(v, 'b').classes).not.toContain('cm-md-li-loose');
+    // A second paragraph in a numbered list's item: a paragraph's margins,
+    // and its lines set as one.
+    expect(blanks[3].getAttribute('style')).toContain('--mdr-gap: var(--mdr-space-text)');
+    expect(lineOf(v, 'more').classes).toContain('cm-md-li-loose');
+    // The next item looks past that paragraph to its own item.
+    expect(lineOf(v, 'd').style).toContain('padding-top: var(--mdr-space-text)');
     v.destroy();
   });
 });

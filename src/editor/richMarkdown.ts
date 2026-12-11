@@ -160,6 +160,34 @@ class IndentWidget extends WidgetType {
   }
 }
 
+/**
+ * The rendered loose item in miniature, invisible and zero-width at the start
+ * of a loose list item's first line: an item with its marker, at the item's
+ * line height, around one paragraph line. The reading view's marker keeps the
+ * item's 1.75 line height beside text set at the paragraph's 1.625, which
+ * moves the text: Chromium pushes the paragraph down by the difference in
+ * half-leading, WebKit sets the marker in the paragraph's first line box and
+ * grows it at the top and the bottom. Each engine lays this copy out the way
+ * it lays out its own reading view, so the line grows by the same amounts,
+ * rounded by the same font metrics.
+ */
+class LooseItemStrut extends WidgetType {
+  toDOM() {
+    const strut = document.createElement('span');
+    strut.className = 'cm-md-loose-strut';
+    strut.setAttribute('aria-hidden', 'true');
+    const item = strut.appendChild(document.createElement('span'));
+    item.className = 'cm-md-loose-strut-item';
+    const text = item.appendChild(document.createElement('span'));
+    text.className = 'cm-md-loose-strut-text';
+    text.textContent = '\u200b';
+    return strut;
+  }
+  eq() {
+    return true;
+  }
+}
+
 class HrWidget extends WidgetType {
   toDOM() {
     const d = document.createElement('div');
@@ -638,6 +666,8 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
 
   for (const [pos, classes] of lineDecos) {
     if (inReplaced(pos)) continue;
+    if (classes.includes('cm-md-li') && classes.includes('cm-md-li-loose'))
+      decos.push(Decoration.widget({ widget: new LooseItemStrut(), side: -1 }).range(pos));
     const style = lineStyles.get(pos);
     decos.push(
       (style
@@ -660,6 +690,55 @@ const P = 'var(--mdr-prose)';
 
 /** A block spacing from the shared table in index.css (`--mdr-space-*`). */
 const S = (name: string) => `var(--mdr-space-${name})`;
+
+/** The nested list's own margin, and the gap into or out of one. */
+const NEST_GAP = `calc(0.75 * ${P})`;
+
+/**
+ * The margin of a paragraph in a loose list's item, where it does not open or
+ * close a top-level item (those take a paragraph's 1.25em): the typography
+ * plugin's `> ul > li p` sets 0.75em in a top-level bullet list, nested lists
+ * included, and nothing narrows it in a numbered list or a quote's list.
+ */
+function itemParagraph(k: { ulRoot?: boolean }): string {
+  return k.ulRoot ? NEST_GAP : S('text');
+}
+
+/** The larger of a few lengths, each either a paragraph's or 0.75em. */
+function widest(gaps: string[]): string {
+  return gaps.includes(S('text')) ? S('text') : NEST_GAP;
+}
+
+/**
+ * The gap between two list item lines, `prev` above `next`, as the reading
+ * view draws it, when it differs from what the item classes give a tight
+ * list (0.5em between items, 0.75em into or out of a nested list). In a
+ * loose list every item's text is a paragraph, whose margins collapse with
+ * the item's 0.5em and a nested list's 0.75em. Null leaves the classes, or
+ * for a blank line its default, to it.
+ */
+function listGap(prev: LineKind, next: LineKind): string | null {
+  if (prev.t !== 'li' || next.t !== 'li') return null;
+  const edge = next.depth === 0 ? S('text') : itemParagraph(next);
+  // Into a nested list: its margin, and either side's paragraph's.
+  if (next.depth > prev.depth) {
+    const gaps = [NEST_GAP];
+    if (prev.loose) gaps.push(itemParagraph(prev));
+    if (next.loose) gaps.push(itemParagraph(next));
+    return widest(gaps);
+  }
+  // Back out of one: its margin, the paragraph that closed it, and the next
+  // item's.
+  if (next.depth < prev.depth) {
+    if (!prev.loose && !next.loose) return null;
+    const gaps = [NEST_GAP];
+    if (prev.loose) gaps.push(itemParagraph(prev));
+    if (next.loose) gaps.push(edge);
+    return widest(gaps);
+  }
+  // The next item of the same list.
+  return next.loose && prev.list === next.list ? edge : null;
+}
 
 /**
  * A block's rendered top and bottom margins, from the spacing table the
@@ -714,7 +793,8 @@ function dropsNextMargin(k: LineKind): boolean {
 function topMarginAfter(prev: LineKind, k: LineKind, own: string): string {
   if (!dropsNextMargin(prev)) return own;
   if (k.t === 'h' && k.level === 2) return own;
-  if (k.t === 'quote') return S('text');
+  // A loose list's first paragraph collapses through, as a quote's does.
+  if (k.t === 'quote' || (k.t === 'li' && k.loose)) return S('text');
   if (k.t === 'table' || k.t === 'mermaid') return own;
   return '0px';
 }
@@ -756,6 +836,10 @@ function blankGap(
   next: LineKind,
   nextClasses: readonly string[],
 ): string | null {
+  // Between two items the blank line is the whole gap between them; the
+  // item below it adds none (see addContextClasses).
+  const items = listGap(prev, next);
+  if (items) return items;
   const above = blockMargins(prev);
   const below = blockMargins(next);
   if (!above || !below) return null;
@@ -812,7 +896,16 @@ function tightGap(
 type LineKind =
   | { t: 'edge' }
   | { t: 'h'; level: number }
-  | { t: 'li'; depth: number; h?: number }
+  | {
+      t: 'li';
+      depth: number;
+      h?: number;
+      /** From listSpacing: its list's first item's start, whether the list
+       *  is loose, and whether it sits in a top-level bullet list. */
+      list?: number;
+      loose?: boolean;
+      ulRoot?: boolean;
+    }
   | {
       t:
         | 'quote'
@@ -854,6 +947,124 @@ function inContainer(state: EditorState, n: number): boolean {
   return false;
 }
 
+/** A line with nothing on it, or nothing but a quote's marks. */
+const BLANKISH = /^[\s>]*$/;
+const LIST_NODES = new Set(['BulletList', 'OrderedList']);
+/** The nodes a list can sit in; the walk below enters nothing else. */
+const LIST_WALK = new Set(['Document', 'Blockquote', 'BulletList', 'OrderedList', 'ListItem']);
+
+export interface ListSpacing {
+  /** Each list item's first line: its list (the start of the list's first
+   *  item), whether that list is loose, and whether it sits in a top-level
+   *  bullet list (see itemParagraph). */
+  items: Map<number, { list: number; loose: boolean; ulRoot: boolean }>;
+  /** The lines of a loose list's item text, set as paragraphs: each item's
+   *  first line and the lines of the paragraphs directly in it. */
+  looseText: Set<number>;
+  /** The first line of a paragraph that is not its item's first block. */
+  paraStarts: Set<number>;
+}
+
+/**
+ * Which lists are loose, as CommonMark has it: a blank line between two of
+ * its items, or between two blocks directly in one item. The reading view
+ * then sets every item's text as a paragraph, so the whole list takes
+ * paragraph spacing, not just the items a blank line separates. A nested
+ * list is loose or tight on its own. A comment marker on its own line splits
+ * the list for the parser but not for the reading view, which strips the
+ * marker first, so the lists on either side of one count as one list.
+ * One walk over the containers, never into a paragraph.
+ */
+export function listSpacing(state: EditorState): ListSpacing {
+  const { doc } = state;
+  const items: ListSpacing['items'] = new Map();
+  const looseText = new Set<number>();
+  const paraStarts = new Set<number>();
+  // The empty line a key just opened is drawn as the line it becomes, so it
+  // does not loosen the list it sits in.
+  const open = openLine(state)?.line.number ?? 0;
+  // A blank line strictly between the line `end` is on and the line `start`
+  // is on (only blank lines and comment markers can lie between siblings).
+  const blankBetween = (end: number, start: number) => {
+    const last = doc.lineAt(start).number - 1;
+    for (let m = doc.lineAt(end).number + 1; m <= last; m++)
+      if (m !== open && BLANKISH.test(doc.line(m).text)) return true;
+    return false;
+  };
+  const markerBlock = (node: SyntaxNode) => {
+    if (node.name !== 'CommentBlock') return false;
+    const last = doc.lineAt(node.to).number;
+    for (let m = doc.lineAt(node.from).number; m <= last; m++)
+      if (!MARKER_ONLY_LINE.test(doc.line(m).text)) return false;
+    return true;
+  };
+  // A bullet list goes on only with the same bullet, a numbered one with the
+  // same delimiter.
+  const markOf = (list: SyntaxNode) => {
+    const mark = list.firstChild?.getChild('ListMark');
+    return mark ? state.sliceDoc(mark.to - 1, mark.to) : '';
+  };
+  type Group = { id: number; loose: boolean };
+  const groupOf = new Map<number, Group>();
+  // Whether each list (by its start) is, or is nested in, a bullet list at
+  // the top of the document: the one the plugin's `> ul > li p` reaches.
+  const ulRootOf = new Map<number, boolean>();
+  const pending: { line: number; group: Group; ulRoot: boolean; text: number[] }[] = [];
+  syntaxTree(state).iterate({
+    enter: (n) => {
+      if (!LIST_WALK.has(n.name)) return false;
+      if (!LIST_NODES.has(n.name)) return true;
+      const list = n.node;
+      let group: Group | undefined;
+      let before = list.prevSibling;
+      let marker = false;
+      while (before && markerBlock(before)) {
+        marker = true;
+        before = before.prevSibling;
+      }
+      if (marker && before && before.name === list.name && markOf(before) === markOf(list)) {
+        group = groupOf.get(before.from);
+        if (group && blankBetween(before.to, list.from)) group.loose = true;
+      }
+      group ??= { id: list.from, loose: false };
+      groupOf.set(list.from, group);
+      const parent = list.parent;
+      const ulRoot =
+        parent?.name === 'ListItem'
+          ? !!(parent.parent && ulRootOf.get(parent.parent.from))
+          : parent?.name === 'Document' && list.name === 'BulletList';
+      ulRootOf.set(list.from, ulRoot);
+      let prevItem: SyntaxNode | null = null;
+      for (let item = list.firstChild; item; item = item.nextSibling) {
+        if (item.name !== 'ListItem') continue;
+        if (prevItem && blankBetween(prevItem.to, item.from)) group.loose = true;
+        prevItem = item;
+        const first = doc.lineAt(item.from).number;
+        const text = [first];
+        let prevBlock: SyntaxNode | null = null;
+        for (let c = item.firstChild; c; c = c.nextSibling) {
+          if (c.name === 'ListMark' || markerBlock(c)) continue;
+          if (prevBlock && blankBetween(prevBlock.to, c.from)) group.loose = true;
+          if (c.name === 'Paragraph' || c.name === 'Task') {
+            const from = doc.lineAt(c.from).number;
+            const to = doc.lineAt(c.to).number;
+            for (let ln = Math.max(from, first + 1); ln <= to; ln++) text.push(ln);
+            if (prevBlock && from > first) paraStarts.add(from);
+          }
+          prevBlock = c;
+        }
+        pending.push({ line: first, group, ulRoot, text });
+      }
+      return true;
+    },
+  });
+  for (const { line, group, ulRoot, text } of pending) {
+    items.set(line, { list: group.id, loose: group.loose, ulRoot });
+    if (group.loose) for (const ln of text) looseText.add(ln);
+  }
+  return { items, looseText, paraStarts };
+}
+
 function addContextClasses(
   state: EditorState,
   ranges: readonly { from: number; to: number }[],
@@ -870,6 +1081,7 @@ function addContextClasses(
   // line, so, like a marker-only line, it is stepped over: the block ends (or
   // goes on) where the visual line does.
   const joined = joinedLines(state);
+  const lists = listSpacing(state);
   // Which block widget, if any, covers each line: looked up per line, not
   // scanned per line (that made the rebuild O(lines x widgets)).
   const replacedByLine = new Map<number, { from: number; to: number; kind: string }>();
@@ -897,10 +1109,15 @@ function addContextClasses(
     // spacing between blocks goes.
     else if (classes.includes('cm-md-li')) {
       const indent = classes.map((c) => /^cm-md-indent-(\d)$/.exec(c)).find(Boolean);
+      const item = lists.items.get(n);
       kind = {
         t: 'li',
         depth: indent ? Number(indent[1]) : 0,
         h: heading ? Number(heading[1]) : undefined,
+        list: item?.list,
+        // A heading as an item's text is no paragraph, loose list or not.
+        loose: !!item?.loose && !heading,
+        ulRoot: item?.ulRoot,
       };
     } else if (heading) kind = { t: 'h', level: Number(heading[1]) };
     else if (classes.includes('cm-md-quote')) kind = { t: 'quote' };
@@ -920,6 +1137,15 @@ function addContextClasses(
     let m = n + dir;
     while (m >= 1 && m <= doc.lines && kindOf(m).t === 'marker') m += dir;
     return { n: m, kind: kindOf(m) };
+  };
+
+  // The nearest block above, as step has it, except that an item's later
+  // paragraph (a blank line, then lines read as the item's own) is passed
+  // over whole: the block above it is the item.
+  const above = (n: number) => {
+    let prev = step(n, -1);
+    while (prev.kind.t === 'blank' && lists.paraStarts.has(prev.n + 1)) prev = step(prev.n, -1);
+    return prev;
   };
 
   for (const { from, to } of ranges) {
@@ -942,16 +1168,25 @@ function addContextClasses(
         if (tight?.side === 'above') addLineStyle(doc.line(prev.n).from, tight.style);
         else if (tight) addLineStyle(line.from, tight.style);
       }
+      // A loose list's item text is a paragraph: its line height, not the
+      // item's.
+      if (lists.looseText.has(n) && !(k.t === 'li' && k.h))
+        addLineClass(line.from, 'cm-md-li-loose');
       if (k.t === 'blank') {
         addLineClass(line.from, 'cm-md-blank');
-        const prev = step(n, -1);
+        const prev = above(n);
         const next = step(n, 1);
-        const gap = blankGap(
-          prev.kind,
-          lineDecos.get(doc.line(Math.max(prev.n, 1)).from) ?? [],
-          next.kind,
-          lineDecos.get(doc.line(Math.min(next.n, doc.lines)).from) ?? [],
-        );
+        // A second paragraph in an item: the paragraphs' margins (step
+        // passes over its lines, which read as the item's own).
+        const gap =
+          prev.kind.t === 'li' && lists.paraStarts.has(n + 1)
+            ? itemParagraph(prev.kind)
+            : blankGap(
+                prev.kind,
+                lineDecos.get(doc.line(Math.max(prev.n, 1)).from) ?? [],
+                next.kind,
+                lineDecos.get(doc.line(Math.min(next.n, doc.lines)).from) ?? [],
+              );
         if (gap) addLineStyle(line.from, `--mdr-gap: ${gap}`);
       } else if ((k.t === 'h' && k.level >= 3) || k.t === 'hr') {
         // The typography plugin's `h2 + *`, `h3 + *` and `h4 + *` rule: no
@@ -966,18 +1201,26 @@ function addContextClasses(
         if (prev.kind.t !== 'quote') addLineClass(line.from, 'cm-md-quote-first');
         if (next.t !== 'quote') addLineClass(line.from, 'cm-md-quote-last');
       } else if (k.t === 'li') {
-        const prev = step(n, -1).kind;
+        const prev = above(n).kind;
         const next = step(n, 1).kind;
         if (prev.t !== 'li') addLineClass(line.from, 'cm-md-li-first');
         // A list straight after a paragraph line, with no blank line between
         // (a list may interrupt a paragraph): the rendered view still puts
         // the paragraph gap there, which a blank line would otherwise draw.
-        if (prev.t === 'text' && k.depth === 0 && !inContainer(state, step(n, -1).n))
-          addLineClass(line.from, 'cm-md-li-after-text');
+        const afterText = prev.t === 'text' && k.depth === 0 && !inContainer(state, above(n).n);
+        if (afterText) addLineClass(line.from, 'cm-md-li-after-text');
         if (next.t !== 'li') addLineClass(line.from, 'cm-md-li-last');
         // Into a nested list, or back out of one, at any depth.
         if (prev.t === 'li' && k.depth > prev.depth) addLineClass(line.from, 'cm-md-li-nest-in');
         if (prev.t === 'li' && k.depth < prev.depth) addLineClass(line.from, 'cm-md-li-after-nest');
+        // Next to a loose list's item: the gap above as one length (a blank
+        // line above draws it instead). Tight lists keep their classes.
+        if (k.loose || (prev.t === 'li' && prev.loose)) {
+          const gap =
+            listGap(prev, k) ??
+            (afterText ? S('text') : prev.t === 'li' ? `calc(0.5 * ${P})` : '0px');
+          addLineStyle(line.from, `padding-top: ${gap}`);
+        }
       }
     }
   }

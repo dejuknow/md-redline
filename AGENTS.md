@@ -4764,13 +4764,26 @@ Architecture, all under `src/editor/`:
   whether or not its source shows, but only the drawn widget's line
   (`cm-md-hr-drawn`) carries the rule's padding. A heading as a list item's
   text is kind `li` with the heading's level, so its margins collapse with
-  the list's and it never takes `cm-md-h-flush`. A setext heading's
+  the list's and it never takes `cm-md-h-flush`. A loose list (a blank line
+  between two of its items, or between two blocks in one item; `listSpacing`
+  reads it from the syntax tree, counting the lists a standalone comment
+  marker splits as one, since the reading view strips the marker) sets every
+  item's text as a paragraph, as the reading view does: line height 1.625
+  (`cm-md-li-loose`), and the gap above each item set inline as the
+  paragraphs' collapsed margins (1.25em at the top level and in numbered
+  lists; 0.75em between paragraphs inside a top-level bullet list, the
+  plugin's `> ul > li p`), which a blank line between items draws instead.
+  The rendered marker keeps the item's 1.75 line height and moves the
+  paragraph by a font-rounded amount (Chromium pushes it down, WebKit grows
+  its first line at both ends), so each item's first line starts with an
+  invisible copy of the rendered item (`LooseItemStrut`) that each engine
+  lays out the same way. A setext heading's
   underline is stepped over like a hidden comment marker and takes no room
   unless the caret is on it. Two or more blank
   lines in a row still each draw a paragraph gap, where the rendered view
   collapses them (a zero-height line would hide the caret). "every pair of
   blocks is spaced as in the reading view" walks every ordered pair of
-  block kinds, plus the no-blank-line cases, at all three prose sizes in
+  block kinds, plus the no-blank-line cases and loose lists, at all three prose sizes in
   both engines, checking every block's first and second line (a list's
   second item too) for top and left, and every rule's position. Known
   limits it leaves out: at large prose the rendered marker of a list item
