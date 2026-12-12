@@ -19,7 +19,8 @@ import { syntaxTree, ensureSyntaxTree } from '@codemirror/language';
 import { isSecondaryClick } from '../lib/platform';
 import type { SyntaxNode, Tree } from '@lezer/common';
 import { tableCellRange, tableSourceField } from './tableCommands';
-import { renderMarkdown } from '../markdown/pipeline';
+import { renderMarkdown, type HtmlCommentVisibility } from '../markdown/pipeline';
+import { commentVisibility } from './hiddenComments';
 import type { MermaidResult } from '../hooks/useMermaidRenderer';
 import { focusField, setFocus } from './focus';
 import { searchConfig } from './search';
@@ -93,6 +94,17 @@ function shouldRevealTable(state: EditorState, from: number, to: number): boolea
   return cellSelection(state) === null;
 }
 
+/** The pipeline's options for `visibility`: none (every comment dropped,
+ *  its default) when unset. */
+function commentOptions(visibility: HtmlCommentVisibility | undefined) {
+  return visibility
+    ? {
+        renderHtmlComments: visibility.renderHtmlComments,
+        hiddenCommentPrefixes: [...visibility.hiddenCommentPrefixes],
+      }
+    : {};
+}
+
 /**
  * A block rendered through the app's own markdown pipeline (tables, images),
  * so it looks exactly like the rendered view. Clicking it moves the cursor into
@@ -109,6 +121,8 @@ class HtmlBlockWidget extends WidgetType {
   /** The document's reference definitions, for a table whose cells hold a
    *  reference-style image; rendered after it, where they draw nothing. */
   readonly refs: string;
+  /** Which HTML comments show, as in the reading view (a table's cells). */
+  readonly comments: HtmlCommentVisibility | undefined;
   constructor(
     source: string,
     filePath: string | undefined,
@@ -116,6 +130,7 @@ class HtmlBlockWidget extends WidgetType {
     keepLineBreaks: boolean | undefined,
     extraClass = '',
     refs = '',
+    comments?: HtmlCommentVisibility,
   ) {
     super();
     this.source = source;
@@ -124,11 +139,13 @@ class HtmlBlockWidget extends WidgetType {
     this.keepLineBreaks = keepLineBreaks;
     this.extraClass = extraClass;
     this.refs = refs;
+    this.comments = comments;
   }
   private render(source: string) {
     return renderMarkdown(this.refs ? `${source}\n\n${this.refs}` : source, this.filePath, {
       allowFrontmatter: false,
       keepLineBreaks: this.keepLineBreaks,
+      ...commentOptions(this.comments),
     });
   }
   toDOM(view: EditorView) {
@@ -149,6 +166,7 @@ class HtmlBlockWidget extends WidgetType {
             return renderMarkdown(refs ? `${src}\n\n${refs}` : src, ctx.filePath, {
               allowFrontmatter: false,
               keepLineBreaks: ctx.keepLineBreaks,
+              ...commentOptions(state.facet(commentVisibility)),
             });
           })
         : null;
@@ -188,7 +206,8 @@ class HtmlBlockWidget extends WidgetType {
       other.filePath === this.filePath &&
       other.keepLineBreaks === this.keepLineBreaks &&
       other.extraClass === this.extraClass &&
-      other.refs === this.refs
+      other.refs === this.refs &&
+      other.comments === this.comments
     );
   }
   // A table keeps its DOM across edits, so a cell being typed in keeps its
@@ -534,6 +553,7 @@ function buildBlockWidgets(state: EditorState): DecorationSet {
               ctx.keepLineBreaks,
               '',
               tableRefs(state, tree, src),
+              state.facet(commentVisibility),
             ),
             block: true,
           }).range(a, b),
@@ -614,6 +634,7 @@ export const blockWidgetsField = StateField.define<DecorationSet>({
       tr.selection ||
       focusChanged ||
       tr.startState.facet(richContext) !== tr.state.facet(richContext) ||
+      tr.startState.facet(commentVisibility) !== tr.state.facet(commentVisibility) ||
       tr.startState.facet(searchConfig) !== tr.state.facet(searchConfig) ||
       tr.startState.field(tableSourceField, false) !== tr.state.field(tableSourceField, false) ||
       syntaxTree(tr.startState) !== syntaxTree(tr.state)

@@ -1,0 +1,161 @@
+// @vitest-environment jsdom
+import { describe, it, expect } from 'vitest';
+import { EditorState } from '@codemirror/state';
+import { EditorView } from '@codemirror/view';
+import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
+import { commentVisibility, hiddenComments } from './hiddenComments';
+import { openLineField, richMarkdown } from './richMarkdown';
+import { blockWidgets } from './blockWidgets';
+import { commentLayer } from './comments';
+import { setFocus } from './focus';
+import type { HtmlCommentVisibility } from '../markdown/pipeline';
+
+// jsdom's Range has no geometry, which CodeMirror's line measuring asks
+// for (the same stubs as richMarkdown.test.ts).
+if (!Range.prototype.getClientRects) {
+  Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
+}
+if (!Range.prototype.getBoundingClientRect) {
+  Range.prototype.getBoundingClientRect = () =>
+    ({
+      x: 0,
+      y: 0,
+      width: 0,
+      height: 0,
+      top: 0,
+      right: 0,
+      bottom: 0,
+      left: 0,
+      toJSON: () => {},
+    }) as DOMRect;
+}
+
+const PREFIXES: HtmlCommentVisibility = {
+  renderHtmlComments: true,
+  hiddenCommentPrefixes: ['markdownlint-disable', 'vale', 'omit from toc'],
+};
+
+function state(doc: string, visibility: HtmlCommentVisibility = PREFIXES) {
+  return EditorState.create({
+    doc,
+    extensions: [markdown({ base: markdownLanguage }), commentVisibility.of(visibility)],
+  });
+}
+
+/** The hidden ranges as the text they cover. */
+function hidden(doc: string, visibility?: HtmlCommentVisibility) {
+  const s = state(doc, visibility);
+  return hiddenComments(s).map((h) => ({
+    hide: s.sliceDoc(h.hideFrom, h.hideTo),
+    lines: h.lines,
+  }));
+}
+
+describe('hiddenComments', () => {
+  it('finds the comments the reading view hides and leaves the rest', () => {
+    const doc = 'A <!-- vale off --> b <!-- a note --> c <!-- --> d.';
+    expect(hidden(doc).map((h) => h.hide)).toEqual(['<!-- vale off --> ', '<!-- --> ']);
+  });
+
+  it('hides every comment with Render HTML comments off', () => {
+    const off = { renderHtmlComments: false, hiddenCommentPrefixes: [] };
+    expect(hidden('A <!-- a note --> b.', off).map((h) => h.hide)).toEqual(['<!-- a note --> ']);
+  });
+
+  it('takes one space with a comment in a line, the one before it at the line end', () => {
+    expect(hidden('Alpha <!-- vale off --> bravo.')[0].hide).toBe('<!-- vale off --> ');
+    expect(hidden('Alpha <!-- vale on -->\nnext')[0].hide).toBe(' <!-- vale on -->');
+    expect(hidden('## Setup <!-- omit from toc -->')[0].hide).toBe(' <!-- omit from toc -->');
+    expect(hidden('Alpha<!-- vale -->bravo.')[0].hide).toBe('<!-- vale -->');
+  });
+
+  it('hides a block of its own by its lines, quoted and over several lines too', () => {
+    expect(hidden('A.\n\n<!-- markdownlint-disable -->\n\nB.')).toEqual([
+      { hide: '<!-- markdownlint-disable -->', lines: [3] },
+    ]);
+    expect(hidden('> A.\n>\n> <!-- markdownlint-disable -->\n>\n> B.')).toEqual([
+      { hide: '<!-- markdownlint-disable -->', lines: [3] },
+    ]);
+    const off = { renderHtmlComments: false, hiddenCommentPrefixes: [] };
+    expect(hidden('A.\n\n<!--\nlong\n-->\n\nB.', off)[0].lines).toEqual([3, 4, 5]);
+  });
+
+  it('keeps a review marker out, and counts a line with one as the comment’s own', () => {
+    const marker =
+      '<!-- @comment{"id":"c1","text":"t","author":"A","timestamp":"2026-01-01T00:00:00.000Z","anchor":"A."} -->';
+    expect(hidden(`A.\n\n${marker} <!-- markdownlint-disable -->\n\nB.`)).toEqual([
+      { hide: '<!-- markdownlint-disable -->', lines: [3] },
+    ]);
+  });
+
+  it('leaves code, frontmatter and a shown comment beside one alone', () => {
+    expect(hidden('```\n<!-- vale off -->\n```')).toEqual([]);
+    expect(hidden('---\nx: <!-- vale -->\n---\n\nA.')).toEqual([]);
+    // Text after `-->` on the block's line stays, so the comment is hidden
+    // as in a line of text.
+    expect(hidden('<!-- a note --> <!-- vale off -->')).toEqual([
+      { hide: ' <!-- vale off -->', lines: [] },
+    ]);
+  });
+});
+
+describe('hidden comments in the editor', () => {
+  function make(doc: string) {
+    return new EditorView({
+      state: EditorState.create({
+        doc,
+        extensions: [
+          openLineField,
+          markdown({ base: markdownLanguage }),
+          commentVisibility.of(PREFIXES),
+          commentLayer(),
+          blockWidgets(),
+          richMarkdown(),
+        ],
+      }),
+      parent: document.body,
+    });
+  }
+  const lineOf = (v: EditorView, n: number) =>
+    v.contentDOM.querySelectorAll('.cm-line')[n - 1] as HTMLElement;
+
+  it('draws the space between the blocks on the comment line, and folds the blank lines', () => {
+    const v = make('Alpha.\n\n<!-- markdownlint-disable -->\n\nBravo.');
+    expect(v.contentDOM.textContent).not.toContain('markdownlint');
+    expect(lineOf(v, 2).classList.contains('cm-md-hidden-fold')).toBe(true);
+    expect(lineOf(v, 3).classList.contains('cm-md-blank')).toBe(true);
+    expect(lineOf(v, 4).classList.contains('cm-md-hidden-fold')).toBe(true);
+    v.destroy();
+  });
+
+  it('takes no room at the top of the document', () => {
+    const v = make('<!-- markdownlint-disable -->\n\n# Title');
+    expect(lineOf(v, 1).classList.contains('cm-md-hidden-fold')).toBe(true);
+    expect(lineOf(v, 2).classList.contains('cm-md-hidden-fold')).toBe(true);
+    v.destroy();
+  });
+
+  it('shows the comment as source while the caret is on its line', () => {
+    const v = make('Alpha.\n\n<!-- markdownlint-disable -->\n\nBravo.');
+    v.dispatch({ effects: setFocus.of(true), selection: { anchor: 10 } });
+    expect(v.contentDOM.textContent).toContain('<!-- markdownlint-disable -->');
+    expect(v.contentDOM.querySelectorAll('.cm-md-hidden-fold')).toHaveLength(0);
+    v.dispatch({ selection: { anchor: 0 } });
+    expect(v.contentDOM.textContent).not.toContain('markdownlint');
+    v.destroy();
+  });
+
+  it('opens a comment in a line of text from either edge', () => {
+    const doc = 'Alpha <!-- vale off --> bravo.';
+    const v = make(doc);
+    v.dispatch({ effects: setFocus.of(true), selection: { anchor: 5 } });
+    expect(v.contentDOM.textContent).toBe('Alpha bravo.');
+    v.dispatch({ selection: { anchor: 6 } });
+    expect(v.contentDOM.textContent).toBe(doc);
+    v.dispatch({ selection: { anchor: doc.indexOf('bravo') } });
+    expect(v.contentDOM.textContent).toBe(doc);
+    v.dispatch({ selection: { anchor: doc.length } });
+    expect(v.contentDOM.textContent).toBe('Alpha bravo.');
+    v.destroy();
+  });
+});

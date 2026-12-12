@@ -91,6 +91,8 @@ import { extractHeadings, activeHeadingAt, type EditorHeading } from './headings
 import { SELECTION_MARK_CLASS } from '../lib/selection-mark';
 import { keepMarkerLinesInParagraphs, softBreaks } from './softBreaks';
 import { tidyOpenLine } from './blockGaps';
+import { commentVisibility } from './hiddenComments';
+import type { HtmlCommentVisibility } from '../markdown/pipeline';
 import type { MermaidResult } from '../hooks/useMermaidRenderer';
 import { createCommentMarkerRegex, parseComments } from '../lib/comment-parser';
 import { pageHeightOf, type ScrollAnchor } from '../lib/scroll-anchor';
@@ -125,6 +127,9 @@ interface Props {
   takeFocus?: boolean;
   /** Line-break handling for the rendered pipeline (tables, images). */
   keepLineBreaks?: boolean;
+  /** Which HTML comments the reading view shows; the editor hides the rest
+   *  until the caret reaches one. */
+  commentVisibility?: HtmlCommentVisibility;
   onOpenMermaidFullscreen?: (source: string, blockIndex: number) => void;
   /** Live find-in-document query; unset (rather than empty) hides highlights entirely. */
   searchQuery?: string;
@@ -766,6 +771,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
     initialAnchor,
     takeFocus,
     keepLineBreaks,
+    commentVisibility: visibility,
     onOpenMermaidFullscreen,
     searchQuery,
     searchActiveIndex,
@@ -817,6 +823,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
     return headings;
   };
   const contextCompartment = useRef(new Compartment());
+  const visibilityCompartment = useRef(new Compartment());
   const activeCompartment = useRef(new Compartment());
   const sentCompartment = useRef(new Compartment());
   const searchCompartment = useRef(new Compartment());
@@ -870,6 +877,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
           softBreaks(),
           syntaxHighlighting(codeHighlight),
           contextCompartment.current.of(richContext.of(ctx)),
+          visibilityCompartment.current.of(visibility ? commentVisibility.of(visibility) : []),
           activeCompartment.current.of(activeCommentFacet.of(activeCommentId)),
           sentCompartment.current.of(sentCommentsFacet.of(sentCommentIds ?? new Set())),
           searchCompartment.current.of(
@@ -1128,6 +1136,16 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
       ),
     });
   }, [filePath, mermaidSvgMap, keepLineBreaks, stableExpand]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || view.state.facet(commentVisibility) === visibility) return;
+    view.dispatch({
+      effects: visibilityCompartment.current.reconfigure(
+        visibility ? commentVisibility.of(visibility) : [],
+      ),
+    });
+  }, [visibility]);
 
   useEffect(() => {
     viewRef.current?.dispatch({

@@ -3910,7 +3910,9 @@ the same constant.
 `renderMarkdown` takes `renderHtmlComments` (default false) and
 `hiddenCommentPrefixes` (default empty), so an option-less caller keeps dropping
 comments. The app's settings turn rendering on by default and pass both to
-`useComments` and `RenderedDiffView`, so the two views agree.
+`useComments`, `RenderedDiffView` and the live editor (`commentVisibility`,
+which hides the same comments until the caret reaches one; see Edit mode), so
+the views agree.
 
 A comment is hidden when its body is empty or whitespace (CommonMark's `<!-- -->`
 list separator is never a note), or when the body, after `trimStart`, starts
@@ -4971,7 +4973,29 @@ Architecture, all under `src/editor/`:
   `>` lines of a list in a quote are `quoteGaps`'s, never `cm-md-quote-gap`,
   which only lies between the quote's own paragraphs. The line a key just opened in a quote counts as the paragraph it becomes when
   gaps are computed, so the first character moves nothing. A comment's mono
-  style covers `<!--` through `-->` only, not text after it on the line. Known limits: a comment whose `<!--` shares its line with a
+  style covers `<!--` through `-->` only, not text after it on the line.
+  A comment the reading view hides (a hidden prefix's directive, an empty
+  `<!-- -->`, or any comment with Render HTML comments off;
+  `isHtmlCommentShown`) is hidden here too (#379), found on the editor's own
+  parse by `hiddenComments` (`src/editor/hiddenComments.ts`, which leaves
+  code, tables, HTML blocks and frontmatter alone) with the settings
+  LiveEditor puts in the `commentVisibility` facet. In a line of text it is
+  hidden with the space after it, or at the line's end the space before it,
+  so no double space shows. A comment with its lines to itself takes no room:
+  outside a quote, it, the blank lines and marker lines around it are one
+  space between the blocks on either side, which the comment's first line
+  draws (`cm-md-blank`, the gap between those blocks) while the rest fold
+  (`cm-md-hidden-fold`); at the document's edge, or in a list item with no
+  blank line, all of them fold. In a quote its line is one more blank line of
+  the margin (`quoteGapLines`), and draws it. The drawn line is the one Up and
+  Down land on. The caret reveals a hidden comment as source the way it
+  reveals a span's marks (`touchedSpans`, under the name `HiddenComment`):
+  from either edge in a line of text, anywhere on its lines for one of its
+  own; moving away hides it again. Backspace at the start of the block below
+  one, or Delete at the end of the block above, goes to the comment instead
+  of joining or doing nothing (`stepToHidden` in `joinAcrossGap`). Edit-mode
+  search skips hidden comments, as the reading view's cannot find them, and a
+  table's widget renders its cells' comments with the same settings. Known limits: a comment whose `<!--` shares its line with a
   multi-line body still shows the delimiters there, where the rendered view
   gives them lines of their own, and a line of several comments
   (`<!-- a --><!-- b -->`) is one line here where the rendered view stacks

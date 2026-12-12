@@ -37,6 +37,13 @@ import {
 import { createCommentMarkerRegex } from '../lib/comment-parser';
 import { isUndefinedReference, linkTail } from './linkRefs';
 import { markersIn } from './comments';
+import { frontmatterLines } from './frontmatter';
+import {
+  commentVisibility,
+  type HiddenComment,
+  hiddenComments,
+  inHiddenComment,
+} from './hiddenComments';
 
 export { setFocus, focusField };
 
@@ -171,7 +178,31 @@ function touchedSpans(state: EditorState, tree: Tree, out: Map<string, RevealSpa
         }
       },
     });
+    // A comment the reading view hides is touched as a span is: a caret on
+    // either edge of what is hidden, or anywhere on the lines a comment of
+    // its own takes.
+    for (const h of hiddenComments(state, tree)) {
+      const s = h.span;
+      if (r.empty ? s.from <= r.from && r.from <= s.to : s.from < r.to && s.to > r.from) {
+        const span = { ...s, name: HIDDEN_COMMENT };
+        out.set(spanKey(span), span);
+      }
+    }
   }
+}
+
+/** The name a hidden comment is revealed under (spanKey). */
+const HIDDEN_COMMENT = 'HiddenComment';
+
+/** The hidden comments the decorations hide in `state`: those not revealed. */
+function unrevealedComments(
+  state: EditorState,
+  tree: Tree,
+  revealed: ReadonlyMap<string, RevealSpan>,
+): HiddenComment[] {
+  return hiddenComments(state, tree).filter(
+    (h) => !revealed.has(spanKey({ ...h.span, name: HIDDEN_COMMENT })),
+  );
 }
 
 /**
@@ -336,6 +367,8 @@ function deletionTarget(state: EditorState, forward: boolean): Span | null {
 /** Whether `range` lies in syntax the decorations hide per span. */
 function hidesInline(state: EditorState, range: Span): boolean {
   const tree = richTree(state);
+  const hidden = unrevealedComments(state, tree, revealedSpans(state, tree));
+  if (inHiddenComment(hidden, range.from, range.to)) return true;
   for (let n: SyntaxNode | null = tree.resolveInner(range.from, 1); n; n = n.parent) {
     if (n.from > range.from || n.to < range.to) continue;
     // A drawn image hides all of its source, its alt text included.
@@ -824,26 +857,7 @@ class HrWidget extends WidgetType {
   }
 }
 
-/**
- * Frontmatter is not a lang-markdown node. A document that opens with `---`
- * and closes it on a later line gets those lines drawn as a source block.
- * Takes the `Text` doc directly (never `doc.toString()`, which would copy
- * the whole buffer on every decoration rebuild) and reads it line by line,
- * giving up after 200 lines so a document with no closing fence doesn't scan
- * to the end. Returns 1-based line numbers, inclusive, or null.
- */
-export function frontmatterLines(doc: Text): { from: number; to: number } | null {
-  // The same delimiters as createFrontmatterRegex: `---` or `+++`, closed
-  // by the one that opened it, trailing blanks allowed.
-  const open = /^(---|\+\+\+)[ \t]*$/.exec(doc.line(1).text);
-  if (!open) return null;
-  const close = new RegExp(`^\\${open[1][0]}{3}[ \t]*$`);
-  const limit = Math.min(doc.lines, 200);
-  for (let n = 2; n <= limit; n++) {
-    if (close.test(doc.line(n).text)) return { from: 1, to: n };
-  }
-  return null;
-}
+export { frontmatterLines };
 
 /** A line ending in a hard line break (two spaces, or a backslash). */
 export const HARD_BREAK = / {2,}$|\\$/;
@@ -1052,6 +1066,9 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
   // time the plugin rebuilds as the tree grows.
   const tree = richTree(state);
   const revealed = revealedSpans(state, tree);
+  // The comments the reading view hides, unless the caret has revealed one.
+  const concealed = unrevealedComments(state, tree, revealed);
+  const concealedLines = new Set(concealed.flatMap((h) => h.lines));
   // Read from that same tree, so the lists' spacing and this walk agree.
   const lists = listSpacing(state, tree);
 
@@ -1160,7 +1177,13 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
           // The `>` lines inside a list in the quote are listSpacing's
           // (quoteGaps), never these, which only lie between the quote's own
           // paragraphs.
-          for (const { from, cls } of quoteGapLines(state, node, onActiveLine))
+          for (const { from, cls } of quoteGapLines(
+            state,
+            node,
+            onActiveLine,
+            concealed,
+            concealedLines,
+          ))
             if (!lists.quoteGaps.has(state.doc.lineAt(from).number))
               for (const c of cls) addLineClass(from, c);
         }
@@ -1307,8 +1330,22 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
         // ---- HTML comments, drawn as the rendered view draws them ----
         // (Below the guard: a comment in a revealed table is source, like its row.)
         if (name === 'CommentBlock' || name === 'Comment') {
-          const text = withoutMarkers(state, n.from, n.to);
-          // A review marker on its own is not one.
+          // The comments the reading view hides take no room: hidden with
+          // the space beside them, or whole lines with a comment of their own
+          // (spaced by addContextClasses and quoteGapLines). The caret
+          // reveals one as source, as it reveals a span's marks.
+          const own = concealed.filter((h) => h.from >= n.from && h.to <= n.to);
+          for (const h of own) {
+            for (let at = h.hideFrom; at < h.hideTo; ) {
+              const line = state.doc.lineAt(at);
+              const end = Math.min(line.to, h.hideTo);
+              if (end > at) decos.push(Decoration.replace({}).range(at, end));
+              at = line.to + 1;
+            }
+            for (const l of h.lines) addLineClass(state.doc.line(l).from, 'cm-md-hidden-line');
+          }
+          const text = shownText(state, n.from, n.to, own);
+          // A review marker on its own is not one, nor a hidden comment.
           if (!text) return false;
           // A comment that is a whole top-level block takes the line's font
           // and spacing; one beside other text only restyles its own run.
@@ -1333,6 +1370,7 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
             for (const m of state.sliceDoc(n.from, n.to).matchAll(COMMENT_OR_MARKER)) {
               if (m[1]) continue; // a review marker, hidden in both views
               const from = n.from + m.index;
+              if (own.some((h) => h.from === from)) continue;
               const to = from + m[0].length;
               for (let at = from; at < to; ) {
                 const line = state.doc.lineAt(at);
@@ -1543,15 +1581,34 @@ const ONE_HTML_COMMENT = /^<!--(?:(?!-->)[\s\S])*-->$/;
 /** Each HTML comment in a run of text; a review marker is captured in group 1. */
 const COMMENT_OR_MARKER = /(<!-- @comment\{.*?\} -->)|<!--[\s\S]*?-->/gs;
 
-/** A node's text without review markers, which are hidden in both views. */
-function withoutMarkers(state: EditorState, from: number, to: number): string {
-  return state.sliceDoc(from, to).replace(createCommentMarkerRegex(), '').trim();
+/** A comment node's text without review markers and without the hidden
+ *  comments in `hidden` (which may hold others too). */
+function shownText(
+  state: EditorState,
+  from: number,
+  to: number,
+  hidden: readonly HiddenComment[],
+): string {
+  let text = '';
+  let at = from;
+  for (const h of hidden) {
+    if (h.from < from || h.to > to) continue;
+    text += state.sliceDoc(at, h.from);
+    at = h.to;
+  }
+  text += state.sliceDoc(at, to);
+  return text.replace(createCommentMarkerRegex(), '').trim();
 }
 
 /** Whether a CommentBlock is a comment the reader sees: more than the
- *  review markers, which both views strip. */
-function shownComment(state: EditorState, node: SyntaxNode): boolean {
-  return node.name === 'CommentBlock' && withoutMarkers(state, node.from, node.to) !== '';
+ *  review markers, which both views strip, and the comments the reading
+ *  view hides. */
+function shownComment(
+  state: EditorState,
+  node: SyntaxNode,
+  hidden: readonly HiddenComment[],
+): boolean {
+  return node.name === 'CommentBlock' && shownText(state, node.from, node.to, hidden) !== '';
 }
 
 /**
@@ -1566,7 +1623,9 @@ function shownComment(state: EditorState, node: SyntaxNode): boolean {
  * first line is padded by that margin. Beside a comment over several lines
  * the margin is that comment's, the wider one. Blank lines beside a list, a
  * code block or a nested quote are left at their full height. A block that
- * is only a review marker is not drawn, so it does not count. The line a
+ * is only a review marker, or only comments the reading view hides, is not
+ * drawn, so it does not count: its lines are part of the margin, and draw it
+ * when the caret is not among them. The line a
  * key just opened to type into counts as the paragraph it will become, so
  * the first character moves nothing; while a selection sits on it, it is
  * still a line of its own, between two margins, so nothing moves then
@@ -1576,6 +1635,8 @@ function quoteGapLines(
   state: EditorState,
   quote: SyntaxNode,
   onCaretLine: (pos: number) => boolean,
+  hidden: readonly HiddenComment[],
+  hiddenLines: ReadonlySet<number>,
 ): Array<{ from: number; cls: string[] }> {
   const { doc } = state;
   interface Kid {
@@ -1590,13 +1651,14 @@ function quoteGapLines(
   for (let c = quote.firstChild; c; c = c.nextSibling) {
     if (c.name === 'QuoteMark') continue;
     const para = c.name === 'Paragraph';
-    const comment = shownComment(state, c);
-    // Only review markers: stripped before the reading view sees the quote.
+    const comment = shownComment(state, c, hidden);
+    // Only review markers (stripped before the reading view sees the quote)
+    // or comments it hides.
     if (c.name === 'CommentBlock' && !comment) continue;
     kids.push({
       drawn: para || comment,
       para,
-      pre: comment && withoutMarkers(state, c.from, c.to).includes('\n'),
+      pre: comment && shownText(state, c.from, c.to, hidden).includes('\n'),
       from: doc.lineAt(c.from).number,
       to: doc.lineAt(c.to).number,
     });
@@ -1635,11 +1697,16 @@ function quoteGapLines(
     for (let n = prev.to + 1; n < next.from; n++) {
       const line = doc.line(n);
       if (line.from === opened) runs.push([]);
-      else if (/^[ \t>]*$/.test(line.text.replace(MARKER_ANYWHERE, '')))
+      else if (hiddenLines.has(n) || /^[ \t>]*$/.test(line.text.replace(MARKER_ANYWHERE, '')))
         runs[runs.length - 1].push(line.from);
     }
     for (const run of runs) {
-      const gap = run.find(onCaretLine) ?? run[0];
+      // A hidden comment's line draws the margin when there is one, so the
+      // arrow keys, which pass over a folded line, still land on it.
+      const gap =
+        run.find(onCaretLine) ??
+        run.find((from) => hiddenLines.has(doc.lineAt(from).number)) ??
+        run[0];
       for (const from of run)
         out.push({
           from,
@@ -2292,6 +2359,37 @@ function addContextClasses(
     if (flush.top) imgTop.set(first, imageMargin('Paragraph'));
     if (flush.bottom) imgBottom.set(visualLast(last), imageMargin('Paragraph'));
   }
+  // The lines around a hidden comment's own (cm-md-hidden-line) outside a
+  // quote (quoteGapLines spaces those): the reading view drops the comment,
+  // so it and the blank and marker lines beside it are one space between the
+  // blocks on either side. The comment's first line draws it, so the arrow
+  // keys, which pass over a folded line, still land there; the others fold.
+  // At the document's edge there is no space to draw, and in a list item,
+  // with no blank line among them, the item goes straight on.
+  const hiddenRuns = new Map<number, 'gap' | 'fold'>();
+  {
+    const classesOf = (n: number) => lineDecos.get(doc.line(n).from) ?? [];
+    const hiddenLine = (n: number) => classesOf(n).includes('cm-md-hidden-line');
+    const blank = (n: number) => {
+      const text = doc.line(n).text;
+      return n !== openText && (!text.trim() || markerBlankLine(text));
+    };
+    const inRun = (n: number) =>
+      !classesOf(n).includes('cm-md-quote') &&
+      (hiddenLine(n) || blank(n) || MARKER_GONE_LINE.test(doc.line(n).text));
+    for (let n = 1; n <= doc.lines; n++) {
+      if (hiddenRuns.has(n) || !hiddenLine(n) || !inRun(n)) continue;
+      let a = n;
+      while (a > 1 && inRun(a - 1)) a--;
+      let b = n;
+      while (b < doc.lines && inRun(b + 1)) b++;
+      let blanks = false;
+      for (let m = a; m <= b; m++) if (!hiddenLine(m) && blank(m)) blanks = true;
+      const edge = a === 1 || b === doc.lines;
+      const draws = !edge && (blanks || !inContainer(state, n));
+      for (let m = a; m <= b; m++) hiddenRuns.set(m, draws && m === n ? 'gap' : 'fold');
+    }
+  }
   const kindOf = (n: number): LineKind => {
     if (n < 1 || n > doc.lines) return { t: 'edge' };
     const cached = kinds.get(n);
@@ -2304,6 +2402,8 @@ function addContextClasses(
     return out;
   };
   const baseKindOf = (n: number): LineKind => {
+    const run = hiddenRuns.get(n);
+    if (run) return { t: run === 'gap' ? 'blank' : 'marker' };
     const line = doc.line(n);
     let kind: LineKind = { t: 'text' };
     const rep = replacedByLine.get(n);
@@ -2420,6 +2520,7 @@ function addContextClasses(
     for (let n = first; n <= last; n++) {
       const line = doc.line(n);
       const k = kindOf(n);
+      if (hiddenRuns.get(n) === 'fold') addLineClass(line.from, 'cm-md-hidden-fold');
       if (k.t !== 'blank' && k.t !== 'marker') {
         // Two blocks with no blank line between them (a heading straight
         // after text, text straight after a closing fence): the rendered gap
@@ -2674,6 +2775,7 @@ const richPlugin = ViewPlugin.fromClass(
         u.docChanged ||
         key !== this.key ||
         u.startState.facet(richContext) !== u.state.facet(richContext) ||
+        u.startState.facet(commentVisibility) !== u.state.facet(commentVisibility) ||
         u.startState.field(blockWidgetsField) !== u.state.field(blockWidgetsField) ||
         u.startState.field(revealField) !== u.state.field(revealField) ||
         syntaxTree(u.startState) !== syntaxTree(u.state)
