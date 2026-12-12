@@ -7,7 +7,6 @@ import {
   useCallback,
   useMemo,
   useState,
-  type ReactNode,
   type RefObject,
 } from 'react';
 import { unified } from 'unified';
@@ -23,6 +22,7 @@ import {
 import { uniqueSlugs } from '../lib/heading-slugs';
 import { smoothScrollTo } from '../lib/smooth-scroll';
 import { type DiffLine } from '../lib/diff';
+import type { RawPlace } from './RawSheet';
 
 // Markdown syntax highlighting patterns (order matters — first match wins per region)
 interface SyntaxRule {
@@ -73,6 +73,12 @@ export interface RawViewHandle {
   diffNext: () => void;
   /** Jump to one change, so prev/next carry on from there. */
   diffGoTo: (index: number) => void;
+  /**
+   * The first source row whose bottom is below the scroller's top: its
+   * 1-based line and how far its top sits below the scroller's top. The
+   * caller adds `scrollTop` and `exact`.
+   */
+  topPlace: () => Omit<RawPlace, 'scrollTop' | 'exact'> | null;
 }
 
 interface Props {
@@ -103,10 +109,16 @@ interface Props {
    * Ref attached to the inner scroll container. Lifted out so App-level
    * scroll-bound hooks (heading tracking, drag handles, selection) bind to
    * the actual scrolling element rather than a non-scrolling outer wrapper.
+   * RawSheet attaches it to the scroller.
    */
-  scrollContainerRef?: RefObject<HTMLDivElement | null>;
-  /** Drawn over the view beside the scroller, such as the diff strip. */
-  overlay?: ReactNode;
+  scrollContainerRef: RefObject<HTMLDivElement | null>;
+  /**
+   * Fold state per marker id, held by the caller so it survives switching
+   * between this view and the editor. Folded is the default (baked into the
+   * generated HTML); this set holds the user-expanded exceptions.
+   */
+  expandedMarkerIds: ReadonlySet<string>;
+  onToggleMarker: (id: string) => void;
 }
 
 interface DisplayRow {
@@ -116,7 +128,13 @@ interface DisplayRow {
   sourceLineIndex?: number;
 }
 
-type Region = { start: number; end: number; className: string; id?: string; summary?: string };
+export interface RawRegion {
+  start: number;
+  end: number;
+  className: string;
+  id?: string;
+  summary?: string;
+}
 type MarkdownAstNode = {
   type: string;
   depth?: number;
@@ -193,35 +211,44 @@ export function extractRawHeadings(rawMarkdown: string): RawHeading[] {
 }
 
 /**
- * Build highlighted HTML from raw markdown text.
- * Returns the full HTML string with <span> wrappers for syntax highlighting.
+ * The id and one-line summary a folded marker pill shows, or null when the
+ * marker text is not JSON with an id.
  */
-export function buildHighlightedHtml(raw: string): string {
+export function markerSummary(markerText: string): { id: string; summary: string } | null {
+  try {
+    const jsonStr = markerText.replace(/^<!-- @comment/, '').replace(/ -->$/, '');
+    const parsed = JSON.parse(jsonStr);
+    if (!parsed.id) return null;
+    const author = typeof parsed.author === 'string' && parsed.author ? parsed.author : 'Comment';
+    const text = typeof parsed.text === 'string' ? parsed.text.replace(/\s+/g, ' ').trim() : '';
+    const full = text ? `${author}: ${text}` : author;
+    const units = [...full];
+    const summary = units.length > 44 ? `${units.slice(0, 44).join('').trimEnd()}…` : full;
+    return { id: parsed.id, summary };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The non-overlapping, sorted regions that get a highlight class: comment
+ * markers first (they have absolute priority), then the syntax rules.
+ */
+export function rawRegions(raw: string): RawRegion[] {
   // Step 1: Collect comment marker matches first (they have absolute priority)
-  const commentRegions: Region[] = [];
+  const commentRegions: RawRegion[] = [];
   // The parser's ranges, not the bare regex, so a documentation example of the
   // format inside backticks shows as the code it is (#123).
   for (const range of getCommentMarkerRanges(raw)) {
-    const markerText = raw.slice(range.start, range.end);
-    const region: Region = {
+    const region: RawRegion = {
       start: range.start,
       end: range.end,
       className: 'raw-comment-marker',
     };
-    try {
-      const jsonStr = markerText.replace(/^<!-- @comment/, '').replace(/ -->$/, '');
-      const parsed = JSON.parse(jsonStr);
-      if (parsed.id) {
-        region.id = parsed.id;
-        const author =
-          typeof parsed.author === 'string' && parsed.author ? parsed.author : 'Comment';
-        const text = typeof parsed.text === 'string' ? parsed.text.replace(/\s+/g, ' ').trim() : '';
-        const full = text ? `${author}: ${text}` : author;
-        const units = [...full];
-        region.summary = units.length > 44 ? `${units.slice(0, 44).join('').trimEnd()}…` : full;
-      }
-    } catch {
-      /* ignore parse errors */
+    const info = markerSummary(raw.slice(range.start, range.end));
+    if (info) {
+      region.id = info.id;
+      region.summary = info.summary;
     }
     commentRegions.push(region);
   }
@@ -230,7 +257,7 @@ export function buildHighlightedHtml(raw: string): string {
   // SYNTAX_RULES holds module-scoped /g regexes; resetting lastIndex is essential
   // because buildHighlightedHtml is called repeatedly (every keystroke). Cloning
   // would also work but is more allocation-heavy.
-  const otherRegions: Region[] = [];
+  const otherRegions: RawRegion[] = [];
   for (const rule of SYNTAX_RULES) {
     rule.pattern.lastIndex = 0;
     let m: RegExpExecArray | null;
@@ -250,7 +277,7 @@ export function buildHighlightedHtml(raw: string): string {
   allRegions.sort((a, b) => a.start - b.start || b.end - b.start - (a.end - a.start));
 
   // Step 4: Remove overlapping regions among non-comment rules (first match wins)
-  const filtered: Region[] = [];
+  const filtered: RawRegion[] = [];
   let lastEnd = 0;
   for (const r of allRegions) {
     if (r.start >= lastEnd) {
@@ -258,6 +285,16 @@ export function buildHighlightedHtml(raw: string): string {
       lastEnd = r.end;
     }
   }
+
+  return filtered;
+}
+
+/**
+ * Build highlighted HTML from raw markdown text.
+ * Returns the full HTML string with <span> wrappers for syntax highlighting.
+ */
+export function buildHighlightedHtml(raw: string): string {
+  const filtered = rawRegions(raw);
 
   // Build HTML string
   const parts: string[] = [];
@@ -368,33 +405,25 @@ export const RawView = forwardRef<RawViewHandle, Props>(function RawView(
     oldCleanToRawLine,
     newCleanToRawLine,
     scrollContainerRef,
-    overlay,
+    expandedMarkerIds,
+    onToggleMarker,
   },
   ref,
 ) {
-  const containerRef = useRef<HTMLDivElement>(null);
-  const internalScrollRef = useRef<HTMLDivElement>(null);
-  const scrollRef = scrollContainerRef ?? internalScrollRef;
+  const scrollRef = scrollContainerRef;
   const tableRef = useRef<HTMLDivElement>(null);
   const flashTimerRef = useRef<ReturnType<typeof setTimeout>>(null);
   const [activeDiffChunk, setActiveDiffChunk] = useState(0);
 
-  // Fold state per marker id. Folded is the default (baked into the
-  // generated HTML); this set holds the user-expanded exceptions.
-  const [expandedMarkerIds, setExpandedMarkerIds] = useState<Set<string>>(new Set());
-
-  const toggleMarkerFold = useCallback((e: React.MouseEvent) => {
-    const markerEl = (e.target as HTMLElement).closest('.raw-comment-marker');
-    if (!markerEl) return;
-    const id = markerEl.getAttribute('data-comment-id');
-    if (!id) return;
-    setExpandedMarkerIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  }, []);
+  const toggleMarkerFold = useCallback(
+    (e: React.MouseEvent) => {
+      const markerEl = (e.target as HTMLElement).closest('.raw-comment-marker');
+      if (!markerEl) return;
+      const id = markerEl.getAttribute('data-comment-id');
+      if (id) onToggleMarker(id);
+    },
+    [onToggleMarker],
+  );
 
   // Clean up flash timer on unmount
   useEffect(() => {
@@ -688,7 +717,7 @@ export const RawView = forwardRef<RawViewHandle, Props>(function RawView(
 
   const scrollToComment = useCallback(
     (commentId: string) => {
-      if (!tableRef.current || !containerRef.current) return;
+      if (!tableRef.current) return;
 
       // Defer scroll to next frame so layout is settled
       requestAnimationFrame(() => {
@@ -744,6 +773,19 @@ export const RawView = forwardRef<RawViewHandle, Props>(function RawView(
     [getScrollParent],
   );
 
+  const topPlace = useCallback((): Omit<RawPlace, 'scrollTop' | 'exact'> | null => {
+    const scroller = scrollRef.current;
+    const table = tableRef.current;
+    if (!scroller || !table) return null;
+    const scrollerTop = scroller.getBoundingClientRect().top;
+    for (const row of table.querySelectorAll<HTMLElement>('.raw-line[data-source-line]')) {
+      const rect = row.getBoundingClientRect();
+      if (rect.bottom <= scrollerTop) continue;
+      return { line: Number(row.dataset.sourceLine) + 1, offset: rect.top - scrollerTop };
+    }
+    return null;
+  }, [scrollRef]);
+
   useImperativeHandle(
     ref,
     () => ({
@@ -752,108 +794,81 @@ export const RawView = forwardRef<RawViewHandle, Props>(function RawView(
       diffPrev: handleDiffPrev,
       diffNext: handleDiffNext,
       diffGoTo: handleDiffGoTo,
+      topPlace,
     }),
-    [scrollToComment, scrollToHeading, handleDiffPrev, handleDiffNext, handleDiffGoTo],
+    [scrollToComment, scrollToHeading, handleDiffPrev, handleDiffNext, handleDiffGoTo, topPlace],
   );
 
   const hasChanges = diffLines ? diffLines.some((l) => l.type !== 'same') : true;
   const onlyCommentsChanged =
     diffEnabled && diffLines && !hasChanges && diffSnapshot !== rawMarkdown;
 
-  // flex-1 min-h-0 (not h-full): RawView is now a flex sibling of the panel
-  // toolbar, so it must shrink to fill the remaining space rather than claim
-  // the full parent height — otherwise the bottom of the scroll container
-  // overflows by exactly the toolbar's height and bleeds into the footer.
-  // Same canvas + sheet composition as the rendered view: the scroll
-  // container is transparent canvas with a small gutter; the raw text lives
-  // on a full-width doc-sheet below the toolbar.
-  // Relative, so an overlay (the diff strip) can pin to the view's edge.
-  const outerClass = 'raw-view relative flex flex-col flex-1 min-h-0';
-  const scrollClass = 'flex-1 overflow-y-auto px-3 pt-3';
-  const sheetClass = 'doc-sheet bg-surface min-h-full px-8 pt-4 pb-[50vh] lg:px-12 xl:px-16';
-
   if (diffEnabled && diffLines && !hasChanges) {
     return (
-      <div ref={containerRef} className={outerClass}>
-        <div ref={scrollRef} className={scrollClass}>
-          <div className={sheetClass}>
-            <div className="flex flex-col items-center justify-center text-content-muted py-16">
-              <svg
-                className="w-12 h-12 mb-3 text-content-faint"
-                fill="none"
-                viewBox="0 0 24 24"
-                stroke="currentColor"
-                strokeWidth={1.5}
-              >
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  d="M9 12.75L11.25 15 15 9.75M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
-                />
-              </svg>
-              {onlyCommentsChanged ? (
-                <>
-                  <p className="text-sm font-medium text-content-secondary mb-1">
-                    No content changes
-                  </p>
-                  <p className="text-xs text-center leading-relaxed max-w-xs">
-                    Comment threads were updated.
-                    <br />
-                    Open Comments to review.
-                  </p>
-                </>
-              ) : (
-                <>
-                  <p className="text-sm font-medium text-content-secondary mb-1">No changes yet</p>
-                  <p className="text-xs text-center leading-relaxed max-w-xs">
-                    This view updates automatically when the file is modified.
-                    <br />
-                    Hand off to an agent and changes will appear here.
-                  </p>
-                </>
-              )}
-            </div>
-          </div>
-        </div>
+      <div className="flex flex-col items-center justify-center text-content-muted py-16">
+        <svg
+          className="w-12 h-12 mb-3 text-content-faint"
+          fill="none"
+          viewBox="0 0 24 24"
+          stroke="currentColor"
+          strokeWidth={1.5}
+        >
+          <path
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            d="M9 12.75L11.25 15 15 9.75M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
+          />
+        </svg>
+        {onlyCommentsChanged ? (
+          <>
+            <p className="text-sm font-medium text-content-secondary mb-1">No content changes</p>
+            <p className="text-xs text-center leading-relaxed max-w-xs">
+              Comment threads were updated.
+              <br />
+              Open Comments to review.
+            </p>
+          </>
+        ) : (
+          <>
+            <p className="text-sm font-medium text-content-secondary mb-1">No changes yet</p>
+            <p className="text-xs text-center leading-relaxed max-w-xs">
+              This view updates automatically when the file is modified.
+              <br />
+              Hand off to an agent and changes will appear here.
+            </p>
+          </>
+        )}
       </div>
     );
   }
 
   return (
-    <div ref={containerRef} className={outerClass}>
-      <div ref={scrollRef} className={scrollClass}>
-        <div className={sheetClass}>
-          <div className="max-w-3xl mx-auto">
-            <div ref={tableRef} className="raw-view-table" onClick={toggleMarkerFold}>
-              {displayRows.map((row, i) => {
-                const diffClass =
-                  row.type === 'added'
-                    ? 'raw-line-diff-added'
-                    : row.type === 'removed'
-                      ? 'raw-line-diff-removed'
-                      : '';
-                return (
-                  <div
-                    key={i}
-                    className={`raw-line ${diffClass}`}
-                    data-diff-part={row.type === 'same' ? undefined : row.type}
-                    data-chunk-index={chunkIndexByRow.get(i)}
-                    data-heading-id={
-                      row.sourceLineIndex != null
-                        ? headingIdsByLine.get(row.sourceLineIndex)
-                        : undefined
-                    }
-                  >
-                    <span className="raw-line-number">{row.lineNo}</span>
-                    <span className="raw-line-content" />
-                  </div>
-                );
-              })}
+    <div className="max-w-3xl mx-auto">
+      <div ref={tableRef} className="raw-view-table" onClick={toggleMarkerFold}>
+        {displayRows.map((row, i) => {
+          const diffClass =
+            row.type === 'added'
+              ? 'raw-line-diff-added'
+              : row.type === 'removed'
+                ? 'raw-line-diff-removed'
+                : '';
+          return (
+            <div
+              key={i}
+              className={`raw-line ${diffClass}`}
+              data-diff-part={row.type === 'same' ? undefined : row.type}
+              data-chunk-index={chunkIndexByRow.get(i)}
+              data-source-line={row.sourceLineIndex}
+              data-heading-id={
+                row.sourceLineIndex != null ? headingIdsByLine.get(row.sourceLineIndex) : undefined
+              }
+            >
+              <span className="raw-line-number">{row.lineNo}</span>
+              <span className="raw-line-content" />
             </div>
-          </div>
-        </div>
+          );
+        })}
       </div>
-      {overlay}
     </div>
   );
 });

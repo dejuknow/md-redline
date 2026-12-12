@@ -98,6 +98,7 @@ import { nearestExistingFolder } from './lib/nearest-folder';
 import { NoFileOpen } from './components/NoFileOpen';
 import { DragHandles } from './components/DragHandles';
 import { RawView, type RawViewHandle } from './components/RawView';
+import { RawSheet } from './components/RawSheet';
 import { LiveEditor, type LiveEditorHandle } from './editor/LiveEditor';
 import { captureRenderedAnchor, applyRenderedAnchor, type ScrollAnchor } from './lib/scroll-anchor';
 import { PROSE_CLASS } from './editor/proseClass';
@@ -1295,6 +1296,24 @@ export default function App() {
   // measures against it to turn a drag into a width fraction.
   const focusLayoutRef = useRef<HTMLDivElement>(null);
   const rawViewRef = useRef<RawViewHandle>(null);
+  // Raw view's unfolded comment markers. Held here so they survive switching
+  // between the raw view and the editor; reset when the file changes.
+  const [rawExpandedMarkers, setRawExpandedMarkers] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const [rawMarkersPath, setRawMarkersPath] = useState(activeFilePath);
+  if (rawMarkersPath !== activeFilePath) {
+    setRawMarkersPath(activeFilePath);
+    setRawExpandedMarkers(new Set());
+  }
+  const toggleRawMarker = useCallback((id: string) => {
+    setRawExpandedMarkers((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
   const liveEditorRef = useRef<LiveEditorHandle>(null);
   // The selection pill's formatting controls, backed by the editor's own
   // commands. Stable across renders; the pill reads the state on demand.
@@ -8179,21 +8198,27 @@ export default function App() {
                             />
                           )}
                           {viewMode === 'raw' ? (
-                            <RawView
-                              ref={rawViewRef}
-                              scrollContainerRef={containerRef}
-                              rawMarkdown={rawMarkdown}
-                              searchQuery={showSearch ? searchQuery : undefined}
-                              searchActiveIndex={activeSearchIndex}
-                              onSearchCount={handleSearchCount}
-                              activeCommentId={activeCommentId}
-                              diffSnapshot={currentSnapshot}
-                              diffEnabled={diffEnabled}
-                              diffLines={diffLines}
-                              oldCleanToRawLine={oldCleanToRawLine}
-                              newCleanToRawLine={newCleanToRawLine}
+                            <RawSheet
+                              scrollRef={containerRef}
                               overlay={<DiffStrip marks={diffMarks} onJump={handleDiffMarkJump} />}
-                            />
+                            >
+                              <RawView
+                                ref={rawViewRef}
+                                scrollContainerRef={containerRef}
+                                rawMarkdown={rawMarkdown}
+                                searchQuery={showSearch ? searchQuery : undefined}
+                                searchActiveIndex={activeSearchIndex}
+                                onSearchCount={handleSearchCount}
+                                activeCommentId={activeCommentId}
+                                diffSnapshot={currentSnapshot}
+                                diffEnabled={diffEnabled}
+                                diffLines={diffLines}
+                                oldCleanToRawLine={oldCleanToRawLine}
+                                newCleanToRawLine={newCleanToRawLine}
+                                expandedMarkerIds={rawExpandedMarkers}
+                                onToggleMarker={toggleRawMarker}
+                              />
+                            </RawSheet>
                           ) : (
                             <div className="relative flex-1 min-h-0">
                               {railCapable && (
