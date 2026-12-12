@@ -4425,15 +4425,18 @@ Images are drawn as the reading view draws them, wherever they are
 markdown image mid-sentence, inside a link (a badge), in a heading, a list
 item or a quote, and an HTML `<img>` tag, inline (`HTMLTag`) or as an HTML
 block that is only the tag (`HTMLBlock`, its line `cm-md-html-image`). Other
-HTML stays source. A paragraph that is only a markdown image stays the block
-widget below, and a table draws its images in its grid. The element is the
+HTML stays source, and so does an image whose source runs over two lines
+(a plugin may not replace a line break). A paragraph that is only a markdown
+image stays the block widget below, and a table draws its images in its grid
+(measured again when a cell gains one in place). The element is the
 one the reading pipeline makes from the same source (`imageHtml`:
 `renderMarkdown` then `sanitizeRenderedMarkdown`, so `rewriteLocalUrls`
 resolves a relative `src` against the open file and the sanitizers keep the
 same attributes, `width`, `height`, `alt`, `title`, `align`; cached per
 source), with class `cm-md-image`; a reference-style image is rendered with
-the document's definitions beside it, and one with no definition stays
-text, as on the page. An image is one inline span (`isSpanNode` adds the
+the document's definitions beside it (read once per parse), and one with
+no definition stays text, as on the page; `![alt]()` is an inline image,
+not a reference. An image is one inline span (`isSpanNode` adds the
 `<img>` tags to `INLINE_SPANS`'s rules): while the selection touches it its
 source shows in its place, under the same caret, drag, IME and pinning rules
 (`revealField`), as the lone image's block widget shows its source; its line
@@ -4444,14 +4447,17 @@ entry's first Backspace or Delete next to it only reveals it
 (`caretOffSpans`, `visibleTextStart`). The page sets every image as a block
 (Tailwind's preflight), so an image splits its line there: the editor
 hides the spaces that would open the next row (after the image, or after a
-badge's hidden link tail; not at a line's end), drops the soft-break join
+badge's hidden link tail; not at a line's end; a Backspace just past them
+moves the caret to the image instead of deleting them unseen), drops the
+soft-break join
 right after one (CSS), and takes CodeMirror's zero-size caret buffers out of
 the flow on a line holding a drawn image (`position: absolute`), or each
 would hold an empty row of the line's height. An image's 2em margin
 collapses on the page with the margins of the block it opens or closes and
 of the block beside it; at a top-level paragraph's, heading's or lone
 image's edge next to a blank line the image drops that margin
-(`cm-md-image-flush-top` / `-bottom`, `imageEdgeFlush`) and `blankGap`
+(`cm-md-image-flush-top` / `-bottom`, `imageEdgeFlush`, which looks past
+review marker lines) and `blankGap`
 counts it instead (`LineKind.imgTop` / `imgBottom`, `imageMargin`); a bare
 HTML image block is a block of its own margins (`htmlimg`). At the
 document's edges, and against a block with no blank line between, the
