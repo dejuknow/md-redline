@@ -2750,6 +2750,92 @@ test('inline syntax shows only for the span the caret touches', async ({ page })
     .toBe('Plain words then a bold phrase and a link to finish.');
 });
 
+test('links, references and code-block markers draw as the reading view draws them', async ({
+  page,
+  browserName,
+}) => {
+  // A titled link mid-paragraph (its tail hides whole, the space before the
+  // title too), a reference with no definition (literal, as CommonMark
+  // reads it), defined references, and a comment marker inside a code block
+  // (code, shown in both views). The badge is last: the reading view draws
+  // its image, which takes a height of its own.
+  const example = '<!-- @comment{"id":"ex","anchor":"text"} -->';
+  writeFileSync(
+    FIXTURE,
+    [
+      '# Product Specification',
+      '',
+      'Ask about the first answer [#1](/notes/interview.md:68 "1. The opening question"). Then k01 the',
+      'reader moves on to the next part of the page and the sentence wraps k02 across lines in both',
+      'views, so any extra width on the first line shows further on k03.',
+      '',
+      'Products people trust. [Bridge] k04 stays literal, while [the guide][ref] k05 and',
+      '[Guide][] k06 are links.',
+      '',
+      '```md',
+      `Some ${example}highlighted k07`,
+      '```',
+      '',
+      'After the code k08.',
+      '',
+      '[![npm version](https://img.example.test/badge.svg)](https://example.test/pkg) k09',
+      '',
+      '[ref]: https://example.test/guide "The guide"',
+      '[guide]: https://example.test/g',
+      '',
+    ].join('\n'),
+  );
+  await page.setViewportSize({ width: 1440, height: 2000 });
+  await openFixture(page);
+  await page.evaluate(() => document.fonts.ready);
+  await expect(page.locator('[data-doc-page]')).toContainText('[Bridge] k04');
+  const reading = await taggedRuns(page, '[data-doc-page]');
+  expect(Object.keys(reading).sort()).toEqual(
+    ['k01', 'k02', 'k03', 'k04', 'k05', 'k06', 'k07', 'k08', 'k09'].sort(),
+  );
+  await pencil(page).click();
+  await expect(editor(page)).toBeVisible();
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await page.waitForTimeout(300);
+  const lines = editor(page).locator('.cm-line');
+  await expect(lines.filter({ hasText: 'Ask about' })).toHaveText(
+    'Ask about the first answer #1. Then k01 the ' +
+      'reader moves on to the next part of the page and the sentence wraps k02 across lines in both ' +
+      'views, so any extra width on the first line shows further on k03.',
+  );
+  await expect(lines.filter({ hasText: 'Products' })).toHaveText(
+    'Products people trust. [Bridge] k04 stays literal, while the guide k05 and Guide k06 are links.',
+  );
+  await expect(editor(page).locator('.cm-md-link')).toHaveText([
+    '#1',
+    'the guide',
+    'Guide',
+    'npm version',
+  ]);
+  await expect(lines.filter({ hasText: 'highlighted' })).toHaveText(
+    `Some ${example}highlighted k07`,
+  );
+  await expect(lines.filter({ hasText: 'k09' })).toHaveText('npm version k09');
+  const editing = await taggedRuns(page, '[data-live-editor]');
+  const leftTolerance = browserName === 'webkit' ? 1 : 0.5;
+  const moved = Object.keys(reading)
+    .filter((k) => k !== 'k09')
+    .filter(
+      (k) =>
+        !editing[k] ||
+        Math.abs(editing[k].top - reading[k].top) > 0.5 ||
+        Math.abs(editing[k].left - reading[k].left) > leftTolerance,
+    );
+  expect(moved.map((k) => ({ k, reading: reading[k], editing: editing[k] }))).toEqual([]);
+
+  // The marker in the code block is code: it is typed in like the rest.
+  await lines.filter({ hasText: 'highlighted' }).click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Home');
+  await page.keyboard.type('X');
+  await expect.poll(() => readFileSync(FIXTURE, 'utf8')).toContain(`XSome ${example}highlighted`);
+});
+
 test('entering edit mode on a line that opens with bold moves nothing', async ({ page }) => {
   const filler = (n: number) =>
     `Filler paragraph ${n} holds plain words so the page has room to scroll past the line under test.`;
