@@ -997,6 +997,21 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
   });
   const inReplaced = (pos: number) => replaced.some((r) => pos >= r.from && pos < r.to);
   const onActiveLine = (pos: number) => active.has(state.doc.lineAt(pos).number);
+  // A quote's `>`. Off the caret's line it is hidden with the space after it.
+  // On the caret's line the one that opens the line is real, editable text,
+  // drawn in the margin (positioned out of the line's flow by CSS) so the
+  // quote keeps its place; a later `>` on that line is left as it is.
+  const drawQuoteMark = (from: number, to: number) => {
+    if (from === to) return;
+    if (!onActiveLine(from)) {
+      const end = state.sliceDoc(to, to + 1) === ' ' ? to + 1 : to;
+      decos.push(Decoration.replace({}).range(from, end));
+    } else if (/^\s*$/.test(state.sliceDoc(state.doc.lineAt(from).from, from))) {
+      const cls = `cm-md-mark-margin cm-md-mark-quote cm-md-mark-n${to - from}`;
+      decos.push(Decoration.mark({ class: cls }).range(from, to));
+      addBlockMark({ from, to, end: hideMarkerSpace(to), kind: 'quote' });
+    }
+  };
 
   const lineDecos = new Map<number, string[]>();
   const addLineClass = (pos: number, cls: string) => {
@@ -1142,13 +1157,12 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
               decos.push(Decoration.mark({ class: 'cm-md-quote-close' }).range(b, close.to));
           };
           markEnds(node);
-          const opened = state.field(openLineField, false)?.from;
-          // A line a key just opened to type into stays a line. The `>` lines
-          // inside a list in the quote are listSpacing's (quoteGaps), never
-          // these, which only lie between the quote's own paragraphs.
-          for (const from of quoteGapLines(state, node))
-            if (from !== opened && !lists.quoteGaps.has(state.doc.lineAt(from).number))
-              addLineClass(from, 'cm-md-quote-gap');
+          // The `>` lines inside a list in the quote are listSpacing's
+          // (quoteGaps), never these, which only lie between the quote's own
+          // paragraphs.
+          for (const { from, cls } of quoteGapLines(state, node, onActiveLine))
+            if (!lists.quoteGaps.has(state.doc.lineAt(from).number))
+              for (const c of cls) addLineClass(from, c);
         }
         if (name === 'ListItem') {
           addLineClass(n.from, 'cm-md-li');
@@ -1303,22 +1317,41 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
             addLineClass(n.from, 'cm-md-html-comment-first');
             if (text.includes('\n')) addLineClassRange(n.from, n.to, 'cm-md-html-comment-pre');
           } else {
+            // In a quote, each line after the comment's first opens with the
+            // quote's `>`, drawn as any quote line's and left out of the
+            // comment's run, as the reading view leaves it out of the text.
+            const prefixEnd = new Map<number, number>();
+            for (let c = node.firstChild; c; c = c.nextSibling) {
+              if (c.name !== 'QuoteMark') continue;
+              drawQuoteMark(c.from, c.to);
+              const end = state.sliceDoc(c.to, c.to + 1) === ' ' ? c.to + 1 : c.to;
+              const line = state.doc.lineAt(c.from).from;
+              prefixEnd.set(line, Math.max(prefixEnd.get(line) ?? 0, end));
+            }
             // Only the comments: lezer's block runs to the end of the line,
             // and the text after `-->` keeps its prose style.
             for (const m of state.sliceDoc(n.from, n.to).matchAll(COMMENT_OR_MARKER)) {
               if (m[1]) continue; // a review marker, hidden in both views
               const from = n.from + m.index;
-              decos.push(
-                Decoration.mark({ class: 'cm-md-html-comment-text' }).range(
-                  from,
-                  from + m[0].length,
-                ),
-              );
+              const to = from + m[0].length;
+              for (let at = from; at < to; ) {
+                const line = state.doc.lineAt(at);
+                const start = Math.max(at, prefixEnd.get(line.from) ?? at);
+                const end = Math.min(line.to, to);
+                if (end > start)
+                  decos.push(
+                    Decoration.mark({ class: 'cm-md-html-comment-text' }).range(start, end),
+                  );
+                at = line.to + 1;
+              }
             }
-            // On a quote line of its own it is still a block, of its own height.
-            const alone = ONE_HTML_COMMENT.test(text) && !text.includes('\n');
-            if (node.parent?.name === 'Blockquote' && alone)
-              addLineClass(n.from, 'cm-md-quote-comment');
+            // On a quote line of its own it is still a block, of its own
+            // height; over several lines, the block a body with line breaks
+            // makes, at its line height.
+            if (node.parent?.name === 'Blockquote' && ONE_HTML_COMMENT.test(text)) {
+              if (!text.includes('\n')) addLineClass(n.from, 'cm-md-quote-comment');
+              else addLineClassRange(n.from, n.to, 'cm-md-quote-comment-pre');
+            }
           }
           return false;
         }
@@ -1402,34 +1435,31 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
         } else if (inLinkTail(state, node)) {
           // Hidden or revealed with its link's whole tail (hideTail). A
           // revealed image's tail is source (drawn ones returned above).
+        } else if (name === 'QuoteMark') {
+          drawQuoteMark(n.from, n.to);
         } else if (
           !hidden &&
           n.from < n.to &&
-          ((name === 'HeaderMark' && node.parent?.name.startsWith('ATXHeading')) ||
-            name === 'QuoteMark') &&
+          name === 'HeaderMark' &&
+          node.parent?.name.startsWith('ATXHeading') &&
           /^\s*$/.test(state.sliceDoc(state.doc.lineAt(n.from).from, n.from))
         ) {
           // The caret is on this line: the marker is real, editable text,
           // drawn in the margin (positioned out of the line's flow by CSS)
-          // so the heading or quote keeps its place. A closing `#` run is
-          // left as it is: only the marker that opens the line moves out.
-          const kind = name === 'HeaderMark' ? 'heading' : 'quote';
+          // so the heading keeps its place. A closing `#` run is left as it
+          // is: only the marker that opens the line moves out.
           // The count class lets the stylesheet tighten a long hash run.
-          const cls = `cm-md-mark-margin cm-md-mark-${kind} cm-md-mark-n${n.to - n.from}`;
+          const cls = `cm-md-mark-margin cm-md-mark-heading cm-md-mark-n${n.to - n.from}`;
           decos.push(Decoration.mark({ class: cls }).range(n.from, n.to));
-          addBlockMark({ from: n.from, to: n.to, end: hideMarkerSpace(n.to), kind });
+          addBlockMark({ from: n.from, to: n.to, end: hideMarkerSpace(n.to), kind: 'heading' });
         } else if (
           HIDDEN_INLINE_MARKS.has(name) &&
-          (name === 'HeaderMark' || name === 'QuoteMark' ? hidden : spanHidden())
+          (name === 'HeaderMark' ? hidden : spanHidden())
         ) {
           if (n.from === n.to) return;
           let end = n.to;
-          // Swallow the single space after `#`, `>` so headings/quotes align.
-          if (
-            (name === 'HeaderMark' || name === 'QuoteMark') &&
-            state.sliceDoc(end, end + 1) === ' '
-          )
-            end += 1;
+          // Swallow the single space after `#` so headings align.
+          if (name === 'HeaderMark' && state.sliceDoc(end, end + 1) === ' ') end += 1;
           decos.push(Decoration.replace({}).range(n.from, end));
         } else if (HIDDEN_INLINE_NODES.has(name) && spanHidden()) {
           hideLines(n.from, n.to);
@@ -1524,18 +1554,35 @@ function shownComment(state: EditorState, node: SyntaxNode): boolean {
   return node.name === 'CommentBlock' && withoutMarkers(state, node.from, node.to) !== '';
 }
 
-/** The lines of a quote that only separate two of its paragraphs (the `>`
- *  between them). In the reading view that is the paragraphs' margin, not a
- *  line of text. Blank lines beside a list, a code block or a nested quote
- *  are left at their full height, and so are those beside a block that is
- *  only a review marker, which the reading view does not draw. The line a
- *  key just opened to type into counts as the paragraph it will become, so
- *  the first character moves nothing. */
-function quoteGapLines(state: EditorState, quote: SyntaxNode): number[] {
+/**
+ * The space between two of a quote's paragraphs, or a paragraph and a
+ * comment the reader sees, as classes for the lines that draw it. In the
+ * reading view that space is the blocks' collapsed margins, not lines of
+ * text: the `>` lines between them (one or several, which the reading view
+ * closes up, and a line that is only a review marker, which it strips) are
+ * one margin, drawn on the caret's line when the caret is among them and
+ * else on the first, the others taking no room. With no line between them
+ * (a comment straight after a paragraph or before one), the lower block's
+ * first line is padded by that margin. Beside a comment over several lines
+ * the margin is that comment's, the wider one. Blank lines beside a list, a
+ * code block or a nested quote are left at their full height. A block that
+ * is only a review marker is not drawn, so it does not count. The line a
+ * key just opened to type into counts as the paragraph it will become, so
+ * the first character moves nothing; while a selection sits on it, it is
+ * still a line of its own, between two margins, so nothing moves then
+ * either.
+ */
+function quoteGapLines(
+  state: EditorState,
+  quote: SyntaxNode,
+  onCaretLine: (pos: number) => boolean,
+): Array<{ from: number; cls: string[] }> {
   const { doc } = state;
   interface Kid {
     drawn: boolean;
     para: boolean;
+    /** A comment whose body has line breaks: the wider margin. */
+    pre: boolean;
     from: number;
     to: number;
   }
@@ -1543,9 +1590,13 @@ function quoteGapLines(state: EditorState, quote: SyntaxNode): number[] {
   for (let c = quote.firstChild; c; c = c.nextSibling) {
     if (c.name === 'QuoteMark') continue;
     const para = c.name === 'Paragraph';
+    const comment = shownComment(state, c);
+    // Only review markers: stripped before the reading view sees the quote.
+    if (c.name === 'CommentBlock' && !comment) continue;
     kids.push({
-      drawn: para || shownComment(state, c),
+      drawn: para || comment,
       para,
+      pre: comment && withoutMarkers(state, c.from, c.to).includes('\n'),
       from: doc.lineAt(c.from).number,
       to: doc.lineAt(c.to).number,
     });
@@ -1557,21 +1608,51 @@ function quoteGapLines(state: EditorState, quote: SyntaxNode): number[] {
     open.number <= doc.lineAt(quote.to).number
   ) {
     const at = kids.findIndex((k) => k.from > open.number);
-    const virtual = { drawn: true, para: true, from: open.number, to: open.number };
+    const virtual = { drawn: true, para: true, pre: false, from: open.number, to: open.number };
     const before = kids[at < 0 ? kids.length - 1 : at - 1];
     if (!before || before.to < open.number) kids.splice(at < 0 ? kids.length : at, 0, virtual);
   }
-  const lines: number[] = [];
+  const opened = state.field(openLineField, false)?.from;
+  const out: Array<{ from: number; cls: string[] }> = [];
   for (let i = 1; i < kids.length; i++) {
     const prev = kids[i - 1];
     const next = kids[i];
     if (!(prev.para || next.para) || !prev.drawn || !next.drawn) continue;
+    const pre = prev.pre || next.pre;
+    if (next.from === prev.to + 1) {
+      // Two paragraphs touch only through the line a key just opened (a
+      // Shift+Enter break), which typing keeps in the paragraph above.
+      if (prev.para && next.para) continue;
+      out.push({
+        from: doc.line(next.from).from,
+        cls: [pre ? 'cm-md-quote-tight-pre' : 'cm-md-quote-tight'],
+      });
+      continue;
+    }
+    // The opened line, when it is not a paragraph in waiting (a selection
+    // on it), splits the run in two, as the paragraph would.
+    const runs: number[][] = [[]];
     for (let n = prev.to + 1; n < next.from; n++) {
       const line = doc.line(n);
-      if (/^[ \t>]*$/.test(line.text)) lines.push(line.from);
+      if (line.from === opened) runs.push([]);
+      else if (/^[ \t>]*$/.test(line.text.replace(MARKER_ANYWHERE, '')))
+        runs[runs.length - 1].push(line.from);
+    }
+    for (const run of runs) {
+      const gap = run.find(onCaretLine) ?? run[0];
+      for (const from of run)
+        out.push({
+          from,
+          cls:
+            from !== gap
+              ? ['cm-md-quote-fold']
+              : pre
+                ? ['cm-md-quote-gap', 'cm-md-quote-gap-pre']
+                : ['cm-md-quote-gap'],
+        });
     }
   }
-  return lines;
+  return out;
 }
 
 /** The empty line a key just opened inside a quote, while the caret is on it
@@ -1846,9 +1927,10 @@ function imageMargins(prev: LineKind, next: LineKind): string[] {
  * for one of the two edge lines: padding below the block above when that is
  * text, a heading or a rule (nothing drawn at its edge), the transparent
  * border below a hidden closing fence, else padding above the block below
- * when that is text or a heading. Null within one block (a paragraph's lines, a
- * quote's, a fence's), after a list or between text and a list (their own
- * classes space them) and for blocks the editor leaves alone.
+ * when that is text, a heading or a comment. Null within one block (a
+ * paragraph's lines, a quote's, a fence's), after a list other than before
+ * a comment, between text and a list (their own classes space them) and for
+ * blocks the editor leaves alone.
  */
 function tightGap(
   prev: LineKind,
@@ -1856,8 +1938,11 @@ function tightGap(
   next: LineKind,
   nextClasses: readonly string[],
 ): { side: 'above' | 'below'; style: string } | null {
-  // Text straight before a list has its own class (cm-md-li-after-text).
-  if (prev.t === 'li' || (next.t === 'li' && prev.t === 'text')) return null;
+  // Text straight before a list has its own class (cm-md-li-after-text). A
+  // list's own classes space it from what follows, except a comment, which
+  // takes the gap below the list as padding (below).
+  if ((prev.t === 'li' && next.t !== 'comment') || (next.t === 'li' && prev.t === 'text'))
+    return null;
   // Two comments on adjacent lines are two blocks, spaced by their margins.
   const twoComments = next.t === 'comment' && next.first;
   if (prev.t === next.t && prev.t !== 'h' && prev.t !== 'hr' && !twoComments) return null;

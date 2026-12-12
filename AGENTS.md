@@ -4962,7 +4962,22 @@ Architecture, all under `src/editor/`:
   (`cm-md-html-comment-text`). A `>` line between two quoted paragraphs is
   their margin, not a text line (`cm-md-quote-gap`), except while a key has
   just opened it to type into, and only beside a paragraph or a comment the
-  reader sees (not one that is only a review marker). Comment styling stops
+  reader sees. A block that is only a review marker does not count: the
+  reading view strips it, so a quoted marker line between two paragraphs is
+  one more blank line of their gap. Several such lines in a row (`>` lines,
+  quoted marker lines) are one margin, as the reading view closes them up:
+  the caret's line draws it when the caret is among them, else the first,
+  and the rest take no room (`cm-md-quote-fold`), so the caret moves through
+  them without moving the page (`quoteGapLines`). Up and Down step over the
+  folded lines, as over a top-level gap; Left and Right reach them. A comment straight
+  against a quoted paragraph, with no `>` line between, pads the lower one's
+  first line by their margin (`cm-md-quote-tight`). A quoted comment over
+  several lines is the rendered `--pre` block: its lines at that block's
+  line height (`cm-md-quote-comment-pre`), the margins beside it its wider
+  one (`cm-md-quote-gap-pre`, `cm-md-quote-tight-pre`), and the `>` of each
+  line after its first drawn as any quote line's (`drawQuoteMark`) and left
+  out of the comment's mono run. A comment straight after a list takes the
+  gap below the list as padding (`tightGap`). Comment styling stops
   at a table's revealed source. A quote's curly glyphs are the one rule
   above (`markEnds`: direct paragraph children, so never a comment, a fence
   or a tight list's item, and none when the quote holds no paragraph). The
