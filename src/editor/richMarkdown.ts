@@ -398,7 +398,9 @@ class RevealGuard {
     const plain = !(e.ctrlKey || e.metaKey || e.altKey);
     const del = plain && (e.key === 'Backspace' || e.key === 'Delete');
     const target = del ? deletionTarget(view.state, e.key === 'Delete') : null;
-    if (del && target && !hidesInline(view.state, target)) return false;
+    const gaps = view.plugin(richPlugin)?.imageGaps ?? [];
+    const inGap = !!target && gaps.some((g) => g.from <= target.from && target.to <= g.to);
+    if (del && target && !inGap && !hidesInline(view.state, target)) return false;
     view.dispatch({ effects: setRevealFreeze.of({ quiet: false }) });
     return del && target !== null;
   };
@@ -506,7 +508,9 @@ export function visibleTextStart(state: EditorState, line: Line, from = line.fro
     // A drawn image is hidden whole, alt text and all: past its end.
     for (let n: SyntaxNode | null = tree.resolveInner(pos, 1); n; n = n.parent) {
       const img = drawnImage(state, n, tree) && imageSpan(state, n);
-      if (img && img.from === pos) next = img.to;
+      if (!img || img.from !== pos) continue;
+      // A badge: on past the hidden end of the link it is the whole text of.
+      next = badgeLink(state, n)?.to ?? img.to;
     }
     for (
       let n: SyntaxNode | null = next > pos ? null : tree.resolveInner(pos, 1);
@@ -571,6 +575,17 @@ function hasAncestor(node: SyntaxNode, names: Set<string>): boolean {
   return false;
 }
 
+/** The link an image is the whole text of (a badge, `[![alt](src)](url)`),
+ *  else null. */
+function badgeLink(state: EditorState, image: SyntaxNode): SyntaxNode | null {
+  const link = image.parent;
+  const mark = (m: SyntaxNode | null, text: string) =>
+    m?.name === 'LinkMark' && state.sliceDoc(m.from, m.to) === text;
+  return link?.name === 'Link' && mark(image.prevSibling, '[') && mark(image.nextSibling, ']')
+    ? link
+    : null;
+}
+
 /**
  * A node whose syntax reveals per span: the inline constructs, and an HTML
  * `<img>` tag (inline, or a block that is only the tag), which the editor
@@ -581,10 +596,6 @@ function isSpanNode(state: EditorState, node: SyntaxNode): boolean {
   return (node.name === 'HTMLTag' || node.name === 'HTMLBlock') && imageSpan(state, node) !== null;
 }
 
-/** The reference definitions of the document a tree was parsed from, read
- *  once per tree. */
-const refsByTree = new WeakMap<Tree, string>();
-
 /**
  * The reading view's `<img>` for `node` when the editor draws it as an image
  * (a markdown image or an `<img>` tag the pipeline renders as one), else
@@ -593,10 +604,13 @@ const refsByTree = new WeakMap<Tree, string>();
 function drawnImage(state: EditorState, node: SyntaxNode, tree: Tree): string | null {
   const span = imageSpan(state, node);
   if (!span || hasAncestor(node, VERBATIM_PARENTS)) return null;
+  // Drawn by a plugin, which may not replace a line break: an image whose
+  // source runs over two lines (wrapped alt text, a tag set out over
+  // several lines) stays source.
+  if (state.doc.lineAt(span.from).number !== state.doc.lineAt(span.to).number) return null;
   let refs = '';
-  if (isReferenceImage(node)) {
-    refs = refsByTree.get(tree) ?? referenceDefinitions(state, tree);
-    refsByTree.set(tree, refs);
+  if (isReferenceImage(state, node)) {
+    refs = referenceDefinitions(state, tree);
     if (!refs) return null;
   }
   const filePath = state.facet(richContext).filePath;
@@ -884,6 +898,9 @@ export interface RichDecorations {
   atomic: DecorationSet;
   /** The revealed block markers on the active lines, for the marker keys. */
   blockMarks: BlockMark[];
+  /** The spaces hidden after drawn images (atomic): Backspace from past one
+   *  goes to the image rather than deleting what the reader cannot see. */
+  imageGaps: Span[];
 }
 
 export function buildRichDecorations(view: EditorView): RichDecorations {
@@ -898,6 +915,8 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
   const blockMarks: BlockMark[] = [];
   // Images at a top-level block's edge whose margin the gap takes over.
   const imageEdges: ImageEdge[] = [];
+  // The hidden spaces after drawn images.
+  const imageGaps: Span[] = [];
   const addBlockMark = (mark: BlockMark) => blockMarks.push(mark);
   // The single space after a block marker is the gutter's job: hidden, and
   // atomic so the caret steps from the content straight onto the marker.
@@ -1151,15 +1170,8 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
             // The image and a link whose whole text it is (a badge), while
             // the link's syntax is hidden too: one run on the page.
             let run: Span = span;
-            const link = node.parent;
-            const mark = (m: SyntaxNode | null, text: string) =>
-              m?.name === 'LinkMark' && state.sliceDoc(m.from, m.to) === text;
-            if (
-              link?.name === 'Link' &&
-              mark(node.prevSibling, '[') &&
-              mark(node.nextSibling, ']') &&
-              !revealed.has(spanKey({ from: link.from, to: link.to, name: link.name }))
-            )
+            const link = badgeLink(state, node);
+            if (link && !revealed.has(spanKey({ from: link.from, to: link.to, name: link.name })))
               run = link;
             // At the top or bottom edge of a top-level block, the gap
             // beside the block takes over the image's margin there.
@@ -1202,6 +1214,7 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
                 const space = Decoration.replace({}).range(end, end + gap[0].length);
                 decos.push(space);
                 atomic.push(space);
+                imageGaps.push({ from: end, to: end + gap[0].length });
               }
             }
             return false;
@@ -1394,6 +1407,7 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
     decorations: Decoration.set(decos, true),
     atomic: Decoration.set(atomic, true),
     blockMarks,
+    imageGaps,
   };
 }
 
@@ -2081,18 +2095,17 @@ function addContextClasses(
   // setext heading's underline, hands its edge to that line.
   const imgTop = new Map<number, string>();
   const imgBottom = new Map<number, string>();
-  for (const e of imageEdges) {
-    if (e.side === 'top') {
-      imgTop.set(e.line, e.margin);
-      continue;
-    }
-    let n = e.line;
+  const visualLast = (n: number) => {
     while (
       n > 1 &&
       (joined.has(n) || (lineDecos.get(doc.line(n).from) ?? []).includes('cm-md-setext-under'))
     )
       n--;
-    imgBottom.set(n, e.margin);
+    return n;
+  };
+  for (const e of imageEdges) {
+    if (e.side === 'top') imgTop.set(e.line, e.margin);
+    else imgBottom.set(visualLast(e.line), e.margin);
   }
   for (const r of replaced) {
     if (r.kind !== 'image') continue;
@@ -2101,7 +2114,7 @@ function addContextClasses(
     const last = doc.lineAt(Math.max(r.from, r.to - 1)).number;
     const flush = imageEdgeFlush(state, first, last, true, true);
     if (flush.top) imgTop.set(first, imageMargin('Paragraph'));
-    if (flush.bottom) imgBottom.set(first, imageMargin('Paragraph'));
+    if (flush.bottom) imgBottom.set(visualLast(last), imageMargin('Paragraph'));
   }
   const kindOf = (n: number): LineKind => {
     if (n < 1 || n > doc.lines) return { t: 'edge' };
@@ -2363,6 +2376,13 @@ function deleteMarker(view: EditorView, forward: boolean): boolean {
     });
     return true;
   }
+  // Backspace past the spaces hidden after an image: they are not drawn, so
+  // the caret goes to the image's end (revealing it) instead of deleting them.
+  const gap = forward ? null : plugin.imageGaps.find((g) => g.to === main.from);
+  if (gap) {
+    view.dispatch({ selection: { anchor: gap.from }, userEvent: 'select' });
+    return true;
+  }
   const atomic = plugin.atomic;
   let hit: { from: number; to: number } | null = null;
   atomic.between(main.from, main.from, (from, to) => {
@@ -2438,12 +2458,14 @@ const richPlugin = ViewPlugin.fromClass(
     decorations: DecorationSet;
     atomic: DecorationSet;
     blockMarks: BlockMark[];
+    imageGaps: Span[];
     key: string;
     constructor(view: EditorView) {
       ({
         decorations: this.decorations,
         atomic: this.atomic,
         blockMarks: this.blockMarks,
+        imageGaps: this.imageGaps,
       } = buildRichDecorations(view));
       this.key = richKey(view.state);
     }
@@ -2466,6 +2488,7 @@ const richPlugin = ViewPlugin.fromClass(
           decorations: this.decorations,
           atomic: this.atomic,
           blockMarks: this.blockMarks,
+          imageGaps: this.imageGaps,
         } = buildRichDecorations(u.view));
         this.key = key;
       }

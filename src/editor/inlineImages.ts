@@ -3,6 +3,7 @@ import { type EditorView, WidgetType } from '@codemirror/view';
 import type { SyntaxNode, Tree } from '@lezer/common';
 import { renderMarkdown } from '../markdown/pipeline';
 import { sanitizeRenderedMarkdown } from '../lib/sanitize-html';
+import { createCommentMarkerRegex } from '../lib/comment-parser';
 
 /**
  * Images drawn inside a line of the editor, as the reading view draws them:
@@ -53,13 +54,23 @@ export function imageSpan(state: EditorState, node: SyntaxNode): ImageSpan | nul
 /** Whether an `Image` node names its target by reference (`![alt][ref]`,
  *  `![alt][]`, `![alt]`), so it renders only with the document's
  *  definitions beside it. */
-export function isReferenceImage(node: SyntaxNode): boolean {
-  return node.name === 'Image' && !node.getChild('URL');
+export function isReferenceImage(state: EditorState, node: SyntaxNode): boolean {
+  if (node.name !== 'Image') return false;
+  // An inline destination opens with `(`, even an empty one (`![alt]()`).
+  for (let c = node.firstChild; c; c = c.nextSibling)
+    if (c.name === 'LinkMark' && state.sliceDoc(c.from, c.to) === '(') return false;
+  return true;
 }
 
+/** The document's reference definitions, read once per parse. */
+const definitionsByTree = new WeakMap<Tree, string>();
+
 /** The reference definitions a reference-style image needs to render on its
- *  own: every definition in the document, as source. */
+ *  own: every definition in the document, as source. `tree` is the parse of
+ *  `state`'s document, and keys the cache. */
 export function referenceDefinitions(state: EditorState, tree: Tree): string {
+  const hit = definitionsByTree.get(tree);
+  if (hit !== undefined) return hit;
   const defs: string[] = [];
   tree.iterate({
     enter: (n) => {
@@ -73,7 +84,9 @@ export function referenceDefinitions(state: EditorState, tree: Tree): string {
       );
     },
   });
-  return defs.join('\n\n');
+  const out = defs.join('\n\n');
+  definitionsByTree.set(tree, out);
+  return out;
 }
 
 const cache = new Map<string, string | null>();
@@ -144,9 +157,17 @@ export function imageEdgeFlush(
   bottom: boolean,
 ): { top: boolean; bottom: boolean } {
   const { doc } = state;
-  const blank = (n: number) => n >= 1 && n <= doc.lines && doc.line(n).text.trim() === '';
-  return { top: top && blank(from - 1), bottom: bottom && blank(to + 1) };
+  // The next line that way past those the page never sees (a review marker
+  // alone on its line, which the spacing steps over too), if it is blank.
+  const blank = (n: number, dir: 1 | -1) => {
+    while (n >= 1 && n <= doc.lines && MARKER_GONE_LINE.test(doc.line(n).text)) n += dir;
+    return n >= 1 && n <= doc.lines && doc.line(n).text.trim() === '';
+  };
+  return { top: top && blank(from - 1, -1), bottom: bottom && blank(to + 1, 1) };
 }
+
+/** A line the comment parser removes whole: one review marker, alone. */
+const MARKER_GONE_LINE = new RegExp(`^${createCommentMarkerRegex().source}$`);
 
 /** An image drawn in its line: the reading view's own `<img>` element. */
 export class ImageWidget extends WidgetType {

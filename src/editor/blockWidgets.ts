@@ -184,9 +184,11 @@ class HtmlBlockWidget extends WidgetType {
   }
   // A table keeps its DOM across edits, so a cell being typed in keeps its
   // focus and caret while the rest of the grid redraws around it.
-  updateDOM(dom: HTMLElement) {
+  updateDOM(dom: HTMLElement, view: EditorView) {
     if (this.kind !== 'table' || !dom.classList.contains('cm-md-block-table')) return false;
     syncTableCells(dom, this.render(this.source), this.source);
+    // An image a cell now holds has no height until it loads.
+    measureOnLoad(view, dom);
     return true;
   }
   ignoreEvent() {
@@ -551,7 +553,7 @@ function buildBlockWidgets(state: EditorState): DecorationSet {
         ) {
           const [a, b] = lineSpan(n.from, n.to);
           // A reference image renders on its own only with the definitions.
-          const refs = isReferenceImage(img) ? referenceDefinitions(state, tree) : '';
+          const refs = isReferenceImage(state, img) ? referenceDefinitions(state, tree) : '';
           const src = state.sliceDoc(n.from, n.to) + (refs ? `\n\n${refs}` : '');
           // The gaps beside it take over its margins, as for an image in a
           // line (richMarkdown.ts reads the same rule for the spacing).

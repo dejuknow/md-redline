@@ -38,14 +38,14 @@ if (!Range.prototype.getBoundingClientRect) {
 
 const FILE = '/docs/spec/readme.md';
 
-function make(doc: string) {
+function make(doc: string, keepLineBreaks = false) {
   return new EditorView({
     state: EditorState.create({
       doc,
       extensions: [
         openLineField,
         markdown({ base: markdownLanguage }),
-        richContext.of({ filePath: FILE }),
+        richContext.of({ filePath: FILE, keepLineBreaks }),
         commentLayer(),
         blockWidgets(),
         richMarkdown(),
@@ -269,5 +269,65 @@ describe('images in a line', () => {
       '<img src="a.png">',
       '<img src="b.png">',
     ]);
+  });
+
+  it('leaves an image whose source runs over two lines as source, without failing', () => {
+    for (const doc of [
+      'See ![a long\nalt](x.png) here.',
+      'Logo <img\n  src="a.png"\n  width="20"> here',
+    ]) {
+      const v = make(doc);
+      expect(images(v)).toHaveLength(0);
+      focusAt(v, doc.length);
+      expect(images(v)).toHaveLength(0);
+      v.destroy();
+    }
+  });
+
+  it('draws an image with an empty destination, as the page does', () => {
+    const v = make('Text ![placeholder]() more');
+    expect(images(v).map((i) => i.getAttribute('alt'))).toEqual(['placeholder']);
+    v.destroy();
+  });
+
+  it('puts the entry caret past a badge that is a whole line, not on its hidden end', () => {
+    const doc = '[![build](badge.png)](https://ci.test)';
+    const v = make(doc);
+    expect(visibleTextStart(v.state, v.state.doc.line(1))).toBe(doc.length);
+    v.destroy();
+  });
+
+  it('Backspace past the hidden spaces after an image goes to the image, keeping the file', () => {
+    const doc = 'Before ![p](p.png)  after';
+    const v = make(doc);
+    focusAt(v, doc.indexOf('after'));
+    expect(images(v)).toHaveLength(1);
+    v.contentDOM.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true, cancelable: true }),
+    );
+    expect(v.state.doc.toString()).toBe(doc);
+    expect(v.state.selection.main.head).toBe(doc.indexOf(')') + 1);
+    expect(images(v)).toHaveLength(0);
+    v.destroy();
+  });
+
+  it('looks past a review marker line for the blank line beside an image', () => {
+    const marker =
+      '<!-- @comment{"id":"c1","anchor":"x","text":"y","author":"A","timestamp":"2026-01-01T00:00:00Z"} -->';
+    const v = make(`Intro.\n\n${marker}\n![p](p.png) text`);
+    expect(images(v)[0].classList.contains('cm-md-image-flush-top')).toBe(true);
+    v.destroy();
+  });
+
+  it("puts a lone image's bottom margin into the gap below its last line", () => {
+    const v = make('Intro.\n\n![alt\ntext](a.png)\n\nNext.', true);
+    const block = v.contentDOM.querySelector('.cm-md-block-image')!;
+    expect(block.classList.contains('cm-md-image-flush-bottom')).toBe(true);
+    const gaps = [...v.contentDOM.querySelectorAll<HTMLElement>('.cm-md-blank')].map((l) =>
+      l.style.getPropertyValue('--mdr-gap'),
+    );
+    expect(gaps).toHaveLength(2);
+    for (const g of gaps) expect(g).toContain('calc(2 * var(--mdr-prose))');
+    v.destroy();
   });
 });
