@@ -1394,6 +1394,31 @@ describe('links drawn as the reading view draws them', () => {
     expect(editing(doc)).toBe('Claim ^1 and [^2].');
     expect(linked(doc)).toEqual(['^1', '^1']);
   });
+  it('reads a definition whose label runs over quoted lines', () => {
+    const doc = 'See [long label].\n\n> [long\n> label]: /guide';
+    expect(editing(doc)).toBe(reading(doc));
+    expect(linked(doc)).toEqual(['long label']);
+  });
+  it('reads no definition in frontmatter', () => {
+    const doc = '---\n[guide]: /wrong\n\n---\n\nSee [guide].';
+    expect(linked(doc)).toEqual([]);
+    expect(renderMarkdown(doc)).toContain('[guide]');
+  });
+  it('reads a caret label with whitespace as an ordinary reference, as GFM does', () => {
+    const doc = 'A [use][^two words] link.\n\n[^two words]: /guide';
+    expect(editing(doc)).toBe(reading(doc));
+    expect(linked(doc)).toEqual(['use']);
+  });
+  it('takes no footnote definition from a collapsed reference', () => {
+    const doc = 'A [^lost] call.\n\n[^lost][]: note';
+    expect(editing(doc)).toBe(reading(doc));
+    expect(linked(doc)).toEqual([]);
+  });
+  it('draws a definition whose title runs over a line break', () => {
+    const v = make('A [ref] here.\n\n[ref]: /u "first\nsecond"');
+    expect(v.contentDOM.textContent).toContain('A ref here.');
+    v.destroy();
+  });
   it('leaves task boxes alone', () => {
     const v = make('- [ ] open\n- [x] done');
     expect(v.contentDOM.querySelectorAll('.cm-md-checkbox-wrap').length).toBe(2);

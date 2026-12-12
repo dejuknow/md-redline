@@ -1,6 +1,7 @@
 import type { EditorState, Text } from '@codemirror/state';
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
 import type { SyntaxNode, Tree } from '@lezer/common';
+import { getFrontmatterRange } from '../lib/comment-parser';
 
 /**
  * Reference links as the reading view reads them. Lezer's markdown parser
@@ -28,59 +29,79 @@ interface Definitions {
   notes: Set<string>;
 }
 
-// Nodes whose text is never a definition or a footnote's label.
-const OPAQUE = new Set([
-  'FencedCode',
-  'CodeBlock',
-  'HTMLBlock',
-  'CommentBlock',
-  'Table',
-  'InlineCode',
-  'HTMLTag',
-  'Comment',
-  'Autolink',
-  'URL',
-]);
+/** The containers a definition can sit in; the walk enters nothing else. */
+const CONTAINERS = new Set(['Document', 'Blockquote', 'BulletList', 'OrderedList', 'ListItem']);
 
-const cache = new WeakMap<Tree, { doc: Text; value: Definitions }>();
+const byTree = new WeakMap<Tree, { doc: Text; value: Definitions }>();
+const byState = new WeakMap<EditorState, Definitions>();
 
 /** The whole document's tree, as the decorations draw from it: a definition
- *  below the parsed part would otherwise leave a link above drawn literal. */
+ *  below the parsed part would otherwise leave a link above drawn literal.
+ *  Asked once per state (byState), so one update spends one parse budget. */
 function fullTree(state: EditorState): Tree {
   return ensureSyntaxTree(state, state.doc.length, 100) ?? syntaxTree(state);
 }
 
+/** A label's text as written, without the quote marks and indentation a
+ *  label running over lines carries on its continuation lines. */
+function labelText(state: EditorState, from: number, to: number): string {
+  return state.sliceDoc(from, to).replace(/\n[ \t]*(?:>[ \t]?)*/g, '\n');
+}
+
+/** Whether a `^label` is a footnote's: GFM ends a footnote label at
+ *  whitespace, so `[^two words]` is an ordinary reference. */
+function footnoteLabel(text: string): boolean {
+  return text.length > 1 && text.startsWith('^') && !/\s/.test(text);
+}
+
 function definitions(state: EditorState): Definitions {
+  const known = byState.get(state);
+  if (known) return known;
   const tree = fullTree(state);
-  const hit = cache.get(tree);
-  if (hit && hit.doc === state.doc) return hit.value;
+  const hit = byTree.get(tree);
+  const value = hit && hit.doc === state.doc ? hit.value : scan(state, tree);
+  if (!hit || hit.value !== value) byTree.set(tree, { doc: state.doc, value });
+  byState.set(state, value);
+  return value;
+}
+
+/** The definitions in the document. Only block structure is walked: a
+ *  definition is a block, and a footnote definition's `[^label]` is a link
+ *  opening a paragraph's line. Frontmatter is YAML or TOML, never markdown. */
+function scan(state: EditorState, tree: Tree): Definitions {
   const value: Definitions = { links: new Set(), notes: new Set() };
+  const head = state.sliceDoc(0, 3);
+  const fm = head === '---' || head === '+++' ? getFrontmatterRange(state.doc.toString()) : null;
+  const fmEnd = fm ? fm.end : 0;
   tree.iterate({
     enter: (n) => {
-      if (OPAQUE.has(n.name)) return false;
+      if (CONTAINERS.has(n.name)) return true;
+      if (n.from < fmEnd) return false;
       if (n.name === 'LinkReference') {
         const label = n.node.getChild('LinkLabel');
-        const text = label ? state.sliceDoc(label.from + 1, label.to - 1) : '';
+        if (!label) return false;
+        const text = labelText(state, label.from + 1, label.to - 1);
         // GFM reads `[^x]: ...` as a footnote definition, whatever follows.
-        if (text.startsWith('^')) value.notes.add(normalizeLabel(text.slice(1)));
-        else if (label) value.links.add(normalizeLabel(text));
+        if (footnoteLabel(text)) value.notes.add(normalizeLabel(text.slice(1)));
+        else value.links.add(normalizeLabel(text));
         return false;
       }
-      if (n.name === 'Link') {
-        // A footnote definition: `[^label]:` opening a line (after any
-        // quote or list syntax). GFM lets one interrupt a paragraph, so it
-        // need not open a block in lezer's parse.
-        const label = shortcutLabel(state, n.node);
-        if (label?.startsWith('^') && state.sliceDoc(n.to, n.to + 1) === ':') {
-          const line = state.doc.lineAt(n.from);
-          if (LINE_PREFIX.test(state.sliceDoc(line.from, n.from)))
+      if (n.name === 'Paragraph') {
+        for (let c = n.node.firstChild; c; c = c.nextSibling) {
+          if (c.name !== 'Link' || state.sliceDoc(c.to, c.to + 1) !== ':') continue;
+          // A footnote definition: `[^label]:` opening a line (after any
+          // quote or list syntax). GFM lets one interrupt a paragraph, so it
+          // need not open a block in lezer's parse.
+          const label = closeMark(c)?.nextSibling ? null : shortcutLabel(state, c);
+          if (!label || !footnoteLabel(label)) continue;
+          const line = state.doc.lineAt(c.from);
+          if (LINE_PREFIX.test(state.sliceDoc(line.from, c.from)))
             value.notes.add(normalizeLabel(label.slice(1)));
         }
-        return false;
       }
+      return false;
     },
   });
-  cache.set(tree, { doc: state.doc, value });
   return value;
 }
 
@@ -102,7 +123,7 @@ function shortcutLabel(state: EditorState, node: SyntaxNode): string | null {
   if (!open || open.name !== 'LinkMark' || !close) return null;
   const after = close.nextSibling;
   if (after && !(after.name === 'LinkLabel' && after.to - after.from === 2)) return null;
-  return state.sliceDoc(open.to, close.from);
+  return labelText(state, open.to, close.from);
 }
 
 /**
@@ -119,13 +140,13 @@ export function isUndefinedReference(state: EditorState, node: SyntaxNode): bool
   if (after?.name === 'LinkMark') return false;
   let label: string;
   if (after?.name === 'LinkLabel' && after.to - after.from > 2) {
-    label = state.sliceDoc(after.from + 1, after.to - 1);
+    label = labelText(state, after.from + 1, after.to - 1);
   } else {
     const text = shortcutLabel(state, node);
     if (text === null) return false;
-    const defs = definitions(state);
-    if (node.name === 'Link' && text.startsWith('^') && !after)
-      return !defs.notes.has(normalizeLabel(text.slice(1)));
+    // A footnote call: `[^1]`, its label without whitespace.
+    if (node.name === 'Link' && !after && footnoteLabel(text))
+      return !definitions(state).notes.has(normalizeLabel(text.slice(1)));
     label = text;
   }
   return !definitions(state).links.has(normalizeLabel(label));

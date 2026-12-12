@@ -1163,22 +1163,24 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
             !!span && !revealed.has(spanKey({ from: span.from, to: span.to, name: span.name }))
           );
         };
+        // Hides `from`..`to` one line at a time: a plugin's decorations may
+        // not replace a line break (a title or label can sit on the next
+        // line), and the soft-break field joins the lines.
+        const hideLines = (from: number, to: number) => {
+          for (let at = from; at < to; ) {
+            const line = state.doc.lineAt(at);
+            const end = Math.min(line.to, to);
+            if (end > at) decos.push(Decoration.replace({}).range(at, end));
+            at = line.to + 1;
+          }
+        };
         // A link's or image's tail (`](url "title")`, `][label]`) hides as
         // one range, the spaces between its parts with it, while the link
         // is not touched. A reference with no definition is plain text.
         const hideTail = () => {
           if (revealed.has(spanKey({ from: n.from, to: n.to, name }))) return;
           const tail = linkTail(node);
-          if (!tail) return;
-          // One range per line: a plugin's decorations may not replace a
-          // line break (a title or label can sit on the next line), and the
-          // soft-break field joins the lines.
-          for (let at = tail.from; at < tail.to; ) {
-            const line = state.doc.lineAt(at);
-            const to = Math.min(line.to, tail.to);
-            if (to > at) decos.push(Decoration.replace({}).range(at, to));
-            at = line.to + 1;
-          }
+          if (tail) hideLines(tail.from, tail.to);
         };
         const literal = LINKS.has(name) && isUndefinedReference(state, node);
 
@@ -1261,7 +1263,7 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
             end += 1;
           decos.push(Decoration.replace({}).range(n.from, end));
         } else if (HIDDEN_INLINE_NODES.has(name) && spanHidden()) {
-          if (n.from < n.to) decos.push(Decoration.replace({}).range(n.from, n.to));
+          hideLines(n.from, n.to);
         } else if (name === 'Escape' && spanHidden()) {
           decos.push(Decoration.replace({}).range(n.from, n.from + 1));
         }

@@ -10,7 +10,7 @@ import { type Command, EditorView, keymap, ViewPlugin, type ViewUpdate } from '@
 import { syntaxTree } from '@codemirror/language';
 import type { SyntaxNode } from '@lezer/common';
 import { externalSync } from './sync';
-import { markerRanges } from './comments';
+import { markerPatternRanges } from './comments';
 
 /**
  * Table editing on the source. A table under the caret is read from the
@@ -102,7 +102,7 @@ function tableNode(state: EditorState, pos: number): SyntaxNode | null {
  * row an extra cell that formatting then writes out as a new column.
  */
 function rowCells(state: EditorState, row: SyntaxNode): { from: number; to: number }[] {
-  const markers = markerRanges(state.sliceDoc(row.from, row.to)).map((m) => ({
+  const markers = markerPatternRanges(state.sliceDoc(row.from, row.to)).map((m) => ({
     from: m.from + row.from,
     to: m.to + row.from,
   }));

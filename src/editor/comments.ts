@@ -8,6 +8,7 @@ import {
 } from '@codemirror/state';
 import { Decoration, type DecorationSet, EditorView } from '@codemirror/view';
 import {
+  createCommentMarkerRegex,
   findAnchorSpans,
   getCodeBlockRanges,
   getCommentMarkerRanges,
@@ -38,6 +39,19 @@ export interface Span {
  */
 export function markerRanges(text: string): Span[] {
   return getCommentMarkerRanges(text).map((r) => ({ from: r.start, to: r.end }));
+}
+
+/**
+ * Every marker-shaped span in `text`, by pattern alone. For a fragment (a
+ * table row or cell) that cannot see the code around it: a pipe inside one
+ * never splits a cell, as the renderer keeps it whole.
+ */
+export function markerPatternRanges(text: string): Span[] {
+  const re = createCommentMarkerRegex();
+  const out: Span[] = [];
+  for (let m = re.exec(text); m; m = re.exec(text))
+    out.push({ from: m.index, to: m.index + m[0].length });
+  return out;
 }
 
 /**
