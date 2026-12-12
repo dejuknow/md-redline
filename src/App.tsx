@@ -8047,8 +8047,11 @@ export default function App() {
                     }
                   }}
                   hasDiffSnapshot={currentSnapshot != null}
-                  diffEnabled={diffEnabled}
-                  diffPending={diffPending}
+                  // What is drawn: raw editing keeps the diff on but draws
+                  // none, so the item reads as off there. The pending dot
+                  // still follows the setting, as it did.
+                  diffEnabled={diffDrawn}
+                  diffPending={diffPending && !diffEnabled}
                   diffChunkCount={diffChunkCount}
                   onDiffToggle={handleDiffToggle}
                   diffUnavailableReason={rawEditing ? RAW_EDIT_DIFF_REASON : undefined}

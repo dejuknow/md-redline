@@ -422,9 +422,12 @@ describe('DocStrip edit toggle', () => {
 
   it('diff toggle is disabled with the unavailable reason', () => {
     const onDiffToggle = vi.fn();
+    // The host passes the drawn state: the diff stays on behind raw editing,
+    // but nothing is drawn, so the item reads as off.
     renderStrip({
       onDiffToggle,
       viewMode: 'raw',
+      diffEnabled: false,
       diffUnavailableReason: "Diff isn't shown while editing in Raw view",
     });
     fireEvent.click(screen.getByRole('button', { name: 'View options' }));
@@ -432,6 +435,8 @@ describe('DocStrip edit toggle', () => {
       "Diff isn't shown while editing in Raw view",
     ) as HTMLButtonElement;
     expect(item.disabled).toBe(true);
+    expect(item.getAttribute('aria-checked')).toBe('false');
+    expect(item.textContent).toContain('Show diff');
     fireEvent.click(item);
     expect(onDiffToggle).not.toHaveBeenCalled();
   });
