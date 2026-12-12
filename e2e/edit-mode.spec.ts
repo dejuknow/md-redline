@@ -2759,8 +2759,8 @@ test('links, references and code-block markers draw as the reading view draws th
   // A titled link mid-paragraph (its tail hides whole, the space before the
   // title too), a reference with no definition (literal, as CommonMark
   // reads it), defined references, and a comment marker inside a code block
-  // (code, shown in both views). The badge is last: the reading view draws
-  // its image, which takes a height of its own.
+  // (code, shown in both views). The badge is last: both views draw its
+  // image (a broken one here), so its run is left out of the comparison.
   const example = '<!-- @comment{"id":"ex","anchor":"text"} -->';
   writeFileSync(
     FIXTURE,
@@ -2808,16 +2808,11 @@ test('links, references and code-block markers draw as the reading view draws th
   await expect(lines.filter({ hasText: 'Products' })).toHaveText(
     'Products people trust. [Bridge] k04 stays literal, while the guide k05 and Guide k06 are links.',
   );
-  await expect(editor(page).locator('.cm-md-link')).toHaveText([
-    '#1',
-    'the guide',
-    'Guide',
-    'npm version',
-  ]);
+  await expect(editor(page).locator('.cm-md-link')).toHaveText(['#1', 'the guide', 'Guide', '']);
   await expect(lines.filter({ hasText: 'highlighted' })).toHaveText(
     `Some ${example}highlighted k07`,
   );
-  await expect(lines.filter({ hasText: 'k09' })).toHaveText('npm version k09');
+  await expect(lines.filter({ hasText: 'k09' })).toHaveText('k09');
   const editing = await taggedRuns(page, '[data-live-editor]');
   const leftTolerance = browserName === 'webkit' ? 1 : 0.5;
   const moved = Object.keys(reading)
@@ -3175,6 +3170,19 @@ async function imagesSettled(page: Page, root: string) {
   );
 }
 
+/** imageLayout once it holds still: a broken image can still be taking its
+ *  final size after its error event, so one read can catch it half way. */
+async function settledLayout(page: Page, root: string) {
+  let last = JSON.stringify(await imageLayout(page, root));
+  for (let i = 0; i < 20; i++) {
+    await page.waitForTimeout(100);
+    const now = JSON.stringify(await imageLayout(page, root));
+    if (now === last) return JSON.parse(now) as Awaited<ReturnType<typeof imageLayout>>;
+    last = now;
+  }
+  throw new Error(`the layout under ${root} never settled`);
+}
+
 /** Where the text after each image sits, and the images themselves, relative
  *  to the page, in the view under `root`. */
 async function imageLayout(page: Page, root: string) {
@@ -3224,7 +3232,7 @@ test('images draw where the reading view draws them, and the text after each sta
   await page.goto(`/?file=${IMAGES}`);
   await expect(page.locator('.prose img[alt="small photo"]')).toBeVisible({ timeout: 10_000 });
   await imagesSettled(page, '.prose');
-  const reading = await imageLayout(page, '.prose');
+  const reading = await settledLayout(page, '.prose');
   // Every text phrase was found, and so was every image.
   expect(Object.keys(reading.text)).toHaveLength(9);
   expect(reading.images).toHaveLength(10);
@@ -3238,7 +3246,7 @@ test('images draw where the reading view draws them, and the text after each sta
   await expect(editor(page).locator('img.cm-md-image')).toHaveCount(9);
   await expect(editor(page).locator('.cm-md-block-image img')).toHaveCount(1);
   await imagesSettled(page, '[data-live-editor]');
-  const editing = await imageLayout(page, '[data-live-editor] .cm-content');
+  const editing = await settledLayout(page, '[data-live-editor] .cm-content');
   expect(editing.text).toEqual(reading.text);
   expect(editing.images).toEqual(reading.images);
   expect(await page.locator('[data-doc-page]').evaluate((el) => el.scrollHeight)).toBe(height);
