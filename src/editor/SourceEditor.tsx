@@ -33,7 +33,7 @@ import {
   initialState,
   type EditorHandoff,
 } from './handoff';
-import { scrollerFor } from './scroller';
+import { holdAutoScroll, scrollerFor } from './scroller';
 
 export interface SourceEditorProps {
   /** Full raw markdown, markers included. The editor buffer IS this text. */
@@ -137,38 +137,6 @@ function firstLineInView(view: EditorView, scrollEl: HTMLElement): number {
   const block = view.lineBlockAtHeight(top - view.documentTop);
   if (view.documentTop + block.top < top - 0.5 && block.to < doc.length) return block.to + 1;
   return block.from;
-}
-
-/**
- * The scroller's own scroll-behavior while restores hold it at 'auto'. Held
- * per scroller with a count, so a second mount (React's dev-mode double
- * mount) that starts while the first still holds it never mistakes 'auto'
- * for the original; the last owner to let go puts the real value back.
- */
-const autoScrollHolds = new WeakMap<HTMLElement, { original: string; owners: number }>();
-
-/** Sets `scrollEl` to instant scrolling until the returned release runs
- *  (once; later calls do nothing). */
-function holdAutoScroll(scrollEl: HTMLElement): () => void {
-  let hold = autoScrollHolds.get(scrollEl);
-  if (!hold) {
-    hold = { original: scrollEl.style.scrollBehavior, owners: 0 };
-    autoScrollHolds.set(scrollEl, hold);
-  }
-  hold.owners += 1;
-  scrollEl.style.scrollBehavior = 'auto';
-  let released = false;
-  return () => {
-    if (released) return;
-    released = true;
-    const h = autoScrollHolds.get(scrollEl);
-    if (!h) return;
-    h.owners -= 1;
-    if (h.owners <= 0) {
-      scrollEl.style.scrollBehavior = h.original;
-      autoScrollHolds.delete(scrollEl);
-    }
-  };
 }
 
 /**

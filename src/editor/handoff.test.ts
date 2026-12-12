@@ -142,6 +142,14 @@ describe('captureHandoff', () => {
     expect(h.topPos).toBe(line2.to + 1);
   });
 
+  it('hands a row cut by the top edge as starting at the top', () => {
+    expect(captureHandoff(view({ top: 90, bottom: 110 }), scrollEl).caretTop).toBe(0);
+  });
+
+  it('hands a row cut by the bottom edge as ending at the bottom', () => {
+    expect(captureHandoff(view({ top: 590, bottom: 610 }), scrollEl).caretTop).toBe(480);
+  });
+
   it('has no height for a caret row outside the viewport', () => {
     expect(captureHandoff(view({ top: 700, bottom: 720 }), scrollEl).caretTop).toBeNull();
   });

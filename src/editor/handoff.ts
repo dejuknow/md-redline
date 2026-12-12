@@ -34,6 +34,13 @@ export function captureHandoff(view: EditorView, scrollEl: HTMLElement): EditorH
   const caretY = coords ? coords.top : view.documentTop + line.top;
   const caretBottom = coords ? coords.bottom : view.documentTop + line.bottom;
   const onScreen = caretBottom > rect.top && caretY < rect.bottom;
+  // A row cut by the viewport's edge is handed as fully inside it, so the
+  // arriving editor, whose row may be shorter or taller, never puts the
+  // caret off screen.
+  const caretTop = Math.max(
+    0,
+    Math.min(caretY - rect.top, rect.bottom - rect.top - (caretBottom - caretY)),
+  );
   const first = view.lineBlockAtHeight(rect.top - view.documentTop);
   const topPos =
     view.documentTop + first.top < rect.top - 0.5 && first.to < state.doc.length
@@ -42,7 +49,7 @@ export function captureHandoff(view: EditorView, scrollEl: HTMLElement): EditorH
   return {
     doc: state.doc.toString(),
     caret,
-    caretTop: onScreen ? caretY - rect.top : null,
+    caretTop: onScreen ? caretTop : null,
     topPos,
     history: state.toJSON({ history: historyField }).history,
   };

@@ -57,4 +57,21 @@ describe('extractRawHeadings and marker-shaped text in code (#123)', () => {
     const [heading] = extractRawHeadings('## The `<!-- @comment{"id":"x"} -->` form\n');
     expect(heading.text).toBe('The <!-- @comment{"id":"x"} --> form');
   });
+
+  it('maps a heading below a marker that spans lines to its own raw line', async () => {
+    const { extractRawHeadings } = await import('./RawView');
+    const raw = [
+      '# One',
+      'Text <!-- @comment{"id":"m1","text":"a",',
+      '"author":"R","timestamp":"2026-01-01T00:00:00.000Z","anchor":"Text"} -->',
+      '',
+      '## Two',
+      '',
+    ].join('\n');
+    const headings = extractRawHeadings(raw);
+    expect(headings.map((h) => [h.text, h.lineIndex])).toEqual([
+      ['One', 0],
+      ['Two', 4],
+    ]);
+  });
 });

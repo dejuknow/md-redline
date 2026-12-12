@@ -111,7 +111,7 @@ import {
   initialState,
   type EditorHandoff,
 } from './handoff';
-import { scrollerFor } from './scroller';
+import { holdAutoScroll, scrollerFor } from './scroller';
 
 interface Props {
   /** Full raw markdown, markers included. The editor buffer IS this text. */
@@ -642,8 +642,7 @@ function restoreAnchor(
   // drawn, the line's top stands in for it.
   const targetTop = (v: EditorView, pos: number) =>
     (caretRow ? v.coordsAtPos(pos)?.top : undefined) ?? lineTextTop(v, pos);
-  const prev = scrollEl.style.scrollBehavior;
-  scrollEl.style.scrollBehavior = 'auto';
+  const release = holdAutoScroll(scrollEl);
   if (host) host.style.minHeight = `${anchor.contentHeight}px`;
   // `measure` is CodeMirror's synchronous layout pass: not in the public
   // typings, but it is what requestMeasure schedules. Each pass renders the
@@ -708,7 +707,7 @@ function restoreAnchor(
   let lastHeight = -1;
   let expected = scrollEl.scrollTop;
   const finish = () => {
-    scrollEl.style.scrollBehavior = prev;
+    release();
     if (host) host.style.minHeight = '';
   };
   const step = () => {

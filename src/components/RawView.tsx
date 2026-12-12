@@ -157,6 +157,7 @@ type MarkdownAstNode = {
   position?: {
     start?: {
       line?: number;
+      offset?: number;
     };
   };
 };
@@ -190,10 +191,15 @@ export function extractRawHeadings(rawMarkdown: string): RawHeading[] {
   // The parser's ranges, like buildHighlightedHtml, so a heading's outline
   // text keeps a documentation example of the marker format (#123). Removing
   // each marker in place keeps the line numbers the outline maps back to.
+  // A marker can span lines, so each removal records where it was and how
+  // many line breaks it took, to map a heading back to its raw line.
   let cleanRaw = '';
   let last = 0;
+  const removed: Array<{ at: number; breaks: number }> = [];
   for (const range of getCommentMarkerRanges(rawMarkdown)) {
     cleanRaw += rawMarkdown.slice(last, range.start);
+    const breaks = rawMarkdown.slice(range.start, range.end).split('\n').length - 1;
+    if (breaks > 0) removed.push({ at: cleanRaw.length, breaks });
     last = range.end;
   }
   cleanRaw += rawMarkdown.slice(last);
@@ -204,10 +210,12 @@ export function extractRawHeadings(rawMarkdown: string): RawHeading[] {
     if (node.type === 'heading') {
       const line = node.position?.start?.line;
       if (line != null) {
+        const offset = node.position?.start?.offset ?? 0;
+        const shift = removed.reduce((n, r) => (r.at <= offset ? n + r.breaks : n), 0);
         headings.push({
           text: extractNodeText(node).trim(),
           level: node.depth ?? 1,
-          lineIndex: Math.max(0, line - 1),
+          lineIndex: Math.max(0, line - 1 + shift),
         });
       }
     }

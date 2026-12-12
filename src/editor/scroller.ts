@@ -15,3 +15,35 @@ export function scrollerFor(
 ): HTMLElement | null {
   return host?.closest<HTMLElement>('[data-doc-scroller]') ?? ref?.current ?? null;
 }
+
+/**
+ * The scroller's own scroll-behavior while restores hold it at 'auto'. Held
+ * per scroller with a count, so a second mount (React's dev-mode double
+ * mount) that starts while the first still holds it never mistakes 'auto'
+ * for the original; the last owner to let go puts the real value back.
+ */
+const autoScrollHolds = new WeakMap<HTMLElement, { original: string; owners: number }>();
+
+/** Sets `scrollEl` to instant scrolling until the returned release runs
+ *  (once; later calls do nothing). */
+export function holdAutoScroll(scrollEl: HTMLElement): () => void {
+  let hold = autoScrollHolds.get(scrollEl);
+  if (!hold) {
+    hold = { original: scrollEl.style.scrollBehavior, owners: 0 };
+    autoScrollHolds.set(scrollEl, hold);
+  }
+  hold.owners += 1;
+  scrollEl.style.scrollBehavior = 'auto';
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const h = autoScrollHolds.get(scrollEl);
+    if (!h) return;
+    h.owners -= 1;
+    if (h.owners <= 0) {
+      scrollEl.style.scrollBehavior = h.original;
+      autoScrollHolds.delete(scrollEl);
+    }
+  };
+}
