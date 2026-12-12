@@ -14,11 +14,32 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const FIXTURE = resolve(__dirname, 'fixtures/raw-edit.md');
 const CRLF_FIXTURE = resolve(__dirname, 'fixtures/raw-edit-crlf.md');
 const LONG_FIXTURE = resolve(__dirname, 'fixtures/raw-edit-long.md');
+const WRAP_FIXTURE = resolve(__dirname, 'fixtures/raw-edit-wrap.md');
+const VARIED_FIXTURE = resolve(__dirname, 'fixtures/raw-edit-varied.md');
 const BASELINE = RAW_EDIT_DOC_BASELINE;
 const CRLF_TEXT = BASELINE.replace(/\n/g, '\r\n');
 const LONG_TEXT =
   Array.from({ length: 3000 }, (_, i) =>
     i % 250 === 0 ? `## Part ${i / 250 + 1}` : `Line ${i + 1} of the long document.`,
+  ).join('\n') + '\n';
+// 179 lines: headings, short lines and, every tenth block, a paragraph that
+// wraps taller than the window, each ending in its own words.
+const WRAP_FILLER = 'the quick garden path winds past the beds and the shed ';
+const WRAP_TEXT =
+  Array.from({ length: 90 }, (_, i) =>
+    i % 10 === 0
+      ? `## Stretch ${i / 10 + 1}`
+      : i % 10 === 6
+        ? `Paragraph ${i} ${WRAP_FILLER.repeat(45)}ends here ${i}.`
+        : `Short line ${i} of the wrapped notes.`,
+  ).join('\n\n') + '\n';
+// 3,000 lines of mixed length, so the editor's estimates for lines it never
+// drew are not exact.
+const VARIED_TEXT =
+  Array.from({ length: 3000 }, (_, i) =>
+    i % 7 === 3
+      ? `Line ${i + 1} ${'runs on with more words until it wraps '.repeat(7)}`
+      : `Line ${i + 1} is short.`,
   ).join('\n') + '\n';
 const MARKER_1 = BASELINE.match(/<!-- @comment\{"id":"raw-edit-c1".*? -->/)![0];
 
@@ -38,12 +59,16 @@ test.beforeEach(async ({ page }) => {
   writeFileSync(FIXTURE, BASELINE);
   writeFileSync(CRLF_FIXTURE, CRLF_TEXT);
   writeFileSync(LONG_FIXTURE, LONG_TEXT);
+  writeFileSync(WRAP_FIXTURE, WRAP_TEXT);
+  writeFileSync(VARIED_FIXTURE, VARIED_TEXT);
   await resetTestAppState(page, { enableEditMode: true });
 });
 test.afterAll(() => {
   writeFileSync(FIXTURE, BASELINE);
   rmSync(CRLF_FIXTURE, { force: true });
   rmSync(LONG_FIXTURE, { force: true });
+  rmSync(WRAP_FIXTURE, { force: true });
+  rmSync(VARIED_FIXTURE, { force: true });
   clearPersistedPreferences();
 });
 
@@ -435,6 +460,9 @@ test('diff toggle is unavailable while raw editing and the overlay returns on Do
   const menu = await openViewMenu(page);
   await expect(menu.getByRole('menuitemcheckbox')).toBeDisabled();
   await expect(menu.getByRole('menuitemcheckbox')).toHaveAttribute('title', reason);
+  // Nothing is drawn, so the item reads as off.
+  await expect(menu.getByRole('menuitemcheckbox')).toHaveAttribute('aria-checked', 'false');
+  await expect(menu.getByRole('menuitemcheckbox')).toContainText('Show diff');
   await page.keyboard.press('Escape');
   await stopEditing(page);
   await expect(page.locator('.raw-line-diff-added').first()).toBeVisible();
@@ -742,4 +770,151 @@ test('a view switch while editing leaves no table row or open line behind', asyn
       [...el.querySelectorAll('.cm-line')].filter((l) => l.textContent?.startsWith('|')).length,
   );
   expect(rows).toBe(5);
+});
+
+/** The first line number whose row is in view in the raw scroller, and
+ *  how far its top sits below the scroller's top: RawView's rows, or the
+ *  source editor's gutter while editing. */
+const topLine = (page: Page) =>
+  page.evaluate(() => {
+    const s = document.querySelector('.raw-view > .overflow-y-auto')!.getBoundingClientRect();
+    const editing = document.querySelector('[data-testid="raw-source-editor"]');
+    const sel = editing
+      ? '.raw-source-gutter .raw-line-number'
+      : '.raw-view-table:not(.raw-source-editor) .raw-line-number';
+    for (const num of document.querySelectorAll<HTMLElement>(sel)) {
+      const cell = num.closest<HTMLElement>('.cm-gutterElement');
+      if (cell && getComputedStyle(cell).visibility === 'hidden') continue;
+      const r = num.getBoundingClientRect();
+      if (r.height > 0 && r.bottom > s.top + 1)
+        return { line: num.textContent, offset: r.top - s.top };
+    }
+    return null;
+  });
+
+test('Done in the raw view opens on the line the editor showed, past its measuring walk', async ({
+  page,
+}) => {
+  await openRaw(page, VARIED_FIXTURE);
+  await startEditing(page);
+  // A jump (a scrollbar drag): the lines above were never drawn, so the
+  // editor's scroll offset rests on estimated heights.
+  await setScrollTop(page, 60_000);
+  await page.waitForTimeout(300);
+  const editing = await topLine(page);
+  expect(editing).not.toBeNull();
+  await stopEditing(page);
+  const reading = await topLine(page);
+  expect(reading?.line).toBe(editing!.line);
+  expect(Math.abs(reading!.offset - editing!.offset)).toBeLessThanOrEqual(1);
+});
+
+test('the outline keeps its headings when Done comes right after typing', async ({ page }) => {
+  await openRaw(page);
+  const outline = page.locator('button[title="Document outline"]');
+  if (!(await outline.isVisible())) {
+    await page.locator(`button[title="Toggle file explorer sidebar (${MOD_LABEL}+B)"]`).click();
+  }
+  await outline.click();
+  const seasons = page.locator('[data-toc-panel] button[title="Seasons"]');
+  await expect(seasons).toBeVisible();
+  await startEditing(page);
+  await editorLine(page, 'Bed one holds').click();
+  // Done inside the save's debounce: the save goes out with the switch.
+  await page.keyboard.type('Q');
+  await page.keyboard.press(withMod('Shift+E'));
+  await expect(sourceEditor(page)).toHaveCount(0);
+  await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).not.toBe(BASELINE);
+  await expect(seasons).toBeVisible();
+  await page.waitForTimeout(500);
+  await expect(seasons).toBeVisible();
+  await expect(page.locator('[data-toc-panel] button[title="Watering"]')).toBeVisible();
+});
+
+/** The scroller around the editor in either view. */
+const docScroller = (page: Page) =>
+  page
+    .locator('[data-live-editor]')
+    .locator('xpath=ancestor::div[contains(@class, "overflow-y-auto")][1]');
+
+/**
+ * Scrolls the document until the editor line holding `text` is drawn, then
+ * puts that line's bottom at 55% of the viewport, so a paragraph taller
+ * than the window starts above it.
+ */
+async function bringLineUp(page: Page, text: string) {
+  await page.evaluate(async (t) => {
+    const editor = document.querySelector('[data-live-editor]')!;
+    let s = editor.parentElement!;
+    while (getComputedStyle(s).overflowY !== 'auto') s = s.parentElement!;
+    s.style.scrollBehavior = 'auto';
+    const frame = () => new Promise((r) => requestAnimationFrame(() => r(null)));
+    const find = () =>
+      [...s.querySelectorAll<HTMLElement>('.cm-content > .cm-line')].find((l) =>
+        l.textContent?.includes(t),
+      );
+    for (let y = 0; !find() && y <= s.scrollHeight; y += 300) {
+      s.scrollTop = y;
+      await frame();
+      await frame();
+    }
+    const line = find()!;
+    const r = line.getBoundingClientRect();
+    const sr = s.getBoundingClientRect();
+    s.scrollTop += r.bottom - (sr.top + sr.height * 0.55);
+    await frame();
+    await frame();
+  }, text);
+}
+
+/** Puts the caret at the end of the long paragraph ending in `text`, on its
+ *  last row, and checks the paragraph starts above the viewport. */
+async function caretAtParagraphEnd(page: Page, text: string) {
+  await bringLineUp(page, text);
+  const line = page.locator('[data-live-editor] .cm-line', { hasText: text }).first();
+  const box = (await line.boundingBox())!;
+  const view = (await docScroller(page).boundingBox())!;
+  expect(box.y).toBeLessThan(view.y);
+  await page.mouse.click(box.x + 40, box.y + box.height - 6);
+  await page.keyboard.press('End');
+  expect(await caretLineText(page)).toContain(text);
+}
+
+/** The caret's row is inside the scroller's viewport and the page is not
+ *  at its top; read before any keystroke, so nothing has scrolled it in. */
+async function expectCaretInView(page: Page) {
+  await expect
+    .poll(async () => {
+      const caret = await page.locator('[data-live-editor] .cm-cursor-primary').boundingBox();
+      const view = await docScroller(page).boundingBox();
+      if (!caret || !view) return 'no caret';
+      return caret.y >= view.y && caret.y + caret.height <= view.y + view.height
+        ? 'in view'
+        : `caret at ${caret.y}, viewport ${view.y} to ${view.y + view.height}`;
+    })
+    .toBe('in view');
+  expect(await docScroller(page).evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+}
+
+test('a view switch while editing keeps a deep caret in view, both ways', async ({ page }) => {
+  await page.goto(`/?file=${WRAP_FIXTURE}`);
+  await page.locator('.prose').waitFor({ timeout: 10_000 });
+  await page.evaluate(() => document.fonts.ready);
+  await toggle(page).click();
+  await expect(richText(page)).toBeVisible();
+
+  // Rendered to raw: the caret at the end of the paragraph on line 133.
+  await caretAtParagraphEnd(page, 'ends here 66.');
+  await switchView(page, 'raw');
+  await expect(sourceText(page)).toBeFocused();
+  await expectCaretInView(page);
+  expect(await caretLineText(page)).toContain('ends here 66.');
+
+  // Raw to rendered: the caret at the end of the paragraph on line 153.
+  await caretAtParagraphEnd(page, 'ends here 76.');
+  await switchView(page, 'rendered');
+  await expect(richText(page)).toBeFocused();
+  await expectCaretInView(page);
+  expect(await caretLineText(page)).toContain('ends here 76.');
+  expect(readFileSync(WRAP_FIXTURE, 'utf-8')).toBe(WRAP_TEXT);
 });
