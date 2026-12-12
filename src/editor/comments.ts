@@ -252,12 +252,14 @@ const layerField = StateField.define<Layer>({
     if (!tr.docChanged && !facetsChanged) return value;
     return build(tr.state, value, tr.docChanged);
   },
-  provide: (f) => [
-    EditorView.decorations.from(f, (l) => l.markerDecos),
-    EditorView.decorations.from(f, (l) => l.anchorDecos),
-    EditorView.atomicRanges.of((view) => view.state.field(f).markerDecos),
-  ],
 });
+
+/** The decorations that hide markers and mark anchors (rich editor only). */
+const layerDecorations: Extension = [
+  EditorView.decorations.from(layerField, (l) => l.markerDecos),
+  EditorView.decorations.from(layerField, (l) => l.anchorDecos),
+  EditorView.atomicRanges.of((view) => view.state.field(layerField).markerDecos),
+];
 
 /** Index of the first of `markers` (ascending) whose end lies past `pos`;
  *  every marker before it ends at or before `pos` and so cannot intersect a
@@ -588,6 +590,11 @@ const disarmOnCopy = EditorView.domEventHandlers({
   },
 });
 
-export function commentLayer(): Extension {
+/** Marker protections without any decorations, for a plain-source editor. */
+export function commentGuards(): Extension {
   return [layerField, markerFilter, anchorSync, cutIdsField, keepComments, disarmOnCopy];
+}
+
+export function commentLayer(): Extension {
+  return [commentGuards(), layerDecorations];
 }
