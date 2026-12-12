@@ -30,3 +30,21 @@ describe('extractHeadings', () => {
     expect(h[0].id).toBe(uniqueSlugs(['Title'])[0]);
   });
 });
+
+describe('heading text with links', () => {
+  it('keeps the brackets of a reference with no definition, as the reading view does', () => {
+    const h = extractHeadings(state('## See [Bridge]\n'));
+    expect(h[0].text).toBe('See [Bridge]');
+  });
+  it("leaves out a link's whole tail and an image, as the rendered heading's text does", () => {
+    const h = extractHeadings(
+      state('## A [b](/u "T") [c][ref] [d][] [![e](/i.png "I")](/x) f\n\n[ref]: /r\n[d]: /d\n'),
+    );
+    expect(h[0].text).toBe('A b c d  f');
+  });
+  it("keeps an autolink's address, which is its text", () => {
+    expect(extractHeadings(state('## See <https://x.test/a>\n'))[0].text).toBe(
+      'See https://x.test/a',
+    );
+  });
+});

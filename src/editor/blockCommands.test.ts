@@ -89,6 +89,9 @@ describe('formatStateAt', () => {
     expect(formatStateAt(stateOf('a **bold** and _it_', 16)).italic).toBe(true);
     expect(formatStateAt(stateOf('a `c` b', 3)).code).toBe(true);
     expect(formatStateAt(stateOf('see [l](u) now', 5)).link).toBe(true);
+    // A reference with no definition is text, not a link.
+    expect(formatStateAt(stateOf('see [l] now', 5)).link).toBe(false);
+    expect(formatStateAt(stateOf('see [l] now\n\n[l]: /u', 5)).link).toBe(true);
     expect(formatStateAt(stateOf('plain', 2)).bold).toBe(false);
   });
   function formatStateOf(doc: string, at: number) {
