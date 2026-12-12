@@ -33,6 +33,8 @@ import { grantClipboard } from './helpers/clipboard';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const FIXTURE = resolve(__dirname, 'fixtures/edit-mode-doc.md');
+// Images of every kind the editor draws, with local files (never the network).
+const IMAGES = resolve(__dirname, 'fixtures/edit-images/images.md');
 const SECOND = resolve(__dirname, 'fixtures/test-doc.md');
 
 // Chromium draws text with LCD (subpixel) anti-aliasing where it can, and
@@ -3063,4 +3065,169 @@ test('on a file that is one link, a first Backspace shows the hidden bracket and
   await expect
     .poll(() => readFileSync(FIXTURE, 'utf-8'))
     .toBe('a link](https://example.test/path)\n');
+});
+
+/** Waits for every image under `root` to load or fail, then for the fonts. */
+async function imagesSettled(page: Page, root: string) {
+  await page.evaluate(async (sel) => {
+    await document.fonts.ready;
+    const imgs = [...document.querySelectorAll<HTMLImageElement>(`${sel} img`)];
+    await Promise.all(
+      imgs.map((i) =>
+        i.complete
+          ? null
+          : new Promise((r) => {
+              i.addEventListener('load', r, { once: true });
+              i.addEventListener('error', r, { once: true });
+            }),
+      ),
+    );
+  }, root);
+  // CodeMirror measures on the next frame after a load.
+  await page.evaluate(
+    () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))),
+  );
+}
+
+/** Where the text after each image sits, and the images themselves, relative
+ *  to the page, in the view under `root`. */
+async function imageLayout(page: Page, root: string) {
+  const phrases = [
+    'Image samples',
+    'image in the middle',
+    'Text before a badge',
+    'and text after it',
+    'Text after the lone image',
+    'Text after the HTML image',
+    'Next item',
+    'inline.',
+    'Final paragraph',
+  ];
+  return page.evaluate(
+    ([sel, want]) => {
+      const top0 = document.querySelector('[data-doc-page]')!.getBoundingClientRect().top;
+      const host = document.querySelector(sel)!;
+      const round = (n: number) => Math.round(n * 2) / 2;
+      const text: Record<string, [number, number]> = {};
+      const walk = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
+      for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+        for (const w of want) {
+          const at = (n.textContent ?? '').indexOf(w);
+          if (at < 0 || text[w]) continue;
+          const range = document.createRange();
+          range.setStart(n, at);
+          range.setEnd(n, at + 1);
+          const r = range.getBoundingClientRect();
+          text[w] = [round(r.top - top0), round(r.left)];
+        }
+      }
+      const images = [...host.querySelectorAll('img:not(.cm-widgetBuffer)')].map((img) => {
+        const r = img.getBoundingClientRect();
+        return [img.getAttribute('alt'), round(r.top - top0), round(r.left), round(r.height)];
+      });
+      return { text, images };
+    },
+    ['' + root, phrases] as const,
+  );
+}
+
+test('images draw where the reading view draws them, and the text after each stays put', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 4000 });
+  await page.goto(`/?file=${IMAGES}`);
+  await expect(page.locator('.prose img[alt="small photo"]')).toBeVisible({ timeout: 10_000 });
+  await imagesSettled(page, '.prose');
+  const reading = await imageLayout(page, '.prose');
+  // Every text phrase was found, and so was every image.
+  expect(Object.keys(reading.text)).toHaveLength(9);
+  expect(reading.images).toHaveLength(10);
+  const height = await page.locator('[data-doc-page]').evaluate((el) => el.scrollHeight);
+
+  await pencil(page).click();
+  await expect(editor(page)).toBeVisible();
+  // Nothing revealed: the comparison is of the drawn page.
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  // The inline kinds: mid-sentence, a badge, in a heading, an HTML block.
+  await expect(editor(page).locator('img.cm-md-image')).toHaveCount(9);
+  await expect(editor(page).locator('.cm-md-block-image img')).toHaveCount(1);
+  await imagesSettled(page, '[data-live-editor]');
+  const editing = await imageLayout(page, '[data-live-editor] .cm-content');
+  expect(editing.text).toEqual(reading.text);
+  expect(editing.images).toEqual(reading.images);
+  expect(await page.locator('[data-doc-page]').evaluate((el) => el.scrollHeight)).toBe(height);
+});
+
+test('an image that loads after edit mode opens is measured, so clicks below it land', async ({
+  page,
+}) => {
+  const original = readFileSync(IMAGES, 'utf-8');
+  try {
+    await page.setViewportSize({ width: 1280, height: 4000 });
+    // Hold every local image back, so the editor draws them before they
+    // have a size, and they load into it.
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    await page.route('**/api/asset?*', async (route) => {
+      await held;
+      await route.continue();
+    });
+    await page.goto(`/?file=${IMAGES}`);
+    await expect(page.getByRole('heading', { name: 'Image samples' })).toBeVisible({
+      timeout: 10_000,
+    });
+    await pencil(page).click();
+    await expect(editor(page)).toBeVisible();
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    release();
+    await imagesSettled(page, '[data-live-editor]');
+    await expect
+      .poll(() =>
+        editor(page)
+          .locator('img[alt="small photo"]')
+          .evaluate((i) => (i as HTMLImageElement).naturalWidth),
+      )
+      .toBeGreaterThan(0);
+    // A click on the last paragraph puts the caret there, and End and a
+    // keystroke edit that paragraph: the editor's own map of line heights
+    // took in the images' sizes.
+    await clickInWord(page, 'Final');
+    await page.keyboard.press('End');
+    await page.keyboard.type('!');
+    await expect.poll(() => readFileSync(IMAGES, 'utf-8')).toContain('Final paragraph.!');
+  } finally {
+    writeFileSync(IMAGES, original);
+  }
+});
+
+test("an image's source shows while the caret touches it, and the image is drawn again after", async ({
+  page,
+}) => {
+  // Tall enough that the editor draws the whole file.
+  await page.setViewportSize({ width: 1280, height: 4000 });
+  await page.goto(`/?file=${IMAGES}`);
+  await expect(page.locator('.prose img[alt="small photo"]')).toBeVisible({ timeout: 10_000 });
+  await pencil(page).click();
+  await expect(editor(page)).toBeVisible();
+  await imagesSettled(page, '[data-live-editor]');
+  const after = await phraseAt(page, '[data-live-editor]', 'Text after the lone image');
+  const line = editor(page).locator('.cm-line', { hasText: 'Text before a badge' });
+  // A plain word on the badge's line: the badge stays drawn.
+  await clickInWord(page, 'before');
+  await expect(line).toHaveText('Text before a badge and text after it.');
+  // Arrowing right reaches the link (its syntax shows) and then the image.
+  // Home from the first word goes to the line's start: the badge splits
+  // the line into two rows, and the caret is on the first.
+  await page.keyboard.press('Home');
+  for (let i = 0; i < 'Text before a badge '.length + 1; i++)
+    await page.keyboard.press('ArrowRight');
+  await expect(line).toHaveText(
+    'Text before a badge [![coverage](badge.png)](https://example.com/cov) and text after it.',
+  );
+  await expect(editor(page).locator('img[alt="coverage"]')).toHaveCount(0);
+  // Away from it, the badge is drawn again and the text below is back.
+  await clickInWord(page, 'Final');
+  await expect(editor(page).locator('img[alt="coverage"]')).toHaveCount(1);
+  await imagesSettled(page, '[data-live-editor]');
+  expect(await phraseAt(page, '[data-live-editor]', 'Text after the lone image')).toEqual(after);
 });

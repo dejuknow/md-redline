@@ -146,6 +146,7 @@ Admins are exempt, so the release script can push its version commit.
 - `src/components/DocStrip.tsx`: the document panel's tab row: tabs on the left; on the right find, Copy document, the View options menu (rendered/raw, diff), the comments button, Critique and Hand off
 - `src/components/DiffBar.tsx`: row under the tab strip with the change count, Show/Hide diff, diff reference label, prev/next change and Mark reviewed
 - `src/editor/LiveEditor.tsx`: the whole-document CodeMirror 6 editor edit mode swaps in for the rendered view
+- `src/editor/inlineImages.ts`: draws images inside a line in edit mode (a markdown image anywhere, an HTML `<img>` tag) as the reading view's own `<img>` (see Edit mode)
 - `src/editor/comments.ts`: hides comment markers as atomic ranges and protects them from a single-character nibble
 - `src/components/AccessRequest.tsx`: the folder-permission ask shown when a path is outside the allowed roots
 - `src/components/LoadError.tsx`: the card that takes the page when a file failed its first load for any reason but permission (missing, too large, a server error), with Try again, Show folder and Close tab
@@ -4417,7 +4418,48 @@ span is let go when a change rewrites its text or leaves it off the
 caret's lines, a file sync included, except while composing: each
 candidate replaces the last, so the span is only mapped and shows while
 the parse still has a node of its kind there. The reveal reads the same parse the
-decorations are drawn from (`richTree`). Shift+arrow selection reveals as it goes. Block markers
+decorations are drawn from (`richTree`). Shift+arrow selection reveals as it goes.
+
+Images are drawn as the reading view draws them, wherever they are
+(`src/editor/inlineImages.ts`, used by the walk in richMarkdown.ts): a
+markdown image mid-sentence, inside a link (a badge), in a heading, a list
+item or a quote, and an HTML `<img>` tag, inline (`HTMLTag`) or as an HTML
+block that is only the tag (`HTMLBlock`, its line `cm-md-html-image`). Other
+HTML stays source. A paragraph that is only a markdown image stays the block
+widget below, and a table draws its images in its grid. The element is the
+one the reading pipeline makes from the same source (`imageHtml`:
+`renderMarkdown` then `sanitizeRenderedMarkdown`, so `rewriteLocalUrls`
+resolves a relative `src` against the open file and the sanitizers keep the
+same attributes, `width`, `height`, `alt`, `title`, `align`; cached per
+source), with class `cm-md-image`; a reference-style image is rendered with
+the document's definitions beside it, and one with no definition stays
+text, as on the page. An image is one inline span (`isSpanNode` adds the
+`<img>` tags to `INLINE_SPANS`'s rules): while the selection touches it its
+source shows in its place, under the same caret, drag, IME and pinning rules
+(`revealField`), as the lone image's block widget shows its source; its line
+changes height then, as that one does. Hidden, its range is atomic, so the
+arrows step over it whole, a caret reaching either edge reveals it, quiet
+entry's first Backspace or Delete next to it only reveals it
+(`hidesInline`), copy copies the source, and the entry caret skips it
+(`caretOffSpans`, `visibleTextStart`). The page sets every image as a block
+(Tailwind's preflight), so an image splits its line there: the editor
+hides the spaces that would open the next row (after the image, or after a
+badge's hidden link tail; not at a line's end), drops the soft-break join
+right after one (CSS), and takes CodeMirror's zero-size caret buffers out of
+the flow on a line holding a drawn image (`position: absolute`), or each
+would hold an empty row of the line's height. An image's 2em margin
+collapses on the page with the margins of the block it opens or closes and
+of the block beside it; at a top-level paragraph's, heading's or lone
+image's edge next to a blank line the image drops that margin
+(`cm-md-image-flush-top` / `-bottom`, `imageEdgeFlush`) and `blankGap`
+counts it instead (`LineKind.imgTop` / `imgBottom`, `imageMargin`); a bare
+HTML image block is a block of its own margins (`htmlimg`). At the
+document's edges, and against a block with no blank line between, the
+margin stays. Images load after they are drawn, so the widget asks the
+editor to measure again on `load` and `error` (`measureOnLoad`, also on the
+block widgets), and a broken image draws as the page's does.
+
+Block markers
 reveal for the whole line holding the cursor, beside the line, not in it,
 so the line keeps its place while it is edited: the bullet gutter shows the source dash, a heading's hashes and a
 quote's chevron sit in the margin (`cm-md-mark-margin`). They are the
@@ -6203,7 +6245,7 @@ test files.
 Key E2E specs in `e2e/`:
 
 - `orphan-comments.spec.ts` — orphan detection surface + Re-anchor to selection recovery flow
-- `edit-mode.spec.ts` — edit mode, including the layout-parity regression test (every block at the same place in both views, at each prose size)
+- `edit-mode.spec.ts` — edit mode, including the layout-parity regression test (every block at the same place in both views, at each prose size) and the images' (`fixtures/edit-images/`: local images only, no network)
 
 To exercise the diff/handoff workflow without spinning up a real agent,
 run the local simulator against any markdown file:

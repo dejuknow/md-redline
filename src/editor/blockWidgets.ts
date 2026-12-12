@@ -31,6 +31,12 @@ import {
   MERMAID_SVG_HIGHLIGHT_BG_CLASS,
 } from '../lib/mermaid-highlights';
 import { arrowLine } from './blockGaps';
+import {
+  imageEdgeFlush,
+  isReferenceImage,
+  measureOnLoad,
+  referenceDefinitions,
+} from './inlineImages';
 
 /**
  * Block-level widgets: a table, a Mermaid diagram, or a lone image is drawn
@@ -97,17 +103,22 @@ class HtmlBlockWidget extends WidgetType {
   readonly filePath: string | undefined;
   readonly kind: string;
   readonly keepLineBreaks: boolean | undefined;
+  /** Extra classes: an image's margins the gaps beside it take over
+   *  (imageEdgeFlush). */
+  readonly extraClass: string;
   constructor(
     source: string,
     filePath: string | undefined,
     kind: string,
     keepLineBreaks: boolean | undefined,
+    extraClass = '',
   ) {
     super();
     this.source = source;
     this.filePath = filePath;
     this.kind = kind;
     this.keepLineBreaks = keepLineBreaks;
+    this.extraClass = extraClass;
   }
   private render(source: string) {
     return renderMarkdown(source, this.filePath, {
@@ -117,8 +128,10 @@ class HtmlBlockWidget extends WidgetType {
   }
   toDOM(view: EditorView) {
     const d = document.createElement('div');
-    d.className = `cm-md-block cm-md-block-${this.kind} prose max-w-none`;
+    d.className = `cm-md-block cm-md-block-${this.kind} prose max-w-none ${this.extraClass}`.trim();
     d.innerHTML = this.render(this.source);
+    // An image (alone, or in a table cell) has no height until it loads.
+    measureOnLoad(view, d);
     // A table is edited in place, cell by cell (tableCells.ts). The render
     // hook reads the context live, since this DOM outlives this widget.
     const cells =
@@ -165,7 +178,8 @@ class HtmlBlockWidget extends WidgetType {
     return (
       other.source === this.source &&
       other.filePath === this.filePath &&
-      other.keepLineBreaks === this.keepLineBreaks
+      other.keepLineBreaks === this.keepLineBreaks &&
+      other.extraClass === this.extraClass
     );
   }
   // A table keeps its DOM across edits, so a cell being typed in keeps its
@@ -536,10 +550,26 @@ function buildBlockWidgets(state: EditorState): DecorationSet {
           !shouldReveal(state, n.from, n.to)
         ) {
           const [a, b] = lineSpan(n.from, n.to);
-          const src = state.sliceDoc(n.from, n.to);
+          // A reference image renders on its own only with the definitions.
+          const refs = isReferenceImage(img) ? referenceDefinitions(state, tree) : '';
+          const src = state.sliceDoc(n.from, n.to) + (refs ? `\n\n${refs}` : '');
+          // The gaps beside it take over its margins, as for an image in a
+          // line (richMarkdown.ts reads the same rule for the spacing).
+          const { doc } = state;
+          const flush = imageEdgeFlush(
+            state,
+            doc.lineAt(a).number,
+            doc.lineAt(b).number,
+            true,
+            true,
+          );
+          const extra = [
+            flush.top ? 'cm-md-image-flush-top' : '',
+            flush.bottom ? 'cm-md-image-flush-bottom' : '',
+          ].join(' ');
           decos.push(
             Decoration.replace({
-              widget: new HtmlBlockWidget(src, ctx.filePath, 'image', ctx.keepLineBreaks),
+              widget: new HtmlBlockWidget(src, ctx.filePath, 'image', ctx.keepLineBreaks, extra),
               block: true,
             }).range(a, b),
           );
