@@ -1169,8 +1169,16 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
         const hideTail = () => {
           if (revealed.has(spanKey({ from: n.from, to: n.to, name }))) return;
           const tail = linkTail(node);
-          if (tail && tail.to > tail.from)
-            decos.push(Decoration.replace({}).range(tail.from, tail.to));
+          if (!tail) return;
+          // One range per line: a plugin's decorations may not replace a
+          // line break (a title or label can sit on the next line), and the
+          // soft-break field joins the lines.
+          for (let at = tail.from; at < tail.to; ) {
+            const line = state.doc.lineAt(at);
+            const to = Math.min(line.to, tail.to);
+            if (to > at) decos.push(Decoration.replace({}).range(at, to));
+            at = line.to + 1;
+          }
         };
         const literal = LINKS.has(name) && isUndefinedReference(state, node);
 

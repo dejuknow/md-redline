@@ -1419,6 +1419,21 @@ describe('links drawn as the reading view draws them', () => {
     expect(v.contentDOM.textContent).toBe(doc);
     v.destroy();
   });
+  it('draws a link whose tail runs over a line break without failing', () => {
+    for (const doc of [
+      'See [a](/url\n"title") end.',
+      'See [a](\n/url) end.',
+      'See [t][long\nlabel] end.\n\n[long label]: /u',
+    ]) {
+      const v = make(doc);
+      // Line by line (the soft-break field that joins them is not here).
+      const lines = [...v.contentDOM.querySelectorAll('.cm-line')].map((l) => l.textContent);
+      expect(lines[0], doc).toMatch(/^See \w$/);
+      expect(lines[1], doc).toBe(' end.');
+      v.dispatch({ effects: setFocus.of(true), selection: { anchor: doc.indexOf('end') } });
+      v.destroy();
+    }
+  });
   it("hides an inline image's URL and title", () => {
     expect(editing('An ![alt text](https://img.test/a.png "Title") inline.')).toBe(
       'An alt text inline.',
