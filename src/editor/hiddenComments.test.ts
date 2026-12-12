@@ -240,6 +240,20 @@ describe('hidden comments in the editor', () => {
     expect(v.state.doc.toString()).toBe(doc);
     expect(v.contentDOM.textContent).toBe(doc);
     v.destroy();
+    // One that deletes away from it is left to its command.
+    const after = make(doc);
+    after.dispatch({ selection: { anchor: doc.indexOf('Alpha') }, effects: quietReveal() });
+    after.dispatch({ effects: setFocus.of(true) });
+    const e = new KeyboardEvent('keydown', {
+      key: 'Delete',
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    after.contentDOM.dispatchEvent(e);
+    expect(e.defaultPrevented).toBe(false);
+    expect(after.state.field(revealField).quiet).toBe(false);
+    after.destroy();
   });
 
   it('a delete across several goes to the one nearest the caret', () => {

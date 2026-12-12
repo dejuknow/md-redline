@@ -519,28 +519,32 @@ class RevealGuard {
     // not one: ending quiet on it would show the comment the key that follows
     // (Option, then Delete) takes, too late for the reader to see it.
     const { main } = view.state.selection;
-    const atComment =
-      view.state.selection.ranges.length === 1 &&
-      main.empty &&
-      hiddenComments(view.state).some((h) => h.span.from <= main.head && main.head <= h.span.to);
-    if (atComment && MODIFIER_KEYS.has(e.key)) return false;
-    const plain = !(e.ctrlKey || e.metaKey || e.altKey);
-    const del = plain && (e.key === 'Backspace' || e.key === 'Delete');
-    const target = del ? deletionTarget(view.state, e.key === 'Delete') : null;
+    const atComment = (h: HiddenComment) => h.span.from <= main.head && main.head <= h.span.to;
+    const single = view.state.selection.ranges.length === 1 && main.empty;
+    const comments = single ? hiddenComments(view.state).filter(atComment) : [];
+    if (comments.length && MODIFIER_KEYS.has(e.key)) return false;
+    const charWay = charDeleteWay(e);
+    const del = charWay !== null;
+    const target = del ? deletionTarget(view.state, charWay === 'forward') : null;
     const gaps = view.plugin(richPlugin)?.imageGaps ?? [];
     // A Delete into the spaces hidden after an image only reveals; a
     // Backspace past them is deleteMarker's, which moves to the image.
     const inGap =
-      e.key === 'Delete' &&
+      charWay === 'forward' &&
       !!target &&
       gaps.some((g) => g.from <= target.from && target.to <= g.to);
     if (del && target && !inGap && !hidesInline(view.state, target)) return false;
     view.dispatch({ effects: setRevealFreeze.of({ quiet: false }) });
     if (del) return target !== null;
-    // A word or line delete from beside a comment quiet entry kept hidden
-    // only reveals it: ending quiet shows it, and keepHiddenComments, which
-    // goes by what shows, would let the delete take it.
-    return !!way && atComment;
+    // A word or line delete toward a comment quiet entry kept hidden only
+    // reveals it: ending quiet shows it, and keepHiddenComments, which goes
+    // by what shows, would let the delete take it.
+    return comments.some(
+      (h) =>
+        way === 'line' ||
+        (way === 'back' && main.head > h.span.from) ||
+        (way === 'forward' && main.head < h.span.to),
+    );
   };
 
   update(u: ViewUpdate) {
@@ -580,18 +584,41 @@ const MODIFIER_KEYS = new Set(['Alt', 'AltGraph', 'Control', 'Meta', 'Shift', 'O
 
 const MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/.test(navigator.userAgent);
 
+/** The letter a key with modifiers runs a command by, as CodeMirror's
+ *  keymap reads it: the character typed, or the key's place when Option has
+ *  turned a Mac's letter into another character. */
+function keyLetter(e: KeyboardEvent): string | null {
+  if (/^[a-z]$/i.test(e.key)) return e.key.toLowerCase();
+  if (e.key.length === 1 && e.key.charCodeAt(0) > 127)
+    return /^Key([A-Z])$/.exec(e.code)?.[1].toLowerCase() ?? null;
+  return null;
+}
+
 /** Which way a key deletes from a caret under the editor's keymap
  *  (@codemirror/commands' standard and, on a Mac, Emacs-style bindings):
  *  back, forward, the whole line, or not at all. */
 function deleteWay(e: KeyboardEvent): 'back' | 'forward' | 'line' | null {
   if (e.key === 'Backspace') return 'back';
   if (e.key === 'Delete') return 'forward';
-  // Letters by their key's place: Option turns a Mac's `h` into another key.
-  if ((MAC ? e.metaKey : e.ctrlKey) && e.shiftKey && e.code === 'KeyK') return 'line';
+  const letter = keyLetter(e);
+  if ((MAC ? e.metaKey : e.ctrlKey) && e.shiftKey && letter === 'k') return 'line';
   if (!MAC || !e.ctrlKey || e.metaKey) return null;
-  if (e.code === 'KeyH') return 'back';
-  if (!e.altKey && (e.code === 'KeyD' || e.code === 'KeyK')) return 'forward';
+  if (letter === 'h') return 'back';
+  if (!e.altKey && (letter === 'd' || letter === 'k')) return 'forward';
   return null;
+}
+
+/** Which way a key deletes one character: Backspace and Delete, and a
+ *  Mac's Ctrl+H and Ctrl+D. */
+function charDeleteWay(e: KeyboardEvent): 'back' | 'forward' | null {
+  if (!(e.ctrlKey || e.metaKey || e.altKey)) {
+    if (e.key === 'Backspace') return 'back';
+    if (e.key === 'Delete') return 'forward';
+    return null;
+  }
+  if (!MAC || !e.ctrlKey || e.metaKey || e.altKey) return null;
+  const letter = keyLetter(e);
+  return letter === 'h' ? 'back' : letter === 'd' ? 'forward' : null;
 }
 
 // Highest precedence so a key ends a stuck freeze before a command
