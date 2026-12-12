@@ -847,21 +847,23 @@ async function bringLineUp(page: Page, text: string) {
     const editor = document.querySelector('[data-live-editor]')!;
     let s = editor.parentElement!;
     while (getComputedStyle(s).overflowY !== 'auto') s = s.parentElement!;
-    s.style.scrollBehavior = 'auto';
+    // Instant per call: an editor's restore puts the scroller's own
+    // scroll-behavior back when it finishes, which can be mid-walk.
+    const jump = (top: number) => s.scrollTo({ top, behavior: 'instant' });
     const frame = () => new Promise((r) => requestAnimationFrame(() => r(null)));
     const find = () =>
       [...s.querySelectorAll<HTMLElement>('.cm-content > .cm-line')].find((l) =>
         l.textContent?.includes(t),
       );
     for (let y = 0; !find() && y <= s.scrollHeight; y += 300) {
-      s.scrollTop = y;
+      jump(y);
       await frame();
       await frame();
     }
     const line = find()!;
     const r = line.getBoundingClientRect();
     const sr = s.getBoundingClientRect();
-    s.scrollTop += r.bottom - (sr.top + sr.height * 0.55);
+    jump(s.scrollTop + r.bottom - (sr.top + sr.height * 0.55));
     await frame();
     await frame();
   }, text);
