@@ -2930,7 +2930,7 @@ test('a word delete or a held Backspace never takes a hidden comment', async ({ 
   await page.goto(`/?file=${FIXTURE}`);
   await expect(page.getByRole('heading', { name: 'Notes' })).toBeVisible();
   await pencil(page).click();
-  const alpha = editor(page).locator('.cm-line', { hasText: 'Alpha' });
+  const alpha = editor(page).locator('.cm-line', { hasText: 'Bravo.' });
   await alpha.click();
   await page.keyboard.press('Home');
   for (let i = 0; i < 'Alpha'.length; i++) await page.keyboard.press('ArrowRight');
@@ -2938,6 +2938,10 @@ test('a word delete or a held Backspace never takes a hidden comment', async ({ 
   // Word delete skips the space and would take `<!--`: it shows the comment.
   await page.keyboard.press(process.platform === 'darwin' ? 'Alt+Delete' : 'Control+Delete');
   await expect(alpha).toHaveText('Alpha <!-- vale off --> Bravo.');
+  // Held away from it, Backspace goes on deleting what the reader sees.
+  for (let i = 0; i < 3; i++) await page.keyboard.down('Backspace');
+  await page.keyboard.up('Backspace');
+  await expect(alpha).toHaveText('Alp<!-- vale off --> Bravo.');
   // Held from the block below a quoted one, Backspace stops at it.
   await editor(page).locator('.cm-line', { hasText: 'After.' }).click();
   await page.keyboard.press('Home');
@@ -2945,7 +2949,7 @@ test('a word delete or a held Backspace never takes a hidden comment', async ({ 
   await page.keyboard.up('Backspace');
   await expect(editor(page)).toContainText('<!-- vale on -->');
   await page.waitForTimeout(500);
-  expect(readFileSync(FIXTURE, 'utf-8')).toBe(doc);
+  expect(readFileSync(FIXTURE, 'utf-8')).toBe(doc.replace('Alpha ', 'Alp'));
 });
 
 test('select-all copies hidden comments, and undo brings back one deleted with its line', async ({

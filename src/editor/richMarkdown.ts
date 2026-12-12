@@ -483,14 +483,24 @@ class RevealGuard {
     const { view } = this;
     // A held Backspace or Delete stops at a hidden comment's edge, where the
     // first press left it (stepToHidden, or deleting up to it): the repeats
-    // would take the comment's delimiters, or the quote mark before it,
-    // before the reader sees what they are deleting. A fresh press goes on.
+    // would take the comment's delimiters, or the quote mark or line break
+    // beside one that opens or ends its line, before the reader sees what
+    // they are deleting. Moving away from the comment goes on, and so does a
+    // fresh press.
     if (e.repeat && (e.key === 'Backspace' || e.key === 'Delete') && view.dom.isConnected) {
       const { main, ranges } = view.state.selection;
+      const back = e.key === 'Backspace';
+      const line = view.state.doc.lineAt(main.head);
+      const opensLine = /^[\s>]*$/.test(view.state.sliceDoc(line.from, main.head));
+      const endsLine = !view.state.sliceDoc(main.head, line.to).trim();
       if (
         ranges.length === 1 &&
         main.empty &&
-        hiddenComments(view.state).some((h) => h.from === main.head || h.to === main.head)
+        hiddenComments(view.state).some((h) =>
+          back
+            ? h.to === main.head || (h.from === main.head && opensLine)
+            : h.from === main.head || (h.to === main.head && endsLine),
+        )
       )
         return true;
     }
@@ -582,9 +592,10 @@ const revealGuard = Prec.highest(
  * covers, so deleting one is left alone.
  */
 const keepHiddenComments = EditorState.transactionFilter.of((tr) => {
-  if (!tr.docChanged || !tr.isUserEvent('delete')) return tr;
+  if (!tr.docChanged || !tr.isUserEvent('delete') || tr.effects.length) return tr;
   const start = tr.startState;
-  if (!start.selection.ranges.every((r) => r.empty)) return tr;
+  // One caret: with several, moving one would drop the others.
+  if (start.selection.ranges.length > 1 || !start.selection.main.empty) return tr;
   if (!hiddenComments(start).length) return tr;
   const tree = richTree(start);
   const hidden = unrevealedComments(start, tree, revealedSpans(start, tree));
@@ -1768,12 +1779,15 @@ function quoteGapLines(
       const between: number[] = [];
       for (let n = prev.to + 1; n < next.from; n++) between.push(n);
       if (between.some((n) => hiddenLines.has(n))) {
-        const blank = between.find(
-          (n) =>
-            !hiddenLines.has(n) && /^[ \t>]*$/.test(doc.line(n).text.replace(MARKER_ANYWHERE, '')),
-        );
+        const blankish = (n: number) =>
+          /^[ \t>]*$/.test(doc.line(n).text.replace(MARKER_ANYWHERE, ''));
+        // The line a key opened, or the caret's, is never folded away.
+        const kept = (n: number) => doc.line(n).from === opened || onCaretLine(doc.line(n).from);
+        const blank =
+          between.find((n) => kept(n) && blankish(n)) ??
+          between.find((n) => !hiddenLines.has(n) && blankish(n));
         for (const n of between)
-          if (n !== blank && (hiddenLines.has(n) || /^[ \t>]*$/.test(doc.line(n).text)))
+          if (n !== blank && !kept(n) && (hiddenLines.has(n) || blankish(n)))
             out.push({ from: doc.line(n).from, cls: ['cm-md-quote-fold', 'cm-md-quote-edge'] });
       }
       continue;

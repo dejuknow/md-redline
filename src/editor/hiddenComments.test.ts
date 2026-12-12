@@ -70,6 +70,15 @@ describe('hiddenComments', () => {
     expect(hidden('Alpha<!-- vale -->bravo.')[0].hide).toBe('<!-- vale -->');
     // Hard against the word before it, the space after it is the words' own.
     expect(hidden('Alpha<!-- vale off --> bravo.')[0].hide).toBe('<!-- vale off -->');
+    // Beside another hidden one, the space before both counts.
+    expect(hidden('Alpha <!-- vale --><!-- --> bravo.').map((h) => h.hide)).toEqual([
+      '<!-- vale -->',
+      '<!-- --> ',
+    ]);
+    expect(hidden('Alpha <!-- vale --><!-- -->').map((h) => h.hide)).toEqual([
+      '<!-- vale -->',
+      '<!-- -->',
+    ]);
   });
 
   it('hides a block of its own by its lines, quoted and over several lines too', () => {
@@ -182,6 +191,15 @@ describe('hidden comments in the editor', () => {
 
   it('folds one between a quoted paragraph and a quoted heading', () => {
     const v = make('> Alpha.\n> <!-- vale off -->\n> ## Bravo');
+    expect(lineOf(v, 2).classList.contains('cm-md-quote-fold')).toBe(true);
+    v.destroy();
+  });
+
+  it('never folds the line the caret is on between two quoted blocks', () => {
+    const v = make('> ## Head\n>\n> <!-- vale off -->\n>\n> - item');
+    expect(lineOf(v, 4).classList.contains('cm-md-quote-fold')).toBe(true);
+    v.dispatch({ effects: setFocus.of(true), selection: { anchor: v.state.doc.line(4).to } });
+    expect(lineOf(v, 4).classList.contains('cm-md-quote-fold')).toBe(false);
     expect(lineOf(v, 2).classList.contains('cm-md-quote-fold')).toBe(true);
     v.destroy();
   });

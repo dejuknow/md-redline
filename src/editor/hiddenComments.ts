@@ -111,7 +111,9 @@ function compute(state: EditorState, tree: Tree, visibility: HtmlCommentVisibili
   const tables: { from: number; to: number }[] = [];
   tree.iterate({
     enter: (n) => {
+      if (n.to <= fmEnd) return false;
       if (n.name === 'Table') {
+        if (n.from < fmEnd) return false;
         // A cell's comments are inline HTML, as the reading view reads them.
         const quoted = inQuote(n.node);
         tree.iterate({
@@ -127,7 +129,6 @@ function compute(state: EditorState, tree: Tree, visibility: HtmlCommentVisibili
         return false;
       }
       if (VERBATIM.has(n.name)) return false;
-      if (n.to <= fmEnd) return false;
       if (n.name !== 'CommentBlock' && n.name !== 'Comment') return;
       const node = n.node;
       if (n.from < fmEnd) return false;
@@ -206,17 +207,20 @@ function inlineComment(state: EditorState, c: { from: number; to: number }): Hid
   const doc = state.doc;
   const line = doc.lineAt(c.from);
   const endLine = doc.lineAt(c.to);
-  const before = state.sliceDoc(line.from, c.from);
+  const raw = state.sliceDoc(line.from, c.from);
+  // Comments and review markers straight before it are hidden or drawn on
+  // their own: whether a space comes before it is read past them.
+  const before = raw.replace(/(?:<!--(?:(?!-->)[\s\S])*-->)+$/, '');
   const after = state.sliceDoc(c.to, endLine.to);
-  const spaceBefore = /[ \t]*$/.exec(before)![0].length;
   const spaceAfter = /^[ \t]*/.exec(after)![0].length;
   let hideFrom = c.from;
   let hideTo = c.to;
   if (spaceAfter === after.length) {
-    // At the end of the line: its space, and after text the space before it.
+    // At the end of the line: its space, and after text the space right
+    // before it.
     hideTo += spaceAfter;
-    if (!BLANKISH.test(before)) hideFrom -= spaceBefore;
-  } else if (spaceBefore > 0 || BLANKISH.test(before)) {
+    if (!BLANKISH.test(raw)) hideFrom -= /[ \t]*$/.exec(raw)![0].length;
+  } else if (/[ \t]$/.test(before) || BLANKISH.test(before)) {
     // Between two spaces, or at the text's start: the space after it. Hard
     // against a word (`Alpha<!-- x --> Bravo`) the space after it is the
     // only one between the words, and stays.

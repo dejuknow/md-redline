@@ -83,7 +83,8 @@ export const searchField = StateField.define<SearchState>({
       tr.startState.facet(commentVisibility) !== tr.state.facet(commentVisibility);
     // The hidden comments are read off the parse, which can finish after the
     // text arrives.
-    const parsed = !!value.matches.length && syntaxTree(tr.startState) !== syntaxTree(tr.state);
+    const parsed =
+      !!tr.state.facet(searchConfig).query && syntaxTree(tr.startState) !== syntaxTree(tr.state);
     if (!tr.docChanged && !cfgChanged && !parsed) return value;
     return build(tr.state, tr.state.facet(searchConfig));
   },

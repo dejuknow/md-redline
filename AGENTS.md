@@ -5006,9 +5006,11 @@ Architecture, all under `src/editor/`:
   deletion from a caret that would take some of an unrevealed comment (a word
   or line delete, a key while the reveal is frozen) goes to the comment
   instead (`keepHiddenComments`, a transaction filter); a selection shows
-  what it covers, so deleting one is left alone. A held Backspace or Delete
-  stops at a hidden comment's edge (`RevealGuard.key`, on `repeat`), so key
-  repeat never reaches its delimiters or the quote mark before it. Edit-mode
+  what it covers, so deleting one is left alone (nor with several carets). A
+  held Backspace or Delete stops at a hidden comment's edge when the next
+  repeat would reach into it, or into the quote mark or line break beside one
+  that opens or ends its line (`RevealGuard.key`, on `repeat`); held moving
+  away from it, the key goes on. Edit-mode
   search skips hidden comments, those in a table's cells too
   (`hiddenCommentRanges`), as the reading view's cannot find them, and a
   table's widget renders its cells' comments with the same settings. Known
