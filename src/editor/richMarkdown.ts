@@ -137,10 +137,10 @@ function touchedSpans(state: EditorState, tree: Tree, out: Map<string, RevealSpa
       enter: (n) => {
         if (!isSpanNode(state, n.node)) return;
         if (hasAncestor(n.node, VERBATIM_PARENTS)) return false;
-        // A range that only meets a drawn image (or the badge link around
-        // one) at its edge touches it too: the spaces hidden after an image
-        // are selected from there, and must show before they are deleted.
-        const meets = !r.empty && (n.from === r.to || n.to === r.from) && isImageRun(state, n.node);
+        // A range that starts right after a drawn image (or the badge link
+        // around one) touches it too: the spaces hidden after an image are
+        // selected from there, and must show before they are deleted.
+        const meets = !r.empty && n.to === r.from && isImageRun(state, n.node);
         const touch = r.empty
           ? n.from <= r.from && r.from <= n.to
           : (n.from < r.to && n.to > r.from) || meets;
@@ -1193,8 +1193,11 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
         // ---- Images, drawn as the reading view draws them ----
         // Until the selection touches one, when its source shows in its place.
         if (name === 'Image' || name === 'HTMLTag' || name === 'HTMLBlock') {
-          const html = drawnImage(state, node, tree);
-          if (html && !revealed.has(spanKey({ from: n.from, to: n.to, name }))) {
+          // A revealed one is source: not rendered (a long data: URI being
+          // typed in would go through the pipeline on every keystroke).
+          const shown = revealed.has(spanKey({ from: n.from, to: n.to, name }));
+          const html = shown ? null : drawnImage(state, node, tree);
+          if (html) {
             const span = imageSpan(state, node)!;
             // The image and a link whose whole text it is (a badge), while
             // the link's syntax is hidden too: one run on the page.
@@ -1251,7 +1254,7 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
           // An image the editor does not draw (its source runs over two
           // lines, or a reference with no definition) is source, marks and
           // all, not alt text run into its path.
-          if (!html && name === 'Image') return false;
+          if (!shown && name === 'Image') return false;
         }
         // ---- HTML comments, drawn as the rendered view draws them ----
         // (Below the guard: a comment in a revealed table is source, like its row.)
@@ -2389,8 +2392,9 @@ function addContextClasses(
  * the caret goes to the image's end (revealing it) instead of deleting them.
  */
 function stepOverImageGap(view: EditorView): boolean {
-  const { main } = view.state.selection;
-  if (!main.empty) return false;
+  const { main, ranges } = view.state.selection;
+  // One caret only: moving it would drop the others.
+  if (ranges.length > 1 || !main.empty) return false;
   const gap = view.plugin(richPlugin)?.imageGaps.find((g) => g.to === main.from);
   if (!gap) return false;
   view.dispatch({ selection: { anchor: gap.from }, userEvent: 'select' });
@@ -2441,11 +2445,18 @@ function deleteMarker(view: EditorView, forward: boolean): boolean {
 // what removing a bullet should look like here.
 const markerKeymap = Prec.highest(
   keymap.of([
-    { key: 'Backspace', run: (view) => deleteMarker(view, false) },
+    {
+      key: 'Backspace',
+      run: (view) => deleteMarker(view, false),
+      shift: (view) => deleteMarker(view, false),
+    },
     { key: 'Delete', run: (view) => deleteMarker(view, true) },
     // Deleting the word before the spaces hidden after an image would take
     // the image with them: the caret goes to the image first, as Backspace.
     { key: 'Mod-Backspace', mac: 'Alt-Backspace', run: stepOverImageGap },
+    // And deleting to the line's start, which from the row the image opens
+    // would take only those spaces.
+    { mac: 'Mod-Backspace', run: stepOverImageGap },
   ]),
 );
 

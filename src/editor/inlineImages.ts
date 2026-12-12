@@ -95,8 +95,11 @@ export function referenceDefinitions(state: EditorState, tree: Tree): string {
 const cache = new Map<string, string | null>();
 // The decorations walk the whole document in order on every rebuild, so a
 // limit below the document's image count would evict each entry just before
-// it is read again.
+// it is read again. Bounded by size too: a data: URI makes a long entry.
 const CACHE_LIMIT = 5000;
+const CACHE_CHARS = 32_000_000;
+let cacheChars = 0;
+const entryChars = (key: string, html: string | null) => key.length + (html?.length ?? 0);
 
 /**
  * The reading view's `<img>` for an image's source, as sanitized HTML, or
@@ -120,8 +123,13 @@ export function imageHtml(source: string, filePath: string | undefined, refs = '
   // Exactly one image, so a source the pipeline reads differently (an image
   // tag that turned into text) is never drawn as some other element.
   const html = imgs.length === 1 ? imgs[0].outerHTML : null;
-  if (cache.size >= CACHE_LIMIT) cache.delete(cache.keys().next().value as string);
+  cacheChars += entryChars(key, html);
   cache.set(key, html);
+  while (cache.size > CACHE_LIMIT || (cacheChars > CACHE_CHARS && cache.size > 1)) {
+    const oldest = cache.keys().next().value as string;
+    cacheChars -= entryChars(oldest, cache.get(oldest) ?? null);
+    cache.delete(oldest);
+  }
   return html;
 }
 

@@ -421,4 +421,26 @@ describe('images in a line', () => {
     expect(img?.getAttribute('alt')).toBe('logo');
     v.destroy();
   });
+
+  it('Shift+Backspace past the hidden spaces after an image goes to the image too', () => {
+    const doc = 'Before ![p](p.png) after';
+    const v = make(doc);
+    focusAt(v, doc.indexOf('after'));
+    const key = new KeyboardEvent('keydown', { key: 'Backspace', shiftKey: true });
+    expect(runScopeHandlers(v, key, 'editor')).toBe(true);
+    expect(v.state.doc.toString()).toBe(doc);
+    expect(v.state.selection.main.head).toBe(doc.indexOf(')') + 1);
+    v.destroy();
+  });
+
+  it('a selection that ends where an image starts leaves it drawn', () => {
+    const doc = 'Intro line\n![a](a.png) text';
+    const v = make(doc);
+    v.dispatch({
+      effects: setFocus.of(true),
+      selection: { anchor: 0, head: doc.indexOf('![') },
+    });
+    expect(images(v)).toHaveLength(1);
+    v.destroy();
+  });
 });

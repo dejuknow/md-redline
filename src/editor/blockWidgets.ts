@@ -143,7 +143,9 @@ class HtmlBlockWidget extends WidgetType {
       this.kind === 'table'
         ? installTableCells(d, view, (src) => {
             const ctx = view.state.facet(richContext);
-            const refs = tableRefs(view.state, syntaxTree(view.state), src);
+            const { state } = view;
+            const tree = ensureSyntaxTree(state, state.doc.length, 200) ?? syntaxTree(state);
+            const refs = tableRefs(state, tree, src);
             return renderMarkdown(refs ? `${src}\n\n${refs}` : src, ctx.filePath, {
               allowFrontmatter: false,
               keepLineBreaks: ctx.keepLineBreaks,
