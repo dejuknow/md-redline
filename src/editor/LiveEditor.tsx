@@ -95,6 +95,7 @@ import type { MermaidResult } from '../hooks/useMermaidRenderer';
 import { createCommentMarkerRegex, parseComments } from '../lib/comment-parser';
 import { pageHeightOf, type ScrollAnchor } from '../lib/scroll-anchor';
 import type { TocHeading, ViewerContextMenuInfo } from '../components/MarkdownViewer';
+import type { RawPlace } from '../components/RawSheet';
 import { isSecondaryClick } from '../lib/platform';
 import { DRAFT_MARK, draftField, locateDraft, setDraftSpans } from './drafts';
 import type { PaintedDraft } from '../hooks/usePaintedDrafts';
@@ -218,6 +219,9 @@ export interface LiveEditorHandle {
   getDraftRect: (id: string) => DOMRect | null;
   /** Bring a draft's words into view. */
   revealDraft: (id: string) => void;
+  /** The source editor only: where it is looking, as the raw view reports
+   *  it, so Done can open the read-only raw view at the same place. */
+  rawPlace?: (scrollEl: HTMLElement) => RawPlace | null;
 }
 
 // Paints the mouse selection the App-level comment form is anchored to, so it
@@ -718,7 +722,7 @@ function restoreAnchor(
  * line from the viewport. Internal API, guarded: an unexpected shape leaves
  * the editor as it was.
  */
-function pinLineHeightSample(view: EditorView) {
+export function pinLineHeightSample(view: EditorView) {
   const docView = (view as unknown as { docView?: DocViewLike }).docView;
   if (!docView || typeof docView.measureTextSize !== 'function' || !docView.tile) return;
   const original = docView.measureTextSize;
