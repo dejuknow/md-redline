@@ -99,6 +99,7 @@ Admins are exempt, so the release script can push its version commit.
 - `src/editor/SourceEditor.tsx`: the plain CodeMirror editor for edit mode in the raw view (see "Editing in the raw view")
 - `src/editor/rawMarkers.ts`: the source editor's marker pills, fold facets and line-number gutter
 - `src/editor/handoff.ts`: `EditorHandoff` capture and restore between the two editors on a view switch
+- `src/editor/scroller.ts`: `scrollerFor`, how an editor finds the document scroller (`[data-doc-scroller]`) from its own host at mount
 - `src/components/RawSheet.tsx`: the App-owned scroller and sheet shared by RawView and SourceEditor, and `RawPlace`
 - `src/lib/fileSync.ts`: `FileSync`, the per-file sync store between a tab and its file on disk (see "Keeping a tab and its file in step")
 - `server/file-version.ts`: `revOf` (a file version's name, the sha256 of its bytes), the version clock (`seq`, `boot`) and `VersionConflict`
@@ -5143,7 +5144,8 @@ offset from the scroller top, and `exact`.
   `.raw-marker-json`) with a `Decoration.replace` widget, atomic like the rich
   editor's hidden markers. A marker that spans lines (the JSON may break
   across lines) gets one segment per line, so `.cm-line` count equals the
-  document's lines. Fold state is App's (`rawExpandedMarkers`,
+  document's lines; an empty line inside the JSON gets no segment (nothing
+  to draw there) and stays inside the marker's atomic span. Fold state is App's (`rawExpandedMarkers`,
   `toggleRawMarker`), the same set RawView reads, so a pill folded or
   unfolded in one view is in the same state in the other. A press on a pill
   folds or unfolds it and does not move the caret or open the card (it does
@@ -5164,32 +5166,49 @@ offset from the scroller top, and `exact`.
   toggle are disabled with "Diff isn't shown while editing in Raw view"
   (`RAW_EDIT_DIFF_REASON`; `diffUnavailableReason` on DocStrip,
   `toggleUnavailableReason` on DiffBar), the palette's "Toggle diff overlay"
-  is left out, and the overlay returns on Done. The bar keeps its count and
+  is left out, and the overlay returns on Done. Both get the drawn state
+  (`diffDrawn`), not the setting, so the menu item reads "Show diff",
+  unchecked, while nothing is drawn. The bar keeps its count and
   Mark reviewed (no prev/next, no reference label), diff marks and jumps are
   off, and switching to the raw view while editing does not auto-open the
   diff.
-- **Keeping the place.** Edit and Done in the raw view keep `scrollTop`
-  exactly (`exact`), by the measuring walk the rich editor's restore uses, so
-  nothing moves. With the diff drawn the two views differ in height (removed
-  text is drawn), so Edit places the top source line at the same offset
-  instead (`exact: false`), and Done lands on RawView's first change, as
-  opening the raw view with a diff does. `rawPlaceRef` carries the place; the
-  scroll-memory restore yields (`restoreYields`) while a raw place or a
-  handoff is pending, so it cannot override either.
+- **Keeping the place.** Edit in the raw view keeps `scrollTop` exactly
+  (`exact`), by the measuring walk the rich editor's restore uses, so nothing
+  moves. With the diff drawn the two views differ in height (removed text is
+  drawn), so Edit places the top source line at the same offset instead
+  (`exact: false`). Done puts the editor's top source line back at its
+  offset in RawView by its `data-source-line` row (`RawViewHandle.showPlace`;
+  `scrollTop` only when that row is missing), because the editor's offsets
+  rest on estimated heights for lines it never drew (past the walk's cap, or
+  after a scrollbar drag or an outline jump). With the diff drawn, Done lands
+  on RawView's first change, as opening the raw view with a diff does.
+  `rawPlaceRef` carries the place; the scroll-memory restore yields
+  (`restoreYields`) while a raw place is pending or while a handoff the
+  arriving editor takes (its text matches) is, so it cannot override either.
+- **Finding the scroller.** Both editors position themselves in their own
+  mount effect, and on a view switch or a reload the scroller mounts in the
+  same commit: React attaches the ancestor's `containerRef` only after its
+  children's layout effects, so the ref is still null there (React's
+  dev-mode StrictMode second mount sees it attached and hides this). The
+  editors therefore look the scroller up from their own host with
+  `scrollerFor` (`src/editor/scroller.ts`): `closest('[data-doc-scroller]')`,
+  the attribute on RawSheet's scroller and on the rendered view's scroller,
+  with the ref as the fallback.
 - **Switching views while editing.** `changeViewMode` in `App.tsx` (the view
   menu, the palette's view commands, the draft session's rendered switch) runs
   the outgoing editor's `handoff(scrollEl)` first: the rich editor settles an
   open line, table grid and table format (their changes report through
   `onChange`), then both capture an `EditorHandoff` (`handoff.ts`: the text,
-  the caret, the caret line's top within the scroller, the top visible
+  the caret, the top of the caret's own row within the scroller (not its
+  line's: a wrapped line can start above the viewport), the top visible
   position and the undo history as `state.toJSON` JSON). App then flushes the
   save and switches. The arriving editor rebuilds its state with
   `initialState`/`stateFromHandoff` when the text matches (CRLF counted as LF),
   so the caret and the whole undo stack carry across; if the history JSON
   will not load it falls back to a fresh state with the same text and caret
   (no undo), and if the text differs it cold-mounts. It restores the place
-  with the caret line at its old offset (or the top line when the caret was
-  off screen; positions map between the rich editor's and the source editor's
+  with the caret's row at its old offset, whatever the arriving column wraps
+  the line to (or the top line when the caret was off screen; positions map between the rich editor's and the source editor's
   via `rawToCleanOffset`). The rich editor takes the handed caret quiet
   (`quietReveal`), as a fresh entry does. Focus is taken unless a text field
   such as the search box already holds it. The rich editor's open-line undo
@@ -5200,19 +5219,29 @@ offset from the scroller top, and `exact`.
   while RawView counts the pill's visible words and may also count text inside
   folded marker JSON. The outline and heading jumps work in the editor
   (`activeHeadingId` uses `activeHeadingAt`, as the rich editor does).
-  `useHeadingTracking` takes kind `'source'` while raw editing, and a source
-  swap that leaves no source mounted (Done into RawView, which has no heading
-  source) keeps the outline when the content is unchanged instead of
-  clearing it.
+  RawView is a heading source too (`getHeadings` from `extractRawHeadings`,
+  `activeHeadingId` by the same rule over its `data-heading-id` rows), which
+  App's `headingSourceRef` returns in the raw view out of edit mode, so Done
+  (even right after typing, when the save's flush changes the content)
+  always has a source to read. `useHeadingTracking` takes kind `'source'`
+  while raw editing and `'raw'` in the read-only raw view.
+- **Known limits.** RawView splits rows on LF only, while CodeMirror also
+  breaks lines at a lone CR, so a file with CR-only line endings lays out
+  differently on Edit (saves keep the endings).
 - **Tests.** `e2e/raw-edit.spec.ts` (both engines): the parity test compares
   every source line's row by line number to RawView's within 0.5px (the line
   numeral's box, the first character, every marker, at several scroll
   offsets, entering and leaving, folded and unfolded), and the pixel test
   compares screenshots at 1440x900 with only the caret's line band excused.
   The rest cover typing and undo, marker survival, find and heading jumps,
-  the drawer flash, the diff gating, CRLF, a 3,000-line document, agent
-  writes, the shortcuts, and view switches while editing. Fixtures:
-  `e2e/fixtures/raw-edit.md` and its baseline.
+  the drawer flash, the diff gating, CRLF, a 3,000-line document, Done after
+  a jump past the measuring walk, the outline after Done right after typing,
+  agent writes, the shortcuts, and view switches while editing (a deep caret
+  at a tall paragraph's end stays in view both ways). Fixtures:
+  `e2e/fixtures/raw-edit.md` and its baseline; the long ones are generated
+  by the spec. The StrictMode-hidden scroller case is pinned by unit tests in
+  `SourceEditor.test.tsx` and `LiveEditor.test.tsx` that mount the scroller
+  with the editor outside StrictMode.
 
 ### Left sidebar (full height)
 
