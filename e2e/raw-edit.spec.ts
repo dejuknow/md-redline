@@ -324,8 +324,20 @@ test('markers survive typing against them', async ({ page }) => {
   // Delete at the marker line's start is right before it.
   await page.keyboard.press('Home');
   await page.keyboard.press('Delete');
-  await page.waitForTimeout(1_000);
-  expect(readFileSync(FIXTURE, 'utf-8')).toBe(BASELINE);
+  // Refused, so nothing changes, in the editor or on disk, for longer than
+  // the save debounce.
+  const markerLine = sourceText(page).locator('.cm-line:has([data-comment-id="raw-edit-c1"])');
+  for (let elapsed = 0; elapsed <= 1_200; elapsed += 100) {
+    expect(readFileSync(FIXTURE, 'utf-8'), `file at ${elapsed}ms`).toBe(BASELINE);
+    expect(await markerLine.count(), `marker lines at ${elapsed}ms`).toBe(1);
+    expect(await editorLine(page, 'The north beds').textContent()).toBe(
+      'The north beds get the most light in the afternoon.',
+    );
+    expect(await editorLine(page, 'Water them early').textContent()).toBe(
+      'Water them early in the morning so the leaves dry before the sun is high.',
+    );
+    await page.waitForTimeout(100);
+  }
   await expect(sourceText(page).locator('[data-comment-id="raw-edit-c1"]')).toHaveCount(1);
 
   // A selection over the pill, replaced by typing: the marker stays.
@@ -434,7 +446,13 @@ test('diff on: Edit places the top source line, Done lands on the first change',
   context,
   browserName,
 }) => {
-  await page.goto(`/?file=${FIXTURE}`);
+  // A raw place saved before the diff: leaving the raw view for the
+  // rendered one keeps 600 for this file. The diff then opens on raw entry,
+  // and its view keeps no place.
+  await openRaw(page);
+  await setScrollTop(page, 600);
+  await page.waitForTimeout(200);
+  await switchView(page, 'rendered');
   await page.locator('.prose').waitFor({ timeout: 10_000 });
   await seedReference(page, context, browserName);
   await switchView(page, 'raw');
@@ -453,8 +471,30 @@ test('diff on: Edit places the top source line, Done lands on the first change',
     return null;
   });
   expect(readingTop).not.toBeNull();
+  // Edit makes the raw view's place count again (the diff's view keeps
+  // none), which must not put the saved 600 back over the editor's place.
+  // In the dev build React mounts the editor twice and its second mount
+  // places the line again, which would hide such a restore from the end
+  // position, so the restore's own instant scroll is watched for too.
+  await scroller(page).evaluate((el) => {
+    const w = window as unknown as { __instantScrolls: number[] };
+    w.__instantScrolls = [];
+    const original = el.scrollTo.bind(el) as (...args: unknown[]) => void;
+    el.scrollTo = ((...args: unknown[]) => {
+      const opts = args[0] as ScrollToOptions | undefined;
+      if (opts && typeof opts === 'object' && opts.behavior === 'instant')
+        w.__instantScrolls.push(opts.top ?? Number.NaN);
+      original(...args);
+    }) as typeof el.scrollTo;
+  });
   await startEditing(page);
   await page.waitForTimeout(700);
+  expect(
+    await page.evaluate(
+      () => (window as unknown as { __instantScrolls: number[] }).__instantScrolls,
+    ),
+    'instant scrolls made while entering edit mode',
+  ).toEqual([]);
   const editingTop = await page.evaluate(() => {
     const s = document.querySelector('.raw-view > .overflow-y-auto')!.getBoundingClientRect();
     for (const num of document.querySelectorAll<HTMLElement>(

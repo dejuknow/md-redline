@@ -4471,8 +4471,16 @@ export default function App() {
   // A link that lands somewhere in the arriving document takes the scroll the
   // restore would have made. One with nowhere to land leaves the restore be.
   // Back and Forward take it too.
+  // So does Edit in the raw view with the diff drawn: the diff's view keeps
+  // no place, so the raw view's comes back as an arrival, but the source
+  // editor has already put the line RawView showed at the top (the place
+  // the toggle carried, rawPlaceRef, cleared only after the editor mounts).
   const restoreYields = useCallback(
-    () => searchHoldsScroll() || resolveLinkJump() !== null || navRestoreYields(),
+    () =>
+      searchHoldsScroll() ||
+      resolveLinkJump() !== null ||
+      navRestoreYields() ||
+      rawPlaceRef.current !== null,
     [searchHoldsScroll, resolveLinkJump, navRestoreYields],
   );
   // Defined below, once scrollRenderedToBlock is.
