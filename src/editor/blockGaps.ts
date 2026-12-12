@@ -514,11 +514,13 @@ function hiddenBlockOn(state: EditorState, n: number): HiddenComment | null {
  * Backspace or Delete toward a comment the reading view hides, from the
  * block beside it, goes to the comment instead, which the caret reveals:
  * joined, the text would run onto a comment line the reader cannot see, and
- * doing nothing would leave them guessing why.
+ * doing nothing would leave them guessing why. The caret lands on the
+ * comment's far side, where the same key pressed again (or held) meets the
+ * block beyond and does nothing, never on a delimiter it would break.
  */
 function stepToHidden(view: EditorView, h: HiddenComment, forward: boolean): true {
   view.dispatch({
-    selection: { anchor: forward ? h.from : h.to },
+    selection: { anchor: forward ? h.to : h.from },
     scrollIntoView: true,
     userEvent: 'select',
   });

@@ -94,15 +94,18 @@ function shouldRevealTable(state: EditorState, from: number, to: number): boolea
   return cellSelection(state) === null;
 }
 
-/** The pipeline's options for `visibility`: none (every comment dropped,
- *  its default) when unset. */
-function commentOptions(visibility: HtmlCommentVisibility | undefined) {
-  return visibility
-    ? {
-        renderHtmlComments: visibility.renderHtmlComments,
-        hiddenCommentPrefixes: [...visibility.hiddenCommentPrefixes],
-      }
-    : {};
+/** What an image widget renders with: no comments, the pipeline's default. */
+const DROP_COMMENTS: HtmlCommentVisibility = {
+  renderHtmlComments: false,
+  hiddenCommentPrefixes: [],
+};
+
+/** The pipeline's options for `visibility` (commentVisibility). */
+function commentOptions(visibility: HtmlCommentVisibility) {
+  return {
+    renderHtmlComments: visibility.renderHtmlComments,
+    hiddenCommentPrefixes: [...visibility.hiddenCommentPrefixes],
+  };
 }
 
 /**
@@ -122,7 +125,7 @@ class HtmlBlockWidget extends WidgetType {
    *  reference-style image; rendered after it, where they draw nothing. */
   readonly refs: string;
   /** Which HTML comments show, as in the reading view (a table's cells). */
-  readonly comments: HtmlCommentVisibility | undefined;
+  readonly comments: HtmlCommentVisibility;
   constructor(
     source: string,
     filePath: string | undefined,
@@ -130,7 +133,7 @@ class HtmlBlockWidget extends WidgetType {
     keepLineBreaks: boolean | undefined,
     extraClass = '',
     refs = '',
-    comments?: HtmlCommentVisibility,
+    comments: HtmlCommentVisibility = DROP_COMMENTS,
   ) {
     super();
     this.source = source;

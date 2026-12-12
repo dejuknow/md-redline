@@ -145,6 +145,37 @@ describe('hidden comments in the editor', () => {
     v.destroy();
   });
 
+  it('stays open while the reader types beside it', () => {
+    const doc = '## Setup <!-- omit from toc -->';
+    const v = make(doc);
+    v.dispatch({ effects: setFocus.of(true), selection: { anchor: doc.length } });
+    expect(v.contentDOM.textContent).toContain('omit from toc');
+    for (const ch of [' ', 'x'])
+      v.dispatch({
+        changes: { from: v.state.doc.length, insert: ch },
+        selection: { anchor: v.state.doc.length + 1 },
+        userEvent: 'input.type',
+      });
+    expect(v.contentDOM.textContent).toContain('omit from toc');
+    v.destroy();
+  });
+
+  it('folds one at a quote’s edge, which the quote then starts and ends past', () => {
+    const v = make('> <!-- markdownlint-disable -->\n> Alpha.\n> <!-- vale on -->');
+    expect(lineOf(v, 1).classList.contains('cm-md-quote-fold')).toBe(true);
+    expect(lineOf(v, 2).classList.contains('cm-md-quote-first')).toBe(true);
+    expect(lineOf(v, 2).classList.contains('cm-md-quote-last')).toBe(true);
+    expect(lineOf(v, 3).classList.contains('cm-md-quote-fold')).toBe(true);
+    v.destroy();
+  });
+
+  it('leaves the document’s last empty line alone', () => {
+    const v = make('Alpha.\n\n<!-- vale off -->\n');
+    expect(lineOf(v, 3).classList.contains('cm-md-hidden-fold')).toBe(true);
+    expect(lineOf(v, 4).classList.contains('cm-md-hidden-fold')).toBe(false);
+    v.destroy();
+  });
+
   it('opens a comment in a line of text from either edge', () => {
     const doc = 'Alpha <!-- vale off --> bravo.';
     const v = make(doc);

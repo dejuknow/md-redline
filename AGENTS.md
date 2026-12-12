@@ -4986,14 +4986,19 @@ Architecture, all under `src/editor/`:
   space between the blocks on either side, which the comment's first line
   draws (`cm-md-blank`, the gap between those blocks) while the rest fold
   (`cm-md-hidden-fold`); at the document's edge, or in a list item with no
-  blank line, all of them fold. In a quote its line is one more blank line of
-  the margin (`quoteGapLines`), and draws it. The drawn line is the one Up and
-  Down land on. The caret reveals a hidden comment as source the way it
-  reveals a span's marks (`touchedSpans`, under the name `HiddenComment`):
-  from either edge in a line of text, anywhere on its lines for one of its
-  own; moving away hides it again. Backspace at the start of the block below
-  one, or Delete at the end of the block above, goes to the comment instead
-  of joining or doing nothing (`stepToHidden` in `joinAcrossGap`). Edit-mode
+  blank line, all of them fold (the document's own empty last line stays). In
+  a quote its line is one more blank line of the margin (`quoteGapLines`),
+  and draws it; before the quote's first block or after its last, it and the
+  empty `>` lines beside it fold and count as no line of the quote
+  (`cm-md-quote-edge`), so Left and Right reach it there but not Up and Down.
+  Elsewhere the drawn line is the one Up and Down land on. The caret reveals a
+  hidden comment as source the way it reveals a span's marks (`touchedSpans`,
+  keyed by the comment's own range as `HiddenComment`, so typing beside one
+  keeps it open): from either edge in a line of text, anywhere on its lines
+  for one of its own; moving away hides it again. Backspace at the start of
+  the block below one, or Delete at the end of the block above, goes to the
+  comment's far side instead of joining or doing nothing (`stepToHidden` in
+  `joinAcrossGap`), where the key pressed again does nothing. Edit-mode
   search skips hidden comments, as the reading view's cannot find them, and a
   table's widget renders its cells' comments with the same settings. Known limits: a comment whose `<!--` shares its line with a
   multi-line body still shows the delimiters there, where the rendered view

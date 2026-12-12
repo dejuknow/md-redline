@@ -2806,11 +2806,15 @@ const HIDDEN_COMMENT_CASES: LayoutCase[] = [
       '> <!-- prettier-ignore zztwo -->',
       '> Delta k04.',
       '',
-      'After k05.',
+      '> <!-- markdownlint-disable zzthree -->',
+      '> Echo k05.',
+      '> <!-- vale on zzfour -->',
+      '',
+      'After k06.',
       '',
     ].join('\n'),
     comments: [],
-    hidden: ['zzone', 'zztwo'],
+    hidden: ['zzone', 'zztwo', 'zzthree', 'zzfour'],
   },
 ];
 
@@ -2906,11 +2910,13 @@ test('Backspace or Delete toward a hidden comment goes to it and deletes nothing
 }) => {
   await caretAtEnd(page, 'Bravo k02.');
   await page.keyboard.press('Home');
-  await page.keyboard.press('Backspace');
+  // Pressed again, or held, it stops there: never into the comment's `-->`.
+  for (let i = 0; i < 3; i++) await page.keyboard.press('Backspace');
   await expect(editor(page)).toContainText('<!-- markdownlint-disable MD013 -->');
-  await page.keyboard.press('ArrowUp');
+  await editor(page).locator('.cm-line', { hasText: 'Alpha k01.' }).click();
   await page.keyboard.press('End');
-  await page.keyboard.press('Delete');
+  await expect(editor(page)).not.toContainText('markdownlint-disable');
+  for (let i = 0; i < 3; i++) await page.keyboard.press('Delete');
   await expect(editor(page)).toContainText('<!-- markdownlint-disable MD013 -->');
   await page.waitForTimeout(500);
   expect(readFileSync(FIXTURE, 'utf-8')).toBe(HIDDEN_DOC);

@@ -184,15 +184,21 @@ function touchedSpans(state: EditorState, tree: Tree, out: Map<string, RevealSpa
     for (const h of hiddenComments(state, tree)) {
       const s = h.span;
       if (r.empty ? s.from <= r.from && r.from <= s.to : s.from < r.to && s.to > r.from) {
-        const span = { ...s, name: HIDDEN_COMMENT };
+        const span = hiddenSpan(h);
         out.set(spanKey(span), span);
       }
     }
   }
 }
 
-/** The name a hidden comment is revealed under (spanKey). */
-const HIDDEN_COMMENT = 'HiddenComment';
+/** A hidden comment as a revealed span: its own range, not the space hidden
+ *  with it, which a character typed beside it changes while the comment
+ *  stays (a pinned span must keep its key, see revealField). */
+const hiddenSpan = (h: HiddenComment): RevealSpan => ({
+  from: h.from,
+  to: h.to,
+  name: 'HiddenComment',
+});
 
 /** The hidden comments the decorations hide in `state`: those not revealed. */
 function unrevealedComments(
@@ -200,9 +206,7 @@ function unrevealedComments(
   tree: Tree,
   revealed: ReadonlyMap<string, RevealSpan>,
 ): HiddenComment[] {
-  return hiddenComments(state, tree).filter(
-    (h) => !revealed.has(spanKey({ ...h.span, name: HIDDEN_COMMENT })),
-  );
+  return hiddenComments(state, tree).filter((h) => !revealed.has(spanKey(hiddenSpan(h))));
 }
 
 /**
@@ -1676,6 +1680,28 @@ function quoteGapLines(
   }
   const opened = state.field(openLineField, false)?.from;
   const out: Array<{ from: number; cls: string[] }> = [];
+  // Before the quote's first block and after its last, a hidden comment's
+  // lines and the empty ones beside them are nothing at all in the reading
+  // view, which starts and ends the quote at its blocks: they take no room,
+  // and the quote's edges pass over them (cm-md-quote-edge).
+  const edge = (a: number, b: number) => {
+    const lines: number[] = [];
+    for (let n = a; n <= b; n++) {
+      const line = doc.line(n);
+      if (!hiddenLines.has(n) && !/^[ \t>]*$/.test(line.text.replace(MARKER_ANYWHERE, ''))) return;
+      lines.push(n);
+    }
+    if (!lines.some((n) => hiddenLines.has(n))) return;
+    for (const n of lines)
+      out.push({ from: doc.line(n).from, cls: ['cm-md-quote-fold', 'cm-md-quote-edge'] });
+  };
+  const first = doc.lineAt(quote.from).number;
+  const last = doc.lineAt(quote.to).number;
+  if (!kids.length) edge(first, last);
+  else {
+    edge(first, kids[0].from - 1);
+    edge(kids[kids.length - 1].to + 1, last);
+  }
   for (let i = 1; i < kids.length; i++) {
     const prev = kids[i - 1];
     const next = kids[i];
@@ -2374,7 +2400,11 @@ function addContextClasses(
       const text = doc.line(n).text;
       return n !== openText && (!text.trim() || markerBlankLine(text));
     };
+    // The document's own last line, when empty, stays as it is: the caret
+    // goes there, and a run that reaches it is at the edge anyway.
+    const end = doc.line(doc.lines).text.trim() ? doc.lines : doc.lines - 1;
     const inRun = (n: number) =>
+      n <= end &&
       !classesOf(n).includes('cm-md-quote') &&
       (hiddenLine(n) || blank(n) || MARKER_GONE_LINE.test(doc.line(n).text));
     for (let n = 1; n <= doc.lines; n++) {
@@ -2382,10 +2412,10 @@ function addContextClasses(
       let a = n;
       while (a > 1 && inRun(a - 1)) a--;
       let b = n;
-      while (b < doc.lines && inRun(b + 1)) b++;
+      while (b < end && inRun(b + 1)) b++;
       let blanks = false;
       for (let m = a; m <= b; m++) if (!hiddenLine(m) && blank(m)) blanks = true;
-      const edge = a === 1 || b === doc.lines;
+      const edge = a === 1 || b >= end;
       const draws = !edge && (blanks || !inContainer(state, n));
       for (let m = a; m <= b; m++) hiddenRuns.set(m, draws && m === n ? 'gap' : 'fold');
     }
@@ -2412,7 +2442,8 @@ function addContextClasses(
     if (
       joined.has(n) ||
       classes.includes('cm-md-setext-under') ||
-      classes.includes('cm-md-li-cont')
+      classes.includes('cm-md-li-cont') ||
+      classes.includes('cm-md-quote-edge')
     )
       kind = { t: 'marker' };
     else if (rep) kind = { t: rep.kind as 'table' | 'image' | 'mermaid' | 'block' };
