@@ -10,7 +10,7 @@ const noop = () => {};
 describe('SaveFailedNotice', () => {
   it('shows nothing without a failure, but keeps its live region mounted', () => {
     const { container } = render(
-      <SaveFailedNotice failures={[]} onRetry={noop} onDismiss={noop} />,
+      <SaveFailedNotice failures={[]} onRetry={noop} onReload={noop} onDismiss={noop} />,
     );
     expect(container.querySelector('[data-save-failed-notice]')).toBeNull();
     expect(screen.getByRole('status').textContent).toBe('');
@@ -19,23 +19,57 @@ describe('SaveFailedNotice', () => {
   it('offers no Retry for a failure sending again cannot fix', () => {
     render(
       <SaveFailedNotice
-        failures={[
-          { path: '/a/one.md', message: 'Reload the page to continue.', retryable: false },
-        ]}
+        failures={[{ path: '/a/one.md', message: 'It also changed on disk.', action: 'none' }]}
         onRetry={noop}
+        onReload={noop}
         onDismiss={noop}
       />,
     );
     expect(screen.getByText("Couldn't save one.md")).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Reload' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Dismiss notification' })).toBeTruthy();
+  });
+
+  it('offers Reload for a failure only a reload gets past, and says reloading drops the edits', () => {
+    const onReload = vi.fn();
+    render(
+      <SaveFailedNotice
+        failures={[{ path: '/a/one.md', message: 'Refused.', action: 'reload' }]}
+        onRetry={noop}
+        onReload={onReload}
+        onDismiss={noop}
+      />,
+    );
+    expect(screen.getByText('Refused. Your edits are kept here until you reload.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
+    expect(onReload).toHaveBeenCalledTimes(1);
+  });
+
+  it('says so for several files when any of them needs a reload', () => {
+    render(
+      <SaveFailedNotice
+        failures={[
+          { path: '/a/one.md', message: 'x', action: 'retry' },
+          { path: '/a/two.md', message: 'y', action: 'reload' },
+        ]}
+        onRetry={noop}
+        onReload={noop}
+        onDismiss={noop}
+      />,
+    );
+    expect(screen.getByText('Your edits are kept here until you reload.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Reload' })).toBeTruthy();
   });
 
   it('names the one file, says why, and says the edits are kept', () => {
     render(
       <SaveFailedNotice
-        failures={[{ path: '/docs/ro/spec.md', message: 'Permission denied.', retryable: true }]}
+        failures={[{ path: '/docs/ro/spec.md', message: 'Permission denied.', action: 'retry' }]}
         onRetry={noop}
+        onReload={noop}
         onDismiss={noop}
       />,
     );
@@ -48,10 +82,11 @@ describe('SaveFailedNotice', () => {
     render(
       <SaveFailedNotice
         failures={[
-          { path: '/a/one.md', message: 'x', retryable: true },
-          { path: '/a/two.md', message: 'y', retryable: true },
+          { path: '/a/one.md', message: 'x', action: 'retry' },
+          { path: '/a/two.md', message: 'y', action: 'retry' },
         ]}
         onRetry={noop}
+        onReload={noop}
         onDismiss={noop}
       />,
     );
@@ -67,8 +102,9 @@ describe('SaveFailedNotice', () => {
     const onDismiss = vi.fn();
     render(
       <SaveFailedNotice
-        failures={[{ path: '/a/one.md', message: 'x', retryable: true }]}
+        failures={[{ path: '/a/one.md', message: 'x', action: 'retry' }]}
         onRetry={onRetry}
+        onReload={noop}
         onDismiss={onDismiss}
       />,
     );

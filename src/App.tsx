@@ -119,7 +119,7 @@ import { ContextMenu } from './components/ContextMenu';
 import { SettingsPanel, type SettingsSection } from './components/SettingsPanel';
 import { SearchBar } from './components/SearchBar';
 import { ConfirmDialog } from './components/ConfirmDialog';
-import { quitQuestionMessage, type QuitAnswer } from './lib/quit-question';
+import { quitQuestionMessage, reloadQuestionMessage, type QuitAnswer } from './lib/quit-question';
 import { KeyboardShortcutsPanel } from './components/KeyboardShortcutsPanel';
 import { useDragHandles } from './hooks/useDragHandles';
 import { useAuthor } from './hooks/useAuthor';
@@ -453,6 +453,8 @@ function finishWidthTransitions(...els: Array<HTMLElement | null>): boolean {
 
 /** The corner notice's reason for a failed file that also changed on disk. */
 const SAVE_FAILED_HELD = 'It also changed on disk. Choose which version to keep on its page.';
+/** How long a reload from the page's own buttons waits for writes before asking. */
+const RELOAD_WAIT_MS = 1500;
 
 export default function App() {
   // Load saved session lazily (deferred to first render, not module import time)
@@ -1482,6 +1484,9 @@ export default function App() {
   // text still off disk, the reader picks Keep editing or Quit anyway, and the
   // shell polls `__mdrQuitAnswer` for it.
   const [quitQuestion, setQuitQuestion] = useState<string[] | null>(null);
+  // The same question for a reload from the page's own buttons (see
+  // requestReload). Only one of the two is open at a time.
+  const [reloadQuestion, setReloadQuestion] = useState<string[] | null>(null);
   const quitAnswerRef = useRef<QuitAnswer | null>(null);
   // The quit the answer belongs to (the shell numbers each one): asked again
   // within it, after a reply that came too late, the page gives the same answer.
@@ -1507,6 +1512,7 @@ export default function App() {
         return 'quit';
       }
       quitAnswerRef.current = 'asking';
+      setReloadQuestion(null);
       setQuitQuestion(unsaved);
       return 'asking';
     };
@@ -1530,17 +1536,67 @@ export default function App() {
       if (window.__mdrCancelQuit === cancelQuit) delete window.__mdrCancelQuit;
     };
   }, [fileSync]);
+  // A rename or a trash still out holds that file's writes (see
+  // performRename), so it counts until it answers and its writes go out.
+  const docsPending = useCallback(
+    () => fileSync.busyPaths().length + pendingFileActionsRef.current.size,
+    [fileSync],
+  );
+  // The page's own Reload buttons (the update notice's, and the save notice's
+  // for a refusal only a reload gets past) go through here: a reload drops
+  // text not on disk, and the desktop app shows no `beforeunload` prompt. Like
+  // the quit, it sends what is waiting out its debounce, waits a moment for
+  // the writes, then asks (Keep editing / Reload anyway) while any file's text
+  // is still not on disk.
+  const reloadAskingRef = useRef(false);
+  // Set by Reload anyway, for that one unload: the browser's own prompt
+  // would ask the same thing again. Taken by the unload it was for, or
+  // dropped soon after if the page stays.
+  const reloadChosenRef = useRef(false);
+  const reloadPage = useCallback(() => {
+    setReloadQuestion(null);
+    location.reload();
+  }, []);
+  const reloadAnyway = useCallback(() => {
+    reloadChosenRef.current = true;
+    setTimeout(() => {
+      reloadChosenRef.current = false;
+    }, RELOAD_WAIT_MS);
+    reloadPage();
+  }, [reloadPage]);
+  const keepEditingOverReload = useCallback(() => setReloadQuestion(null), []);
+  const requestReload = useCallback(async () => {
+    if (reloadAskingRef.current) return;
+    reloadAskingRef.current = true;
+    try {
+      flushEditorSave();
+      fileSync.flushAll();
+      const deadline = performance.now() + RELOAD_WAIT_MS;
+      while (docsPending() > 0 && performance.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      // A quit asked meanwhile has the reader's answer to give first.
+      if (quitAnswerRef.current === 'asking') return;
+      const unsaved = fileSync.unsavedPaths();
+      if (unsaved.length === 0) reloadPage();
+      else setReloadQuestion(unsaved);
+    } finally {
+      reloadAskingRef.current = false;
+    }
+  }, [fileSync, flushEditorSave, docsPending, reloadPage]);
   useEffect(() => {
     const flushDocs = () => {
       flushEditorSave();
       fileSync.flushAll();
     };
-    // A rename or a trash still out holds that file's writes (see
-    // performRename), so it counts until it answers and its writes go out.
-    const docsPending = () => fileSync.busyPaths().length + pendingFileActionsRef.current.size;
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
       flushDocs();
-      // The desktop app shows no prompt for this; its quit waits instead.
+      // The desktop app shows no prompt for this; its quit waits instead, and
+      // the page's own Reload buttons ask first (requestReload).
+      if (reloadChosenRef.current) {
+        reloadChosenRef.current = false;
+        return;
+      }
       if (isDesktopApp() || fileSync.unsavedPaths().length === 0) return;
       e.preventDefault();
       e.returnValue = '';
@@ -1553,7 +1609,7 @@ export default function App() {
       if (window.__mdrFlushDocs === flushDocs) delete window.__mdrFlushDocs;
       if (window.__mdrDocsPending === docsPending) delete window.__mdrDocsPending;
     };
-  }, [fileSync, flushEditorSave]);
+  }, [fileSync, flushEditorSave, docsPending]);
   // A version on disk held beside the reader's edits to the active file,
   // shown with Keep my edits / Use the file on disk (see FileSync).
   const activeHeld = activeFilePath ? fileSync.heldOf(activeFilePath) : null;
@@ -1564,18 +1620,19 @@ export default function App() {
   // a line appearing above the document would push it down mid-sentence.
   // A refusal that moved nothing on would only be refused again, and a file
   // that also changed on disk sends nothing until the reader chooses on its
-  // page: neither gets Retry, and the second says where to choose.
-  const saveFailures: SaveFailure[] = tabs.flatMap((t) => {
+  // page: neither gets Retry. The first gets Reload (only a new page gets
+  // past it), and the second says where to choose.
+  const saveFailures = tabs.flatMap((t): SaveFailure[] => {
     const failure = t.filePath ? getSaveFailure(t.filePath) : null;
     if (!t.filePath || !failure) return [];
     if (failure.held) {
-      return [{ path: t.filePath, message: SAVE_FAILED_HELD, retryable: false }];
+      return [{ path: t.filePath, message: SAVE_FAILED_HELD, action: 'none' }];
     }
     return [
       {
         path: t.filePath,
         message: failure.message,
-        retryable: failure.message !== REFUSED_SAVE_FAILURE,
+        action: failure.message === REFUSED_SAVE_FAILURE ? 'reload' : 'retry',
       },
     ];
   });
@@ -8807,8 +8864,9 @@ export default function App() {
               onDismiss={() => setDismissedSaveFailures(new Set(saveFailures.map((f) => f.path)))}
               onRetry={() => {
                 flushEditorSave();
-                for (const f of saveFailures) if (f.retryable) retrySave(f.path);
+                for (const f of saveFailures) if (f.action === 'retry') retrySave(f.path);
               }}
+              onReload={() => void requestReload()}
             />
             <DraftSaveNotice saveError={draftStore.saveError} />
             {/* Update-available notice: persistent sibling of the toast */}
@@ -8816,6 +8874,7 @@ export default function App() {
               latest={updateLatest}
               reloadReady={reloadReady}
               onDismiss={dismissUpdateNotice}
+              onReload={() => void requestReload()}
               showToast={showToast}
             />
             {/* Toast notification (Feature 8) */}
@@ -9003,6 +9062,18 @@ export default function App() {
             focusCancel
             onConfirm={quitAnyway}
             onCancel={keepEditingOverQuit}
+          />
+
+          {/* A reload from the page's own buttons, with edits not on disk (see requestReload). */}
+          <ConfirmDialog
+            open={reloadQuestion !== null}
+            title="Unsaved edits"
+            message={reloadQuestion ? reloadQuestionMessage(reloadQuestion) : ''}
+            confirmLabel="Reload anyway"
+            cancelLabel="Keep editing"
+            focusCancel
+            onConfirm={reloadAnyway}
+            onCancel={keepEditingOverReload}
           />
 
           <ConfirmDialog
