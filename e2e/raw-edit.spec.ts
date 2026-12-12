@@ -1,0 +1,588 @@
+import { test, expect, type BrowserContext, type Page } from '@playwright/test';
+import { readFileSync, rmSync, writeFileSync } from 'fs';
+import { resolve, dirname } from 'path';
+import { fileURLToPath } from 'url';
+import { addComment, commentsDrawer, openCommentsDrawer } from './helpers/comments';
+import { RAW_EDIT_DOC_BASELINE } from './helpers/fixture-baselines';
+import { differingRows } from './helpers/layout-parity';
+import { clearPersistedPreferences, resetTestAppState } from './helpers/test-state';
+import { switchView, openViewMenu } from './helpers/strip';
+import { MOD_LABEL, withMod } from './helpers/shortcuts';
+import { grantClipboard } from './helpers/clipboard';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const FIXTURE = resolve(__dirname, 'fixtures/raw-edit.md');
+const CRLF_FIXTURE = resolve(__dirname, 'fixtures/raw-edit-crlf.md');
+const LONG_FIXTURE = resolve(__dirname, 'fixtures/raw-edit-long.md');
+const BASELINE = RAW_EDIT_DOC_BASELINE;
+const CRLF_TEXT = BASELINE.replace(/\n/g, '\r\n');
+const LONG_TEXT =
+  Array.from({ length: 3000 }, (_, i) =>
+    i % 250 === 0 ? `## Part ${i / 250 + 1}` : `Line ${i + 1} of the long document.`,
+  ).join('\n') + '\n';
+const MARKER_1 = BASELINE.match(/<!-- @comment\{"id":"raw-edit-c1".*? -->/)![0];
+
+// As in edit-mode.spec.ts: Chromium's LCD anti-aliasing differs between a
+// composited layer and the page, which a pixel comparison would read as a
+// move, so it is off here, as on macOS.
+test.use({
+  launchOptions: async ({ browserName, launchOptions }, use) =>
+    use(
+      browserName === 'chromium'
+        ? { ...launchOptions, args: [...(launchOptions.args ?? []), '--disable-lcd-text'] }
+        : launchOptions,
+    ),
+});
+
+test.beforeEach(async ({ page }) => {
+  writeFileSync(FIXTURE, BASELINE);
+  writeFileSync(CRLF_FIXTURE, CRLF_TEXT);
+  writeFileSync(LONG_FIXTURE, LONG_TEXT);
+  await resetTestAppState(page, { enableEditMode: true });
+});
+test.afterAll(() => {
+  writeFileSync(FIXTURE, BASELINE);
+  rmSync(CRLF_FIXTURE, { force: true });
+  rmSync(LONG_FIXTURE, { force: true });
+  clearPersistedPreferences();
+});
+
+const toggle = (page: Page) => page.getByTestId('live-edit-toggle');
+const sourceEditor = (page: Page) => page.getByTestId('raw-source-editor');
+const sourceText = (page: Page) => sourceEditor(page).locator('.cm-content');
+/** RawView's rows (the source editor's host is a .raw-view-table too). */
+const rawRows = (page: Page) => page.locator('.raw-view-table:not(.raw-source-editor) .raw-line');
+const scroller = (page: Page) => page.locator('.raw-view > .overflow-y-auto');
+
+async function openRaw(page: Page, file = FIXTURE) {
+  await page.goto(`/?file=${file}`);
+  await page.locator('.prose').waitFor({ timeout: 10_000 });
+  await switchView(page, 'raw');
+  await expect(rawRows(page).first()).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+}
+
+async function startEditing(page: Page) {
+  await toggle(page).click();
+  await expect(sourceText(page)).toBeVisible();
+  await expect(toggle(page)).toHaveText('Done');
+}
+
+async function stopEditing(page: Page) {
+  await toggle(page).click();
+  await expect(sourceEditor(page)).toHaveCount(0);
+  await expect(rawRows(page).first()).toBeVisible();
+}
+
+async function setScrollTop(page: Page, top: number | 'bottom') {
+  await scroller(page).evaluate((el, v) => {
+    el.style.scrollBehavior = 'auto';
+    el.scrollTop = v === 'bottom' ? el.scrollHeight : v;
+  }, top);
+}
+
+const scrollTopOf = (page: Page) => scroller(page).evaluate((el) => el.scrollTop);
+
+/** A line in the source editor, by its text. Marker lines are left out:
+ *  a folded marker's JSON is in the DOM (hidden), and its pill is wide, so a
+ *  click there folds or unfolds it instead of placing the caret. */
+const editorLine = (page: Page, text: string) =>
+  sourceText(page).locator('.cm-line:not(:has(.raw-comment-marker))', { hasText: text }).first();
+
+interface Box {
+  top: number;
+  left: number;
+  width: number;
+  height: number;
+}
+interface RowGeometry {
+  numeral: Box;
+  text: { top: number; left: number } | null;
+  pills: Box[];
+}
+
+/**
+ * Every source line inside the scroller's viewport, keyed by its line
+ * number: the numeral's box, where the line's first character sits (a Range
+ * over it, so line boxes compare as text, not as differently sized
+ * containers) and each comment marker's box. Reading uses RawView's rows;
+ * editing, the source editor's gutter numbers and the line at the same top.
+ */
+async function measureRows(page: Page): Promise<Record<string, RowGeometry>> {
+  return page.evaluate(() => {
+    const scrollEl = document.querySelector('.raw-view > .overflow-y-auto')!;
+    const sr = scrollEl.getBoundingClientRect();
+    const box = (r: DOMRect) => ({ top: r.top, left: r.left, width: r.width, height: r.height });
+    const inView = (r: DOMRect) => r.height > 0 && r.bottom > sr.top && r.top < sr.bottom;
+    const firstChar = (root: Element) => {
+      const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+        if (!n.textContent) continue;
+        if (n.parentElement && n.parentElement.getClientRects().length === 0) continue;
+        const range = document.createRange();
+        range.setStart(n, 0);
+        range.setEnd(n, 1);
+        const r = range.getBoundingClientRect();
+        return { top: r.top, left: r.left };
+      }
+      return null;
+    };
+    const pills = (root: Element) =>
+      [...root.querySelectorAll('.raw-comment-marker')].flatMap((el) =>
+        [...el.getClientRects()].map((r) => box(r)),
+      );
+    const out: Record<string, { numeral: Box; text: unknown; pills: Box[] }> = {};
+    const editor = document.querySelector('[data-testid="raw-source-editor"]');
+    if (editor) {
+      const lines = [...editor.querySelectorAll('.cm-content > .cm-line')];
+      const tops = lines.map((l) => l.getBoundingClientRect().top);
+      for (const num of editor.querySelectorAll<HTMLElement>(
+        '.raw-source-gutter .cm-gutterElement .raw-line-number',
+      )) {
+        const cell = num.closest<HTMLElement>('.cm-gutterElement')!;
+        if (getComputedStyle(cell).visibility === 'hidden') continue;
+        const r = num.getBoundingClientRect();
+        if (!inView(r)) continue;
+        const at = tops.findIndex((t) => Math.abs(t - r.top) < 2);
+        const line = lines[at];
+        out[num.textContent ?? ''] = {
+          numeral: box(r),
+          text: line ? firstChar(line) : 'no line',
+          pills: line ? pills(line) : [],
+        };
+      }
+    } else {
+      for (const row of document.querySelectorAll(
+        '.raw-view-table:not(.raw-source-editor) .raw-line',
+      )) {
+        const num = row.querySelector('.raw-line-number')!;
+        const r = num.getBoundingClientRect();
+        if (!inView(r)) continue;
+        const content = row.querySelector('.raw-line-content')!;
+        out[num.textContent ?? ''] = {
+          numeral: box(r),
+          text: firstChar(content),
+          pills: pills(content),
+        };
+      }
+    }
+    return out as Record<string, RowGeometry>;
+  });
+}
+
+/** Rows that moved by more than half a pixel between two measurements. */
+function rowDifferences(a: Record<string, RowGeometry>, b: Record<string, RowGeometry>) {
+  const common = Object.keys(a).filter((k) => k in b);
+  const off: string[] = [];
+  const near = (x: number, y: number) => Math.abs(x - y) <= 0.5;
+  const sameBox = (p: Box, q: Box) =>
+    near(p.top, q.top) &&
+    near(p.left, q.left) &&
+    near(p.width, q.width) &&
+    near(p.height, q.height);
+  for (const k of common) {
+    const [p, q] = [a[k], b[k]];
+    if (!sameBox(p.numeral, q.numeral))
+      off.push(`line ${k} numeral ${JSON.stringify(p.numeral)} vs ${JSON.stringify(q.numeral)}`);
+    const pt = p.text;
+    const qt = q.text;
+    if (
+      (pt === null) !== (qt === null) ||
+      (pt && qt && !(near(pt.top, qt.top) && near(pt.left, qt.left)))
+    )
+      off.push(`line ${k} text ${JSON.stringify(pt)} vs ${JSON.stringify(qt)}`);
+    if (p.pills.length !== q.pills.length || p.pills.some((x, i) => !sameBox(x, q.pills[i])))
+      off.push(`line ${k} pills ${JSON.stringify(p.pills)} vs ${JSON.stringify(q.pills)}`);
+  }
+  return { common: common.length, off };
+}
+
+for (const folds of ['every marker folded', 'one marker unfolded'] as const) {
+  test(`toggling edit in the raw view moves nothing (${folds})`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await openRaw(page);
+    if (folds === 'one marker unfolded') {
+      await page
+        .locator('.raw-view-table:not(.raw-source-editor) [data-comment-id="raw-edit-c1"]')
+        .first()
+        .click();
+      await expect(
+        page.locator('.raw-view-table:not(.raw-source-editor) [data-comment-id="raw-edit-c1"]'),
+      ).not.toHaveClass(/raw-marker-folded/);
+    }
+    for (const at of [0, 400, 1200, 'bottom'] as const) {
+      await setScrollTop(page, at);
+      await page.mouse.move(2, 2);
+      await page.waitForTimeout(300);
+      const top = await scrollTopOf(page);
+      const reading = await measureRows(page);
+      await startEditing(page);
+      await page.waitForTimeout(700);
+      expect(await scrollTopOf(page), `scrollTop entering at ${at}`).toBe(top);
+      const editing = await measureRows(page);
+      const there = rowDifferences(reading, editing);
+      expect(there.common, `rows compared at ${at}`).toBeGreaterThan(15);
+      expect(there.off, `rows that moved entering at ${at}`).toEqual([]);
+      if (folds === 'one marker unfolded' && at === 0) {
+        await expect(
+          sourceText(page).locator('[data-comment-id="raw-edit-c1"]').first(),
+        ).not.toHaveClass(/raw-marker-folded/);
+      }
+      await stopEditing(page);
+      await page.waitForTimeout(500);
+      expect(await scrollTopOf(page), `scrollTop leaving at ${at}`).toBe(top);
+      const back = rowDifferences(reading, await measureRows(page));
+      expect(back.common, `rows compared after leaving at ${at}`).toBeGreaterThan(15);
+      expect(back.off, `rows that moved leaving at ${at}`).toEqual([]);
+    }
+  });
+}
+
+test('the toggle is pixel-identical at a normal window height', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openRaw(page);
+  // The text column, gutter included, inside the scroller's viewport.
+  const clip = () =>
+    page.evaluate(() => {
+      const s = document.querySelector('.raw-view > .overflow-y-auto')!.getBoundingClientRect();
+      const c = document.querySelector('.raw-view .max-w-3xl')!.getBoundingClientRect();
+      const top = Math.max(Math.round(s.top), Math.round(c.top));
+      return {
+        x: Math.round(c.left) - 2,
+        y: top,
+        width: Math.round(c.width) + 4,
+        height: Math.min(Math.round(s.bottom), Math.round(c.bottom)) - top,
+      };
+    });
+  const shot = async () => page.screenshot({ clip: await clip(), scale: 'device' });
+  const caretRows = () =>
+    page.evaluate(() => {
+      const n = getSelection()?.anchorNode;
+      const line = (n instanceof Element ? n : n?.parentElement)?.closest('.cm-line');
+      if (!line) return null;
+      const s = document.querySelector('.raw-view > .overflow-y-auto')!.getBoundingClientRect();
+      const c = document.querySelector('.raw-view .max-w-3xl')!.getBoundingClientRect();
+      const top = Math.max(Math.round(s.top), Math.round(c.top));
+      const r = line.getBoundingClientRect();
+      return [r.top - top, r.bottom - top] as [number, number];
+    });
+  for (const at of [0, 400, 1200, 'bottom'] as const) {
+    await setScrollTop(page, at);
+    await page.mouse.move(2, 2);
+    await page.waitForTimeout(300);
+    const box = await clip();
+    const reading = await shot();
+    await startEditing(page);
+    // Off the control, or its tooltip reaches into the column.
+    await page.mouse.move(2, 2);
+    await page.waitForTimeout(700);
+    expect(await clip(), `column box at ${at}`).toEqual(box);
+    const editing = await shot();
+    const caret = await caretRows();
+    const moved = (await differingRows(page, reading, editing, box.width)).filter(
+      ({ top, bottom }) => !(caret && bottom >= caret[0] - 2 && top <= caret[1] + 2),
+    );
+    expect(moved, `rows that differ at ${at} (caret line ${JSON.stringify(caret)})`).toEqual([]);
+    await stopEditing(page);
+    await page.mouse.move(2, 2);
+    await page.waitForTimeout(500);
+    const back = await shot();
+    expect(
+      await differingRows(page, reading, back, box.width),
+      `rows that differ after Done at ${at}`,
+    ).toEqual([]);
+  }
+});
+
+test('typing saves, undo works, Done shows the text in RawView', async ({ page }) => {
+  await openRaw(page);
+  await startEditing(page);
+  await editorLine(page, 'Bed two holds beans').click();
+  await page.keyboard.press('End');
+  await page.keyboard.type(' and peas');
+  await expect
+    .poll(() => readFileSync(FIXTURE, 'utf-8'))
+    .toBe(BASELINE.replace('beans that climb the fence', 'beans that climb the fence and peas'));
+  await page.keyboard.press(withMod('z'));
+  await expect(sourceText(page)).not.toContainText('and peas');
+  await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toBe(BASELINE);
+  await page.keyboard.type(' and squash');
+  await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toContain('fence and squash');
+  await stopEditing(page);
+  await expect(rawRows(page).filter({ hasText: 'fence and squash' })).toHaveCount(1);
+});
+
+test('markers survive typing against them', async ({ page }) => {
+  await openRaw(page);
+  await startEditing(page);
+  // The marker sits on its own line above the anchored text: Backspace at
+  // that line's end is right after the pill.
+  await editorLine(page, 'Water them early').click();
+  await page.keyboard.press('Home');
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('Backspace');
+  // Delete at the marker line's start is right before it.
+  await page.keyboard.press('Home');
+  await page.keyboard.press('Delete');
+  await page.waitForTimeout(1_000);
+  expect(readFileSync(FIXTURE, 'utf-8')).toBe(BASELINE);
+  await expect(sourceText(page).locator('[data-comment-id="raw-edit-c1"]')).toHaveCount(1);
+
+  // A selection over the pill, replaced by typing: the marker stays.
+  await editorLine(page, 'The north beds').click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Shift+ArrowDown');
+  await page.keyboard.press('Shift+ArrowDown');
+  await page.keyboard.type('x');
+  await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).not.toBe(BASELINE);
+  await page.waitForTimeout(600);
+  expect(readFileSync(FIXTURE, 'utf-8')).toContain(MARKER_1);
+});
+
+test('find and heading jump work while editing', async ({ page }) => {
+  await openRaw(page);
+  const searchBar = page.locator('[data-testid="search-bar"]');
+  const matchCount = searchBar.locator('[data-testid="search-match-count"]');
+  await page.keyboard.press(withMod('f'));
+  await searchBar.getByPlaceholder('Find...').fill('wrap');
+  await expect(matchCount).toHaveText(/of \d+/);
+  const readingCount = await matchCount.textContent();
+  await page.keyboard.press('Escape');
+  await expect(searchBar).not.toBeVisible();
+
+  await startEditing(page);
+  await sourceText(page).click();
+  await page.keyboard.press(withMod('f'));
+  await searchBar.getByPlaceholder('Find...').fill('wrap');
+  await expect(matchCount).toHaveText(readingCount!);
+  await page.keyboard.press('Escape');
+
+  // The outline's heading scrolls that heading's line to the top.
+  const outline = page.locator('button[title="Document outline"]');
+  if (!(await outline.isVisible())) {
+    await page.locator(`button[title="Toggle file explorer sidebar (${MOD_LABEL}+B)"]`).click();
+  }
+  await outline.click();
+  await page.locator('[data-toc-panel] button[title="Seasons"]').click();
+  await expect
+    .poll(async () => {
+      const line = await editorLine(page, '## Seasons').boundingBox();
+      const box = await scroller(page).boundingBox();
+      return line && box ? Math.round(Math.abs(line.y - box.y)) : -1;
+    })
+    .toBeLessThanOrEqual(1);
+});
+
+test('drawer card scrolls to the pill and flashes it', async ({ page }) => {
+  await openRaw(page);
+  await startEditing(page);
+  await openCommentsDrawer(page);
+  await commentsDrawer(page)
+    .locator('.group.rounded-lg', { hasText: 'Two hours feels long' })
+    .click();
+  const pill = sourceText(page).locator('[data-comment-id="raw-edit-c2"]').first();
+  await expect(pill).toHaveClass(/raw-comment-marker-flash/);
+  await expect(pill).toBeInViewport();
+});
+
+async function seedReference(page: Page, context: BrowserContext, browserName: string) {
+  await grantClipboard(context, browserName);
+  await addComment(page, 'seed swap', 'placeholder');
+  await expect(page.getByTestId('handoff-button')).toBeVisible({ timeout: 10_000 });
+  await page.getByTestId('handoff-button').click();
+  await expect(page.getByText(/tracking changes/i)).toBeVisible({ timeout: 5_000 });
+  // An agent's edit after the handoff: one line, well down the file.
+  const now = readFileSync(FIXTURE, 'utf-8');
+  writeFileSync(
+    FIXTURE,
+    now.replace('Plain line 30 for', 'Plain line 30 changed by the agent for'),
+  );
+  await expect(page.locator('[data-diff-count]')).toBeVisible({ timeout: 10_000 });
+}
+
+test('diff toggle is unavailable while raw editing and the overlay returns on Done', async ({
+  page,
+  context,
+  browserName,
+}) => {
+  await page.goto(`/?file=${FIXTURE}`);
+  await page.locator('.prose').waitFor({ timeout: 10_000 });
+  await seedReference(page, context, browserName);
+  await switchView(page, 'raw');
+  // Raw view opens its diff on entry when there are changes.
+  await expect(page.locator('.raw-line-diff-added').first()).toBeVisible();
+  await startEditing(page);
+  await expect(page.locator('.raw-line-diff-added')).toHaveCount(0);
+  const reason = "Diff isn't shown while editing in Raw view";
+  const barToggle = page.locator('[data-diff-bar-toggle]');
+  await expect(barToggle).toBeDisabled();
+  await expect(barToggle).toHaveAttribute('title', reason);
+  await expect(page.locator('[data-diff-count]')).toBeVisible();
+  await expect(page.locator('[data-diff-bar] button[title="Previous change"]')).toHaveCount(0);
+  await expect(page.locator('[data-diff-bar] button[title="Next change"]')).toHaveCount(0);
+  const menu = await openViewMenu(page);
+  await expect(menu.getByRole('menuitemcheckbox')).toBeDisabled();
+  await expect(menu.getByRole('menuitemcheckbox')).toHaveAttribute('title', reason);
+  await page.keyboard.press('Escape');
+  await stopEditing(page);
+  await expect(page.locator('.raw-line-diff-added').first()).toBeVisible();
+  await expect(barToggle).toBeEnabled();
+});
+
+test('diff on: Edit places the top source line, Done lands on the first change', async ({
+  page,
+  context,
+  browserName,
+}) => {
+  await page.goto(`/?file=${FIXTURE}`);
+  await page.locator('.prose').waitFor({ timeout: 10_000 });
+  await seedReference(page, context, browserName);
+  await switchView(page, 'raw');
+  await expect(page.locator('.raw-line-diff-added').first()).toBeVisible();
+  await page.waitForTimeout(800);
+  await setScrollTop(page, 1500);
+  await page.waitForTimeout(300);
+  // The first source line whose bottom is below the scroller's top.
+  const readingTop = await page.evaluate(() => {
+    const s = document.querySelector('.raw-view > .overflow-y-auto')!.getBoundingClientRect();
+    for (const row of document.querySelectorAll<HTMLElement>('.raw-line[data-source-line]')) {
+      const r = row.getBoundingClientRect();
+      if (r.bottom > s.top)
+        return { line: Number(row.dataset.sourceLine) + 1, offset: r.top - s.top };
+    }
+    return null;
+  });
+  expect(readingTop).not.toBeNull();
+  await startEditing(page);
+  await page.waitForTimeout(700);
+  const editingTop = await page.evaluate(() => {
+    const s = document.querySelector('.raw-view > .overflow-y-auto')!.getBoundingClientRect();
+    for (const num of document.querySelectorAll<HTMLElement>(
+      '.raw-source-gutter .cm-gutterElement .raw-line-number',
+    )) {
+      const cell = num.closest<HTMLElement>('.cm-gutterElement')!;
+      if (getComputedStyle(cell).visibility === 'hidden') continue;
+      const r = cell.getBoundingClientRect();
+      if (r.bottom > s.top) return { line: Number(num.textContent), offset: r.top - s.top };
+    }
+    return null;
+  });
+  expect(editingTop!.line).toBe(readingTop!.line);
+  expect(Math.abs(editingTop!.offset - readingTop!.offset)).toBeLessThanOrEqual(1);
+
+  await stopEditing(page);
+  // RawView's first-change scroll: the first changed row 40px below the top.
+  await expect
+    .poll(async () => {
+      const row = await page.locator('.raw-line[data-chunk-index="0"]').first().boundingBox();
+      const box = await scroller(page).boundingBox();
+      return row && box ? Math.round(row.y - box.y) : null;
+    })
+    .toBe(40);
+});
+
+test('keeps CRLF line endings', async ({ page }) => {
+  await openRaw(page, CRLF_FIXTURE);
+  await startEditing(page);
+  await editorLine(page, 'Bed two holds beans').click();
+  await page.keyboard.press('End');
+  await page.keyboard.type(' and peas');
+  await expect
+    .poll(() => readFileSync(CRLF_FIXTURE, 'utf-8'))
+    .toBe(CRLF_TEXT.replace('climb the fence', 'climb the fence and peas'));
+});
+
+test('long document keeps its place', async ({ page }) => {
+  await openRaw(page, LONG_FIXTURE);
+  await scroller(page).evaluate((el) => {
+    el.style.scrollBehavior = 'auto';
+    const row = el.querySelector<HTMLElement>('.raw-line[data-source-line="2499"]')!;
+    el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top;
+  });
+  await page.waitForTimeout(300);
+  const firstVisible = (selector: string) =>
+    page.evaluate((sel) => {
+      const s = document.querySelector('.raw-view > .overflow-y-auto')!.getBoundingClientRect();
+      for (const num of document.querySelectorAll<HTMLElement>(sel)) {
+        const cell = num.closest<HTMLElement>('.cm-gutterElement');
+        if (cell && getComputedStyle(cell).visibility === 'hidden') continue;
+        const r = num.getBoundingClientRect();
+        if (r.height > 0 && r.bottom > s.top + 1) return num.textContent;
+      }
+      return null;
+    }, selector);
+  const reading = await firstVisible('.raw-view-table:not(.raw-source-editor) .raw-line-number');
+  expect(reading).toBe('2500');
+  const top = await scrollTopOf(page);
+  await startEditing(page);
+  await page.waitForTimeout(700);
+  expect(await firstVisible('.raw-source-gutter .raw-line-number')).toBe(reading);
+  expect(await scrollTopOf(page)).toBe(top);
+});
+
+test('agent write while raw editing shows in the editor, or is held against unsaved typing', async ({
+  page,
+}) => {
+  await openRaw(page);
+  await startEditing(page);
+  // No typing: the write lands in the editor.
+  writeFileSync(FIXTURE, BASELINE.replace('Bed three is left fallow', 'Bed three grows squash'));
+  await expect(editorLine(page, 'Bed three grows squash')).toBeVisible();
+
+  // Typing whose save is held out: the write is a conflict.
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  const state = { held: false };
+  await page.route('**/api/file', async (route) => {
+    if (route.request().method() === 'PUT' && !state.held) {
+      state.held = true;
+      await held;
+    }
+    await route.continue();
+  });
+  await editorLine(page, 'Bed one holds').click();
+  await page.keyboard.press('End');
+  await page.keyboard.type('Q');
+  await expect.poll(() => state.held).toBe(true);
+  const agent = BASELINE.replace('Bed one holds tomatoes', 'Bed one holds peppers');
+  writeFileSync(FIXTURE, agent);
+  release();
+  await expect(page.getByTestId('edit-conflict')).toBeVisible();
+  await expect(page.getByTestId('edit-conflict')).toContainText(
+    'Changed on disk while you were editing',
+  );
+  await page.waitForTimeout(600);
+  expect(readFileSync(FIXTURE, 'utf-8')).toBe(agent);
+  await expect(sourceText(page)).toContainText('basilQ');
+});
+
+test('Cmd+Shift+E from inside the source text leaves edit mode', async ({ page }) => {
+  await openRaw(page);
+  await startEditing(page);
+  await editorLine(page, 'Bed one holds').click();
+  await page.keyboard.press(withMod('Shift+E'));
+  await expect(sourceEditor(page)).toHaveCount(0);
+  await expect(rawRows(page).first()).toBeVisible();
+  expect(readFileSync(FIXTURE, 'utf-8')).toBe(BASELINE);
+});
+
+test("Cmd+Shift+E and the palette's Edit document work in the raw view", async ({ page }) => {
+  await openRaw(page);
+  await expect(toggle(page)).toBeEnabled();
+  await page.locator('body').click({ position: { x: 5, y: 5 } });
+  await page.keyboard.press(withMod('Shift+E'));
+  await expect(sourceText(page)).toBeVisible();
+  await expect(toggle(page)).toHaveText('Done');
+  await page.keyboard.press(withMod('Shift+E'));
+  await expect(sourceEditor(page)).toHaveCount(0);
+
+  await page.keyboard.press(withMod('k'));
+  await page.getByPlaceholder('Type a command...').fill('Edit document');
+  await page.keyboard.press('Enter');
+  await expect(sourceText(page)).toBeVisible();
+  await page.keyboard.press(withMod('k'));
+  await page.getByPlaceholder('Type a command...').fill('Done editing');
+  await page.keyboard.press('Enter');
+  await expect(sourceEditor(page)).toHaveCount(0);
+  await expect(rawRows(page).first()).toBeVisible();
+});

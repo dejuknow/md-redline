@@ -26,14 +26,12 @@ function errorDotClass(tab: Tab): string {
   return tab.errorKind === 'access-denied' ? 'bg-content-muted' : 'bg-danger';
 }
 
-// The dot is 6px and unlabelled, so the tab's tooltip has to carry the meaning.
-function editLabel(editPaused: boolean): string {
-  return editPaused ? 'Edit mode, paused in Raw view' : 'Edit mode';
-}
+// The mark is small and unlabelled, so the tab's tooltip has to carry the meaning.
+const EDIT_LABEL = 'Edit mode';
 
-function tabTitle(tab: Tab, editPaused: boolean): string {
+function tabTitle(tab: Tab): string {
   const lines = [tab.filePath];
-  if (tab.editMode) lines.push(editLabel(editPaused));
+  if (tab.editMode) lines.push(EDIT_LABEL);
   if (tab.error) {
     lines.push(
       tab.errorKind === 'access-denied' ? 'Folder not allowed yet' : `Failed to load: ${tab.error}`,
@@ -55,16 +53,11 @@ function tabTitle(tab: Tab, editPaused: boolean): string {
 // only speaks for the active tab, so each tab carries its own mark, in the
 // colour of that control's Edit. Leads the name, so truncation and the
 // hover close button never hide it. The words are in the tab's tooltip and,
-// after the name, in its accessible name (EditModeText). Raw view has no
-// editor, so there the mark goes muted: the tab keeps its edit mode for
-// when the rendered view comes back.
-function EditingMark({ paused }: { paused: boolean }) {
+// after the name, in its accessible name (EditModeText). Both views edit, so
+// the mark is the same in each.
+function EditingMark() {
   return (
-    <span
-      data-tab-editing={paused ? 'paused' : ''}
-      className={`shrink-0 inline-flex ${paused ? 'text-content-muted' : 'text-primary-text'}`}
-      aria-hidden="true"
-    >
+    <span data-tab-editing="" className="shrink-0 inline-flex text-primary-text" aria-hidden="true">
       <svg
         className="w-3 h-3"
         viewBox="0 0 16 16"
@@ -81,8 +74,8 @@ function EditingMark({ paused }: { paused: boolean }) {
   );
 }
 
-function EditModeText({ paused }: { paused: boolean }) {
-  return <span className="sr-only">, {editLabel(paused)}</span>;
+function EditModeText() {
+  return <span className="sr-only">, {EDIT_LABEL}</span>;
 }
 
 function ResolvedMark({ count }: { count: number }) {
@@ -153,8 +146,6 @@ interface Props {
   resolvedCommentCounts?: Map<string, number>;
   /** Files in a shown review; their tabs carry a crimson line along the top. */
   reviewFilePaths?: Set<string>;
-  /** Raw view is showing, so tabs left in edit mode have no editor for now. */
-  editPaused?: boolean;
   onSwitchTab: (path: string) => void;
   onCloseTab: (path: string) => void;
   /** A tab was dragged to a new position, counted in the strip's tab order. */
@@ -203,7 +194,6 @@ export function TabBar({
   commentCounts,
   resolvedCommentCounts,
   reviewFilePaths,
-  editPaused = false,
   onSwitchTab,
   onCloseTab,
   onMoveTab,
@@ -711,7 +701,7 @@ export function TabBar({
                       ? 'h-[35px] shrink-0 min-w-[min(112px,var(--tabs-port,112px))] max-w-[min(200px,var(--tabs-port,200px))] bg-surface border border-border border-b-0 text-content font-medium'
                       : 'h-[34px] shrink min-w-[112px] max-w-[200px] border border-transparent border-b-0 text-content-muted hover:text-content'
                   }`}
-                  title={tabTitle(tab, editPaused)}
+                  title={tabTitle(tab)}
                   data-tab-in-review={inReview ? '' : undefined}
                   data-tab-dragging={isDragged ? '' : undefined}
                   // The active first tab stands on the page's left edge, so the
@@ -723,14 +713,14 @@ export function TabBar({
                   {/* The name always takes its medium-weight width (an invisible
                       copy drawn by ::after), so a tab is the same size active
                       or not. */}
-                  {tab.editMode && <EditingMark paused={editPaused} />}
+                  {tab.editMode && <EditingMark />}
                   <span
                     data-label={fileName}
                     className="min-w-0 flex flex-col after:content-[attr(data-label)] after:h-0 after:overflow-hidden after:invisible after:font-medium after:whitespace-nowrap"
                   >
                     <span className="truncate">
                       {fileName}
-                      {tab.editMode && <EditModeText paused={editPaused} />}
+                      {tab.editMode && <EditModeText />}
                     </span>
                   </span>
                   {folderLabels.has(tab.filePath) && (
@@ -890,17 +880,17 @@ export function TabBar({
                         className={`w-full px-3 py-2 flex items-center gap-2 text-left transition-colors ${
                           isActive ? 'bg-surface-inset' : 'hover:bg-tint'
                         }`}
-                        title={tabTitle(tab, editPaused)}
+                        title={tabTitle(tab)}
                       >
                         <span
                           className={`w-1.5 h-1.5 rounded-full shrink-0 ${isActive ? 'bg-primary' : 'bg-transparent'}`}
                         />
-                        {tab.editMode && <EditingMark paused={editPaused} />}
+                        {tab.editMode && <EditingMark />}
                         <span
                           className={`text-xs truncate flex-1 ${isActive ? 'text-content font-medium' : 'text-content'}`}
                         >
                           {fileName}
-                          {tab.editMode && <EditModeText paused={editPaused} />}
+                          {tab.editMode && <EditModeText />}
                           {folderLabels.has(tab.filePath) && (
                             <span className="ml-1.5 font-normal text-content-muted">
                               {folderLabels.get(tab.filePath)}

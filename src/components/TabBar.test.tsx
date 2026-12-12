@@ -372,13 +372,12 @@ describe('TabBar: tabs left in edit mode', () => {
     { filePath: '/p/spec.md', error: null, editMode: true },
     { filePath: '/p/notes.md', error: null },
   ];
-  const renderWith = (editPaused?: boolean) =>
+  const renderWith = () =>
     render(
       <TabBar
         tabs={tabs}
         activeFilePath="/p/notes.md"
         commentCounts={new Map()}
-        editPaused={editPaused}
         onSwitchTab={() => {}}
         onCloseTab={() => {}}
         onOpenFile={() => {}}
@@ -400,13 +399,11 @@ describe('TabBar: tabs left in edit mode', () => {
     expect(notes.querySelector('[data-tab-editing]')).toBeNull();
   });
 
-  it('shows the mark as paused while Raw view has no editor', () => {
-    const { container } = renderWith(true);
+  it('has no paused state: the mark and its words are the same in every view', () => {
+    const { container } = renderWith();
     const spec = stripTab(container, 'spec.md');
-    expect(spec.title).toBe('/p/spec.md\nEdit mode, paused in Raw view');
-    expect(spec.querySelector('[data-tab-editing]')?.getAttribute('data-tab-editing')).toBe(
-      'paused',
-    );
+    expect(spec.title).not.toContain('paused');
+    expect(spec.textContent).not.toContain('paused');
   });
 });
 

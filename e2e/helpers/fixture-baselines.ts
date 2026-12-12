@@ -18,3 +18,4 @@ export const TABLE_DUPLICATES_DOC_BASELINE = readBaseline('table-duplicates-doc.
 export const ANCHOR_EDGE_CASES_DOC_BASELINE = readBaseline('anchor-edge-cases-doc.md');
 export const EMPHASIS_DOC_BASELINE = readBaseline('emphasis-doc.md');
 export const EDIT_MODE_DOC_BASELINE = readBaseline('edit-mode-doc.md');
+export const RAW_EDIT_DOC_BASELINE = readBaseline('raw-edit.md');

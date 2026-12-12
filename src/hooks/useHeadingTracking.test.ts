@@ -58,4 +58,34 @@ describe('useHeadingTracking', () => {
     rerender({ sourceKey: 'b' });
     expect(result.current.tocHeadings.map((h) => h.id)).toEqual(['a', 'b']);
   });
+
+  it('keeps the list when a source swap leaves nothing mounted, and clears it on new content', () => {
+    const el = document.createElement('div');
+    document.body.appendChild(el);
+    // With no source the spy queries the DOM, which needs CSS.escape (not in jsdom).
+    (globalThis as { CSS?: { escape: (s: string) => string } }).CSS ??= { escape: (s) => s };
+    // Done in the raw view: the source editor goes, and RawView has no
+    // heading source, so the outline keeps what the editor read.
+    let source: HeadingSource | null = {
+      getHeadings: () => [{ id: 'a', text: 'A', level: 1 }],
+      activeHeadingId: () => null,
+    };
+    const sourceRef = {
+      get current() {
+        return source;
+      },
+    };
+    const { result, rerender } = renderHook(
+      ({ sourceKey, html }: { sourceKey: string; html: string }) =>
+        useHeadingTracking({ current: el }, sourceRef, html, sourceKey),
+      { initialProps: { sourceKey: 'source', html: '<h1>A</h1>' } },
+    );
+    expect(result.current.tocHeadings.map((h) => h.id)).toEqual(['a']);
+    source = null;
+    rerender({ sourceKey: 'viewer', html: '<h1>A</h1>' });
+    expect(result.current.tocHeadings.map((h) => h.id)).toEqual(['a']);
+    // Another document with nothing mounted to read it: no stale outline.
+    rerender({ sourceKey: 'viewer', html: '<h1>B</h1>' });
+    expect(result.current.tocHeadings).toEqual([]);
+  });
 });

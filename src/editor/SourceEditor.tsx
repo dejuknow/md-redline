@@ -21,6 +21,7 @@ import {
   rawSourceDecorations,
 } from './rawMarkers';
 import { pinLineHeightSample, type LiveEditorHandle } from './LiveEditor';
+import { activeHeadingAt } from './headings';
 import { extractRawHeadings, markerSummary, type RawHeading } from '../components/RawView';
 import type { RawPlace } from '../components/RawSheet';
 import type { TocHeading } from '../components/MarkdownViewer';
@@ -295,8 +296,9 @@ export const SourceEditor = forwardRef<LiveEditorHandle, SourceEditorProps>(func
           history(),
           drawSelection(),
           keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
-          // RawView's tab stops: the browser default its pre-wrap cells use.
-          EditorState.tabSize.of(8),
+          // RawView's tab stops: its pre-wrap cells inherit Tailwind's
+          // preflight `tab-size: 4` from the root.
+          EditorState.tabSize.of(4),
           rawLineNumbers(),
           EditorView.lineWrapping,
           commentGuards(),
@@ -487,18 +489,21 @@ export const SourceEditor = forwardRef<LiveEditorHandle, SourceEditorProps>(func
       if (!view) return [];
       return headingsFor(view.state.doc).map(({ id, text, level }) => ({ id, text, level }));
     },
+    // The rich editor's rule (activeHeadingAt), so the outline follows the
+    // same heading in both editors, the top of the document included.
     activeHeadingId: (scrollEl) => {
       const view = viewRef.current;
       if (!view) return null;
       const doc = view.state.doc;
-      const top = scrollEl.getBoundingClientRect().top;
-      let active: string | null = null;
-      for (const h of headingsFor(doc)) {
-        if (h.lineIndex + 1 > doc.lines) break;
-        if (lineTop(view, doc.line(h.lineIndex + 1).from) > top + 1) break;
-        active = h.id;
-      }
-      return active;
+      const headings = headingsFor(doc)
+        .filter((h) => h.lineIndex < doc.lines)
+        .map(({ id, text, level, lineIndex }) => ({
+          id,
+          text,
+          level,
+          pos: doc.line(lineIndex + 1).from,
+        }));
+      return activeHeadingAt(view, headings, scrollEl);
     },
     scrollToHeading: (id) => {
       const view = viewRef.current;

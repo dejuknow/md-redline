@@ -128,6 +128,14 @@ describe('SourceEditor', () => {
     expect(h.viewportAnchor(document.body)).toBeNull();
   });
 
+  it('activeHeadingId names the first heading before it reaches the top, as the rich editor does', () => {
+    // The text above the first heading keeps it below the scroller's top.
+    const { ref, all } = renderEditor({
+      rawMarkdown: 'Intro text\n\nMore text\n\n# First\n\n## Second\n',
+    });
+    expect(ref.current!.activeHeadingId?.(all.scrollContainerRef.current!)).toBe('first');
+  });
+
   it('rawPlace reports the top line exactly', () => {
     const { ref, all } = renderEditor({ rawMarkdown: 'one\ntwo' });
     const place = ref.current!.rawPlace?.(all.scrollContainerRef.current!);
