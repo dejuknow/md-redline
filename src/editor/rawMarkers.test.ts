@@ -10,6 +10,7 @@ import {
   rawLineNumbers,
   rawSourceDecorations,
 } from './rawMarkers';
+import { externalSync } from './sync';
 
 // jsdom's Range has no getClientRects/getBoundingClientRect, which
 // CodeMirror's measuring calls; zero-size rects let it degrade quietly.
@@ -154,6 +155,37 @@ describe('rawSourceDecorations', () => {
     expect(unfolded.querySelector('.raw-marker-json')?.textContent).toBe(
       split.slice(split.indexOf('\n') + 1),
     );
+  });
+
+  it('a marker with an empty line inside its JSON draws every line and stays atomic', () => {
+    // JSON allows a blank line between tokens; that line is an empty piece
+    // of the marker, which has nothing to draw.
+    const split = C1.replace('"author"', '\n\n"author"');
+    const doc = `A\n${split}\nB`;
+    const spans = markerRanges(doc);
+    expect(spans).toHaveLength(1);
+    const { view } = setup(doc);
+    const lines = view.contentDOM.querySelectorAll('.cm-line');
+    expect(lines).toHaveLength(view.state.doc.lines);
+    expect(lines[1].querySelector('.raw-marker-pill')?.textContent).toBe('Ann: Look here');
+    expect(lines[2].textContent).toBe('');
+    expect(lines[3].querySelector('.raw-comment-marker')?.getAttribute('data-comment-id')).toBe(
+      'c1',
+    );
+    expect(atomicSpans(view)).toEqual([{ from: spans[0].from, to: spans[0].to }]);
+  });
+
+  it('an external change that puts an empty line inside a marker draws it', () => {
+    const doc = `A\n${C1}\nB`;
+    const { view } = setup(doc);
+    const at = doc.indexOf('"author"');
+    // A host sync (an agent's write) reformats the marker's JSON.
+    view.dispatch({ changes: { from: at, insert: '\n\n' }, annotations: externalSync.of(true) });
+    expect(view.state.doc.toString()).toContain('\n\n"author"');
+    const spans = markerRanges(view.state.doc.toString());
+    expect(spans).toHaveLength(1);
+    expect(view.contentDOM.querySelectorAll('.cm-line')).toHaveLength(view.state.doc.lines);
+    expect(atomicSpans(view)).toEqual([{ from: spans[0].from, to: spans[0].to }]);
   });
 
   it('gutter numbers are raw-line-number spans', () => {

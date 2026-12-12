@@ -147,19 +147,24 @@ function draw(
     const active = !ringed && m.id !== null && m.id === activeId;
     if (active) ringed = true;
     // One replace per line, so a marker over several lines keeps every line
-    // (and its number) that RawView draws.
-    for (let pos = m.from, first = true; ; first = false) {
+    // (and its number) that RawView draws. An empty line inside the JSON has
+    // nothing to draw and gets no piece (an empty replace is not a valid
+    // range); the atomic span still covers it.
+    for (let pos = m.from, first = true; ; ) {
       const line = state.doc.lineAt(pos);
       const end = Math.min(m.to, line.to);
-      const widget = new MarkerSegment(
-        state.doc.sliceString(pos, end),
-        m.id,
-        m.summary,
-        first,
-        folded,
-        active && first,
-      );
-      ranges.push(Decoration.replace({ widget }).range(pos, end));
+      if (end > pos) {
+        const widget = new MarkerSegment(
+          state.doc.sliceString(pos, end),
+          m.id,
+          m.summary,
+          first,
+          folded,
+          active && first,
+        );
+        ranges.push(Decoration.replace({ widget }).range(pos, end));
+        first = false;
+      }
       if (end >= m.to) break;
       pos = line.to + 1;
     }
