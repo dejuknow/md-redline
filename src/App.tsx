@@ -1733,10 +1733,12 @@ export default function App() {
   const liveEditorKey = activeTab ? String(activeTab.instanceId) : '';
   // A view switch while editing mounts the other editor too.
   useEffect(() => {
+    // Spent by the mount, or never used when edit mode ended in the same
+    // batch.
+    editorHandoffRef.current = null;
     if (!editMode) return;
     scrollAnchorRef.current = null;
     rawPlaceRef.current = null;
-    editorHandoffRef.current = null;
     focusEditorOnMountRef.current = false;
   }, [editMode, liveEditorKey, viewMode]);
   // Focus never lands on nothing while editing: when a comment box, reply or

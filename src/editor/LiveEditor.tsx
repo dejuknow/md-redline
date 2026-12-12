@@ -104,7 +104,13 @@ import { isSecondaryClick } from '../lib/platform';
 import { DRAFT_MARK, draftField, locateDraft, setDraftSpans } from './drafts';
 import type { PaintedDraft } from '../hooks/usePaintedDrafts';
 import { isDraftId } from '../lib/comment-drafts';
-import { captureHandoff, handoffTarget, stateFromHandoff, type EditorHandoff } from './handoff';
+import {
+  captureHandoff,
+  handoffFits,
+  handoffTarget,
+  initialState,
+  type EditorHandoff,
+} from './handoff';
 
 interface Props {
   /** Full raw markdown, markers included. The editor buffer IS this text. */
@@ -877,198 +883,199 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
     };
     let paintRaf = 0;
     let slashRaf = 0;
-    const extensions = [
-      history(),
-      drawSelection(),
-      keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
-      markdownSupport,
-      softBreaks(),
-      syntaxHighlighting(codeHighlight),
-      contextCompartment.current.of(richContext.of(ctx)),
-      activeCompartment.current.of(activeCommentFacet.of(activeCommentId)),
-      sentCompartment.current.of(sentCommentsFacet.of(sentCommentIds ?? new Set())),
-      searchCompartment.current.of(
-        searchConfig.of({ query: searchQuery ?? '', activeIndex: searchActiveIndex ?? -1 }),
-      ),
-      // Part of the first layout, so the restore below measures the
-      // document with its diff rows in place.
-      diffCompartment.current.of(
-        diffConfig.of(
-          diffLines && newCleanToRawLine
-            ? { lines: diffLines, newCleanToRawLine, filePath, keepLineBreaks }
-            : null,
-        ),
-      ),
-      editableCompartment.current.of(editability(readOnly)),
-      diffOverlay(),
-      richMarkdown(),
-      blockCommands(),
-      tableKeymap(),
-      tableAutoFormat,
-      blockWidgets(),
-      tableCellRedirect,
-      tableGridKeymap(),
-      tableMenu.of((rect) => onBlockMenuRef.current?.(rect)),
-      tableHighlights,
-      tableCommentClick.of((id) =>
-        isDraftId(id) ? draftClickRef.current?.(id) : clickRef.current?.(id),
-      ),
-      commentLayer(),
-      draftField,
-      paintedSelectionField,
-      searchExtension(),
-      liveEditorTheme,
-      EditorView.lineWrapping,
-      EditorView.updateListener.of((u) => {
-        if (u.focusChanged) {
-          // Deferred: dispatching inside an update is not allowed.
-          const focused = u.view.hasFocus;
-          queueMicrotask(() => {
-            // An empty line opened to type into and left empty is
-            // tidied when the reader moves on to something else on the
-            // page, not when they switch to another window and back.
-            if (!focused && document.hasFocus()) tidyOpenLine(u.view);
-            u.view.dispatch({ effects: setFocus.of(focused) });
-          });
-        }
-        // External syncs (a comment inserted, an agent rewrite, a prop-driven
-        // reload) carry externalSync and must not be reported as a user edit,
-        // or a tab switch could re-save another tab's just-synced text.
-        if (u.docChanged && !u.transactions.some((tr) => tr.annotation(externalSync)))
-          onChangeRef.current(u.state.doc.toString());
-        if (u.selectionSet || u.docChanged || u.focusChanged)
-          lineHandleRef.current?.refresh(u.docChanged);
-        // Anchor positions can shift from a doc edit, a scroll bringing
-        // new lines into (or out of) the viewport, a resize, or the
-        // selection moving the cursor's syntax-reveal window; anything
-        // else (e.g. a bare focus change) has nothing for the rail to
-        // re-measure.
-        if (u.docChanged || u.viewportChanged || u.geometryChanged || u.selectionSet) {
-          cancelAnimationFrame(paintRaf);
-          paintRaf = requestAnimationFrame(() => paintedRef.current?.(null));
-        }
-        const s = u.state.field(searchField);
-        if (s !== u.startState.field(searchField)) {
-          if (s.matches.length !== lastCountRef.current) {
-            lastCountRef.current = s.matches.length;
-            searchCountRef.current?.(s.matches.length);
-          }
-        }
-        // Scrolling (and, inside a collapsed block, moving the cursor to
-        // reveal it) only happens when the query or active index itself
-        // changes, not on every keystroke that shifts match positions
-        // while search stays open, or it would re-center the viewport on
-        // every character typed.
-        if (u.startState.facet(searchConfig) !== u.state.facet(searchConfig)) {
-          const active = u.state.facet(searchConfig).activeIndex;
-          const hit = s.matches[active];
-          if (hit) {
-            let inWidget = false;
-            u.state.field(blockWidgetsField).between(hit.from, hit.from, (from, to) => {
-              if (hit.from >= from && hit.from < to) inWidget = true;
-            });
-            queueMicrotask(() =>
-              u.view.dispatch({
-                effects: EditorView.scrollIntoView(hit.from, { y: 'center' }),
-                ...(inWidget ? { selection: { anchor: hit.from } } : {}),
-              }),
-            );
-          }
-        }
-      }),
-      // A slash on an empty line opens the block picker at the caret,
-      // the way Notion and Slack do; the slash itself is swallowed. Not
-      // inside a fence, an HTML block or a table, where it is text.
-      EditorView.inputHandler.of((view, from, to, text) => {
-        if (text !== '/' || from !== to) return false;
-        if (view.state.doc.lineAt(from).text !== '') return false;
-        for (
-          let n: SyntaxNode | null = syntaxTree(view.state).resolveInner(from, -1);
-          n;
-          n = n.parent
-        ) {
-          if (VERBATIM_BLOCKS.has(n.name) || n.name === 'Table') return false;
-        }
-        if (!onBlockMenuRef.current) return false;
-        // Returning true with no transaction is what makes CodeMirror put
-        // the DOM back (it resets the view when the state did not change);
-        // dispatching anything here, even an empty transaction, would
-        // leave the typed slash on screen.
-        // The DOM is mid-reconciliation while an input handler runs, so
-        // the caret's coordinates are read once the change has settled.
-        cancelAnimationFrame(slashRaf);
-        slashRaf = requestAnimationFrame(() => {
-          if (viewRef.current !== view) return;
-          const c = view.coordsAtPos(view.state.selection.main.head);
-          if (c) onBlockMenuRef.current?.(new DOMRect(c.left, c.top, 0, c.bottom - c.top));
-        });
-        return true;
-      }),
-      EditorView.domEventHandlers({
-        click: (e) => {
-          const target = e.target as HTMLElement;
-          const el = target.closest<HTMLElement>('[data-comment-ids]');
-          // The innermost of the two wins, as in the reading view: a
-          // draft inside a comment's mark opens the draft.
-          const draft = target.closest<HTMLElement>(`[${DRAFT_MARK}]`);
-          const draftId = draft?.getAttribute(DRAFT_MARK)?.split(',')[0];
-          if (draftId && (!el || el.contains(draft))) {
-            draftClickRef.current?.(draftId);
-            return false;
-          }
-          const id = el?.dataset.commentIds?.split(',')[0];
-          if (id) clickRef.current?.(id);
-          return false;
-        },
-        contextmenu: (e, view) => {
-          const handler = onContextMenuRef.current;
-          if (!handler) return false;
-          // Shift plus the secondary click asks for the browser's own menu.
-          if (e.shiftKey && isSecondaryClick(e)) return false;
-          const target = e.target as HTMLElement;
-          const mark = target.closest?.<HTMLElement>('mark[data-comment-ids]');
-          if (mark?.dataset.commentIds) {
-            const ok = handler({
-              type: 'highlight',
-              commentIds: mark.dataset.commentIds.split(','),
-              x: e.clientX,
-              y: e.clientY,
-            });
-            if (ok) e.preventDefault();
-            return ok;
-          }
-          // No selection: the word under the pointer becomes one, as a
-          // native right-click does on macOS.
-          let sel = view.state.selection.main;
-          if (sel.empty) {
-            const pos = view.posAtCoords({ x: e.clientX, y: e.clientY });
-            const word = pos == null ? null : view.state.wordAt(pos);
-            if (!word) return false;
-            view.dispatch({ selection: { anchor: word.from, head: word.to } });
-            sel = view.state.selection.main;
-          }
-          const liveText = visibleText(view.state.doc.toString(), {
-            from: sel.from,
-            to: sel.to,
-          }).trim();
-          if (!liveText) return false;
-          const ok = handler({ type: 'selection', liveText, x: e.clientX, y: e.clientY });
-          if (ok) e.preventDefault();
-          return ok;
-        },
-        mouseup: (_e, view) => {
-          const r = view.state.selection.main;
-          lastMouseSelection.current = r.empty ? null : { from: r.from, to: r.to };
-          return false;
-        },
-      }),
-    ];
-    // A view switch while editing hands over the text, caret and history;
-    // without one (or when the text has moved on since) this is a fresh mount.
-    const handed = handoff ? stateFromHandoff(handoff, rawMarkdown, extensions) : null;
     const view = new EditorView({
       parent: host,
-      state: handed ?? EditorState.create({ doc: rawMarkdown, extensions }),
+      // A view switch while editing hands over the text, caret and history.
+      state: initialState({
+        doc: rawMarkdown,
+        handoff,
+        extensions: [
+          history(),
+          drawSelection(),
+          keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
+          markdownSupport,
+          softBreaks(),
+          syntaxHighlighting(codeHighlight),
+          contextCompartment.current.of(richContext.of(ctx)),
+          activeCompartment.current.of(activeCommentFacet.of(activeCommentId)),
+          sentCompartment.current.of(sentCommentsFacet.of(sentCommentIds ?? new Set())),
+          searchCompartment.current.of(
+            searchConfig.of({ query: searchQuery ?? '', activeIndex: searchActiveIndex ?? -1 }),
+          ),
+          // Part of the first layout, so the restore below measures the
+          // document with its diff rows in place.
+          diffCompartment.current.of(
+            diffConfig.of(
+              diffLines && newCleanToRawLine
+                ? { lines: diffLines, newCleanToRawLine, filePath, keepLineBreaks }
+                : null,
+            ),
+          ),
+          editableCompartment.current.of(editability(readOnly)),
+          diffOverlay(),
+          richMarkdown(),
+          blockCommands(),
+          tableKeymap(),
+          tableAutoFormat,
+          blockWidgets(),
+          tableCellRedirect,
+          tableGridKeymap(),
+          tableMenu.of((rect) => onBlockMenuRef.current?.(rect)),
+          tableHighlights,
+          tableCommentClick.of((id) =>
+            isDraftId(id) ? draftClickRef.current?.(id) : clickRef.current?.(id),
+          ),
+          commentLayer(),
+          draftField,
+          paintedSelectionField,
+          searchExtension(),
+          liveEditorTheme,
+          EditorView.lineWrapping,
+          EditorView.updateListener.of((u) => {
+            if (u.focusChanged) {
+              // Deferred: dispatching inside an update is not allowed.
+              const focused = u.view.hasFocus;
+              queueMicrotask(() => {
+                // An empty line opened to type into and left empty is
+                // tidied when the reader moves on to something else on the
+                // page, not when they switch to another window and back.
+                if (!focused && document.hasFocus()) tidyOpenLine(u.view);
+                u.view.dispatch({ effects: setFocus.of(focused) });
+              });
+            }
+            // External syncs (a comment inserted, an agent rewrite, a prop-driven
+            // reload) carry externalSync and must not be reported as a user edit,
+            // or a tab switch could re-save another tab's just-synced text.
+            if (u.docChanged && !u.transactions.some((tr) => tr.annotation(externalSync)))
+              onChangeRef.current(u.state.doc.toString());
+            if (u.selectionSet || u.docChanged || u.focusChanged)
+              lineHandleRef.current?.refresh(u.docChanged);
+            // Anchor positions can shift from a doc edit, a scroll bringing
+            // new lines into (or out of) the viewport, a resize, or the
+            // selection moving the cursor's syntax-reveal window; anything
+            // else (e.g. a bare focus change) has nothing for the rail to
+            // re-measure.
+            if (u.docChanged || u.viewportChanged || u.geometryChanged || u.selectionSet) {
+              cancelAnimationFrame(paintRaf);
+              paintRaf = requestAnimationFrame(() => paintedRef.current?.(null));
+            }
+            const s = u.state.field(searchField);
+            if (s !== u.startState.field(searchField)) {
+              if (s.matches.length !== lastCountRef.current) {
+                lastCountRef.current = s.matches.length;
+                searchCountRef.current?.(s.matches.length);
+              }
+            }
+            // Scrolling (and, inside a collapsed block, moving the cursor to
+            // reveal it) only happens when the query or active index itself
+            // changes, not on every keystroke that shifts match positions
+            // while search stays open, or it would re-center the viewport on
+            // every character typed.
+            if (u.startState.facet(searchConfig) !== u.state.facet(searchConfig)) {
+              const active = u.state.facet(searchConfig).activeIndex;
+              const hit = s.matches[active];
+              if (hit) {
+                let inWidget = false;
+                u.state.field(blockWidgetsField).between(hit.from, hit.from, (from, to) => {
+                  if (hit.from >= from && hit.from < to) inWidget = true;
+                });
+                queueMicrotask(() =>
+                  u.view.dispatch({
+                    effects: EditorView.scrollIntoView(hit.from, { y: 'center' }),
+                    ...(inWidget ? { selection: { anchor: hit.from } } : {}),
+                  }),
+                );
+              }
+            }
+          }),
+          // A slash on an empty line opens the block picker at the caret,
+          // the way Notion and Slack do; the slash itself is swallowed. Not
+          // inside a fence, an HTML block or a table, where it is text.
+          EditorView.inputHandler.of((view, from, to, text) => {
+            if (text !== '/' || from !== to) return false;
+            if (view.state.doc.lineAt(from).text !== '') return false;
+            for (
+              let n: SyntaxNode | null = syntaxTree(view.state).resolveInner(from, -1);
+              n;
+              n = n.parent
+            ) {
+              if (VERBATIM_BLOCKS.has(n.name) || n.name === 'Table') return false;
+            }
+            if (!onBlockMenuRef.current) return false;
+            // Returning true with no transaction is what makes CodeMirror put
+            // the DOM back (it resets the view when the state did not change);
+            // dispatching anything here, even an empty transaction, would
+            // leave the typed slash on screen.
+            // The DOM is mid-reconciliation while an input handler runs, so
+            // the caret's coordinates are read once the change has settled.
+            cancelAnimationFrame(slashRaf);
+            slashRaf = requestAnimationFrame(() => {
+              if (viewRef.current !== view) return;
+              const c = view.coordsAtPos(view.state.selection.main.head);
+              if (c) onBlockMenuRef.current?.(new DOMRect(c.left, c.top, 0, c.bottom - c.top));
+            });
+            return true;
+          }),
+          EditorView.domEventHandlers({
+            click: (e) => {
+              const target = e.target as HTMLElement;
+              const el = target.closest<HTMLElement>('[data-comment-ids]');
+              // The innermost of the two wins, as in the reading view: a
+              // draft inside a comment's mark opens the draft.
+              const draft = target.closest<HTMLElement>(`[${DRAFT_MARK}]`);
+              const draftId = draft?.getAttribute(DRAFT_MARK)?.split(',')[0];
+              if (draftId && (!el || el.contains(draft))) {
+                draftClickRef.current?.(draftId);
+                return false;
+              }
+              const id = el?.dataset.commentIds?.split(',')[0];
+              if (id) clickRef.current?.(id);
+              return false;
+            },
+            contextmenu: (e, view) => {
+              const handler = onContextMenuRef.current;
+              if (!handler) return false;
+              // Shift plus the secondary click asks for the browser's own menu.
+              if (e.shiftKey && isSecondaryClick(e)) return false;
+              const target = e.target as HTMLElement;
+              const mark = target.closest?.<HTMLElement>('mark[data-comment-ids]');
+              if (mark?.dataset.commentIds) {
+                const ok = handler({
+                  type: 'highlight',
+                  commentIds: mark.dataset.commentIds.split(','),
+                  x: e.clientX,
+                  y: e.clientY,
+                });
+                if (ok) e.preventDefault();
+                return ok;
+              }
+              // No selection: the word under the pointer becomes one, as a
+              // native right-click does on macOS.
+              let sel = view.state.selection.main;
+              if (sel.empty) {
+                const pos = view.posAtCoords({ x: e.clientX, y: e.clientY });
+                const word = pos == null ? null : view.state.wordAt(pos);
+                if (!word) return false;
+                view.dispatch({ selection: { anchor: word.from, head: word.to } });
+                sel = view.state.selection.main;
+              }
+              const liveText = visibleText(view.state.doc.toString(), {
+                from: sel.from,
+                to: sel.to,
+              }).trim();
+              if (!liveText) return false;
+              const ok = handler({ type: 'selection', liveText, x: e.clientX, y: e.clientY });
+              if (ok) e.preventDefault();
+              return ok;
+            },
+            mouseup: (_e, view) => {
+              const r = view.state.selection.main;
+              lastMouseSelection.current = r.empty ? null : { from: r.from, to: r.to };
+              return false;
+            },
+          }),
+        ],
+      }),
     });
     viewRef.current = view;
     pinLineHeightSample(view);
@@ -1080,28 +1087,27 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
     // Runs for every mount of this instance, including React's dev-mode
     // second mount, so whichever view survives is the one positioned.
     const scrollEl = scrollContainerRef?.current;
-    if (handed && handoff) {
+    const handed = handoffFits(handoff, rawMarkdown) ? handoff : null;
+    if (handed && scrollEl) {
       // The caret came with the state. The page goes where the other editor
       // had it: the caret's line at its height, or the top line at the top.
       // restoreAnchor takes a clean offset and walks the document first.
-      if (scrollEl) {
-        const target = handoffTarget(handoff);
-        const pos = Math.min(target.pos, view.state.doc.length);
-        restoreAnchor(
-          view,
-          host,
-          scrollEl,
-          {
-            cleanPos: rawToCleanPos(view.state.doc.toString(), pos),
-            offset: target.y,
-            scrollTop: 0,
-            contentHeight: 0,
-            pageHeight: NaN,
-          },
-          () => viewRef.current,
-        );
-      }
-    } else if (initialAnchor && scrollEl) {
+      const target = handoffTarget(handed);
+      const pos = Math.min(target.pos, view.state.doc.length);
+      restoreAnchor(
+        view,
+        host,
+        scrollEl,
+        {
+          cleanPos: rawToCleanPos(view.state.doc.toString(), pos),
+          offset: target.y,
+          scrollTop: 0,
+          contentHeight: 0,
+          pageHeight: NaN,
+        },
+        () => viewRef.current,
+      );
+    } else if (initialAnchor && scrollEl && !handed) {
       restoreAnchor(view, host, scrollEl, initialAnchor, () => viewRef.current);
     }
     // The caret goes to the first visible line. Switching edit mode on also
@@ -1114,14 +1120,16 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
     // Quiet: the entry caret reveals no inline syntax, even where it had to
     // land on a span (a file that is one link), until the reader moves it or
     // types.
-    // A handed-over caret is where the reader left it, and the switch was
-    // theirs, so the editor takes the keyboard (a text field elsewhere, such
-    // as the find box, keeps it).
-    if (!handed)
-      view.dispatch({
-        selection: { anchor: scrollEl ? caretForViewport(view, scrollEl) : 0 },
-        effects: quietReveal(),
-      });
+    // A handed-over caret stays where the reader left it, quiet all the
+    // same, and the switch was theirs, so the editor takes the keyboard.
+    view.dispatch(
+      handed
+        ? { effects: quietReveal() }
+        : {
+            selection: { anchor: scrollEl ? caretForViewport(view, scrollEl) : 0 },
+            effects: quietReveal(),
+          },
+    );
     const active = document.activeElement;
     const inField =
       active instanceof HTMLElement &&

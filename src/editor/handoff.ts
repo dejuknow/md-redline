@@ -49,6 +49,12 @@ export function captureHandoff(view: EditorView, scrollEl: HTMLElement): EditorH
 
 const normalize = (text: string) => text.replace(/\r\n?/g, '\n');
 
+/** Whether a handoff is for `doc` (line endings aside): the arriving editor
+ *  then starts from it rather than from a fresh mount. */
+export function handoffFits(h: EditorHandoff | null | undefined, doc: string): h is EditorHandoff {
+  return !!h && normalize(h.doc) === normalize(doc);
+}
+
 /**
  * The arriving editor's state from a handoff: `doc` with the handed caret and
  * undo history. Null when `doc` is not the handed text (line endings aside:
@@ -62,7 +68,7 @@ export function stateFromHandoff(
   doc: string,
   extensions: Extension[],
 ): EditorState | null {
-  if (normalize(h.doc) !== normalize(doc)) return null;
+  if (!handoffFits(h, doc)) return null;
   try {
     return EditorState.fromJSON(
       {
@@ -85,4 +91,20 @@ export function stateFromHandoff(
  *  when it was on screen, else the top line at the top. */
 export function handoffTarget(h: EditorHandoff): { pos: number; y: number } {
   return h.caretTop !== null ? { pos: h.caret, y: h.caretTop } : { pos: h.topPos, y: 0 };
+}
+
+/** An editor's first state: from the handoff when it fits `doc`, else fresh. */
+export function initialState({
+  doc,
+  handoff,
+  extensions,
+}: {
+  doc: string;
+  handoff?: EditorHandoff | null;
+  extensions: Extension[];
+}): EditorState {
+  return (
+    (handoff ? stateFromHandoff(handoff, doc, extensions) : null) ??
+    EditorState.create({ doc, extensions })
+  );
 }

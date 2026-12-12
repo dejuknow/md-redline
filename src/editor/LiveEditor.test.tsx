@@ -3,11 +3,12 @@ import React from 'react';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, act, cleanup } from '@testing-library/react';
 import { EditorView, runScopeHandlers } from '@codemirror/view';
-import { undo } from '@codemirror/commands';
+import { cursorCharRight, undo } from '@codemirror/commands';
 import { LiveEditor, type LiveEditorHandle } from './LiveEditor';
 import { searchField } from './search';
 import { blockWidgetsField } from './blockWidgets';
 import { extractHeadings } from './headings';
+import { setFocus } from './richMarkdown';
 
 vi.mock('./headings', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./headings')>();
@@ -433,5 +434,30 @@ describe('LiveEditor', () => {
     onChange.mockClear();
     cleanup();
     expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('a handed-over caret on a span arrives quiet: no syntax shows until the reader moves', () => {
+    const doc = 'Say **bold** then more\n';
+    const caret = doc.indexOf('bold') + 2;
+    const scrollEl = document.createElement('div');
+    document.body.appendChild(scrollEl);
+    const { container } = render(
+      <LiveEditor
+        rawMarkdown={doc}
+        onChange={() => {}}
+        activeCommentId={null}
+        scrollContainerRef={{ current: scrollEl }}
+        handoff={{ doc, caret, caretTop: 0, topPos: 0, history: null }}
+      />,
+    );
+    const view = viewOf(container);
+    act(() => view.dispatch({ effects: setFocus.of(true) }));
+    expect(view.state.selection.main.head).toBe(caret);
+    expect(view.contentDOM.textContent).not.toContain('**');
+    act(() => {
+      cursorCharRight(view);
+    });
+    expect(view.contentDOM.textContent).toContain('**bold**');
+    scrollEl.remove();
   });
 });
