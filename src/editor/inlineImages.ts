@@ -124,10 +124,14 @@ export function imageHtml(source: string, filePath: string | undefined, refs = '
  * line's height (and everything below it) is read from the drawn image, not
  * from the empty box it had before it loaded. A broken image settles too.
  */
+const listening = new WeakSet<HTMLImageElement>();
+
 export function measureOnLoad(view: EditorView, root: HTMLElement) {
   const imgs = root instanceof HTMLImageElement ? [root] : [...root.querySelectorAll('img')];
   for (const img of imgs) {
-    if (img.complete) continue;
+    // Once per element: a table re-renders in place on every edit.
+    if (img.complete || listening.has(img)) continue;
+    listening.add(img);
     const done = () => {
       if (view.dom.isConnected) view.requestMeasure();
     };
@@ -166,8 +170,12 @@ export function imageEdgeFlush(
   return { top: top && blank(from - 1, -1), bottom: bottom && blank(to + 1, 1) };
 }
 
-/** A line the comment parser removes whole: one review marker, alone. */
-const MARKER_GONE_LINE = new RegExp(`^${createCommentMarkerRegex().source}$`);
+/**
+ * A line the comment parser removes whole, line break and all: one marker
+ * from the line's first column to its end (getStandaloneStripEnd). The
+ * reading view never sees it, so it is transparent to its neighbours.
+ */
+export const MARKER_GONE_LINE = new RegExp(`^${createCommentMarkerRegex().source}$`);
 
 /** An image drawn in its line: the reading view's own `<img>` element. */
 export class ImageWidget extends WidgetType {

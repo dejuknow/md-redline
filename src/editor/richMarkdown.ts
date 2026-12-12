@@ -31,6 +31,7 @@ import {
   imageHtml,
   imageSpan,
   isReferenceImage,
+  MARKER_GONE_LINE,
   referenceDefinitions,
 } from './inlineImages';
 import { createCommentMarkerRegex } from '../lib/comment-parser';
@@ -315,7 +316,7 @@ function hidesInline(state: EditorState, range: Span): boolean {
       const img = imageSpan(state, n)!;
       if (img.from <= range.from && range.to <= img.to) return true;
     }
-    if (!inlineMarkSpan(n) || hasAncestor(n, VERBATIM_PARENTS)) continue;
+    if (!inlineMarkSpan(n) || hasAncestor(n, SOURCE_PARENTS)) continue;
     // An escape hides only its backslash.
     if (n.name === 'Escape') return range.from === n.from;
     return true;
@@ -399,7 +400,12 @@ class RevealGuard {
     const del = plain && (e.key === 'Backspace' || e.key === 'Delete');
     const target = del ? deletionTarget(view.state, e.key === 'Delete') : null;
     const gaps = view.plugin(richPlugin)?.imageGaps ?? [];
-    const inGap = !!target && gaps.some((g) => g.from <= target.from && target.to <= g.to);
+    // A Delete into the spaces hidden after an image only reveals; a
+    // Backspace past them is deleteMarker's, which moves to the image.
+    const inGap =
+      e.key === 'Delete' &&
+      !!target &&
+      gaps.some((g) => g.from <= target.from && target.to <= g.to);
     if (del && target && !inGap && !hidesInline(view.state, target)) return false;
     view.dispatch({ effects: setRevealFreeze.of({ quiet: false }) });
     return del && target !== null;
@@ -510,7 +516,9 @@ export function visibleTextStart(state: EditorState, line: Line, from = line.fro
       const img = drawnImage(state, n, tree) && imageSpan(state, n);
       if (!img || img.from !== pos) continue;
       // A badge: on past the hidden end of the link it is the whole text of.
-      next = badgeLink(state, n)?.to ?? img.to;
+      // (A link that runs on to the next line: just past the image.)
+      const link = badgeLink(state, n);
+      next = link && link.to <= line.to ? link.to : img.to;
     }
     for (
       let n: SyntaxNode | null = next > pos ? null : tree.resolveInner(pos, 1);
@@ -519,7 +527,7 @@ export function visibleTextStart(state: EditorState, line: Line, from = line.fro
     ) {
       if (n.from !== pos || n.to <= pos) continue;
       const span = inlineMarkSpan(n);
-      if (span && span.from === pos && !hasAncestor(n, VERBATIM_PARENTS)) {
+      if (span && span.from === pos && !hasAncestor(n, SOURCE_PARENTS)) {
         next = n.name === 'Escape' ? n.from + 1 : n.to;
         break;
       }
@@ -569,6 +577,12 @@ export function caretOffSpans(
 // A revealed table shows its source verbatim too: hiding a cell's inline
 // marks would throw its columns out of line.
 const VERBATIM_PARENTS = new Set(['FencedCode', 'CodeBlock', 'HTMLBlock', 'CommentBlock', 'Table']);
+
+/**
+ * Where inline marks show: verbatim blocks, and an image, which is drawn
+ * whole (the checks for a drawn one come first) or left as source.
+ */
+const SOURCE_PARENTS = new Set([...VERBATIM_PARENTS, 'Image']);
 
 function hasAncestor(node: SyntaxNode, names: Set<string>): boolean {
   for (let p = node.parent; p; p = p.parent) if (names.has(p.name)) return true;
@@ -1219,6 +1233,10 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
             }
             return false;
           }
+          // An image the editor does not draw (its source runs over two
+          // lines, or a reference with no definition) is source, marks and
+          // all, not alt text run into its path.
+          if (!html && name === 'Image') return false;
         }
         // ---- HTML comments, drawn as the rendered view draws them ----
         // (Below the guard: a comment in a revealed table is source, like its row.)
@@ -1832,12 +1850,6 @@ type BlockKind =
  *  marker pattern so the two never disagree on what a marker is. */
 export const MARKER_ONLY_LINE = new RegExp(`^\\s*${createCommentMarkerRegex().source}\\s*$`);
 
-/**
- * A line the comment parser removes whole, line break and all: one marker
- * from the line's first column to its end (getStandaloneStripEnd). The
- * reading view never sees it, so it is transparent to its neighbours.
- */
-const MARKER_GONE_LINE = new RegExp(`^${createCommentMarkerRegex().source}$`);
 const MARKER_ANYWHERE = new RegExp(createCommentMarkerRegex().source, 'g');
 
 /**

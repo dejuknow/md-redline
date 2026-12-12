@@ -278,10 +278,42 @@ describe('images in a line', () => {
     ]) {
       const v = make(doc);
       expect(images(v)).toHaveLength(0);
+      // Off the caret it reads as its source, marks and path included.
+      expect(shown(v)).toBe(doc.replace(/\n/g, ''));
       focusAt(v, doc.length);
       expect(images(v)).toHaveLength(0);
       v.destroy();
     }
+  });
+
+  it('leaves a reference image with no definition as source', () => {
+    const doc = 'Text ![logo][missing] more';
+    const v = make(doc);
+    expect(images(v)).toHaveLength(0);
+    expect(shown(v)).toBe(doc);
+    v.destroy();
+  });
+
+  it('puts the entry caret just past a badge whose link runs on to the next line', () => {
+    const doc = '[![b](b.png)](https://x.test\n"Title")';
+    const v = make(doc);
+    expect(visibleTextStart(v.state, v.state.doc.line(1))).toBe(doc.indexOf(')') + 1);
+    v.destroy();
+  });
+
+  it('on quiet entry, Backspace past the hidden spaces after an image goes to the image', () => {
+    const doc = 'Before ![p](p.png)  after';
+    const v = make(doc);
+    v.dispatch({ selection: { anchor: doc.indexOf('after') }, effects: quietReveal() });
+    v.dispatch({ effects: setFocus.of(true) });
+    expect(images(v)).toHaveLength(1);
+    v.contentDOM.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true, cancelable: true }),
+    );
+    expect(v.state.doc.toString()).toBe(doc);
+    expect(v.state.selection.main.head).toBe(doc.indexOf(')') + 1);
+    expect(images(v)).toHaveLength(0);
+    v.destroy();
   });
 
   it('draws an image with an empty destination, as the page does', () => {
