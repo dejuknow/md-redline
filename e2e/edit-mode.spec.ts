@@ -2970,7 +2970,7 @@ test('a word delete right after entering edit mode only shows the comment it wou
   expect(readFileSync(FIXTURE, 'utf-8')).toBe(doc);
 });
 
-test('a held line delete stops at the hidden comment it reached', async ({ page }) => {
+test('a held delete to the line end stops at the hidden comment it reached', async ({ page }) => {
   const doc = '# Notes\n\nAlpha <!-- vale off --> Bravo.\n';
   writeFileSync(FIXTURE, doc);
   await page.goto(`/?file=${FIXTURE}`);
@@ -2981,15 +2981,13 @@ test('a held line delete stops at the hidden comment it reached', async ({ page 
   await page.keyboard.press('Home');
   for (let i = 0; i < 'Alpha'.length; i++) await page.keyboard.press('ArrowRight');
   await expect(line).toHaveText('Alpha Bravo.');
-  // Ctrl+K deletes to the line's end on a Mac; Ctrl+Shift+K deletes the
-  // line elsewhere. The first press goes to the comment; the repeats of the
+  // Ctrl+K deletes to the line's end on a Mac; elsewhere Ctrl+Delete, a word
+  // delete forward. The first press goes to the comment; the repeats of the
   // same hold stop there.
-  const mac = process.platform === 'darwin';
+  const key = process.platform === 'darwin' ? 'k' : 'Delete';
   await page.keyboard.down('Control');
-  if (!mac) await page.keyboard.down('Shift');
-  for (let i = 0; i < 4; i++) await page.keyboard.down('k');
-  await page.keyboard.up('k');
-  if (!mac) await page.keyboard.up('Shift');
+  for (let i = 0; i < 4; i++) await page.keyboard.down(key);
+  await page.keyboard.up(key);
   await page.keyboard.up('Control');
   await expect(line).toHaveText('Alpha <!-- vale off --> Bravo.');
   await page.waitForTimeout(500);

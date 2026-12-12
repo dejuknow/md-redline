@@ -505,11 +505,9 @@ class RevealGuard {
         ranges.length === 1 &&
         main.empty &&
         hiddenComments(view.state).some((h) =>
-          way === 'line'
-            ? h.from === at || h.to === at
-            : way === 'back'
-              ? h.to === at || (h.from === at && opensLine)
-              : h.from === at || (h.to === at && endsLine),
+          way === 'back'
+            ? h.to === at || (h.from === at && opensLine)
+            : h.from === at || (h.to === at && endsLine),
         )
       )
         return true;
@@ -541,9 +539,7 @@ class RevealGuard {
     // by what shows, would let the delete take it.
     return comments.some(
       (h) =>
-        way === 'line' ||
-        (way === 'back' && main.head > h.span.from) ||
-        (way === 'forward' && main.head < h.span.to),
+        (way === 'back' && main.head > h.span.from) || (way === 'forward' && main.head < h.span.to),
     );
   };
 
@@ -595,13 +591,13 @@ function keyLetter(e: KeyboardEvent): string | null {
 }
 
 /** Which way a key deletes from a caret under the editor's keymap
- *  (@codemirror/commands' standard and, on a Mac, Emacs-style bindings):
- *  back, forward, the whole line, or not at all. */
-function deleteWay(e: KeyboardEvent): 'back' | 'forward' | 'line' | null {
+ *  (@codemirror/commands' standard and, on a Mac, Emacs-style bindings;
+ *  Mod-Shift-k, its line delete, is the app's link command): back,
+ *  forward, or not at all. */
+function deleteWay(e: KeyboardEvent): 'back' | 'forward' | null {
   if (e.key === 'Backspace') return 'back';
   if (e.key === 'Delete') return 'forward';
   const letter = keyLetter(e);
-  if ((MAC ? e.metaKey : e.ctrlKey) && e.shiftKey && letter === 'k') return 'line';
   if (!MAC || !e.ctrlKey || e.metaKey) return null;
   if (letter === 'h') return 'back';
   if (!e.altKey && (letter === 'd' || letter === 'k')) return 'forward';

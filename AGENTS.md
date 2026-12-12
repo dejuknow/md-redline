@@ -5011,8 +5011,8 @@ Architecture, all under `src/editor/`:
   instead, the one nearest the caret when it would take several
   (`keepHiddenComments`, a transaction filter); a selection shows
   what it covers, so deleting one is left alone (nor with several carets). A
-  held delete key (Backspace, Delete and their word and line forms, and a
-  Mac's Ctrl+H, Ctrl+D, Ctrl+K; `deleteWay`) stops at a hidden comment's edge
+  held delete key (Backspace, Delete and their word and line-boundary
+  forms, and a Mac's Ctrl+H, Ctrl+D, Ctrl+K; `deleteWay`) stops at a hidden comment's edge
   when the next repeat would reach into it, or into the quote mark or line
   break beside one that opens or ends its line (`RevealGuard.key`, on
   `repeat`); held moving away from it, the key goes on. During quiet entry a
