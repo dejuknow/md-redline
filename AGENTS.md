@@ -4982,7 +4982,9 @@ Architecture, all under `src/editor/`:
   LiveEditor puts in the `commentVisibility` facet. In a line of text it is
   hidden with the space after it when a space (or the line's start) comes
   before it, or at the line's end with the space before it, so the words
-  keep one space between them, as in the reading view. A comment with its lines to itself takes no room:
+  keep one space between them, as in the reading view (other hidden comments
+  and review markers straight before it are read past; a comment the reader
+  sees counts as text). A comment with its lines to itself takes no room:
   outside a quote, it, the blank lines and marker lines around it are one
   space between the blocks on either side, which the comment's first line
   draws (`cm-md-blank`, the gap between those blocks) while the rest fold
@@ -4991,7 +4993,8 @@ Architecture, all under `src/editor/`:
   a quote its line is one more blank line of the margin (`quoteGapLines`),
   and draws it; before the quote's first block or after its last, it and the
   empty `>` lines beside it fold and count as no line of the quote
-  (`cm-md-quote-edge`), so Left and Right reach it there but not Up and Down.
+  (`cm-md-quote-edge`), so Left and Right reach it there but not Up and Down;
+  the caret's line, or one a key opened, never folds.
   Between two quoted blocks `quoteGapLines` does not space (a heading, a list,
   a fence), its lines and the blank lines it adds fold the same way, one
   blank line staying if there was any.
@@ -5005,12 +5008,17 @@ Architecture, all under `src/editor/`:
   `joinAcrossGap`), where the key pressed again does nothing. Any other
   deletion from a caret that would take some of an unrevealed comment (a word
   or line delete, a key while the reveal is frozen) goes to the comment
-  instead (`keepHiddenComments`, a transaction filter); a selection shows
+  instead, the one nearest the caret when it would take several
+  (`keepHiddenComments`, a transaction filter); a selection shows
   what it covers, so deleting one is left alone (nor with several carets). A
-  held Backspace or Delete stops at a hidden comment's edge when the next
-  repeat would reach into it, or into the quote mark or line break beside one
-  that opens or ends its line (`RevealGuard.key`, on `repeat`); held moving
-  away from it, the key goes on. Edit-mode
+  held delete key (Backspace, Delete and their word and line forms, and a
+  Mac's Ctrl+H, Ctrl+D, Ctrl+K; `deleteWay`) stops at a hidden comment's edge
+  when the next repeat would reach into it, or into the quote mark or line
+  break beside one that opens or ends its line (`RevealGuard.key`, on
+  `repeat`); held moving away from it, the key goes on. During quiet entry a
+  word or line delete from the edge of a comment quiet keeps hidden only ends
+  quiet, which shows it, and there a modifier pressed on its own (Option
+  before Delete) does not end quiet. Edit-mode
   search skips hidden comments, those in a table's cells too
   (`hiddenCommentRanges`), as the reading view's cannot find them, and a
   table's widget renders its cells' comments with the same settings. Known

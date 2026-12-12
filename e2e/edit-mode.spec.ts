@@ -2952,6 +2952,50 @@ test('a word delete or a held Backspace never takes a hidden comment', async ({ 
   expect(readFileSync(FIXTURE, 'utf-8')).toBe(doc.replace('Alpha ', 'Alp'));
 });
 
+test('a word delete right after entering edit mode only shows the comment it would take', async ({
+  page,
+}) => {
+  const doc = '<!-- vale off --> Alpha k01.\n';
+  writeFileSync(FIXTURE, doc);
+  await page.goto(`/?file=${FIXTURE}`);
+  await expect(page.locator('[data-doc-page]')).toContainText('Alpha k01.');
+  await pencil(page).click();
+  await expect(editor(page)).toBeVisible();
+  await expect(editor(page)).not.toContainText('vale off');
+  // The caret enters quietly at the comment's start, where it is still
+  // hidden: the first press shows it, and deletes nothing.
+  await page.keyboard.press(process.platform === 'darwin' ? 'Alt+Delete' : 'Control+Delete');
+  await expect(editor(page)).toContainText('<!-- vale off -->');
+  await page.waitForTimeout(500);
+  expect(readFileSync(FIXTURE, 'utf-8')).toBe(doc);
+});
+
+test('a held line delete stops at the hidden comment it reached', async ({ page }) => {
+  const doc = '# Notes\n\nAlpha <!-- vale off --> Bravo.\n';
+  writeFileSync(FIXTURE, doc);
+  await page.goto(`/?file=${FIXTURE}`);
+  await expect(page.getByRole('heading', { name: 'Notes' })).toBeVisible();
+  await pencil(page).click();
+  const line = editor(page).locator('.cm-line', { hasText: 'Bravo.' });
+  await line.click();
+  await page.keyboard.press('Home');
+  for (let i = 0; i < 'Alpha'.length; i++) await page.keyboard.press('ArrowRight');
+  await expect(line).toHaveText('Alpha Bravo.');
+  // Ctrl+K deletes to the line's end on a Mac; Ctrl+Shift+K deletes the
+  // line elsewhere. The first press goes to the comment; the repeats of the
+  // same hold stop there.
+  const mac = process.platform === 'darwin';
+  await page.keyboard.down('Control');
+  if (!mac) await page.keyboard.down('Shift');
+  for (let i = 0; i < 4; i++) await page.keyboard.down('k');
+  await page.keyboard.up('k');
+  if (!mac) await page.keyboard.up('Shift');
+  await page.keyboard.up('Control');
+  await expect(line).toHaveText('Alpha <!-- vale off --> Bravo.');
+  await page.waitForTimeout(500);
+  expect(readFileSync(FIXTURE, 'utf-8')).toBe(doc);
+});
+
 test('select-all copies hidden comments, and undo brings back one deleted with its line', async ({
   page,
   context,

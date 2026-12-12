@@ -5,7 +5,7 @@ import { EditorView } from '@codemirror/view';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { commentVisibility, hiddenCommentRanges, hiddenComments } from './hiddenComments';
 import { deleteGroupForward } from '@codemirror/commands';
-import { openLineField, richMarkdown } from './richMarkdown';
+import { openLineField, quietReveal, revealField, richMarkdown } from './richMarkdown';
 import { blockWidgets } from './blockWidgets';
 import { commentLayer } from './comments';
 import { setFocus } from './focus';
@@ -79,6 +79,13 @@ describe('hiddenComments', () => {
       '<!-- vale -->',
       '<!-- -->',
     ]);
+    // A comment the reader sees is text: the space after the hidden one stays.
+    expect(hidden('Alpha <!-- Note --><!-- vale off --> Bravo').map((h) => h.hide)).toEqual([
+      '<!-- vale off -->',
+    ]);
+    // A review marker takes no room, so the space before it counts.
+    const marker = '<!-- @comment{"id":"m1","text":"x","author":"A","timestamp":"t"} -->';
+    expect(hidden(`Alpha ${marker}<!-- vale --> bravo.`)[0].hide).toBe('<!-- vale --> ');
   });
 
   it('hides a block of its own by its lines, quoted and over several lines too', () => {
@@ -212,6 +219,45 @@ describe('hidden comments in the editor', () => {
     expect(v.state.doc.toString()).toBe(doc);
     expect(v.state.selection.main.head).toBe(6);
     expect(v.contentDOM.textContent).toBe(doc);
+    v.destroy();
+  });
+
+  it('during quiet entry, a word delete at one only shows it, Option first or not', () => {
+    const doc = '<!-- vale off --> Alpha.';
+    const v = make(doc);
+    v.dispatch({ selection: { anchor: 0 }, effects: quietReveal() });
+    v.dispatch({ effects: setFocus.of(true) });
+    expect(v.contentDOM.textContent).toBe('Alpha.');
+    const press = (key: string, altKey: boolean) => {
+      const e = new KeyboardEvent('keydown', { key, altKey, bubbles: true, cancelable: true });
+      v.contentDOM.dispatchEvent(e);
+      return e;
+    };
+    press('Alt', true);
+    expect(v.state.field(revealField).quiet).toBe(true);
+    expect(v.contentDOM.textContent).toBe('Alpha.');
+    expect(press('Delete', true).defaultPrevented).toBe(true);
+    expect(v.state.doc.toString()).toBe(doc);
+    expect(v.contentDOM.textContent).toBe(doc);
+    v.destroy();
+  });
+
+  it('a delete across several goes to the one nearest the caret', () => {
+    const doc = 'A <!-- vale off --> B <!-- vale on --> C';
+    const v = make(doc);
+    v.dispatch({ effects: setFocus.of(true), selection: { anchor: doc.length } });
+    v.dispatch({ changes: { from: 0, to: doc.length }, userEvent: 'delete.backward' });
+    expect(v.state.doc.toString()).toBe(doc);
+    expect(v.state.selection.main.head).toBe(doc.indexOf(' C'));
+    v.destroy();
+  });
+
+  it('never folds the line the caret is on at a quote’s edge', () => {
+    const v = make('> <!-- vale off -->\n>\n> Alpha.');
+    expect(lineOf(v, 2).classList.contains('cm-md-quote-fold')).toBe(true);
+    v.dispatch({ effects: setFocus.of(true), selection: { anchor: v.state.doc.line(2).to } });
+    expect(lineOf(v, 1).classList.contains('cm-md-quote-fold')).toBe(true);
+    expect(lineOf(v, 2).classList.contains('cm-md-quote-fold')).toBe(false);
     v.destroy();
   });
 

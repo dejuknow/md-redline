@@ -109,6 +109,22 @@ function compute(state: EditorState, tree: Tree, visibility: HtmlCommentVisibili
   const fmEnd = fm ? doc.line(fm.to).to : -1;
   const out: HiddenComment[] = [];
   const tables: { from: number; to: number }[] = [];
+  // Whether a space, or the line's start, comes before each hidden comment
+  // and review marker, read past the ones straight before it (which take no
+  // room): keyed by where it ends, so the next one reads it off in one step.
+  const spaced = new Map<number, boolean>();
+  const spacedAt = (pos: number): boolean => {
+    const known = spaced.get(pos);
+    if (known !== undefined) return known;
+    const line = doc.lineAt(pos);
+    if (pos === line.from) return true;
+    const ch = state.sliceDoc(pos - 1, pos);
+    if (ch === ' ' || ch === '\t') return true;
+    // A quote's `>`, not the end of a comment the reader sees.
+    if (ch !== '>' || (pos - 3 >= line.from && state.sliceDoc(pos - 3, pos) === '-->'))
+      return false;
+    return BLANKISH.test(state.sliceDoc(line.from, pos));
+  };
   tree.iterate({
     enter: (n) => {
       if (n.to <= fmEnd) return false;
@@ -135,11 +151,16 @@ function compute(state: EditorState, tree: Tree, visibility: HtmlCommentVisibili
       const quoted = inQuote(node);
       const source = state.sliceDoc(n.from, n.to);
       // The comments in it the reading view hides.
-      const found: Array<{ from: number; to: number }> = [];
+      const found: Spotted[] = [];
       for (const m of source.matchAll(COMMENT_OR_MARKER)) {
-        if (m[1]) continue; // a review marker: the comment parser's, never shown
-        if (isHtmlCommentShown(innerText(m[0], quoted), visibility)) continue;
-        found.push({ from: n.from + m.index, to: n.from + m.index + m[0].length });
+        const from = n.from + m.index;
+        const to = from + m[0].length;
+        // A review marker is the comment parser's, never shown.
+        const marker = !!m[1];
+        if (!marker && isHtmlCommentShown(innerText(m[0], quoted), visibility)) continue;
+        const space = spacedAt(from);
+        spaced.set(to, space);
+        if (!marker) found.push({ from, to, spaced: space });
       }
       if (!found.length) return false;
       if (n.name === 'CommentBlock') out.push(...blockComments(state, node, found));
@@ -150,6 +171,14 @@ function compute(state: EditorState, tree: Tree, visibility: HtmlCommentVisibili
   const ranges = [...out.map(({ from, to }) => ({ from, to })), ...tables];
   ranges.sort((a, b) => a.from - b.from);
   return { comments: out, ranges };
+}
+
+/** A hidden comment as found, and whether a space or the line's start comes
+ *  before it (see spacedAt in compute). */
+interface Spotted {
+  from: number;
+  to: number;
+  spaced: boolean;
 }
 
 function inQuote(node: SyntaxNode): boolean {
@@ -163,11 +192,7 @@ function inQuote(node: SyntaxNode): boolean {
  * are hidden whole and revealed together, as one; a comment beside text that
  * stays is hidden as in a line of text.
  */
-function blockComments(
-  state: EditorState,
-  node: SyntaxNode,
-  found: Array<{ from: number; to: number }>,
-): HiddenComment[] {
+function blockComments(state: EditorState, node: SyntaxNode, found: Spotted[]): HiddenComment[] {
   const doc = state.doc;
   const first = doc.lineAt(node.from).number;
   const last = doc.lineAt(node.to).number;
@@ -203,27 +228,22 @@ function blockComments(
  * takes the space after it when there is one before it (or nothing but the
  * line's start), or at the end of its line the space before it too.
  */
-function inlineComment(state: EditorState, c: { from: number; to: number }): HiddenComment {
+function inlineComment(state: EditorState, c: Spotted): HiddenComment {
   const doc = state.doc;
-  const line = doc.lineAt(c.from);
   const endLine = doc.lineAt(c.to);
-  const raw = state.sliceDoc(line.from, c.from);
-  // Comments and review markers straight before it are hidden or drawn on
-  // their own: whether a space comes before it is read past them.
-  const before = raw.replace(/(?:<!--(?:(?!-->)[\s\S])*-->)+$/, '');
-  const after = state.sliceDoc(c.to, endLine.to);
-  const spaceAfter = /^[ \t]*/.exec(after)![0].length;
+  const spaceAfter = spacesFrom(state, c.to, endLine.to);
   let hideFrom = c.from;
   let hideTo = c.to;
-  if (spaceAfter === after.length) {
+  if (c.to + spaceAfter === endLine.to) {
     // At the end of the line: its space, and after text the space right
     // before it.
     hideTo += spaceAfter;
+    const raw = state.sliceDoc(doc.lineAt(c.from).from, c.from);
     if (!BLANKISH.test(raw)) hideFrom -= /[ \t]*$/.exec(raw)![0].length;
-  } else if (/[ \t]$/.test(before) || BLANKISH.test(before)) {
+  } else if (c.spaced) {
     // Between two spaces, or at the text's start: the space after it. Hard
-    // against a word (`Alpha<!-- x --> Bravo`) the space after it is the
-    // only one between the words, and stays.
+    // against a word (`Alpha<!-- x --> Bravo`), or a comment the reader
+    // sees, the space after it is the only one between them, and stays.
     hideTo += spaceAfter;
   }
   return {
@@ -234,6 +254,19 @@ function inlineComment(state: EditorState, c: { from: number; to: number }): Hid
     lines: [],
     span: { from: hideFrom, to: hideTo },
   };
+}
+
+/** How many spaces and tabs run from `from`, up to `to`: read a piece at a
+ *  time, so a long line after a comment is not copied for each one. */
+function spacesFrom(state: EditorState, from: number, to: number): number {
+  let at = from;
+  while (at < to) {
+    const piece = state.sliceDoc(at, Math.min(to, at + 64));
+    const run = /^[ \t]*/.exec(piece)![0].length;
+    at += run;
+    if (run < piece.length) break;
+  }
+  return at - from;
 }
 
 /** Whether `[from, to)` lies inside one of `hidden`'s hidden ranges. */
