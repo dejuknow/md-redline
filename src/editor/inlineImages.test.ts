@@ -386,14 +386,15 @@ describe('images in a line', () => {
     }
   });
 
-  it('leaves a link title set out over two lines showing, without failing', () => {
+  it('hides a link title set out over two lines, without failing', () => {
     for (const keep of [false, true]) {
       for (const doc of [
         'See [![b](b.png)](https://x.test "Build\nstatus") here',
         'See [a](https://x.test "Build\nstatus") here',
       ]) {
         const v = make(doc, keep);
-        expect(shown(v)).toContain('"Build');
+        expect(shown(v)).not.toContain('Build');
+        expect(shown(v)).not.toContain('x.test');
         v.destroy();
       }
     }

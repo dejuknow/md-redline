@@ -62,6 +62,12 @@ describe('tableAt', () => {
     expect(t.rows[1]).toEqual(['a', `${marker}b`]);
     expect(t.aligns).toHaveLength(2);
   });
+  it('keeps an incomplete marker whole between backticks in two cells', () => {
+    const doc = '| A | B |\n|---|---|\n| `x <!-- @comment{"id":"ex|ample"} --> | y` |';
+    const t = tableAt(viewOf(doc, 2).state)!;
+    expect(t).not.toBeNull();
+    expect(t.rows[1]).toHaveLength(2);
+  });
 });
 
 describe('serializeTable', () => {

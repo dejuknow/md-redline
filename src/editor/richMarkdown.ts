@@ -35,6 +35,8 @@ import {
   referenceDefinitions,
 } from './inlineImages';
 import { createCommentMarkerRegex } from '../lib/comment-parser';
+import { isUndefinedReference, linkTail } from './linkRefs';
+import { markersIn } from './comments';
 
 export { setFocus, focusField };
 
@@ -60,9 +62,13 @@ const HIDDEN_INLINE_MARKS = new Set([
   'QuoteMark',
 ]);
 
-// Nodes whose whole range disappears while their link is not touched (the
-// URL half of a link and its title).
+// Nodes whose whole range disappears while their span is not touched: a
+// reference definition's title. A link's or image's URL, title and label go
+// with its whole tail instead (linkTail), so the spaces between them do too.
 const HIDDEN_INLINE_NODES = new Set(['URL', 'LinkTitle']);
+
+/** The nodes a hidden tail (`](url "title")`, `][label]`) belongs to. */
+const LINKS = new Set(['Link', 'Image']);
 
 /**
  * The inline constructs whose syntax hides. Each one reveals its own marks
@@ -89,17 +95,31 @@ const SPAN_MARKS = new Set(['EmphasisMark', 'CodeMark', 'StrikethroughMark', 'Li
 
 /**
  * The span whose reveal shows `node`, for a node the decorations hide per
- * span (a mark, a link's URL or title, an escape), else null. Every span
- * this returns must be in INLINE_SPANS, or the caret rules that read that
- * set (touchedSpans, caretOffSpans) would miss it; a test checks.
+ * span (a mark, a link's URL, title or label, an escape), else null. Every
+ * span this returns must be in INLINE_SPANS, or the caret rules that read
+ * that set (touchedSpans, caretOffSpans) would miss it; a test checks.
+ * Given `state`, a reference with no definition is no span: the reading
+ * view draws it as plain text, so nothing of it hides.
  */
-export function inlineMarkSpan(node: SyntaxNode): SyntaxNode | null {
+export function inlineMarkSpan(node: SyntaxNode, state?: EditorState): SyntaxNode | null {
   if (node.name === 'Escape') return node;
-  // Only the URL half of a `[text](url)` link hides; a bare URL on its own
-  // (an autolink) is the whole line's content.
-  if (node.name === 'URL') return node.parent?.name === 'Link' ? node.parent : null;
-  if (SPAN_MARKS.has(node.name) || node.name === 'LinkTitle') return node.parent;
-  return null;
+  let span: SyntaxNode | null = null;
+  // Only a link's or image's URL hides; a bare URL on its own (an autolink)
+  // is the whole line's content, and a definition's stays.
+  if (node.name === 'URL' || node.name === 'LinkLabel')
+    span = node.parent && LINKS.has(node.parent.name) ? node.parent : null;
+  else if (SPAN_MARKS.has(node.name) || node.name === 'LinkTitle') span = node.parent;
+  if (span && state && isUndefinedReference(state, span)) return null;
+  return span;
+}
+
+/** Whether `node` sits in the tail of a link or image that has one, which
+ *  hides and reveals as one range with it (see linkTail). */
+function inLinkTail(state: EditorState, node: SyntaxNode): boolean {
+  const link = node.parent;
+  if (!link || !LINKS.has(link.name) || isUndefinedReference(state, link)) return false;
+  const tail = linkTail(link);
+  return !!tail && node.from >= tail.from;
 }
 
 type Span = { from: number; to: number };
@@ -137,6 +157,7 @@ function touchedSpans(state: EditorState, tree: Tree, out: Map<string, RevealSpa
       enter: (n) => {
         if (!isSpanNode(state, n.node)) return;
         if (hasAncestor(n.node, VERBATIM_PARENTS)) return false;
+        if (isUndefinedReference(state, n.node)) return;
         // A range that starts right after a drawn image (or the badge link
         // around one) touches it too: the spaces hidden after an image are
         // selected from there, and must show before they are deleted.
@@ -322,7 +343,13 @@ function hidesInline(state: EditorState, range: Span): boolean {
       const img = imageSpan(state, n)!;
       if (img.from <= range.from && range.to <= img.to) return true;
     }
-    if (!inlineMarkSpan(n) || hasAncestor(n, SOURCE_PARENTS)) continue;
+    // The space between a link's URL and its title is no node of its own.
+    // (An image is drawn whole, above, or is source.)
+    if (n.name === 'Link' && !hasAncestor(n, SOURCE_PARENTS)) {
+      const tail = isUndefinedReference(state, n) ? null : linkTail(n);
+      if (tail && range.from >= tail.from) return true;
+    }
+    if (!inlineMarkSpan(n, state) || hasAncestor(n, SOURCE_PARENTS)) continue;
     // An escape hides only its backslash.
     if (n.name === 'Escape') return range.from === n.from;
     return true;
@@ -499,6 +526,7 @@ export function inlineSpansOn(state: EditorState, line: Line): Array<{ from: num
     enter: (n) => {
       if (!isSpanNode(state, n.node)) return;
       if (hasAncestor(n.node, VERBATIM_PARENTS)) return false;
+      if (isUndefinedReference(state, n.node)) return;
       spans.push({ from: n.from, to: n.to });
     },
   });
@@ -532,7 +560,7 @@ export function visibleTextStart(state: EditorState, line: Line, from = line.fro
       n = n.parent
     ) {
       if (n.from !== pos || n.to <= pos) continue;
-      const span = inlineMarkSpan(n);
+      const span = inlineMarkSpan(n, state);
       if (span && span.from === pos && !hasAncestor(n, SOURCE_PARENTS)) {
         next = n.name === 'Escape' ? n.from + 1 : n.to;
         break;
@@ -562,9 +590,15 @@ export function caretOffSpans(
 ): number | null {
   const spans = inlineSpansOn(state, line);
   const hidden: Span[] = [...atomic];
-  const re = createCommentMarkerRegex();
-  for (let m = re.exec(line.text); m; m = re.exec(line.text))
-    hidden.push({ from: line.from + m.index, to: line.from + m.index + m[0].length });
+  // The comment layer's markers, which leave out a code example's; without
+  // the layer, every marker on the line.
+  const markers = markersIn(state, line.from, line.to);
+  if (markers) hidden.push(...markers);
+  else {
+    const re = createCommentMarkerRegex();
+    for (let m = re.exec(line.text); m; m = re.exec(line.text))
+      hidden.push({ from: line.from + m.index, to: line.from + m.index + m[0].length });
+  }
   let pos = from;
   for (;;) {
     const hit = spans.find((s) => s.from <= pos && pos <= s.to);
@@ -1295,11 +1329,31 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
         // touches (or one held revealed, see revealField), so a click
         // elsewhere on the line moves nothing.
         const spanHidden = () => {
-          const span = inlineMarkSpan(node);
-          return !(
-            span && revealed.has(spanKey({ from: span.from, to: span.to, name: span.name }))
+          const span = inlineMarkSpan(node, state);
+          return (
+            !!span && !revealed.has(spanKey({ from: span.from, to: span.to, name: span.name }))
           );
         };
+        // Hides `from`..`to` one line at a time: a plugin's decorations may
+        // not replace a line break (a title or label can sit on the next
+        // line), and the soft-break field joins the lines.
+        const hideLines = (from: number, to: number) => {
+          for (let at = from; at < to; ) {
+            const line = state.doc.lineAt(at);
+            const end = Math.min(line.to, to);
+            if (end > at) decos.push(Decoration.replace({}).range(at, end));
+            at = line.to + 1;
+          }
+        };
+        // A link's or image's tail (`](url "title")`, `][label]`) hides as
+        // one range, the spaces between its parts with it, while the link
+        // is not touched. A reference with no definition is plain text.
+        const hideTail = () => {
+          if (revealed.has(spanKey({ from: n.from, to: n.to, name }))) return;
+          const tail = linkTail(node);
+          if (tail) hideLines(tail.from, tail.to);
+        };
+        const literal = LINKS.has(name) && isUndefinedReference(state, node);
 
         if (name === 'StrongEmphasis')
           decos.push(Decoration.mark({ class: 'cm-md-strong' }).range(n.from, n.to));
@@ -1309,9 +1363,12 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
           decos.push(Decoration.mark({ class: 'cm-md-strike' }).range(n.from, n.to));
         else if (name === 'InlineCode')
           decos.push(Decoration.mark({ class: 'cm-md-inline-code' }).range(n.from, n.to));
-        else if (name === 'Link' || name === 'Autolink')
+        else if (literal) {
+          // Drawn as the reading view draws it: the text, brackets and all.
+        } else if (name === 'Link' || name === 'Autolink') {
           decos.push(Decoration.mark({ class: 'cm-md-link' }).range(n.from, n.to));
-        else if (name === 'ListMark') {
+          if (name === 'Link') hideTail();
+        } else if (name === 'ListMark') {
           const text = state.sliceDoc(n.from, n.to);
           if (!/\d/.test(text) && !inReplaced(n.from)) {
             if (hidden) {
@@ -1342,6 +1399,9 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
           );
           decos.push(deco);
           atomic.push(deco);
+        } else if (inLinkTail(state, node)) {
+          // Hidden or revealed with its link's whole tail (hideTail). A
+          // revealed image's tail is source (drawn ones returned above).
         } else if (
           !hidden &&
           n.from < n.to &&
@@ -1371,11 +1431,8 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
           )
             end += 1;
           decos.push(Decoration.replace({}).range(n.from, end));
-        } else if (HIDDEN_INLINE_NODES.has(name) && inlineMarkSpan(node) && spanHidden()) {
-          // A title set out over two lines shows: a plugin may not replace
-          // a line break.
-          if (n.from < n.to && !state.sliceDoc(n.from, n.to).includes('\n'))
-            decos.push(Decoration.replace({}).range(n.from, n.to));
+        } else if (HIDDEN_INLINE_NODES.has(name) && spanHidden()) {
+          hideLines(n.from, n.to);
         } else if (name === 'Escape' && spanHidden()) {
           decos.push(Decoration.replace({}).range(n.from, n.from + 1));
         }

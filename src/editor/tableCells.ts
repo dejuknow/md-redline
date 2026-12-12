@@ -5,7 +5,12 @@ import { tableAt, tableCellRange, rewriteTableAt, tableSourceField } from './tab
 import { searchConfig } from './search';
 import { isApplePlatform } from '../lib/platform';
 import { DRAFT_MARK, draftField, draftSpansIn } from './drafts';
-import { activeCommentFacet, commentAnchorsIn, markerRanges, sentCommentsFacet } from './comments';
+import {
+  activeCommentFacet,
+  commentAnchorsIn,
+  markerPatternRanges,
+  sentCommentsFacet,
+} from './comments';
 import { arrowLine } from './blockGaps';
 import { measureOnLoad } from './inlineImages';
 
@@ -75,7 +80,7 @@ export interface CellText {
 }
 
 export function cellText(raw: string): CellText {
-  const markers = markerRanges(raw);
+  const markers = markerPatternRanges(raw);
   let m = 0;
   let r = 0;
   let text = '';
@@ -181,7 +186,7 @@ export function parseTableSource(source: string): string[][] {
       let l = line.trim();
       if (l.startsWith('|')) l = l.slice(1);
       if (l.endsWith('|') && !l.endsWith('\\|')) l = l.slice(0, -1);
-      const markers = markerRanges(l);
+      const markers = markerPatternRanges(l);
       const cells: string[] = [];
       let start = 0;
       for (let i = 0; i < l.length; i++) {
