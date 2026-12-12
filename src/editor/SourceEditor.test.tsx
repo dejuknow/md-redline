@@ -158,6 +158,39 @@ describe('SourceEditor', () => {
     }
   });
 
+  it('scrollToComment waits for the scroll to reach the pill before flashing it', () => {
+    vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'setTimeout'] });
+    try {
+      // A few lines down: drawn, but below the top, so the scroll has a way to go.
+      const doc = `${'line\n'.repeat(10)}hello ${MARKER}world`;
+      const { view, ref, all } = renderEditor({ rawMarkdown: doc });
+      // A scroller whose smooth scroll has not started yet: it sits still at
+      // the top for a while first.
+      const scroller = all.scrollContainerRef.current!;
+      let top = 0;
+      Object.defineProperty(scroller, 'scrollHeight', { value: 100_000 });
+      Object.defineProperty(scroller, 'clientHeight', { value: 300 });
+      Object.defineProperty(scroller, 'scrollTop', {
+        get: () => top,
+        set: (v: number) => (top = v),
+      });
+      let target = -1;
+      scroller.scrollTo = ((opts: ScrollToOptions) => {
+        target = opts.top ?? -1;
+      }) as typeof scroller.scrollTo;
+      act(() => ref.current!.scrollToComment('c1'));
+      expect(target).toBeGreaterThan(0);
+      const pill = () => view.contentDOM.querySelector('.raw-comment-marker');
+      act(() => vi.advanceTimersByTime(200));
+      expect(pill()?.classList.contains('raw-comment-marker-flash') ?? false).toBe(false);
+      top = target;
+      act(() => vi.advanceTimersByTime(200));
+      expect(pill()?.classList.contains('raw-comment-marker-flash')).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('puts the scroller scroll-behavior back after a StrictMode double mount', () => {
     vi.useFakeTimers({ toFake: ['requestAnimationFrame'] });
     try {

@@ -423,9 +423,12 @@ export const SourceEditor = forwardRef<LiveEditorHandle, SourceEditorProps>(func
     });
   }, [searchQuery, searchActiveIndex]);
 
-  /** Flashes the marker's pill once the scroller has stopped and the line
-   *  is drawn, re-querying the DOM then, so an off-screen pill flashes too. */
-  const flashWhenSettled = (id: string) => {
+  /** Flashes the marker's pill once the scroller has reached `target` and
+   *  stopped there, re-querying the DOM then, so an off-screen pill flashes
+   *  too. A smooth scroll can sit still for a few frames before it starts,
+   *  so stillness alone is not arrival; and a pill not drawn yet is waited
+   *  for. Both give up after about two seconds (the reader scrolled away). */
+  const flashWhenSettled = (id: string, target: number | null) => {
     const flash = flashRef.current;
     cancelAnimationFrame(flash.raf);
     if (flash.timer) {
@@ -439,7 +442,8 @@ export const SourceEditor = forwardRef<LiveEditorHandle, SourceEditorProps>(func
     let frames = 0;
     const wait = () => {
       const top = scrollEl?.scrollTop ?? 0;
-      still = top === last ? still + 1 : 0;
+      const arrived = target === null || Math.abs(top - target) <= 2;
+      still = arrived && top === last ? still + 1 : 0;
       last = top;
       frames += 1;
       if (still < 2 && frames < 120) {
@@ -451,7 +455,10 @@ export const SourceEditor = forwardRef<LiveEditorHandle, SourceEditorProps>(func
         const el = [
           ...(view?.contentDOM.querySelectorAll('.raw-comment-marker[data-comment-id]') ?? []),
         ].find((m) => m.getAttribute('data-comment-id') === id);
-        if (!el) return;
+        if (!el) {
+          if (frames < 120) flash.raf = requestAnimationFrame(wait);
+          return;
+        }
         el.classList.add('raw-comment-marker-flash');
         flash.el = el;
         flash.timer = setTimeout(() => {
@@ -475,14 +482,17 @@ export const SourceEditor = forwardRef<LiveEditorHandle, SourceEditorProps>(func
       );
       if (!marker) return;
       const scrollEl = scrollContainerRef.current;
+      let target: number | null = null;
       if (scrollEl) {
         // A third of the way down, as RawView puts it; by geometry, so a
         // line CodeMirror has not drawn is reached too.
         const rect = scrollEl.getBoundingClientRect();
         const offset = lineTop(view, marker.from) - rect.top - rect.height / 3;
-        smoothScrollTo(scrollEl, scrollEl.scrollTop + offset);
+        const reach = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+        target = Math.min(Math.max(0, scrollEl.scrollTop + offset), reach);
+        smoothScrollTo(scrollEl, target);
       }
-      flashWhenSettled(id);
+      flashWhenSettled(id, target);
     },
     getHeadings: (): TocHeading[] => {
       const view = viewRef.current;
