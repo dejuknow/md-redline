@@ -17,7 +17,7 @@ import {
 } from '@codemirror/view';
 import { syntaxTree, ensureSyntaxTree } from '@codemirror/language';
 import { isSecondaryClick } from '../lib/platform';
-import type { SyntaxNode } from '@lezer/common';
+import type { SyntaxNode, Tree } from '@lezer/common';
 import { tableCellRange, tableSourceField } from './tableCommands';
 import { renderMarkdown } from '../markdown/pipeline';
 import type { MermaidResult } from '../hooks/useMermaidRenderer';
@@ -31,6 +31,12 @@ import {
   MERMAID_SVG_HIGHLIGHT_BG_CLASS,
 } from '../lib/mermaid-highlights';
 import { arrowLine } from './blockGaps';
+import {
+  imageEdgeFlush,
+  isReferenceImage,
+  measureOnLoad,
+  referenceDefinitions,
+} from './inlineImages';
 
 /**
  * Block-level widgets: a table, a Mermaid diagram, or a lone image is drawn
@@ -97,35 +103,50 @@ class HtmlBlockWidget extends WidgetType {
   readonly filePath: string | undefined;
   readonly kind: string;
   readonly keepLineBreaks: boolean | undefined;
+  /** Extra classes: an image's margins the gaps beside it take over
+   *  (imageEdgeFlush). */
+  readonly extraClass: string;
+  /** The document's reference definitions, for a table whose cells hold a
+   *  reference-style image; rendered after it, where they draw nothing. */
+  readonly refs: string;
   constructor(
     source: string,
     filePath: string | undefined,
     kind: string,
     keepLineBreaks: boolean | undefined,
+    extraClass = '',
+    refs = '',
   ) {
     super();
     this.source = source;
     this.filePath = filePath;
     this.kind = kind;
     this.keepLineBreaks = keepLineBreaks;
+    this.extraClass = extraClass;
+    this.refs = refs;
   }
   private render(source: string) {
-    return renderMarkdown(source, this.filePath, {
+    return renderMarkdown(this.refs ? `${source}\n\n${this.refs}` : source, this.filePath, {
       allowFrontmatter: false,
       keepLineBreaks: this.keepLineBreaks,
     });
   }
   toDOM(view: EditorView) {
     const d = document.createElement('div');
-    d.className = `cm-md-block cm-md-block-${this.kind} prose max-w-none`;
+    d.className = `cm-md-block cm-md-block-${this.kind} prose max-w-none ${this.extraClass}`.trim();
     d.innerHTML = this.render(this.source);
+    // An image (alone, or in a table cell) has no height until it loads.
+    measureOnLoad(view, d);
     // A table is edited in place, cell by cell (tableCells.ts). The render
     // hook reads the context live, since this DOM outlives this widget.
     const cells =
       this.kind === 'table'
         ? installTableCells(d, view, (src) => {
             const ctx = view.state.facet(richContext);
-            return renderMarkdown(src, ctx.filePath, {
+            const { state } = view;
+            const tree = ensureSyntaxTree(state, state.doc.length, 200) ?? syntaxTree(state);
+            const refs = tableRefs(state, tree, src);
+            return renderMarkdown(refs ? `${src}\n\n${refs}` : src, ctx.filePath, {
               allowFrontmatter: false,
               keepLineBreaks: ctx.keepLineBreaks,
             });
@@ -165,14 +186,18 @@ class HtmlBlockWidget extends WidgetType {
     return (
       other.source === this.source &&
       other.filePath === this.filePath &&
-      other.keepLineBreaks === this.keepLineBreaks
+      other.keepLineBreaks === this.keepLineBreaks &&
+      other.extraClass === this.extraClass &&
+      other.refs === this.refs
     );
   }
   // A table keeps its DOM across edits, so a cell being typed in keeps its
   // focus and caret while the rest of the grid redraws around it.
-  updateDOM(dom: HTMLElement) {
+  updateDOM(dom: HTMLElement, view: EditorView) {
     if (this.kind !== 'table' || !dom.classList.contains('cm-md-block-table')) return false;
     syncTableCells(dom, this.render(this.source), this.source);
+    // An image a cell now holds has no height until it loads.
+    measureOnLoad(view, dom);
     return true;
   }
   ignoreEvent() {
@@ -470,6 +495,11 @@ const diagramHighlights = ViewPlugin.fromClass(
   },
 );
 
+/** The definitions a table's cells may need: only when one holds an image. */
+function tableRefs(state: EditorState, tree: Tree, source: string): string {
+  return source.includes('![') ? referenceDefinitions(state, tree) : '';
+}
+
 /**
  * Block widgets: a table, a Mermaid diagram, or a lone image is drawn as its
  * rendered form until the selection enters its source range and shouldReveal
@@ -497,7 +527,14 @@ function buildBlockWidgets(state: EditorState): DecorationSet {
         const src = state.sliceDoc(n.from, n.to);
         decos.push(
           Decoration.replace({
-            widget: new HtmlBlockWidget(src, ctx.filePath, 'table', ctx.keepLineBreaks),
+            widget: new HtmlBlockWidget(
+              src,
+              ctx.filePath,
+              'table',
+              ctx.keepLineBreaks,
+              '',
+              tableRefs(state, tree, src),
+            ),
             block: true,
           }).range(a, b),
         );
@@ -536,10 +573,26 @@ function buildBlockWidgets(state: EditorState): DecorationSet {
           !shouldReveal(state, n.from, n.to)
         ) {
           const [a, b] = lineSpan(n.from, n.to);
-          const src = state.sliceDoc(n.from, n.to);
+          // A reference image renders on its own only with the definitions.
+          const refs = isReferenceImage(state, img) ? referenceDefinitions(state, tree) : '';
+          const src = state.sliceDoc(n.from, n.to) + (refs ? `\n\n${refs}` : '');
+          // The gaps beside it take over its margins, as for an image in a
+          // line (richMarkdown.ts reads the same rule for the spacing).
+          const { doc } = state;
+          const flush = imageEdgeFlush(
+            state,
+            doc.lineAt(a).number,
+            doc.lineAt(b).number,
+            true,
+            true,
+          );
+          const extra = [
+            flush.top ? 'cm-md-image-flush-top' : '',
+            flush.bottom ? 'cm-md-image-flush-bottom' : '',
+          ].join(' ');
           decos.push(
             Decoration.replace({
-              widget: new HtmlBlockWidget(src, ctx.filePath, 'image', ctx.keepLineBreaks),
+              widget: new HtmlBlockWidget(src, ctx.filePath, 'image', ctx.keepLineBreaks, extra),
               block: true,
             }).range(a, b),
           );

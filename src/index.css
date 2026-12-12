@@ -2238,6 +2238,22 @@ body {
 /* The typography plugin gives every img a 2em margin; CodeMirror's zero-width
    widget buffers are imgs, so they inflated each decorated line. */
 .mdr-live-editor img.cm-widgetBuffer { margin: 0; display: inline; vertical-align: top; height: 0; }
+/* A drawn image is a block, as every image is on the page (preflight), so it
+   splits its line. The empty bits CodeMirror puts beside a widget (its caret
+   buffers, a hidden mark's empty span) would then each hold a line box of
+   their own, the line's height, where the reading view has nothing. Out of
+   the flow they keep their place for the caret and take no room. The join a
+   soft break draws as a space would open the line after the image with it;
+   the reading view drops that space. */
+.mdr-live-editor .cm-line:has(img.cm-md-image) img.cm-widgetBuffer { position: absolute; }
+/* An image at the edge of a block, beside a blank line: the gap there takes
+   over its margin (imageEdgeFlush), as the page collapses the two. */
+.mdr-live-editor img.cm-md-image-flush-top,
+.mdr-live-editor .cm-md-block-image.cm-md-image-flush-top img { margin-top: 0; }
+.mdr-live-editor img.cm-md-image-flush-bottom,
+.mdr-live-editor .cm-md-block-image.cm-md-image-flush-bottom img { margin-bottom: 0; }
+.mdr-live-editor img.cm-md-image + .cm-md-soft-break,
+.mdr-live-editor img.cm-md-image + img.cm-widgetBuffer + .cm-md-soft-break { display: none; }
 /* An empty source line between blocks is a paragraph gap, not a full line
    of text. (Blank lines inside a fence or a quote keep their block's own
    line height; richMarkdown.ts only tags the ones between blocks.) */

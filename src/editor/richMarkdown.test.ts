@@ -1435,11 +1435,11 @@ describe('links drawn as the reading view draws them', () => {
     expect(revealedSpans(v.state).size).toBe(0);
     v.destroy();
   });
-  it('draws an image inside a link as its alt text, linked', () => {
+  it('draws an image inside a link as the image, its URLs hidden', () => {
     const doc = 'Badge [![npm version](https://img.test/v/pkg)](https://pkg.test/p) here.';
-    expect(editing(doc)).toBe('Badge npm version here.');
-    expect(linked(doc)).toEqual(['npm version']);
+    expect(editing(doc)).toBe('Badge here.');
     const v = make(doc);
+    expect(v.contentDOM.querySelectorAll('img.cm-md-image')).toHaveLength(1);
     v.dispatch({ effects: setFocus.of(true), selection: { anchor: doc.indexOf('npm') + 1 } });
     expect(v.contentDOM.textContent).toBe(doc);
     v.destroy();
@@ -1460,8 +1460,6 @@ describe('links drawn as the reading view draws them', () => {
     }
   });
   it("hides an inline image's URL and title", () => {
-    expect(editing('An ![alt text](https://img.test/a.png "Title") inline.')).toBe(
-      'An alt text inline.',
-    );
+    expect(editing('An ![alt text](https://img.test/a.png "Title") inline.')).toBe('An inline.');
   });
 });

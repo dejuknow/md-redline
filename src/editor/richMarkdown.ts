@@ -25,6 +25,15 @@ import type { SyntaxNode, Tree } from '@lezer/common';
 import { setFocus, focusField } from './focus';
 import { blockWidgetsField, richContext } from './blockWidgets';
 import { deleteSoftBreak, joinedLines } from './softBreaks';
+import {
+  ImageWidget,
+  imageEdgeFlush,
+  imageHtml,
+  imageSpan,
+  isReferenceImage,
+  MARKER_GONE_LINE,
+  referenceDefinitions,
+} from './inlineImages';
 import { createCommentMarkerRegex } from '../lib/comment-parser';
 import { isUndefinedReference, linkTail } from './linkRefs';
 import { markersIn } from './comments';
@@ -146,10 +155,16 @@ function touchedSpans(state: EditorState, tree: Tree, out: Map<string, RevealSpa
       from: r.from,
       to: r.to,
       enter: (n) => {
-        if (!INLINE_SPANS.has(n.name)) return;
+        if (!isSpanNode(state, n.node)) return;
         if (hasAncestor(n.node, VERBATIM_PARENTS)) return false;
         if (isUndefinedReference(state, n.node)) return;
-        const touch = r.empty ? n.from <= r.from && r.from <= n.to : n.from < r.to && n.to > r.from;
+        // A range that starts right after a drawn image (or the badge link
+        // around one) touches it too: the spaces hidden after an image are
+        // selected from there, and must show before they are deleted.
+        const meets = !r.empty && n.to === r.from && isImageRun(state, n.node);
+        const touch = r.empty
+          ? n.from <= r.from && r.from <= n.to
+          : (n.from < r.to && n.to > r.from) || meets;
         if (touch) {
           const span = { from: n.from, to: n.to, name: n.name };
           out.set(spanKey(span), span);
@@ -323,12 +338,18 @@ function hidesInline(state: EditorState, range: Span): boolean {
   const tree = richTree(state);
   for (let n: SyntaxNode | null = tree.resolveInner(range.from, 1); n; n = n.parent) {
     if (n.from > range.from || n.to < range.to) continue;
+    // A drawn image hides all of its source, its alt text included.
+    if (drawnImage(state, n, tree)) {
+      const img = imageSpan(state, n)!;
+      if (img.from <= range.from && range.to <= img.to) return true;
+    }
     // The space between a link's URL and its title is no node of its own.
-    if (LINKS.has(n.name) && !hasAncestor(n, VERBATIM_PARENTS)) {
+    // (An image is drawn whole, above, or is source.)
+    if (n.name === 'Link' && !hasAncestor(n, SOURCE_PARENTS)) {
       const tail = isUndefinedReference(state, n) ? null : linkTail(n);
       if (tail && range.from >= tail.from) return true;
     }
-    if (!inlineMarkSpan(n, state) || hasAncestor(n, VERBATIM_PARENTS)) continue;
+    if (!inlineMarkSpan(n, state) || hasAncestor(n, SOURCE_PARENTS)) continue;
     // An escape hides only its backslash.
     if (n.name === 'Escape') return range.from === n.from;
     return true;
@@ -411,7 +432,14 @@ class RevealGuard {
     const plain = !(e.ctrlKey || e.metaKey || e.altKey);
     const del = plain && (e.key === 'Backspace' || e.key === 'Delete');
     const target = del ? deletionTarget(view.state, e.key === 'Delete') : null;
-    if (del && target && !hidesInline(view.state, target)) return false;
+    const gaps = view.plugin(richPlugin)?.imageGaps ?? [];
+    // A Delete into the spaces hidden after an image only reveals; a
+    // Backspace past them is deleteMarker's, which moves to the image.
+    const inGap =
+      e.key === 'Delete' &&
+      !!target &&
+      gaps.some((g) => g.from <= target.from && target.to <= g.to);
+    if (del && target && !inGap && !hidesInline(view.state, target)) return false;
     view.dispatch({ effects: setRevealFreeze.of({ quiet: false }) });
     return del && target !== null;
   };
@@ -496,7 +524,7 @@ export function inlineSpansOn(state: EditorState, line: Line): Array<{ from: num
     from: line.from,
     to: line.to,
     enter: (n) => {
-      if (!INLINE_SPANS.has(n.name)) return;
+      if (!isSpanNode(state, n.node)) return;
       if (hasAncestor(n.node, VERBATIM_PARENTS)) return false;
       if (isUndefinedReference(state, n.node)) return;
       spans.push({ from: n.from, to: n.to });
@@ -517,10 +545,23 @@ export function visibleTextStart(state: EditorState, line: Line, from = line.fro
   let pos = from;
   for (;;) {
     let next = pos;
+    // A drawn image is hidden whole, alt text and all: past its end.
     for (let n: SyntaxNode | null = tree.resolveInner(pos, 1); n; n = n.parent) {
+      const img = drawnImage(state, n, tree) && imageSpan(state, n);
+      if (!img || img.from !== pos) continue;
+      // A badge: on past the hidden end of the link it is the whole text of.
+      // (A link that runs on to the next line: just past the image.)
+      const link = badgeLink(state, n);
+      next = link && link.to <= line.to ? link.to : img.to;
+    }
+    for (
+      let n: SyntaxNode | null = next > pos ? null : tree.resolveInner(pos, 1);
+      n;
+      n = n.parent
+    ) {
       if (n.from !== pos || n.to <= pos) continue;
       const span = inlineMarkSpan(n, state);
-      if (span && span.from === pos && !hasAncestor(n, VERBATIM_PARENTS)) {
+      if (span && span.from === pos && !hasAncestor(n, SOURCE_PARENTS)) {
         next = n.name === 'Escape' ? n.from + 1 : n.to;
         break;
       }
@@ -577,9 +618,64 @@ export function caretOffSpans(
 // marks would throw its columns out of line.
 const VERBATIM_PARENTS = new Set(['FencedCode', 'CodeBlock', 'HTMLBlock', 'CommentBlock', 'Table']);
 
+/**
+ * Where inline marks show: verbatim blocks, and an image, which is drawn
+ * whole (the checks for a drawn one come first) or left as source.
+ */
+const SOURCE_PARENTS = new Set([...VERBATIM_PARENTS, 'Image']);
+
 function hasAncestor(node: SyntaxNode, names: Set<string>): boolean {
   for (let p = node.parent; p; p = p.parent) if (names.has(p.name)) return true;
   return false;
+}
+
+/** The link an image is the whole text of (a badge, `[![alt](src)](url)`),
+ *  else null. */
+function badgeLink(state: EditorState, image: SyntaxNode): SyntaxNode | null {
+  const link = image.parent;
+  const mark = (m: SyntaxNode | null, text: string) =>
+    m?.name === 'LinkMark' && state.sliceDoc(m.from, m.to) === text;
+  return link?.name === 'Link' && mark(image.prevSibling, '[') && mark(image.nextSibling, ']')
+    ? link
+    : null;
+}
+
+/** A drawn image, or a link whose whole text is one (a badge). */
+function isImageRun(state: EditorState, node: SyntaxNode): boolean {
+  if (imageSpan(state, node)) return true;
+  const img = node.name === 'Link' ? node.getChild('Image') : null;
+  return !!img && badgeLink(state, img) === node;
+}
+
+/**
+ * A node whose syntax reveals per span: the inline constructs, and an HTML
+ * `<img>` tag (inline, or a block that is only the tag), which the editor
+ * draws as the image until the selection touches it (inlineImages.ts).
+ */
+function isSpanNode(state: EditorState, node: SyntaxNode): boolean {
+  if (INLINE_SPANS.has(node.name)) return true;
+  return (node.name === 'HTMLTag' || node.name === 'HTMLBlock') && imageSpan(state, node) !== null;
+}
+
+/**
+ * The reading view's `<img>` for `node` when the editor draws it as an image
+ * (a markdown image or an `<img>` tag the pipeline renders as one), else
+ * null. `tree` is the parse `node` comes from.
+ */
+function drawnImage(state: EditorState, node: SyntaxNode, tree: Tree): string | null {
+  const span = imageSpan(state, node);
+  if (!span || hasAncestor(node, VERBATIM_PARENTS)) return null;
+  // Drawn by a plugin, which may not replace a line break: an image whose
+  // source runs over two lines (wrapped alt text, a tag set out over
+  // several lines) stays source.
+  if (state.doc.lineAt(span.from).number !== state.doc.lineAt(span.to).number) return null;
+  let refs = '';
+  if (isReferenceImage(state, node)) {
+    refs = referenceDefinitions(state, tree);
+    if (!refs) return null;
+  }
+  const filePath = state.facet(richContext).filePath;
+  return imageHtml(state.sliceDoc(span.from, span.to), filePath, refs);
 }
 
 function selectionLines(state: EditorState): Set<number> {
@@ -863,6 +959,9 @@ export interface RichDecorations {
   atomic: DecorationSet;
   /** The revealed block markers on the active lines, for the marker keys. */
   blockMarks: BlockMark[];
+  /** The spaces hidden after drawn images (atomic): Backspace from past one
+   *  goes to the image rather than deleting what the reader cannot see. */
+  imageGaps: Span[];
 }
 
 export function buildRichDecorations(view: EditorView): RichDecorations {
@@ -875,6 +974,10 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
   const decos: Range<Decoration>[] = [];
   const atomic: Range<Decoration>[] = [];
   const blockMarks: BlockMark[] = [];
+  // Images at a top-level block's edge whose margin the gap takes over.
+  const imageEdges: ImageEdge[] = [];
+  // The hidden spaces after drawn images.
+  const imageGaps: Span[] = [];
   const addBlockMark = (mark: BlockMark) => blockMarks.push(mark);
   // The single space after a block marker is the gutter's job: hidden, and
   // atomic so the caret steps from the content straight onto the marker.
@@ -949,7 +1052,9 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
         // only starts there (the Document itself), or nothing after the
         // frontmatter would be decorated.
         if (fmRange && n.from >= fmRange.from && n.to <= fmRange.to) return false;
-        if (inReplaced(n.from)) return false;
+        // A node a block widget draws whole; not one that only starts with
+        // it (the Document, under a widget at the file's first character).
+        if (replaced.some((r) => n.from >= r.from && n.to <= r.to)) return false;
 
         if (name === 'Table') {
           addLineClassRange(n.from, n.to, 'cm-md-source');
@@ -1119,6 +1224,72 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
         }
         // ---- Inline marks ----
         if (hasAncestor(node, VERBATIM_PARENTS)) return true;
+        // ---- Images, drawn as the reading view draws them ----
+        // Until the selection touches one, when its source shows in its place.
+        if (name === 'Image' || name === 'HTMLTag' || name === 'HTMLBlock') {
+          // A revealed one is source: not rendered (a long data: URI being
+          // typed in would go through the pipeline on every keystroke).
+          const shown = revealed.has(spanKey({ from: n.from, to: n.to, name }));
+          const html = shown ? null : drawnImage(state, node, tree);
+          if (html) {
+            const span = imageSpan(state, node)!;
+            // The image and a link whose whole text it is (a badge), while
+            // the link's syntax is hidden too: one run on the page.
+            let run: Span = span;
+            const link = badgeLink(state, node);
+            if (link && !revealed.has(spanKey({ from: link.from, to: link.to, name: link.name })))
+              run = link;
+            // At the top or bottom edge of a top-level block, the gap
+            // beside the block takes over the image's margin there.
+            let flush = { top: false, bottom: false };
+            const block = name === 'HTMLBlock' ? node : (run === span ? node : link!).parent;
+            if (block && block.parent?.name === 'Document') {
+              const edge = blockImageEdge(state, block, run);
+              if (edge) {
+                const first = state.doc.lineAt(block.from).number;
+                const last = state.doc.lineAt(block.to).number;
+                flush = imageEdgeFlush(state, first, last, edge.top, edge.bottom);
+                const margin = imageMargin(block.name);
+                // An HTML block that is only an image is the image itself
+                // on the page, a block with its own margins (blockMargins).
+                if (name === 'HTMLBlock') addLineClass(n.from, 'cm-md-html-image');
+                else {
+                  if (flush.top) imageEdges.push({ line: first, side: 'top', margin });
+                  if (flush.bottom) imageEdges.push({ line: last, side: 'bottom', margin });
+                }
+              }
+            }
+            const deco = Decoration.replace({
+              widget: new ImageWidget(html, flush.top, flush.bottom),
+            }).range(span.from, span.to);
+            decos.push(deco);
+            // The caret steps over it as one piece, as over a task box.
+            atomic.push(deco);
+            {
+              // The page draws every image as a block (the stylesheet's
+              // preflight), so the text after one starts a line, where the
+              // reading view drops the spaces it opens with. The editor
+              // keeps spaces, so they are hidden here: those right after
+              // the image, or after the hidden end of a link it ends (a
+              // badge). Not at the line's end, where a hard break or a
+              // soft break's join owns them.
+              const end = run.to;
+              const line = state.doc.lineAt(end);
+              const gap = /^[ \t]+/.exec(state.sliceDoc(end, line.to));
+              if (gap && end + gap[0].length < line.to) {
+                const space = Decoration.replace({}).range(end, end + gap[0].length);
+                decos.push(space);
+                atomic.push(space);
+                imageGaps.push({ from: end, to: end + gap[0].length });
+              }
+            }
+            return false;
+          }
+          // An image the editor does not draw (its source runs over two
+          // lines, or a reference with no definition) is source, marks and
+          // all, not alt text run into its path.
+          if (!shown && name === 'Image') return false;
+        }
         // ---- HTML comments, drawn as the rendered view draws them ----
         // (Below the guard: a comment in a revealed table is source, like its row.)
         if (name === 'CommentBlock' || name === 'Comment') {
@@ -1228,11 +1399,9 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
           );
           decos.push(deco);
           atomic.push(deco);
-        } else if (name === 'Image') {
-          // Inline image mid-paragraph: drawn as its alt text for now.
-          hideTail();
         } else if (inLinkTail(state, node)) {
-          // Hidden or revealed with its link's whole tail (hideTail).
+          // Hidden or revealed with its link's whole tail (hideTail). A
+          // revealed image's tail is source (drawn ones returned above).
         } else if (
           !hidden &&
           n.from < n.to &&
@@ -1301,6 +1470,7 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
     replaced,
     lineDecos,
     openText,
+    imageEdges,
     addLineClass,
     (pos, style) => {
       const from = state.doc.lineAt(pos).from;
@@ -1333,6 +1503,7 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
     decorations: Decoration.set(decos, true),
     atomic: Decoration.set(atomic, true),
     blockMarks,
+    imageGaps,
   };
 }
 
@@ -1419,6 +1590,55 @@ const P = 'var(--mdr-prose)';
 
 /** A block spacing from the shared table in index.css (`--mdr-space-*`). */
 const S = (name: string) => `var(--mdr-space-${name})`;
+
+/**
+ * An image's margin on the page, 2em of the text it sits in: the typography
+ * plugin's `img` rule. `block` is the syntax node's name of the block the
+ * image opens or closes (a paragraph, a heading, an HTML block); the
+ * headings are set in rem (index.css), and an h4 or smaller in the body's
+ * size.
+ */
+function imageMargin(block: string): string {
+  const level = /Heading(\d)$/.exec(block)?.[1];
+  if (level === '1') return '3rem';
+  if (level === '2') return '2.5rem';
+  if (level === '3') return '2.25rem';
+  return `calc(2 * ${P})`;
+}
+
+/** An image at the top or bottom edge of a top-level block, on that block's
+ *  first or last line, whose margin the gap beside the block takes over. */
+interface ImageEdge {
+  line: number;
+  side: 'top' | 'bottom';
+  margin: string;
+}
+
+/**
+ * Whether the run an image draws as (the image, or a badge's link) opens or
+ * closes `block`'s text: nothing drawn before it on its first line or after
+ * it on its last. Null for a block that holds no such text.
+ */
+function blockImageEdge(
+  state: EditorState,
+  block: SyntaxNode,
+  run: Span,
+): { top: boolean; bottom: boolean } | null {
+  if (block.name === 'HTMLBlock') return { top: true, bottom: true };
+  if (!/^(Paragraph|ATXHeading\d|SetextHeading\d)$/.test(block.name)) return null;
+  let start = block.from;
+  // A heading's text starts past its hashes and the space after them.
+  const hashes = block.name.startsWith('ATX') ? block.getChild('HeaderMark') : null;
+  if (hashes && hashes.from === block.from) {
+    start = hashes.to;
+    while (/[ \t]/.test(state.sliceDoc(start, start + 1))) start++;
+  }
+  // A setext heading's underline is not its text.
+  const textEnd = block.name.startsWith('Setext') ? state.doc.lineAt(block.to).from - 1 : block.to;
+  let end = textEnd;
+  while (end > start && /\s/.test(state.sliceDoc(end - 1, end))) end--;
+  return { top: run.from === start, bottom: run.to === end };
+}
 
 /** The nested list's own margin, and the gap into or out of one. */
 const NEST_GAP = `calc(0.75 * ${P})`;
@@ -1520,6 +1740,8 @@ function blockMargins(k: LineKind): { top: string; bottom: string } | null {
       return { top: S('mermaid'), bottom: S('mermaid') };
     case 'hr':
       return { top: S('hr'), bottom: S('hr') };
+    case 'htmlimg':
+      return { top: imageMargin('HTMLBlock'), bottom: imageMargin('HTMLBlock') };
     case 'h':
       if (k.level === 1) return { top: '0px', bottom: S('h1-bottom') };
       if (k.level >= 2 && k.level <= 4) {
@@ -1600,13 +1822,23 @@ function blankGap(
   if (items) return items;
   const above = blockMargins(prev);
   const below = blockMargins(next);
-  if (!above || !below) return null;
+  // The margins of images at the blocks' edges, which the gap takes over:
+  // they collapse with the blocks' own on the page.
+  const images = imageMargins(prev, next);
+  if (!above || !below) return images.length ? `max(${[S('text'), ...images].join(', ')})` : null;
   const top = topMarginAfter(prev, next, below.top);
   // The flush class is added to the heading after this line is read.
   const flush = dropsNextMargin(prev) && ((next.t === 'h' && next.level >= 3) || next.t === 'hr');
   const extraAbove = edgeExtra(prev, prevClasses, 'bottom');
   const extraBelow = flush ? '0px' : edgeExtra(next, nextClasses, 'top');
-  return `max(0px, calc(max(${above.bottom}, ${top}) - ${extraAbove} - ${extraBelow}))`;
+  const gap = [above.bottom, top, ...images].join(', ');
+  return `max(0px, calc(max(${gap}) - ${extraAbove} - ${extraBelow}))`;
+}
+
+/** The margins of the images at the bottom of `prev` and the top of `next`
+ *  that the gap between them takes over. */
+function imageMargins(prev: LineKind, next: LineKind): string[] {
+  return [prev.imgBottom, next.imgTop].filter((m): m is string => !!m);
 }
 
 /**
@@ -1653,8 +1885,11 @@ function tightGap(
   return null;
 }
 
-/** What a line is, as far as the spacing between blocks is concerned. */
-type LineKind =
+/** What a line is, as far as the spacing between blocks is concerned, and
+ *  the margin of an image at its block's top or bottom edge that the gap
+ *  there takes over (ImageEdge). */
+type LineKind = BlockKind & { imgTop?: string; imgBottom?: string };
+type BlockKind =
   | { t: 'edge' }
   | { t: 'h'; level: number }
   | {
@@ -1684,6 +1919,8 @@ type LineKind =
         | 'marker'
         | 'frontmatter'
         | 'hr'
+        /** An HTML block that is only an image, drawn: the bare image. */
+        | 'htmlimg'
         | 'text';
     };
 
@@ -1692,12 +1929,6 @@ type LineKind =
  *  marker pattern so the two never disagree on what a marker is. */
 export const MARKER_ONLY_LINE = new RegExp(`^\\s*${createCommentMarkerRegex().source}\\s*$`);
 
-/**
- * A line the comment parser removes whole, line break and all: one marker
- * from the line's first column to its end (getStandaloneStripEnd). The
- * reading view never sees it, so it is transparent to its neighbours.
- */
-const MARKER_GONE_LINE = new RegExp(`^${createCommentMarkerRegex().source}$`);
 const MARKER_ANYWHERE = new RegExp(createCommentMarkerRegex().source, 'g');
 
 /**
@@ -1933,6 +2164,7 @@ function addContextClasses(
   lineDecos: ReadonlyMap<number, string[]>,
   /** The empty line the caret was put on to type a paragraph (openLine). */
   openText: number,
+  imageEdges: readonly ImageEdge[],
   addLineClass: (pos: number, cls: string) => void,
   addLineStyle: (pos: number, style: string) => void,
 ) {
@@ -1949,10 +2181,44 @@ function addContextClasses(
     const last = doc.lineAt(Math.max(r.from, Math.min(r.to - 1, doc.length))).number;
     for (let n = doc.lineAt(r.from).number; n <= last; n++) replacedByLine.set(n, r);
   }
+  // The image margins the gaps take over (ImageEdge), on the block's first
+  // visual line and its last: a line joined to the one before it, or a
+  // setext heading's underline, hands its edge to that line.
+  const imgTop = new Map<number, string>();
+  const imgBottom = new Map<number, string>();
+  const visualLast = (n: number) => {
+    while (
+      n > 1 &&
+      (joined.has(n) || (lineDecos.get(doc.line(n).from) ?? []).includes('cm-md-setext-under'))
+    )
+      n--;
+    return n;
+  };
+  for (const e of imageEdges) {
+    if (e.side === 'top') imgTop.set(e.line, e.margin);
+    else imgBottom.set(visualLast(e.line), e.margin);
+  }
+  for (const r of replaced) {
+    if (r.kind !== 'image') continue;
+    // A paragraph that is only an image (blockWidgets.ts): its margins.
+    const first = doc.lineAt(r.from).number;
+    const last = doc.lineAt(Math.max(r.from, r.to - 1)).number;
+    const flush = imageEdgeFlush(state, first, last, true, true);
+    if (flush.top) imgTop.set(first, imageMargin('Paragraph'));
+    if (flush.bottom) imgBottom.set(visualLast(last), imageMargin('Paragraph'));
+  }
   const kindOf = (n: number): LineKind => {
     if (n < 1 || n > doc.lines) return { t: 'edge' };
     const cached = kinds.get(n);
     if (cached) return cached;
+    const kind = baseKindOf(n);
+    const top = imgTop.get(n);
+    const bottom = imgBottom.get(n);
+    const out = top || bottom ? { ...kind, imgTop: top, imgBottom: bottom } : kind;
+    kinds.set(n, out);
+    return out;
+  };
+  const baseKindOf = (n: number): LineKind => {
     const line = doc.line(n);
     let kind: LineKind = { t: 'text' };
     const rep = replacedByLine.get(n);
@@ -1991,6 +2257,7 @@ function addContextClasses(
     else if (classes.includes('cm-md-source')) kind = { t: 'table' };
     else if (classes.includes('cm-md-frontmatter')) kind = { t: 'frontmatter' };
     else if (classes.includes('cm-md-hr-line')) kind = { t: 'hr' };
+    else if (classes.includes('cm-md-html-image')) kind = { t: 'htmlimg' };
     // A marker line as the reading view gets it: gone, or a blank line.
     else if (MARKER_GONE_LINE.test(line.text)) kind = { t: 'marker' };
     else if (markerBlankLine(line.text)) kind = { t: 'blank' };
@@ -2002,7 +2269,6 @@ function addContextClasses(
       };
     else if (n === openText) kind = { t: 'text' };
     else if (line.text.trim() === '') kind = { t: 'blank' };
-    kinds.set(n, kind);
     return kind;
   };
   // Nearest non-marker neighbour in either direction, with its line number.
@@ -2178,6 +2444,20 @@ function addContextClasses(
  * since CodeMirror's atomic ranges only redirect a caret that would land
  * strictly inside one.
  */
+/**
+ * Backspace past the spaces hidden after an image: they are not drawn, so
+ * the caret goes to the image's end (revealing it) instead of deleting them.
+ */
+function stepOverImageGap(view: EditorView): boolean {
+  const { main, ranges } = view.state.selection;
+  // One caret only: moving it would drop the others.
+  if (ranges.length > 1 || !main.empty) return false;
+  const gap = view.plugin(richPlugin)?.imageGaps.find((g) => g.to === main.from);
+  if (!gap) return false;
+  view.dispatch({ selection: { anchor: gap.from }, userEvent: 'select' });
+  return true;
+}
+
 function deleteMarker(view: EditorView, forward: boolean): boolean {
   const { main } = view.state.selection;
   if (!main.empty) return false;
@@ -2201,6 +2481,7 @@ function deleteMarker(view: EditorView, forward: boolean): boolean {
     });
     return true;
   }
+  if (!forward && stepOverImageGap(view)) return true;
   const atomic = plugin.atomic;
   let hit: { from: number; to: number } | null = null;
   atomic.between(main.from, main.from, (from, to) => {
@@ -2221,8 +2502,18 @@ function deleteMarker(view: EditorView, forward: boolean): boolean {
 // what removing a bullet should look like here.
 const markerKeymap = Prec.highest(
   keymap.of([
-    { key: 'Backspace', run: (view) => deleteMarker(view, false) },
+    {
+      key: 'Backspace',
+      run: (view) => deleteMarker(view, false),
+      shift: (view) => deleteMarker(view, false),
+    },
     { key: 'Delete', run: (view) => deleteMarker(view, true) },
+    // Deleting the word before the spaces hidden after an image would take
+    // the image with them: the caret goes to the image first, as Backspace.
+    { key: 'Mod-Backspace', mac: 'Alt-Backspace', run: stepOverImageGap },
+    // And deleting to the line's start, which from the row the image opens
+    // would take only those spaces.
+    { mac: 'Mod-Backspace', run: stepOverImageGap },
   ]),
 );
 
@@ -2276,12 +2567,14 @@ const richPlugin = ViewPlugin.fromClass(
     decorations: DecorationSet;
     atomic: DecorationSet;
     blockMarks: BlockMark[];
+    imageGaps: Span[];
     key: string;
     constructor(view: EditorView) {
       ({
         decorations: this.decorations,
         atomic: this.atomic,
         blockMarks: this.blockMarks,
+        imageGaps: this.imageGaps,
       } = buildRichDecorations(view));
       this.key = richKey(view.state);
     }
@@ -2304,6 +2597,7 @@ const richPlugin = ViewPlugin.fromClass(
           decorations: this.decorations,
           atomic: this.atomic,
           blockMarks: this.blockMarks,
+          imageGaps: this.imageGaps,
         } = buildRichDecorations(u.view));
         this.key = key;
       }
