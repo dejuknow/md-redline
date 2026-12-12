@@ -121,6 +121,38 @@ function firstLineInView(view: EditorView, scrollEl: HTMLElement): number {
 }
 
 /**
+ * The scroller's own scroll-behavior while restores hold it at 'auto'. Held
+ * per scroller with a count, so a second mount (React's dev-mode double
+ * mount) that starts while the first still holds it never mistakes 'auto'
+ * for the original; the last owner to let go puts the real value back.
+ */
+const autoScrollHolds = new WeakMap<HTMLElement, { original: string; owners: number }>();
+
+/** Sets `scrollEl` to instant scrolling until the returned release runs
+ *  (once; later calls do nothing). */
+function holdAutoScroll(scrollEl: HTMLElement): () => void {
+  let hold = autoScrollHolds.get(scrollEl);
+  if (!hold) {
+    hold = { original: scrollEl.style.scrollBehavior, owners: 0 };
+    autoScrollHolds.set(scrollEl, hold);
+  }
+  hold.owners += 1;
+  scrollEl.style.scrollBehavior = 'auto';
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const h = autoScrollHolds.get(scrollEl);
+    if (!h) return;
+    h.owners -= 1;
+    if (h.owners <= 0) {
+      scrollEl.style.scrollBehavior = h.original;
+      autoScrollHolds.delete(scrollEl);
+    }
+  };
+}
+
+/**
  * Puts the place the read-only raw view had back in this editor, before the
  * first paint. The offset is kept exactly when the walk measured the whole
  * document and the raw view had no diff rows; otherwise the place's line is
@@ -133,8 +165,7 @@ function restorePlace(
   place: RawPlace,
   current: () => EditorView | null,
 ): void {
-  const prev = scrollEl.style.scrollBehavior;
-  scrollEl.style.scrollBehavior = 'auto';
+  const release = holdAutoScroll(scrollEl);
   const exact = measureWalk(view, scrollEl) && place.exact;
   const doc = view.state.doc;
   const pos = doc.line(Math.min(Math.max(1, place.line), doc.lines)).from;
@@ -159,7 +190,7 @@ function restorePlace(
   let lastHeight = -1;
   let expected = scrollEl.scrollTop;
   const finish = () => {
-    scrollEl.style.scrollBehavior = prev;
+    release();
   };
   const step = () => {
     const v = current();
@@ -298,11 +329,13 @@ export const SourceEditor = forwardRef<LiveEditorHandle, SourceEditorProps>(func
             if (u.startState.facet(searchConfig) !== u.state.facet(searchConfig)) {
               const hit = s.matches[u.state.facet(searchConfig).activeIndex];
               if (hit) {
-                queueMicrotask(() =>
+                queueMicrotask(() => {
+                  // The view may have been destroyed (unmount) in between.
+                  if (viewRef.current !== u.view) return;
                   u.view.dispatch({
                     effects: EditorView.scrollIntoView(hit.from, { y: 'center' }),
-                  }),
-                );
+                  });
+                });
               }
             }
           }),
@@ -326,13 +359,12 @@ export const SourceEditor = forwardRef<LiveEditorHandle, SourceEditorProps>(func
     } else if (scrollEl) {
       // A cold mount (a tab switch, a reload): measure the lines, then leave
       // the offset where it was for the caller's scroll memory to restore.
-      const prevBehavior = scrollEl.style.scrollBehavior;
       const prevTop = scrollEl.scrollTop;
-      scrollEl.style.scrollBehavior = 'auto';
+      const release = holdAutoScroll(scrollEl);
       measureWalk(view, scrollEl);
       scrollEl.scrollTop = prevTop;
       measure(view);
-      scrollEl.style.scrollBehavior = prevBehavior;
+      release();
     }
     const flash = flashRef.current;
     return () => {
