@@ -1908,6 +1908,12 @@ body {
   line-height: calc(1.53125 * var(--mdr-prose));
   vertical-align: top;
 }
+/* Over several lines it is the rendered --pre block: 1.7143 at 0.875em. */
+.mdr-live-editor .cm-line.cm-md-quote-comment-pre { line-height: calc(1.5 * var(--mdr-prose)); }
+.mdr-live-editor .cm-md-quote.cm-md-quote-comment-pre .cm-md-html-comment-text {
+  line-height: calc(1.5 * var(--mdr-prose));
+  vertical-align: top;
+}
 /* The highlighter's grey italic (cm-tok-comment) is for code; give way to
    the comment's own look, whichever of the two spans is outside. */
 .mdr-live-editor :is(.cm-md-html-comment, .cm-md-html-comment-text) .cm-tok-comment,
@@ -1949,6 +1955,17 @@ body {
 .mdr-live-editor .cm-line.cm-md-quote-gap {
   line-height: var(--mdr-space-text);
   height: var(--mdr-space-text);
+}
+/* Beside a comment over several lines, whose margin is the wider one. */
+.mdr-live-editor .cm-line.cm-md-quote-gap.cm-md-quote-gap-pre {
+  line-height: max(var(--mdr-space-text), var(--mdr-space-comment-pre));
+  height: max(var(--mdr-space-text), var(--mdr-space-comment-pre));
+}
+/* A comment straight after a paragraph, or a paragraph straight after one:
+   the margin between them, with no `>` line to draw it. */
+.mdr-live-editor .cm-line.cm-md-quote-tight { padding-top: var(--mdr-space-text); }
+.mdr-live-editor .cm-line.cm-md-quote-tight-pre {
+  padding-top: max(var(--mdr-space-text), var(--mdr-space-comment-pre));
 }
 .mdr-live-editor .cm-md-quote::before {
   content: '';
@@ -2156,8 +2173,9 @@ body {
 }
 .mdr-live-editor .cm-md-block-mermaid.mermaid-block { margin: 0; }
 .mdr-live-editor .cm-md-block-mermaid svg { max-width: 100%; height: auto; }
-/* A line that is nothing but a hidden comment marker takes no room. */
-.mdr-live-editor .cm-line.cm-md-marker-line { line-height: 0; height: 0; padding: 0; overflow: hidden; }
+/* A line that is nothing but a hidden comment marker takes no room, nor does
+   a quote's `>` line whose margin another line of the same run draws. */
+.mdr-live-editor .cm-line:is(.cm-md-marker-line, .cm-md-quote-fold) { line-height: 0; height: 0; padding: 0; overflow: hidden; }
 /* Ordered-list numbers hang in the bullet gutter, right-aligned like the
    rendered counter. */
 /* Laid out as the rendered ::marker is: tabular figures (the UA's marker
