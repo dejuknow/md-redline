@@ -1712,7 +1712,7 @@ export default function App() {
     if (scrollEl && prose) applyRenderedAnchor(scrollEl, prose, anchor);
   }, [editMode]);
   // Done in the raw view: RawView is static, so the source editor's place
-  // is applied here. Without the diff drawn the offset is exact. With it,
+  // is applied here: its top line back at its offset. With the diff drawn,
   // RawView's own first-change scroll runs on mount (as turning the diff on
   // does), and this leaves it be.
   useLayoutEffect(() => {
@@ -1724,7 +1724,10 @@ export default function App() {
     if (viewMode !== 'raw' || !scrollEl || diffDrawnInRawRef.current) return;
     const behavior = scrollEl.style.scrollBehavior;
     scrollEl.style.scrollBehavior = 'auto';
-    scrollEl.scrollTop = place.scrollTop;
+    // By line: the editor's own offsets rest on estimated heights for lines
+    // it never drew (past its measuring walk, or after a jump), while every
+    // RawView row is real. The offset alone is the fallback.
+    if (!rawViewRef.current?.showPlace(place)) scrollEl.scrollTop = place.scrollTop;
     scrollEl.style.scrollBehavior = behavior;
   }, [editMode, viewMode]);
   // The editor mounts once per tab (keyed on its instanceId), so a new file
@@ -4383,10 +4386,13 @@ export default function App() {
   // mounted in the same commit that flips editMode, so a value captured here
   // would still be the previous view's null handle when the extraction effect
   // runs.
+  // The read-only raw view reads its own (RawView is mounted only in the raw
+  // view out of edit mode), so Done there leaves a source mounted.
   const headingSourceRef = useMemo<RefObject<HeadingSource | null>>(
     () => ({
       get current() {
-        return editModeRef.current ? liveEditorRef.current : viewerRef.current;
+        if (editModeRef.current) return liveEditorRef.current;
+        return rawViewRef.current ?? viewerRef.current;
       },
     }),
     [],
@@ -4402,9 +4408,9 @@ export default function App() {
     containerRef,
     headingSourceRef,
     html,
-    // Each editor is its own source, so a switch between them with edit
-    // mode unchanged re-reads the headings from the one now mounted.
-    editMode ? (rawEditing ? 'source' : 'editor') : 'viewer',
+    // Each editor and each reading view is its own source, so a switch
+    // between them re-reads the headings from the one now mounted.
+    editMode ? (rawEditing ? 'source' : 'editor') : viewMode === 'raw' ? 'raw' : 'viewer',
   );
 
   // Each document keeps its own place in the scroll container, which is shared

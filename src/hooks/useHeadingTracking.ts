@@ -55,16 +55,9 @@ export function useHeadingTracking(
     runSpyRef.current();
   }, []);
 
-  // Extract headings from whichever source is currently mounted. A swap to
-  // no source at all (Done in the raw view, where RawView reads none) keeps
-  // the list the last source gave for the same content; new content with
-  // nothing to read it clears it.
-  const extractedHtmlRef = useRef(html);
+  // Extract headings from whichever source is currently mounted.
   useEffect(() => {
-    const source = sourceRef.current;
-    if (!source && extractedHtmlRef.current === html) return;
-    extractedHtmlRef.current = html;
-    const headings = source?.getHeadings() ?? [];
+    const headings = sourceRef.current?.getHeadings() ?? [];
     setTocHeadings((prev) => (sameHeadings(prev, headings) ? prev : headings));
   }, [html, sourceRef, sourceKey]);
 

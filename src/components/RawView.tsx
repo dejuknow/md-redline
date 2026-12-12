@@ -13,7 +13,7 @@ import { unified } from 'unified';
 import remarkParse from 'remark-parse';
 import remarkFrontmatter from 'remark-frontmatter';
 import remarkGfm from 'remark-gfm';
-import { highlightSearchMatches } from './MarkdownViewer';
+import { highlightSearchMatches, type TocHeading } from './MarkdownViewer';
 import {
   createFrontmatterRegex,
   getCommentMarkerRanges,
@@ -79,6 +79,19 @@ export interface RawViewHandle {
    * caller adds `scrollTop` and `exact`.
    */
   topPlace: () => Omit<RawPlace, 'scrollTop' | 'exact'> | null;
+  /**
+   * Scrolls so source line `line` (1-based) sits `offset` px below the
+   * scroller's top. False when that line has no row (the diff's "No changes"
+   * panel), so the caller can fall back to a scroll offset.
+   */
+  showPlace: (place: Pick<RawPlace, 'line' | 'offset'>) => boolean;
+  /** The outline's headings, read from the source (a heading source, as the
+   *  editors and the rendered viewer are). */
+  getHeadings: () => TocHeading[];
+  /** The heading the outline marks as current, by the rule the editors use
+   *  (activeHeadingAt): the last heading row at or above the scroller's top,
+   *  unless the first one below it sits within 60% of the viewport. */
+  activeHeadingId: (scrollEl: HTMLElement) => string | null;
 }
 
 interface Props {
@@ -786,6 +799,47 @@ export const RawView = forwardRef<RawViewHandle, Props>(function RawView(
     return null;
   }, [scrollRef]);
 
+  const showPlace = useCallback(
+    ({ line, offset }: Pick<RawPlace, 'line' | 'offset'>): boolean => {
+      const scroller = scrollRef.current;
+      const row = tableRef.current?.querySelector<HTMLElement>(
+        `.raw-line[data-source-line="${line - 1}"]`,
+      );
+      if (!scroller || !row) return false;
+      scroller.scrollTop +=
+        row.getBoundingClientRect().top - scroller.getBoundingClientRect().top - offset;
+      return true;
+    },
+    [scrollRef],
+  );
+
+  const getHeadings = useCallback(
+    (): TocHeading[] => rawHeadings.map(({ id, text, level }) => ({ id, text, level })),
+    [rawHeadings],
+  );
+
+  const activeHeadingId = useCallback((scrollEl: HTMLElement): string | null => {
+    const table = tableRef.current;
+    if (!table) return null;
+    const containerTop = scrollEl.getBoundingClientRect().top;
+    const threshold = scrollEl.clientHeight * 0.6;
+    let lastAbove: string | null = null;
+    let firstBelow: string | null = null;
+    let firstBelowTop = Infinity;
+    for (const row of table.querySelectorAll<HTMLElement>('.raw-line[data-heading-id]')) {
+      const top = row.getBoundingClientRect().top - containerTop;
+      const id = row.dataset.headingId!;
+      if (top <= 0) lastAbove = id;
+      else if (top < firstBelowTop) {
+        firstBelowTop = top;
+        firstBelow = id;
+      }
+    }
+    return firstBelow !== null && firstBelowTop < threshold
+      ? firstBelow
+      : (lastAbove ?? firstBelow);
+  }, []);
+
   useImperativeHandle(
     ref,
     () => ({
@@ -795,8 +849,21 @@ export const RawView = forwardRef<RawViewHandle, Props>(function RawView(
       diffNext: handleDiffNext,
       diffGoTo: handleDiffGoTo,
       topPlace,
+      showPlace,
+      getHeadings,
+      activeHeadingId,
     }),
-    [scrollToComment, scrollToHeading, handleDiffPrev, handleDiffNext, handleDiffGoTo, topPlace],
+    [
+      scrollToComment,
+      scrollToHeading,
+      handleDiffPrev,
+      handleDiffNext,
+      handleDiffGoTo,
+      topPlace,
+      showPlace,
+      getHeadings,
+      activeHeadingId,
+    ],
   );
 
   const hasChanges = diffLines ? diffLines.some((l) => l.type !== 'same') : true;
