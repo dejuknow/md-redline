@@ -24,6 +24,16 @@ describe('findMatches', () => {
       expect(findMatches(DOC, q, markerRanges(DOC))).toHaveLength(rendered);
     }
   });
+  it('counts a match inside a marker in a code block, which both views show', () => {
+    const marker =
+      '<!-- @comment{"id":"c","anchor":"x","text":"login","author":"A","timestamp":"2026-01-01T00:00:00.000Z"} -->';
+    const doc = '```md\n' + marker + 'x\n```\n\nlogin ' + marker + 'x';
+    const div = document.createElement('div');
+    div.innerHTML = renderMarkdown(parseComments(doc).cleanMarkdown);
+    const rendered = highlightSearchMatches(div, 'login', -1);
+    expect(rendered).toBe(2);
+    expect(findMatches(doc, 'login', markerRanges(doc))).toHaveLength(rendered);
+  });
   it('reports the real offset past a casefold-expanding character', () => {
     const text = 'İstanbul market';
     const m = findMatches(text, 'market', []);

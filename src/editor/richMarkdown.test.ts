@@ -1307,3 +1307,161 @@ describe('a line opened in a quote', () => {
     expect(gaps('> a\n>\n> \n>\n> b', 3, true)).toBe(2);
   });
 });
+
+describe('links drawn as the reading view draws them', () => {
+  /** The text the reading view draws for `doc`'s first block. */
+  const reading = (doc: string) => {
+    const html = renderMarkdown(parseComments(doc).cleanMarkdown);
+    const dom = new DOMParser().parseFromString(html, 'text/html');
+    return dom.body.firstElementChild?.textContent ?? '';
+  };
+  /** The text the editor draws on `doc`'s first line, unfocused. */
+  const editing = (doc: string) => {
+    const v = make(doc);
+    const text = v.contentDOM.querySelector('.cm-line')?.textContent ?? '';
+    v.destroy();
+    return text;
+  };
+  const linked = (doc: string) => {
+    const v = make(doc);
+    const links = [...v.contentDOM.querySelectorAll('.cm-md-link')].map((el) => el.textContent);
+    v.destroy();
+    return links;
+  };
+
+  it("hides a titled link's whole tail, the space before the title included", () => {
+    for (const doc of [
+      'Ask [#1](/notes/file.md:68 "1. The first question"). Next.',
+      "Ask [#1](/notes/file.md:68 '1. The first question'). Next.",
+      'Ask [#1](/notes/file.md:68 (1. The first question)). Next.',
+      'Ask [#1](</notes/a file.md>   "Spaced title"). Next.',
+    ]) {
+      expect(editing(doc), doc).toBe('Ask #1. Next.');
+      expect(editing(doc), doc).toBe(reading(doc));
+    }
+  });
+  it('reveals the whole tail while the caret is in the link', () => {
+    const doc = 'Ask [#1](/notes/file.md:68 "1. The first question"). Next.';
+    const v = make(doc);
+    v.dispatch({ effects: setFocus.of(true), selection: { anchor: doc.indexOf('#1') + 1 } });
+    expect(v.contentDOM.textContent).toBe(doc);
+    v.dispatch({ selection: { anchor: doc.indexOf('Next') + 2 } });
+    expect(v.contentDOM.textContent).toBe('Ask #1. Next.');
+    v.destroy();
+  });
+  it("hides a full or collapsed reference's label, as the reading view does", () => {
+    const doc = 'See [the guide][ref] and [Guide][] now.\n\n[ref]: https://r.test "T"\n[guide]: /g';
+    expect(editing(doc)).toBe('See the guide and Guide now.');
+    expect(editing(doc)).toBe(reading(doc));
+    expect(linked(doc)).toEqual(['the guide', 'Guide']);
+  });
+  it('draws a reference with no definition as the literal text it is', () => {
+    for (const doc of [
+      'products people trust. [Bridge]',
+      'An [undefined][label] here.',
+      'A [collapsed][] one.',
+      'An image ![alt] too.',
+      'Mid [x] and [ ] boxes.',
+    ]) {
+      expect(editing(doc), doc).toBe(reading(doc));
+      expect(linked(doc), doc).toEqual([]);
+    }
+  });
+  it('matches labels as CommonMark does: case-insensitive, whitespace collapsed', () => {
+    const doc = 'A [foo   BAR] and [Straße][] link.\n\n[Foo bar]: /fb\n[STRASSE]: /s';
+    expect(editing(doc)).toBe('A foo   BAR and Straße link.');
+    expect(linked(doc)).toEqual(['foo   BAR', 'Straße']);
+  });
+  it('reads definitions anywhere in the document, but not in code', () => {
+    const doc = [
+      'Links [quoted] [listed] [coded] [fenced].',
+      '',
+      '    [coded]: /c',
+      '',
+      '> [quoted]: /q',
+      '',
+      '- [listed]: /l',
+      '',
+      '```',
+      '[fenced]: /f',
+      '```',
+    ].join('\n');
+    expect(editing(doc)).toBe(reading(doc));
+    expect(linked(doc)).toEqual(['quoted', 'listed']);
+  });
+  it('keeps a footnote reference with a definition as it was, and one without literal', () => {
+    const doc = 'Claim [^1] and [^2].\n\n[^1]: The note.';
+    expect(editing(doc)).toBe('Claim ^1 and [^2].');
+    expect(linked(doc)).toEqual(['^1', '^1']);
+  });
+  it('reads a definition whose label runs over quoted lines', () => {
+    const doc = 'See [long label].\n\n> [long\n> label]: /guide';
+    expect(editing(doc)).toBe(reading(doc));
+    expect(linked(doc)).toEqual(['long label']);
+  });
+  it('reads no definition in frontmatter', () => {
+    const doc = '---\n[guide]: /wrong\n\n---\n\nSee [guide].';
+    expect(linked(doc)).toEqual([]);
+    expect(renderMarkdown(doc)).toContain('[guide]');
+  });
+  it('reads a caret label with whitespace as an ordinary reference, as GFM does', () => {
+    const doc = 'A [use][^two words] link.\n\n[^two words]: /guide';
+    expect(editing(doc)).toBe(reading(doc));
+    expect(linked(doc)).toEqual(['use']);
+  });
+  it('takes no footnote definition from a collapsed reference', () => {
+    const doc = 'A [^lost] call.\n\n[^lost][]: note';
+    expect(editing(doc)).toBe(reading(doc));
+    expect(linked(doc)).toEqual([]);
+  });
+  it('draws a definition whose title runs over a line break', () => {
+    const v = make('A [ref] here.\n\n[ref]: /u "first\nsecond"');
+    expect(v.contentDOM.textContent).toContain('A ref here.');
+    v.destroy();
+  });
+  it('leaves task boxes alone', () => {
+    const v = make('- [ ] open\n- [x] done');
+    expect(v.contentDOM.querySelectorAll('.cm-md-checkbox-wrap').length).toBe(2);
+    expect(v.contentDOM.textContent).not.toContain('[');
+    v.destroy();
+  });
+  it('a reference with no definition is not a span: the caret rules skip it', () => {
+    const doc = '[Bridge] starts the line';
+    const state = EditorState.create({ doc, extensions: [markdown({ base: markdownLanguage })] });
+    expect(caretOffSpans(state, state.doc.line(1))).toBe(0);
+    expect(visibleTextStart(state, state.doc.line(1))).toBe(0);
+    const v = make(doc);
+    v.dispatch({ effects: setFocus.of(true), selection: { anchor: 3 } });
+    expect(revealedSpans(v.state).size).toBe(0);
+    v.destroy();
+  });
+  it('draws an image inside a link as its alt text, linked', () => {
+    const doc = 'Badge [![npm version](https://img.test/v/pkg)](https://pkg.test/p) here.';
+    expect(editing(doc)).toBe('Badge npm version here.');
+    expect(linked(doc)).toEqual(['npm version']);
+    const v = make(doc);
+    v.dispatch({ effects: setFocus.of(true), selection: { anchor: doc.indexOf('npm') + 1 } });
+    expect(v.contentDOM.textContent).toBe(doc);
+    v.destroy();
+  });
+  it('draws a link whose tail runs over a line break without failing', () => {
+    for (const doc of [
+      'See [a](/url\n"title") end.',
+      'See [a](\n/url) end.',
+      'See [t][long\nlabel] end.\n\n[long label]: /u',
+    ]) {
+      const v = make(doc);
+      // Line by line (the soft-break field that joins them is not here).
+      const lines = [...v.contentDOM.querySelectorAll('.cm-line')].map((l) => l.textContent);
+      expect(lines[0], doc).toMatch(/^See \w$/);
+      expect(lines[1], doc).toBe(' end.');
+      v.dispatch({ effects: setFocus.of(true), selection: { anchor: doc.indexOf('end') } });
+      v.destroy();
+    }
+  });
+  it("hides an inline image's URL and title", () => {
+    expect(editing('An ![alt text](https://img.test/a.png "Title") inline.')).toBe(
+      'An alt text inline.',
+    );
+  });
+});

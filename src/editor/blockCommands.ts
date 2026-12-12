@@ -5,6 +5,7 @@ import type { SyntaxNode } from '@lezer/common';
 import { TABLE_COMMANDS, runTableCommand, tableAt, type TableCommand } from './tableCommands';
 import { flushTableGrids } from './tableCells';
 import { createCommentMarkerRegex } from '../lib/comment-parser';
+import { isUndefinedReference } from './linkRefs';
 
 /** A line that is only a comment marker: block commands leave it alone, or
  *  the marker would gain a heading's hashes or a bullet in front of it. */
@@ -178,6 +179,13 @@ function enclosing(state: EditorState, names: string | Set<string>): SyntaxNode 
   return null;
 }
 
+/** The link around the selection. A reference with no definition is not
+ *  one: the reading view draws it as plain text. */
+function enclosingLink(state: EditorState): SyntaxNode | null {
+  const link = enclosing(state, 'Link');
+  return link && !isUndefinedReference(state, link) ? link : null;
+}
+
 /**
  * Fence the selected lines as a code block, or, inside a fenced block, drop
  * its fences. The lines' text is kept as it is: code is verbatim.
@@ -250,7 +258,7 @@ export function formatStateAt(state: EditorState): FormatState {
     italic: enclosing(state, 'Emphasis') !== null,
     strike: enclosing(state, 'Strikethrough') !== null,
     code: enclosing(state, 'InlineCode') !== null,
-    link: enclosing(state, 'Link') !== null,
+    link: enclosingLink(state) !== null,
     table: tableAt(state) !== null,
   };
 }
@@ -332,7 +340,7 @@ export const toggleInline =
  */
 export const insertLink: Command = (view) => {
   const { state } = view;
-  const link = enclosing(state, 'Link');
+  const link = enclosingLink(state);
   if (link) {
     const url = link.getChild('URL');
     if (url) {

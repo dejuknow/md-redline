@@ -4393,7 +4393,24 @@ URLs, autolink brackets, escapes) is revealed per span, as in Obsidian: a
 span shows its marks only while a selection touches it (the caret inside it
 or on either edge, so Backspace after a closing `**` sees what it deletes,
 or a non-empty selection overlapping it), and a caret in bold inside a link
-reveals both. The rest of the line stays drawn, so a click in plain text
+reveals both. A link's or image's tail (`](url "title")`, `][label]`, `][]`)
+hides and reveals as one range (`linkTail` in `linkRefs.ts`), so the spaces
+between a URL and its title go with it; an image draws as its alt text, a
+badge inside a link as that text, linked. A reference (`[x]`, `[x][]`,
+`[text][label]`, `![alt]`) is a link only when the document defines its label
+(`isUndefinedReference`: CommonMark matching, case folded and whitespace
+collapsed, against the tree's `LinkReference` nodes, cached per tree);
+otherwise it is literal text, brackets and all, as the reading view draws it,
+and nothing in edit mode treats it as a link (no link style, no reveal, not a
+span for the caret rules, its brackets kept in outline text, and the link
+command wraps it rather than editing it). Definitions are read from the
+block structure only (none in frontmatter; a label over quoted lines without
+its `>` marks), once per state. A footnote call (`[^1]`) counts as defined
+when a `[^1]:` definition opens a line; one without stays literal, and a
+caret label holding whitespace is an ordinary reference, as in GFM. Known
+gap: lezer drops an outer link around an undefined reference
+(`[a [x] b](/u)`), which the reading view draws as a link, so edit mode shows
+that source as text. The rest of the line stays drawn, so a click in plain text
 moves nothing (`INLINE_SPANS`, `inlineMarkSpan` and `touchedSpans` in
 richMarkdown.ts). The marks are hidden, not atomic: a caret arrowing onto a
 span's edge reveals it and then walks through its marks a character at a
@@ -4487,9 +4504,14 @@ start, after its heading, list, quote or table syntax, where the parser
 writes markers, on its own line before a code fence, and after leading
 frontmatter, never inside frontmatter or a code block, where the parser
 would not read it; a line opening with `<!--` would otherwise parse as an
-HTML comment). Only markers the parser reads count (the same fence scanner,
-so the editor and the file agree): one inside a code block is an example
-and is never put back, moved, dropped or rewritten by `anchorSync`. A paste
+HTML comment). Only markers the parser reads count: `markerRanges` is the
+parser's own `getCommentMarkerRanges`, so the editor and the file agree. One
+inside a fenced code block (or an incomplete one in a code span) is an
+example: it shows as the text it is, as in the reading view, is typed in and
+deleted like the code around it, counts for find, and is never put back,
+moved, dropped or rewritten by `anchorSync`. A table row or cell, which
+cannot see the code around it, matches markers by pattern
+(`markerPatternRanges`) so a pipe inside one never splits a cell. A paste
 into a table cell is labelled `input.paste` too, so the same rules apply.
 The comment then
 loses its words as it does when only they are deleted: recovery re-anchors it
@@ -4952,9 +4974,13 @@ Architecture, all under `src/editor/`:
 - `diffOverlay.ts`: the diff overlay's line marks and removed-line widgets,
   plus the chunk positions the toolbar's prev/next step through.
 - `search.ts`: case-insensitive match highlighting for find-in-document,
-  skipping hits that start inside a hidden marker.
-- `headings.ts`: extracts headings from the syntax tree with the same ids the
-  rendered view produces, plus the active-heading rule the outline uses.
+  skipping hits that overlap a hidden marker (one in a code block is text).
+- `headings.ts`: extracts headings from the syntax tree with the same text
+  and ids the rendered view produces (no link tail, no image, an undefined
+  reference's brackets kept), plus the active-heading rule the outline uses.
+- `linkRefs.ts`: which references the document defines (CommonMark label
+  matching, footnote definitions) and a link's tail range, shared by the
+  decorations, the reveal, the outline and the link command.
 - `sync.ts`: the minimal-replace helper external changes apply through,
   outside undo history.
 - `focus.ts`: mirrors DOM focus into editor state, since a state field can't

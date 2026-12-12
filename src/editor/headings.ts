@@ -1,6 +1,8 @@
 import type { EditorState } from '@codemirror/state';
 import { syntaxTree } from '@codemirror/language';
 import type { EditorView } from '@codemirror/view';
+import type { SyntaxNode } from '@lezer/common';
+import { isUndefinedReference, linkTail } from './linkRefs';
 import { uniqueSlugs } from '../lib/heading-slugs';
 import type { TocHeading } from '../components/MarkdownViewer';
 
@@ -19,24 +21,38 @@ const MARKS = new Set([
   'CodeMark',
   'StrikethroughMark',
   'LinkMark',
-  'URL',
 ]);
 
-function headingText(
-  state: EditorState,
-  node: { from: number; to: number; node: import('@lezer/common').SyntaxNode },
-): string {
+/** The ranges of `node`'s source that the rendered heading's text leaves
+ *  out: marks, a link's whole tail (`](url "title")`, `][label]`) and an
+ *  image, which has no text there. A reference with no definition is text,
+ *  brackets and all, as the reading view draws it. */
+function syntaxRanges(state: EditorState, node: SyntaxNode, out: Array<[number, number]>): void {
+  const literal = isUndefinedReference(state, node);
+  if (node.name === 'Image' && !literal) {
+    out.push([node.from, node.to]);
+    return;
+  }
+  const tail = literal ? null : node.name === 'Link' && linkTail(node);
+  if (tail) out.push([tail.from, tail.to]);
+  for (let c = node.firstChild; c; c = c.nextSibling) {
+    if (tail && c.from >= tail.from) break;
+    if (MARKS.has(c.name)) {
+      if (!(literal && c.name === 'LinkMark')) out.push([c.from, c.to]);
+    } else syntaxRanges(state, c, out);
+  }
+}
+
+function headingText(state: EditorState, node: SyntaxNode): string {
+  const skip: Array<[number, number]> = [];
+  syntaxRanges(state, node, skip);
+  skip.sort((a, b) => a[0] - b[0]);
   let out = '';
   let cursor = node.from;
-  node.node.cursor().iterate((n) => {
-    if (n.from === node.from && n.to === node.to) return true;
-    if (MARKS.has(n.name)) {
-      out += state.sliceDoc(cursor, n.from);
-      cursor = n.to;
-      return false;
-    }
-    return true;
-  });
+  for (const [from, to] of skip) {
+    if (from > cursor) out += state.sliceDoc(cursor, from);
+    cursor = Math.max(cursor, to);
+  }
   out += state.sliceDoc(cursor, node.to);
   // A setext heading's underline is the second line; drop it.
   return out.split('\n')[0].trim();
@@ -49,7 +65,7 @@ export function extractHeadings(state: EditorState): EditorHeading[] {
     enter: (n) => {
       const m = HEADING.exec(n.name);
       if (!m) return true;
-      found.push({ text: headingText(state, n), level: Number(m[1]), pos: n.from });
+      found.push({ text: headingText(state, n.node), level: Number(m[1]), pos: n.from });
       return false;
     },
   });
