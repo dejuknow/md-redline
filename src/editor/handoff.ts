@@ -1,0 +1,88 @@
+import { EditorSelection, EditorState, type Extension } from '@codemirror/state';
+import { historyField } from '@codemirror/commands';
+import type { EditorView } from '@codemirror/view';
+
+/**
+ * What one editor hands the other when the view switches while editing (the
+ * rich editor in the rendered view, the source editor in the raw view): the
+ * text, the caret, where the caret's line sat on screen and the undo history.
+ * Positions are raw offsets in the buffer, which is the same text in both.
+ */
+export interface EditorHandoff {
+  doc: string;
+  caret: number;
+  /** The caret line's top minus the scroller's top; null when the caret
+   *  was outside the viewport. */
+  caretTop: number | null;
+  /** Start of the first line at or below the scroller's top. */
+  topPos: number;
+  /** The history field as `EditorState.toJSON` writes it. */
+  history: unknown;
+}
+
+/** Takes the handoff from a view. Settling (an open line, a table) is the
+ *  editor's job and comes first. */
+export function captureHandoff(view: EditorView, scrollEl: HTMLElement): EditorHandoff {
+  const { state } = view;
+  const caret = state.selection.main.head;
+  const rect = scrollEl.getBoundingClientRect();
+  const line = view.lineBlockAt(caret);
+  // The caret's own row decides whether it is on screen: a long wrapped
+  // line can start above the viewport with the caret inside it.
+  const coords = view.coordsAtPos(caret);
+  const caretY = coords ? coords.top : view.documentTop + line.top;
+  const caretBottom = coords ? coords.bottom : view.documentTop + line.bottom;
+  const onScreen = caretBottom > rect.top && caretY < rect.bottom;
+  const first = view.lineBlockAtHeight(rect.top - view.documentTop);
+  const topPos =
+    view.documentTop + first.top < rect.top - 0.5 && first.to < state.doc.length
+      ? first.to + 1
+      : first.from;
+  return {
+    doc: state.doc.toString(),
+    caret,
+    caretTop: onScreen ? view.documentTop + line.top - rect.top : null,
+    topPos,
+    history: state.toJSON({ history: historyField }).history,
+  };
+}
+
+const normalize = (text: string) => text.replace(/\r\n?/g, '\n');
+
+/**
+ * The arriving editor's state from a handoff: `doc` with the handed caret and
+ * undo history. Null when `doc` is not the handed text (line endings aside:
+ * the buffer splits on either). History the receiving editor cannot load
+ * gives a fresh state with the same text and caret instead. Effects a history
+ * event carried (the rich editor's open-line records) do not survive JSON;
+ * the changes do.
+ */
+export function stateFromHandoff(
+  h: EditorHandoff,
+  doc: string,
+  extensions: Extension[],
+): EditorState | null {
+  if (normalize(h.doc) !== normalize(doc)) return null;
+  try {
+    return EditorState.fromJSON(
+      {
+        doc,
+        selection: { ranges: [{ anchor: h.caret, head: h.caret }], main: 0 },
+        history: h.history,
+      },
+      { extensions },
+      { history: historyField },
+    );
+  } catch {
+    const fresh = EditorState.create({ doc, extensions });
+    return fresh.update({
+      selection: EditorSelection.cursor(Math.max(0, Math.min(h.caret, fresh.doc.length))),
+    }).state;
+  }
+}
+
+/** Where the arriving editor puts the page: the caret's line at its height
+ *  when it was on screen, else the top line at the top. */
+export function handoffTarget(h: EditorHandoff): { pos: number; y: number } {
+  return h.caretTop !== null ? { pos: h.caret, y: h.caretTop } : { pos: h.topPos, y: 0 };
+}

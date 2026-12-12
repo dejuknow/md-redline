@@ -626,3 +626,120 @@ test("Cmd+Shift+E and the palette's Edit document work in the raw view", async (
   await expect(sourceEditor(page)).toHaveCount(0);
   await expect(rawRows(page).first()).toBeVisible();
 });
+
+const richText = (page: Page) => page.locator('.mdr-live-editor .cm-content');
+const richLine = (page: Page, text: string) =>
+  richText(page).locator('.cm-line', { hasText: text }).first();
+const fileText = () => readFileSync(FIXTURE, 'utf-8');
+
+async function openRenderedEditing(page: Page) {
+  await page.goto(`/?file=${FIXTURE}`);
+  await page.locator('.prose').waitFor({ timeout: 10_000 });
+  await page.evaluate(() => document.fonts.ready);
+  await toggle(page).click();
+  await expect(richText(page)).toBeVisible();
+  await expect(toggle(page)).toHaveText('Done');
+}
+
+/** The text of the editor line holding the DOM caret. */
+const caretLineText = (page: Page) =>
+  page.evaluate(() => {
+    const node = window.getSelection()?.focusNode;
+    const el = node instanceof Element ? node : node?.parentElement;
+    return el?.closest('.cm-line')?.textContent ?? null;
+  });
+
+/**
+ * Switches the view through the View menu with synthetic clicks, which
+ * focus nothing: the editor still holds the keyboard (and whatever it has
+ * open) when the switch runs, as it does for a keyboard-driven switch.
+ */
+async function switchViewKeepingFocus(page: Page, view: 'raw' | 'rendered') {
+  await page
+    .locator('[data-doc-strip]')
+    .getByRole('button', { name: 'View options' })
+    .dispatchEvent('click');
+  const menu = page.getByRole('menu', { name: 'View options' });
+  await expect(menu).toBeVisible();
+  await menu
+    .getByRole('menuitemradio', { name: view === 'raw' ? /raw markdown/i : /rendered view/i })
+    .dispatchEvent('click');
+}
+
+test('switching views while editing keeps the caret and undo', async ({ page }) => {
+  await openRenderedEditing(page);
+  await richLine(page, 'Bed two holds beans').click();
+  await page.keyboard.press('End');
+  await page.keyboard.type('Q');
+  await expect.poll(fileText).toBe(BASELINE.replace('climb the fence', 'climb the fenceQ'));
+
+  await switchView(page, 'raw');
+  await expect(sourceText(page)).toBeFocused();
+  await expect(toggle(page)).toHaveText('Done');
+  await page.keyboard.type('R');
+  await expect.poll(fileText).toBe(BASELINE.replace('climb the fence', 'climb the fenceQR'));
+  // The caret's line is on screen.
+  const line = await editorLine(page, 'fenceQR').boundingBox();
+  const view = await scroller(page).boundingBox();
+  expect(line && view).toBeTruthy();
+  expect(line!.y).toBeGreaterThanOrEqual(view!.y);
+  expect(line!.y + line!.height).toBeLessThanOrEqual(view!.y + view!.height);
+
+  // R was typed here, Q in the rendered editor: undo walks back both.
+  await page.keyboard.press(withMod('z'));
+  await expect(sourceText(page)).not.toContainText('fenceQR');
+  await page.keyboard.press(withMod('z'));
+  await expect(sourceText(page)).not.toContainText('fenceQ');
+  await expect.poll(fileText).toBe(BASELINE);
+
+  await switchView(page, 'rendered');
+  await expect(richText(page)).toBeFocused();
+  await expect(toggle(page)).toHaveText('Done');
+  expect(await caretLineText(page)).toContain('Bed two holds beans');
+  await page.keyboard.type('Z');
+  await expect.poll(fileText).toBe(BASELINE.replace('climb the fence', 'climb the fenceZ'));
+});
+
+test('a view switch while editing leaves no table row or open line behind', async ({ page }) => {
+  await openRenderedEditing(page);
+  // Enter at a heading's end opens an empty line below it.
+  await richLine(page, 'Watering').click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Enter');
+  await expect.poll(fileText).not.toBe(BASELINE);
+  await expect(richText(page)).toBeFocused();
+
+  await switchViewKeepingFocus(page, 'raw');
+  await expect(sourceText(page)).toBeVisible();
+  await expect.poll(fileText).toBe(BASELINE);
+  const around = await sourceText(page).evaluate((el) => {
+    const lines = [...el.querySelectorAll('.cm-line')].map((l) => l.textContent);
+    const at = lines.indexOf('## Watering');
+    return lines.slice(at, at + 3);
+  });
+  expect(around).toEqual([
+    '## Watering',
+    '',
+    '> Water deeply and less often, so roots grow down rather than wrap around the surface.',
+  ]);
+
+  // A row Tab added to a table and never typed in.
+  await switchView(page, 'rendered');
+  await expect(richText(page)).toBeFocused();
+  const table = page.locator('[data-live-editor] .cm-md-block-table').first();
+  await table.locator('td', { hasText: 'None' }).click();
+  await expect(table.locator('[data-cell-editing]')).toBeFocused();
+  await page.keyboard.press('Tab');
+  const lineCount = BASELINE.split('\n').length;
+  await expect.poll(() => fileText().split('\n').length).toBe(lineCount + 1);
+
+  await switchViewKeepingFocus(page, 'raw');
+  await expect(sourceText(page)).toBeVisible();
+  await expect.poll(() => fileText().split('\n').length).toBe(lineCount);
+  expect(fileText()).not.toMatch(/^\|[\s|]*\|$/m);
+  const rows = await sourceText(page).evaluate(
+    (el) =>
+      [...el.querySelectorAll('.cm-line')].filter((l) => l.textContent?.startsWith('|')).length,
+  );
+  expect(rows).toBe(5);
+});

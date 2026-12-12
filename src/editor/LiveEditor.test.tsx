@@ -2,7 +2,7 @@
 import React from 'react';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, act, cleanup } from '@testing-library/react';
-import { EditorView } from '@codemirror/view';
+import { EditorView, runScopeHandlers } from '@codemirror/view';
 import { undo } from '@codemirror/commands';
 import { LiveEditor, type LiveEditorHandle } from './LiveEditor';
 import { searchField } from './search';
@@ -406,5 +406,32 @@ describe('LiveEditor', () => {
       expect(view.state.doc.toString()).toBe(tableDoc);
       expect(onChange).not.toHaveBeenCalled();
     });
+  });
+
+  it('handoff settles an open line before capturing', () => {
+    const onChange = vi.fn();
+    const ref = React.createRef<LiveEditorHandle>();
+    const doc = 'One.\n\nTwo.\n';
+    const { container } = render(
+      <LiveEditor ref={ref} rawMarkdown={doc} onChange={onChange} activeCommentId={null} />,
+    );
+    const view = viewOf(container);
+    act(() => view.dispatch({ selection: { anchor: 4 } }));
+    act(() => {
+      runScopeHandlers(view, new KeyboardEvent('keydown', { key: 'Enter' }), 'editor');
+    });
+    // Enter at the paragraph's end opened an empty line to type into.
+    expect(view.state.doc.toString()).not.toBe(doc);
+    const scrollEl = document.createElement('div');
+    document.body.appendChild(scrollEl);
+    const h = ref.current!.handoff(scrollEl)!;
+    scrollEl.remove();
+    expect(h.doc).toBe(doc);
+    expect(onChange).toHaveBeenLastCalledWith(doc);
+    expect(h.caret).toBe(4);
+    // The unmount cleanup that follows a view switch finds nothing to change.
+    onChange.mockClear();
+    cleanup();
+    expect(onChange).not.toHaveBeenCalled();
   });
 });

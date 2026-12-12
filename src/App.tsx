@@ -101,6 +101,8 @@ import { RawView, type RawViewHandle } from './components/RawView';
 import { RawSheet, type RawPlace } from './components/RawSheet';
 import { LiveEditor, type LiveEditorHandle } from './editor/LiveEditor';
 import { SourceEditor } from './editor/SourceEditor';
+import type { EditorHandoff } from './editor/handoff';
+import type { ViewMode } from './lib/view-mode';
 import { captureRenderedAnchor, applyRenderedAnchor, type ScrollAnchor } from './lib/scroll-anchor';
 import { PROSE_CLASS } from './editor/proseClass';
 import { RenderedDiffView, type RenderedDiffViewHandle } from './components/RenderedDiffView';
@@ -1639,6 +1641,24 @@ export default function App() {
   // mounts when the reader comes back to a tab left in edit mode, and taking
   // focus there would send their next keystroke into the file.
   const focusEditorOnMountRef = useRef(false);
+  // A view switch while editing: what the editor being left handed over
+  // (text, caret, place, undo history) for the one arriving. Cleared once
+  // it has mounted.
+  const editorHandoffRef = useRef<EditorHandoff | null>(null);
+  const changeViewMode = useCallback(
+    (mode: ViewMode) => {
+      if (editMode && mode !== viewMode) {
+        const scrollEl = containerRef.current;
+        editorHandoffRef.current = scrollEl
+          ? (liveEditorRef.current?.handoff(scrollEl) ?? null)
+          : null;
+        // After the handoff: the text it settled is saved too.
+        flushEditorSave();
+      }
+      setViewMode(mode);
+    },
+    [editMode, viewMode, flushEditorSave, setViewMode],
+  );
   const setEditMode = useCallback(
     (on: boolean) => {
       if (!activeFilePath) return;
@@ -1711,12 +1731,14 @@ export default function App() {
   // opened straight into edit mode from another tab in edit mode is a mount
   // too: the focus it was given is spent there.
   const liveEditorKey = activeTab ? String(activeTab.instanceId) : '';
+  // A view switch while editing mounts the other editor too.
   useEffect(() => {
     if (!editMode) return;
     scrollAnchorRef.current = null;
     rawPlaceRef.current = null;
+    editorHandoffRef.current = null;
     focusEditorOnMountRef.current = false;
-  }, [editMode, liveEditorKey]);
+  }, [editMode, liveEditorKey, viewMode]);
   // Focus never lands on nothing while editing: when a comment box, reply or
   // card closes and would leave focus on the body (Escape, Cancel, a sent
   // reply), the editor takes it back with its caret where it was.
@@ -3977,7 +3999,7 @@ export default function App() {
     sourceDocHash: () =>
       hashDocKey(draftDocKey(parseComments(rawMarkdownRef.current ?? '').cleanMarkdown, html)),
     showRenderedView: () => {
-      setViewMode('rendered');
+      changeViewMode('rendered');
       setDiffEnabled(false);
     },
     escapeOwnedElsewhere: escapeOwnedElsewhereRef,
@@ -4475,12 +4497,15 @@ export default function App() {
   // no place, so the raw view's comes back as an arrival, but the source
   // editor has already put the line RawView showed at the top (the place
   // the toggle carried, rawPlaceRef, cleared only after the editor mounts).
+  // And a view switch while editing, where the arriving editor put the
+  // caret's line back where it was (editorHandoffRef, cleared the same way).
   const restoreYields = useCallback(
     () =>
       searchHoldsScroll() ||
       resolveLinkJump() !== null ||
       navRestoreYields() ||
-      rawPlaceRef.current !== null,
+      rawPlaceRef.current !== null ||
+      editorHandoffRef.current !== null,
     [searchHoldsScroll, resolveLinkJump, navRestoreYields],
   );
   // Defined below, once scrollRenderedToBlock is.
@@ -7000,7 +7025,7 @@ export default function App() {
         id: 'view-rendered',
         label: 'Switch to rendered view',
         section: 'View',
-        onExecute: () => setViewMode('rendered'),
+        onExecute: () => changeViewMode('rendered'),
       },
       {
         id: 'doc-width-narrow',
@@ -7059,7 +7084,7 @@ export default function App() {
         id: 'view-raw',
         label: 'Switch to raw markdown',
         section: 'View',
-        onExecute: () => setViewMode('raw'),
+        onExecute: () => changeViewMode('raw'),
       },
       {
         id: 'toggle-explorer',
@@ -7113,7 +7138,7 @@ export default function App() {
     });
     return cmds;
   }, [
-    setViewMode,
+    changeViewMode,
     updateDocWidth,
     updateProseSize,
     updateKeepLineBreaks,
@@ -8002,7 +8027,7 @@ export default function App() {
                   editSaveState={saveFailures.length > 0 ? 'failed' : saveIndicator}
                   onShowSaveFailure={() => setDismissedSaveFailures(new Set())}
                   onViewModeChange={(mode) => {
-                    setViewMode(mode);
+                    changeViewMode(mode);
                     // Not while editing: the source editor draws no diff.
                     if (mode === 'raw' && !editMode) {
                       if (diffChunkCount > 0) {
@@ -8297,6 +8322,7 @@ export default function App() {
                                   scrollContainerRef={containerRef}
                                   initialPlace={rawPlaceRef.current}
                                   takeFocus={focusEditorOnMountRef.current}
+                                  handoff={editorHandoffRef.current}
                                   readOnly={
                                     trashHeldPath !== null && trashHeldPath === activeFilePath
                                   }
@@ -8427,6 +8453,7 @@ export default function App() {
                                           scrollContainerRef={containerRef}
                                           initialAnchor={scrollAnchorRef.current}
                                           takeFocus={focusEditorOnMountRef.current}
+                                          handoff={editorHandoffRef.current}
                                           rawMarkdown={rawMarkdown}
                                           filePath={activeFilePath ?? undefined}
                                           onChange={handleEditorChange}

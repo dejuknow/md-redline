@@ -26,6 +26,7 @@ import { extractRawHeadings, markerSummary, type RawHeading } from '../component
 import type { RawPlace } from '../components/RawSheet';
 import type { TocHeading } from '../components/MarkdownViewer';
 import { smoothScrollTo } from '../lib/smooth-scroll';
+import { captureHandoff, handoffTarget, stateFromHandoff, type EditorHandoff } from './handoff';
 
 export interface SourceEditorProps {
   /** Full raw markdown, markers included. The editor buffer IS this text. */
@@ -40,6 +41,10 @@ export interface SourceEditorProps {
   initialPlace?: RawPlace | null;
   /** Take the keyboard on mount. Read at mount only. */
   takeFocus?: boolean;
+  /** What the rich editor handed over on a view switch while editing: the
+   *  text, caret, place and undo history. Used instead of `initialPlace`
+   *  when its text is this one. Read at mount only. */
+  handoff?: EditorHandoff | null;
   /** Refuse typing (the trash hold), as edit mode does. */
   readOnly?: boolean;
   /** The marker fold state the read-only raw view shares. */
@@ -241,6 +246,7 @@ export const SourceEditor = forwardRef<LiveEditorHandle, SourceEditorProps>(func
     scrollContainerRef,
     initialPlace,
     takeFocus,
+    handoff,
     readOnly = false,
     expandedMarkerIds,
     onToggleMarker,
@@ -288,76 +294,98 @@ export const SourceEditor = forwardRef<LiveEditorHandle, SourceEditorProps>(func
   useLayoutEffect(() => {
     const host = hostRef.current;
     if (!host) return;
+    const extensions = [
+      history(),
+      drawSelection(),
+      keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
+      // RawView's tab stops: its pre-wrap cells inherit Tailwind's
+      // preflight `tab-size: 4` from the root.
+      EditorState.tabSize.of(4),
+      rawLineNumbers(),
+      EditorView.lineWrapping,
+      commentGuards(),
+      rawSourceDecorations(),
+      expandedCompartment.current.of(expandedMarkersFacet.of(expandedMarkerIds)),
+      // One stable function, so a new callback identity never rebuilds
+      // the pills.
+      markerToggle.of((id) => toggleRef.current(id)),
+      activeCompartment.current.of(activeCommentFacet.of(activeCommentId)),
+      searchCompartment.current.of(
+        searchConfig.of({ query: searchQuery ?? '', activeIndex: searchActiveIndex ?? -1 }),
+      ),
+      searchExtension(),
+      editableCompartment.current.of(editability(readOnly)),
+      EditorView.updateListener.of((u) => {
+        // Host syncs (a comment inserted, an agent's write) are not the
+        // reader's edits and must not be saved back as theirs.
+        if (u.docChanged && !u.transactions.some((tr) => tr.annotation(externalSync)))
+          onChangeRef.current(u.state.doc.toString());
+        const s = u.state.field(searchField);
+        if (s !== u.startState.field(searchField) && s.matches.length !== lastCountRef.current) {
+          lastCountRef.current = s.matches.length;
+          searchCountRef.current?.(s.matches.length);
+        }
+        // Only a new query or active index scrolls, never a keystroke
+        // that shifts the matches while find stays open.
+        if (u.startState.facet(searchConfig) !== u.state.facet(searchConfig)) {
+          const hit = s.matches[u.state.facet(searchConfig).activeIndex];
+          if (hit) {
+            queueMicrotask(() => {
+              // The view may have been destroyed (unmount) in between.
+              if (viewRef.current !== u.view) return;
+              u.view.dispatch({
+                effects: EditorView.scrollIntoView(hit.from, { y: 'center' }),
+              });
+            });
+          }
+        }
+      }),
+    ];
+    // A view switch while editing hands over the text, caret and history;
+    // without one (or when the text has moved on since) this is a fresh mount.
+    const handed = handoff ? stateFromHandoff(handoff, rawMarkdown, extensions) : null;
     const view = new EditorView({
       parent: host,
-      state: EditorState.create({
-        doc: rawMarkdown,
-        extensions: [
-          history(),
-          drawSelection(),
-          keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
-          // RawView's tab stops: its pre-wrap cells inherit Tailwind's
-          // preflight `tab-size: 4` from the root.
-          EditorState.tabSize.of(4),
-          rawLineNumbers(),
-          EditorView.lineWrapping,
-          commentGuards(),
-          rawSourceDecorations(),
-          expandedCompartment.current.of(expandedMarkersFacet.of(expandedMarkerIds)),
-          // One stable function, so a new callback identity never rebuilds
-          // the pills.
-          markerToggle.of((id) => toggleRef.current(id)),
-          activeCompartment.current.of(activeCommentFacet.of(activeCommentId)),
-          searchCompartment.current.of(
-            searchConfig.of({ query: searchQuery ?? '', activeIndex: searchActiveIndex ?? -1 }),
-          ),
-          searchExtension(),
-          editableCompartment.current.of(editability(readOnly)),
-          EditorView.updateListener.of((u) => {
-            // Host syncs (a comment inserted, an agent's write) are not the
-            // reader's edits and must not be saved back as theirs.
-            if (u.docChanged && !u.transactions.some((tr) => tr.annotation(externalSync)))
-              onChangeRef.current(u.state.doc.toString());
-            const s = u.state.field(searchField);
-            if (
-              s !== u.startState.field(searchField) &&
-              s.matches.length !== lastCountRef.current
-            ) {
-              lastCountRef.current = s.matches.length;
-              searchCountRef.current?.(s.matches.length);
-            }
-            // Only a new query or active index scrolls, never a keystroke
-            // that shifts the matches while find stays open.
-            if (u.startState.facet(searchConfig) !== u.state.facet(searchConfig)) {
-              const hit = s.matches[u.state.facet(searchConfig).activeIndex];
-              if (hit) {
-                queueMicrotask(() => {
-                  // The view may have been destroyed (unmount) in between.
-                  if (viewRef.current !== u.view) return;
-                  u.view.dispatch({
-                    effects: EditorView.scrollIntoView(hit.from, { y: 'center' }),
-                  });
-                });
-              }
-            }
-          }),
-        ],
-      }),
+      state: handed ?? EditorState.create({ doc: rawMarkdown, extensions }),
     });
     viewRef.current = view;
     pinLineHeightSample(view);
     const scrollEl = scrollContainerRef.current;
-    if (scrollEl && initialPlace) {
+    const takesFocus = () => {
+      const active = document.activeElement;
+      return !(
+        active instanceof HTMLElement &&
+        !view.dom.contains(active) &&
+        (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable)
+      );
+    };
+    if (handed && handoff) {
+      // The caret came with the state. The page goes where the rich editor
+      // had it: the caret's line at its height, or the top line at the top
+      // (the walk measures the lines first, the scroller clamps the rest).
+      if (scrollEl) {
+        const target = handoffTarget(handoff);
+        const doc = view.state.doc;
+        restorePlace(
+          view,
+          scrollEl,
+          {
+            scrollTop: scrollEl.scrollTop,
+            line: doc.lineAt(Math.min(target.pos, doc.length)).number,
+            offset: target.y,
+            exact: false,
+          },
+          () => viewRef.current,
+        );
+      }
+      // The switch was the reader's, so the editor takes the keyboard.
+      if (takesFocus()) view.focus();
+    } else if (scrollEl && initialPlace) {
       // The Edit toggle in the raw view: this editor owns the restore, then
       // the caret goes to the first line in view without moving the page.
       restorePlace(view, scrollEl, initialPlace, () => viewRef.current);
       view.dispatch({ selection: { anchor: firstLineInView(view, scrollEl) } });
-      const active = document.activeElement;
-      const inField =
-        active instanceof HTMLElement &&
-        !view.dom.contains(active) &&
-        (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable);
-      if (takeFocus && !inField) view.focus();
+      if (takeFocus && takesFocus()) view.focus();
     } else if (scrollEl) {
       // A cold mount (a tab switch, a reload): measure the lines, then leave
       // the offset where it was for the caller's scroll memory to restore.
@@ -528,6 +556,8 @@ export const SourceEditor = forwardRef<LiveEditorHandle, SourceEditorProps>(func
     // Raw places are kept by scroll offset (rawPlace), not by clean text.
     viewportAnchor: () => null,
     rawPlace: (scrollEl) => (viewRef.current ? rawTopPlace(viewRef.current, scrollEl) : null),
+    // Nothing is held open here to settle first.
+    handoff: (scrollEl) => (viewRef.current ? captureHandoff(viewRef.current, scrollEl) : null),
     selectedMarkdown: () => {
       const view = viewRef.current;
       if (!view) return null;
