@@ -71,6 +71,7 @@ import {
   anchorRange,
   commentAnchorRanges,
   markerRanges,
+  markersIn,
   rawToCleanOffset,
   type Span,
 } from './comments';
@@ -1249,11 +1250,11 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
       let block = view.lineBlockAtHeight(top - view.documentTop);
       // A blank or marker-only line straddling the edge has no counterpart
       // in the rendered view; anchor on the first line below it that does.
-      const skipsAnchor = (text: string) => text.trim() === '' || MARKER_ONLY_LINE.test(text);
-      while (
-        block.to < view.state.doc.length &&
-        skipsAnchor(view.state.doc.lineAt(block.from).text)
-      ) {
+      // A marker in a code block is code, drawn in both views.
+      const skipsAnchor = (line: Line) =>
+        line.text.trim() === '' ||
+        (MARKER_ONLY_LINE.test(line.text) && !!markersIn(view.state, line.from, line.to)?.length);
+      while (block.to < view.state.doc.length && skipsAnchor(view.state.doc.lineAt(block.from))) {
         block = view.lineBlockAt(block.to + 1);
       }
       const markers = markerRanges(view.state.doc.toString());

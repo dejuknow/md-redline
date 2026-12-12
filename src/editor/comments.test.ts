@@ -5,7 +5,7 @@ import { history, undo } from '@codemirror/commands';
 import { EditorView } from '@codemirror/view';
 import { commentLayer, markerRanges, commentAnchorRanges, anchorRange } from './comments';
 import { externalSync } from './sync';
-import { findAnchorSpans } from '../lib/comment-parser';
+import { findAnchorSpans, getCommentMarkerRanges } from '../lib/comment-parser';
 
 const MARKER =
   '<!-- @comment{"id":"c1","anchor":"used once","text":"t","author":"A","timestamp":"2026-01-01T00:00:00.000Z"} -->';
@@ -20,6 +20,52 @@ describe('markerRanges', () => {
     const r = markerRanges(DOC);
     expect(r).toHaveLength(1);
     expect(DOC.slice(r[0].from, r[0].to)).toBe(MARKER);
+  });
+});
+
+describe('markers in code', () => {
+  const fenced = '```md\nSome ' + MARKER + 'highlighted text.\n```\n';
+  const indentedNote = 'A note.\n';
+  const incomplete = '<!-- @comment{"id":"x","anchor":"y"} -->';
+  const inline = `Write \`${incomplete}\` in a doc.\n`;
+
+  it('markerRanges finds only the markers the parser reads', () => {
+    const doc = `${fenced}\n${inline}\nLive ${MARKER}used once\n`;
+    const live = doc.lastIndexOf(MARKER);
+    expect(markerRanges(doc)).toEqual([{ from: live, to: live + MARKER.length }]);
+    expect(markerRanges(doc)).toEqual(
+      getCommentMarkerRanges(doc).map((r) => ({ from: r.start, to: r.end })),
+    );
+  });
+  it('shows a marker in a code block or a code span as the text it is', () => {
+    const view = new EditorView({
+      parent: document.body,
+      state: state(`${fenced}\n${inline}\n${indentedNote}`),
+    });
+    try {
+      expect(view.contentDOM.textContent).toContain('Some ' + MARKER + 'highlighted');
+      expect(view.contentDOM.textContent).toContain(incomplete);
+    } finally {
+      view.destroy();
+    }
+  });
+  it('lets a marker in a code block be edited like the rest of the code', () => {
+    const at = fenced.indexOf('"id"');
+    const s = state(fenced).update({ changes: { from: at, to: at + 1 } }).state;
+    expect(s.doc.toString()).toBe(fenced.slice(0, at) + fenced.slice(at + 1));
+    const end = fenced.indexOf(' -->') + 4;
+    const back = state(fenced).update({
+      changes: { from: end - 1, to: end },
+      userEvent: 'delete.backward',
+    }).state;
+    expect(back.doc.toString()).toBe(fenced.slice(0, end - 1) + fenced.slice(end));
+  });
+  it('keeps the live marker of a comment whose words sit after a code example', () => {
+    const doc = `${fenced}\nEach link can ${MARKER}be used once`;
+    const at = doc.lastIndexOf(MARKER);
+    const s = state(doc).update({ changes: { from: at - 1, to: at + 1 } });
+    // A change nibbling the live marker's edge is refused, as before.
+    expect(s.state.doc.toString()).toBe(doc);
   });
 });
 

@@ -8,11 +8,10 @@ import {
 } from '@codemirror/state';
 import { Decoration, type DecorationSet, EditorView } from '@codemirror/view';
 import {
-  createCommentMarkerRegex,
   findAnchorSpans,
   getCodeBlockRanges,
+  getCommentMarkerRanges,
   getFrontmatterRange,
-  isInsideCodeBlock,
   parseComments,
 } from '../lib/comment-parser';
 import { externalSync } from './sync';
@@ -30,13 +29,15 @@ export interface Span {
   to: number;
 }
 
-/** Every `<!-- @comment{...} -->` span in `text`, in document order. */
+/**
+ * Every `<!-- @comment{...} -->` span in `text` the comment parser reads, in
+ * document order: none inside a code block, where it is literal text, and
+ * no incomplete one inside a code span (getCommentMarkerRanges). Edit mode
+ * hides, protects and anchors exactly these, so it draws the file as the
+ * reading view does and a code example stays ordinary, editable text.
+ */
 export function markerRanges(text: string): Span[] {
-  const re = createCommentMarkerRegex();
-  const out: Span[] = [];
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(text)) !== null) out.push({ from: m.index, to: m.index + m[0].length });
-  return out;
+  return getCommentMarkerRanges(text).map((r) => ({ from: r.start, to: r.end }));
 }
 
 /**
@@ -220,6 +221,14 @@ function build(state: EditorState, prev?: Layer, docChanged = true): Layer {
   };
 }
 
+/** The comment markers (as the parser reads them) that reach into
+ *  `from`..`to`, or null when the comment layer is not installed. */
+export function markersIn(state: EditorState, from: number, to: number): Span[] | null {
+  const layer = state.field(layerField, false);
+  if (!layer) return null;
+  return layer.markers.filter((m) => m.to > from && m.from < to);
+}
+
 const layerField = StateField.define<Layer>({
   create: (s) => build(s),
   update(value, tr) {
@@ -344,14 +353,20 @@ const anchorSync = EditorState.transactionFilter.of((tr) => {
   const markers = markerRanges(newText);
   // Anchor and contexts are read from the clean document, the text the
   // parser matches against, so a slice never starts or ends inside a marker.
-  const cleanDoc = newText.replace(createCommentMarkerRegex(), '');
+  let cleanDoc = '';
+  let last = 0;
+  for (const m of markers) {
+    cleanDoc += newText.slice(last, m.from);
+    last = m.to;
+  }
+  cleanDoc += newText.slice(last);
   const changes: { from: number; to: number; insert: string }[] = [];
   for (const [id, span] of touched) {
     const from = tr.changes.mapPos(span.from, 1);
     const to = tr.changes.mapPos(span.to, -1);
     if (to <= from) continue;
     // The live marker, never a copy of it in a code block's example.
-    const marker = liveMarkers(newText, markers).find((m) => markerData(newText, m)?.id === id);
+    const marker = markers.find((m) => markerData(newText, m)?.id === id);
     if (!marker) continue;
     const data = markerData(newText, marker);
     if (!data) continue;
@@ -444,14 +459,6 @@ const BLOCK_PREFIX =
   /^(?:#{1,6}[ \t]+|[ \t]*(?:>[ \t]?)*(?:[-*+]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?|[ \t]*(?:>[ \t]?)+|[ \t]*\|[ \t]*)/;
 const FENCE_LINE = /^[ \t]*(?:```|~~~)/;
 
-/** The comment markers the parser reads in `text`: none inside a code
- *  block, where `<!-- @comment ... -->` is literal text. */
-function liveMarkers(text: string, all = markerRanges(text)): Span[] {
-  if (all.length === 0) return all;
-  const code = getCodeBlockRanges(text);
-  return code.length === 0 ? all : all.filter((m) => !isInsideCodeBlock(m.from, code));
-}
-
 /** Where a marker put back at `at` (a position in `text`) goes, and what
  *  goes around it. */
 function restorePoint(text: string, at: number): { at: number; lead: string; tail: string } {
@@ -495,16 +502,15 @@ const keepComments = EditorState.transactionFilter.of((tr) => {
 
   const oldText = tr.startState.doc.toString();
   const newText = tr.newDoc.toString();
-  // Only markers the parser reads count: one in a code block is an example.
-  const oldLive = liveMarkers(oldText, old);
-  const liveAt = new Set(oldLive.map((m) => m.from));
+  // Only markers the parser reads count (markerRanges): one in a code block
+  // is an example.
   const current = new Map<string, string>();
-  for (const m of oldLive) {
+  for (const m of old) {
     const id = markerId(oldText, m);
     if (id !== null && !current.has(id)) current.set(id, oldText.slice(m.from, m.to));
   }
   const now = new Map<string, Span[]>();
-  for (const m of liveMarkers(newText)) {
+  for (const m of markerRanges(newText)) {
     const id = markerId(newText, m);
     if (id !== null) now.set(id, [...(now.get(id) ?? []), m]);
   }
@@ -515,7 +521,7 @@ const keepComments = EditorState.transactionFilter.of((tr) => {
   const restore = new Map<number, string>();
   for (const m of covered) {
     const id = markerId(oldText, m);
-    if (id === null || !liveAt.has(m.from) || now.has(id)) continue;
+    if (id === null || now.has(id)) continue;
     lost.push(id);
     const { at, lead, tail } = restorePoint(newText, tr.changes.mapPos(m.from, -1));
     restore.set(at, (restore.get(at) ?? '') + lead + oldText.slice(m.from, m.to) + tail);
