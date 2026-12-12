@@ -11,8 +11,9 @@ import type { EditorView } from '@codemirror/view';
 export interface EditorHandoff {
   doc: string;
   caret: number;
-  /** The caret line's top minus the scroller's top; null when the caret
-   *  was outside the viewport. */
+  /** The top of the caret's own row (not its line's: a wrapped line can
+   *  start above the viewport) minus the scroller's top; null when the
+   *  caret was outside the viewport. */
   caretTop: number | null;
   /** Start of the first line at or below the scroller's top. */
   topPos: number;
@@ -41,7 +42,7 @@ export function captureHandoff(view: EditorView, scrollEl: HTMLElement): EditorH
   return {
     doc: state.doc.toString(),
     caret,
-    caretTop: onScreen ? view.documentTop + line.top - rect.top : null,
+    caretTop: onScreen ? caretY - rect.top : null,
     topPos,
     history: state.toJSON({ history: historyField }).history,
   };
@@ -87,8 +88,9 @@ export function stateFromHandoff(
   }
 }
 
-/** Where the arriving editor puts the page: the caret's line at its height
- *  when it was on screen, else the top line at the top. */
+/** Where the arriving editor puts the page: the caret's row at its height
+ *  when it was on screen (`pos` is the caret, whose own row is aligned),
+ *  else the top line at the top. */
 export function handoffTarget(h: EditorHandoff): { pos: number; y: number } {
   return h.caretTop !== null ? { pos: h.caret, y: h.caretTop } : { pos: h.topPos, y: 0 };
 }

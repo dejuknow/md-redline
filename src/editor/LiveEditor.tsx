@@ -111,6 +111,7 @@ import {
   initialState,
   type EditorHandoff,
 } from './handoff';
+import { scrollerFor } from './scroller';
 
 interface Props {
   /** Full raw markdown, markers included. The editor buffer IS this text. */
@@ -632,9 +633,15 @@ function restoreAnchor(
   scrollEl: HTMLElement,
   anchor: ScrollAnchor,
   current: () => EditorView | null,
+  caretRow = false,
 ): void {
   const { cleanToRawOffset } = parseComments(view.state.doc.toString());
   const raw = Math.min(cleanToRawOffset(anchor.cleanPos), view.state.doc.length);
+  // A handed caret (caretRow) puts its own row at the offset, not its line's
+  // top: a wrapped line can start above the viewport. Until that row is
+  // drawn, the line's top stands in for it.
+  const targetTop = (v: EditorView, pos: number) =>
+    (caretRow ? v.coordsAtPos(pos)?.top : undefined) ?? lineTextTop(v, pos);
   const prev = scrollEl.style.scrollBehavior;
   scrollEl.style.scrollBehavior = 'auto';
   if (host) host.style.minHeight = `${anchor.contentHeight}px`;
@@ -678,7 +685,7 @@ function restoreAnchor(
   if (!exact) {
     for (let i = 0; i < 6; i++) {
       const pos = Math.min(raw, view.state.doc.length);
-      const d = lineTextTop(view, pos) - scrollEl.getBoundingClientRect().top - anchor.offset;
+      const d = targetTop(view, pos) - scrollEl.getBoundingClientRect().top - anchor.offset;
       // Sub-pixel: the container rounds scrollTop to device pixels, so a
       // residual smaller than that cannot be corrected and the loop stops.
       if (Math.abs(d) < 0.25) break;
@@ -715,7 +722,7 @@ function restoreAnchor(
       return;
     }
     const pos = Math.min(raw, v.state.doc.length);
-    const delta = lineTextTop(v, pos) - scrollEl.getBoundingClientRect().top - anchor.offset;
+    const delta = targetTop(v, pos) - scrollEl.getBoundingClientRect().top - anchor.offset;
     if (!exact && Math.abs(delta) > 1) scrollEl.scrollTop += delta;
     expected = scrollEl.scrollTop;
     const height = scrollEl.scrollHeight;
@@ -1085,12 +1092,14 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
     activeAppliedRef.current = false;
     lineHandleRef.current = installLineHandle(view, host, (rect) => onBlockMenuRef.current?.(rect));
     // Runs for every mount of this instance, including React's dev-mode
-    // second mount, so whichever view survives is the one positioned.
-    const scrollEl = scrollContainerRef?.current;
+    // second mount, so whichever view survives is the one positioned. The
+    // scroller is found from the host: on a view switch or a reload it
+    // mounts with this editor, and its ref is attached only after this.
+    const scrollEl = scrollerFor(host, scrollContainerRef);
     const handed = handoffFits(handoff, rawMarkdown) ? handoff : null;
     if (handed && scrollEl) {
       // The caret came with the state. The page goes where the other editor
-      // had it: the caret's line at its height, or the top line at the top.
+      // had it: the caret's row at its height, or the top line at the top.
       // restoreAnchor takes a clean offset and walks the document first.
       const target = handoffTarget(handed);
       const pos = Math.min(target.pos, view.state.doc.length);
@@ -1106,6 +1115,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
           pageHeight: NaN,
         },
         () => viewRef.current,
+        handed.caretTop !== null,
       );
     } else if (initialAnchor && scrollEl && !handed) {
       restoreAnchor(view, host, scrollEl, initialAnchor, () => viewRef.current);

@@ -101,7 +101,7 @@ import { RawView, type RawViewHandle } from './components/RawView';
 import { RawSheet, type RawPlace } from './components/RawSheet';
 import { LiveEditor, type LiveEditorHandle } from './editor/LiveEditor';
 import { SourceEditor } from './editor/SourceEditor';
-import type { EditorHandoff } from './editor/handoff';
+import { handoffFits, type EditorHandoff } from './editor/handoff';
 import type { ViewMode } from './lib/view-mode';
 import { captureRenderedAnchor, applyRenderedAnchor, type ScrollAnchor } from './lib/scroll-anchor';
 import { PROSE_CLASS } from './editor/proseClass';
@@ -4500,14 +4500,16 @@ export default function App() {
   // editor has already put the line RawView showed at the top (the place
   // the toggle carried, rawPlaceRef, cleared only after the editor mounts).
   // And a view switch while editing, where the arriving editor put the
-  // caret's line back where it was (editorHandoffRef, cleared the same way).
+  // caret's row back where it was (editorHandoffRef, cleared the same way),
+  // but only a handoff it took: one for other text (the file changed in
+  // between) gives a cold mount, and the restore is owed then.
   const restoreYields = useCallback(
     () =>
       searchHoldsScroll() ||
       resolveLinkJump() !== null ||
       navRestoreYields() ||
       rawPlaceRef.current !== null ||
-      editorHandoffRef.current !== null,
+      handoffFits(editorHandoffRef.current, rawMarkdownRef.current ?? ''),
     [searchHoldsScroll, resolveLinkJump, navRestoreYields],
   );
   // Defined below, once scrollRenderedToBlock is.
@@ -8382,6 +8384,7 @@ export default function App() {
                                   mode) re-centered the page a few pixels left. */}
                               <div
                                 ref={containerRef}
+                                data-doc-scroller
                                 className="h-full overflow-y-auto [scrollbar-gutter:stable] pt-3 relative"
                               >
                                 <div

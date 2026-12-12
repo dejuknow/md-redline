@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { StrictMode, createRef } from 'react';
+import { StrictMode, createRef, useLayoutEffect, useRef, type RefObject } from 'react';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, act, cleanup } from '@testing-library/react';
 import { EditorView } from '@codemirror/view';
@@ -214,6 +214,48 @@ describe('SourceEditor', () => {
       act(() => vi.advanceTimersByTime(2000));
       expect(scroller.style.scrollBehavior).toBe('smooth');
       scroller.remove();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('finds its scroller when the scroller mounts with it and its ref is not attached yet', () => {
+    // A view switch or a reload mounts a new scroller with the editor. React
+    // attaches an ancestor's ref after its children's layout effects, so the
+    // ref is still empty at the editor's mount (React's dev-mode second
+    // mount, which sees it attached, is left out here on purpose).
+    vi.useFakeTimers({ toFake: ['requestAnimationFrame'] });
+    try {
+      const seen: Array<HTMLElement | null> = [];
+      function Probe({ scrollRef }: { scrollRef: RefObject<HTMLDivElement | null> }) {
+        useLayoutEffect(() => {
+          seen.push(scrollRef.current);
+        }, [scrollRef]);
+        return null;
+      }
+      function Host() {
+        const scrollRef = useRef<HTMLDivElement>(null);
+        return (
+          <div ref={scrollRef} data-doc-scroller>
+            <Probe scrollRef={scrollRef} />
+            <SourceEditor
+              rawMarkdown={'one\ntwo\nthree'}
+              onChange={() => {}}
+              activeCommentId={null}
+              scrollContainerRef={scrollRef}
+              initialPlace={{ scrollTop: 1234, line: 2, offset: 0, exact: true }}
+              expandedMarkerIds={new Set()}
+              onToggleMarker={() => {}}
+            />
+          </div>
+        );
+      }
+      const { container } = render(<Host />);
+      const scroller = container.querySelector<HTMLElement>('[data-doc-scroller]')!;
+      expect(seen).toEqual([null]);
+      // The place was applied to the scroller all the same.
+      expect(scroller.scrollTop).toBe(1234);
+      act(() => vi.advanceTimersByTime(2000));
     } finally {
       vi.useRealTimers();
     }

@@ -13,7 +13,9 @@ export interface RawPlace {
 }
 
 interface RawSheetProps {
-  /** Attached to the scrolling element, for App-level scroll hooks. */
+  /** Attached to the scrolling element, for App-level scroll hooks. The
+   *  element is also marked `data-doc-scroller`, which the editors look up
+   *  from their own host at mount (see scrollerFor). */
   scrollRef: RefObject<HTMLDivElement | null>;
   /** Drawn over the view beside the scroller, such as the diff strip. */
   overlay?: ReactNode;
@@ -30,7 +32,7 @@ interface RawSheetProps {
 export function RawSheet({ scrollRef, overlay, children }: RawSheetProps) {
   return (
     <div className="raw-view relative flex flex-col flex-1 min-h-0">
-      <div ref={scrollRef} className="flex-1 overflow-y-auto px-3 pt-3">
+      <div ref={scrollRef} data-doc-scroller className="flex-1 overflow-y-auto px-3 pt-3">
         <div className="doc-sheet bg-surface min-h-full px-8 pt-4 pb-[50vh] lg:px-12 xl:px-16">
           {children}
         </div>

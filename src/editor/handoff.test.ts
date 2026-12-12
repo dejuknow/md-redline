@@ -1,7 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import { EditorState } from '@codemirror/state';
 import { history, historyField, isolateHistory, undo } from '@codemirror/commands';
-import { handoffTarget, stateFromHandoff, type EditorHandoff } from './handoff';
+import type { EditorView } from '@codemirror/view';
+import { captureHandoff, handoffTarget, stateFromHandoff, type EditorHandoff } from './handoff';
 
 /** Runs `undo` against a bare state (no view), returning the new state. */
 function undone(state: EditorState): EditorState {
@@ -102,5 +103,46 @@ describe('handoffTarget', () => {
   it('handoffTarget falls back to the top line when the caret is off screen', () => {
     const h = handoffOf(typedTwice(), { caretTop: null, topPos: 3 });
     expect(handoffTarget(h)).toEqual({ pos: 3, y: 0 });
+  });
+});
+
+describe('captureHandoff', () => {
+  // A scroller whose viewport runs from y 100 to 600 on screen, over a
+  // document scrolled so its top is at y -400. Line 2 is a long wrapped
+  // paragraph whose first row is above the viewport (its block runs from
+  // document y 300, screen y -100); the caret is on one of its later rows.
+  const doc = 'Title\n' + 'word '.repeat(400) + '\nEnd';
+  const state = EditorState.create({ doc, extensions: [history()] });
+  const line2 = state.doc.line(2);
+  const caret = line2.from + 1500;
+  const blocks = [
+    { from: 0, to: 5, top: 0, bottom: 300 },
+    { from: line2.from, to: line2.to, top: 300, bottom: 1300 },
+    { from: line2.to + 1, to: state.doc.length, top: 1300, bottom: 1330 },
+  ];
+  const blockAt = (pos: number) => blocks.find((b) => pos >= b.from && pos <= b.to)!;
+  const view = (caretRow: { top: number; bottom: number } | null) =>
+    ({
+      state: state.update({ selection: { anchor: caret } }).state,
+      documentTop: -400,
+      lineBlockAt: blockAt,
+      lineBlockAtHeight: (h: number) => blocks.find((b) => h >= b.top && h < b.bottom)!,
+      coordsAtPos: () => (caretRow ? { ...caretRow, left: 0, right: 0 } : null),
+    }) as unknown as EditorView;
+  const scrollEl = {
+    getBoundingClientRect: () => ({ top: 100, bottom: 600 }),
+  } as unknown as HTMLElement;
+
+  it("keeps the caret row's own height, not its line's, when the line starts above", () => {
+    const h = captureHandoff(view({ top: 250, bottom: 270 }), scrollEl);
+    expect(h.caret).toBe(caret);
+    // The row sat 150px below the scroller's top; the line's top was 200px
+    // above it, which the arriving editor, wrapping differently, cannot use.
+    expect(h.caretTop).toBe(150);
+    expect(h.topPos).toBe(line2.to + 1);
+  });
+
+  it('has no height for a caret row outside the viewport', () => {
+    expect(captureHandoff(view({ top: 700, bottom: 720 }), scrollEl).caretTop).toBeNull();
   });
 });

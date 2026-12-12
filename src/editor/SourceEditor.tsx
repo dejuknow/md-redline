@@ -33,6 +33,7 @@ import {
   initialState,
   type EditorHandoff,
 } from './handoff';
+import { scrollerFor } from './scroller';
 
 export interface SourceEditorProps {
   /** Full raw markdown, markers included. The editor buffer IS this text. */
@@ -84,6 +85,12 @@ function measure(view: EditorView): void {
  *  padding, so the line block's top is the text's top. */
 function lineTop(view: EditorView, pos: number): number {
   return view.documentTop + view.lineBlockAt(pos).top;
+}
+
+/** Screen y of the top of the row holding `pos` (a wrapped line's later
+ *  row), or of its line until that row is drawn. */
+function rowTop(view: EditorView, pos: number): number {
+  return view.coordsAtPos(pos)?.top ?? lineTop(view, pos);
 }
 
 /**
@@ -169,22 +176,26 @@ function holdAutoScroll(scrollEl: HTMLElement): () => void {
  * first paint. The offset is kept exactly when the walk measured the whole
  * document and the raw view had no diff rows; otherwise the place's line is
  * put at its offset with LiveEditor's correction loop, and a few frames then
- * absorb any residual as later measurements settle.
+ * absorb any residual as later measurements settle. With `row` (a handed
+ * caret), that position's own row is put at the offset instead of its
+ * line's top.
  */
 function restorePlace(
   view: EditorView,
   scrollEl: HTMLElement,
   place: RawPlace,
   current: () => EditorView | null,
+  row?: number,
 ): void {
   const release = holdAutoScroll(scrollEl);
   const exact = measureWalk(view, scrollEl) && place.exact;
   const doc = view.state.doc;
-  const pos = doc.line(Math.min(Math.max(1, place.line), doc.lines)).from;
+  const pos = row ?? doc.line(Math.min(Math.max(1, place.line), doc.lines)).from;
+  // A glyph's box starts below its line's top (the line height's leading),
+  // so only a handed caret is measured by its row.
+  const top = row === undefined ? lineTop : rowTop;
   const delta = (v: EditorView) =>
-    lineTop(v, Math.min(pos, v.state.doc.length)) -
-    scrollEl.getBoundingClientRect().top -
-    place.offset;
+    top(v, Math.min(pos, v.state.doc.length)) - scrollEl.getBoundingClientRect().top - place.offset;
   scrollEl.scrollTop = place.scrollTop;
   measure(view);
   if (!exact) {
@@ -360,7 +371,9 @@ export const SourceEditor = forwardRef<LiveEditorHandle, SourceEditorProps>(func
     });
     viewRef.current = view;
     pinLineHeightSample(view);
-    const scrollEl = scrollContainerRef.current;
+    // Not the ref: on a view switch or a reload the scroller mounts with
+    // this editor and its ref is attached only after this effect.
+    const scrollEl = scrollerFor(host, scrollContainerRef);
     const takesFocus = () => {
       const active = document.activeElement;
       return !(
@@ -372,7 +385,7 @@ export const SourceEditor = forwardRef<LiveEditorHandle, SourceEditorProps>(func
     const handed = handoffFits(handoff, rawMarkdown) ? handoff : null;
     if (handed) {
       // The caret came with the state. The page goes where the rich editor
-      // had it: the caret's line at its height, or the top line at the top
+      // had it: the caret's row at its height, or the top line at the top
       // (the walk measures the lines first, the scroller clamps the rest).
       if (scrollEl) {
         const target = handoffTarget(handed);
@@ -387,6 +400,7 @@ export const SourceEditor = forwardRef<LiveEditorHandle, SourceEditorProps>(func
             exact: false,
           },
           () => viewRef.current,
+          handed.caretTop !== null ? target.pos : undefined,
         );
       }
       // The switch was the reader's, so the editor takes the keyboard.

@@ -436,6 +436,49 @@ describe('LiveEditor', () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 
+  it('places a handed caret when its scroller mounts with it and the ref is not attached yet', () => {
+    // A view switch mounts a new scroller with the editor, and React attaches
+    // an ancestor's ref after its children's layout effects: the ref is still
+    // empty at the editor's mount (outside StrictMode's second mount).
+    vi.useFakeTimers({ toFake: ['requestAnimationFrame'] });
+    try {
+      const doc = 'One\n\nTwo\n\nThree\n';
+      const seen: Array<HTMLElement | null> = [];
+      function Probe({ scrollRef }: { scrollRef: React.RefObject<HTMLDivElement | null> }) {
+        React.useLayoutEffect(() => {
+          seen.push(scrollRef.current);
+        }, [scrollRef]);
+        return null;
+      }
+      function Host() {
+        const scrollRef = React.useRef<HTMLDivElement>(null);
+        return (
+          <div ref={scrollRef} data-doc-scroller>
+            <Probe scrollRef={scrollRef} />
+            <LiveEditor
+              rawMarkdown={doc}
+              onChange={() => {}}
+              activeCommentId={null}
+              onHighlightClick={() => {}}
+              scrollContainerRef={scrollRef}
+              handoff={{ doc, caret: doc.indexOf('Two'), caretTop: 40, topPos: 0, history: null }}
+            />
+          </div>
+        );
+      }
+      const { container } = render(<Host />);
+      const scroller = container.querySelector<HTMLElement>('[data-doc-scroller]')!;
+      expect(seen).toEqual([null]);
+      // The restore ran on this scroller: it holds instant scrolling while
+      // its settling frames run, and lets go after them.
+      expect(scroller.style.scrollBehavior).toBe('auto');
+      act(() => vi.advanceTimersByTime(2000));
+      expect(scroller.style.scrollBehavior).toBe('');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('a handed-over caret on a span arrives quiet: no syntax shows until the reader moves', () => {
     const doc = 'Say **bold** then more\n';
     const caret = doc.indexOf('bold') + 2;
