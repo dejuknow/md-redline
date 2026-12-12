@@ -137,7 +137,13 @@ function touchedSpans(state: EditorState, tree: Tree, out: Map<string, RevealSpa
       enter: (n) => {
         if (!isSpanNode(state, n.node)) return;
         if (hasAncestor(n.node, VERBATIM_PARENTS)) return false;
-        const touch = r.empty ? n.from <= r.from && r.from <= n.to : n.from < r.to && n.to > r.from;
+        // A range that only meets a drawn image (or the badge link around
+        // one) at its edge touches it too: the spaces hidden after an image
+        // are selected from there, and must show before they are deleted.
+        const meets = !r.empty && (n.from === r.to || n.to === r.from) && isImageRun(state, n.node);
+        const touch = r.empty
+          ? n.from <= r.from && r.from <= n.to
+          : (n.from < r.to && n.to > r.from) || meets;
         if (touch) {
           const span = { from: n.from, to: n.to, name: n.name };
           out.set(spanKey(span), span);
@@ -600,6 +606,13 @@ function badgeLink(state: EditorState, image: SyntaxNode): SyntaxNode | null {
     : null;
 }
 
+/** A drawn image, or a link whose whole text is one (a badge). */
+function isImageRun(state: EditorState, node: SyntaxNode): boolean {
+  if (imageSpan(state, node)) return true;
+  const img = node.name === 'Link' ? node.getChild('Image') : null;
+  return !!img && badgeLink(state, img) === node;
+}
+
 /**
  * A node whose syntax reveals per span: the inline constructs, and an HTML
  * `<img>` tag (inline, or a block that is only the tag), which the editor
@@ -1005,7 +1018,9 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
         // only starts there (the Document itself), or nothing after the
         // frontmatter would be decorated.
         if (fmRange && n.from >= fmRange.from && n.to <= fmRange.to) return false;
-        if (inReplaced(n.from)) return false;
+        // A node a block widget draws whole; not one that only starts with
+        // it (the Document, under a widget at the file's first character).
+        if (replaced.some((r) => n.from >= r.from && n.to <= r.to)) return false;
 
         if (name === 'Table') {
           addLineClassRange(n.from, n.to, 'cm-md-source');
@@ -1354,7 +1369,10 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
             end += 1;
           decos.push(Decoration.replace({}).range(n.from, end));
         } else if (HIDDEN_INLINE_NODES.has(name) && inlineMarkSpan(node) && spanHidden()) {
-          if (n.from < n.to) decos.push(Decoration.replace({}).range(n.from, n.to));
+          // A title set out over two lines shows: a plugin may not replace
+          // a line break.
+          if (n.from < n.to && !state.sliceDoc(n.from, n.to).includes('\n'))
+            decos.push(Decoration.replace({}).range(n.from, n.to));
         } else if (name === 'Escape' && spanHidden()) {
           decos.push(Decoration.replace({}).range(n.from, n.from + 1));
         }
@@ -1557,7 +1575,8 @@ function blockImageEdge(
   }
   // A setext heading's underline is not its text.
   const textEnd = block.name.startsWith('Setext') ? state.doc.lineAt(block.to).from - 1 : block.to;
-  const end = block.from + state.sliceDoc(block.from, textEnd).trimEnd().length;
+  let end = textEnd;
+  while (end > start && /\s/.test(state.sliceDoc(end - 1, end))) end--;
   return { top: run.from === start, bottom: run.to === end };
 }
 
@@ -2365,6 +2384,19 @@ function addContextClasses(
  * since CodeMirror's atomic ranges only redirect a caret that would land
  * strictly inside one.
  */
+/**
+ * Backspace past the spaces hidden after an image: they are not drawn, so
+ * the caret goes to the image's end (revealing it) instead of deleting them.
+ */
+function stepOverImageGap(view: EditorView): boolean {
+  const { main } = view.state.selection;
+  if (!main.empty) return false;
+  const gap = view.plugin(richPlugin)?.imageGaps.find((g) => g.to === main.from);
+  if (!gap) return false;
+  view.dispatch({ selection: { anchor: gap.from }, userEvent: 'select' });
+  return true;
+}
+
 function deleteMarker(view: EditorView, forward: boolean): boolean {
   const { main } = view.state.selection;
   if (!main.empty) return false;
@@ -2388,13 +2420,7 @@ function deleteMarker(view: EditorView, forward: boolean): boolean {
     });
     return true;
   }
-  // Backspace past the spaces hidden after an image: they are not drawn, so
-  // the caret goes to the image's end (revealing it) instead of deleting them.
-  const gap = forward ? null : plugin.imageGaps.find((g) => g.to === main.from);
-  if (gap) {
-    view.dispatch({ selection: { anchor: gap.from }, userEvent: 'select' });
-    return true;
-  }
+  if (!forward && stepOverImageGap(view)) return true;
   const atomic = plugin.atomic;
   let hit: { from: number; to: number } | null = null;
   atomic.between(main.from, main.from, (from, to) => {
@@ -2417,6 +2443,9 @@ const markerKeymap = Prec.highest(
   keymap.of([
     { key: 'Backspace', run: (view) => deleteMarker(view, false) },
     { key: 'Delete', run: (view) => deleteMarker(view, true) },
+    // Deleting the word before the spaces hidden after an image would take
+    // the image with them: the caret goes to the image first, as Backspace.
+    { key: 'Mod-Backspace', mac: 'Alt-Backspace', run: stepOverImageGap },
   ]),
 );
 

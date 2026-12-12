@@ -4428,7 +4428,9 @@ block that is only the tag (`HTMLBlock`, its line `cm-md-html-image`). Other
 HTML stays source, and so does an image whose source runs over two lines
 (a plugin may not replace a line break). A paragraph that is only a markdown
 image stays the block widget below, and a table draws its images in its grid
-(measured again when a cell gains one in place). The element is the
+(measured again when a cell gains one in place or on leaving the cell, and
+rendered with the document's reference definitions when a cell holds an
+image). The element is the
 one the reading pipeline makes from the same source (`imageHtml`:
 `renderMarkdown` then `sanitizeRenderedMarkdown`, so `rewriteLocalUrls`
 resolves a relative `src` against the open file and the sanitizers keep the
@@ -4448,7 +4450,9 @@ entry's first Backspace or Delete next to it only reveals it
 (Tailwind's preflight), so an image splits its line there: the editor
 hides the spaces that would open the next row (after the image, or after a
 badge's hidden link tail; not at a line's end; a Backspace just past them
-moves the caret to the image instead of deleting them unseen), drops the
+moves the caret to the image instead of deleting them unseen, as does a
+word delete; a range selection that meets a hidden image at its edge
+reveals it, so the spaces it selects show), drops the
 soft-break join
 right after one (CSS), and takes CodeMirror's zero-size caret buffers out of
 the flow on a line holding a drawn image (`position: absolute`), or each
@@ -4463,7 +4467,10 @@ HTML image block is a block of its own margins (`htmlimg`). At the
 document's edges, and against a block with no blank line between, the
 margin stays. Images load after they are drawn, so the widget asks the
 editor to measure again on `load` and `error` (`measureOnLoad`, also on the
-block widgets), and a broken image draws as the page's does.
+block widgets), and a broken image draws as the page's does. The walk skips
+only the nodes a block widget holds whole, so a file that opens with a lone
+image or a table still draws everything after it, and a link title set out
+over two lines shows (a plugin may not replace a line break).
 
 Block markers
 reveal for the whole line holding the cursor, beside the line, not in it,

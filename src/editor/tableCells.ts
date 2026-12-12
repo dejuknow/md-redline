@@ -7,6 +7,7 @@ import { isApplePlatform } from '../lib/platform';
 import { DRAFT_MARK, draftField, draftSpansIn } from './drafts';
 import { activeCommentFacet, commentAnchorsIn, markerRanges, sentCommentsFacet } from './comments';
 import { arrowLine } from './blockGaps';
+import { measureOnLoad } from './inlineImages';
 
 /**
  * Editing a rendered table in place. The table stays a grid while editing:
@@ -509,6 +510,8 @@ export function installTableCells(
     if (!t) return;
     const source = view.state.sliceDoc(t.from, t.to);
     syncTableCells(dom, render(source), source);
+    // An image a cell now holds has no height until it loads.
+    measureOnLoad(view, dom);
     paint();
   };
 

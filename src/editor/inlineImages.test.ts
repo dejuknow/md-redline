@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect } from 'vitest';
 import { EditorState } from '@codemirror/state';
-import { EditorView } from '@codemirror/view';
+import { EditorView, runScopeHandlers } from '@codemirror/view';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { cursorCharLeft, cursorCharRight } from '@codemirror/commands';
 import {
@@ -360,6 +360,65 @@ describe('images in a line', () => {
     );
     expect(gaps).toHaveLength(2);
     for (const g of gaps) expect(g).toContain('calc(2 * var(--mdr-prose))');
+    v.destroy();
+  });
+
+  it('a word delete past the hidden spaces after an image goes to the image, keeping the file', () => {
+    const doc = 'Before ![p](p.png) after';
+    const v = make(doc);
+    focusAt(v, doc.indexOf('after'));
+    // jsdom is not a Mac, so Mod is Ctrl.
+    const key = new KeyboardEvent('keydown', { key: 'Backspace', ctrlKey: true });
+    expect(runScopeHandlers(v, key, 'editor')).toBe(true);
+    expect(v.state.doc.toString()).toBe(doc);
+    expect(v.state.selection.main.head).toBe(doc.indexOf(')') + 1);
+    v.destroy();
+  });
+
+  it('a selection of the hidden spaces after an image shows them', () => {
+    for (const doc of ['Before ![p](p.png) after', 'Before [![b](b.png)](https://x.test) after']) {
+      const v = make(doc);
+      const end = doc.indexOf(' after');
+      v.dispatch({ effects: setFocus.of(true), selection: { anchor: end + 1, head: end } });
+      // The space shows, after the image's source or the badge link's.
+      expect(shown(v)).toContain(') after');
+      v.destroy();
+    }
+  });
+
+  it('leaves a link title set out over two lines showing, without failing', () => {
+    for (const keep of [false, true]) {
+      for (const doc of [
+        'See [![b](b.png)](https://x.test "Build\nstatus") here',
+        'See [a](https://x.test "Build\nstatus") here',
+      ]) {
+        const v = make(doc, keep);
+        expect(shown(v)).toContain('"Build');
+        v.destroy();
+      }
+    }
+  });
+
+  it('draws the rest of the file when it opens with a lone image', () => {
+    const doc = '![cover](cover.png)\n\nSee **bold** and ![d](d.png) here.';
+    const v = make(doc);
+    focusAt(v, doc.length);
+    expect(images(v)).toHaveLength(1);
+    expect(shown(v)).toContain('See bold and here.');
+    v.destroy();
+  });
+
+  it('draws a long HTML image tag, as a data: URI makes one', () => {
+    const data = 'A'.repeat(6000);
+    const v = make(`Logo <img src="data:image/png;base64,${data}" alt="inline"> here`);
+    expect(images(v).map((i) => i.getAttribute('alt'))).toEqual(['inline']);
+    v.destroy();
+  });
+
+  it("draws a table cell's reference image with the document's definition", () => {
+    const v = make('| Logo |\n| --- |\n| ![logo][brand] |\n\n[brand]: logo.png');
+    const img = v.contentDOM.querySelector<HTMLImageElement>('.cm-md-block-table img');
+    expect(img?.getAttribute('alt')).toBe('logo');
     v.destroy();
   });
 });

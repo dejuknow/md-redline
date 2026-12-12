@@ -42,8 +42,11 @@ export interface ImageSpan {
 export function imageSpan(state: EditorState, node: SyntaxNode): ImageSpan | null {
   if (node.name === 'Image') return { from: node.from, to: node.to, name: node.name, html: false };
   if (node.name !== 'HTMLTag' && node.name !== 'HTMLBlock') return null;
-  // A tag is short; a long block is not one tag, so skip slicing it.
-  if (node.to - node.from > 4000) return null;
+  // Only what opens with `<img` is read whole (a data: URI makes a long
+  // tag); past a size no tag reaches in practice, a block is left as source.
+  if (node.to - node.from > 2_000_000) return null;
+  if (!/^\s*<img[\s/>]/i.test(state.sliceDoc(node.from, Math.min(node.to, node.from + 64))))
+    return null;
   const text = state.sliceDoc(node.from, node.to);
   const lead = text.length - text.trimStart().length;
   const tag = text.trim();
@@ -90,7 +93,10 @@ export function referenceDefinitions(state: EditorState, tree: Tree): string {
 }
 
 const cache = new Map<string, string | null>();
-const CACHE_LIMIT = 500;
+// The decorations walk the whole document in order on every rebuild, so a
+// limit below the document's image count would evict each entry just before
+// it is read again.
+const CACHE_LIMIT = 5000;
 
 /**
  * The reading view's `<img>` for an image's source, as sanitized HTML, or

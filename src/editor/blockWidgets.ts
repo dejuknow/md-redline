@@ -17,7 +17,7 @@ import {
 } from '@codemirror/view';
 import { syntaxTree, ensureSyntaxTree } from '@codemirror/language';
 import { isSecondaryClick } from '../lib/platform';
-import type { SyntaxNode } from '@lezer/common';
+import type { SyntaxNode, Tree } from '@lezer/common';
 import { tableCellRange, tableSourceField } from './tableCommands';
 import { renderMarkdown } from '../markdown/pipeline';
 import type { MermaidResult } from '../hooks/useMermaidRenderer';
@@ -106,12 +106,16 @@ class HtmlBlockWidget extends WidgetType {
   /** Extra classes: an image's margins the gaps beside it take over
    *  (imageEdgeFlush). */
   readonly extraClass: string;
+  /** The document's reference definitions, for a table whose cells hold a
+   *  reference-style image; rendered after it, where they draw nothing. */
+  readonly refs: string;
   constructor(
     source: string,
     filePath: string | undefined,
     kind: string,
     keepLineBreaks: boolean | undefined,
     extraClass = '',
+    refs = '',
   ) {
     super();
     this.source = source;
@@ -119,9 +123,10 @@ class HtmlBlockWidget extends WidgetType {
     this.kind = kind;
     this.keepLineBreaks = keepLineBreaks;
     this.extraClass = extraClass;
+    this.refs = refs;
   }
   private render(source: string) {
-    return renderMarkdown(source, this.filePath, {
+    return renderMarkdown(this.refs ? `${source}\n\n${this.refs}` : source, this.filePath, {
       allowFrontmatter: false,
       keepLineBreaks: this.keepLineBreaks,
     });
@@ -138,7 +143,8 @@ class HtmlBlockWidget extends WidgetType {
       this.kind === 'table'
         ? installTableCells(d, view, (src) => {
             const ctx = view.state.facet(richContext);
-            return renderMarkdown(src, ctx.filePath, {
+            const refs = tableRefs(view.state, syntaxTree(view.state), src);
+            return renderMarkdown(refs ? `${src}\n\n${refs}` : src, ctx.filePath, {
               allowFrontmatter: false,
               keepLineBreaks: ctx.keepLineBreaks,
             });
@@ -179,7 +185,8 @@ class HtmlBlockWidget extends WidgetType {
       other.source === this.source &&
       other.filePath === this.filePath &&
       other.keepLineBreaks === this.keepLineBreaks &&
-      other.extraClass === this.extraClass
+      other.extraClass === this.extraClass &&
+      other.refs === this.refs
     );
   }
   // A table keeps its DOM across edits, so a cell being typed in keeps its
@@ -486,6 +493,11 @@ const diagramHighlights = ViewPlugin.fromClass(
   },
 );
 
+/** The definitions a table's cells may need: only when one holds an image. */
+function tableRefs(state: EditorState, tree: Tree, source: string): string {
+  return source.includes('![') ? referenceDefinitions(state, tree) : '';
+}
+
 /**
  * Block widgets: a table, a Mermaid diagram, or a lone image is drawn as its
  * rendered form until the selection enters its source range and shouldReveal
@@ -513,7 +525,14 @@ function buildBlockWidgets(state: EditorState): DecorationSet {
         const src = state.sliceDoc(n.from, n.to);
         decos.push(
           Decoration.replace({
-            widget: new HtmlBlockWidget(src, ctx.filePath, 'table', ctx.keepLineBreaks),
+            widget: new HtmlBlockWidget(
+              src,
+              ctx.filePath,
+              'table',
+              ctx.keepLineBreaks,
+              '',
+              tableRefs(state, tree, src),
+            ),
             block: true,
           }).range(a, b),
         );
