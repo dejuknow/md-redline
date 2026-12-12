@@ -3,7 +3,8 @@ import { describe, it, expect } from 'vitest';
 import { EditorState } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
-import { commentVisibility, hiddenComments } from './hiddenComments';
+import { commentVisibility, hiddenCommentRanges, hiddenComments } from './hiddenComments';
+import { deleteGroupForward } from '@codemirror/commands';
 import { openLineField, richMarkdown } from './richMarkdown';
 import { blockWidgets } from './blockWidgets';
 import { commentLayer } from './comments';
@@ -67,6 +68,8 @@ describe('hiddenComments', () => {
     expect(hidden('Alpha <!-- vale on -->\nnext')[0].hide).toBe(' <!-- vale on -->');
     expect(hidden('## Setup <!-- omit from toc -->')[0].hide).toBe(' <!-- omit from toc -->');
     expect(hidden('Alpha<!-- vale -->bravo.')[0].hide).toBe('<!-- vale -->');
+    // Hard against the word before it, the space after it is the words' own.
+    expect(hidden('Alpha<!-- vale off --> bravo.')[0].hide).toBe('<!-- vale off -->');
   });
 
   it('hides a block of its own by its lines, quoted and over several lines too', () => {
@@ -85,6 +88,14 @@ describe('hiddenComments', () => {
       '<!-- @comment{"id":"c1","text":"t","author":"A","timestamp":"2026-01-01T00:00:00.000Z","anchor":"A."} -->';
     expect(hidden(`A.\n\n${marker} <!-- markdownlint-disable -->\n\nB.`)).toEqual([
       { hide: '<!-- markdownlint-disable -->', lines: [3] },
+    ]);
+  });
+
+  it('lists a table cell’s hidden comments for search, not for the decorations', () => {
+    const s = state('| A |\n| --- |\n| x <!-- vale secret --> |\n');
+    expect(hiddenComments(s)).toEqual([]);
+    expect(hiddenCommentRanges(s).map((r) => s.sliceDoc(r.from, r.to))).toEqual([
+      '<!-- vale secret -->',
     ]);
   });
 
@@ -166,6 +177,23 @@ describe('hidden comments in the editor', () => {
     expect(lineOf(v, 2).classList.contains('cm-md-quote-first')).toBe(true);
     expect(lineOf(v, 2).classList.contains('cm-md-quote-last')).toBe(true);
     expect(lineOf(v, 3).classList.contains('cm-md-quote-fold')).toBe(true);
+    v.destroy();
+  });
+
+  it('folds one between a quoted paragraph and a quoted heading', () => {
+    const v = make('> Alpha.\n> <!-- vale off -->\n> ## Bravo');
+    expect(lineOf(v, 2).classList.contains('cm-md-quote-fold')).toBe(true);
+    v.destroy();
+  });
+
+  it('a word delete that would take one goes to it instead', () => {
+    const doc = 'Alpha <!-- vale off --> Bravo.';
+    const v = make(doc);
+    v.dispatch({ effects: setFocus.of(true), selection: { anchor: 5 } });
+    deleteGroupForward(v);
+    expect(v.state.doc.toString()).toBe(doc);
+    expect(v.state.selection.main.head).toBe(6);
+    expect(v.contentDOM.textContent).toBe(doc);
     v.destroy();
   });
 

@@ -55,20 +55,40 @@ const BLANKISH = /^[\s>]*$/;
  * the decorations agree on what a comment is. Cached per parse and text.
  */
 export function hiddenComments(state: EditorState, tree?: Tree): readonly HiddenComment[] {
+  return found(state, tree).comments;
+}
+
+/**
+ * Every hidden comment's own range, in order: hiddenComments' and those in a
+ * table's cells, which its widget hides (the same settings) and a revealed
+ * table shows as source. What edit-mode search skips.
+ */
+export function hiddenCommentRanges(
+  state: EditorState,
+  tree?: Tree,
+): readonly { from: number; to: number }[] {
+  return found(state, tree).ranges;
+}
+
+interface Found {
+  comments: readonly HiddenComment[];
+  ranges: readonly { from: number; to: number }[];
+}
+
+function found(state: EditorState, tree?: Tree): Found {
   const visibility = state.facet(commentVisibility);
   const doc = state.doc;
   const t = tree ?? ensureSyntaxTree(state, doc.length, 100) ?? syntaxTree(state);
   const hit = cache.get(t);
   if (hit && hit.doc === doc && hit.visibility === visibility) return hit.value;
-  const value = doc.length && hasComment(doc) ? compute(state, t, visibility) : [];
+  const value = doc.length && hasComment(doc) ? compute(state, t, visibility) : NONE;
   cache.set(t, { doc, visibility, value });
   return value;
 }
 
-const cache = new WeakMap<
-  Tree,
-  { doc: Text; visibility: HtmlCommentVisibility; value: readonly HiddenComment[] }
->();
+const NONE: Found = { comments: [], ranges: [] };
+
+const cache = new WeakMap<Tree, { doc: Text; visibility: HtmlCommentVisibility; value: Found }>();
 
 function hasComment(doc: Text): boolean {
   // iter() yields each line on its own, and `<!--` never spans two.
@@ -83,17 +103,29 @@ function innerText(source: string, quoted: boolean): string {
   return quoted ? inner.replace(/\n[ \t]*(?:>[ \t]?)*/g, '\n') : inner;
 }
 
-function compute(
-  state: EditorState,
-  tree: Tree,
-  visibility: HtmlCommentVisibility,
-): HiddenComment[] {
+function compute(state: EditorState, tree: Tree, visibility: HtmlCommentVisibility): Found {
   const doc = state.doc;
   const fm = frontmatterLines(doc);
   const fmEnd = fm ? doc.line(fm.to).to : -1;
   const out: HiddenComment[] = [];
+  const tables: { from: number; to: number }[] = [];
   tree.iterate({
     enter: (n) => {
+      if (n.name === 'Table') {
+        // A cell's comments are inline HTML, as the reading view reads them.
+        const quoted = inQuote(n.node);
+        tree.iterate({
+          from: n.from,
+          to: n.to,
+          enter: (c) => {
+            if (c.name !== 'Comment') return;
+            const source = state.sliceDoc(c.from, c.to);
+            if (!isHtmlCommentShown(innerText(source, quoted), visibility))
+              tables.push({ from: c.from, to: c.to });
+          },
+        });
+        return false;
+      }
       if (VERBATIM.has(n.name)) return false;
       if (n.to <= fmEnd) return false;
       if (n.name !== 'CommentBlock' && n.name !== 'Comment') return;
@@ -114,7 +146,9 @@ function compute(
       return false;
     },
   });
-  return out;
+  const ranges = [...out.map(({ from, to }) => ({ from, to })), ...tables];
+  ranges.sort((a, b) => a.from - b.from);
+  return { comments: out, ranges };
 }
 
 function inQuote(node: SyntaxNode): boolean {
@@ -165,8 +199,8 @@ function blockComments(
 /**
  * A comment in a line of text. Hidden on its own, it would leave the spaces
  * on both sides of it, which the reading view runs together as one: so it
- * takes the space after it, or at the end of its line the space before it
- * too.
+ * takes the space after it when there is one before it (or nothing but the
+ * line's start), or at the end of its line the space before it too.
  */
 function inlineComment(state: EditorState, c: { from: number; to: number }): HiddenComment {
   const doc = state.doc;
@@ -177,10 +211,17 @@ function inlineComment(state: EditorState, c: { from: number; to: number }): Hid
   const spaceBefore = /[ \t]*$/.exec(before)![0].length;
   const spaceAfter = /^[ \t]*/.exec(after)![0].length;
   let hideFrom = c.from;
-  const hideTo = c.to + spaceAfter;
-  // At the end of the line, after text: the space before it goes too.
-  if (spaceAfter === after.length && spaceBefore < before.length && !BLANKISH.test(before))
-    hideFrom -= spaceBefore;
+  let hideTo = c.to;
+  if (spaceAfter === after.length) {
+    // At the end of the line: its space, and after text the space before it.
+    hideTo += spaceAfter;
+    if (!BLANKISH.test(before)) hideFrom -= spaceBefore;
+  } else if (spaceBefore > 0 || BLANKISH.test(before)) {
+    // Between two spaces, or at the text's start: the space after it. Hard
+    // against a word (`Alpha<!-- x --> Bravo`) the space after it is the
+    // only one between the words, and stays.
+    hideTo += spaceAfter;
+  }
   return {
     from: c.from,
     to: c.to,

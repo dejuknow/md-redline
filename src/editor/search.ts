@@ -1,7 +1,8 @@
 import { Facet, StateField, type EditorState, type Extension } from '@codemirror/state';
 import { Decoration, type DecorationSet, EditorView } from '@codemirror/view';
 import { markerRanges, type Span } from './comments';
-import { commentVisibility, hiddenComments } from './hiddenComments';
+import { commentVisibility, hiddenCommentRanges } from './hiddenComments';
+import { syntaxTree } from '@codemirror/language';
 
 export interface SearchConfig {
   query: string;
@@ -54,10 +55,7 @@ function build(state: EditorState, cfg: SearchConfig): SearchState {
   if (!cfg.query) return { matches: [], decos: Decoration.none };
   const text = state.doc.toString();
   // Nor a match in a comment the reading view hides, which it cannot find.
-  const skip = [...markerRanges(text), ...hiddenComments(state)].map(({ from, to }) => ({
-    from,
-    to,
-  }));
+  const skip = [...markerRanges(text), ...hiddenCommentRanges(state)];
   skip.sort((a, b) => a.from - b.from);
   const matches = findMatches(text, cfg.query, skip);
   const decos = Decoration.set(
@@ -83,7 +81,10 @@ export const searchField = StateField.define<SearchState>({
     const cfgChanged =
       tr.startState.facet(searchConfig) !== tr.state.facet(searchConfig) ||
       tr.startState.facet(commentVisibility) !== tr.state.facet(commentVisibility);
-    if (!tr.docChanged && !cfgChanged) return value;
+    // The hidden comments are read off the parse, which can finish after the
+    // text arrives.
+    const parsed = !!value.matches.length && syntaxTree(tr.startState) !== syntaxTree(tr.state);
+    if (!tr.docChanged && !cfgChanged && !parsed) return value;
     return build(tr.state, tr.state.facet(searchConfig));
   },
   provide: (f) => EditorView.decorations.from(f, (s) => s.decos),

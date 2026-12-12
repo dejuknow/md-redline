@@ -4980,8 +4980,9 @@ Architecture, all under `src/editor/`:
   parse by `hiddenComments` (`src/editor/hiddenComments.ts`, which leaves
   code, tables, HTML blocks and frontmatter alone) with the settings
   LiveEditor puts in the `commentVisibility` facet. In a line of text it is
-  hidden with the space after it, or at the line's end the space before it,
-  so no double space shows. A comment with its lines to itself takes no room:
+  hidden with the space after it when a space (or the line's start) comes
+  before it, or at the line's end with the space before it, so the words
+  keep one space between them, as in the reading view. A comment with its lines to itself takes no room:
   outside a quote, it, the blank lines and marker lines around it are one
   space between the blocks on either side, which the comment's first line
   draws (`cm-md-blank`, the gap between those blocks) while the rest fold
@@ -4991,6 +4992,9 @@ Architecture, all under `src/editor/`:
   and draws it; before the quote's first block or after its last, it and the
   empty `>` lines beside it fold and count as no line of the quote
   (`cm-md-quote-edge`), so Left and Right reach it there but not Up and Down.
+  Between two quoted blocks `quoteGapLines` does not space (a heading, a list,
+  a fence), its lines and the blank lines it adds fold the same way, one
+  blank line staying if there was any.
   Elsewhere the drawn line is the one Up and Down land on. The caret reveals a
   hidden comment as source the way it reveals a span's marks (`touchedSpans`,
   keyed by the comment's own range as `HiddenComment`, so typing beside one
@@ -4998,9 +5002,21 @@ Architecture, all under `src/editor/`:
   for one of its own; moving away hides it again. Backspace at the start of
   the block below one, or Delete at the end of the block above, goes to the
   comment's far side instead of joining or doing nothing (`stepToHidden` in
-  `joinAcrossGap`), where the key pressed again does nothing. Edit-mode
-  search skips hidden comments, as the reading view's cannot find them, and a
-  table's widget renders its cells' comments with the same settings. Known limits: a comment whose `<!--` shares its line with a
+  `joinAcrossGap`), where the key pressed again does nothing. Any other
+  deletion from a caret that would take some of an unrevealed comment (a word
+  or line delete, a key while the reveal is frozen) goes to the comment
+  instead (`keepHiddenComments`, a transaction filter); a selection shows
+  what it covers, so deleting one is left alone. A held Backspace or Delete
+  stops at a hidden comment's edge (`RevealGuard.key`, on `repeat`), so key
+  repeat never reaches its delimiters or the quote mark before it. Edit-mode
+  search skips hidden comments, those in a table's cells too
+  (`hiddenCommentRanges`), as the reading view's cannot find them, and a
+  table's widget renders its cells' comments with the same settings. Known
+  gaps against the reading view: the editor reads comments off lezer, so a
+  spelling the two parsers disagree on (`<!---->`, which lezer does not take
+  for a comment; a `>` that a nested quote leaves at a comment body's line
+  start) or a comment inside a raw HTML block can differ, and a hidden
+  comment that runs over lines inside a paragraph leaves its line breaks. Known limits: a comment whose `<!--` shares its line with a
   multi-line body still shows the delimiters there, where the rendered view
   gives them lines of their own, and a line of several comments
   (`<!-- a --><!-- b -->`) is one line here where the rendered view stacks

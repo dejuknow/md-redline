@@ -1,6 +1,6 @@
 import {
   type ChangeSet,
-  type EditorState,
+  EditorState,
   type Extension,
   type Line,
   Prec,
@@ -199,6 +199,22 @@ const hiddenSpan = (h: HiddenComment): RevealSpan => ({
   to: h.to,
   name: 'HiddenComment',
 });
+
+/** The comments of `hidden` (in order) that lie within `from`..`to`: found
+ *  by a binary search, as every comment node asks. */
+function commentsIn(hidden: readonly HiddenComment[], from: number, to: number): HiddenComment[] {
+  let lo = 0;
+  let hi = hidden.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (hidden[mid].from < from) lo = mid + 1;
+    else hi = mid;
+  }
+  const out: HiddenComment[] = [];
+  for (let i = lo; i < hidden.length && hidden[i].from < to; i++)
+    if (hidden[i].to <= to) out.push(hidden[i]);
+  return out;
+}
 
 /** The hidden comments the decorations hide in `state`: those not revealed. */
 function unrevealedComments(
@@ -465,6 +481,19 @@ class RevealGuard {
   key = (e: KeyboardEvent): boolean => {
     this.finish();
     const { view } = this;
+    // A held Backspace or Delete stops at a hidden comment's edge, where the
+    // first press left it (stepToHidden, or deleting up to it): the repeats
+    // would take the comment's delimiters, or the quote mark before it,
+    // before the reader sees what they are deleting. A fresh press goes on.
+    if (e.repeat && (e.key === 'Backspace' || e.key === 'Delete') && view.dom.isConnected) {
+      const { main, ranges } = view.state.selection;
+      if (
+        ranges.length === 1 &&
+        main.empty &&
+        hiddenComments(view.state).some((h) => h.from === main.head || h.to === main.head)
+      )
+        return true;
+    }
     if (!view.dom.isConnected || !view.state.field(revealField).quiet) return false;
     const plain = !(e.ctrlKey || e.metaKey || e.altKey);
     const del = plain && (e.key === 'Backspace' || e.key === 'Delete');
@@ -544,6 +573,33 @@ const revealGuard = Prec.highest(
     },
   }),
 );
+
+/**
+ * A deletion from a caret (a word or line delete, or Backspace while the
+ * reveal is frozen) that would take any of a comment the reader cannot see
+ * goes to the comment instead, which shows it: the reader deletes it, if
+ * they mean to, once they can see it. A selection shows the comments it
+ * covers, so deleting one is left alone.
+ */
+const keepHiddenComments = EditorState.transactionFilter.of((tr) => {
+  if (!tr.docChanged || !tr.isUserEvent('delete')) return tr;
+  const start = tr.startState;
+  if (!start.selection.ranges.every((r) => r.empty)) return tr;
+  if (!hiddenComments(start).length) return tr;
+  const tree = richTree(start);
+  const hidden = unrevealedComments(start, tree, revealedSpans(start, tree));
+  let hit: HiddenComment | undefined;
+  tr.changes.iterChangedRanges((fromA, toA) => {
+    hit ??= toA > fromA ? hidden.find((h) => h.from < toA && h.to > fromA) : undefined;
+  });
+  if (!hit) return tr;
+  const head = start.selection.main.head;
+  return {
+    selection: { anchor: head <= hit.from ? hit.from : hit.to },
+    scrollIntoView: true,
+    userEvent: 'select',
+  };
+});
 
 /** The effect that starts quiet entry (see RevealState), for the caret
  *  edit mode opens with (LiveEditor). */
@@ -1338,7 +1394,7 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
           // the space beside them, or whole lines with a comment of their own
           // (spaced by addContextClasses and quoteGapLines). The caret
           // reveals one as source, as it reveals a span's marks.
-          const own = concealed.filter((h) => h.from >= n.from && h.to <= n.to);
+          const own = commentsIn(concealed, n.from, n.to);
           for (const h of own) {
             for (let at = h.hideFrom; at < h.hideTo; ) {
               const line = state.doc.lineAt(at);
@@ -1595,8 +1651,7 @@ function shownText(
 ): string {
   let text = '';
   let at = from;
-  for (const h of hidden) {
-    if (h.from < from || h.to > to) continue;
+  for (const h of commentsIn(hidden, from, to)) {
     text += state.sliceDoc(at, h.from);
     at = h.to;
   }
@@ -1705,7 +1760,24 @@ function quoteGapLines(
   for (let i = 1; i < kids.length; i++) {
     const prev = kids[i - 1];
     const next = kids[i];
-    if (!(prev.para || next.para) || !prev.drawn || !next.drawn) continue;
+    if (!(prev.para || next.para) || !prev.drawn || !next.drawn) {
+      // Blocks this does not space (a heading, a list, a fence) keep their
+      // own lines between them, but a hidden comment's are not there in the
+      // reading view, nor the blank lines it alone adds: one blank line
+      // stays if there was any.
+      const between: number[] = [];
+      for (let n = prev.to + 1; n < next.from; n++) between.push(n);
+      if (between.some((n) => hiddenLines.has(n))) {
+        const blank = between.find(
+          (n) =>
+            !hiddenLines.has(n) && /^[ \t>]*$/.test(doc.line(n).text.replace(MARKER_ANYWHERE, '')),
+        );
+        for (const n of between)
+          if (n !== blank && (hiddenLines.has(n) || /^[ \t>]*$/.test(doc.line(n).text)))
+            out.push({ from: doc.line(n).from, cls: ['cm-md-quote-fold', 'cm-md-quote-edge'] });
+      }
+      continue;
+    }
     const pre = prev.pre || next.pre;
     if (next.from === prev.to + 1) {
       // Two paragraphs touch only through the line a key just opened (a
@@ -2765,6 +2837,7 @@ export function richMarkdown(): Extension {
     focusField,
     revealField,
     revealGuard,
+    keepHiddenComments,
     richPlugin,
     EditorView.atomicRanges.of((view) => view.plugin(richPlugin)?.atomic ?? Decoration.none),
     markerKeymap,
