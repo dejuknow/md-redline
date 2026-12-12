@@ -1227,7 +1227,45 @@ describe('blank lines in a quote', () => {
       '<!-- @comment{"id":"a","text":"t","author":"A","timestamp":"2026-01-01T00:00:00.000Z","anchor":"a"} -->';
     expect(gaps(`> a\n>\n> ${marker}`)).toBe(0);
     expect(gaps(`> ${marker}\n>\n> a`)).toBe(0);
-    expect(gaps(`> a\n>\n> ${marker}\n>\n> b`)).toBe(0);
+  });
+
+  it('are one margin between two paragraphs, a review marker line among them', () => {
+    const marker =
+      '<!-- @comment{"id":"a","text":"t","author":"A","timestamp":"2026-01-01T00:00:00.000Z","anchor":"b"} -->';
+    // The reading view strips the marker and closes the blank lines up.
+    for (const doc of [`> a\n>\n> ${marker}\n>\n> b`, `> a\n> ${marker}\n> b`, '> a\n>\n>\n> b']) {
+      const v = make(doc);
+      const lines = [...v.contentDOM.querySelectorAll('.cm-line')];
+      const runs = lines.slice(1, -1);
+      expect(
+        runs.filter((l) => l.classList.contains('cm-md-quote-gap')),
+        doc,
+      ).toHaveLength(1);
+      expect(runs[0].classList.contains('cm-md-quote-gap'), doc).toBe(true);
+      expect(
+        runs.slice(1).every((l) => l.classList.contains('cm-md-quote-fold')),
+        doc,
+      ).toBe(true);
+      v.destroy();
+    }
+  });
+
+  it('pad a comment straight against a paragraph by the margin between them', () => {
+    const v = make('> a\n> <!-- note -->\n> b');
+    const lines = [...v.contentDOM.querySelectorAll('.cm-line')];
+    expect(lines.map((l) => l.classList.contains('cm-md-quote-tight'))).toEqual([
+      false,
+      true,
+      true,
+    ]);
+    v.destroy();
+    const pre = make('> a\n>\n> <!--\n> body\n> -->\n>\n> b');
+    expect(pre.contentDOM.querySelectorAll('.cm-md-quote-gap-pre')).toHaveLength(2);
+    expect(pre.contentDOM.querySelectorAll('.cm-md-quote-comment-pre')).toHaveLength(3);
+    // The `>` of each line after the first is the quote's, not the comment's.
+    for (const run of pre.contentDOM.querySelectorAll('.cm-md-html-comment-text'))
+      expect(run.textContent).not.toMatch(/^\s*>/);
+    pre.destroy();
   });
 
   it('stay full lines beside anything else', () => {
@@ -1305,6 +1343,37 @@ describe('a line opened in a quote', () => {
 
   it('between two paragraphs, leaves the opened line itself a full line', () => {
     expect(gaps('> a\n>\n> \n>\n> b', 3, true)).toBe(2);
+  });
+
+  it('stays a full line between two margins while a selection sits on it', () => {
+    const v = make('> a\n>\n> \n>\n> b');
+    v.dispatch({ effects: StateEffect.appendConfig.of(openLineField) });
+    v.dispatch({
+      effects: [setFocus.of(true), markOpenLine.of({ afterBreak: false })],
+      selection: { anchor: v.state.doc.line(3).to },
+    });
+    // Shift+Left: openQuoteLine no longer sees a paragraph in waiting.
+    v.dispatch({ selection: { anchor: v.state.doc.line(3).to, head: v.state.doc.line(3).to - 1 } });
+    const lines = [...v.contentDOM.querySelectorAll('.cm-line')].slice(1, 4);
+    expect(lines.map((l) => l.classList.contains('cm-md-quote-gap'))).toEqual([true, false, true]);
+    expect(v.contentDOM.querySelectorAll('.cm-md-quote-fold')).toHaveLength(0);
+    v.destroy();
+  });
+
+  it('after Shift+Enter in a paragraph takes no margin, as typing keeps it in that paragraph', () => {
+    for (const [doc, at] of [
+      ['> a', 3],
+      ['> a\n> b', 3],
+    ] as const) {
+      const v = make(doc);
+      v.dispatch({
+        changes: { from: at, insert: '  \n> ' },
+        selection: { anchor: at + 5 },
+        effects: [setFocus.of(true), markOpenLine.of({ afterBreak: true })],
+      });
+      expect(v.contentDOM.querySelectorAll('.cm-md-quote-tight'), doc).toHaveLength(0);
+      v.destroy();
+    }
   });
 });
 

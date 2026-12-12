@@ -2619,6 +2619,105 @@ test('Enter at the end of a quote moves nothing below on the first keystroke', a
   expect(await after()).toBe(opened);
 });
 
+/**
+ * Comment and quote layouts the reading view spaces on its own terms: each
+ * case opened in both views at every prose size, every k## tag at the same
+ * place, and each comment's tag set in the same type.
+ */
+const COMMENT_QUOTE_CASES: Array<{ name: string; doc: string; comments: string[] }> = [
+  {
+    // The reading view strips the marker and keeps one paragraph gap.
+    name: 'a quoted review marker between two quoted paragraphs',
+    doc: [
+      '# Notes',
+      '',
+      '> Alpha k01.',
+      '>',
+      '> <!-- @comment{"id":"qm1","text":"note","author":"A","timestamp":"2026-01-01T00:00:00.000Z","anchor":"Bravo k02."} -->',
+      '>',
+      '> Bravo k02.',
+      '',
+      'After k03.',
+      '',
+    ].join('\n'),
+    comments: [],
+  },
+  {
+    name: 'a comment directly between two quoted paragraphs',
+    doc: [
+      '# Notes',
+      '',
+      '> Alpha k01.',
+      '> <!-- note k02 -->',
+      '> Bravo k03.',
+      '',
+      'After k04.',
+      '',
+    ].join('\n'),
+    comments: ['k02'],
+  },
+  {
+    name: 'a list followed directly by a comment',
+    doc: ['# Notes', '', '- Item k01', '<!-- note k02 -->', '', 'After k03.', ''].join('\n'),
+    comments: ['k02'],
+  },
+  {
+    name: 'a comment over several lines inside a quote',
+    doc: [
+      '# Notes',
+      '',
+      '> Alpha k01.',
+      '>',
+      '> <!--',
+      '> body k02',
+      '> more k03',
+      '> -->',
+      '>',
+      '> Bravo k04.',
+      '',
+      'After k05.',
+      '',
+    ].join('\n'),
+    comments: ['k02', 'k03'],
+  },
+];
+
+for (const { name, doc, comments } of COMMENT_QUOTE_CASES) {
+  test(`${name} moves nothing on the switch`, async ({ page, browserName }) => {
+    const leftTolerance = browserName === 'webkit' ? 1 : 0.5;
+    for (const proseSize of ['small', 'default', 'large'] as const) {
+      writeFileSync(FIXTURE, doc);
+      await resetTestAppState(page, { enableEditMode: true, proseSize });
+      await page.setViewportSize({ width: 1440, height: 1600 });
+      await page.goto(`/?file=${FIXTURE}`);
+      await expect(page.getByRole('heading', { name: 'Notes' })).toBeVisible();
+      await page.evaluate(() => document.fonts.ready);
+      const reading = await taggedRuns(page, '[data-doc-page]');
+      // Every tag in the file is drawn, so none escapes the comparison.
+      expect(Object.keys(reading).sort(), proseSize).toEqual(
+        [...new Set(doc.match(/k\d\d/g))].sort(),
+      );
+      await pencil(page).click();
+      await expect(editor(page)).toBeVisible();
+      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+      await page.waitForTimeout(500);
+      const editing = await taggedRuns(page, '[data-live-editor]');
+      const moved = Object.keys(reading).filter(
+        (k) =>
+          !editing[k] ||
+          Math.abs(editing[k].top - reading[k].top) > 0.5 ||
+          Math.abs(editing[k].left - reading[k].left) > leftTolerance,
+      );
+      expect(
+        moved.map((k) => ({ k, reading: reading[k], editing: editing[k] })),
+        proseSize,
+      ).toEqual([]);
+      for (const k of comments)
+        expect(editing[k].type, `${k} ${proseSize}`).toEqual(reading[k].type);
+    }
+  });
+}
+
 for (const proseSize of ['small', 'default', 'large'] as const) {
   test(`every pair of blocks is spaced as in the reading view (${proseSize} prose)`, async ({
     page,
