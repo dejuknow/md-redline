@@ -7,6 +7,8 @@ interface Props {
   latest: string | null;
   reloadReady: boolean;
   onDismiss: () => void;
+  /** Reloads the page; App's, so it can ask first while edits are not on disk. */
+  onReload: () => void;
   showToast: ShowToast;
 }
 
@@ -21,7 +23,7 @@ interface Props {
  * release exists" one below: reloading is the action that actually matters,
  * and it happens to pick up whatever release the other notice was about too.
  */
-export function UpdateNotice({ latest, reloadReady, onDismiss, showToast }: Props) {
+export function UpdateNotice({ latest, reloadReady, onDismiss, onReload, showToast }: Props) {
   if (reloadReady) {
     return (
       <div role="status" aria-live="polite" data-reload-notice>
@@ -31,7 +33,7 @@ export function UpdateNotice({ latest, reloadReady, onDismiss, showToast }: Prop
         >
           <span>md-redline was updated. Reload to get the new version.</span>
           <button
-            onClick={() => location.reload()}
+            onClick={onReload}
             className="px-2 py-0.5 rounded text-xs font-semibold bg-current/10 hover:bg-current/20 transition-colors"
           >
             Reload
