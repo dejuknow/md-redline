@@ -11,14 +11,26 @@ afterEach(() => {
 describe('UpdateNotice', () => {
   it('renders nothing when latest is null', () => {
     render(
-      <UpdateNotice latest={null} reloadReady={false} onDismiss={vi.fn()} showToast={vi.fn()} />,
+      <UpdateNotice
+        latest={null}
+        reloadReady={false}
+        onDismiss={vi.fn()}
+        onReload={vi.fn()}
+        showToast={vi.fn()}
+      />,
     );
     expect(document.querySelector('[data-update-notice]')).toBeNull();
   });
 
   it('shows the version and the exact upgrade command', () => {
     const { getByText } = render(
-      <UpdateNotice latest="0.7.0" reloadReady={false} onDismiss={vi.fn()} showToast={vi.fn()} />,
+      <UpdateNotice
+        latest="0.7.0"
+        reloadReady={false}
+        onDismiss={vi.fn()}
+        onReload={vi.fn()}
+        showToast={vi.fn()}
+      />,
     );
     expect(getByText('md-redline 0.7.0 is available')).toBeTruthy();
     expect(getByText(UPGRADE_COMMAND)).toBeTruthy();
@@ -30,7 +42,13 @@ describe('UpdateNotice', () => {
     vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
     const showToast = vi.fn();
     const { getByRole } = render(
-      <UpdateNotice latest="0.7.0" reloadReady={false} onDismiss={vi.fn()} showToast={showToast} />,
+      <UpdateNotice
+        latest="0.7.0"
+        reloadReady={false}
+        onDismiss={vi.fn()}
+        onReload={vi.fn()}
+        showToast={showToast}
+      />,
     );
     fireEvent.click(getByRole('button', { name: 'Copy' }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(UPGRADE_COMMAND));
@@ -40,7 +58,13 @@ describe('UpdateNotice', () => {
   it('invokes onDismiss from the dismiss button', () => {
     const onDismiss = vi.fn();
     const { getByLabelText } = render(
-      <UpdateNotice latest="0.7.0" reloadReady={false} onDismiss={onDismiss} showToast={vi.fn()} />,
+      <UpdateNotice
+        latest="0.7.0"
+        reloadReady={false}
+        onDismiss={onDismiss}
+        onReload={vi.fn()}
+        showToast={vi.fn()}
+      />,
     );
     fireEvent.click(getByLabelText('Dismiss update notice'));
     expect(onDismiss).toHaveBeenCalledOnce();
@@ -48,7 +72,13 @@ describe('UpdateNotice', () => {
 
   it('shows the reload note instead of the update-available pill when both are true', () => {
     const { getByText, queryByText } = render(
-      <UpdateNotice latest="0.7.0" reloadReady={true} onDismiss={vi.fn()} showToast={vi.fn()} />,
+      <UpdateNotice
+        latest="0.7.0"
+        reloadReady={true}
+        onDismiss={vi.fn()}
+        onReload={vi.fn()}
+        showToast={vi.fn()}
+      />,
     );
     expect(getByText('md-redline was updated. Reload to get the new version.')).toBeTruthy();
     expect(queryByText('md-redline 0.7.0 is available')).toBeNull();
@@ -56,23 +86,18 @@ describe('UpdateNotice', () => {
     expect(document.querySelector('[data-update-notice]')).toBeNull();
   });
 
-  it('reloads the page from the Reload button', () => {
-    const reload = vi.fn();
-    const originalLocation = window.location;
-    Object.defineProperty(window, 'location', {
-      configurable: true,
-      value: { ...originalLocation, reload },
-    });
-
+  it('asks the page to reload from the Reload button, which may ask about unsaved edits first', () => {
+    const onReload = vi.fn();
     const { getByRole } = render(
-      <UpdateNotice latest={null} reloadReady={true} onDismiss={vi.fn()} showToast={vi.fn()} />,
+      <UpdateNotice
+        latest={null}
+        reloadReady={true}
+        onDismiss={vi.fn()}
+        onReload={onReload}
+        showToast={vi.fn()}
+      />,
     );
     fireEvent.click(getByRole('button', { name: 'Reload' }));
-    expect(reload).toHaveBeenCalledOnce();
-
-    Object.defineProperty(window, 'location', {
-      configurable: true,
-      value: originalLocation,
-    });
+    expect(onReload).toHaveBeenCalledOnce();
   });
 });

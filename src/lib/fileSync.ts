@@ -108,6 +108,8 @@ interface FileRecord {
   failed: string | null;
   /** Counts failed writes, so a reload can tell one failed while it waited. */
   failures: number;
+  /** The edit (`userGen`) already sent again once after a refusal that was older news. */
+  resentGen: number | null;
   /** Writes wait while the reader's "take the disk" read is out. */
   paused: number;
   /** A write came due while the path was held (see `hold`); sent on release. */
@@ -129,9 +131,18 @@ const EARLY_LIMIT = 64;
 /**
  * The failure of a write the server refused without moving anything on:
  * sending it again would only be refused again, so nothing offers a retry.
+ * Only reloading the page gets past it (a new page trusts the server's
+ * versions again), so the save notice offers Reload, which asks before it
+ * drops unsaved edits.
  */
-export const REFUSED_SAVE_FAILURE =
-  'The file changed on disk and this save was refused. Reload the page to continue.';
+export const REFUSED_SAVE_FAILURE = 'The file changed on disk and this save was refused.';
+
+/**
+ * The failure of a write refused twice by older news (see `pump`): it is not
+ * sent a third time on its own, since the file is changing under every
+ * attempt. Retry, or the next edit, sends it again.
+ */
+export const SAVE_KEPT_CHANGING = 'The file kept changing on disk while this was saving.';
 
 export class FileSync {
   private records = new Map<string, FileRecord>();
@@ -273,6 +284,7 @@ export class FileSync {
       goneSeen: null,
       failed: null,
       failures: 0,
+      resentGen: null,
       paused: 0,
       due: false,
       open: true,
@@ -535,9 +547,15 @@ export class FileSync {
       if (live) this.observe(path, result.conflict);
       this.reconcileText(r);
       if (live && r.held && r.userGen === r.savedGen) this.releaseHeld(path, r);
-      // A refusal that moved nothing on (its version was dropped as not
-      // newer, which a server clock set back can cause) would only send the
-      // same write again: it stops here as a failed save instead.
+      // A refusal that moved nothing on: its version was dropped as not
+      // newer. From the server process the page now trusts, a newer sighting
+      // came in first and left the base standing (the disk went back to it),
+      // so the write goes again below and its answer will be newer still;
+      // once per edit, since a file changing under every attempt would keep
+      // this going. From a process whose boot sorts before that one (a
+      // server restarted with its clock set back), every answer is dropped
+      // the same way, so sending again would only be refused again: it stops
+      // as a failed save.
       if (
         live &&
         r.base === sentOver &&
@@ -545,9 +563,20 @@ export class FileSync {
         r.base &&
         (r.local !== r.base.content || r.base.recreate)
       ) {
-        r.failed = REFUSED_SAVE_FAILURE;
-        r.failures++;
-        if (r.open) this.hooks.failed?.(path, r.failed);
+        if (result.conflict.boot !== this.boot) {
+          r.failed = REFUSED_SAVE_FAILURE;
+        } else if (r.resentGen === flight.gen) {
+          r.failed = SAVE_KEPT_CHANGING;
+        } else {
+          // The answer is news to this write: an earlier failure no longer
+          // describes it, and must not keep it from going again.
+          r.resentGen = flight.gen;
+          r.failed = null;
+        }
+        if (r.failed) {
+          r.failures++;
+          if (r.open) this.hooks.failed?.(path, r.failed);
+        }
       }
     } else {
       r.failed = result.error;

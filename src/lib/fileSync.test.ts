@@ -1,5 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { FileSync, heldKey, type DiskVersion, type Observation, type PutResult } from './fileSync';
+import {
+  FileSync,
+  heldKey,
+  REFUSED_SAVE_FAILURE,
+  SAVE_KEPT_CHANGING,
+  type DiskVersion,
+  type Observation,
+  type PutResult,
+} from './fileSync';
 
 const P = '/docs/a.md';
 const BOOT = 'boot1';
@@ -963,13 +971,79 @@ describe('FileSync: refusals and process order (fourth review)', () => {
     sync.load(P, v('A'));
     sync.edit(P, 'B', { user: true, delay: 0 });
     await tick();
-    // Not newer than what the record has: dropped (a server clock set back).
-    await calls[0].answer({ ok: false, conflict: { ...v('Z'), seq: 0 } });
+    // From a process whose boot sorts before the page's (a server restarted
+    // with its clock set back): dropped, and sending again would be too.
+    await calls[0].answer({ ok: false, conflict: v('Z', '0-back') });
     await tick();
     expect(calls).toHaveLength(1);
     expect(sync.saveState(P)).toBe('failed');
-    expect(failures).toHaveLength(1);
+    expect(failures).toEqual([REFUSED_SAVE_FAILURE]);
     expect(sync.textOf(P)).toBe('B');
+  });
+
+  it('sends again when a refusal is older than a sighting of its base from the same process', async () => {
+    const { sync, calls, failures, holds } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'B', { user: true, delay: 0 });
+    await tick();
+    // The disk went to Z (the refusal's read) and back to A, and the frame
+    // for A came in before the refusal did: the refusal is older news.
+    const refusal = v('Z');
+    expect(sync.observe(P, v('A'))).toBe('ignore');
+    await calls[0].answer({ ok: false, conflict: refusal });
+    await tick();
+    expect(failures).toEqual([]);
+    expect(holds).toEqual([]);
+    expect(calls).toHaveLength(2);
+    expect(calls[1]).toMatchObject({ content: 'B', expectedRev: 'rev:A' });
+    await calls[1].land();
+    expect(sync.saveState(P)).toBe('saved');
+    expect(sync.textOf(P)).toBe('B');
+  });
+
+  it('sends again only once per edit, then waits for Retry', async () => {
+    const { sync, calls, failures } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'B', { user: true, delay: 0 });
+    await tick();
+    const first = v('Z');
+    expect(sync.observe(P, v('A'))).toBe('ignore');
+    await calls[0].answer({ ok: false, conflict: first });
+    await tick();
+    expect(calls).toHaveLength(2);
+    // The same race again, for the same edit: no third write on its own.
+    const second = v('Z');
+    expect(sync.observe(P, v('A'))).toBe('ignore');
+    await calls[1].answer({ ok: false, conflict: second });
+    await tick();
+    expect(calls).toHaveLength(2);
+    expect(sync.saveState(P)).toBe('failed');
+    expect(failures).toEqual([SAVE_KEPT_CHANGING]);
+    expect(sync.textOf(P)).toBe('B');
+    sync.retry(P);
+    await tick();
+    expect(calls).toHaveLength(3);
+    await calls[2].land();
+    expect(sync.saveState(P)).toBe('saved');
+  });
+
+  it('sends again after an earlier failed write when the refusal is older news', async () => {
+    const { sync, calls, failures } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'B', { user: true, delay: 0 });
+    await tick();
+    await calls[0].answer({ ok: false, error: 'Disk full' });
+    sync.retry(P);
+    await tick();
+    expect(calls).toHaveLength(2);
+    const refusal = v('Z');
+    expect(sync.observe(P, v('A'))).toBe('ignore');
+    await calls[1].answer({ ok: false, conflict: refusal });
+    await tick();
+    expect(calls).toHaveLength(3);
+    expect(failures).toEqual(['Disk full']);
+    await calls[2].land();
+    expect(sync.saveState(P)).toBe('saved');
   });
 
   it('only notes a deletion refused against typing that was undone meanwhile', async () => {
@@ -1010,7 +1084,7 @@ describe('FileSync: refusals and process order (fourth review)', () => {
     expect(sync.keepMine(P, heldKey(held))).toBe(true);
     await tick();
     expect(calls).toHaveLength(2);
-    await calls[1].answer({ ok: false, conflict: { ...v('Z'), seq: 0 } });
+    await calls[1].answer({ ok: false, conflict: v('Z', '0-back') });
     await tick();
     expect(calls).toHaveLength(2);
     expect(sync.saveState(P)).toBe('failed');

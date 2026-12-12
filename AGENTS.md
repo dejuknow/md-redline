@@ -1484,9 +1484,12 @@ It stays until a write lands. **Retry** flushes the editor's debounce and
 calls `retrySave` (`fileSync.retry`) for each failing file, which sends a
 failed write again at once (a no-op while one is out or a newer edit waits
 out its debounce); the next edit retries too. A refusal that moved nothing
-on (`REFUSED_SAVE_FAILURE`, which says to reload) gets no Retry, since
-sending it again would be refused again. Nor does a failed file that also
-changed on disk (`getSaveFailure`'s `held`): nothing is sent until the
+on (`REFUSED_SAVE_FAILURE`) gets no Retry, since sending it again would be
+refused again; only a new page gets past it, so it gets **Reload** instead,
+and the line ends "Your edits are kept here until you reload." Reload goes
+through App's `requestReload` (see Unsent comment drafts, on leaving the page), which asks
+before dropping the edits. A failed file that also changed on disk
+(`getSaveFailure`'s `held`) gets neither button: nothing is sent until the
 reader picks a version on its page, so its reason reads "It also changed
 on disk. Choose which version to keep on its page." (`SAVE_FAILED_HELD`). The live region (`role="status"`,
 `display: contents`) stays mounted, empty, so the notice is announced. The x dismisses it for the files
@@ -2232,7 +2235,17 @@ a double Cmd+Q never exits past the question. In the browser,
 leaving or reloading the page asks first (`beforeunload`) while any file's
 text is not known to be on disk (`FileSync.unsavedPaths`: due, out, held or
 failed); the desktop app shows no browser prompt and asks through the quit's
-question instead. An exit request that reaches `RunEvent::ExitRequested` gets
+question instead. The page's own Reload buttons (the update notice's, and
+the save notice's for a refusal only a reload gets past) go through
+`requestReload` in App, in both: it sends what is waiting out its debounce,
+waits up to 1.5 seconds (`RELOAD_WAIT_MS`) for writes and file actions
+still out, then reloads, or, while any file's text is still not on disk,
+asks "Unsaved edits" (`reloadQuestionMessage`, `src/lib/quit-question.ts`)
+with **Keep editing** (focused) and **Reload anyway**. Reload anyway skips
+the browser's own `beforeunload` prompt, which would ask the same thing
+again, for that one unload only (`reloadChosenRef`, taken by the unload or
+dropped after `RELOAD_WAIT_MS` if the page stays). A reload from outside the page (the desktop webview's own context
+menu) is not asked about. An exit request that reaches `RunEvent::ExitRequested` gets
 the same hold and question. Quit from
 the Dock and logout still send `terminate:` and skip both; on Windows and
 Linux, closing the last window relies on `pagehide` and `keepalive`. Drafts
@@ -4696,8 +4709,18 @@ in Read mode too (a comment saved while an agent writes), not only to typing.
   version is placed first (held against the reader's edits), then typing
   undone back to the base leaves nothing to save and a hold left behind is
   plain news. A refusal that places nothing (its version is not newer than
-  the record's, which a server clock set back can cause) stops as a failed
-  save rather than sending the same write again. Edits that end on text the
+  the record's) and leaves the base standing goes again when it came from
+  the server process the page trusts (`boot` equal to the store's): a newer
+  sighting of the base came in first, so the next answer is newer still.
+  Once per edit (`resentGen`): refused that way again, the write stops as a
+  failed save with Retry (`SAVE_KEPT_CHANGING`, "The file kept changing on
+  disk while this was saving."), since the file is changing under every
+  attempt. A failure left from an earlier attempt does not keep the one
+  resend from going.
+  From a process whose boot sorts before that one (a server restarted with
+  its clock set back), every answer is dropped the same way, so it stops as
+  a failed save (`REFUSED_SAVE_FAILURE`) rather than sending the same write
+  again. Edits that end on text the
   disk already holds (typing undone, typing that matches the held version or
   a save just landed) leave nothing to save. Then it decides: the text of its own write in flight moves `base` along;
   the version it is already built on changes nothing (and clears a hold
@@ -6173,7 +6196,8 @@ The same pill also covers an upgrade under an open tab (#116): the server was
 restarted onto a new version while the tab kept running the old page code.
 `useUpdateNotice.ts` records the `version` from its first successful poll,
 and once a later poll reports a different one shows "md-redline was updated. Reload
-to get the new version." with a Reload button (`location.reload()`) in place
+to get the new version." with a Reload button (App's `requestReload`, which
+asks first while any file's text is not on disk) in place
 of the update-available content, since stale page code matters more than a
 pending release and reloading picks up either. This reload note is not
 dismissible.
