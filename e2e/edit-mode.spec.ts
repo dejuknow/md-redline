@@ -2624,7 +2624,17 @@ test('Enter at the end of a quote moves nothing below on the first keystroke', a
  * case opened in both views at every prose size, every k## tag at the same
  * place, and each comment's tag set in the same type.
  */
-const COMMENT_QUOTE_CASES: Array<{ name: string; doc: string; comments: string[] }> = [
+interface LayoutCase {
+  name: string;
+  doc: string;
+  comments: string[];
+  /** Settings beyond edit mode and the prose size. */
+  settings?: Record<string, unknown>;
+  /** Words in comments the reading view hides: neither view shows them. */
+  hidden?: string[];
+}
+
+const COMMENT_QUOTE_CASES: LayoutCase[] = [
   {
     // The reading view strips the marker and keeps one paragraph gap.
     name: 'a quoted review marker between two quoted paragraphs',
@@ -2682,12 +2692,143 @@ const COMMENT_QUOTE_CASES: Array<{ name: string; doc: string; comments: string[]
   },
 ];
 
-for (const { name, doc, comments } of COMMENT_QUOTE_CASES) {
+/**
+ * Comments the reading view hides (#379): a hidden prefix's directive, an
+ * empty `<!-- -->`, or every comment with Render HTML comments off. Edit mode
+ * hides the same ones, in the same space, until the caret reaches one.
+ */
+const HIDDEN_COMMENT_CASES: LayoutCase[] = [
+  {
+    name: 'comments with Render HTML comments off',
+    doc: [
+      '# Notes',
+      '',
+      'Alpha k01.',
+      '',
+      '<!-- note zzone -->',
+      '',
+      'Bravo k02 <!-- aside zztwo --> and k03.',
+      '',
+      '<!--',
+      'a longer zzthree',
+      'over lines',
+      '-->',
+      '',
+      '> Quote k04.',
+      '>',
+      '> <!-- quoted zzfour -->',
+      '>',
+      '> Quote k05.',
+      '',
+      'After k06.',
+      '',
+    ].join('\n'),
+    comments: [],
+    settings: { renderHtmlComments: false },
+    hidden: ['zzone', 'zztwo', 'zzthree', 'zzfour'],
+  },
+  {
+    name: 'hidden directives between paragraphs, with blank lines and without',
+    doc: [
+      '<!-- markdownlint-disable MD013 zzone -->',
+      '',
+      '# Notes',
+      '',
+      'Alpha k01.',
+      '',
+      '<!-- markdownlint-disable MD041 zztwo -->',
+      '',
+      'Bravo k02.',
+      '<!-- prettier-ignore zzthree -->',
+      'Charlie k03.',
+      '',
+      '<!-- note k04 -->',
+      '<!-- prettier-ignore zzfour -->',
+      '',
+      'After k05.',
+      '',
+    ].join('\n'),
+    comments: ['k04'],
+    hidden: ['zzone', 'zztwo', 'zzthree', 'zzfour'],
+  },
+  {
+    name: 'hidden directives inside a line of text and a heading',
+    doc: [
+      '# Notes',
+      '',
+      '## Setup k01 <!-- omit from toc -->',
+      '',
+      'Alpha k02 <!-- vale off --> bravo k03.',
+      'Charlie k04 <!-- vale on -->',
+      'Delta k05.',
+      '',
+      '### <!-- prettier-ignore --> Echo k06',
+      '',
+      'Foxtrot<!-- vale off --> golf k07.',
+      '',
+      'After k08.',
+      '',
+    ].join('\n'),
+    comments: [],
+    hidden: ['vale', 'omit', 'prettier'],
+  },
+  {
+    name: 'an empty comment between two lists',
+    doc: [
+      '# Notes',
+      '',
+      '- Alpha k01',
+      '- Bravo k02',
+      '',
+      '<!-- -->',
+      '',
+      '- Charlie k03',
+      '- Delta k04',
+      '<!-- -->',
+      '- Echo k05',
+      '',
+      'After k06.',
+      '',
+    ].join('\n'),
+    comments: [],
+    hidden: ['<!--'],
+  },
+  {
+    name: 'a hidden directive inside a quote',
+    doc: [
+      '# Notes',
+      '',
+      '> Alpha k01.',
+      '>',
+      '> <!-- markdownlint-disable zzone -->',
+      '>',
+      '> Bravo k02.',
+      '',
+      '> Charlie k03.',
+      '> <!-- prettier-ignore zztwo -->',
+      '> Delta k04.',
+      '',
+      '> <!-- markdownlint-disable zzthree -->',
+      '> Echo k05.',
+      '> <!-- vale on zzfour -->',
+      '',
+      'After k06.',
+      '',
+    ].join('\n'),
+    comments: [],
+    hidden: ['zzone', 'zztwo', 'zzthree', 'zzfour'],
+  },
+];
+
+for (const { name, doc, comments, settings, hidden } of [
+  ...COMMENT_QUOTE_CASES,
+  ...HIDDEN_COMMENT_CASES,
+]) {
   test(`${name} moves nothing on the switch`, async ({ page, browserName }) => {
     const leftTolerance = browserName === 'webkit' ? 1 : 0.5;
     for (const proseSize of ['small', 'default', 'large'] as const) {
       writeFileSync(FIXTURE, doc);
-      await resetTestAppState(page, { enableEditMode: true, proseSize });
+      await resetTestAppState(page, { enableEditMode: true, proseSize, ...settings });
       await page.setViewportSize({ width: 1440, height: 1600 });
       await page.goto(`/?file=${FIXTURE}`);
       await expect(page.getByRole('heading', { name: 'Notes' })).toBeVisible();
@@ -2697,6 +2838,8 @@ for (const { name, doc, comments } of COMMENT_QUOTE_CASES) {
       expect(Object.keys(reading).sort(), proseSize).toEqual(
         [...new Set(doc.match(/k\d\d/g))].sort(),
       );
+      for (const word of hidden ?? [])
+        await expect(page.locator('[data-doc-page]')).not.toContainText(word);
       await pencil(page).click();
       await expect(editor(page)).toBeVisible();
       await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
@@ -2714,9 +2857,166 @@ for (const { name, doc, comments } of COMMENT_QUOTE_CASES) {
       ).toEqual([]);
       for (const k of comments)
         expect(editing[k].type, `${k} ${proseSize}`).toEqual(reading[k].type);
+      for (const word of hidden ?? []) await expect(editor(page)).not.toContainText(word);
     }
   });
 }
+
+const HIDDEN_DOC = [
+  '# Notes',
+  '',
+  'Alpha k01.',
+  '',
+  '<!-- markdownlint-disable MD013 -->',
+  '',
+  'Bravo k02.',
+  '',
+  'Charlie <!-- vale off --> k03.',
+  '',
+].join('\n');
+
+/** Opens HIDDEN_DOC in edit mode with the caret at the end of `text`'s line. */
+async function caretAtEnd(page: Page, text: string) {
+  writeFileSync(FIXTURE, HIDDEN_DOC);
+  await page.goto(`/?file=${FIXTURE}`);
+  await expect(page.getByRole('heading', { name: 'Notes' })).toBeVisible();
+  await pencil(page).click();
+  await editor(page).locator('.cm-line', { hasText: text }).first().click();
+  await page.keyboard.press('End');
+}
+
+test('a hidden comment opens as source when the caret reaches it, and hides when it leaves', async ({
+  page,
+}) => {
+  await caretAtEnd(page, 'Alpha k01.');
+  await expect(editor(page)).not.toContainText('markdownlint-disable');
+  await page.keyboard.press('ArrowDown');
+  await expect(editor(page)).toContainText('<!-- markdownlint-disable MD013 -->');
+  await page.keyboard.press('ArrowDown');
+  await expect(editor(page)).not.toContainText('markdownlint-disable');
+  await page.keyboard.press('ArrowUp');
+  await expect(editor(page)).toContainText('<!-- markdownlint-disable MD013 -->');
+  // In a line of text it opens from either edge, as a span's marks do.
+  const charlie = editor(page).locator('.cm-line', { hasText: 'Charlie' });
+  await charlie.click();
+  await page.keyboard.press('Home');
+  await expect(charlie).toHaveText('Charlie k03.');
+  for (let i = 0; i < 'Charlie '.length; i++) await page.keyboard.press('ArrowRight');
+  await expect(charlie).toHaveText('Charlie <!-- vale off --> k03.');
+  await page.keyboard.press('Home');
+  await expect(charlie).toHaveText('Charlie k03.');
+});
+
+test('Backspace or Delete toward a hidden comment goes to it and deletes nothing', async ({
+  page,
+}) => {
+  await caretAtEnd(page, 'Bravo k02.');
+  await page.keyboard.press('Home');
+  // Pressed again, or held, it stops there: never into the comment's `-->`.
+  for (let i = 0; i < 3; i++) await page.keyboard.press('Backspace');
+  await expect(editor(page)).toContainText('<!-- markdownlint-disable MD013 -->');
+  await editor(page).locator('.cm-line', { hasText: 'Alpha k01.' }).click();
+  await page.keyboard.press('End');
+  await expect(editor(page)).not.toContainText('markdownlint-disable');
+  for (let i = 0; i < 3; i++) await page.keyboard.press('Delete');
+  await expect(editor(page)).toContainText('<!-- markdownlint-disable MD013 -->');
+  await page.waitForTimeout(500);
+  expect(readFileSync(FIXTURE, 'utf-8')).toBe(HIDDEN_DOC);
+});
+
+test('a word delete or a held Backspace never takes a hidden comment', async ({ page }) => {
+  const doc = '# Notes\n\nAlpha <!-- vale off --> Bravo.\n\n> <!-- vale on -->\n\nAfter.\n';
+  writeFileSync(FIXTURE, doc);
+  await page.goto(`/?file=${FIXTURE}`);
+  await expect(page.getByRole('heading', { name: 'Notes' })).toBeVisible();
+  await pencil(page).click();
+  const alpha = editor(page).locator('.cm-line', { hasText: 'Bravo.' });
+  await alpha.click();
+  await page.keyboard.press('Home');
+  for (let i = 0; i < 'Alpha'.length; i++) await page.keyboard.press('ArrowRight');
+  await expect(alpha).toHaveText('Alpha Bravo.');
+  // Word delete skips the space and would take `<!--`: it shows the comment.
+  await page.keyboard.press(process.platform === 'darwin' ? 'Alt+Delete' : 'Control+Delete');
+  await expect(alpha).toHaveText('Alpha <!-- vale off --> Bravo.');
+  // Held away from it, Backspace goes on deleting what the reader sees.
+  for (let i = 0; i < 3; i++) await page.keyboard.down('Backspace');
+  await page.keyboard.up('Backspace');
+  await expect(alpha).toHaveText('Alp<!-- vale off --> Bravo.');
+  // Held from the block below a quoted one, Backspace stops at it.
+  await editor(page).locator('.cm-line', { hasText: 'After.' }).click();
+  await page.keyboard.press('Home');
+  for (let i = 0; i < 5; i++) await page.keyboard.down('Backspace');
+  await page.keyboard.up('Backspace');
+  await expect(editor(page)).toContainText('<!-- vale on -->');
+  await page.waitForTimeout(500);
+  expect(readFileSync(FIXTURE, 'utf-8')).toBe(doc.replace('Alpha ', 'Alp'));
+});
+
+test('a word delete right after entering edit mode only shows the comment it would take', async ({
+  page,
+}) => {
+  const doc = '<!-- vale off --> Alpha k01.\n';
+  writeFileSync(FIXTURE, doc);
+  await page.goto(`/?file=${FIXTURE}`);
+  await expect(page.locator('[data-doc-page]')).toContainText('Alpha k01.');
+  await pencil(page).click();
+  await expect(editor(page)).toBeVisible();
+  await expect(editor(page)).not.toContainText('vale off');
+  // The caret enters quietly at the comment's start, where it is still
+  // hidden: the first press shows it, and deletes nothing.
+  await page.keyboard.press(process.platform === 'darwin' ? 'Alt+Delete' : 'Control+Delete');
+  await expect(editor(page)).toContainText('<!-- vale off -->');
+  await page.waitForTimeout(500);
+  expect(readFileSync(FIXTURE, 'utf-8')).toBe(doc);
+});
+
+test('a held delete to the line end stops at the hidden comment it reached', async ({ page }) => {
+  const doc = '# Notes\n\nAlpha <!-- vale off --> Bravo.\n';
+  writeFileSync(FIXTURE, doc);
+  await page.goto(`/?file=${FIXTURE}`);
+  await expect(page.getByRole('heading', { name: 'Notes' })).toBeVisible();
+  await pencil(page).click();
+  const line = editor(page).locator('.cm-line', { hasText: 'Bravo.' });
+  await line.click();
+  await page.keyboard.press('Home');
+  for (let i = 0; i < 'Alpha'.length; i++) await page.keyboard.press('ArrowRight');
+  await expect(line).toHaveText('Alpha Bravo.');
+  // Ctrl+K deletes to the line's end on a Mac; elsewhere Ctrl+Delete, a word
+  // delete forward. The first press goes to the comment; the repeats of the
+  // same hold stop there.
+  const key = process.platform === 'darwin' ? 'k' : 'Delete';
+  await page.keyboard.down('Control');
+  for (let i = 0; i < 4; i++) await page.keyboard.down(key);
+  await page.keyboard.up(key);
+  await page.keyboard.up('Control');
+  await expect(line).toHaveText('Alpha <!-- vale off --> Bravo.');
+  await page.waitForTimeout(500);
+  expect(readFileSync(FIXTURE, 'utf-8')).toBe(doc);
+});
+
+test('select-all copies hidden comments, and undo brings back one deleted with its line', async ({
+  page,
+  context,
+  browserName,
+}) => {
+  await grantClipboard(context, browserName);
+  await caretAtEnd(page, 'Alpha k01.');
+  await page.keyboard.press(withMod('a'));
+  await page.keyboard.press(withMod('c'));
+  await expect
+    .poll(() => page.evaluate(async () => (await navigator.clipboard.readText()).trimEnd()))
+    .toBe(HIDDEN_DOC.trimEnd());
+  // A selection over a hidden comment shows it before a key deletes it.
+  const charlie = editor(page).locator('.cm-line', { hasText: 'Charlie' });
+  await charlie.click();
+  await page.keyboard.press('Home');
+  await page.keyboard.press('Shift+End');
+  await expect(charlie).toHaveText('Charlie <!-- vale off --> k03.');
+  await page.keyboard.press('Backspace');
+  await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).not.toContain('vale off');
+  await page.keyboard.press(withMod('z'));
+  await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toBe(HIDDEN_DOC);
+});
 
 for (const proseSize of ['small', 'default', 'large'] as const) {
   test(`every pair of blocks is spaced as in the reading view (${proseSize} prose)`, async ({

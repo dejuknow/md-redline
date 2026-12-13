@@ -20,6 +20,7 @@ import {
   type OpenLineRecord,
 } from './richMarkdown';
 import { anchorRewrite } from './comments';
+import { type HiddenComment, hiddenComments } from './hiddenComments';
 
 /** Blocks that take a line typed right after them in (a lazy continuation). */
 export const TAKES_NEXT_LINE = new Set([
@@ -504,13 +505,36 @@ const textStart = (line: Line) => line.from + (line.text.length - line.text.trim
 /** A line's last character before any trailing spaces. */
 const lineEnd = (line: Line) => line.from + line.text.trimEnd().length;
 
+/** The comment the reading view hides that has line `n` to itself, if any. */
+function hiddenBlockOn(state: EditorState, n: number): HiddenComment | null {
+  return hiddenComments(state).find((h) => h.lines.includes(n)) ?? null;
+}
+
+/**
+ * Backspace or Delete toward a comment the reading view hides, from the
+ * block beside it, goes to the comment instead, which the caret reveals:
+ * joined, the text would run onto a comment line the reader cannot see, and
+ * doing nothing would leave them guessing why. The caret lands on the
+ * comment's far side, where the same key pressed again (or held) meets the
+ * block beyond and does nothing, never on a delimiter it would break.
+ */
+function stepToHidden(view: EditorView, h: HiddenComment, forward: boolean): true {
+  view.dispatch({
+    selection: { anchor: forward ? h.to : h.from },
+    scrollIntoView: true,
+    userEvent: 'select',
+  });
+  return true;
+}
+
 /**
  * Backspace at the start of a paragraph, or Delete at the end of a block,
  * joins the two blocks across the space between them, as a word processor
  * joins two paragraphs. The block below gives up its own marker (`## `,
  * `- `, `> `), so its text runs on rather than its markup turning up as
  * text. Next to a code block, table, diagram or rule it does nothing: joined,
- * a fence or a table row would swallow the text or break.
+ * a fence or a table row would swallow the text or break. Toward a comment
+ * the reading view hides, it goes to the comment (stepToHidden).
  */
 export function joinAcrossGap(forward: boolean): Command {
   return (view) => {
@@ -545,6 +569,8 @@ export function joinAcrossGap(forward: boolean): Command {
       const upper = forward ? line : doc.line(line.number - 1);
       const lower = forward ? doc.line(line.number + 1) : line;
       if (!upper.text.trim() || !lower.text.trim()) return false;
+      const hidden = hiddenBlockOn(state, forward ? lower.number : upper.number);
+      if (hidden) return stepToHidden(view, hidden, forward);
       const a = topNode(tree, lineEnd(upper), -1);
       const b = topNode(tree, textStart(lower), 1);
       if (!a || !b) return false;
@@ -561,6 +587,8 @@ export function joinAcrossGap(forward: boolean): Command {
     // Nothing below the last block to join.
     if (gap.to === doc.length && !doc.lineAt(gap.to).text.trim()) return true;
     const target = doc.lineAt(gap.to);
+    const hidden = hiddenBlockOn(state, forward ? target.number : doc.lineAt(gap.from).number);
+    if (hidden) return stepToHidden(view, hidden, forward);
     const end = lineEnd(doc.lineAt(gap.from));
     const above = topBlock(tree, end, -1) ?? '';
     const below = topBlock(tree, textStart(target), 1) ?? '';
