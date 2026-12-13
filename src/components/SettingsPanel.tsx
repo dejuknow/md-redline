@@ -12,6 +12,21 @@ import appIcon from '../../src-tauri/icons/128x128@2x.png';
 export type SettingsSection = 'templates' | 'general' | 'theme' | 'about';
 type Section = SettingsSection;
 
+interface TemplateDrag {
+  /** The dragged template, as its index in the saved order. */
+  from: number;
+  /** The pointer that pressed: another one leaves the drag alone. */
+  pointerId: number;
+  startY: number;
+  lastY: number;
+  /** False until the pointer moves past the threshold: until then it is a click. */
+  active: boolean;
+}
+
+const TEMPLATE_DRAG_THRESHOLD = 4;
+const TEMPLATE_AUTOSCROLL_EDGE = 32;
+const TEMPLATE_AUTOSCROLL_STEP = 8;
+
 interface Props {
   open: boolean;
   onClose: () => void;
@@ -97,8 +112,21 @@ export function SettingsPanel({
   const [addingNew, setAddingNew] = useState(false);
   const [newLabel, setNewLabel] = useState('');
   const [newText, setNewText] = useState('');
-  const [dragIndex, setDragIndex] = useState<number | null>(null);
-  const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
+  // Dragging a template to reorder it. Pointer events rather than HTML5 drag
+  // and drop: the desktop shell takes native drags for dropping files, so a
+  // native drop never reached the list there. The order shown while dragging
+  // is local (indices into draftTemplates) and is saved once, on release.
+  const templateDragRef = useRef<TemplateDrag | null>(null);
+  const [dragFrom, setDragFrom] = useState<number | null>(null);
+  const [previewOrder, setPreviewOrder] = useState<number[] | null>(null);
+  const previewOrderRef = useRef<number[] | null>(null);
+  previewOrderRef.current = previewOrder;
+  const templateListRef = useRef<HTMLDivElement>(null);
+  const pressOutsidePanelRef = useRef(false);
+  const contentScrollRef = useRef<HTMLDivElement>(null);
+  const autoScrollFrameRef = useRef(0);
+  const draftTemplatesRef = useRef(draftTemplates);
+  draftTemplatesRef.current = draftTemplates;
 
   // Local draft state for general settings
   const [draftAuthor, setDraftAuthor] = useState(author);
@@ -251,39 +279,173 @@ export function SettingsPanel({
     setAddingNew(false);
   }, [resetTemplates]);
 
-  const handleDragStart = useCallback((index: number) => {
-    setDragIndex(index);
+  // Puts the dragged template where the pointer is: after every other row
+  // whose middle is above the pointer. Counting only the other rows keeps the
+  // answer steady as the dragged row moves, so the order cannot flicker.
+  const placeTemplateDrag = useCallback(() => {
+    const drag = templateDragRef.current;
+    const order = previewOrderRef.current;
+    const list = templateListRef.current;
+    if (!drag?.active || !order || !list) return;
+    // Rows are told apart by their template index, not their position: the
+    // DOM may still show the order from before the last render.
+    let slot = 0;
+    list.querySelectorAll<HTMLElement>('[data-template-row]').forEach((row) => {
+      if (Number(row.dataset.templateRow) === drag.from) return;
+      const rect = row.getBoundingClientRect();
+      if (rect.top + rect.height / 2 < drag.lastY) slot++;
+    });
+    const next = order.filter((i) => i !== drag.from);
+    next.splice(slot, 0, drag.from);
+    if (next.every((v, i) => v === order[i])) return;
+    previewOrderRef.current = next;
+    setPreviewOrder(next);
   }, []);
 
-  const handleDragOver = useCallback((e: React.DragEvent, index: number) => {
-    e.preventDefault();
-    setDragOverIndex(index);
-  }, []);
+  // Scrolls the settings pane while the pointer is held near its top or
+  // bottom edge, so a template can be carried past the rows out of view.
+  const autoScrollTemplates = useCallback(() => {
+    cancelAnimationFrame(autoScrollFrameRef.current);
+    const step = () => {
+      const drag = templateDragRef.current;
+      const pane = contentScrollRef.current;
+      if (!drag?.active || !pane) return;
+      const rect = pane.getBoundingClientRect();
+      const dy =
+        drag.lastY < rect.top + TEMPLATE_AUTOSCROLL_EDGE
+          ? -TEMPLATE_AUTOSCROLL_STEP
+          : drag.lastY > rect.bottom - TEMPLATE_AUTOSCROLL_EDGE
+            ? TEMPLATE_AUTOSCROLL_STEP
+            : 0;
+      if (dy === 0) return;
+      const before = pane.scrollTop;
+      pane.scrollTop += dy;
+      if (pane.scrollTop === before) return;
+      placeTemplateDrag();
+      autoScrollFrameRef.current = requestAnimationFrame(step);
+    };
+    autoScrollFrameRef.current = requestAnimationFrame(step);
+  }, [placeTemplateDrag]);
 
-  const handleDrop = useCallback(
-    (targetIndex: number) => {
-      if (dragIndex === null || dragIndex === targetIndex) {
-        setDragIndex(null);
-        setDragOverIndex(null);
-        return;
-      }
-      const next = [...draftTemplates];
-      const [moved] = next.splice(dragIndex, 1);
-      const adjustedTarget = targetIndex > dragIndex ? targetIndex - 1 : targetIndex;
-      next.splice(adjustedTarget, 0, moved);
+  const endTemplateDrag = useCallback(
+    (commit: boolean) => {
+      const drag = templateDragRef.current;
+      const order = previewOrderRef.current;
+      templateDragRef.current = null;
+      previewOrderRef.current = null;
+      cancelAnimationFrame(autoScrollFrameRef.current);
+      setDragFrom(null);
+      setPreviewOrder(null);
+      if (!commit || !drag?.active || !order) return;
+      if (order.every((v, i) => v === i)) return;
+      const next = order.map((i) => draftTemplatesRef.current[i]);
       setDraftTemplates(next);
       updateTemplates(next);
-      if (editingIndex === dragIndex) setEditingIndex(adjustedTarget);
-      setDragIndex(null);
-      setDragOverIndex(null);
+      // A template open for editing keeps its edit wherever it now sits.
+      setEditingIndex((cur) => (cur === null ? null : order.indexOf(cur)));
     },
-    [dragIndex, draftTemplates, editingIndex, updateTemplates],
+    [updateTemplates],
   );
 
-  const handleDragEnd = useCallback(() => {
-    setDragIndex(null);
-    setDragOverIndex(null);
-  }, []);
+  useEffect(() => {
+    if (dragFrom === null) return;
+    const onMove = (e: PointerEvent) => {
+      const drag = templateDragRef.current;
+      if (!drag || e.pointerId !== drag.pointerId) return;
+      // Released before these listeners were in place (a quick click).
+      if ((e.buttons & 1) === 0) {
+        endTemplateDrag(false);
+        return;
+      }
+      drag.lastY = e.clientY;
+      if (!drag.active) {
+        if (Math.abs(e.clientY - drag.startY) < TEMPLATE_DRAG_THRESHOLD) return;
+        drag.active = true;
+        const order = draftTemplatesRef.current.map((_, i) => i);
+        previewOrderRef.current = order;
+        setPreviewOrder(order);
+        window.getSelection()?.removeAllRanges();
+      }
+      placeTemplateDrag();
+      autoScrollTemplates();
+    };
+    const isDragPointer = (e: PointerEvent) => e.pointerId === templateDragRef.current?.pointerId;
+    const onUp = (e: PointerEvent) => {
+      if (isDragPointer(e)) endTemplateDrag(true);
+    };
+    const onPointerCancel = (e: PointerEvent) => {
+      if (isDragPointer(e)) endTemplateDrag(false);
+    };
+    const onBlur = () => endTemplateDrag(false);
+    // Escape puts the template back, and does not also close Settings.
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || !templateDragRef.current?.active) return;
+      e.preventDefault();
+      e.stopPropagation();
+      endTemplateDrag(false);
+    };
+    const onSelectStart = (e: Event) => {
+      if (templateDragRef.current?.active) e.preventDefault();
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onPointerCancel);
+    window.addEventListener('blur', onBlur);
+    window.addEventListener('keydown', onKey, true);
+    document.addEventListener('selectstart', onSelectStart);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onPointerCancel);
+      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('keydown', onKey, true);
+      document.removeEventListener('selectstart', onSelectStart);
+    };
+  }, [dragFrom, endTemplateDrag, placeTemplateDrag, autoScrollTemplates]);
+
+  // The templates changed under a drag (reset, or Settings closed): the order
+  // being dragged is stale, so drop the drag rather than guess.
+  const dragGuardRef = useRef({ draftTemplates, open });
+  useEffect(() => {
+    const prev = dragGuardRef.current;
+    dragGuardRef.current = { draftTemplates, open };
+    if (prev.draftTemplates === draftTemplates && prev.open === open) return;
+    if (templateDragRef.current) endTemplateDrag(false);
+  }, [draftTemplates, open, endTemplateDrag]);
+
+  useEffect(() => () => cancelAnimationFrame(autoScrollFrameRef.current), []);
+
+  const startTemplateDrag = (e: React.PointerEvent<HTMLDivElement>, index: number) => {
+    if (e.button !== 0 || draftTemplates.length < 2) return;
+    // A finger or a pen drags from the handle only; anywhere else on the row
+    // it scrolls the pane.
+    if (e.pointerType !== 'mouse' && !(e.target as Element).closest?.('[data-template-handle]')) {
+      return;
+    }
+    // Not from the edit and delete buttons: the release would click them.
+    if ((e.target as Element).closest?.('button, input, textarea')) return;
+    templateDragRef.current = {
+      from: index,
+      pointerId: e.pointerId,
+      startY: e.clientY,
+      lastY: e.clientY,
+      active: false,
+    };
+    setDragFrom(index);
+  };
+
+  // A key per template from its content, counted so duplicates stay distinct,
+  // and each template with its index in draftTemplates, in the order shown.
+  const seenTemplates = new Map<string, number>();
+  const templateKeys = draftTemplates.map((t) => {
+    const base = `${t.label}-${t.text}`;
+    const n = seenTemplates.get(base) ?? 0;
+    seenTemplates.set(base, n + 1);
+    return `${base}-${n}`;
+  });
+  const shownTemplates = (previewOrder ?? draftTemplates.map((_, i) => i)).map(
+    (i) => [draftTemplates[i], i] as const,
+  );
 
   // --- General settings ---
   const handleAuthorBlur = useCallback(() => {
@@ -419,7 +581,23 @@ export function SettingsPanel({
   ];
 
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center" onClick={onClose}>
+    <div
+      className="fixed inset-0 z-[100] flex items-center justify-center"
+      // Closes only when the press began and ended outside the panel: a drag
+      // or a text selection that crosses the panel's edge is not a click on
+      // the backdrop.
+      onPointerDown={(e) => {
+        pressOutsidePanelRef.current = !panelRef.current?.contains(e.target as Node);
+      }}
+      onPointerUp={(e) => {
+        if (panelRef.current?.contains(e.target as Node)) pressOutsidePanelRef.current = false;
+      }}
+      onClick={() => {
+        const outside = pressOutsidePanelRef.current;
+        pressOutsidePanelRef.current = false;
+        if (outside) onClose();
+      }}
+    >
       {/* Backdrop */}
       <div className="absolute inset-0 bg-black/40 overlay-backdrop-enter" />
 
@@ -496,7 +674,7 @@ export function SettingsPanel({
           </div>
 
           {/* Content area */}
-          <div className="flex-1 overflow-y-auto p-5">
+          <div ref={contentScrollRef} className="flex-1 overflow-y-auto p-5">
             {activeSection === 'templates' && (
               <div>
                 {/* Show templates by default — standalone preference */}
@@ -544,16 +722,9 @@ export function SettingsPanel({
                 </p>
 
                 {/* Template list */}
-                <div className="space-y-1">
-                  {draftTemplates.map((t, i) => (
-                    <div
-                      key={`${t.label}-${t.text}`}
-                      draggable={editingIndex !== i}
-                      onDragStart={() => handleDragStart(i)}
-                      onDragOver={(e) => handleDragOver(e, i)}
-                      onDrop={() => handleDrop(i)}
-                      onDragEnd={handleDragEnd}
-                    >
+                <div ref={templateListRef} className="space-y-1">
+                  {shownTemplates.map(([t, i]) => (
+                    <div key={templateKeys[i]} data-template-row={i}>
                       {editingIndex === i ? (
                         /* Editing inline */
                         <div className="rounded-lg border border-primary-border bg-primary-bg p-3 space-y-2">
@@ -589,14 +760,20 @@ export function SettingsPanel({
                       ) : (
                         /* Display row */
                         <div
-                          className={`group flex items-center gap-2 rounded-lg px-3 py-2 transition-colors ${
-                            dragOverIndex === i && dragIndex !== i
-                              ? 'border-t-2 border-primary'
-                              : 'border-t-2 border-transparent'
-                          } ${dragIndex === i ? 'opacity-40' : 'hover:bg-tint'}`}
+                          onPointerDown={(e) => startTemplateDrag(e, i)}
+                          className={`group flex items-center gap-2 rounded-lg px-3 pt-2.5 pb-2 select-none transition-colors ${
+                            previewOrder && dragFrom === i
+                              ? 'bg-tint ring-1 ring-border-subtle cursor-grabbing'
+                              : previewOrder
+                                ? ''
+                                : 'hover:bg-tint'
+                          }`}
                         >
                           {/* Drag handle */}
-                          <span className="shrink-0 cursor-grab active:cursor-grabbing text-content-faint hover:text-content-muted">
+                          <span
+                            data-template-handle
+                            className="shrink-0 cursor-grab active:cursor-grabbing touch-none text-content-faint hover:text-content-muted"
+                          >
                             <svg
                               className="w-4 h-4"
                               fill="none"

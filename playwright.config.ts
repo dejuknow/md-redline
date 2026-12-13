@@ -49,6 +49,8 @@ export default defineConfig({
         'code-copy.spec.ts',
         // Tab dragging: the desktop app draws its strip in WebKit.
         'tab-reorder.spec.ts',
+        // Template reordering in Settings: pointer events, as the tab strip.
+        'template-reorder.spec.ts',
         // Comment drafts: set aside on a new selection, kept across reloads.
         // The desktop app is where drafts are mostly written.
         'multi-drafts.spec.ts',
