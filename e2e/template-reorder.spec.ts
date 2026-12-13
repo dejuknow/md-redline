@@ -109,5 +109,11 @@ test.describe('Template reorder', () => {
     await page.mouse.up();
     await expect(panel).toBeVisible();
     await expect.poll(() => labels(page).then((l) => l.at(-1))).toBe('Agreed');
+
+    // Saved, too.
+    await page.keyboard.press('Escape');
+    await openFixture(page);
+    await openTemplates(page);
+    expect((await labels(page)).at(-1)).toBe('Agreed');
   });
 });

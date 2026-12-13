@@ -417,9 +417,9 @@ export function SettingsPanel({
 
   const startTemplateDrag = (e: React.PointerEvent<HTMLDivElement>, index: number) => {
     if (e.button !== 0 || draftTemplates.length < 2) return;
-    // A finger drags from the handle only; anywhere else on the row it
-    // scrolls the pane.
-    if (e.pointerType === 'touch' && !(e.target as Element).closest?.('[data-template-handle]')) {
+    // A finger or a pen drags from the handle only; anywhere else on the row
+    // it scrolls the pane.
+    if (e.pointerType !== 'mouse' && !(e.target as Element).closest?.('[data-template-handle]')) {
       return;
     }
     // Not from the edit and delete buttons: the release would click them.
@@ -434,7 +434,15 @@ export function SettingsPanel({
     setDragFrom(index);
   };
 
-  // Each template with its index in draftTemplates, in the order shown.
+  // A key per template from its content, counted so duplicates stay distinct,
+  // and each template with its index in draftTemplates, in the order shown.
+  const seenTemplates = new Map<string, number>();
+  const templateKeys = draftTemplates.map((t) => {
+    const base = `${t.label}-${t.text}`;
+    const n = seenTemplates.get(base) ?? 0;
+    seenTemplates.set(base, n + 1);
+    return `${base}-${n}`;
+  });
   const shownTemplates = (previewOrder ?? draftTemplates.map((_, i) => i)).map(
     (i) => [draftTemplates[i], i] as const,
   );
@@ -575,14 +583,19 @@ export function SettingsPanel({
   return (
     <div
       className="fixed inset-0 z-[100] flex items-center justify-center"
-      // Closes only when the press also began outside the panel: a drag or a
-      // text selection that starts inside and ends on the backdrop is not a
-      // click on the backdrop.
+      // Closes only when the press began and ended outside the panel: a drag
+      // or a text selection that crosses the panel's edge is not a click on
+      // the backdrop.
       onPointerDown={(e) => {
         pressOutsidePanelRef.current = !panelRef.current?.contains(e.target as Node);
       }}
+      onPointerUp={(e) => {
+        if (panelRef.current?.contains(e.target as Node)) pressOutsidePanelRef.current = false;
+      }}
       onClick={() => {
-        if (pressOutsidePanelRef.current) onClose();
+        const outside = pressOutsidePanelRef.current;
+        pressOutsidePanelRef.current = false;
+        if (outside) onClose();
       }}
     >
       {/* Backdrop */}
@@ -711,7 +724,7 @@ export function SettingsPanel({
                 {/* Template list */}
                 <div ref={templateListRef} className="space-y-1">
                   {shownTemplates.map(([t, i]) => (
-                    <div key={i} data-template-row={i}>
+                    <div key={templateKeys[i]} data-template-row={i}>
                       {editingIndex === i ? (
                         /* Editing inline */
                         <div className="rounded-lg border border-primary-border bg-primary-bg p-3 space-y-2">
