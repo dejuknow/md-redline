@@ -2298,14 +2298,16 @@ describe('/api/pick-file', () => {
     );
     expect(response.status).toBe(200);
     expect(calls).toHaveLength(1);
-    const argsJoined = calls[0].args.join(' ');
-    expect(argsJoined).toContain(`default location POSIX file "${targetPath}"`);
+    expect(calls[0].args.slice(0, 2)).toEqual(['-l', 'JavaScript']);
+    expect(calls[0].args.slice(-3)).toEqual(['file', 'Choose a markdown file', targetPath]);
+    // The dialog takes focus itself, or it opens behind the app that asked.
+    expect(calls[0].args[3]).toContain('activateIgnoringOtherApps(true)');
 
     await waitForTrustedRoot(realHome, externalDir);
     await rm(realHome, { recursive: true, force: true });
   });
 
-  it('escapes quotes and backslashes in defaultPath for osascript', async () => {
+  it('passes a tricky defaultPath to osascript as an argument, never as script', async () => {
     const localHome = await mkdtemp(join(tmpdir(), 'md-redline-pick-escape-'));
     const realHome = await realpath(localHome);
     const { calls, execFileImpl } = createExecFileStub(externalFile + '\n');
@@ -2323,15 +2325,14 @@ describe('/api/pick-file', () => {
       PICK,
     );
     expect(calls).toHaveLength(1);
-    const argsJoined = calls[0].args.join(' ');
-    // Quotes should be backslash-escaped, backslashes doubled.
-    expect(argsJoined).toContain('/tmp/has \\"quote\\" and \\\\back/file.md');
+    expect(calls[0].args.at(-1)).toBe(trickyPath);
+    expect(calls[0].args[3]).not.toContain('quote');
 
     await waitForTrustedRoot(realHome, externalDir);
     await rm(realHome, { recursive: true, force: true });
   });
 
-  it('omits the default location clause when defaultPath is missing', async () => {
+  it('passes an empty start folder when defaultPath is missing', async () => {
     const localHome = await mkdtemp(join(tmpdir(), 'md-redline-pick-nodefault-'));
     const realHome = await realpath(localHome);
     const { calls, execFileImpl } = createExecFileStub(externalFile + '\n');
@@ -2344,19 +2345,12 @@ describe('/api/pick-file', () => {
 
     await requestJson(pickApp, '/api/pick-file', PICK);
     expect(calls).toHaveLength(1);
-    const argsJoined = calls[0].args.join(' ');
-    expect(argsJoined).not.toContain('default location');
+    expect(calls[0].args.at(-1)).toBe('');
 
     await waitForTrustedRoot(realHome, externalDir);
     await rm(realHome, { recursive: true, force: true });
   });
 });
-
-// These tests run the macOS branch on every CI runner, so on Windows the real
-// temp folders carry backslashes that the AppleScript literal escapes.
-function appleScriptEscape(path: string) {
-  return path.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-}
 
 describe('/api/pick-folder', () => {
   it('persists the picked folder to trustedRoots', async () => {
@@ -2405,9 +2399,12 @@ describe('/api/pick-folder', () => {
     );
     expect(response.status).toBe(200);
     expect(calls).toHaveLength(1);
-    const argsJoined = calls[0].args.join(' ');
-    expect(argsJoined).toContain('choose folder');
-    expect(argsJoined).toContain(`default location POSIX file "${appleScriptEscape(targetPath)}"`);
+    expect(calls[0].args.slice(-3)).toEqual([
+      'folder',
+      'Allow md-redline to access this folder',
+      targetPath,
+    ]);
+    expect(calls[0].args[3]).toContain('activateIgnoringOtherApps(true)');
 
     await new Promise((r) => setTimeout(r, 50));
     await rm(realHome, { recursive: true, force: true });
@@ -2438,9 +2435,7 @@ describe('/api/pick-folder', () => {
     );
     expect(response.status).toBe(200);
     expect(calls).toHaveLength(1);
-    expect(calls[0].args.join(' ')).toContain(
-      `default location POSIX file "${appleScriptEscape(pickedRoot)}"`,
-    );
+    expect(calls[0].args.at(-1)).toBe(pickedRoot);
 
     await new Promise((r) => setTimeout(r, 50));
     await rm(realHome, { recursive: true, force: true });

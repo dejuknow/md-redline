@@ -252,6 +252,31 @@ const OPEN_FOLDER_TITLE = 'Choose a folder to show in md-redline';
 function stripPickerTerminator(stdout: string): string {
   return stdout.replace(/\r?\n$/, '');
 }
+
+// The macOS picker, as JavaScript for Automation. osascript is a background
+// process, so a plain `choose file` opens behind the app that asked for it and
+// the reader has to click it before it takes keys; it activates itself first
+// so the dialog comes up in front with focus (and focus goes back when it
+// closes). The kind, prompt and start folder arrive as argv, never as script
+// source, so no path can change what runs. A cancel exits non-zero with -128.
+const MAC_PICKER_SCRIPT = `ObjC.import('AppKit');
+function run(argv) {
+  const [kind, prompt, defaultPath] = argv;
+  const ns = $.NSApplication.sharedApplication;
+  ns.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
+  ns.activateIgnoringOtherApps(true);
+  const app = Application.currentApplication();
+  app.includeStandardAdditions = true;
+  const opts = { withPrompt: prompt };
+  if (defaultPath) opts.defaultLocation = Path(defaultPath);
+  if (kind === 'folder') return app.chooseFolder(opts).toString();
+  opts.ofType = ['md', 'markdown', 'public.plain-text'];
+  return app.chooseFile(opts).toString();
+}`;
+
+function macPickerArgs(kind: 'file' | 'folder', prompt: string, defaultPath: string): string[] {
+  return ['-l', 'JavaScript', '-e', MAC_PICKER_SCRIPT, kind, prompt, defaultPath];
+}
 // Hard cap on file sizes the server is willing to load fully into memory.
 // Markdown files in real review workflows are far below this; the cap
 // exists to keep a runaway file (gigabyte log accidentally renamed to .md,
@@ -1533,19 +1558,9 @@ export function createAppFull(options: CreateAppOptions = {}) {
     try {
       const path = await new Promise<string>((promiseResolve, reject) => {
         if (platformName === 'darwin') {
-          // AppleScript string literal: backslash-escape \ and " in the path.
-          const escaped = defaultPath
-            ? defaultPath.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
-            : '';
-          const defaultClause = escaped ? ` default location POSIX file "${escaped}"` : '';
           execFileImpl(
             'osascript',
-            [
-              '-e',
-              `set f to POSIX path of (choose file of type {"md", "markdown", "public.plain-text"} with prompt "Choose a markdown file"${defaultClause})`,
-              '-e',
-              'return f',
-            ],
+            macPickerArgs('file', 'Choose a markdown file', defaultPath),
             (err, stdout) => {
               if (err) return reject(err);
               promiseResolve(stripPickerTerminator(stdout));
@@ -1643,19 +1658,9 @@ export function createAppFull(options: CreateAppOptions = {}) {
     try {
       const path = await new Promise<string>((promiseResolve, reject) => {
         if (platformName === 'darwin') {
-          // AppleScript string literal: backslash-escape \ and " in the path.
-          const escaped = defaultPath
-            ? defaultPath.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
-            : '';
-          const defaultClause = escaped ? ` default location POSIX file "${escaped}"` : '';
           execFileImpl(
             'osascript',
-            [
-              '-e',
-              `set f to POSIX path of (choose folder with prompt "${title}"${defaultClause})`,
-              '-e',
-              'return f',
-            ],
+            macPickerArgs('folder', title, defaultPath),
             (err, stdout, stderr) => {
               if (err) return reject(Object.assign(err, { pickerStderr: String(stderr ?? '') }));
               promiseResolve(stripPickerTerminator(stdout));
