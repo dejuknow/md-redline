@@ -2440,6 +2440,192 @@ describe('/api/pick-folder', () => {
 
     await rm(realHome, { recursive: true, force: true });
   });
+  describe('purpose, outcomes and trusted roots', () => {
+    async function setup(
+      platformName: 'darwin' | 'linux' | 'win32',
+      stdout: string,
+      opts: Parameters<typeof createExecFileStub>[1] = {},
+      appOpts: { cwd?: string; prefs?: PersistedPrefs } = {},
+    ) {
+      const home = await realpath(await mkdtemp(join(tmpdir(), 'md-redline-pickfolder-x-')));
+      if (appOpts.prefs) {
+        await writeFile(join(home, '.md-redline.json'), JSON.stringify(appOpts.prefs));
+      }
+      const stub = createExecFileStub(stdout, opts);
+      const pickApp = createApp({
+        cwd: appOpts.cwd ?? cwdRoot,
+        homeDir: home,
+        platformName,
+        execFileImpl: stub.execFileImpl,
+      });
+      return { home, pickApp, calls: stub.calls };
+    }
+    const readPrefs = async (home: string) =>
+      JSON.parse(await readFile(join(home, '.md-redline.json'), 'utf-8')) as PersistedPrefs;
+    async function tmpDir(prefix = 'md-redline-pickfolder-t-') {
+      return realpath(await mkdtemp(join(tmpdir(), prefix)));
+    }
+
+    it.each([
+      ['darwin', 'Choose a folder to show in md-redline', 'Allow md-redline'],
+      ['linux', '--title=Choose a folder to show in md-redline', 'Allow md-redline'],
+      [
+        'win32',
+        '$dialog.Description = "Choose a folder to show in md-redline"',
+        'Allow md-redline',
+      ],
+    ] as const)('uses the open title for purpose=open on %s', async (platform, want, unwanted) => {
+      const picked = await tmpDir();
+      const { home, pickApp, calls } = await setup(platform, picked + '\n');
+      await requestJson(pickApp, '/api/pick-folder?purpose=open', PICK);
+      const joined = calls[0].args.join(' ');
+      expect(joined).toContain(want);
+      expect(joined).not.toContain(unwanted);
+      await rm(home, { recursive: true, force: true });
+      await rm(picked, { recursive: true, force: true });
+    });
+
+    it.each([
+      ['darwin', 'Allow md-redline to access this folder'],
+      ['linux', '--title=Allow md-redline to access this folder'],
+      ['win32', '$dialog.Description = "Allow md-redline to access this folder"'],
+    ] as const)('keeps the Allow title by default on %s', async (platform, want) => {
+      const picked = await tmpDir();
+      const { home, pickApp, calls } = await setup(platform, picked + '\n');
+      await requestJson(pickApp, '/api/pick-folder', PICK);
+      expect(calls[0].args.join(' ')).toContain(want);
+      await rm(home, { recursive: true, force: true });
+      await rm(picked, { recursive: true, force: true });
+    });
+
+    it('does not persist a folder a persisted root covers', async () => {
+      const parent = await tmpDir();
+      const child = join(parent, 'child');
+      await mkdir(child);
+      const { home, pickApp } = await setup(
+        'darwin',
+        child + '\n',
+        {},
+        {
+          prefs: { trustedRoots: [parent] },
+        },
+      );
+      const { response, body } = await requestJson(pickApp, '/api/pick-folder', PICK);
+      expect(response.status).toBe(200);
+      expect(body.path).toBe(child);
+      expect((await readPrefs(home)).trustedRoots).toEqual([parent]);
+      await rm(home, { recursive: true, force: true });
+      await rm(parent, { recursive: true, force: true });
+    });
+
+    it('persists a folder covered only by the start folder', async () => {
+      const parent = await tmpDir();
+      const child = join(parent, 'child');
+      await mkdir(child);
+      const { home, pickApp } = await setup('darwin', child + '\n', {}, { cwd: parent });
+      const { response } = await requestJson(pickApp, '/api/pick-folder', PICK);
+      expect(response.status).toBe(200);
+      const parsed = await waitForPrefs(home, (p) => p.trustedRoots?.includes(child));
+      expect(parsed.trustedRoots).toContain(child);
+      await rm(home, { recursive: true, force: true });
+      await rm(parent, { recursive: true, force: true });
+    });
+
+    it('reports a cancel only for a real cancel', async () => {
+      const cancel = {
+        osascript: { code: 1, stderr: 'execution error: User canceled. (-128)' },
+      };
+      let ctx = await setup('darwin', '', { failWith: cancel });
+      let r = await requestJson(ctx.pickApp, '/api/pick-folder', PICK);
+      expect(r.response.status).toBe(200);
+      expect(r.body).toEqual({ cancelled: true });
+      await rm(ctx.home, { recursive: true, force: true });
+
+      ctx = await setup('darwin', '', {
+        failWith: { osascript: { code: 1, stderr: 'execution error: boom (-1700)' } },
+      });
+      r = await requestJson(ctx.pickApp, '/api/pick-folder', PICK);
+      expect(r.response.status).toBe(500);
+      expect(r.body).toEqual({ error: 'Could not open the folder picker' });
+      await rm(ctx.home, { recursive: true, force: true });
+
+      ctx = await setup('linux', '', { failWith: { zenity: { code: 'ENOENT' } } });
+      r = await requestJson(ctx.pickApp, '/api/pick-folder', PICK);
+      expect(r.response.status).toBe(500);
+      await rm(ctx.home, { recursive: true, force: true });
+
+      ctx = await setup('linux', '', { failWith: { zenity: { code: 1 } } });
+      r = await requestJson(ctx.pickApp, '/api/pick-folder', PICK);
+      expect(r.body).toEqual({ cancelled: true });
+      await rm(ctx.home, { recursive: true, force: true });
+
+      ctx = await setup('linux', '', { failWith: { zenity: { code: 5 } } });
+      r = await requestJson(ctx.pickApp, '/api/pick-folder', PICK);
+      expect(r.response.status).toBe(500);
+      await rm(ctx.home, { recursive: true, force: true });
+
+      ctx = await setup('win32', '\n');
+      r = await requestJson(ctx.pickApp, '/api/pick-folder', PICK);
+      expect(r.response.status).toBe(200);
+      expect(r.body).toEqual({ cancelled: true });
+      await rm(ctx.home, { recursive: true, force: true });
+    });
+
+    it('reports an unsupported platform as a failure', async () => {
+      const { execFileImpl } = createExecFileStub('');
+      const oddApp = createApp({
+        cwd: cwdRoot,
+        homeDir: fakeHome,
+        platformName: 'freebsd' as NodeJS.Platform,
+        execFileImpl,
+      });
+      const { response, body } = await requestJson(oddApp, '/api/pick-folder', PICK);
+      expect(response.status).toBe(500);
+      expect(body).toEqual({ error: 'Could not open the folder picker' });
+    });
+
+    it('refuses a pick past the root limit', async () => {
+      const base = await tmpDir();
+      const roots: string[] = [];
+      // The start folder takes one slot, so 49 persisted roots fill all 50.
+      for (let i = 0; i < 49; i++) {
+        const d = join(base, `r${i}`);
+        await mkdir(d);
+        roots.push(d);
+      }
+      const outside = await tmpDir();
+      let ctx = await setup('darwin', outside + '\n', {}, { prefs: { trustedRoots: roots } });
+      let r = await requestJson(ctx.pickApp, '/api/pick-folder', PICK);
+      expect(r.response.status).toBe(409);
+      expect(r.body).toEqual({ error: 'Too many trusted folders' });
+      expect((await readPrefs(ctx.home)).trustedRoots).toEqual(roots);
+      await rm(ctx.home, { recursive: true, force: true });
+
+      ctx = await setup('darwin', roots[0] + '\n', {}, { prefs: { trustedRoots: roots } });
+      r = await requestJson(ctx.pickApp, '/api/pick-folder', PICK);
+      expect(r.response.status).toBe(200);
+      await rm(ctx.home, { recursive: true, force: true });
+      await rm(base, { recursive: true, force: true });
+      await rm(outside, { recursive: true, force: true });
+    });
+
+    it('restricted mode: browse refused before the pick, allowed after', async () => {
+      const target = await tmpDir();
+      const { home, pickApp } = await setup('darwin', target + '\n');
+      const before = await pickApp.request(
+        `http://localhost/api/browse?dir=${encodeURIComponent(target)}`,
+      );
+      expect(before.status).toBe(403);
+      const { response } = await requestJson(pickApp, '/api/pick-folder', PICK);
+      expect(response.status).toBe(200);
+      const after = await pickApp.request(
+        `http://localhost/api/browse?dir=${encodeURIComponent(target)}`,
+      );
+      expect(after.status).toBe(200);
+      await rm(home, { recursive: true, force: true });
+      await rm(target, { recursive: true, force: true });
+    });
+  });
 });
 
 describe('normalizeHostname', () => {

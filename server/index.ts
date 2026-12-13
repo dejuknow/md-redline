@@ -244,6 +244,8 @@ function sseFrame(event: string, data: string): Uint8Array {
 const sseEncoder = new TextEncoder();
 
 const MAX_ALLOWED_ROOTS = 50;
+const ALLOW_FOLDER_TITLE = 'Allow md-redline to access this folder';
+const OPEN_FOLDER_TITLE = 'Choose a folder to show in md-redline';
 // Hard cap on file sizes the server is willing to load fully into memory.
 // Markdown files in real review workflows are far below this; the cap
 // exists to keep a runaway file (gigabyte log accidentally renamed to .md,
@@ -1632,6 +1634,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
 
   app.post('/api/pick-folder', async (c) => {
     const defaultPath = nearestExistingDir(c.req.query('defaultPath') ?? '');
+    const title = c.req.query('purpose') === 'open' ? OPEN_FOLDER_TITLE : ALLOW_FOLDER_TITLE;
     try {
       const path = await new Promise<string>((promiseResolve, reject) => {
         if (platformName === 'darwin') {
@@ -1644,22 +1647,18 @@ export function createAppFull(options: CreateAppOptions = {}) {
             'osascript',
             [
               '-e',
-              `set f to POSIX path of (choose folder with prompt "Allow md-redline to access this folder"${defaultClause})`,
+              `set f to POSIX path of (choose folder with prompt "${title}"${defaultClause})`,
               '-e',
               'return f',
             ],
-            (err, stdout) => {
-              if (err) return reject(err);
+            (err, stdout, stderr) => {
+              if (err) return reject(Object.assign(err, { pickerStderr: String(stderr ?? '') }));
               promiseResolve(stdout.trim());
             },
           );
         } else if (platformName === 'linux') {
           // zenity --directory + --filename takes separate argv, no shell interpolation needed.
-          const args = [
-            '--file-selection',
-            '--directory',
-            '--title=Allow md-redline to access this folder',
-          ];
+          const args = ['--file-selection', '--directory', `--title=${title}`];
           if (defaultPath) args.push(`--filename=${defaultPath}/`);
           execFileImpl('zenity', args, (err, stdout) => {
             if (err) return reject(err);
@@ -1675,7 +1674,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
               '-NoProfile',
               '-STA',
               '-Command',
-              `Add-Type -AssemblyName System.Windows.Forms; $dialog = New-Object System.Windows.Forms.FolderBrowserDialog; $dialog.Description = "Allow md-redline to access this folder"; ${initialClause}if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $dialog.SelectedPath }`,
+              `Add-Type -AssemblyName System.Windows.Forms; $dialog = New-Object System.Windows.Forms.FolderBrowserDialog; $dialog.Description = "${title}"; ${initialClause}if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $dialog.SelectedPath }`,
             ],
             (err, stdout) => {
               if (err) return reject(err);
@@ -1686,6 +1685,8 @@ export function createAppFull(options: CreateAppOptions = {}) {
           reject(new Error('Unsupported platform'));
         }
       });
+      // A closed Windows dialog exits 0 with nothing printed.
+      if (!path && platformName === 'win32') return c.json({ cancelled: true });
       if (!path) return c.json({ error: 'No folder selected' }, 400);
 
       // Resolve and validate that it's actually a directory.
@@ -1705,20 +1706,38 @@ export function createAppFull(options: CreateAppOptions = {}) {
         return c.json({ error: 'Picked path does not exist' }, 400);
       }
 
-      // Grant access and persist.
-      if (
-        allowedRoots.length < MAX_ALLOWED_ROOTS &&
-        !allowedRoots.some((root) => isPathInsideRoot(realDir, root, caseInsensitivePaths))
-      ) {
+      // Grant access. A folder outside every in-memory root needs a free slot.
+      const covered = allowedRoots.some((root) =>
+        isPathInsideRoot(realDir, root, caseInsensitivePaths),
+      );
+      if (!covered) {
+        if (allowedRoots.length >= MAX_ALLOWED_ROOTS) {
+          return c.json({ error: 'Too many trusted folders' }, 409);
+        }
         allowedRoots.push(realDir);
       }
-      void addTrustedRoot(homeDir, realDir).catch((err) => {
+      // Persist unless a persisted root already covers it (the in-memory
+      // start folder does not count: it is gone after a restart elsewhere).
+      try {
+        await addTrustedRoot(homeDir, realDir, (root) =>
+          isPathInsideRoot(realDir, root, caseInsensitivePaths),
+        );
+      } catch (err) {
         console.error('Failed to persist new trustedRoot:', err);
-      });
+      }
 
       return c.json({ path: realDir });
-    } catch {
-      return c.json({ cancelled: true });
+    } catch (err) {
+      const e = err as { code?: unknown; pickerStderr?: unknown } | null;
+      if (platformName === 'darwin') {
+        const stderr = typeof e?.pickerStderr === 'string' ? e.pickerStderr : '';
+        if (stderr.includes('-128') || stderr.includes('User canceled')) {
+          return c.json({ cancelled: true });
+        }
+      } else if (platformName === 'linux' && e?.code === 1) {
+        return c.json({ cancelled: true });
+      }
+      return c.json({ error: 'Could not open the folder picker' }, 500);
     }
   });
 
