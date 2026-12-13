@@ -245,7 +245,7 @@ test.describe('Allow card refusal', () => {
   });
 });
 
-test.describe('System file picker refusal', () => {
+test.describe('Open file picker refusal', () => {
   test('a refused pick closes the opener and shows the server message', async ({ page }) => {
     const message = 'Only markdown files (.md, .markdown) are supported';
     await page.route('**/api/pick-file', (route) =>

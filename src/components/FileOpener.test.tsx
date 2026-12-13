@@ -93,7 +93,7 @@ describe('FileOpener Enter', () => {
 
   it('keeps the system picker selected with an empty query', () => {
     const { onOpenFile, press, selectedText, pickerCalls } = setup();
-    expect(selectedText()).toContain('System file picker');
+    expect(selectedText()).toContain('Open file…');
     press('Enter');
     expect(onOpenFile).not.toHaveBeenCalled();
     expect(pickerCalls()).toBe(1);
@@ -102,7 +102,7 @@ describe('FileOpener Enter', () => {
   it('keeps the system picker selected when nothing matches', () => {
     const { onOpenFile, type, press, selectedText, pickerCalls } = setup();
     type('zzz-nothing');
-    expect(selectedText()).toContain('System file picker');
+    expect(selectedText()).toContain('Open file…');
     press('Enter');
     expect(onOpenFile).not.toHaveBeenCalled();
     expect(pickerCalls()).toBe(1);
@@ -111,7 +111,7 @@ describe('FileOpener Enter', () => {
   it('opens a typed path directly even when it matches a recent file', async () => {
     const { onOpenFile, type, press, selectedText, pickerCalls } = setup();
     type('/docs/alpha');
-    expect(selectedText()).toContain('System file picker');
+    expect(selectedText()).toContain('Open file…');
     press('Enter');
     await waitFor(() => expect(onOpenFile).toHaveBeenCalledWith('/docs/alpha'));
     expect(pickerCalls()).toBe(0);
@@ -194,7 +194,7 @@ describe('FileOpener Enter', () => {
       const { onOpenFile, onOpenFolderPath, type, press, utils, pickerCalls } = setup();
       type('/docs/alpha');
       press('Enter');
-      fireEvent.click(utils.getByText('System file picker...'));
+      fireEvent.click(utils.getByText('Open file…'));
       settle('folder');
       await waitFor(() => expect(pickerCalls()).toBe(1));
       await new Promise((r) => setTimeout(r, 20));
@@ -226,7 +226,7 @@ describe('FileOpener Enter', () => {
     press('ArrowUp');
     expect(selectedText()).toContain('Open folder');
     press('ArrowUp');
-    expect(selectedText()).toContain('System file picker');
+    expect(selectedText()).toContain('Open file…');
     type('alpha-');
     expect(selectedText()).toContain('alpha-plan.md');
     press('Enter');
@@ -238,7 +238,7 @@ describe('FileOpener Open folder row', () => {
   it('renders second, under the system picker, and opens and closes on click', () => {
     const { utils, onOpenFolder, onClose } = setup();
     const rows = [...utils.container.querySelectorAll('button')].map((b) => b.textContent);
-    expect(rows[0]).toContain('System file picker');
+    expect(rows[0]).toContain('Open file…');
     expect(rows[1]).toBe('Open folder\u2026');
     fireEvent.click(utils.getByText('Open folder\u2026'));
     expect(onOpenFolder).toHaveBeenCalledTimes(1);

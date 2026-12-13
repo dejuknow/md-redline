@@ -48,7 +48,7 @@ function filterRecent(recentFiles: RecentFile[], query: string): RecentFile[] {
   );
 }
 
-// Items: "System file picker..." at 0, "Open folder…" at 1, then the filtered
+// Items: "Open file…" at 0, "Open folder…" at 1, then the filtered
 // recent files. Every recent index goes through RECENT_OFFSET.
 const SYSTEM_INDEX = 0;
 const FOLDER_INDEX = 1;
@@ -288,11 +288,21 @@ export function FileOpener({
                   : 'text-content hover:bg-tint'
               }`}
             >
-              <FolderIcon
+              <svg
                 className={`w-4 h-4 shrink-0 ${selectedIndex === SYSTEM_INDEX ? 'text-primary-text' : 'text-content-muted'}`}
+                fill="none"
+                viewBox="0 0 24 24"
+                stroke="currentColor"
                 strokeWidth={2}
-              />
-              System file picker...
+                aria-hidden="true"
+              >
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  d="M6.75 3.75h6.75l4.5 4.5v12H6.75zM13.5 3.75v4.5h4.5"
+                />
+              </svg>
+              Open file…
             </button>
             <button
               data-selected={selectedIndex === FOLDER_INDEX}
