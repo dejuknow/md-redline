@@ -834,6 +834,7 @@ export default function App() {
   } = usePaneLayout();
 
   const [focusMode, setFocusMode] = useState(false);
+  const [folderDragOver, setFolderDragOver] = useState(false);
   // True from the render where the collapsed rail opens into the panel until
   // its width animation is over. Leaving focus mode restores an open panel at
   // full width with no animation, so that does not count. A desktop shell
@@ -5842,7 +5843,27 @@ export default function App() {
       revealInFinder(activeFilePath);
       return true;
     },
+    openFolder: () => {
+      void openFolder();
+    },
+    setFolderDragOver,
   });
+
+  // A folder dragged over the window lights the explorer (the desktop shell
+  // reports it through __mdrFolderDrag). If the page never hears the drag end,
+  // the next click, key or blur clears it.
+  useEffect(() => {
+    if (!folderDragOver) return;
+    const clear = () => setFolderDragOver(false);
+    window.addEventListener('pointerdown', clear);
+    window.addEventListener('keydown', clear);
+    window.addEventListener('blur', clear);
+    return () => {
+      window.removeEventListener('pointerdown', clear);
+      window.removeEventListener('keydown', clear);
+      window.removeEventListener('blur', clear);
+    };
+  }, [folderDragOver]);
 
   const handleExplorerOpenFile = useCallback(
     (path: string) => {
@@ -7814,6 +7835,7 @@ export default function App() {
                   className="h-full flex flex-col"
                   style={{ width: explorerWidth }}
                   data-sidebar-panel
+                  data-folder-drag-over={folderDragOver ? '' : undefined}
                 >
                   {/* Top row: the Explorer and Outline switch, and close. Its
                     34px matches the tab strip's top row (the tabs, or the
@@ -7977,6 +7999,7 @@ export default function App() {
               {!explorerVisible && (
                 <div
                   data-sidebar-rail
+                  data-folder-drag-over={folderDragOver ? '' : undefined}
                   className="absolute inset-y-0 left-0 w-10 flex flex-col items-center pb-1 gap-1.5"
                   // The collapsed form of the open panel, item for item: its
                   // first icon sits on the 34px row the panel's Explorer and

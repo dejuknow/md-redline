@@ -6064,6 +6064,13 @@ Keep them when restyling or refactoring:
 - The menu and tab-key hooks, all set by `useDesktopShellHooks`
   (`src/hooks/useDesktopShellHooks.ts`) while App is mounted, each returning
   whether it acted:
+  - `__mdrOpenFolder()` (File > Open Folder…): opens the folder picker and
+    shows the chosen folder in the explorer, as the palette's Open folder…
+    does. False while the Mermaid fullscreen view owns the keyboard.
+  - `__mdrFolderDrag(active)`: called by the shell as a drag crosses the
+    window, `true` only while the drag would open a folder (see the drop
+    paragraph under the shell). Lights or clears the explorer highlight; a
+    non-boolean argument returns false and changes nothing.
   - `__mdrSwitchTab(1 | -1)` (Next / Previous Tab, `Ctrl+Tab` /
     `Ctrl+Shift+Tab`) and `__mdrSelectTab(n)` (`Cmd+1` to `Cmd+8` pick that
     tab, `Cmd+9` the last; `Ctrl+` on Windows and Linux; past the last tab
@@ -6682,7 +6689,16 @@ nothing builds or tests it there yet.
   the window first has to load the app, it loads the app root and the files
   follow through the hook, since a URL carries only one. The hook function
   carries `acceptsFiles: true`; a page older than the shell, without it, is
-  sent the files one `{file}` at a time. A path outside the server's trusted
+  sent the files one `{file}` at a time. While a drag is over the window, every
+  `Enter` evals `__mdrFolderDrag(drag_shows_folder(paths))` (true only when the
+  drop would open a folder, so a drag of markdown files, alone or with a
+  folder, never lights it); `Leave` and `Drop` eval `__mdrFolderDrag(false)`.
+  The page puts `data-folder-drag-over` on `[data-sidebar-panel]` (the open
+  Explorer or Outline view) or, collapsed, `[data-sidebar-rail]`: an inset
+  outline and light tint over the whole surface. In focus mode neither is
+  mounted, so nothing lights (the drop still works). If the page never hears
+  the drag end, the next `pointerdown`, `keydown` or window `blur` clears it.
+  Drags work on every platform; only the menu item is macOS. A path outside the server's trusted
   folders is not granted (`/api/grant-access` only grants inside them, for
   Finder opens too) and lands on the access-request state.
 - The CLI side is described under "Desktop app hand-off" above. The MCP review
@@ -6707,7 +6723,8 @@ nothing builds or tests it there yet.
   own check only wants one corner on a monitor.
 - Menus (macOS, `build_app_menu`): app menu (About with copyright and a
   GitHub credit, Settings... `Cmd-,`), File (New Tab `Cmd-T`, Close Tab
-  `Cmd-W`, Reopen Closed Tab `Shift-Cmd-T`, Show in Finder, Close Window
+  `Cmd-W`, Reopen Closed Tab `Shift-Cmd-T`, Open Folder… (no accelerator; evals `window.__mdrOpenFolder()`
+  and shows the window), Show in Finder, Close Window
   `Shift-Cmd-W`), Edit, View (Toggle Explorer `Cmd-B`, Toggle Outline
   `Shift-Cmd-O`, Toggle Comments `Cmd-\`, Toggle Focus Mode `Cmd-.`, Actual
   Size `Cmd-0`, Zoom In `Cmd-=`, Zoom Out `Cmd--`, full screen), Go (Back

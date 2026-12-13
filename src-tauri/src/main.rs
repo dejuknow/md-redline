@@ -548,6 +548,7 @@ fn build_app_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry
                     &item(MENU_CLOSE_TAB, "Close Tab", Some("CmdOrCtrl+W"))?,
                     &item(MENU_REOPEN_TAB, "Reopen Closed Tab", Some("CmdOrCtrl+Shift+T"))?,
                     &sep()?,
+                    &item(MENU_OPEN_FOLDER, "Open Folder\u{2026}", None)?,
                     &item(MENU_REVEAL, "Show in Finder", None)?,
                     &sep()?,
                     &item(MENU_CLOSE_WINDOW, "Close Window", Some("CmdOrCtrl+Shift+W"))?,
@@ -617,6 +618,8 @@ const MENU_REOPEN_TAB: &str = "reopen-tab";
 const MENU_CLOSE_WINDOW: &str = "close-window";
 #[cfg(target_os = "macos")]
 const MENU_REVEAL: &str = "reveal";
+#[cfg(target_os = "macos")]
+const MENU_OPEN_FOLDER: &str = "open-folder";
 #[cfg(target_os = "macos")]
 const MENU_SETTINGS: &str = "settings";
 #[cfg(target_os = "macos")]
@@ -689,6 +692,7 @@ fn menu_action(id: &str) -> Option<MenuAction> {
         MENU_ZOOM_RESET => Some(MenuAction::Zoom(0)),
         MENU_SETTINGS => hook("__mdrOpenSettings()", true),
         MENU_HELP_SHORTCUTS => hook("__mdrShowShortcuts()", true),
+        MENU_OPEN_FOLDER => hook("__mdrOpenFolder()", true),
         MENU_REVEAL => hook("__mdrRevealActiveFile()", false),
         MENU_TOGGLE_EXPLORER => hook("__mdrToggleExplorer()", false),
         MENU_TOGGLE_OUTLINE => hook("__mdrToggleOutline()", false),
@@ -2477,6 +2481,19 @@ fn drop_target(paths: &[PathBuf]) -> Option<Target> {
         .map(|p| Target::Dir(p.to_string()))
 }
 
+/// Whether a drag of `paths` over the window would open a folder: only when
+/// the drop would show a folder, so a drag with any markdown file in it does
+/// not light the explorer.
+fn drag_shows_folder(paths: &[PathBuf]) -> bool {
+    matches!(drop_target(paths), Some(Target::Dir(_)))
+}
+
+/// Script that tells the page whether a folder is being dragged over it
+/// (`__mdrFolderDrag`); harmless on a page without the hook.
+fn folder_drag_script(active: bool) -> String {
+    format!("window.__mdrFolderDrag ? window.__mdrFolderDrag({active}) : false")
+}
+
 /// Opens waiting on a start attempt; one open owns it (startup::run_start).
 static START_QUEUE: Mutex<startup::StartQueue<(Option<Target>, bool)>> =
     Mutex::new(startup::StartQueue::new());
@@ -2982,6 +2999,36 @@ mod tests {
     }
 
     #[test]
+    fn drag_shows_folder_only_when_the_drop_would_open_a_folder() {
+        let dir = std::env::temp_dir().join(format!("mdr-drag-test-{}", std::process::id()));
+        let sub = dir.join("notes");
+        std::fs::create_dir_all(&sub).unwrap();
+        let md = dir.join("a.md");
+        let txt = dir.join("b.txt");
+        std::fs::write(&md, "# x\n").unwrap();
+        std::fs::write(&txt, "x\n").unwrap();
+        assert!(drag_shows_folder(&[sub.clone()]));
+        assert!(drag_shows_folder(&[txt.clone(), sub.clone()]));
+        assert!(!drag_shows_folder(&[sub.clone(), md.clone()]));
+        assert!(!drag_shows_folder(&[md.clone()]));
+        assert!(!drag_shows_folder(&[txt.clone()]));
+        assert!(!drag_shows_folder(&[]));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn folder_drag_script_is_guarded_for_pages_without_the_hook() {
+        assert_eq!(
+            folder_drag_script(true),
+            "window.__mdrFolderDrag ? window.__mdrFolderDrag(true) : false"
+        );
+        assert_eq!(
+            folder_drag_script(false),
+            "window.__mdrFolderDrag ? window.__mdrFolderDrag(false) : false"
+        );
+    }
+
+    #[test]
     fn hook_calls_are_guarded_for_pages_without_the_hooks() {
         assert_eq!(
             hook_call_script("__mdrSelectTab(3)"),
@@ -3035,6 +3082,7 @@ mod tests {
         assert_eq!(menu_action(MENU_ZOOM_IN), Some(MenuAction::Zoom(1)));
         assert_eq!(menu_action(MENU_ZOOM_OUT), Some(MenuAction::Zoom(-1)));
         assert_eq!(menu_action(MENU_SETTINGS), hook("__mdrOpenSettings()", true));
+        assert_eq!(menu_action(MENU_OPEN_FOLDER), hook("__mdrOpenFolder()", true));
         assert_eq!(menu_action(MENU_HELP_SHORTCUTS), hook("__mdrShowShortcuts()", true));
         assert_eq!(menu_action(MENU_TOGGLE_EXPLORER), hook("__mdrToggleExplorer()", false));
         assert_eq!(menu_action(MENU_NEXT_TAB), hook("__mdrSwitchTab(1)", false));
@@ -3761,6 +3809,20 @@ fn main() {
         .on_window_event(|window, event| {
             // A drop of files on the window is a user gesture, like a Finder
             // open, so it grants access the same way (see deliver).
+            if let tauri::WindowEvent::DragDrop(drag) = event {
+                // Every enter says whether a folder is coming (false clears a
+                // stale highlight); leaving or dropping always clears it.
+                let active = match drag {
+                    tauri::DragDropEvent::Enter { paths, .. } => Some(drag_shows_folder(paths)),
+                    tauri::DragDropEvent::Leave | tauri::DragDropEvent::Drop { .. } => Some(false),
+                    _ => None,
+                };
+                if let Some(active) = active {
+                    if let Some(main) = window.app_handle().get_webview_window("main") {
+                        let _ = main.eval(folder_drag_script(active));
+                    }
+                }
+            }
             if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
                 if let Some(target) = drop_target(paths) {
                     let app = window.app_handle().clone();

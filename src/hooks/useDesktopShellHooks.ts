@@ -34,6 +34,14 @@ declare global {
     /** Set while the app is mounted; the desktop shell's File > Show in
      *  Finder for the active tab. Returns false with no tab open. */
     __mdrRevealActiveFile?: () => boolean;
+    /** Set while the app is mounted; the desktop shell's File > Open Folder.
+     *  Opens the folder picker and shows the chosen folder in the explorer. */
+    __mdrOpenFolder?: () => boolean;
+    /** Set while the app is mounted; the shell calls it as a drag crosses the
+     *  window: true while a folder (and nothing it would open as a file) is
+     *  over it, false otherwise. Returns false, changing nothing, for any
+     *  other argument. */
+    __mdrFolderDrag?: (active: boolean) => boolean;
   }
 }
 
@@ -65,6 +73,10 @@ export interface DesktopShellActions {
   showShortcuts: () => void;
   /** Shows the active tab's file in the file manager; false with no tab. */
   revealActiveFile: () => boolean;
+  /** Opens the folder picker (File > Open Folder). */
+  openFolder: () => void;
+  /** Lights or clears the explorer while a folder is dragged over the window. */
+  setFolderDragOver: (active: boolean) => void;
 }
 
 const HOOK_NAMES = [
@@ -79,6 +91,8 @@ const HOOK_NAMES = [
   '__mdrOpenSettings',
   '__mdrShowShortcuts',
   '__mdrRevealActiveFile',
+  '__mdrOpenFolder',
+  '__mdrFolderDrag',
 ] as const;
 
 /**
@@ -166,6 +180,12 @@ export function useDesktopShellHooks(actions: DesktopShellActions): void {
       asCoreKey(() => a().openSettings(section === 'about' ? 'about' : undefined))();
     window.__mdrShowShortcuts = asCoreKey(() => a().showShortcuts());
     window.__mdrRevealActiveFile = () => a().revealActiveFile();
+    window.__mdrOpenFolder = asCoreKey(() => a().openFolder());
+    window.__mdrFolderDrag = (active) => {
+      if (typeof active !== 'boolean') return false;
+      a().setFolderDragOver(active);
+      return true;
+    };
 
     return () => {
       for (const name of HOOK_NAMES) delete window[name];
