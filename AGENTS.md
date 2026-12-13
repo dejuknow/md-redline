@@ -156,7 +156,7 @@ Admins are exempt, so the release script can push its version commit.
 - `src/components/AccessRequest.tsx`: the folder-permission ask shown when a path is outside the allowed roots
 - `src/components/LoadError.tsx`: the card that takes the page when a file failed its first load for any reason but permission (missing, too large, a server error), with Try again, Show folder and Close tab
 - `src/components/NoFileOpen.tsx`: what the page shows with no file open (the app logo, an Open file button with its shortcut, Command palette and Keyboard shortcuts buttons with theirs, the five most recent files as borderless two-line rows: name, folder underneath, and when it was opened on the right (`timeAgo` for the last week, then a short date), which gives way to a remove × on hover or focus; a Clear link on the Recent label row); with no file open the strip also drops its document controls (`DocStrip`'s `hasDocument`)
-- `src/components/FileOpener.tsx`: the `Cmd+O` opener: a System file picker row, then recent files filtered by name or path (most recent first). A typed path (`/`, `~/`, `./`, `../`, a drive letter or a UNC prefix) opens directly on Enter. Otherwise every edit to the query re-selects: the first matching recent file when there is one, so Enter opens it, or the System file picker row when the query is empty or matches nothing. Arrow keys and the mouse move selection until the next edit. Each recent row has a remove ×, shown on the selected or hovered row, that keeps focus in the input; the Recent label row has Clear (hidden while a query filters the list) and the opener closes when it is used
+- `src/components/FileOpener.tsx`: the `Cmd+O` opener: a System file picker row, an `Open folder…` row (asks `POST /api/pick-folder?purpose=open` through `requestFolderPick` in `src/lib/pick-folder.ts` and shows the pick in the explorer; a failure toasts `Could not open folder` or the server's message, a cancel is silent), then recent files filtered by name or path (most recent first); `RECENT_OFFSET` (2) is the one place that accounts for the two rows above the recents. A typed path (`/`, `~/`, `./`, `../`, a drive letter or a UNC prefix) opens directly on Enter after `classifyTypedPath` asks `GET /api/browse?dir=` with the raw string: 200 is a folder (shown in the explorer), 400 is a file (opened as a tab), 403/404/other falls back to the extension (`.md`/`.markdown` is a file), so a folder named `notes.md` opens as a folder; a classification that lands after the opener closed or after a newer Enter is aborted and does nothing. Otherwise every edit to the query re-selects: the first matching recent file when there is one, so Enter opens it, or the System file picker row when the query is empty or matches nothing. Arrow keys and the mouse move selection until the next edit. Each recent row has a remove ×, shown on the selected or hovered row, that keeps focus in the input; the Recent label row has Clear (hidden while a query filters the list) and the opener closes when it is used
 - `src/hooks/useComments.ts`: comment actions, handoff prompt generation, workflow logic
 - `src/hooks/useDraftSession.ts`: any number of unsent comment drafts per file: set aside on a new selection, Escape or a tab or view switch, resumed, posted, discarded and retargeted (see Unsent comment drafts); `src/hooks/useDraftStore.ts` keeps them on disk through `/api/comment-drafts`, `src/components/DraftCard.tsx` is the draft card, and `src/hooks/useCommentDrafts.ts` records which document the committed selection was made on
 - `src/hooks/useCardDrafts.ts`: unsent reply and edit drafts on comment cards, and each file's open card editor, kept per file across tab and view switches; `src/contexts/CardDraftsContext.tsx` hands them to the cards and their surfaces, and `src/components/CardDraftNotice.tsx` offers a draft whose card cannot take it back
@@ -5350,6 +5350,20 @@ Back; the row cancels the middle button's press so Windows and Linux do not
 start autoscrolling. The panel sizes
 itself `flex-1 min-h-0` so a long listing scrolls inside the panel instead of
 pushing the settings button out of the sidebar's bottom corner.
+
+**Ways in.** Besides the sidebar rail and revealing a file's folder, the panel
+can be pointed at any folder with `Open folder…` in the command palette (File
+section, right after Open file) or the Cmd+O opener's second row, or by typing a
+folder path in the opener. All three go through `openFolder` / `revealDirInExplorer`
+in `App.tsx`. `openFolder` shares `trustFolderInFlightRef` and `trustFolderPending`
+with `handleTrustFolder` (one native dialog at a time, an Allow button reads as
+busy), starts the picker at the explorer's folder (else the active file's
+folder), retries access-denied tabs on a pick, and never touches `sawGrant` or
+`grantedDir`. When the app points the panel at a folder that cannot be listed
+(refused or missing) and it is not the folder on screen, `browse` clears the old
+listing so the Allow card or the error shows instead of the previous folder; a
+failed refresh of the folder already on screen, and in-panel navigation, keep
+the listing.
 
 **Folder path.** `ExplorerPath` heads the listing with the path to the folder
 on screen, built from the browse response's `ancestors`, so only folders the

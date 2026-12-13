@@ -2,11 +2,17 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import type { RecentFile } from '../hooks/useRecentFiles';
 import { getApiErrorMessage, readJsonResponse, type ApiErrorPayload } from '../lib/http';
 import { FolderIcon } from './icons';
+import { classifyTypedPath } from '../lib/pick-folder';
+import { isMarkdownPath } from '../lib/markdown-path';
 
 interface Props {
   open: boolean;
   onClose: () => void;
   onOpenFile: (path: string) => void;
+  /** The Open folder row: the app asks for a folder and shows it in the explorer. */
+  onOpenFolder: () => void;
+  /** A typed path that turned out to be a folder. */
+  onOpenFolderPath: (path: string) => void;
   recentFiles: RecentFile[];
   activeFilePath: string | null;
   onRemoveRecent: (path: string) => void;
@@ -42,8 +48,11 @@ function filterRecent(recentFiles: RecentFile[], query: string): RecentFile[] {
   );
 }
 
-// Items: "System file picker..." at 0, then the filtered recent files.
+// Items: "System file picker..." at 0, "Open folder…" at 1, then the filtered
+// recent files. Every recent index goes through RECENT_OFFSET.
 const SYSTEM_INDEX = 0;
+const FOLDER_INDEX = 1;
+const RECENT_OFFSET = 2;
 
 /**
  * Where selection lands after the query changes. A name query that matches
@@ -54,13 +63,15 @@ const SYSTEM_INDEX = 0;
 function initialIndexFor(recentFiles: RecentFile[], query: string): number {
   const trimmed = query.trim();
   if (!trimmed || looksLikeDirectPath(trimmed)) return SYSTEM_INDEX;
-  return filterRecent(recentFiles, query).length > 0 ? SYSTEM_INDEX + 1 : SYSTEM_INDEX;
+  return filterRecent(recentFiles, query).length > 0 ? RECENT_OFFSET : SYSTEM_INDEX;
 }
 
 export function FileOpener({
   open,
   onClose,
   onOpenFile,
+  onOpenFolder,
+  onOpenFolderPath,
   recentFiles,
   activeFilePath,
   onRemoveRecent,
@@ -74,7 +85,7 @@ export function FileOpener({
   const listRef = useRef<HTMLDivElement>(null);
 
   const filtered = filterRecent(recentFiles, query);
-  const itemCount = filtered.length + 1;
+  const itemCount = filtered.length + RECENT_OFFSET;
 
   useEffect(() => {
     if (open) {
@@ -83,6 +94,14 @@ export function FileOpener({
       requestAnimationFrame(() => inputRef.current?.focus());
     }
   }, [open]);
+
+  // The classification of a typed path in flight. Closing the opener or a
+  // newer Enter aborts it, so a late answer never opens anything.
+  const classifyRef = useRef<AbortController | null>(null);
+  useEffect(() => {
+    if (!open) classifyRef.current?.abort();
+  }, [open]);
+  useEffect(() => () => classifyRef.current?.abort(), []);
 
   useEffect(() => {
     if (selectedIndex >= itemCount) {
@@ -102,6 +121,35 @@ export function FileOpener({
       onClose();
     },
     [onOpenFile, onClose],
+  );
+
+  const handleOpenFolder = useCallback(() => {
+    onOpenFolder();
+    onClose();
+  }, [onOpenFolder, onClose]);
+
+  const handleTypedPath = useCallback(
+    async (path: string) => {
+      classifyRef.current?.abort();
+      const controller = new AbortController();
+      classifyRef.current = controller;
+      let kind: 'folder' | 'file';
+      try {
+        kind = await classifyTypedPath(path, controller.signal);
+      } catch {
+        // The server could not be asked: judge by the extension, as the
+        // classifier does for a refused folder.
+        kind = isMarkdownPath(path) ? 'file' : 'folder';
+      }
+      if (controller.signal.aborted) return;
+      if (kind === 'folder') {
+        onOpenFolderPath(path);
+        onClose();
+      } else {
+        handleOpen(path);
+      }
+    },
+    [handleOpen, onOpenFolderPath, onClose],
   );
 
   const handleSystemPicker = useCallback(async () => {
@@ -135,11 +183,13 @@ export function FileOpener({
     (index: number) => {
       if (index === SYSTEM_INDEX) {
         handleSystemPicker();
-      } else if (index > SYSTEM_INDEX && index <= filtered.length) {
-        handleOpen(filtered[index - 1].path);
+      } else if (index === FOLDER_INDEX) {
+        handleOpenFolder();
+      } else if (index >= RECENT_OFFSET && index - RECENT_OFFSET < filtered.length) {
+        handleOpen(filtered[index - RECENT_OFFSET].path);
       }
     },
-    [filtered, handleOpen, handleSystemPicker],
+    [filtered, handleOpen, handleOpenFolder, handleSystemPicker],
   );
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -154,8 +204,8 @@ export function FileOpener({
     } else if (e.key === 'Enter') {
       e.preventDefault();
       if (query.trim() && looksLikeDirectPath(query.trim())) {
-        // Looks like a path — open it directly
-        handleOpen(query.trim());
+        // Looks like a path: open it directly, as a folder or a file
+        void handleTypedPath(query.trim());
       } else {
         handleSelect(selectedIndex);
       }
@@ -234,6 +284,25 @@ export function FileOpener({
               />
               System file picker...
             </button>
+            <button
+              data-selected={selectedIndex === FOLDER_INDEX}
+              onClick={handleOpenFolder}
+              onMouseMove={() => {
+                if (isKeyboardNav) setIsKeyboardNav(false);
+                else setSelectedIndex(FOLDER_INDEX);
+              }}
+              className={`w-full text-left px-4 py-2.5 flex items-center gap-3 text-sm transition-colors ${
+                selectedIndex === FOLDER_INDEX
+                  ? 'bg-primary-bg text-primary-text'
+                  : 'text-content hover:bg-tint'
+              }`}
+            >
+              <FolderIcon
+                className={`w-4 h-4 shrink-0 ${selectedIndex === FOLDER_INDEX ? 'text-primary-text' : 'text-content-muted'}`}
+                strokeWidth={2}
+              />
+              Open folder…
+            </button>
           </div>
 
           {/* Recent files */}
@@ -258,7 +327,7 @@ export function FileOpener({
                 )}
               </div>
               {filtered.map((file, i) => {
-                const itemIndex = i + 1;
+                const itemIndex = i + RECENT_OFFSET;
                 const isSelected = itemIndex === selectedIndex;
                 const isActive = file.path === activeFilePath;
                 return (

@@ -401,6 +401,14 @@ export function FileExplorer({
         onFail();
         return;
       }
+      // A folder the app pointed the panel at (a reveal, an opened folder) that
+      // cannot be listed must not leave the previous folder's listing on screen
+      // under the error, or the Allow card (which needs no listing) never shows.
+      // A refresh of the folder already on screen, and in-panel navigation
+      // (no reveal nonce), keep the old listing as before.
+      if (forRevealNonce !== undefined && dir) {
+        setData((prev) => (prev && prev.dir !== dir ? null : prev));
+      }
       const msg = err instanceof Error ? err.message : 'Failed to browse';
       setError(msg);
       if (err instanceof Error && err.message.startsWith('Access denied')) {

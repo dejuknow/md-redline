@@ -185,6 +185,7 @@ import {
 import { getVisibleTextContent, rangeFromVisibleOffsets } from './lib/visible-text';
 import { resolveSelection } from './lib/selection-resolver';
 import { getParentDir, getPathBasename } from './lib/path-utils';
+import { requestFolderPick } from './lib/pick-folder';
 import { writeTextWhenReady } from './lib/clipboard';
 import { buildResumedDecisionsPrompt, buildTriagePrompt } from './lib/agent-prompts';
 
@@ -724,24 +725,14 @@ export default function App() {
       setTrustFolderPending(true);
       try {
         const hint = defaultPathOverride ?? (activeFilePath ? getParentDir(activeFilePath) : '');
-        const url = hint
-          ? `/api/pick-folder?defaultPath=${encodeURIComponent(hint)}`
-          : '/api/pick-folder';
-        // POST, not GET: this spawns a native dialog and persists a trusted
-        // root on selection, so it must sit behind the application/json guard
-        // that a cross-site page cannot satisfy without a preflight.
-        const res = await fetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-        });
-        const data = (await res.json()) as { path?: string; cancelled?: boolean };
-        if (!res.ok || data.cancelled || !data.path) {
+        const pick = await requestFolderPick('allow', hint);
+        if (pick.kind !== 'picked') {
           // Cancelled, failed, or returned no path. Leave the existing error
           // in place; the user can click the button again or close the tab.
           return false;
         }
         await retryAllAccessDenied();
-        setGrantedDir(data.path);
+        setGrantedDir(pick.path);
         setGrantNonce((n) => n + 1);
         setSawGrant(true);
         return true;
@@ -1116,6 +1107,32 @@ export default function App() {
 
   // Toast notification state
   const { toast, showToast, dismissToast } = useToast();
+
+  /**
+   * Asks for a folder and shows it in the explorer. Shares the in-flight guard
+   * with handleTrustFolder so only one native dialog is ever open. Does not
+   * touch the grant state: this is a navigation, not an answer to a refusal.
+   */
+  const openFolder = useCallback(async (): Promise<void> => {
+    if (trustFolderInFlightRef.current) return;
+    trustFolderInFlightRef.current = true;
+    setTrustFolderPending(true);
+    try {
+      const start = explorerDir ?? (activeFilePath ? getParentDir(activeFilePath) : '');
+      const pick = await requestFolderPick('open', start);
+      if (pick.kind === 'cancelled') return;
+      if (pick.kind === 'failed') {
+        showToast(pick.message ?? 'Could not open folder', 'error');
+        return;
+      }
+      // A newly trusted folder may unblock tabs that were refused.
+      await retryAllAccessDenied();
+      revealDirInExplorer(pick.path);
+    } finally {
+      trustFolderInFlightRef.current = false;
+      setTrustFolderPending(false);
+    }
+  }, [explorerDir, activeFilePath, retryAllAccessDenied, revealDirInExplorer, showToast]);
   // Clear from the empty page, the opener or the palette. Its Undo lives only
   // on the toast: the shared undo slot is per file, and taking it here would
   // drop a pending comment delete's undo. The opener closes first, since
@@ -7249,6 +7266,7 @@ export default function App() {
         section: 'File',
         onExecute: openFilePicker,
       },
+      { id: 'open-folder', label: 'Open folder…', section: 'File', onExecute: openFolder },
     ];
     if (activeFilePath) {
       cmds.push({
@@ -7328,6 +7346,7 @@ export default function App() {
     clearRecentWithUndo,
     fileActionsOn,
     explorerDir,
+    openFolder,
     homeDir,
     requestNewFile,
     requestRename,
@@ -8945,6 +8964,11 @@ export default function App() {
             onOpenFile={(path) => {
               handleOpenFile(path);
               setActiveModal(null);
+            }}
+            onOpenFolder={openFolder}
+            onOpenFolderPath={(path) => {
+              setActiveModal(null);
+              revealDirInExplorer(path);
             }}
             recentFiles={recentFiles}
             activeFilePath={activeFilePath}
