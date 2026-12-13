@@ -3923,7 +3923,9 @@ the same constant.
 `renderMarkdown` takes `renderHtmlComments` (default false) and
 `hiddenCommentPrefixes` (default empty), so an option-less caller keeps dropping
 comments. The app's settings turn rendering on by default and pass both to
-`useComments` and `RenderedDiffView`, so the two views agree.
+`useComments`, `RenderedDiffView` and the live editor (`commentVisibility`,
+which hides the same comments until the caret reaches one; see Edit mode), so
+the views agree.
 
 A comment is hidden when its body is empty or whitespace (CommonMark's `<!-- -->`
 list separator is never a note), or when the body, after `trimStart`, starts
@@ -4994,7 +4996,60 @@ Architecture, all under `src/editor/`:
   `>` lines of a list in a quote are `quoteGaps`'s, never `cm-md-quote-gap`,
   which only lies between the quote's own paragraphs. The line a key just opened in a quote counts as the paragraph it becomes when
   gaps are computed, so the first character moves nothing. A comment's mono
-  style covers `<!--` through `-->` only, not text after it on the line. Known limits: a comment whose `<!--` shares its line with a
+  style covers `<!--` through `-->` only, not text after it on the line.
+  A comment the reading view hides (a hidden prefix's directive, an empty
+  `<!-- -->`, or any comment with Render HTML comments off;
+  `isHtmlCommentShown`) is hidden here too (#379), found on the editor's own
+  parse by `hiddenComments` (`src/editor/hiddenComments.ts`, which leaves
+  code, tables, HTML blocks and frontmatter alone) with the settings
+  LiveEditor puts in the `commentVisibility` facet. In a line of text it is
+  hidden with the space after it when a space (or the line's start) comes
+  before it, or at the line's end with the space before it, so the words
+  keep one space between them, as in the reading view (other hidden comments
+  and review markers straight before it are read past; a comment the reader
+  sees counts as text). A comment with its lines to itself takes no room:
+  outside a quote, it, the blank lines and marker lines around it are one
+  space between the blocks on either side, which the comment's first line
+  draws (`cm-md-blank`, the gap between those blocks) while the rest fold
+  (`cm-md-hidden-fold`); at the document's edge, or in a list item with no
+  blank line, all of them fold (the document's own empty last line stays). In
+  a quote its line is one more blank line of the margin (`quoteGapLines`),
+  and draws it; before the quote's first block or after its last, it and the
+  empty `>` lines beside it fold and count as no line of the quote
+  (`cm-md-quote-edge`), so Left and Right reach it there but not Up and Down;
+  the caret's line, or one a key opened, never folds.
+  Between two quoted blocks `quoteGapLines` does not space (a heading, a list,
+  a fence), its lines and the blank lines it adds fold the same way, one
+  blank line staying if there was any.
+  Elsewhere the drawn line is the one Up and Down land on. The caret reveals a
+  hidden comment as source the way it reveals a span's marks (`touchedSpans`,
+  keyed by the comment's own range as `HiddenComment`, so typing beside one
+  keeps it open): from either edge in a line of text, anywhere on its lines
+  for one of its own; moving away hides it again. Backspace at the start of
+  the block below one, or Delete at the end of the block above, goes to the
+  comment's far side instead of joining or doing nothing (`stepToHidden` in
+  `joinAcrossGap`), where the key pressed again does nothing. Any other
+  deletion from a caret that would take some of an unrevealed comment (a word
+  or line delete, a key while the reveal is frozen) goes to the comment
+  instead, the one nearest the caret when it would take several
+  (`keepHiddenComments`, a transaction filter); a selection shows
+  what it covers, so deleting one is left alone (nor with several carets). A
+  held delete key (Backspace, Delete and their word and line-boundary
+  forms, and a Mac's Ctrl+H, Ctrl+D, Ctrl+K; `deleteWay`) stops at a hidden comment's edge
+  when the next repeat would reach into it, or into the quote mark or line
+  break beside one that opens or ends its line (`RevealGuard.key`, on
+  `repeat`); held moving away from it, the key goes on. During quiet entry a
+  word or line delete from the edge of a comment quiet keeps hidden only ends
+  quiet, which shows it, and there a modifier pressed on its own (Option
+  before Delete) does not end quiet. Edit-mode
+  search skips hidden comments, those in a table's cells too
+  (`hiddenCommentRanges`), as the reading view's cannot find them, and a
+  table's widget renders its cells' comments with the same settings. Known
+  gaps against the reading view: the editor reads comments off lezer, so a
+  spelling the two parsers disagree on (`<!---->`, which lezer does not take
+  for a comment; a `>` that a nested quote leaves at a comment body's line
+  start) or a comment inside a raw HTML block can differ, and a hidden
+  comment that runs over lines inside a paragraph leaves its line breaks. Known limits: a comment whose `<!--` shares its line with a
   multi-line body still shows the delimiters there, where the rendered view
   gives them lines of their own, and a line of several comments
   (`<!-- a --><!-- b -->`) is one line here where the rendered view stacks

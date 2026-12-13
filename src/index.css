@@ -2174,8 +2174,10 @@ body {
 .mdr-live-editor .cm-md-block-mermaid.mermaid-block { margin: 0; }
 .mdr-live-editor .cm-md-block-mermaid svg { max-width: 100%; height: auto; }
 /* A line that is nothing but a hidden comment marker takes no room, nor does
-   a quote's `>` line whose margin another line of the same run draws. */
-.mdr-live-editor .cm-line:is(.cm-md-marker-line, .cm-md-quote-fold) { line-height: 0; height: 0; padding: 0; overflow: hidden; }
+   a quote's `>` line whose margin another line of the same run draws, nor a
+   line of a comment the reading view hides (or a blank line beside one)
+   whose space another line draws. */
+.mdr-live-editor .cm-line:is(.cm-md-marker-line, .cm-md-quote-fold, .cm-md-hidden-fold) { line-height: 0; height: 0; padding: 0; overflow: hidden; }
 /* Ordered-list numbers hang in the bullet gutter, right-aligned like the
    rendered counter. */
 /* Laid out as the rendered ::marker is: tabular figures (the UA's marker

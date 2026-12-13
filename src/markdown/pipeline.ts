@@ -425,7 +425,7 @@ export interface HtmlCommentVisibility {
 }
 
 /** Whether the rendered view shows an HTML comment whose inner text is `value`. */
-function isHtmlCommentShown(value: string, visibility: HtmlCommentVisibility): boolean {
+export function isHtmlCommentShown(value: string, visibility: HtmlCommentVisibility): boolean {
   if (!visibility.renderHtmlComments) return false;
   // A malformed marker that parseComments could not strip.
   if (value.startsWith(MDR_MARKER_PREFIX)) return false;

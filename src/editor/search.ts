@@ -1,6 +1,8 @@
 import { Facet, StateField, type EditorState, type Extension } from '@codemirror/state';
 import { Decoration, type DecorationSet, EditorView } from '@codemirror/view';
 import { markerRanges, type Span } from './comments';
+import { commentVisibility, hiddenCommentRanges } from './hiddenComments';
+import { syntaxTree } from '@codemirror/language';
 
 export interface SearchConfig {
   query: string;
@@ -52,7 +54,10 @@ function build(state: EditorState, cfg: SearchConfig): SearchState {
   // empty) so an idle document isn't rescanned on every keystroke.
   if (!cfg.query) return { matches: [], decos: Decoration.none };
   const text = state.doc.toString();
-  const matches = findMatches(text, cfg.query, markerRanges(text));
+  // Nor a match in a comment the reading view hides, which it cannot find.
+  const skip = [...markerRanges(text), ...hiddenCommentRanges(state)];
+  skip.sort((a, b) => a.from - b.from);
+  const matches = findMatches(text, cfg.query, skip);
   const decos = Decoration.set(
     matches.map((s, i) =>
       Decoration.mark(
@@ -73,8 +78,14 @@ function build(state: EditorState, cfg: SearchConfig): SearchState {
 export const searchField = StateField.define<SearchState>({
   create: (s) => build(s, s.facet(searchConfig)),
   update(value, tr) {
-    const cfgChanged = tr.startState.facet(searchConfig) !== tr.state.facet(searchConfig);
-    if (!tr.docChanged && !cfgChanged) return value;
+    const cfgChanged =
+      tr.startState.facet(searchConfig) !== tr.state.facet(searchConfig) ||
+      tr.startState.facet(commentVisibility) !== tr.state.facet(commentVisibility);
+    // The hidden comments are read off the parse, which can finish after the
+    // text arrives.
+    const parsed =
+      !!tr.state.facet(searchConfig).query && syntaxTree(tr.startState) !== syntaxTree(tr.state);
+    if (!tr.docChanged && !cfgChanged && !parsed) return value;
     return build(tr.state, tr.state.facet(searchConfig));
   },
   provide: (f) => EditorView.decorations.from(f, (s) => s.decos),

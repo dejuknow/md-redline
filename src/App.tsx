@@ -8360,6 +8360,7 @@ export default function App() {
                                           onHighlightClick={handleHighlightClickWithPopover}
                                           sentCommentIds={sentCommentIdSet}
                                           mermaidSvgMap={mermaidSvgMap}
+                                          commentVisibility={commentVisibility}
                                           onHighlightsPainted={handleHighlightsPainted}
                                           drafts={paintedDrafts}
                                           onDraftClick={draftSession.resume}
