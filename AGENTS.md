@@ -6180,6 +6180,15 @@ that still matches the pre-2026-07-28 default set in full is replaced with the c
 (that revision added `Agreed` and `Why this?`, dropped `Fix formatting`, and folded `Too vague`
 into `Rewrite this`).
 
+Templates are reordered by dragging in the Templates section. Like the tab strip, the drag uses
+pointer events, not HTML5 drag and drop: the desktop shell (Tauri/wry on macOS) claims every
+native drag over the window for file drops, so a `drop` event never reaches the page there and
+an HTML5 list silently stops reordering. Any new drag UI must use pointer events too. While
+dragging, `SettingsPanel` shows a local preview order and saves once, on release; the pane scrolls
+near its edges (32px), Escape puts the template back without closing Settings, and a finger or pen
+drags only from the handle. The backdrop closes Settings only when a press both starts and ends
+outside the panel, so a drag or text selection that crosses the panel's edge does not close it.
+
 ### Themes
 
 Light: light, sepia, solarized, github. Dark: dark, nord, rose-pine, catppuccin. System follows OS.
