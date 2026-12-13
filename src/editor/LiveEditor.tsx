@@ -94,13 +94,26 @@ import { tidyOpenLine } from './blockGaps';
 import { commentVisibility } from './hiddenComments';
 import type { HtmlCommentVisibility } from '../markdown/pipeline';
 import type { MermaidResult } from '../hooks/useMermaidRenderer';
-import { createCommentMarkerRegex, parseComments } from '../lib/comment-parser';
+import {
+  createCommentMarkerRegex,
+  parseComments,
+  rawToCleanOffset as rawToCleanPos,
+} from '../lib/comment-parser';
 import { pageHeightOf, type ScrollAnchor } from '../lib/scroll-anchor';
 import type { TocHeading, ViewerContextMenuInfo } from '../components/MarkdownViewer';
+import type { RawPlace } from '../components/RawSheet';
 import { isSecondaryClick } from '../lib/platform';
 import { DRAFT_MARK, draftField, locateDraft, setDraftSpans } from './drafts';
 import type { PaintedDraft } from '../hooks/usePaintedDrafts';
 import { isDraftId } from '../lib/comment-drafts';
+import {
+  captureHandoff,
+  handoffFits,
+  handoffTarget,
+  initialState,
+  type EditorHandoff,
+} from './handoff';
+import { scrollerFor } from './scroller';
 
 interface Props {
   /** Full raw markdown, markers included. The editor buffer IS this text. */
@@ -125,6 +138,10 @@ interface Props {
    *  the editor mounts for a tab that was already in edit mode. Read at mount
    *  only. */
   takeFocus?: boolean;
+  /** What the other editor handed over on a view switch while editing: the
+   *  text, caret, place and undo history. Used instead of `initialAnchor`
+   *  and the entry caret when its text is this one. Read at mount only. */
+  handoff?: EditorHandoff | null;
   /** Line-break handling for the rendered pipeline (tables, images). */
   keepLineBreaks?: boolean;
   /** Which HTML comments the reading view shows; the editor hides the rest
@@ -223,6 +240,14 @@ export interface LiveEditorHandle {
   getDraftRect: (id: string) => DOMRect | null;
   /** Bring a draft's words into view. */
   revealDraft: (id: string) => void;
+  /** The source editor only: where it is looking, as the raw view reports
+   *  it, so Done can open the read-only raw view at the same place. */
+  rawPlace?: (scrollEl: HTMLElement) => RawPlace | null;
+  /** For a view switch while editing: settles what the editor holds open
+   *  (a table grid, an empty line opened to type into), which reports its
+   *  text through onChange, then takes the caret, place and undo history
+   *  for the other editor. */
+  handoff: (scrollEl: HTMLElement) => EditorHandoff | null;
 }
 
 // Paints the mouse selection the App-level comment form is anchored to, so it
@@ -613,9 +638,15 @@ function restoreAnchor(
   scrollEl: HTMLElement,
   anchor: ScrollAnchor,
   current: () => EditorView | null,
+  caretRow = false,
 ): void {
   const { cleanToRawOffset } = parseComments(view.state.doc.toString());
   const raw = Math.min(cleanToRawOffset(anchor.cleanPos), view.state.doc.length);
+  // A handed caret (caretRow) puts its own row at the offset, not its line's
+  // top: a wrapped line can start above the viewport. Until that row is
+  // drawn, the line's top stands in for it.
+  const targetTop = (v: EditorView, pos: number) =>
+    (caretRow ? v.coordsAtPos(pos)?.top : undefined) ?? lineTextTop(v, pos);
   const prev = scrollEl.style.scrollBehavior;
   scrollEl.style.scrollBehavior = 'auto';
   if (host) host.style.minHeight = `${anchor.contentHeight}px`;
@@ -659,7 +690,7 @@ function restoreAnchor(
   if (!exact) {
     for (let i = 0; i < 6; i++) {
       const pos = Math.min(raw, view.state.doc.length);
-      const d = lineTextTop(view, pos) - scrollEl.getBoundingClientRect().top - anchor.offset;
+      const d = targetTop(view, pos) - scrollEl.getBoundingClientRect().top - anchor.offset;
       // Sub-pixel: the container rounds scrollTop to device pixels, so a
       // residual smaller than that cannot be corrected and the loop stops.
       if (Math.abs(d) < 0.25) break;
@@ -696,7 +727,7 @@ function restoreAnchor(
       return;
     }
     const pos = Math.min(raw, v.state.doc.length);
-    const delta = lineTextTop(v, pos) - scrollEl.getBoundingClientRect().top - anchor.offset;
+    const delta = targetTop(v, pos) - scrollEl.getBoundingClientRect().top - anchor.offset;
     if (!exact && Math.abs(delta) > 1) scrollEl.scrollTop += delta;
     expected = scrollEl.scrollTop;
     const height = scrollEl.scrollHeight;
@@ -723,7 +754,7 @@ function restoreAnchor(
  * line from the viewport. Internal API, guarded: an unexpected shape leaves
  * the editor as it was.
  */
-function pinLineHeightSample(view: EditorView) {
+export function pinLineHeightSample(view: EditorView) {
   const docView = (view as unknown as { docView?: DocViewLike }).docView;
   if (!docView || typeof docView.measureTextSize !== 'function' || !docView.tile) return;
   const original = docView.measureTextSize;
@@ -770,6 +801,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
     scrollContainerRef,
     initialAnchor,
     takeFocus,
+    handoff,
     keepLineBreaks,
     commentVisibility: visibility,
     onOpenMermaidFullscreen,
@@ -867,8 +899,10 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
     let slashRaf = 0;
     const view = new EditorView({
       parent: host,
-      state: EditorState.create({
+      // A view switch while editing hands over the text, caret and history.
+      state: initialState({
         doc: rawMarkdown,
+        handoff,
         extensions: [
           history(),
           drawSelection(),
@@ -1066,9 +1100,32 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
     activeAppliedRef.current = false;
     lineHandleRef.current = installLineHandle(view, host, (rect) => onBlockMenuRef.current?.(rect));
     // Runs for every mount of this instance, including React's dev-mode
-    // second mount, so whichever view survives is the one positioned.
-    const scrollEl = scrollContainerRef?.current;
-    if (initialAnchor && scrollEl) {
+    // second mount, so whichever view survives is the one positioned. The
+    // scroller is found from the host: on a view switch or a reload it
+    // mounts with this editor, and its ref is attached only after this.
+    const scrollEl = scrollerFor(host, scrollContainerRef);
+    const handed = handoffFits(handoff, rawMarkdown) ? handoff : null;
+    if (handed && scrollEl) {
+      // The caret came with the state. The page goes where the other editor
+      // had it: the caret's row at its height, or the top line at the top.
+      // restoreAnchor takes a clean offset and walks the document first.
+      const target = handoffTarget(handed);
+      const pos = Math.min(target.pos, view.state.doc.length);
+      restoreAnchor(
+        view,
+        host,
+        scrollEl,
+        {
+          cleanPos: rawToCleanPos(view.state.doc.toString(), pos),
+          offset: target.y,
+          scrollTop: 0,
+          contentHeight: 0,
+          pageHeight: NaN,
+        },
+        () => viewRef.current,
+        handed.caretTop !== null,
+      );
+    } else if (initialAnchor && scrollEl && !handed) {
       restoreAnchor(view, host, scrollEl, initialAnchor, () => viewRef.current);
     }
     // The caret goes to the first visible line. Switching edit mode on also
@@ -1081,15 +1138,21 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
     // Quiet: the entry caret reveals no inline syntax, even where it had to
     // land on a span (a file that is one link), until the reader moves it or
     // types.
-    view.dispatch({
-      selection: { anchor: scrollEl ? caretForViewport(view, scrollEl) : 0 },
-      effects: quietReveal(),
-    });
+    // A handed-over caret stays where the reader left it, quiet all the
+    // same, and the switch was theirs, so the editor takes the keyboard.
+    view.dispatch(
+      handed
+        ? { effects: quietReveal() }
+        : {
+            selection: { anchor: scrollEl ? caretForViewport(view, scrollEl) : 0 },
+            effects: quietReveal(),
+          },
+    );
     const active = document.activeElement;
     const inField =
       active instanceof HTMLElement &&
       (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable);
-    if (takeFocus && !inField) view.focus();
+    if ((takeFocus || handed) && !inField) view.focus();
     return () => {
       cancelAnimationFrame(paintRaf);
       cancelAnimationFrame(slashRaf);
@@ -1254,6 +1317,16 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
 
   useImperativeHandle(ref, () => ({
     syncText,
+    handoff: (scrollEl) => {
+      const view = viewRef.current;
+      if (!view) return null;
+      // What the unmount cleanup would settle, settled now so the handoff
+      // (and the save that follows it) has the text the file will keep.
+      flushTableGrids(view);
+      flushTableFormat(view);
+      tidyOpenLine(view);
+      return captureHandoff(view, scrollEl);
+    },
     format: (cmd) => {
       const view = viewRef.current;
       if (!view) return;

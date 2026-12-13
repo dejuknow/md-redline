@@ -14,8 +14,9 @@ jobs:
     # Playwright 1.58 can't install Chromium there. Unpin once Playwright is
     # on a release that supports 26.04.
     runs-on: ubuntu-24.04
-    # The Chromium e2e suite alone runs about 25 minutes on one worker.
-    timeout-minutes: 45
+    # The Chromium e2e suite alone runs 35 to 40 minutes on one worker, more
+    # on a slow runner.
+    timeout-minutes: 60
 
     steps:
       - name: Check out repository
@@ -62,7 +63,9 @@ jobs:
   # macOS editing behaviour, and Linux WebKit would pass without the fixes.
   webkit:
     runs-on: macos-latest
-    timeout-minutes: 20
+    # Main's run already took 18 to 20 minutes before the raw edit specs
+    # joined this project.
+    timeout-minutes: 30
 
     steps:
       - name: Check out repository

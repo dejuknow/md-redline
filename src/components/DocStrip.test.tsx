@@ -399,12 +399,46 @@ describe('DocStrip edit toggle', () => {
     expect(toggle().className).not.toMatch(/bg-primary/);
   });
 
-  it('is disabled with its reason in the raw view and never looks pressed there', () => {
-    renderStrip({ onLiveEditToggle: vi.fn(), liveEdit: true, viewMode: 'raw' });
-    expect((toggle() as HTMLButtonElement).disabled).toBe(true);
+  it('Edit is enabled in the raw view and reads Done while editing there', () => {
+    const onLiveEditToggle = vi.fn();
+    const { props, rerender } = renderStrip({ onLiveEditToggle, viewMode: 'raw' });
+    expect((toggle() as HTMLButtonElement).disabled).toBe(false);
     expect(toggle().textContent).toBe('Edit');
-    expect(toggle().getAttribute('title')).toBe('Switch to the rendered view to edit');
-    expect(screen.getByTestId('save-state').getAttribute('data-state')).toBe('idle');
+    expect(toggle().getAttribute('title')).toBe(`Edit document (${mod}+Shift+E)`);
+    fireEvent.click(toggle());
+    expect(onLiveEditToggle).toHaveBeenCalledTimes(1);
+    rerender(<DocStrip {...props} liveEdit editSaveState="saving" />);
+    expect(toggle().textContent).toBe('Done');
+    expect(toggle().getAttribute('aria-label')).toBe('Done editing');
+    expect(toggle().getAttribute('title')).toBe(`Done editing (${mod}+Shift+E)`);
+    expect(screen.getByTestId('save-state').getAttribute('data-state')).toBe('saving');
+  });
+
+  it('keeps an upstream reason in the raw view', () => {
+    renderStrip({ onLiveEditToggle: vi.fn(), viewMode: 'raw', liveEditDisabledReason: 'Busy' });
+    expect((toggle() as HTMLButtonElement).disabled).toBe(true);
+    expect(toggle().getAttribute('title')).toBe('Busy');
+  });
+
+  it('diff toggle is disabled with the unavailable reason', () => {
+    const onDiffToggle = vi.fn();
+    // The host passes the drawn state: the diff stays on behind raw editing,
+    // but nothing is drawn, so the item reads as off.
+    renderStrip({
+      onDiffToggle,
+      viewMode: 'raw',
+      diffEnabled: false,
+      diffUnavailableReason: "Diff isn't shown while editing in Raw view",
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'View options' }));
+    const item = within(screen.getByRole('menu')).getByTitle(
+      "Diff isn't shown while editing in Raw view",
+    ) as HTMLButtonElement;
+    expect(item.disabled).toBe(true);
+    expect(item.getAttribute('aria-checked')).toBe('false');
+    expect(item.textContent).toContain('Show diff');
+    fireEvent.click(item);
+    expect(onDiffToggle).not.toHaveBeenCalled();
   });
 
   it('keeps the save slot left of the toggle in both states, with a clock, a check or nothing', () => {

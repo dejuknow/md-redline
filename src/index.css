@@ -1783,6 +1783,55 @@ body {
   animation: raw-marker-flash 1.5s ease-out;
 }
 
+/* --- Source editor (editing in the raw view) ---
+   The host is also .raw-view-table, so font, size and line height are the
+   raw view's; these rules strip CodeMirror's own chrome so each line lays
+   out as a .raw-line does. The layout-parity e2e holds the two together. */
+.raw-source-editor .cm-editor,
+.raw-source-editor .cm-scroller {
+  background: transparent;
+  font: inherit;
+  line-height: inherit;
+  overflow: visible;
+}
+.raw-source-editor .cm-editor.cm-focused {
+  outline: none;
+}
+/* CodeMirror wraps with break-spaces and overflow-wrap: anywhere; the raw
+   view's cells wrap with pre-wrap and break-word. */
+.raw-source-editor .cm-content,
+.raw-source-editor .cm-content.cm-lineWrapping {
+  padding: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: normal;
+  caret-color: var(--theme-accent);
+}
+.raw-source-editor .cm-line {
+  padding: 0 0 0 1rem;
+  color: var(--theme-text);
+}
+.raw-source-editor .cm-gutters {
+  background: transparent;
+  border: none;
+  color: inherit;
+}
+.raw-source-editor .raw-source-gutter .cm-gutterElement {
+  padding: 0;
+}
+/* Width, padding, alignment and the rule come from .raw-line-number. */
+.raw-source-editor .raw-source-gutter .raw-line-number {
+  display: block;
+}
+.raw-source-editor .cm-cursor {
+  border-left-color: var(--theme-accent);
+  border-left-width: 2px;
+}
+.raw-source-editor .cm-selectionBackground,
+.raw-source-editor .cm-editor.cm-focused .cm-selectionBackground {
+  background: color-mix(in srgb, var(--theme-accent) 22%, transparent) !important;
+}
+
 /* A duplicated file's row in the explorer: a tint that fades. Reduced motion
    gets the same tint with no fade. */
 @keyframes explorer-row-flash {

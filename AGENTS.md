@@ -96,6 +96,11 @@ Admins are exempt, so the release script can push its version commit.
 ## High-value files
 
 - `server/index.ts`: file I/O API, preferences, native picker, SSE watch, reveal-in-file-manager
+- `src/editor/SourceEditor.tsx`: the plain CodeMirror editor for edit mode in the raw view (see "Editing in the raw view")
+- `src/editor/rawMarkers.ts`: the source editor's marker pills, fold facets and line-number gutter
+- `src/editor/handoff.ts`: `EditorHandoff` capture and restore between the two editors on a view switch
+- `src/editor/scroller.ts`: `scrollerFor`, how an editor finds the document scroller (`[data-doc-scroller]`) from its own host at mount
+- `src/components/RawSheet.tsx`: the App-owned scroller and sheet shared by RawView and SourceEditor, and `RawPlace`
 - `src/lib/fileSync.ts`: `FileSync`, the per-file sync store between a tab and its file on disk (see "Keeping a tab and its file in step")
 - `server/file-version.ts`: `revOf` (a file version's name, the sha256 of its bytes), the version clock (`seq`, `boot`) and `VersionConflict`
 - `server/file-watch.ts`: `followFile`, the watcher behind `/api/watch`. It follows the path, not the inode it attached to: every atomic save replaces the file (a new inode, which a macOS kqueue watcher cannot see past), so it reattaches when any event in a debounce window was a `rename` or when the path now names a different inode. `ensureCurrent()` runs that check on demand
@@ -3837,7 +3842,9 @@ to fold it back. Fold state is tracked per marker id in `RawView`
 (`expandedMarkerIds`) and re-applied after each re-render, since folded is
 the default baked into the generated HTML. The active-comment highlight and
 the scroll-to jump flash still target the marker span itself, so both keep
-working regardless of fold state.
+working regardless of fold state. While editing in the raw view the source
+editor draws the same pills and shares this fold state (App owns it and hands
+both views the same set); see "Editing in the raw view" under Edit mode.
 
 ### Frontmatter
 
@@ -3978,15 +3985,16 @@ flushes the pending save first.
 
 A per-tab toggle (the Edit button on the toolbar's left,
 `data-testid="live-edit-toggle"`; `Cmd+Shift+E`; palette "Edit
-document" / "Done editing") swaps the rendered view for one CodeMirror 6
+document" / "Done editing") swaps the showing view for one CodeMirror 6
 editor drawn over the raw markdown; the buffer IS the file's raw text, byte
-for byte. The control stays mounted in both views (`DocStrip.tsx`) so the
-layout never reflows on a view switch, and is disabled in the raw view,
-with the tooltip naming the reason: "Switch to the rendered view to edit".
+for byte. Edit mode edits in whichever view is showing: the rendered view
+gets the rich editor, the raw view gets the source editor (see "Editing in
+the raw view" below). The control stays mounted in both views
+(`DocStrip.tsx`) so the layout never reflows on a view switch.
 Edit mode is a property of the tab (`TabState.editMode`), so each open
 document remembers its own state across tab switches; the tab shows a
-pencil before its name while it is in edit mode (muted, with "Edit mode,
-paused in Raw view" in its tooltip, while the raw view is showing). The shortcut is a modifier chord because the editor is itself
+pencil before its name while it is in edit mode ("Edit mode" in its
+tooltip, in either view). The shortcut is a modifier chord because the editor is itself
 an input: it works from inside the text (plain `E` would type), while other
 inputs such as the search box or a comment box keep the chord.
 
@@ -4884,6 +4892,12 @@ Architecture, all under `src/editor/`:
 - `comments.ts`: hides comment markers as atomic ranges, paints anchors, the
   change filter that protects a marker from a single-character nibble,
   `anchorSync`, and `keepComments`, which keeps a marker an edit covers.
+  `commentGuards()` exports those protections without the hiding or
+  painting, for the plain source editor.
+- `SourceEditor.tsx`: the raw view's editor (RawView's layout and colouring,
+  pills, no rich layer); `rawMarkers.ts`: its pills, fold facets and
+  line-number gutter; `handoff.ts`: caret, place and undo history carried
+  between it and `LiveEditor` on a view switch. See "Editing in the raw view".
 - `richMarkdown.ts`: reveals syntax on the cursor's line only and assigns
   per-construct line classes (`cm-md-h1`, `cm-md-quote`, `cm-md-source`, ...)
   plus the spacing classes that depend on a line's neighbours
@@ -5186,6 +5200,126 @@ scroll offset and the sticky rail's position at the bottom identical. The
 scrollbar's comment ticks (`useCommentTicks`) take the editor's anchor
 measurer in edit mode, since CodeMirror paints no highlight for an anchor
 outside its rendered window.
+
+#### Editing in the raw view
+
+With the raw view showing, edit mode mounts `SourceEditor`
+(`src/editor/SourceEditor.tsx`) instead of `RawView`: a plain CodeMirror 6
+editor over the file's text (no rich-markdown layer) that is laid out and
+coloured as the raw view is. It takes RawView's colouring from the same
+`rawRegions` (a `Decoration.mark` per region, the same `.raw-*` classes),
+draws the line numbers with a `span.raw-line-number` gutter (`rawLineNumbers`
+in `rawMarkers.ts`, in place of `lineNumbers()`), wraps like RawView, and sets
+tab size 4, what RawView's cells inherit from Tailwind's preflight. Toggling
+Edit moves nothing: the row geometry matches RawView's to within 0.5px.
+`RawSheet.tsx` is the App-owned scroller and sheet both views render inside,
+so the scroll position and the sheet survive the swap; `RawPlace` (also
+there) is a scroll place: `scrollTop`, a 1-based source line, the line's
+offset from the scroller top, and `exact`.
+
+- **Pills.** `rawSourceDecorations()` (`rawMarkers.ts`) draws each review
+  marker as RawView's pill (`.raw-comment-marker` > `.raw-marker-pill` +
+  `.raw-marker-json`) with a `Decoration.replace` widget, atomic like the rich
+  editor's hidden markers. A marker that spans lines (the JSON may break
+  across lines) gets one segment per line, so `.cm-line` count equals the
+  document's lines; an empty line inside the JSON gets no segment (nothing
+  to draw there) and stays inside the marker's atomic span. Fold state is App's (`rawExpandedMarkers`,
+  `toggleRawMarker`), the same set RawView reads, so a pill folded or
+  unfolded in one view is in the same state in the other. A press on a pill
+  folds or unfolds it and does not move the caret or open the card (it does
+  not make the comment active, as in RawView). An id-less or malformed marker
+  draws its text with no pill and is protected from a nibble, but a
+  replacement that covers it can remove it, as in the rich editor.
+- **Guards.** `commentGuards()` in `comments.ts` is the protections from
+  `commentLayer()` without the hiding or painting: the change filter that
+  refuses a single-character nibble into a marker, `anchorSync`,
+  `keepComments`, and the cut and copy handling. `commentLayer()` is now
+  `commentGuards()` plus the decorations.
+- **Not drawn.** Anchor highlights: the source editor shows the marker, not
+  the text it anchors. The active comment still rings its pill, and the
+  drawer card's jump scrolls to the marker and flashes it
+  (`raw-comment-marker-flash`) once the scroll has settled.
+- **Diff.** The diff overlay is not drawn while editing in the raw view. The
+  setting is unchanged: the view menu's diff item and the DiffBar's Show/Hide
+  toggle are disabled with "Diff isn't shown while editing in Raw view"
+  (`RAW_EDIT_DIFF_REASON`; `diffUnavailableReason` on DocStrip,
+  `toggleUnavailableReason` on DiffBar), the palette's "Toggle diff overlay"
+  is left out, and the overlay returns on Done. Both get the drawn state
+  (`diffDrawn`), not the setting, so the menu item reads "Show diff",
+  unchecked, while nothing is drawn. The bar keeps its count and
+  Mark reviewed (no prev/next, no reference label), diff marks and jumps are
+  off, and switching to the raw view while editing does not auto-open the
+  diff.
+- **Keeping the place.** Edit in the raw view keeps `scrollTop` exactly
+  (`exact`), by the measuring walk the rich editor's restore uses, so nothing
+  moves. With the diff drawn the two views differ in height (removed text is
+  drawn), so Edit places the top source line at the same offset instead
+  (`exact: false`). Done puts the editor's top source line back at its
+  offset in RawView by its `data-source-line` row (`RawViewHandle.showPlace`;
+  `scrollTop` only when that row is missing), because the editor's offsets
+  rest on estimated heights for lines it never drew (past the walk's cap, or
+  after a scrollbar drag or an outline jump). With the diff drawn, Done lands
+  on RawView's first change, as opening the raw view with a diff does.
+  `rawPlaceRef` carries the place; the scroll-memory restore yields
+  (`restoreYields`) while a raw place is pending or while a handoff the
+  arriving editor takes (its text matches) is, so it cannot override either.
+- **Finding the scroller.** Both editors position themselves in their own
+  mount effect, and on a view switch or a reload the scroller mounts in the
+  same commit: React attaches the ancestor's `containerRef` only after its
+  children's layout effects, so the ref is still null there (React's
+  dev-mode StrictMode second mount sees it attached and hides this). The
+  editors therefore look the scroller up from their own host with
+  `scrollerFor` (`src/editor/scroller.ts`): `closest('[data-doc-scroller]')`,
+  the attribute on RawSheet's scroller and on the rendered view's scroller,
+  with the ref as the fallback.
+- **Switching views while editing.** `changeViewMode` in `App.tsx` (the view
+  menu, the palette's view commands, the draft session's rendered switch) runs
+  the outgoing editor's `handoff(scrollEl)` first: the rich editor settles an
+  open line, table grid and table format (their changes report through
+  `onChange`), then both capture an `EditorHandoff` (`handoff.ts`: the text,
+  the caret, the top of the caret's own row within the scroller (not its
+  line's: a wrapped line can start above the viewport), the top visible
+  position and the undo history as `state.toJSON` JSON). App then flushes the
+  save and switches. The arriving editor rebuilds its state with
+  `initialState`/`stateFromHandoff` when the text matches (CRLF counted as LF),
+  so the caret and the whole undo stack carry across; if the history JSON
+  will not load it falls back to a fresh state with the same text and caret
+  (no undo), and if the text differs it cold-mounts. It restores the place
+  with the caret's row at its old offset, whatever the arriving column wraps
+  the line to (or the top line when the caret was off screen; positions map between the rich editor's and the source editor's
+  via `rawToCleanOffset`). The rich editor takes the handed caret quiet
+  (`quietReveal`), as a fresh entry does. Focus is taken unless a text field
+  such as the search box already holds it. The rich editor's open-line undo
+  records do not survive the JSON, so undoing the Enter that opened a line
+  after a round trip undoes it as a plain change.
+- **Search and outline.** Find counts differ slightly: the source editor
+  skips marker bytes (it counts what the pill shows and what you type),
+  while RawView counts the pill's visible words and may also count text inside
+  folded marker JSON. The outline and heading jumps work in the editor
+  (`activeHeadingId` uses `activeHeadingAt`, as the rich editor does).
+  RawView is a heading source too (`getHeadings` from `extractRawHeadings`,
+  `activeHeadingId` by the same rule over its `data-heading-id` rows), which
+  App's `headingSourceRef` returns in the raw view out of edit mode, so Done
+  (even right after typing, when the save's flush changes the content)
+  always has a source to read. `useHeadingTracking` takes kind `'source'`
+  while raw editing and `'raw'` in the read-only raw view.
+- **Known limits.** RawView splits rows on LF only, while CodeMirror also
+  breaks lines at a lone CR, so a file with CR-only line endings lays out
+  differently on Edit (saves keep the endings).
+- **Tests.** `e2e/raw-edit.spec.ts` (both engines): the parity test compares
+  every source line's row by line number to RawView's within 0.5px (the line
+  numeral's box, the first character, every marker, at several scroll
+  offsets, entering and leaving, folded and unfolded), and the pixel test
+  compares screenshots at 1440x900 with only the caret's line band excused.
+  The rest cover typing and undo, marker survival, find and heading jumps,
+  the drawer flash, the diff gating, CRLF, a 3,000-line document, Done after
+  a jump past the measuring walk, the outline after Done right after typing,
+  agent writes, the shortcuts, and view switches while editing (a deep caret
+  at a tall paragraph's end stays in view both ways). Fixtures:
+  `e2e/fixtures/raw-edit.md` and its baseline; the long ones are generated
+  by the spec. The StrictMode-hidden scroller case is pinned by unit tests in
+  `SourceEditor.test.tsx` and `LiveEditor.test.tsx` that mount the scroller
+  with the editor outside StrictMode.
 
 ### Left sidebar (full height)
 
@@ -5962,7 +6096,7 @@ stable. The active tab's top lines up with the sidebar's, with or without a revi
 
 | Keys                                          | Action                                                                                                        |
 | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `Cmd+Shift+E`                                 | Toggle edit mode (Editing (beta) on, rendered view; works from inside the editor)                             |
+| `Cmd+Shift+E`                                 | Toggle edit mode (Editing (beta) on; works in the rendered and raw views and from inside the editor)            |
 | `Cmd+Shift+1`..`6` / `Cmd+Shift+0`            | Edit mode: heading level / paragraph for the selected lines                                                   |
 | `Cmd+Shift+7` / `Cmd+Shift+8` / `Cmd+Shift+9` | Edit mode: toggle numbered / bulleted / task list                                                             |
 | `Cmd+Shift+'` / `Cmd+Alt+C`                   | Edit mode: toggle quote / code block                                                                          |

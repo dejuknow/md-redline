@@ -6,6 +6,9 @@ interface Props {
   onDiffNext: () => void;
   onMarkReviewed: () => void;
   onDiffToggle: () => void;
+  /** Why the toggle can't be used now (the source editor draws no diff);
+   *  disables it with this as its title. */
+  toggleUnavailableReason?: string;
 }
 
 const navButtonClass =
@@ -28,6 +31,7 @@ export function DiffBar({
   onDiffNext,
   onMarkReviewed,
   onDiffToggle,
+  toggleUnavailableReason,
 }: Props) {
   if (!diffEnabled && diffChunkCount === 0) return null;
 
@@ -50,10 +54,11 @@ export function DiffBar({
       <button
         type="button"
         data-diff-bar-toggle
-        className="rounded-md px-2 py-0.5 font-medium text-content-secondary hover:text-content hover:bg-tint transition-colors whitespace-nowrap"
+        className="rounded-md px-2 py-0.5 font-medium text-content-secondary hover:text-content hover:bg-tint transition-colors whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-content-secondary"
         onClick={onDiffToggle}
+        disabled={Boolean(toggleUnavailableReason)}
         aria-pressed={diffEnabled}
-        title={diffEnabled ? 'Hide diff' : 'Show diff'}
+        title={toggleUnavailableReason ?? (diffEnabled ? 'Hide diff' : 'Show diff')}
       >
         {diffEnabled ? 'Hide diff' : 'Show diff'}
       </button>

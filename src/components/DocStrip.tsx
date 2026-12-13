@@ -15,6 +15,9 @@ export interface DocStripProps {
   diffPending?: boolean;
   diffChunkCount: number;
   onDiffToggle: () => void;
+  /** Why the diff toggle can't be used now (editing in the raw view, where
+   *  the source editor draws no diff); disables it with this as its title. */
+  diffUnavailableReason?: string;
   searchActive: boolean;
   onSearch: () => void;
   /** `announce` asks App to confirm with a toast, which says what was copied
@@ -52,12 +55,11 @@ export interface DocStripProps {
   focusLabel?: string;
   /** The button's title in that case ("Leave critique"). */
   focusTitle?: string;
-  /** Edit mode is on for this tab. Only pressed in the rendered view. */
+  /** Edit mode is on for this tab, in either view. */
   liveEdit?: boolean;
   /**
-   * Present when the edit toggle should render at all. It stays
-   * mounted in both views and is disabled (with a reason) in the raw view, so
-   * the strip never reflows on a view switch.
+   * Present when the edit toggle should render at all. It edits the view
+   * on screen: the rendered document, or the source in the raw view.
    */
   onLiveEditToggle?: () => void;
   /** Why the control is disabled, or undefined when it is enabled. */
@@ -246,6 +248,7 @@ export function DocStrip({
   diffPending,
   diffChunkCount,
   onDiffToggle,
+  diffUnavailableReason,
   searchActive,
   onSearch,
   onCopyDocument,
@@ -413,18 +416,18 @@ export function DocStrip({
   // segment already showing names the current view instead.
   const renderedLabel = isRaw ? 'Switch to rendered view' : 'Rendered view';
   const rawLabel = isRaw ? 'Raw markdown' : 'View raw markdown';
-  const diffLabel = !hasDiffSnapshot
-    ? 'Show diff. Available after a handoff, or once an agent saves a copy before editing.'
-    : diffEnabled
-      ? 'Hide diff'
-      : 'Show diff';
+  const diffLabel = diffUnavailableReason
+    ? diffUnavailableReason
+    : !hasDiffSnapshot
+      ? 'Show diff. Available after a handoff, or once an agent saves a copy before editing.'
+      : diffEnabled
+        ? 'Hide diff'
+        : 'Show diff';
   const searchLabel = `Find in document (${modLabel}+F)`;
   const copyLabel = copyFeedback ? 'Copied!' : 'Copy document (comment markers stripped)';
 
-  const liveEditPressed = liveEdit && !isRaw;
-  // The raw view always wins over an upstream reason (e.g. "hand off first"),
-  // so the tooltip explains the one thing the reader can act on: switch views.
-  const liveEditReason = isRaw ? 'Switch to the rendered view to edit' : liveEditDisabledReason;
+  const liveEditPressed = liveEdit;
+  const liveEditReason = liveEditDisabledReason;
   const liveEditTitle =
     liveEditReason ?? `${liveEdit ? 'Done editing' : 'Edit document'} (${modLabel}+Shift+E)`;
   // A labelled button rather than an icon: the editor draws the document
@@ -656,7 +659,7 @@ export function DocStrip({
             type="button"
             role="menuitemcheckbox"
             aria-checked={diffEnabled}
-            disabled={!hasDiffSnapshot}
+            disabled={!hasDiffSnapshot || Boolean(diffUnavailableReason)}
             className={`${menuItemClass} relative`}
             onClick={() => {
               onDiffToggle();

@@ -2,12 +2,13 @@
 import React from 'react';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, act, cleanup } from '@testing-library/react';
-import { EditorView } from '@codemirror/view';
-import { undo } from '@codemirror/commands';
+import { EditorView, runScopeHandlers } from '@codemirror/view';
+import { cursorCharRight, undo } from '@codemirror/commands';
 import { LiveEditor, type LiveEditorHandle } from './LiveEditor';
 import { searchField } from './search';
 import { blockWidgetsField } from './blockWidgets';
 import { extractHeadings } from './headings';
+import { setFocus } from './richMarkdown';
 
 vi.mock('./headings', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./headings')>();
@@ -406,5 +407,100 @@ describe('LiveEditor', () => {
       expect(view.state.doc.toString()).toBe(tableDoc);
       expect(onChange).not.toHaveBeenCalled();
     });
+  });
+
+  it('handoff settles an open line before capturing', () => {
+    const onChange = vi.fn();
+    const ref = React.createRef<LiveEditorHandle>();
+    const doc = 'One.\n\nTwo.\n';
+    const { container } = render(
+      <LiveEditor ref={ref} rawMarkdown={doc} onChange={onChange} activeCommentId={null} />,
+    );
+    const view = viewOf(container);
+    act(() => view.dispatch({ selection: { anchor: 4 } }));
+    act(() => {
+      runScopeHandlers(view, new KeyboardEvent('keydown', { key: 'Enter' }), 'editor');
+    });
+    // Enter at the paragraph's end opened an empty line to type into.
+    expect(view.state.doc.toString()).not.toBe(doc);
+    const scrollEl = document.createElement('div');
+    document.body.appendChild(scrollEl);
+    const h = ref.current!.handoff(scrollEl)!;
+    scrollEl.remove();
+    expect(h.doc).toBe(doc);
+    expect(onChange).toHaveBeenLastCalledWith(doc);
+    expect(h.caret).toBe(4);
+    // The unmount cleanup that follows a view switch finds nothing to change.
+    onChange.mockClear();
+    cleanup();
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('places a handed caret when its scroller mounts with it and the ref is not attached yet', () => {
+    // A view switch mounts a new scroller with the editor, and React attaches
+    // an ancestor's ref after its children's layout effects: the ref is still
+    // empty at the editor's mount (outside StrictMode's second mount).
+    vi.useFakeTimers({ toFake: ['requestAnimationFrame'] });
+    try {
+      const doc = 'One\n\nTwo\n\nThree\n';
+      const seen: Array<HTMLElement | null> = [];
+      function Probe({ scrollRef }: { scrollRef: React.RefObject<HTMLDivElement | null> }) {
+        React.useLayoutEffect(() => {
+          seen.push(scrollRef.current);
+        }, [scrollRef]);
+        return null;
+      }
+      function Host() {
+        const scrollRef = React.useRef<HTMLDivElement>(null);
+        return (
+          <div ref={scrollRef} data-doc-scroller>
+            <Probe scrollRef={scrollRef} />
+            <LiveEditor
+              rawMarkdown={doc}
+              onChange={() => {}}
+              activeCommentId={null}
+              onHighlightClick={() => {}}
+              scrollContainerRef={scrollRef}
+              handoff={{ doc, caret: doc.indexOf('Two'), caretTop: 40, topPos: 0, history: null }}
+            />
+          </div>
+        );
+      }
+      const { container } = render(<Host />);
+      const scroller = container.querySelector<HTMLElement>('[data-doc-scroller]')!;
+      expect(seen).toEqual([null]);
+      // The restore ran on this scroller: it holds instant scrolling while
+      // its settling frames run, and lets go after them.
+      expect(scroller.style.scrollBehavior).toBe('auto');
+      act(() => vi.advanceTimersByTime(2000));
+      expect(scroller.style.scrollBehavior).toBe('');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a handed-over caret on a span arrives quiet: no syntax shows until the reader moves', () => {
+    const doc = 'Say **bold** then more\n';
+    const caret = doc.indexOf('bold') + 2;
+    const scrollEl = document.createElement('div');
+    document.body.appendChild(scrollEl);
+    const { container } = render(
+      <LiveEditor
+        rawMarkdown={doc}
+        onChange={() => {}}
+        activeCommentId={null}
+        scrollContainerRef={{ current: scrollEl }}
+        handoff={{ doc, caret, caretTop: 0, topPos: 0, history: null }}
+      />,
+    );
+    const view = viewOf(container);
+    act(() => view.dispatch({ effects: setFocus.of(true) }));
+    expect(view.state.selection.main.head).toBe(caret);
+    expect(view.contentDOM.textContent).not.toContain('**');
+    act(() => {
+      cursorCharRight(view);
+    });
+    expect(view.contentDOM.textContent).toContain('**bold**');
+    scrollEl.remove();
   });
 });

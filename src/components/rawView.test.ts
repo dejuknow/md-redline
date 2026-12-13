@@ -3,6 +3,7 @@ import {
   buildHighlightedHtml,
   escapeHtml,
   extractRawHeadings,
+  rawRegions,
   splitHighlightedHtml,
 } from './RawView';
 
@@ -301,5 +302,55 @@ describe('splitHighlightedHtml', () => {
     const html = buildHighlightedHtml(raw);
     const lines = splitHighlightedHtml(raw, html);
     expect(lines).toHaveLength(raw.split('\n').length);
+  });
+});
+
+describe('rawRegions', () => {
+  it('returns marker regions with id and summary first', () => {
+    const marker =
+      '<!-- @comment{"id":"c1","author":"Dennis","text":"Tighten this","anchor":"x"} -->';
+    const regions = rawRegions(`${marker}\n**bold**`);
+    expect(regions.map((r) => r.className)).toEqual(['raw-comment-marker', 'raw-bold']);
+    expect(regions[0].id).toBe('c1');
+    expect(regions[0].summary).toBe('Dennis: Tighten this');
+  });
+});
+
+describe('buildHighlightedHtml output is unchanged', () => {
+  it('matches the pre-refactor snapshot for a fixture covering every rule', () => {
+    const fixture = [
+      '---',
+      'title: Sample',
+      '---',
+      '# Heading',
+      'Text with **bold**, *italic*, `code` and [a link](https://example.com).',
+      '> quoted',
+      '- item',
+      '1. numbered',
+      '***',
+      '| a | b |',
+      '<!-- plain comment -->',
+      '<!-- @comment{"id":"c1","author":"Dennis","text":"Tighten this","anchor":"x"} -->',
+      '```js',
+      'const x = "<&>";',
+      '```',
+    ].join('\n');
+    expect(buildHighlightedHtml(fixture)).toMatchInlineSnapshot(`
+      "<span class="raw-frontmatter">---
+      title: Sample
+      ---
+      </span><span class="raw-heading"># Heading</span>
+      Text with <span class="raw-bold">**bold**</span>, <span class="raw-italic">*italic*</span>, <span class="raw-inline-code">\`code\`</span> and <span class="raw-link">[a link](https://example.com)</span>.
+      <span class="raw-blockquote">&gt; quoted</span>
+      <span class="raw-list-marker">- </span>item
+      <span class="raw-list-marker">1. </span>numbered
+      <span class="raw-hr">***</span>
+      <span class="raw-table">| a | b |</span>
+      <span class="raw-html-comment">&lt;!-- plain comment --&gt;</span>
+      <span class="raw-comment-marker raw-marker-folded" data-comment-id="c1"><span class="raw-marker-pill">Dennis: Tighten this</span><span class="raw-marker-json">&lt;!-- @comment{&quot;id&quot;:&quot;c1&quot;,&quot;author&quot;:&quot;Dennis&quot;,&quot;text&quot;:&quot;Tighten this&quot;,&quot;anchor&quot;:&quot;x&quot;} --&gt;</span></span>
+      <span class="raw-code-block">\`\`\`js
+      const x = &quot;&lt;&amp;&gt;&quot;;
+      \`\`\`</span>"
+    `);
   });
 });

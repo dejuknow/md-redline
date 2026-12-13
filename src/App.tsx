@@ -98,7 +98,11 @@ import { nearestExistingFolder } from './lib/nearest-folder';
 import { NoFileOpen } from './components/NoFileOpen';
 import { DragHandles } from './components/DragHandles';
 import { RawView, type RawViewHandle } from './components/RawView';
+import { RawSheet, type RawPlace } from './components/RawSheet';
 import { LiveEditor, type LiveEditorHandle } from './editor/LiveEditor';
+import { SourceEditor } from './editor/SourceEditor';
+import { handoffFits, type EditorHandoff } from './editor/handoff';
+import type { ViewMode } from './lib/view-mode';
 import { captureRenderedAnchor, applyRenderedAnchor, type ScrollAnchor } from './lib/scroll-anchor';
 import { PROSE_CLASS } from './editor/proseClass';
 import { RenderedDiffView, type RenderedDiffViewHandle } from './components/RenderedDiffView';
@@ -262,6 +266,8 @@ const PENDING_THREAD_MS = 10_000;
 /** How long a link to a line or heading waits for its file to load. */
 const PENDING_LINK_JUMP_MS = 10_000;
 
+/** Why the diff can't be shown: the source editor draws none. */
+const RAW_EDIT_DIFF_REASON = "Diff isn't shown while editing in Raw view";
 /** Shared empty result for the "no replies arrived" case. */
 const NO_REPLY_IDS: ReadonlySet<string> = new Set<string>();
 /** A tab's save error while edit mode holds both versions of its file. */
@@ -1297,6 +1303,24 @@ export default function App() {
   // measures against it to turn a drag into a width fraction.
   const focusLayoutRef = useRef<HTMLDivElement>(null);
   const rawViewRef = useRef<RawViewHandle>(null);
+  // Raw view's unfolded comment markers. Held here so they survive switching
+  // between the raw view and the editor; reset when the file changes.
+  const [rawExpandedMarkers, setRawExpandedMarkers] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const [rawMarkersPath, setRawMarkersPath] = useState(activeFilePath);
+  if (rawMarkersPath !== activeFilePath) {
+    setRawMarkersPath(activeFilePath);
+    setRawExpandedMarkers(new Set());
+  }
+  const toggleRawMarker = useCallback((id: string) => {
+    setRawExpandedMarkers((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
   const liveEditorRef = useRef<LiveEditorHandle>(null);
   // The selection pill's formatting controls, backed by the editor's own
   // commands. Stable across renders; the pill reads the state on demand.
@@ -1414,6 +1438,9 @@ export default function App() {
   // left in.
   const editAvailable = settings.enableEditMode;
   const editMode = editAvailable && Boolean(activeTab?.editMode);
+  // Edit mode in the raw view edits the source there (SourceEditor) instead
+  // of the rendered document (LiveEditor).
+  const rawEditing = editMode && viewMode === 'raw';
   // The tab strip's pencil follows the same rule.
   const tabBarTabs = useMemo(
     () => (editAvailable ? tabs : tabs.map((t) => (t.editMode ? { ...t, editMode: false } : t))),
@@ -1660,10 +1687,35 @@ export default function App() {
   // The block at the top of the viewport, captured just before a toggle and
   // restored in the other view once it has mounted.
   const scrollAnchorRef = useRef<ScrollAnchor | null>(null);
+  // The raw view's counterpart: where the read-only raw view or the source
+  // editor was looking when Edit or Done was pressed there.
+  const rawPlaceRef = useRef<RawPlace | null>(null);
+  // Whether RawView draws the diff (its own condition for its diff rows),
+  // so a place taken there is not an exact scroll offset for the editor.
+  // Kept in a ref: the diff lines are worked out further down.
+  const diffDrawnInRawRef = useRef(false);
   // Only turning edit mode on hands the editor the keyboard. The editor also
   // mounts when the reader comes back to a tab left in edit mode, and taking
   // focus there would send their next keystroke into the file.
   const focusEditorOnMountRef = useRef(false);
+  // A view switch while editing: what the editor being left handed over
+  // (text, caret, place, undo history) for the one arriving. Cleared once
+  // it has mounted.
+  const editorHandoffRef = useRef<EditorHandoff | null>(null);
+  const changeViewMode = useCallback(
+    (mode: ViewMode) => {
+      if (editMode && mode !== viewMode) {
+        const scrollEl = containerRef.current;
+        editorHandoffRef.current = scrollEl
+          ? (liveEditorRef.current?.handoff(scrollEl) ?? null)
+          : null;
+        // After the handoff: the text it settled is saved too.
+        flushEditorSave();
+      }
+      setViewMode(mode);
+    },
+    [editMode, viewMode, flushEditorSave, setViewMode],
+  );
   const setEditMode = useCallback(
     (on: boolean) => {
       if (!activeFilePath) return;
@@ -1671,14 +1723,30 @@ export default function App() {
       if (!on) flushEditorSave();
       const scrollEl = containerRef.current;
       const prose = proseRef.current;
-      if (scrollEl && prose) {
+      if (viewMode === 'raw') {
+        // The raw view keeps its place by line: the source editor lays lines
+        // out as RawView does, so without diff rows the offset carries over.
+        rawPlaceRef.current = null;
+        if (scrollEl && on) {
+          const top = rawViewRef.current?.topPlace();
+          if (top) {
+            rawPlaceRef.current = {
+              scrollTop: scrollEl.scrollTop,
+              ...top,
+              exact: !diffDrawnInRawRef.current,
+            };
+          }
+        } else if (scrollEl) {
+          rawPlaceRef.current = liveEditorRef.current?.rawPlace?.(scrollEl) ?? null;
+        }
+      } else if (scrollEl && prose) {
         scrollAnchorRef.current = on
           ? captureRenderedAnchor(scrollEl, prose)
           : (liveEditorRef.current?.viewportAnchor(scrollEl) ?? null);
       }
       updateTab(activeFilePath, { editMode: on });
     },
-    [activeFilePath, updateTab, flushEditorSave],
+    [activeFilePath, updateTab, flushEditorSave, viewMode],
   );
   // Turning the beta off while editing closes the editor: its pending save
   // goes out first, as it does when the reader switches to Read.
@@ -1700,15 +1768,39 @@ export default function App() {
     const prose = proseRef.current;
     if (scrollEl && prose) applyRenderedAnchor(scrollEl, prose, anchor);
   }, [editMode]);
+  // Done in the raw view: RawView is static, so the source editor's place
+  // is applied here: its top line back at its offset. With the diff drawn,
+  // RawView's own first-change scroll runs on mount (as turning the diff on
+  // does), and this leaves it be.
+  useLayoutEffect(() => {
+    if (editMode) return;
+    const place = rawPlaceRef.current;
+    if (!place) return;
+    rawPlaceRef.current = null;
+    const scrollEl = containerRef.current;
+    if (viewMode !== 'raw' || !scrollEl || diffDrawnInRawRef.current) return;
+    const behavior = scrollEl.style.scrollBehavior;
+    scrollEl.style.scrollBehavior = 'auto';
+    // By line: the editor's own offsets rest on estimated heights for lines
+    // it never drew (past its measuring walk, or after a jump), while every
+    // RawView row is real. The offset alone is the fallback.
+    if (!rawViewRef.current?.showPlace(place)) scrollEl.scrollTop = place.scrollTop;
+    scrollEl.style.scrollBehavior = behavior;
+  }, [editMode, viewMode]);
   // The editor mounts once per tab (keyed on its instanceId), so a new file
   // opened straight into edit mode from another tab in edit mode is a mount
   // too: the focus it was given is spent there.
   const liveEditorKey = activeTab ? String(activeTab.instanceId) : '';
+  // A view switch while editing mounts the other editor too.
   useEffect(() => {
+    // Spent by the mount, or never used when edit mode ended in the same
+    // batch.
+    editorHandoffRef.current = null;
     if (!editMode) return;
     scrollAnchorRef.current = null;
+    rawPlaceRef.current = null;
     focusEditorOnMountRef.current = false;
-  }, [editMode, liveEditorKey]);
+  }, [editMode, liveEditorKey, viewMode]);
   // Focus never lands on nothing while editing: when a comment box, reply or
   // card closes and would leave focus on the body (Escape, Cancel, a sent
   // reply), the editor takes it back with its caret where it was.
@@ -1749,7 +1841,7 @@ export default function App() {
     };
   }, [editMode]);
   const diffShowing = Boolean(diffEnabled && currentSnapshot);
-  const canEdit = editAvailable && viewMode === 'rendered' && !isLoading && !error;
+  const canEdit = editAvailable && !isLoading && !error;
   const toggleEditMode = useCallback(() => {
     if (!canEdit) return;
     setEditMode(!editMode);
@@ -1884,6 +1976,10 @@ export default function App() {
     oldCleanToRawLine,
     newCleanToRawLine,
   } = useDiffLines(rawMarkdown, currentSnapshot);
+  diffDrawnInRawRef.current = diffEnabled && diffLines != null;
+  // The source editor draws no diff: while it is the raw view's surface the
+  // overlay is off on screen (the setting stays, and comes back on Done).
+  const diffDrawn = diffEnabled && !rawEditing;
 
   // Copy document — strips comment markers so reviewers paste clean prose,
   // not the agent metadata. Lives at App level so the panel toolbar can call
@@ -2787,17 +2883,18 @@ export default function App() {
   );
   const diffMarks = useDiffMarks(
     containerRef,
-    diffEnabled && currentSnapshot != null ? viewMode : null,
+    diffDrawn && currentSnapshot != null ? viewMode : null,
     diffLines,
     measureEditorDiff,
   );
   const handleDiffMarkJump = useCallback(
     (index: number) => {
+      if (rawEditing) return;
       if (viewMode === 'raw') rawViewRef.current?.diffGoTo(index);
       else if (editMode) liveEditorRef.current?.diffGoTo(index);
       else renderedDiffRef.current?.goTo(index);
     },
-    [viewMode, editMode],
+    [viewMode, editMode, rawEditing],
   );
 
   // Toast when an agent rewrite (or any edit) orphans comments. Debounce so
@@ -3714,13 +3811,14 @@ export default function App() {
   }, [pendingAsksBySession, showToast, handleJumpToAsk]);
 
   const handleDiffToggle = useCallback(() => {
+    if (rawEditing) return;
     if (!diffEnabled) {
       setDiffEnabled(true);
       setDiffPending(false);
     } else {
       setDiffEnabled(false);
     }
-  }, [diffEnabled, setDiffEnabled]);
+  }, [diffEnabled, setDiffEnabled, rawEditing]);
 
   const handleMarkReviewed = useCallback(() => {
     resetDiffWithUndo('Diff reset.');
@@ -3963,7 +4061,7 @@ export default function App() {
     sourceDocHash: () =>
       hashDocKey(draftDocKey(parseComments(rawMarkdownRef.current ?? '').cleanMarkdown, html)),
     showRenderedView: () => {
-      setViewMode('rendered');
+      changeViewMode('rendered');
       setDiffEnabled(false);
     },
     escapeOwnedElsewhere: escapeOwnedElsewhereRef,
@@ -4345,10 +4443,13 @@ export default function App() {
   // mounted in the same commit that flips editMode, so a value captured here
   // would still be the previous view's null handle when the extraction effect
   // runs.
+  // The read-only raw view reads its own (RawView is mounted only in the raw
+  // view out of edit mode), so Done there leaves a source mounted.
   const headingSourceRef = useMemo<RefObject<HeadingSource | null>>(
     () => ({
       get current() {
-        return editModeRef.current ? liveEditorRef.current : viewerRef.current;
+        if (editModeRef.current) return liveEditorRef.current;
+        return rawViewRef.current ?? viewerRef.current;
       },
     }),
     [],
@@ -4360,7 +4461,14 @@ export default function App() {
     spyDisabledRef,
     scrollSpyRafRef,
     resumeSpy,
-  } = useHeadingTracking(containerRef, headingSourceRef, html, editMode ? 'editor' : 'viewer');
+  } = useHeadingTracking(
+    containerRef,
+    headingSourceRef,
+    html,
+    // Each editor and each reading view is its own source, so a switch
+    // between them re-reads the headings from the one now mounted.
+    editMode ? (rawEditing ? 'source' : 'editor') : viewMode === 'raw' ? 'raw' : 'viewer',
+  );
 
   // Each document keeps its own place in the scroll container, which is shared
   // between them, as a block in the viewer's container so it comes back to the
@@ -4450,8 +4558,21 @@ export default function App() {
   // A link that lands somewhere in the arriving document takes the scroll the
   // restore would have made. One with nowhere to land leaves the restore be.
   // Back and Forward take it too.
+  // So does Edit in the raw view with the diff drawn: the diff's view keeps
+  // no place, so the raw view's comes back as an arrival, but the source
+  // editor has already put the line RawView showed at the top (the place
+  // the toggle carried, rawPlaceRef, cleared only after the editor mounts).
+  // And a view switch while editing, where the arriving editor put the
+  // caret's row back where it was (editorHandoffRef, cleared the same way),
+  // but only a handoff it took: one for other text (the file changed in
+  // between) gives a cold mount, and the restore is owed then.
   const restoreYields = useCallback(
-    () => searchHoldsScroll() || resolveLinkJump() !== null || navRestoreYields(),
+    () =>
+      searchHoldsScroll() ||
+      resolveLinkJump() !== null ||
+      navRestoreYields() ||
+      rawPlaceRef.current !== null ||
+      handoffFits(editorHandoffRef.current, rawMarkdownRef.current ?? ''),
     [searchHoldsScroll, resolveLinkJump, navRestoreYields],
   );
   // Defined below, once scrollRenderedToBlock is.
@@ -4539,6 +4660,11 @@ export default function App() {
       spyDisabledRef.current = true;
       setActiveHeadingId(id);
 
+      if (rawEditing) {
+        liveEditorRef.current?.scrollToHeading(id);
+        return;
+      }
+
       if (viewMode === 'raw') {
         rawViewRef.current?.scrollToHeading(id);
         return;
@@ -4556,6 +4682,7 @@ export default function App() {
       setActiveHeadingId,
       viewMode,
       editMode,
+      rawEditing,
       scrollRenderedToBlock,
       scrollSpyRafRef,
       spyDisabledRef,
@@ -6560,12 +6687,12 @@ export default function App() {
         }
       }
 
-      // Cmd+Shift+E : Toggle edit mode (rendered view, diff off). A modifier
-      // chord, not a plain letter, because the editor is an input: it has to
-      // work from inside the text, where E would just type. Other inputs
-      // (search, a comment box) keep the chord to themselves. When edit mode
-      // isn't available (diff showing, loading, error), fall through instead
-      // of swallowing the key.
+      // Cmd+Shift+E : Toggle edit mode (in either view). A modifier chord,
+      // not a plain letter, because the editor is an input: it has to work
+      // from inside the text, where E would just type. Other inputs (search,
+      // a comment box) keep the chord to themselves. When edit mode isn't
+      // available (loading, error), fall through instead of swallowing the
+      // key.
       if (
         mod &&
         e.shiftKey &&
@@ -6965,7 +7092,7 @@ export default function App() {
         id: 'view-rendered',
         label: 'Switch to rendered view',
         section: 'View',
-        onExecute: () => setViewMode('rendered'),
+        onExecute: () => changeViewMode('rendered'),
       },
       {
         id: 'doc-width-narrow',
@@ -7024,7 +7151,7 @@ export default function App() {
         id: 'view-raw',
         label: 'Switch to raw markdown',
         section: 'View',
-        onExecute: () => setViewMode('raw'),
+        onExecute: () => changeViewMode('raw'),
       },
       {
         id: 'toggle-explorer',
@@ -7041,7 +7168,8 @@ export default function App() {
         onExecute: toggleOutlinePane,
       },
     ];
-    if (currentSnapshot != null) {
+    // The source editor draws no diff, so the toggle would do nothing there.
+    if (currentSnapshot != null && !rawEditing) {
       cmds.push({
         id: 'toggle-diff-overlay',
         label: diffEnabled ? 'Hide diff' : 'Show diff',
@@ -7077,7 +7205,7 @@ export default function App() {
     });
     return cmds;
   }, [
-    setViewMode,
+    changeViewMode,
     updateDocWidth,
     updateProseSize,
     updateKeepLineBreaks,
@@ -7085,6 +7213,7 @@ export default function App() {
     toggleOutlinePane,
     currentSnapshot,
     diffEnabled,
+    rawEditing,
     handleDiffToggle,
     handleOpenMermaidFullscreen,
     toggleFocusMode,
@@ -7945,7 +8074,6 @@ export default function App() {
                       commentCounts={tabCommentCounts}
                       resolvedCommentCounts={resolvedCommentCounts}
                       reviewFilePaths={reviewFilePaths}
-                      editPaused={viewMode === 'raw'}
                       onSwitchTab={switchTab}
                       onCloseTab={closeTab}
                       onOpenFile={openFilePicker}
@@ -7966,8 +8094,9 @@ export default function App() {
                   editSaveState={saveFailures.length > 0 ? 'failed' : saveIndicator}
                   onShowSaveFailure={() => setDismissedSaveFailures(new Set())}
                   onViewModeChange={(mode) => {
-                    setViewMode(mode);
-                    if (mode === 'raw') {
+                    changeViewMode(mode);
+                    // Not while editing: the source editor draws no diff.
+                    if (mode === 'raw' && !editMode) {
                       if (diffChunkCount > 0) {
                         setDiffEnabled(true);
                         setDiffPending(false);
@@ -7975,10 +8104,14 @@ export default function App() {
                     }
                   }}
                   hasDiffSnapshot={currentSnapshot != null}
-                  diffEnabled={diffEnabled}
-                  diffPending={diffPending}
+                  // What is drawn: raw editing keeps the diff on but draws
+                  // none, so the item reads as off there. The pending dot
+                  // still follows the setting, as it did.
+                  diffEnabled={diffDrawn}
+                  diffPending={diffPending && !diffEnabled}
                   diffChunkCount={diffChunkCount}
                   onDiffToggle={handleDiffToggle}
+                  diffUnavailableReason={rawEditing ? RAW_EDIT_DIFF_REASON : undefined}
                   searchActive={showSearch}
                   onSearch={() => {
                     if (showSearch) {
@@ -8072,25 +8205,28 @@ export default function App() {
                       onDiscard={discardSetAsideCardDraft}
                     />
                     <DiffBar
-                      diffEnabled={diffEnabled}
+                      diffEnabled={diffDrawn}
                       referenceLabel={
-                        diffEnabled && currentReference && diffChunkCount > 0
+                        diffDrawn && currentReference && diffChunkCount > 0
                           ? formatReferenceLabel(currentReference)
                           : undefined
                       }
                       diffChunkCount={diffChunkCount}
                       onDiffPrev={() => {
+                        if (rawEditing) return;
                         if (viewMode === 'raw') rawViewRef.current?.diffPrev();
                         else if (editMode) liveEditorRef.current?.diffPrev();
                         else renderedDiffRef.current?.prev();
                       }}
                       onDiffNext={() => {
+                        if (rawEditing) return;
                         if (viewMode === 'raw') rawViewRef.current?.diffNext();
                         else if (editMode) liveEditorRef.current?.diffNext();
                         else renderedDiffRef.current?.next();
                       }}
                       onMarkReviewed={handleMarkReviewed}
                       onDiffToggle={handleDiffToggle}
+                      toggleUnavailableReason={rawEditing ? RAW_EDIT_DIFF_REASON : undefined}
                     />
                     <div className="flex-1 min-h-0 flex flex-col">
                       {/* A refused folder covers the document rather than leaving a
@@ -8236,21 +8372,55 @@ export default function App() {
                             />
                           )}
                           {viewMode === 'raw' ? (
-                            <RawView
-                              ref={rawViewRef}
-                              scrollContainerRef={containerRef}
-                              rawMarkdown={rawMarkdown}
-                              searchQuery={showSearch ? searchQuery : undefined}
-                              searchActiveIndex={activeSearchIndex}
-                              onSearchCount={handleSearchCount}
-                              activeCommentId={activeCommentId}
-                              diffSnapshot={currentSnapshot}
-                              diffEnabled={diffEnabled}
-                              diffLines={diffLines}
-                              oldCleanToRawLine={oldCleanToRawLine}
-                              newCleanToRawLine={newCleanToRawLine}
-                              overlay={<DiffStrip marks={diffMarks} onJump={handleDiffMarkJump} />}
-                            />
+                            <RawSheet
+                              scrollRef={containerRef}
+                              overlay={
+                                rawEditing ? null : (
+                                  <DiffStrip marks={diffMarks} onJump={handleDiffMarkJump} />
+                                )
+                              }
+                            >
+                              {rawEditing ? (
+                                // Keyed on the tab's instanceId, as LiveEditor is: each
+                                // document gets its own undo history and caret.
+                                <SourceEditor
+                                  key={liveEditorKey}
+                                  ref={liveEditorRef}
+                                  rawMarkdown={rawMarkdown}
+                                  onChange={handleEditorChange}
+                                  activeCommentId={activeCommentId}
+                                  scrollContainerRef={containerRef}
+                                  initialPlace={rawPlaceRef.current}
+                                  takeFocus={focusEditorOnMountRef.current}
+                                  handoff={editorHandoffRef.current}
+                                  readOnly={
+                                    trashHeldPath !== null && trashHeldPath === activeFilePath
+                                  }
+                                  expandedMarkerIds={rawExpandedMarkers}
+                                  onToggleMarker={toggleRawMarker}
+                                  searchQuery={showSearch ? searchQuery : undefined}
+                                  searchActiveIndex={activeSearchIndex}
+                                  onSearchCount={handleSearchCount}
+                                />
+                              ) : (
+                                <RawView
+                                  ref={rawViewRef}
+                                  scrollContainerRef={containerRef}
+                                  rawMarkdown={rawMarkdown}
+                                  searchQuery={showSearch ? searchQuery : undefined}
+                                  searchActiveIndex={activeSearchIndex}
+                                  onSearchCount={handleSearchCount}
+                                  activeCommentId={activeCommentId}
+                                  diffSnapshot={currentSnapshot}
+                                  diffEnabled={diffEnabled}
+                                  diffLines={diffLines}
+                                  oldCleanToRawLine={oldCleanToRawLine}
+                                  newCleanToRawLine={newCleanToRawLine}
+                                  expandedMarkerIds={rawExpandedMarkers}
+                                  onToggleMarker={toggleRawMarker}
+                                />
+                              )}
+                            </RawSheet>
                           ) : (
                             <div className="relative flex-1 min-h-0">
                               {railCapable && (
@@ -8280,6 +8450,7 @@ export default function App() {
                                   mode) re-centered the page a few pixels left. */}
                               <div
                                 ref={containerRef}
+                                data-doc-scroller
                                 className="h-full overflow-y-auto [scrollbar-gutter:stable] pt-3 relative"
                               >
                                 <div
@@ -8353,6 +8524,7 @@ export default function App() {
                                           scrollContainerRef={containerRef}
                                           initialAnchor={scrollAnchorRef.current}
                                           takeFocus={focusEditorOnMountRef.current}
+                                          handoff={editorHandoffRef.current}
                                           rawMarkdown={rawMarkdown}
                                           filePath={activeFilePath ?? undefined}
                                           onChange={handleEditorChange}

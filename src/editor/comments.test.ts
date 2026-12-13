@@ -3,7 +3,14 @@ import { describe, it, expect } from 'vitest';
 import { EditorState } from '@codemirror/state';
 import { history, undo } from '@codemirror/commands';
 import { EditorView } from '@codemirror/view';
-import { commentLayer, markerRanges, commentAnchorRanges, anchorRange } from './comments';
+import {
+  commentGuards,
+  commentLayer,
+  markersIn,
+  markerRanges,
+  commentAnchorRanges,
+  anchorRange,
+} from './comments';
 import { externalSync } from './sync';
 import { findAnchorSpans, getCommentMarkerRanges } from '../lib/comment-parser';
 
@@ -498,5 +505,28 @@ describe('findAnchorSpans', () => {
   it('does not stretch to a far copy of a later line', () => {
     const doc = '- Step one\n- Changed\n\nUnrelated words.\n\nStep two again';
     expect(findAnchorSpans(doc, 'Step one\nStep two')).toEqual([]);
+  });
+});
+
+describe('commentGuards', () => {
+  const M = '<!-- @comment{"id":"c1","anchor":"a","text":"t"} -->';
+  const D = `a${M}b`;
+  const guards = () => EditorState.create({ doc: D, extensions: [commentGuards()] });
+
+  it('refuses a nibble at a marker edge', () => {
+    const m = markersIn(guards(), 0, D.length)![0];
+    const s = guards().update({ changes: { from: m.to - 1, to: m.to } }).state;
+    expect(s.doc.toString()).toBe(D);
+  });
+  it('keeps a covered marker', () => {
+    const s = guards().update({ changes: { from: 0, to: D.length, insert: 'x' } }).state;
+    expect(s.doc.toString()).toContain('@comment');
+  });
+  it('provides no decorations', () => {
+    const s = guards();
+    expect(s.facet(EditorView.decorations)).toHaveLength(0);
+    expect(markersIn(s, 0, D.length)).toHaveLength(1);
+    const rich = EditorState.create({ doc: D, extensions: [commentLayer()] });
+    expect(rich.facet(EditorView.decorations).length).toBeGreaterThan(0);
   });
 });

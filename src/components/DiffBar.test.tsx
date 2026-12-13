@@ -58,4 +58,20 @@ describe('DiffBar', () => {
     expect(onDiffPrev).toHaveBeenCalledTimes(1);
     expect(onDiffNext).toHaveBeenCalledTimes(1);
   });
+
+  it('disables its toggle with the unavailable reason as the title', () => {
+    const onDiffToggle = vi.fn();
+    renderBar({
+      diffChunkCount: 2,
+      onDiffToggle,
+      toggleUnavailableReason: "Diff isn't shown while editing in Raw view",
+    });
+    const toggle = screen.getByTitle(
+      "Diff isn't shown while editing in Raw view",
+    ) as HTMLButtonElement;
+    expect(toggle.disabled).toBe(true);
+    fireEvent.click(toggle);
+    expect(onDiffToggle).not.toHaveBeenCalled();
+    expect(screen.getByTitle('Mark reviewed')).toBeTruthy();
+  });
 });
