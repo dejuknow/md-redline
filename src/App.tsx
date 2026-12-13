@@ -704,6 +704,11 @@ export default function App() {
   // refused by the same folder, and only one of them can own the picker call.
   const [grantNonce, setGrantNonce] = useState(0);
   const [grantedDir, setGrantedDir] = useState<string | null>(null);
+  // Bumped on every successful folder pick, from the Allow card or from Open
+  // folder. Either can unblock a refused tab, and the file watcher must
+  // subscribe to it again. Kept apart from grantNonce, which only drives the
+  // Allow card's own feedback.
+  const [folderPickNonce, setFolderPickNonce] = useState(0);
   // True once a grant has completed while the permission card is still up,
   // which means the picked folder did not cover the file.
   const [sawGrant, setSawGrant] = useState(false);
@@ -738,6 +743,7 @@ export default function App() {
         await retryAllAccessDenied();
         setGrantedDir(pick.path);
         setGrantNonce((n) => n + 1);
+        setFolderPickNonce((n) => n + 1);
         setSawGrant(true);
         return true;
       } catch {
@@ -1125,8 +1131,13 @@ export default function App() {
     try {
       // The folder on screen (in-panel navigation, a typed path), else the one
       // the app last placed, else the active file's.
+      const left = explorerMemoryRef.current;
+      const leftIsCurrent =
+        left !== null &&
+        left.placement === explorerPlace.n &&
+        left.revealNonce === explorerRevealNonce;
       const start =
-        explorerMemoryRef.current?.dir ||
+        (leftIsCurrent ? left.dir : '') ||
         explorerDir ||
         (activeFilePath ? getParentDir(activeFilePath) : '');
       const pick = await requestFolderPick('open', start);
@@ -1137,12 +1148,21 @@ export default function App() {
       }
       // A newly trusted folder may unblock tabs that were refused.
       await retryAllAccessDenied();
+      setFolderPickNonce((n) => n + 1);
       revealDirInExplorer(pick.path);
     } finally {
       trustFolderInFlightRef.current = false;
       setTrustFolderPending(false);
     }
-  }, [explorerDir, activeFilePath, retryAllAccessDenied, revealDirInExplorer, showToast]);
+  }, [
+    explorerDir,
+    explorerPlace.n,
+    explorerRevealNonce,
+    activeFilePath,
+    retryAllAccessDenied,
+    revealDirInExplorer,
+    showToast,
+  ]);
   // Clear from the empty page, the opener or the palette. Its Undo lives only
   // on the toast: the shared undo slot is per file, and taking it here would
   // drop a pending comment delete's undo. The opener closes first, since
@@ -5326,7 +5346,7 @@ export default function App() {
     keepWhileHidden: agentNotificationsOn,
     // The server leaves a file it refused out of the stream, and a grant
     // reloads that file under the same path, which leaves the set unchanged.
-    resubscribe: grantNonce,
+    resubscribe: folderPickNonce,
   });
 
   /**

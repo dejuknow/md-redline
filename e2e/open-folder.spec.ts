@@ -58,6 +58,22 @@ async function mockPick(page: Page, body: unknown, status = 200) {
   return urls;
 }
 
+/** Refuses GRANTED with a 403 until `isGranted()` says it was trusted. */
+async function refuseUntilGranted(page: Page, isGranted: () => boolean) {
+  await page.route('**/api/browse**', async (route) => {
+    const dir = new URL(route.request().url()).searchParams.get('dir');
+    if (dir === GRANTED && !isGranted()) {
+      await route.fulfill({
+        status: 403,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'Access denied: path outside allowed directories' }),
+      });
+    } else {
+      await route.fallback();
+    }
+  });
+}
+
 async function openOpener(page: Page) {
   await page.keyboard.press(withMod('o'));
   await expect(page.getByPlaceholder('File path or name...')).toBeVisible({ timeout: 3_000 });
@@ -92,6 +108,40 @@ test.describe('Open folder', () => {
     await page.keyboard.press('Enter');
     await expect.poll(() => urls.length).toBe(1);
     expect(new URL(urls[0]).searchParams.get('defaultPath')).toBe(ROOT);
+  });
+
+  test('the picker starts at the folder the app placed, not the one listed before it', async ({
+    page,
+  }) => {
+    const urls = await mockPick(page, { cancelled: true });
+    await refuseUntilGranted(page, () => false);
+    await openFixture(page);
+    // The explorer remembers the fixtures folder (listed), then the app moves
+    // it to a refused folder: that one is where the panel is now.
+    await typeInOpener(page, GRANTED);
+    await expect(panel(page).getByTestId('access-request-panel')).toBeVisible({ timeout: 10_000 });
+    await page.keyboard.press(withMod('k'));
+    await page.getByPlaceholder('Type a command...').fill('Open folder');
+    await page.keyboard.press('Enter');
+    await expect.poll(() => urls.length).toBe(1);
+    expect(new URL(urls[0]).searchParams.get('defaultPath')).toBe(GRANTED);
+  });
+
+  test('a successful pick resubscribes the file watcher', async ({ page }) => {
+    await mockPick(page, { path: ALPHA });
+    let watchRequests = 0;
+    page.on('request', (req) => {
+      if (new URL(req.url()).pathname === '/api/watch') watchRequests++;
+    });
+    await openFixture(page);
+    await expect.poll(() => watchRequests).toBeGreaterThan(0);
+    await page.waitForTimeout(500);
+    const before = watchRequests;
+    await page.keyboard.press(withMod('k'));
+    await page.getByPlaceholder('Type a command...').fill('Open folder');
+    await page.keyboard.press('Enter');
+    await expect(panel(page).getByText('alpha-one.md')).toBeVisible({ timeout: 10_000 });
+    await expect.poll(() => watchRequests).toBeGreaterThan(before);
   });
 
   test('the Cmd+O row does the same', async ({ page }) => {
@@ -199,6 +249,36 @@ test.describe('Typed paths in the file opener', () => {
     await expect(panel(page).getByText('test-doc.md')).toHaveCount(0);
     await card.getByTestId('access-request-panel-allow').click();
     await expect(panel(page).getByText('granted-one.md')).toBeVisible({ timeout: 10_000 });
+  });
+
+  test('an Allow that finishes after the panel moved on does not pull it back', async ({
+    page,
+  }) => {
+    let granted = false;
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    await refuseUntilGranted(page, () => granted);
+    await page.route('**/api/pick-folder**', async (route) => {
+      await gate;
+      granted = true;
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ path: GRANTED }),
+      });
+    });
+    await openFixture(page);
+    await typeInOpener(page, GRANTED);
+    const card = panel(page).getByTestId('access-request-panel');
+    await expect(card).toBeVisible({ timeout: 10_000 });
+    await card.getByTestId('access-request-panel-allow').click();
+    // While the dialog is open, a typed folder lands in the panel.
+    await typeInOpener(page, ALPHA);
+    await expect(panel(page).getByText('alpha-one.md')).toBeVisible({ timeout: 10_000 });
+    release();
+    await page.waitForTimeout(800);
+    await expect(panel(page).getByText('alpha-one.md')).toBeVisible();
+    await expect(panel(page).getByText('granted-one.md')).toHaveCount(0);
   });
 
   test('a typed missing folder shows the folder error, not the old listing', async ({ page }) => {

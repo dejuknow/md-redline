@@ -268,14 +268,21 @@ function createExecFileStub(
     failWith?: Record<string, { code?: number | string; message?: string; stderr?: string }>;
   } = {},
 ) {
-  const calls: Array<{ file: string; args: string[]; options?: { timeout?: number } }> = [];
+  const calls: Array<{
+    file: string;
+    args: string[];
+    options?: { timeout?: number; env?: Record<string, string | undefined> };
+  }> = [];
   const execFileImpl = ((file: string, args: readonly string[], ...rest: unknown[]) => {
     const callback = rest[rest.length - 1] as (
       error: Error | null,
       stdout: string,
       stderr: string,
     ) => void;
-    const options = rest.length > 1 ? (rest[0] as { timeout?: number }) : undefined;
+    const options =
+      rest.length > 1
+        ? (rest[0] as { timeout?: number; env?: Record<string, string | undefined> })
+        : undefined;
     calls.push(
       options === undefined ? { file, args: [...args] } : { file, args: [...args], options },
     );
@@ -2215,6 +2222,24 @@ describe('/api/pick-file', () => {
     expect(calls[0].args.join(' ')).toContain('OpenFileDialog');
   });
 
+  it('keeps a tricky default path out of the PowerShell script and in its env', async () => {
+    const { calls, execFileImpl } = createExecFileStub('C:\\docs\\spec.md\r\n');
+    const windowsApp = createApp({
+      cwd: cwdRoot,
+      homeDir: fakeHome,
+      platformName: 'win32',
+      execFileImpl,
+    });
+    const tricky = "C:\\it\u2019s \u2018a\u201A\u201B 'x'\\spec.md";
+    await requestJson(windowsApp, `/api/pick-file?defaultPath=${encodeURIComponent(tricky)}`, PICK);
+    expect(calls).toHaveLength(1);
+    const script = calls[0].args.join(' ');
+    expect(script).not.toContain("spec.md'");
+    expect(script).not.toContain('\u2019');
+    expect(script).not.toContain('C:\\it');
+    expect(calls[0].options?.env?.MDR_PICK_DEFAULT_PATH).toBe(tricky);
+  });
+
   it('treats an empty Windows pick (PowerShell prints nothing on Cancel) as a cancel', async () => {
     const { execFileImpl } = createExecFileStub('');
     const windowsApp = createApp({
@@ -2483,6 +2508,39 @@ describe('/api/pick-folder', () => {
       expect(joined).not.toContain(unwanted);
       await rm(home, { recursive: true, force: true });
       await rm(picked, { recursive: true, force: true });
+    });
+
+    it('keeps a tricky default folder out of the PowerShell script and in its env', async () => {
+      const base = await tmpDir();
+      const tricky = join(base, "it\u2019s \u2018a\u201A\u201B 'x' folder");
+      await mkdir(tricky);
+      const { home, pickApp, calls } = await setup('win32', tricky + '\r\n');
+      const { response } = await requestJson(
+        pickApp,
+        `/api/pick-folder?defaultPath=${encodeURIComponent(tricky)}`,
+        PICK,
+      );
+      expect(response.status).toBe(200);
+      expect(calls).toHaveLength(1);
+      const script = calls[0].args.join(' ');
+      expect(script).not.toContain(tricky);
+      expect(script).not.toContain('\u2019');
+      expect(script).not.toContain(base);
+      expect(calls[0].options?.env?.MDR_PICK_DEFAULT_PATH).toBe(tricky);
+      await rm(home, { recursive: true, force: true });
+      await rm(base, { recursive: true, force: true });
+    });
+
+    it('keeps meaningful leading and trailing spaces in a picked folder name', async () => {
+      const base = await tmpDir();
+      await mkdir(join(base, 'Notes'));
+      await mkdir(join(base, 'Notes '));
+      const { home, pickApp } = await setup('linux', join(base, 'Notes ') + '\n');
+      const { response, body } = await requestJson(pickApp, '/api/pick-folder', PICK);
+      expect(response.status).toBe(200);
+      expect(body.path).toBe(join(base, 'Notes '));
+      await rm(home, { recursive: true, force: true });
+      await rm(base, { recursive: true, force: true });
     });
 
     it.each([

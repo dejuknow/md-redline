@@ -168,6 +168,55 @@ describe('FileOpener Enter', () => {
     expect(onOpenFolderPath).not.toHaveBeenCalled();
   });
 
+  describe('a pending typed-path classification', () => {
+    function pending() {
+      let resolve!: (v: 'folder' | 'file') => void;
+      classify.mockReturnValue(new Promise((r) => (resolve = r)));
+      return (v: 'folder' | 'file') => resolve(v);
+    }
+
+    it('is dropped when the query changes', async () => {
+      const settle = pending();
+      const { onOpenFile, onOpenFolderPath, onClose, type, press } = setup();
+      type('/docs/alpha');
+      press('Enter');
+      type('/docs/alpha-p');
+      expect(classify.mock.calls[0][1]?.aborted).toBe(true);
+      settle('folder');
+      await new Promise((r) => setTimeout(r, 20));
+      expect(onOpenFile).not.toHaveBeenCalled();
+      expect(onOpenFolderPath).not.toHaveBeenCalled();
+      expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it('is dropped when the system picker row takes over', async () => {
+      const settle = pending();
+      const { onOpenFile, onOpenFolderPath, type, press, utils, pickerCalls } = setup();
+      type('/docs/alpha');
+      press('Enter');
+      fireEvent.click(utils.getByText('System file picker...'));
+      settle('folder');
+      await waitFor(() => expect(pickerCalls()).toBe(1));
+      await new Promise((r) => setTimeout(r, 20));
+      expect(onOpenFile).not.toHaveBeenCalledWith('/docs/alpha');
+      expect(onOpenFolderPath).not.toHaveBeenCalled();
+    });
+
+    it('is dropped when a recent file is clicked', async () => {
+      const settle = pending();
+      const { onOpenFile, onOpenFolderPath, type, press, utils } = setup();
+      type('/docs/alpha');
+      press('Enter');
+      fireEvent.click(utils.getByText('alpha-plan.md'));
+      expect(onOpenFile).toHaveBeenCalledTimes(1);
+      expect(onOpenFile).toHaveBeenCalledWith('/docs/alpha-plan.md');
+      settle('file');
+      await new Promise((r) => setTimeout(r, 20));
+      expect(onOpenFile).toHaveBeenCalledTimes(1);
+      expect(onOpenFolderPath).not.toHaveBeenCalled();
+    });
+  });
+
   it('lets arrow keys move off the best match, and typing again re-selects it', () => {
     const { onOpenFile, type, press, selectedText } = setup();
     type('alpha');

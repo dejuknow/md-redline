@@ -102,6 +102,12 @@ export function FileOpener({
     if (!open) classifyRef.current?.abort();
   }, [open]);
   useEffect(() => () => classifyRef.current?.abort(), []);
+  // A typed path is still being classified when the user edits the query or
+  // takes another action: the late answer must not open the old path.
+  const cancelClassify = useCallback(() => {
+    classifyRef.current?.abort();
+    classifyRef.current = null;
+  }, []);
 
   useEffect(() => {
     if (selectedIndex >= itemCount) {
@@ -117,20 +123,22 @@ export function FileOpener({
 
   const handleOpen = useCallback(
     (path: string) => {
+      cancelClassify();
       onOpenFile(path);
       onClose();
     },
-    [onOpenFile, onClose],
+    [cancelClassify, onOpenFile, onClose],
   );
 
   const handleOpenFolder = useCallback(() => {
+    cancelClassify();
     onOpenFolder();
     onClose();
-  }, [onOpenFolder, onClose]);
+  }, [cancelClassify, onOpenFolder, onClose]);
 
   const handleTypedPath = useCallback(
     async (path: string) => {
-      classifyRef.current?.abort();
+      cancelClassify();
       const controller = new AbortController();
       classifyRef.current = controller;
       let kind: 'folder' | 'file';
@@ -141,7 +149,7 @@ export function FileOpener({
         // classifier does for a refused folder.
         kind = isMarkdownPath(path) ? 'file' : 'folder';
       }
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || classifyRef.current !== controller) return;
       if (kind === 'folder') {
         onOpenFolderPath(path);
         onClose();
@@ -149,10 +157,11 @@ export function FileOpener({
         handleOpen(path);
       }
     },
-    [handleOpen, onOpenFolderPath, onClose],
+    [cancelClassify, handleOpen, onOpenFolderPath, onClose],
   );
 
   const handleSystemPicker = useCallback(async () => {
+    cancelClassify();
     const fallback = 'Failed to open system file picker';
     // Close first: this overlay sits above the toast layer and would cover the error.
     const fail = (message: string) => {
@@ -177,7 +186,7 @@ export function FileOpener({
     } catch {
       fail(fallback);
     }
-  }, [handleOpen, onClose, onError]);
+  }, [cancelClassify, handleOpen, onClose, onError]);
 
   const handleSelect = useCallback(
     (index: number) => {
@@ -249,6 +258,7 @@ export function FileOpener({
             onChange={(e) => {
               // Every edit re-selects the best match, even after the arrow
               // keys or the mouse moved selection somewhere else.
+              cancelClassify();
               setQuery(e.target.value);
               setSelectedIndex(initialIndexFor(recentFiles, e.target.value));
             }}

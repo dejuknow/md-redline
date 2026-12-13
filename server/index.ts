@@ -246,6 +246,12 @@ const sseEncoder = new TextEncoder();
 const MAX_ALLOWED_ROOTS = 50;
 const ALLOW_FOLDER_TITLE = 'Allow md-redline to access this folder';
 const OPEN_FOLDER_TITLE = 'Choose a folder to show in md-redline';
+
+// A picker prints the path plus one record terminator. Strip only that, never
+// the spaces that can be part of a real folder or file name.
+function stripPickerTerminator(stdout: string): string {
+  return stdout.replace(/\r?\n$/, '');
+}
 // Hard cap on file sizes the server is willing to load fully into memory.
 // Markdown files in real review workflows are far below this; the cap
 // exists to keep a runaway file (gigabyte log accidentally renamed to .md,
@@ -1542,7 +1548,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
             ],
             (err, stdout) => {
               if (err) return reject(err);
-              promiseResolve(stdout.trim());
+              promiseResolve(stripPickerTerminator(stdout));
             },
           );
         } else if (platformName === 'linux') {
@@ -1555,14 +1561,12 @@ export function createAppFull(options: CreateAppOptions = {}) {
           if (defaultPath) args.push(`--filename=${defaultPath}`);
           execFileImpl('zenity', args, (err, stdout) => {
             if (err) return reject(err);
-            promiseResolve(stdout.trim());
+            promiseResolve(stripPickerTerminator(stdout));
           });
         } else if (platformName === 'win32') {
-          // PowerShell single-quoted strings escape ' by doubling.
-          const escaped = defaultPath ? defaultPath.replace(/'/g, "''") : '';
-          const initialClause = escaped
-            ? `$dialog.FileName = '${escaped}'; $dialog.InitialDirectory = (Split-Path -Parent '${escaped}'); `
-            : '';
+          // The script is a fixed string: the default path travels in the
+          // child's environment so no quote character can break out of it.
+          const initialClause = `$p = $env:MDR_PICK_DEFAULT_PATH; if ($p) { $dialog.FileName = $p; $dialog.InitialDirectory = (Split-Path -Parent $p) }; `;
           execFileImpl(
             'powershell',
             [
@@ -1571,9 +1575,10 @@ export function createAppFull(options: CreateAppOptions = {}) {
               '-Command',
               `Add-Type -AssemblyName System.Windows.Forms; $dialog = New-Object System.Windows.Forms.OpenFileDialog; $dialog.Filter = "Markdown files (*.md;*.markdown)|*.md;*.markdown|All files (*.*)|*.*"; ${initialClause}if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $dialog.FileName }`,
             ],
+            { env: { ...process.env, MDR_PICK_DEFAULT_PATH: defaultPath } },
             (err, stdout) => {
               if (err) return reject(err);
-              promiseResolve(stdout.trim());
+              promiseResolve(stripPickerTerminator(stdout));
             },
           );
         } else {
@@ -1653,7 +1658,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
             ],
             (err, stdout, stderr) => {
               if (err) return reject(Object.assign(err, { pickerStderr: String(stderr ?? '') }));
-              promiseResolve(stdout.trim());
+              promiseResolve(stripPickerTerminator(stdout));
             },
           );
         } else if (platformName === 'linux') {
@@ -1662,12 +1667,11 @@ export function createAppFull(options: CreateAppOptions = {}) {
           if (defaultPath) args.push(`--filename=${defaultPath}/`);
           execFileImpl('zenity', args, (err, stdout) => {
             if (err) return reject(err);
-            promiseResolve(stdout.trim());
+            promiseResolve(stripPickerTerminator(stdout));
           });
         } else if (platformName === 'win32') {
-          // PowerShell single-quoted strings escape ' by doubling.
-          const escaped = defaultPath ? defaultPath.replace(/'/g, "''") : '';
-          const initialClause = escaped ? `$dialog.SelectedPath = '${escaped}'; ` : '';
+          // Fixed script; the default folder travels in the environment.
+          const initialClause = `$p = $env:MDR_PICK_DEFAULT_PATH; if ($p) { $dialog.SelectedPath = $p }; `;
           execFileImpl(
             'powershell',
             [
@@ -1676,9 +1680,10 @@ export function createAppFull(options: CreateAppOptions = {}) {
               '-Command',
               `Add-Type -AssemblyName System.Windows.Forms; $dialog = New-Object System.Windows.Forms.FolderBrowserDialog; $dialog.Description = "${title}"; ${initialClause}if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $dialog.SelectedPath }`,
             ],
+            { env: { ...process.env, MDR_PICK_DEFAULT_PATH: defaultPath } },
             (err, stdout) => {
               if (err) return reject(err);
-              promiseResolve(stdout.trim());
+              promiseResolve(stripPickerTerminator(stdout));
             },
           );
         } else {
