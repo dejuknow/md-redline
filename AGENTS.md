@@ -156,7 +156,7 @@ Admins are exempt, so the release script can push its version commit.
 - `src/components/AccessRequest.tsx`: the folder-permission ask shown when a path is outside the allowed roots
 - `src/components/LoadError.tsx`: the card that takes the page when a file failed its first load for any reason but permission (missing, too large, a server error), with Try again, Show folder and Close tab
 - `src/components/NoFileOpen.tsx`: what the page shows with no file open (the app logo, an Open file button with its shortcut, Command palette and Keyboard shortcuts buttons with theirs, the five most recent files as borderless two-line rows: name, folder underneath, and when it was opened on the right (`timeAgo` for the last week, then a short date), which gives way to a remove × on hover or focus; a Clear link on the Recent label row); with no file open the strip also drops its document controls (`DocStrip`'s `hasDocument`)
-- `src/components/FileOpener.tsx`: the `Cmd+O` opener: a System file picker row, an `Open folder…` row (asks `POST /api/pick-folder?purpose=open` through `requestFolderPick` in `src/lib/pick-folder.ts` and shows the pick in the explorer; a failure toasts `Could not open folder` or the server's message, a cancel is silent), then recent files filtered by name or path (most recent first); `RECENT_OFFSET` (2) is the one place that accounts for the two rows above the recents. A typed path (`/`, `~/`, `./`, `../`, a drive letter or a UNC prefix) opens directly on Enter after `classifyTypedPath` asks `GET /api/browse?dir=` with the raw string: 200 is a folder (shown in the explorer), 400 is a file (opened as a tab), 403/404/other falls back to the extension (`.md`/`.markdown` is a file), so a folder named `notes.md` opens as a folder; a classification that lands after the opener closed or after a newer Enter is aborted and does nothing. Otherwise every edit to the query re-selects: the first matching recent file when there is one, so Enter opens it, or the System file picker row when the query is empty or matches nothing. Arrow keys and the mouse move selection until the next edit. Each recent row has a remove ×, shown on the selected or hovered row, that keeps focus in the input; the Recent label row has Clear (hidden while a query filters the list) and the opener closes when it is used
+- `src/components/FileOpener.tsx`: the `Cmd+O` opener: a System file picker row, an `Open folder…` row (asks `POST /api/pick-folder?purpose=open` through `requestFolderPick` in `src/lib/pick-folder.ts` and shows the pick in the explorer; a failure toasts `Could not open folder` (only a 409, the trusted list being full, shows the server's message), a cancel is silent), then recent files filtered by name or path (most recent first); `RECENT_OFFSET` (2) is the one place that accounts for the two rows above the recents. A typed path (`/`, `~/`, `./`, `../`, a drive letter or a UNC prefix) opens directly on Enter after `classifyTypedPath` asks `GET /api/browse?dir=` with the raw string: 200 is a folder (shown in the explorer), 400 is a file (opened as a tab), 403/404/other falls back to the extension (`.md`/`.markdown` is a file), so a folder named `notes.md` opens as a folder; a classification that lands after the opener closed or after a newer Enter is aborted and does nothing. Otherwise every edit to the query re-selects: the first matching recent file when there is one, so Enter opens it, or the System file picker row when the query is empty or matches nothing. Arrow keys and the mouse move selection until the next edit. Each recent row has a remove ×, shown on the selected or hovered row, that keeps focus in the input; the Recent label row has Clear (hidden while a query filters the list) and the opener closes when it is used
 - `src/hooks/useComments.ts`: comment actions, handoff prompt generation, workflow logic
 - `src/hooks/useDraftSession.ts`: any number of unsent comment drafts per file: set aside on a new selection, Escape or a tab or view switch, resumed, posted, discarded and retargeted (see Unsent comment drafts); `src/hooks/useDraftStore.ts` keeps them on disk through `/api/comment-drafts`, `src/components/DraftCard.tsx` is the draft card, and `src/hooks/useCommentDrafts.ts` records which document the committed selection was made on
 - `src/hooks/useCardDrafts.ts`: unsent reply and edit drafts on comment cards, and each file's open card editor, kept per file across tab and view switches; `src/contexts/CardDraftsContext.tsx` hands them to the cards and their surfaces, and `src/components/CardDraftNotice.tsx` offers a draft whose card cannot take it back
@@ -6698,9 +6698,10 @@ nothing builds or tests it there yet.
   outline and light tint over the whole surface. In focus mode neither is
   mounted, so nothing lights (the drop still works). If the page never hears
   the drag end, the next `pointerdown`, `keydown` or window `blur` clears it.
-  Drags work on every platform; only the menu item is macOS. A path outside the server's trusted
-  folders is not granted (`/api/grant-access` only grants inside them, for
-  Finder opens too) and lands on the access-request state.
+  Drags work on every platform; only the menu item is macOS. A path outside
+  the server's trusted folders is not granted (`/api/grant-access` only
+  grants inside them, for Finder opens too) and lands on the access-request
+  state.
 - The CLI side is described under "Desktop app hand-off" above. The MCP review
   callback sends `mdr://open?review=<id>`; the hook's `{review}` variant opens
   the session's files, and no filesystem grant is involved (the MCP handler
@@ -6723,8 +6724,8 @@ nothing builds or tests it there yet.
   own check only wants one corner on a monitor.
 - Menus (macOS, `build_app_menu`): app menu (About with copyright and a
   GitHub credit, Settings... `Cmd-,`), File (New Tab `Cmd-T`, Close Tab
-  `Cmd-W`, Reopen Closed Tab `Shift-Cmd-T`, Open Folder… (no accelerator; evals `window.__mdrOpenFolder()`
-  and shows the window), Show in Finder, Close Window
+  `Cmd-W`, Reopen Closed Tab `Shift-Cmd-T`, Open Folder… (no accelerator;
+  evals `window.__mdrOpenFolder()` and shows the window), Show in Finder, Close Window
   `Shift-Cmd-W`), Edit, View (Toggle Explorer `Cmd-B`, Toggle Outline
   `Shift-Cmd-O`, Toggle Comments `Cmd-\`, Toggle Focus Mode `Cmd-.`, Actual
   Size `Cmd-0`, Zoom In `Cmd-=`, Zoom Out `Cmd--`, full screen), Go (Back
@@ -6733,8 +6734,8 @@ nothing builds or tests it there yet.
   Report an Issue, Release Notes; the links go through the same `open` as
   external links, the navigation rule unchanged). Items call the hooks in
   Desktop shell hooks (`menu_action` maps ids to them); with the window
-  closed (hidden), all but Settings and Keyboard Shortcuts, which bring it
-  back, do nothing. How keys reach them,
+  closed (hidden), all but Settings, Keyboard Shortcuts and Open Folder,
+  which bring it back, do nothing. How keys reach them,
   measured in WKWebView: a menu key fires only when the page left the keydown
   unhandled; a page `preventDefault` suppresses it. Core's own keys (`Cmd-B`,
   `Shift-Cmd-O`, `Cmd-\`, `Cmd-.`, `Cmd-,`) are handled by the page

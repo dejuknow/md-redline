@@ -729,6 +729,10 @@ export default function App() {
         if (pick.kind !== 'picked') {
           // Cancelled, failed, or returned no path. Leave the existing error
           // in place; the user can click the button again or close the tab.
+          // A refusal that carries a reason (the trusted list is full) says so.
+          if (pick.kind === 'failed' && pick.message) {
+            showToastRef.current?.(pick.message, 'error');
+          }
           return false;
         }
         await retryAllAccessDenied();
@@ -1119,7 +1123,12 @@ export default function App() {
     trustFolderInFlightRef.current = true;
     setTrustFolderPending(true);
     try {
-      const start = explorerDir ?? (activeFilePath ? getParentDir(activeFilePath) : '');
+      // The folder on screen (in-panel navigation, a typed path), else the one
+      // the app last placed, else the active file's.
+      const start =
+        explorerMemoryRef.current?.dir ||
+        explorerDir ||
+        (activeFilePath ? getParentDir(activeFilePath) : '');
       const pick = await requestFolderPick('open', start);
       if (pick.kind === 'cancelled') return;
       if (pick.kind === 'failed') {
@@ -5855,13 +5864,14 @@ export default function App() {
   useEffect(() => {
     if (!folderDragOver) return;
     const clear = () => setFolderDragOver(false);
-    window.addEventListener('pointerdown', clear);
-    window.addEventListener('keydown', clear);
-    window.addEventListener('blur', clear);
+    // Capture, so a handler that stops propagation cannot keep a stale highlight.
+    window.addEventListener('pointerdown', clear, { capture: true });
+    window.addEventListener('keydown', clear, { capture: true });
+    window.addEventListener('blur', clear, { capture: true });
     return () => {
-      window.removeEventListener('pointerdown', clear);
-      window.removeEventListener('keydown', clear);
-      window.removeEventListener('blur', clear);
+      window.removeEventListener('pointerdown', clear, { capture: true });
+      window.removeEventListener('keydown', clear, { capture: true });
+      window.removeEventListener('blur', clear, { capture: true });
     };
   }, [folderDragOver]);
 

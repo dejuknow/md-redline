@@ -81,6 +81,19 @@ test.describe('Open folder', () => {
     expect(urls[0]).toContain('purpose=open');
   });
 
+  test('the picker starts in the folder the reader navigated to in the panel', async ({ page }) => {
+    const urls = await mockPick(page, { cancelled: true });
+    await openFixture(page);
+    // The fixtures folder lists the scratch root; step into it inside the panel.
+    await panel(page).getByText('open-folder-tmp', { exact: true }).click();
+    await expect(panel(page).getByText('loose.md')).toBeVisible({ timeout: 10_000 });
+    await page.keyboard.press(withMod('k'));
+    await page.getByPlaceholder('Type a command...').fill('Open folder');
+    await page.keyboard.press('Enter');
+    await expect.poll(() => urls.length).toBe(1);
+    expect(new URL(urls[0]).searchParams.get('defaultPath')).toBe(ROOT);
+  });
+
   test('the Cmd+O row does the same', async ({ page }) => {
     await mockPick(page, { path: ALPHA });
     await openFixture(page);
