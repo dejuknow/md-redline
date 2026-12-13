@@ -278,6 +278,7 @@ test.describe('Opening and navigating', () => {
 test.describe('Open Folder and the folder drag', () => {
   const panel = (page: Page) => page.locator('[data-sidebar-panel]');
   const rail = (page: Page) => page.locator('[data-sidebar-rail]');
+  const docPanel = (page: Page) => page.locator('[data-doc-panel]');
 
   test('__mdrOpenFolder opens the picker and lists the chosen folder', async ({ page }) => {
     mkdirSync(FOLDER, { recursive: true });
@@ -294,43 +295,69 @@ test.describe('Open Folder and the folder drag', () => {
     await expect(panel(page).getByText('picked-one.md')).toBeVisible({ timeout: 10_000 });
   });
 
-  test('__mdrFolderDrag marks the open explorer panel and clears it', async ({ page }) => {
+  test('__mdrDropHighlight folder marks the open explorer panel and clears it', async ({
+    page,
+  }) => {
     await openOne(page);
     await expect(panel(page)).toBeVisible();
-    expect(await page.evaluate(() => window.__mdrFolderDrag?.(true))).toBe(true);
-    await expect(panel(page)).toHaveAttribute('data-folder-drag-over', '');
-    expect(await page.evaluate(() => window.__mdrFolderDrag?.(false))).toBe(true);
-    await expect(panel(page)).not.toHaveAttribute('data-folder-drag-over', '');
+    expect(await page.evaluate(() => window.__mdrDropHighlight?.('folder'))).toBe(true);
+    await expect(panel(page)).toHaveAttribute('data-drop-highlight', '');
+    await expect(docPanel(page)).not.toHaveAttribute('data-drop-highlight', '');
+    expect(await page.evaluate(() => window.__mdrDropHighlight?.(null))).toBe(true);
+    await expect(panel(page)).not.toHaveAttribute('data-drop-highlight', '');
   });
 
-  test('__mdrFolderDrag marks the collapsed rail', async ({ page }) => {
+  test('__mdrDropHighlight folder marks the collapsed rail', async ({ page }) => {
     await openOne(page);
     expect(await page.evaluate(() => window.__mdrToggleExplorer?.())).toBe(true);
     await expect(rail(page)).toBeVisible();
-    await page.evaluate(() => window.__mdrFolderDrag?.(true));
-    await expect(rail(page)).toHaveAttribute('data-folder-drag-over', '');
-    await page.evaluate(() => window.__mdrFolderDrag?.(false));
-    await expect(rail(page)).not.toHaveAttribute('data-folder-drag-over', '');
+    await page.evaluate(() => window.__mdrDropHighlight?.('folder'));
+    await expect(rail(page)).toHaveAttribute('data-drop-highlight', '');
+    await page.evaluate(() => window.__mdrDropHighlight?.(null));
+    await expect(rail(page)).not.toHaveAttribute('data-drop-highlight', '');
+  });
+
+  test('__mdrDropHighlight files marks the document area, not the explorer', async ({ page }) => {
+    await openOne(page);
+    await expect(panel(page)).toBeVisible();
+    expect(await page.evaluate(() => window.__mdrDropHighlight?.('files'))).toBe(true);
+    await expect(docPanel(page)).toHaveAttribute('data-drop-highlight', '');
+    await expect(panel(page)).not.toHaveAttribute('data-drop-highlight', '');
+    // A later enter with a folder moves the light to the explorer.
+    await page.evaluate(() => window.__mdrDropHighlight?.('folder'));
+    await expect(panel(page)).toHaveAttribute('data-drop-highlight', '');
+    await expect(docPanel(page)).not.toHaveAttribute('data-drop-highlight', '');
+    await page.evaluate(() => window.__mdrDropHighlight?.(null));
+    await expect(panel(page)).not.toHaveAttribute('data-drop-highlight', '');
+  });
+
+  test('__mdrDropHighlight files lights the empty document area too', async ({ page }) => {
+    await page.goto('/');
+    await expect(page.getByTestId('no-file-open-button')).toBeVisible({ timeout: 10_000 });
+    await page.evaluate(() => window.__mdrDropHighlight?.('files'));
+    await expect(docPanel(page)).toHaveAttribute('data-drop-highlight', '');
+    await page.evaluate(() => window.__mdrDropHighlight?.(null));
+    await expect(docPanel(page)).not.toHaveAttribute('data-drop-highlight', '');
   });
 
   test('a click, a key press or a blur clears a stuck highlight', async ({ page }) => {
     await openOne(page);
-    const lit = () => expect(panel(page)).toHaveAttribute('data-folder-drag-over', '');
-    const unlit = () => expect(panel(page)).not.toHaveAttribute('data-folder-drag-over', '');
+    const lit = () => expect(panel(page)).toHaveAttribute('data-drop-highlight', '');
+    const unlit = () => expect(panel(page)).not.toHaveAttribute('data-drop-highlight', '');
 
-    await page.evaluate(() => window.__mdrFolderDrag?.(true));
+    await page.evaluate(() => window.__mdrDropHighlight?.('folder'));
     await lit();
     await page.mouse.move(600, 400);
     await page.mouse.down();
     await page.mouse.up();
     await unlit();
 
-    await page.evaluate(() => window.__mdrFolderDrag?.(true));
+    await page.evaluate(() => window.__mdrDropHighlight?.('folder'));
     await lit();
     await page.keyboard.press('Shift');
     await unlit();
 
-    await page.evaluate(() => window.__mdrFolderDrag?.(true));
+    await page.evaluate(() => window.__mdrDropHighlight?.('folder'));
     await lit();
     await page.evaluate(() => window.dispatchEvent(new Event('blur')));
     await unlit();
@@ -344,9 +371,9 @@ test.describe('Open Folder and the folder drag', () => {
       document.body.append(input);
       input.focus();
     });
-    await page.evaluate(() => window.__mdrFolderDrag?.(true));
-    await expect(panel(page)).toHaveAttribute('data-folder-drag-over', '');
+    await page.evaluate(() => window.__mdrDropHighlight?.('folder'));
+    await expect(panel(page)).toHaveAttribute('data-drop-highlight', '');
     await page.evaluate(() => (document.getElementById('focus-probe') as HTMLInputElement).blur());
-    await expect(panel(page)).toHaveAttribute('data-folder-drag-over', '');
+    await expect(panel(page)).toHaveAttribute('data-drop-highlight', '');
   });
 });

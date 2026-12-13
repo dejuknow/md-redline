@@ -2480,16 +2480,20 @@ body {
   }
 }
 
-/* A folder dragged over the desktop window: the explorer (its open panel, or
-   the collapsed rail) takes an inset outline and a light tint, drawn over its
-   content so a panel background cannot hide it. Square, never a left rail. */
-[data-sidebar-panel][data-folder-drag-over] {
+/* A drag over the desktop window lights where the drop would land: the
+   explorer (its open panel, or the collapsed rail) for a folder, the document
+   area for markdown files. An inset outline and a light tint, drawn over the
+   content (above the sticky review banner) so nothing inside hides it. Only
+   the explorer is isolated: isolating the document area would trap its open
+   menus under later siblings. Square, never a left rail. */
+[data-sidebar-panel][data-drop-highlight] {
   position: relative;
 }
-[data-folder-drag-over] {
+[data-sidebar-panel][data-drop-highlight],
+[data-sidebar-rail][data-drop-highlight] {
   isolation: isolate;
 }
-[data-folder-drag-over]::after {
+[data-drop-highlight]::after {
   content: '';
   position: absolute;
   inset: 0;
@@ -2497,5 +2501,5 @@ body {
   pointer-events: none;
   box-shadow: inset 0 0 0 2px var(--color-primary);
   background: color-mix(in srgb, var(--color-primary) 10%, transparent);
-  z-index: 5;
+  z-index: 45;
 }

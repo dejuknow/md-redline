@@ -245,7 +245,7 @@ import { getEnabledHiddenCommentPrefixes } from './lib/settings';
 import { desktopNotificationsSupported, isDesktopApp } from './lib/desktop';
 import { deleteAllMessage } from './lib/delete-all-copy';
 import { useAgentNotifications } from './hooks/useAgentNotifications';
-import { useDesktopShellHooks } from './hooks/useDesktopShellHooks';
+import { useDesktopShellHooks, type DropHighlight } from './hooks/useDesktopShellHooks';
 import { DISMISS_POPUPS_EVENT } from './hooks/useDismiss';
 import {
   shellOverlayAction,
@@ -844,7 +844,7 @@ export default function App() {
   } = usePaneLayout();
 
   const [focusMode, setFocusMode] = useState(false);
-  const [folderDragOver, setFolderDragOver] = useState(false);
+  const [dropHighlight, setDropHighlight] = useState<DropHighlight>(null);
   // True from the render where the collapsed rail opens into the panel until
   // its width animation is over. Leaving focus mode restores an open panel at
   // full width with no animation, so that does not count. A desktop shell
@@ -5880,15 +5880,16 @@ export default function App() {
     openFolder: () => {
       void openFolder();
     },
-    setFolderDragOver,
+    setDropHighlight,
   });
 
-  // A folder dragged over the window lights the explorer (the desktop shell
-  // reports it through __mdrFolderDrag). If the page never hears the drag end,
-  // the next click, key or blur clears it.
+  // A drag over the window lights where the drop would land: the explorer for
+  // a folder, the document area for markdown files (the desktop shell reports
+  // it through __mdrDropHighlight). If the page never hears the drag end, the
+  // next click, key or blur clears it.
   useEffect(() => {
-    if (!folderDragOver) return;
-    const clear = () => setFolderDragOver(false);
+    if (!dropHighlight) return;
+    const clear = () => setDropHighlight(null);
     // Capture, so a handler that stops propagation cannot keep a stale
     // highlight. Not for blur: in the capture phase every element's blur
     // passes through window, and only the window's own blur means the drag
@@ -5901,7 +5902,7 @@ export default function App() {
       window.removeEventListener('keydown', clear, { capture: true });
       window.removeEventListener('blur', clear);
     };
-  }, [folderDragOver]);
+  }, [dropHighlight]);
 
   const handleExplorerOpenFile = useCallback(
     (path: string) => {
@@ -7873,7 +7874,7 @@ export default function App() {
                   className="h-full flex flex-col"
                   style={{ width: explorerWidth }}
                   data-sidebar-panel
-                  data-folder-drag-over={folderDragOver ? '' : undefined}
+                  data-drop-highlight={dropHighlight === 'folder' ? '' : undefined}
                 >
                   {/* Top row: the Explorer and Outline switch, and close. Its
                     34px matches the tab strip's top row (the tabs, or the
@@ -8037,7 +8038,7 @@ export default function App() {
               {!explorerVisible && (
                 <div
                   data-sidebar-rail
-                  data-folder-drag-over={folderDragOver ? '' : undefined}
+                  data-drop-highlight={dropHighlight === 'folder' ? '' : undefined}
                   className="absolute inset-y-0 left-0 w-10 flex flex-col items-center pb-1 gap-1.5"
                   // The collapsed form of the open panel, item for item: its
                   // first icon sits on the 34px row the panel's Explorer and
@@ -8130,6 +8131,7 @@ export default function App() {
               <div
                 className="flex-1 min-h-0 min-w-0 relative panel-center flex flex-col"
                 data-doc-panel
+                data-drop-highlight={dropHighlight === 'files' ? '' : undefined}
                 data-prose-font={settings.proseFont}
                 data-prose-size={settings.proseSize}
               >

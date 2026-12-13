@@ -6067,10 +6067,12 @@ Keep them when restyling or refactoring:
   - `__mdrOpenFolder()` (File > Open Folder…): opens the folder picker and
     shows the chosen folder in the explorer, as the palette's Open folder…
     does. False while the Mermaid fullscreen view owns the keyboard.
-  - `__mdrFolderDrag(active)`: called by the shell as a drag crosses the
-    window, `true` only while the drag would open a folder (see the drop
-    paragraph under the shell). Lights or clears the explorer highlight; a
-    non-boolean argument returns false and changes nothing.
+  - `__mdrDropHighlight(kind)`: called by the shell as a drag crosses the
+    window with what the drop would open: `'files'` (markdown files, as
+    tabs), `'folder'` (a folder, in the explorer) or `null` (nothing, or the
+    drag ended; see the drop paragraph under the shell). Lights the document
+    area or the explorer, or clears both; any other argument returns false
+    and changes nothing.
   - `__mdrSwitchTab(1 | -1)` (Next / Previous Tab, `Ctrl+Tab` /
     `Ctrl+Shift+Tab`) and `__mdrSelectTab(n)` (`Cmd+1` to `Cmd+8` pick that
     tab, `Cmd+9` the last; `Ctrl+` on Windows and Linux; past the last tab
@@ -6690,13 +6692,15 @@ nothing builds or tests it there yet.
   follow through the hook, since a URL carries only one. The hook function
   carries `acceptsFiles: true`; a page older than the shell, without it, is
   sent the files one `{file}` at a time. While a drag is over the window, every
-  `Enter` evals `__mdrFolderDrag(drag_shows_folder(paths))` (true only when the
-  drop would open a folder, so a drag of markdown files, alone or with a
-  folder, never lights it); `Leave` and `Drop` eval `__mdrFolderDrag(false)`.
-  The page puts `data-folder-drag-over` on `[data-sidebar-panel]` (the open
-  Explorer or Outline view) or, collapsed, `[data-sidebar-rail]`: an inset
-  outline and light tint over the whole surface. In focus mode neither is
-  mounted, so nothing lights (the drop still works). If the page never hears
+  `Enter` evals `__mdrDropHighlight(drag_highlight(paths))`, which follows
+  `drop_target`: `"files"` when the drop would open markdown files (alone or
+  with a folder), `"folder"` when it would show a folder, `null` when it
+  would do nothing; `Leave` and `Drop` eval `__mdrDropHighlight(null)`. The
+  page puts `data-drop-highlight` on `[data-doc-panel]` for files, and for a
+  folder on `[data-sidebar-panel]` (the open Explorer or Outline view) or,
+  collapsed, `[data-sidebar-rail]`: an inset outline and light tint over the
+  whole surface. In focus mode the explorer is not mounted, so a folder drag
+  lights nothing (the drop still works). If the page never hears
   the drag end, the next `pointerdown`, `keydown` or window `blur` clears it.
   Drags work on every platform; only the menu item is macOS. A path outside
   the server's trusted folders is not granted (`/api/grant-access` only

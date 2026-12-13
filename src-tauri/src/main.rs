@@ -2481,17 +2481,24 @@ fn drop_target(paths: &[PathBuf]) -> Option<Target> {
         .map(|p| Target::Dir(p.to_string()))
 }
 
-/// Whether a drag of `paths` over the window would open a folder: only when
-/// the drop would show a folder, so a drag with any markdown file in it does
-/// not light the explorer.
-fn drag_shows_folder(paths: &[PathBuf]) -> bool {
-    matches!(drop_target(paths), Some(Target::Dir(_)))
+/// Which part of the page a drag of `paths` over the window should light:
+/// "files" (the document area) when the drop would open markdown files as
+/// tabs, "folder" (the explorer) when it would show a folder, None when the
+/// drop would do nothing. Same rule as `drop_target`, so a drag with any
+/// markdown file in it lights the document area, never the explorer.
+fn drag_highlight(paths: &[PathBuf]) -> Option<&'static str> {
+    match drop_target(paths) {
+        Some(Target::Files(_)) => Some("files"),
+        Some(Target::Dir(_)) => Some("folder"),
+        _ => None,
+    }
 }
 
-/// Script that tells the page whether a folder is being dragged over it
-/// (`__mdrFolderDrag`); harmless on a page without the hook.
-fn folder_drag_script(active: bool) -> String {
-    format!("window.__mdrFolderDrag ? window.__mdrFolderDrag({active}) : false")
+/// Script that tells the page what a drag over it would open
+/// (`__mdrDropHighlight`, None clears); harmless on a page without the hook.
+fn drop_highlight_script(kind: Option<&str>) -> String {
+    let arg = kind.map_or_else(|| "null".to_string(), |k| format!("\"{k}\""));
+    format!("window.__mdrDropHighlight ? window.__mdrDropHighlight({arg}) : false")
 }
 
 /// Opens waiting on a start attempt; one open owns it (startup::run_start).
@@ -2999,7 +3006,7 @@ mod tests {
     }
 
     #[test]
-    fn drag_shows_folder_only_when_the_drop_would_open_a_folder() {
+    fn drag_highlight_lights_where_the_drop_would_land() {
         let dir = std::env::temp_dir().join(format!("mdr-drag-test-{}", std::process::id()));
         let sub = dir.join("notes");
         std::fs::create_dir_all(&sub).unwrap();
@@ -3007,24 +3014,28 @@ mod tests {
         let txt = dir.join("b.txt");
         std::fs::write(&md, "# x\n").unwrap();
         std::fs::write(&txt, "x\n").unwrap();
-        assert!(drag_shows_folder(&[sub.clone()]));
-        assert!(drag_shows_folder(&[txt.clone(), sub.clone()]));
-        assert!(!drag_shows_folder(&[sub.clone(), md.clone()]));
-        assert!(!drag_shows_folder(&[md.clone()]));
-        assert!(!drag_shows_folder(&[txt.clone()]));
-        assert!(!drag_shows_folder(&[]));
+        assert_eq!(drag_highlight(&[sub.clone()]), Some("folder"));
+        assert_eq!(drag_highlight(&[txt.clone(), sub.clone()]), Some("folder"));
+        assert_eq!(drag_highlight(&[sub.clone(), md.clone()]), Some("files"));
+        assert_eq!(drag_highlight(&[md.clone()]), Some("files"));
+        assert_eq!(drag_highlight(&[txt.clone()]), None);
+        assert_eq!(drag_highlight(&[]), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
-    fn folder_drag_script_is_guarded_for_pages_without_the_hook() {
+    fn drop_highlight_script_is_guarded_for_pages_without_the_hook() {
         assert_eq!(
-            folder_drag_script(true),
-            "window.__mdrFolderDrag ? window.__mdrFolderDrag(true) : false"
+            drop_highlight_script(Some("folder")),
+            "window.__mdrDropHighlight ? window.__mdrDropHighlight(\"folder\") : false"
         );
         assert_eq!(
-            folder_drag_script(false),
-            "window.__mdrFolderDrag ? window.__mdrFolderDrag(false) : false"
+            drop_highlight_script(Some("files")),
+            "window.__mdrDropHighlight ? window.__mdrDropHighlight(\"files\") : false"
+        );
+        assert_eq!(
+            drop_highlight_script(None),
+            "window.__mdrDropHighlight ? window.__mdrDropHighlight(null) : false"
         );
     }
 
@@ -3810,16 +3821,16 @@ fn main() {
             // A drop of files on the window is a user gesture, like a Finder
             // open, so it grants access the same way (see deliver).
             if let tauri::WindowEvent::DragDrop(drag) = event {
-                // Every enter says whether a folder is coming (false clears a
+                // Every enter says what the drop would open (None clears a
                 // stale highlight); leaving or dropping always clears it.
-                let active = match drag {
-                    tauri::DragDropEvent::Enter { paths, .. } => Some(drag_shows_folder(paths)),
-                    tauri::DragDropEvent::Leave | tauri::DragDropEvent::Drop { .. } => Some(false),
+                let highlight = match drag {
+                    tauri::DragDropEvent::Enter { paths, .. } => Some(drag_highlight(paths)),
+                    tauri::DragDropEvent::Leave | tauri::DragDropEvent::Drop { .. } => Some(None),
                     _ => None,
                 };
-                if let Some(active) = active {
+                if let Some(kind) = highlight {
                     if let Some(main) = window.app_handle().get_webview_window("main") {
-                        let _ = main.eval(folder_drag_script(active));
+                        let _ = main.eval(drop_highlight_script(kind));
                     }
                 }
             }

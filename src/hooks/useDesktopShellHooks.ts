@@ -1,6 +1,10 @@
 import { useEffect, useRef } from 'react';
 import { tabIndexForNumber } from '../lib/tab-number';
 
+/** What a drag over the desktop window would open: markdown files as tabs, a
+ *  folder in the explorer, or nothing. */
+export type DropHighlight = 'files' | 'folder' | null;
+
 declare global {
   interface Window {
     /** Set while the app is mounted; the desktop shell's Next Tab / Previous
@@ -38,10 +42,10 @@ declare global {
      *  Opens the folder picker and shows the chosen folder in the explorer. */
     __mdrOpenFolder?: () => boolean;
     /** Set while the app is mounted; the shell calls it as a drag crosses the
-     *  window: true while a folder (and nothing it would open as a file) is
-     *  over it, false otherwise. Returns false, changing nothing, for any
-     *  other argument. */
-    __mdrFolderDrag?: (active: boolean) => boolean;
+     *  window with what the drop would open: 'files' (markdown files, as
+     *  tabs), 'folder' (a folder, in the explorer) or null (nothing, or the
+     *  drag ended). Returns false, changing nothing, for any other argument. */
+    __mdrDropHighlight?: (kind: DropHighlight) => boolean;
   }
 }
 
@@ -75,8 +79,9 @@ export interface DesktopShellActions {
   revealActiveFile: () => boolean;
   /** Opens the folder picker (File > Open Folder). */
   openFolder: () => void;
-  /** Lights or clears the explorer while a folder is dragged over the window. */
-  setFolderDragOver: (active: boolean) => void;
+  /** Lights the part of the page a drag over the window would open into
+   *  (the document area for files, the explorer for a folder), or clears it. */
+  setDropHighlight: (kind: DropHighlight) => void;
 }
 
 const HOOK_NAMES = [
@@ -92,7 +97,7 @@ const HOOK_NAMES = [
   '__mdrShowShortcuts',
   '__mdrRevealActiveFile',
   '__mdrOpenFolder',
-  '__mdrFolderDrag',
+  '__mdrDropHighlight',
 ] as const;
 
 /**
@@ -181,9 +186,9 @@ export function useDesktopShellHooks(actions: DesktopShellActions): void {
     window.__mdrShowShortcuts = asCoreKey(() => a().showShortcuts());
     window.__mdrRevealActiveFile = () => a().revealActiveFile();
     window.__mdrOpenFolder = asCoreKey(() => a().openFolder());
-    window.__mdrFolderDrag = (active) => {
-      if (typeof active !== 'boolean') return false;
-      a().setFolderDragOver(active);
+    window.__mdrDropHighlight = (kind) => {
+      if (kind !== 'files' && kind !== 'folder' && kind !== null) return false;
+      a().setDropHighlight(kind);
       return true;
     };
 
