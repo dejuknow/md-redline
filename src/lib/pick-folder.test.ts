@@ -29,13 +29,15 @@ describe('requestFolderPick', () => {
     expect(await requestFolderPick('open')).toEqual({ kind: 'failed' });
   });
 
-  it('passes the server message through on a non-ok response', async () => {
+  it('passes the server message through for a 409 only', async () => {
     stub(409, { error: 'Too many trusted folders' });
     expect(await requestFolderPick('allow')).toEqual({
       kind: 'failed',
       message: 'Too many trusted folders',
     });
-    stub(500, {});
+    stub(500, { error: 'Could not open the folder picker' });
+    expect(await requestFolderPick('allow')).toEqual({ kind: 'failed', message: undefined });
+    stub(400, { error: 'No folder selected' });
     expect(await requestFolderPick('allow')).toEqual({ kind: 'failed', message: undefined });
   });
 

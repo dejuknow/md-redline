@@ -28,9 +28,11 @@ export async function requestFolderPick(
       .then((body) => body as { path?: unknown; cancelled?: unknown; error?: unknown } | null)
       .catch(() => null);
     if (!res.ok) {
+      // Only the server's full-list refusal carries copy worth showing; every
+      // other failure reads the same to the user.
       return {
         kind: 'failed',
-        message: typeof data?.error === 'string' ? data.error : undefined,
+        message: res.status === 409 && typeof data?.error === 'string' ? data.error : undefined,
       };
     }
     if (data?.cancelled === true) return { kind: 'cancelled' };

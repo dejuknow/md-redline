@@ -108,7 +108,16 @@ test.describe('Open folder', () => {
     await openOpener(page);
     await page.getByRole('button', { name: 'Open folder…' }).click();
     await expect(page.getByPlaceholder('File path or name...')).toBeHidden();
-    await expect(page.getByText('Could not open the folder picker')).toBeVisible();
+    await expect(page.getByText('Could not open folder', { exact: true })).toBeVisible();
+    await expect(page.getByText('Could not open the folder picker')).toHaveCount(0);
+  });
+
+  test('a full trusted list shows the server message', async ({ page }) => {
+    await mockPick(page, { error: 'Too many trusted folders' }, 409);
+    await openFixture(page);
+    await openOpener(page);
+    await page.getByRole('button', { name: 'Open folder…' }).click();
+    await expect(page.getByText('Too many trusted folders')).toBeVisible();
   });
 
   test('a failed pick with no message shows Could not open folder', async ({ page }) => {

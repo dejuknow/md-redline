@@ -6351,7 +6351,7 @@ share a 140ms fade/scale enter motion via the `.overlay-backdrop-enter` and
 tabs (prev/next, new tab, close tab while one is open, reopen closed tab while one is left; their
 desktop keys show only inside the desktop app), view toggles (comments rail, file explorer, outline, raw/rendered, diff,
 edit document / stop editing),
-file ops (reload, open, mark reviewed, clear recent files while there are some, and Show in Finder for the active tab, labeled per platform as
+file ops (reload, open, open folder, mark reviewed, clear recent files while there are some, and Show in Finder for the active tab, labeled per platform as
 in the tab menu), settings, keyboard help, About md-redline (Settings on its About tab), undo (Undo delete /
 Undo diff reset, while the open file has one), all themes,
 comment bulk ops (resolve all, clear resolved, delete all, hand off to agent),
