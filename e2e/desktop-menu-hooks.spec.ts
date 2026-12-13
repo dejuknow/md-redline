@@ -335,4 +335,18 @@ test.describe('Open Folder and the folder drag', () => {
     await page.evaluate(() => window.dispatchEvent(new Event('blur')));
     await unlit();
   });
+
+  test('a field losing focus leaves the highlight on', async ({ page }) => {
+    await openOne(page);
+    await page.evaluate(() => {
+      const input = document.createElement('input');
+      input.id = 'focus-probe';
+      document.body.append(input);
+      input.focus();
+    });
+    await page.evaluate(() => window.__mdrFolderDrag?.(true));
+    await expect(panel(page)).toHaveAttribute('data-folder-drag-over', '');
+    await page.evaluate(() => (document.getElementById('focus-probe') as HTMLInputElement).blur());
+    await expect(panel(page)).toHaveAttribute('data-folder-drag-over', '');
+  });
 });

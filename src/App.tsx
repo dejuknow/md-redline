@@ -1146,10 +1146,15 @@ export default function App() {
         showToast(pick.message ?? 'Could not open folder', 'error');
         return;
       }
-      // A newly trusted folder may unblock tabs that were refused.
-      await retryAllAccessDenied();
-      setFolderPickNonce((n) => n + 1);
       revealDirInExplorer(pick.path);
+      // A newly trusted folder may unblock tabs that were refused. A retry that
+      // fails leaves those tabs on their card; the folder is already shown.
+      try {
+        await retryAllAccessDenied();
+      } catch {
+        // Nothing to add: each tab reports its own load error.
+      }
+      setFolderPickNonce((n) => n + 1);
     } finally {
       trustFolderInFlightRef.current = false;
       setTrustFolderPending(false);
@@ -5884,14 +5889,17 @@ export default function App() {
   useEffect(() => {
     if (!folderDragOver) return;
     const clear = () => setFolderDragOver(false);
-    // Capture, so a handler that stops propagation cannot keep a stale highlight.
+    // Capture, so a handler that stops propagation cannot keep a stale
+    // highlight. Not for blur: in the capture phase every element's blur
+    // passes through window, and only the window's own blur means the drag
+    // went away.
     window.addEventListener('pointerdown', clear, { capture: true });
     window.addEventListener('keydown', clear, { capture: true });
-    window.addEventListener('blur', clear, { capture: true });
+    window.addEventListener('blur', clear);
     return () => {
       window.removeEventListener('pointerdown', clear, { capture: true });
       window.removeEventListener('keydown', clear, { capture: true });
-      window.removeEventListener('blur', clear, { capture: true });
+      window.removeEventListener('blur', clear);
     };
   }, [folderDragOver]);
 
