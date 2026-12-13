@@ -2594,6 +2594,17 @@ describe('/api/pick-folder', () => {
       expect(r.body).toEqual({ cancelled: true });
       await rm(ctx.home, { recursive: true, force: true });
 
+      // The JavaScript for Automation picker words its cancel differently.
+      ctx = await setup('darwin', '', {
+        failWith: {
+          osascript: { code: 1, stderr: 'execution error: Error: User canceled. (-128)' },
+        },
+      });
+      r = await requestJson(ctx.pickApp, '/api/pick-folder', PICK);
+      expect(r.response.status).toBe(200);
+      expect(r.body).toEqual({ cancelled: true });
+      await rm(ctx.home, { recursive: true, force: true });
+
       ctx = await setup('darwin', '', {
         failWith: { osascript: { code: 1, stderr: 'execution error: boom (-1700)' } },
       });
@@ -7903,6 +7914,28 @@ describe('.markdown extension support', () => {
     const { response, body } = await requestJson(linuxApp, '/api/pick-file', PICK);
     expect(response.status).toBe(500);
     expect(body).toEqual({ error: 'Could not open the system file picker' });
+  });
+
+  it.each([
+    ['execution error: Error: User canceled. (-128)', 200, { cancelled: true }],
+    [
+      "execution error: Error: Error: Can't convert types. (-1700)",
+      500,
+      { error: 'Could not open the system file picker' },
+    ],
+  ] as const)('/api/pick-file on macOS reads %s', async (stderr, status, want) => {
+    const { execFileImpl } = createExecFileStub('', {
+      failWith: { osascript: { code: 1, stderr } },
+    });
+    const macApp = createApp({
+      cwd: cwdRoot,
+      homeDir: fakeHome,
+      platformName: 'darwin',
+      execFileImpl,
+    });
+    const { response, body } = await requestJson(macApp, '/api/pick-file', PICK);
+    expect(response.status).toBe(status);
+    expect(body).toEqual(want);
   });
 
   it('/api/pick-file reports an unsupported platform instead of a silent cancel', async () => {

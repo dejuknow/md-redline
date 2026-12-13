@@ -256,9 +256,11 @@ function stripPickerTerminator(stdout: string): string {
 // The macOS picker, as JavaScript for Automation. osascript is a background
 // process, so a plain `choose file` opens behind the app that asked for it and
 // the reader has to click it before it takes keys; it activates itself first
-// so the dialog comes up in front with focus (and focus goes back when it
-// closes). The kind, prompt and start folder arrive as argv, never as script
-// source, so no path can change what runs. A cancel exits non-zero with -128.
+// so the dialog comes up in front with focus. `activateIgnoringOtherApps` is
+// deprecated since macOS 14 but still the call that works from a background
+// process (cooperative `activate` leaves the dialog behind). The kind, prompt
+// and start folder arrive as argv, never as script source, so no path can
+// change what runs. A cancel exits non-zero with -128 (see isMacPickerCancel).
 const MAC_PICKER_SCRIPT = `ObjC.import('AppKit');
 function run(argv) {
   const [kind, prompt, defaultPath] = argv;
@@ -276,6 +278,15 @@ function run(argv) {
 
 function macPickerArgs(kind: 'file' | 'folder', prompt: string, defaultPath: string): string[] {
   return ['-l', 'JavaScript', '-e', MAC_PICKER_SCRIPT, kind, prompt, defaultPath];
+}
+
+/** Whether a failed macOS picker run was the reader pressing Cancel (-128),
+ *  as opposed to the script failing, which must show as an error. */
+function isMacPickerCancel(err: unknown): boolean {
+  const stderr = (err as { pickerStderr?: unknown } | null)?.pickerStderr;
+  return (
+    typeof stderr === 'string' && (stderr.includes('-128') || stderr.includes('User canceled'))
+  );
 }
 // Hard cap on file sizes the server is willing to load fully into memory.
 // Markdown files in real review workflows are far below this; the cap
@@ -1561,8 +1572,8 @@ export function createAppFull(options: CreateAppOptions = {}) {
           execFileImpl(
             'osascript',
             macPickerArgs('file', 'Choose a markdown file', defaultPath),
-            (err, stdout) => {
-              if (err) return reject(err);
+            (err, stdout, stderr) => {
+              if (err) return reject(Object.assign(err, { pickerStderr: String(stderr ?? '') }));
               promiseResolve(stripPickerTerminator(stdout));
             },
           );
@@ -1638,13 +1649,15 @@ export function createAppFull(options: CreateAppOptions = {}) {
       return c.json({ path });
     } catch (err) {
       // A picker that never started (missing zenity or PowerShell, no
-      // permission, unsupported platform) is a failure the user must see. A
-      // picker that ran and exited non-zero is the user pressing Cancel.
+      // permission, unsupported platform) is a failure the user must see, and
+      // so is a macOS script that failed for any reason but Cancel. Otherwise
+      // a picker that ran and exited non-zero is the user pressing Cancel.
       const code = (err as { code?: unknown } | null)?.code;
       if (
         code === 'ENOENT' ||
         code === 'EACCES' ||
-        (err instanceof Error && err.message === 'Unsupported platform')
+        (err instanceof Error && err.message === 'Unsupported platform') ||
+        (platformName === 'darwin' && !isMacPickerCancel(err))
       ) {
         return c.json({ error: 'Could not open the system file picker' }, 500);
       }
@@ -1738,12 +1751,9 @@ export function createAppFull(options: CreateAppOptions = {}) {
 
       return c.json({ path: realDir });
     } catch (err) {
-      const e = err as { code?: unknown; pickerStderr?: unknown } | null;
+      const e = err as { code?: unknown } | null;
       if (platformName === 'darwin') {
-        const stderr = typeof e?.pickerStderr === 'string' ? e.pickerStderr : '';
-        if (stderr.includes('-128') || stderr.includes('User canceled')) {
-          return c.json({ cancelled: true });
-        }
+        if (isMacPickerCancel(err)) return c.json({ cancelled: true });
       } else if (platformName === 'linux' && e?.code === 1) {
         return c.json({ cancelled: true });
       }
