@@ -62,7 +62,9 @@ jobs:
   # macOS editing behaviour, and Linux WebKit would pass without the fixes.
   webkit:
     runs-on: macos-latest
-    timeout-minutes: 20
+    # Main's run already took 18 to 20 minutes before the raw edit specs
+    # joined this project.
+    timeout-minutes: 30
 
     steps:
       - name: Check out repository
