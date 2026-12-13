@@ -94,4 +94,20 @@ test.describe('Template reorder', () => {
     await expect.poll(() => labels(page)).toEqual(before);
     await expect(panel).toBeVisible();
   });
+
+  test('releasing a drag over the backdrop keeps Settings open', async ({ page }) => {
+    await openFixture(page);
+    const panel = await openTemplates(page);
+    const dialog = page.getByRole('dialog', { name: 'Settings' });
+    await dragRow(page, 'Agreed', 'Out of scope', true, true);
+    // Carry on below the panel, onto the backdrop, and let go there.
+    const box = (await dialog.boundingBox())!;
+    const viewport = page.viewportSize()!;
+    await page.mouse.move(box.x + 40, Math.min(box.y + box.height + 20, viewport.height - 2), {
+      steps: 4,
+    });
+    await page.mouse.up();
+    await expect(panel).toBeVisible();
+    await expect.poll(() => labels(page).then((l) => l.at(-1))).toBe('Agreed');
+  });
 });

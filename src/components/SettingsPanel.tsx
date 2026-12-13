@@ -122,6 +122,7 @@ export function SettingsPanel({
   const previewOrderRef = useRef<number[] | null>(null);
   previewOrderRef.current = previewOrder;
   const templateListRef = useRef<HTMLDivElement>(null);
+  const pressOutsidePanelRef = useRef(false);
   const contentScrollRef = useRef<HTMLDivElement>(null);
   const autoScrollFrameRef = useRef(0);
   const draftTemplatesRef = useRef(draftTemplates);
@@ -286,10 +287,11 @@ export function SettingsPanel({
     const order = previewOrderRef.current;
     const list = templateListRef.current;
     if (!drag?.active || !order || !list) return;
-    const rows = Array.from(list.querySelectorAll<HTMLElement>('[data-template-row]'));
+    // Rows are told apart by their template index, not their position: the
+    // DOM may still show the order from before the last render.
     let slot = 0;
-    rows.forEach((row, pos) => {
-      if (order[pos] === drag.from) return;
+    list.querySelectorAll<HTMLElement>('[data-template-row]').forEach((row) => {
+      if (Number(row.dataset.templateRow) === drag.from) return;
       const rect = row.getBoundingClientRect();
       if (rect.top + rect.height / 2 < drag.lastY) slot++;
     });
@@ -414,8 +416,12 @@ export function SettingsPanel({
   useEffect(() => () => cancelAnimationFrame(autoScrollFrameRef.current), []);
 
   const startTemplateDrag = (e: React.PointerEvent<HTMLDivElement>, index: number) => {
-    // Mouse and pen only: a finger on the list scrolls the pane.
-    if (e.button !== 0 || e.pointerType === 'touch' || draftTemplates.length < 2) return;
+    if (e.button !== 0 || draftTemplates.length < 2) return;
+    // A finger drags from the handle only; anywhere else on the row it
+    // scrolls the pane.
+    if (e.pointerType === 'touch' && !(e.target as Element).closest?.('[data-template-handle]')) {
+      return;
+    }
     // Not from the edit and delete buttons: the release would click them.
     if ((e.target as Element).closest?.('button, input, textarea')) return;
     templateDragRef.current = {
@@ -567,7 +573,18 @@ export function SettingsPanel({
   ];
 
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center" onClick={onClose}>
+    <div
+      className="fixed inset-0 z-[100] flex items-center justify-center"
+      // Closes only when the press also began outside the panel: a drag or a
+      // text selection that starts inside and ends on the backdrop is not a
+      // click on the backdrop.
+      onPointerDown={(e) => {
+        pressOutsidePanelRef.current = !panelRef.current?.contains(e.target as Node);
+      }}
+      onClick={() => {
+        if (pressOutsidePanelRef.current) onClose();
+      }}
+    >
       {/* Backdrop */}
       <div className="absolute inset-0 bg-black/40 overlay-backdrop-enter" />
 
@@ -694,7 +711,7 @@ export function SettingsPanel({
                 {/* Template list */}
                 <div ref={templateListRef} className="space-y-1">
                   {shownTemplates.map(([t, i]) => (
-                    <div key={`${t.label}-${t.text}`} data-template-row>
+                    <div key={i} data-template-row={i}>
                       {editingIndex === i ? (
                         /* Editing inline */
                         <div className="rounded-lg border border-primary-border bg-primary-bg p-3 space-y-2">
@@ -740,7 +757,10 @@ export function SettingsPanel({
                           }`}
                         >
                           {/* Drag handle */}
-                          <span className="shrink-0 cursor-grab active:cursor-grabbing text-content-faint hover:text-content-muted">
+                          <span
+                            data-template-handle
+                            className="shrink-0 cursor-grab active:cursor-grabbing touch-none text-content-faint hover:text-content-muted"
+                          >
                             <svg
                               className="w-4 h-4"
                               fill="none"
