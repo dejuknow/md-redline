@@ -75,8 +75,10 @@ async function readLastBoot(path: string): Promise<number | null> {
     throw err;
   }
   const text = raw.trim();
-  if (!/^\d{1,15}$/.test(text)) {
-    console.warn(`[boot] ${path} does not hold a start time; starting from the clock`);
+  // At BOOT_TIME_MAX there is no later stamp to give, so it counts as no
+  // record and is replaced, rather than ending the guarantee for good.
+  if (!/^\d{1,15}$/.test(text) || Number(text) >= BOOT_TIME_MAX) {
+    console.warn(`[boot] ${path} does not hold a usable start time; starting from the clock`);
     return null;
   }
   return Number(text);
@@ -100,10 +102,6 @@ export async function claimBootTime(homeDir: string, floor: number): Promise<num
     release = await acquireFileLock(path);
     const last = await readLastBoot(path);
     const time = last === null ? floor : Math.max(floor, last + 1);
-    if (time > BOOT_TIME_MAX) {
-      console.warn(`[boot] ${path} holds a start time too far ahead; starting from the clock`);
-      return floor;
-    }
     try {
       await atomicWriteFile(path, `${time}\n`);
     } catch (err) {
@@ -111,7 +109,7 @@ export async function claimBootTime(homeDir: string, floor: number): Promise<num
     }
     return time;
   } catch (err) {
-    console.warn(`[boot] could not read the last server start time from ${path}:`, err);
+    console.warn(`[boot] could not claim a start time from ${path}; starting from the clock:`, err);
     return floor;
   } finally {
     await release?.().catch(() => {});

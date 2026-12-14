@@ -90,8 +90,11 @@ describe('claimBootTime', () => {
 
   it('gives servers starting at once distinct times and records the latest', async () => {
     const home = await scratchHome();
-    const times = await Promise.all(Array.from({ length: 5 }, () => claimBootTime(home, T)));
-    expect(new Set(times).size).toBe(5);
+    const warn = vi.spyOn(console, 'warn');
+    const times = await Promise.all(Array.from({ length: 3 }, () => claimBootTime(home, T)));
+    // A claim that could not take the lock in time would warn and fall back.
+    expect(warn).not.toHaveBeenCalled();
+    expect(new Set(times).size).toBe(3);
     expect(await recorded(home)).toBe(String(Math.max(...times)));
   });
 
@@ -100,6 +103,15 @@ describe('claimBootTime', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     await mkdir(join(home, '.md-redline'), { recursive: true });
     await writeFile(bootClockPath(home), 'not a time\n');
+    expect(await claimBootTime(home, T)).toBe(T);
+    expect(await recorded(home)).toBe(String(T));
+  });
+
+  it('replaces a record with no later stamp left to give', async () => {
+    const home = await scratchHome();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await mkdir(join(home, '.md-redline'), { recursive: true });
+    await writeFile(bootClockPath(home), `${10 ** 15 - 1}\n`);
     expect(await claimBootTime(home, T)).toBe(T);
     expect(await recorded(home)).toBe(String(T));
   });

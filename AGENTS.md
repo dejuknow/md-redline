@@ -4857,7 +4857,10 @@ to that second. A server that cannot read or write
 `<home>/.md-redline/boot-clock` starts from the clock, so if the clock was
 also set back by more than the time it took to restart, it sorts below its
 predecessor and an open page drops its versions until reloaded (a save shows
-as failed meanwhile). A GET
+as failed meanwhile). The same goes for the first start after upgrading from
+a version that kept no record, and for a start that finds the record's lock
+left by a server killed while holding it (it waits up to `LOCK_MAX_WAIT_MS`,
+then starts from the clock). A GET
 still reading a file through an open descriptor can stamp its text after a
 watcher stamped the file gone. A file replaced by one over the size limit
 sends a `too_large` frame that the tab does not act on, so it keeps the old
