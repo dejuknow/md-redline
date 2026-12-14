@@ -24,13 +24,22 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { spawn, type ChildProcess } from 'child_process';
 import { createServer as createNetServer, connect } from 'net';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from 'fs';
 import { rm } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { createMdrClient } from './mcp-stdio/client';
 import { sessionsFilePath } from './session-persistence';
 import { baselinesDirPath } from './baseline-persistence';
+import { bootClockDir } from './file-version';
 import type { WaitResult } from './mcp-stdio/types';
 
 const REPO_ROOT = join(__dirname, '..');
@@ -572,4 +581,37 @@ describe('agent before copies survive a real server restart (#138)', () => {
     await waitForServerReady(serverB, 10_000);
     expect((await fetchBaseline(baseUrl, docPath)).status).toBe(404);
   }, 30_000);
+});
+
+describe('a restarted server sorts after the one before it, whatever the clock says (#400)', () => {
+  async function bootOf(server: LaunchedServer, docPath: string): Promise<string> {
+    const res = await fetch(`${server.baseUrl}/api/file?path=${encodeURIComponent(docPath)}`);
+    expect(res.status).toBe(200);
+    return ((await res.json()) as { boot: string }).boot;
+  }
+
+  it('starts each server one past the last start recorded under its home, even one ahead of the clock', async () => {
+    const { homeDir, docPath } = makeHomeDir();
+    const port = await pickTestPort();
+    // A server started a year ahead of the clock as it reads now: the
+    // clock has been set back since.
+    const ahead = Date.now() + 365 * 24 * 60 * 60 * 1000;
+    mkdirSync(bootClockDir(homeDir), { recursive: true });
+    writeFileSync(join(bootClockDir(homeDir), String(ahead)), '');
+
+    // Persistence off, as in e2e: this guarantee does not depend on it.
+    const serverA = launchServer({ port, homeDir, persistSessions: false });
+    await waitForServerReady(serverA, 10_000);
+    const bootA = await bootOf(serverA, docPath);
+    expect(Number(bootA.split('-')[0])).toBe(ahead + 1);
+    await stopServer(serverA, 'SIGTERM');
+
+    const serverB = launchServer({ port, homeDir, persistSessions: false });
+    await waitForServerReady(serverB, 10_000);
+    const bootB = await bootOf(serverB, docPath);
+    expect(Number(bootB.split('-')[0])).toBe(ahead + 2);
+    expect(bootB > bootA).toBe(true);
+    const recorded = readdirSync(bootClockDir(homeDir)).map(Number);
+    expect(Math.max(...recorded)).toBe(ahead + 2);
+  }, 20_000);
 });

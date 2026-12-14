@@ -18,7 +18,7 @@ import {
   writePreferences,
 } from './preferences';
 import { atomicWriteFile } from './fs-retry';
-import { createVersionClock, revOf, VersionConflict } from './file-version';
+import { claimBootTime, createVersionClock, revOf, VersionConflict } from './file-version';
 import { followFile, type FollowedFile, type WatchLogEntry } from './file-watch';
 import { injectSvgDimensions } from './svg-dimensions';
 import { ReviewSessionStore, type PendingAsk, type PersistedStoreState } from './review-sessions';
@@ -2454,7 +2454,14 @@ export function createAppFull(options: CreateAppOptions = {}) {
     return { markersCleared };
   }
 
-  return { app, reviewSessions, baselines, sweepRestoredFollowUps, restoreReviewSessions };
+  return {
+    app,
+    reviewSessions,
+    baselines,
+    sweepRestoredFollowUps,
+    restoreReviewSessions,
+    versionClock,
+  };
 }
 
 /**
@@ -2514,15 +2521,21 @@ const updateChecker = createUpdateChecker({
 // createApp/createAppFull directly (never through this module-scope call, and
 // never through the isMainModule block that follows), so persistence stays
 // opt-in to a real server process.
-const { app, reviewSessions, baselines, sweepRestoredFollowUps, restoreReviewSessions } =
-  createAppFull({
-    staticDir: detectStaticDir(),
-    defaultTrustHome: true,
-    trustCwd: process.env.MD_REDLINE_INTERNAL_NO_CWD_TRUST !== '1',
-    testTrashDir: process.env.MD_REDLINE_INTERNAL_TEST_TRASH_DIR || undefined,
-    getLatestVersion: updatesEnabled ? updateChecker.getLatest : undefined,
-    isUpdateCheckPending: updatesEnabled ? updateChecker.isPending : undefined,
-  });
+const {
+  app,
+  reviewSessions,
+  baselines,
+  sweepRestoredFollowUps,
+  restoreReviewSessions,
+  versionClock,
+} = createAppFull({
+  staticDir: detectStaticDir(),
+  defaultTrustHome: true,
+  trustCwd: process.env.MD_REDLINE_INTERNAL_NO_CWD_TRUST !== '1',
+  testTrashDir: process.env.MD_REDLINE_INTERNAL_TEST_TRASH_DIR || undefined,
+  getLatestVersion: updatesEnabled ? updateChecker.getLatest : undefined,
+  isUpdateCheckPending: updatesEnabled ? updateChecker.isPending : undefined,
+});
 export { app };
 
 const DEFAULT_PORT = resolveApiPort();
@@ -2617,6 +2630,11 @@ if (isMainModule) {
   const gate = holdRequestsUntilOpen(app.fetch);
   findAvailablePort(gate.fetch)
     .then(async (port) => {
+      // Before the gate opens, so every version this process hands out
+      // carries a boot that sorts after any earlier server's, even when the
+      // clock went back since (#400). Not tied to persistSessions: it keeps
+      // open pages working across a restart, and remembers no review.
+      versionClock.startAt(await claimBootTime(resolveHomeDir(), versionClock.startedAt));
       // Only set once persistence is actually wired up below, so cleanup()
       // (which runs on every exit, including a plain process.exit(0) from
       // /api/shutdown; see the 'exit' listener below) has nothing to flush
