@@ -4691,16 +4691,20 @@ in Read mode too (a comment saved while an agent writes), not only to typing.
   as newer, and once any file has seen it, every version from an older
   process is dropped, for every file). The start time is never earlier than
   one past the last start any server under the same home recorded
-  (`claimBootTime` in `server/file-version.ts`, kept in
-  `<home>/.md-redline/boot-clock` under the shared file lock, taken before
-  the request gate opens), so a server restarted with the clock set back
-  still sorts after its predecessor (#400). A record that is missing,
-  unreadable or slower than `BOOT_CLAIM_DEADLINE_MS` (5 s) to answer starts
-  from the clock and never stops startup. The request gate waits for the
-  record to be read and written back, up to that deadline (at the deadline,
-  startup takes the claimed time if the record was read by then); a read
-  that answers after the deadline records the clock's time, and only over an
-  earlier record. Mtimes decide
+  (`claimBootTime` in `server/file-version.ts`, taken before the request
+  gate opens), so a server restarted with the clock set back still sorts
+  after its predecessor (#400). Each start is an empty file named by its
+  time in `<home>/.md-redline/boots/`, created exclusively (a time another
+  server took is stepped past), so no lock is involved and nothing is
+  rewritten: a server that stalls and resumes late can only add an earlier
+  entry. A start drops entries before its own, so the latest always
+  survives. A folder that is missing, unreadable or slower than
+  `BOOT_CLAIM_DEADLINE_MS` (5 s) to answer starts from the clock and never
+  stops startup. The request gate waits for the folder to be listed and the
+  entry created, up to that deadline (at the deadline, startup takes the
+  claimed time if the folder was listed by then); a listing that answers
+  after the deadline records the clock's time, unless a later entry is
+  there. Mtimes decide
   nothing: an agent write that keeps the mtime, or lands in the same
   millisecond, is still a different version.
 - _One record per file, one writer._ The record holds the disk version the
@@ -4858,23 +4862,16 @@ watch stream looks for it to come back about once a second
 (`REWATCH_POLL_MS`), so a file restored and deleted again within that second
 is not seen as deleted again, and a file a tool deletes and writes again (an
 unlink before the write, not an atomic rename) shows "Deleted on disk" for up
-to that second. A server that cannot read
-`<home>/.md-redline/boot-clock` in time starts from the clock, and one that
-cannot write it leaves its successor an older record, so if the clock was
-also set back by more than the time it took to restart, the restarted server
-sorts below its predecessor and an open page drops its versions until
+to that second. A server that cannot list
+`<home>/.md-redline/boots/` in time starts from the clock, and one that
+cannot create its entry leaves its successor an older one, so if the clock
+was also set back by more than the time it took to restart, the restarted
+server sorts below its predecessor and an open page drops its versions until
 reloaded (a save shows as failed meanwhile); a page that reached only the
 restarted server could then take a late answer from its predecessor as
-newer. The same goes for the first start after upgrading from a version
-that kept no record, for a start that finds the record's lock left by a
-server killed while holding it (it retries for about 3 s, then starts from
-the clock and records nothing for the next start), and for a server that
-dies while a write that outlasted the deadline is still landing (or whose
-write stalls past the lock's stale age, when another server can take the
-lock and claim the same time). A claim
-that stalls for longer than the lock's stale age (30 s) inside its write can
-still put an earlier time over a later server's, as with any holder of that
-lock. A GET
+newer. The same goes for the first start after upgrading from a version that
+kept no record, and for a server that dies while an entry that outlasted the
+deadline is still being created. A GET
 still reading a file through an open descriptor can stamp its text after a
 watcher stamped the file gone. A file replaced by one over the size limit
 sends a `too_large` frame that the tab does not act on, so it keeps the old

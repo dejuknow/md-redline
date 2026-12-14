@@ -1,8 +1,7 @@
 import { createHash, randomBytes } from 'crypto';
-import { mkdir, readFile } from 'fs/promises';
-import { dirname, join } from 'path';
-import { acquireFileLock } from '../bin/file-lock.js';
-import { atomicWriteFile, errorCode, retryTransient } from './fs-retry';
+import { mkdir, open, readdir, unlink } from 'fs/promises';
+import { join } from 'path';
+import { errorCode, retryTransient } from './fs-retry';
 
 /** Wide enough for any millisecond timestamp, so boots sort as text. */
 const BOOT_TIME_DIGITS = 15;
@@ -60,60 +59,90 @@ export function createVersionClock(now: number = Date.now()) {
   };
 }
 
-/** Where the last server start time is kept, shared by every port. */
-export function bootClockPath(homeDir: string): string {
-  return join(homeDir, '.md-redline', 'boot-clock');
+/**
+ * Where server start times are kept, shared by every port: one empty file per
+ * start, named by its time. A start is claimed by creating its file, which
+ * fails if another server already took that time, so no lock is needed and
+ * nothing is ever rewritten: a server that stalls and resumes late can only
+ * add an earlier entry, never take a later one away.
+ */
+export function bootClockDir(homeDir: string): string {
+  return join(homeDir, '.md-redline', 'boots');
 }
 
-/** The start time in the file, or null when there is no usable one. */
-async function readLastBoot(path: string): Promise<number | null> {
-  let raw: string;
+const BOOT_ENTRY = /^\d{1,15}$/;
+
+/** How many taken times a claim steps past before it settles for the clock. */
+const BOOT_CLAIM_ATTEMPTS = 16;
+
+/** The latest start time recorded in `dir`, or null when there is none. */
+async function latestBoot(dir: string): Promise<number | null> {
+  let latest: number | null = null;
+  for (const name of await retryTransient(() => readdir(dir))) {
+    if (!BOOT_ENTRY.test(name)) continue;
+    const time = Number(name);
+    // At BOOT_TIME_MAX there is no later stamp to give: not counted.
+    if (time < BOOT_TIME_MAX && (latest === null || time > latest)) latest = time;
+  }
+  return latest;
+}
+
+/** Creates the entry for `time`; false when another server already has it. */
+async function takeBootEntry(dir: string, time: number): Promise<boolean> {
   try {
-    raw = await retryTransient(() => readFile(path, 'utf8'));
+    await (await retryTransient(() => open(join(dir, String(time)), 'wx', 0o600))).close();
+    return true;
   } catch (err) {
-    if (errorCode(err) === 'ENOENT') return null;
+    if (errorCode(err) === 'EEXIST') return false;
     throw err;
   }
-  const text = raw.trim();
-  // At BOOT_TIME_MAX there is no later stamp to give, so it counts as no
-  // record and is replaced, rather than ending the guarantee for good.
-  if (!/^\d{1,15}$/.test(text) || Number(text) >= BOOT_TIME_MAX) {
-    console.warn(`[boot] ${path} does not hold a usable start time; starting from the clock`);
-    return null;
-  }
-  return Number(text);
 }
 
 /**
- * How long startup waits for its start time before it starts from the clock.
- * Past the lock's own retries (60 attempts of 25 to 50 ms, about 3 s at
- * worst), for a home on a network or synced folder whose reads can stall
- * rather than fail.
+ * Drops entries before `time`, which this server has just taken: the latest
+ * entry always survives, since an entry is only dropped by a server that
+ * holds a later one. Best effort.
+ */
+async function pruneBootEntries(dir: string, time: number): Promise<void> {
+  try {
+    for (const name of await readdir(dir)) {
+      if (BOOT_ENTRY.test(name) && Number(name) < time) {
+        await unlink(join(dir, name)).catch(() => {});
+      }
+    }
+  } catch {
+    // A folder that cannot be listed now is listed again at the next start.
+  }
+}
+
+/**
+ * How long startup waits for its start time before it starts from the clock,
+ * for a home on a network or synced folder whose calls can stall rather than
+ * fail.
  */
 export const BOOT_CLAIM_DEADLINE_MS = 5_000;
 
 /**
  * This server process's start time: `floor` (the clock's own start time), or
- * one past the last start time any server under this home recorded, whichever
- * is later, recorded in turn for the next one. Taken under the file's
- * cross-process lock, so two servers starting at once (on two ports) cannot
- * write the shared record back to an earlier time.
+ * one past the latest start any server under this home recorded, whichever is
+ * later, recorded in turn for the next one (see bootClockDir). Two servers
+ * starting at once (on two ports) get different times.
  *
- * `time` settles once the write back is done, so the next start sees the
- * boot this server hands out, and `recorded` once the lock is released.
+ * `time` settles once this start's entry exists, so the next start sees the
+ * boot this server hands out, and `recorded` once older entries are pruned.
  * Never fails and never holds startup past `deadlineMs`: then `time` is the
- * claimed time if the record was read by then (its write still finishing),
- * else `floor`, which a read that answers later records, only over an
- * earlier record. A record missing or unreadable starts from `floor`. A write
- * that fails still hands startup the claimed time, which sorts after the
- * last server's; only the next start loses this guarantee.
+ * claimed time if the entries were listed by then (its entry still being
+ * created), else `floor`, which a listing that answers later records. With
+ * the folder missing or unreadable it starts from `floor`. An entry that
+ * cannot be created still hands startup the claimed time, which sorts after
+ * the last server's; only the next start loses this guarantee.
  */
 export function startBootClaim(
   homeDir: string,
   floor: number,
   { deadlineMs = BOOT_CLAIM_DEADLINE_MS }: { deadlineMs?: number } = {},
 ): { time: Promise<number>; recorded: Promise<void> } {
-  const path = bootClockPath(homeDir);
+  const dir = bootClockDir(homeDir);
   let claimed: number | null = null;
   let settledAt: number | null = null;
   let resolveTime!: (time: number) => void;
@@ -127,15 +156,15 @@ export function startBootClaim(
   const timer = setTimeout(() => {
     console.warn(
       claimed === null
-        ? `[boot] ${path} did not answer in ${deadlineMs}ms; starting from the clock`
-        : `[boot] recording this server's start time in ${path} is taking over ${deadlineMs}ms`,
+        ? `[boot] ${dir} did not answer in ${deadlineMs}ms; starting from the clock`
+        : `[boot] recording this server's start time in ${dir} is taking over ${deadlineMs}ms`,
     );
     settle(claimed ?? floor);
   }, deadlineMs);
   timer.unref?.();
   /** The time to record: the claim, or what startup already went on with. */
-  const read = (value: number): number => (claimed = settledAt ?? value);
-  return { time, recorded: recordBootTime(path, floor, read, settle) };
+  const choose = (value: number): number => (claimed = settledAt ?? value);
+  return { time, recorded: recordBootTime(dir, floor, choose, settle) };
 }
 
 /** `startBootClaim`'s time alone, for startup. */
@@ -148,30 +177,38 @@ export function claimBootTime(
 }
 
 async function recordBootTime(
-  path: string,
+  dir: string,
   floor: number,
-  read: (claimed: number) => number,
+  choose: (claimed: number) => number,
   settle: (time: number) => void,
 ): Promise<void> {
-  let release: (() => Promise<void>) | null = null;
   try {
-    await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-    release = await acquireFileLock(path);
-    const last = await readLastBoot(path);
-    const record = read(last === null ? floor : Math.max(floor, last + 1));
-    if (last === null || record > last) {
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    let record = floor;
+    for (let attempt = 0; attempt < BOOT_CLAIM_ATTEMPTS; attempt++) {
+      const last = await latestBoot(dir);
+      record = choose(last === null ? floor : Math.max(floor, last + 1));
+      // A late claim's `floor` that a later entry already covers.
+      if (last !== null && record <= last) break;
+      let taken: boolean;
       try {
-        await atomicWriteFile(path, `${record}\n`);
+        taken = await takeBootEntry(dir, record);
       } catch (err) {
-        console.warn(`[boot] could not record this server's start time in ${path}:`, err);
+        console.warn(`[boot] could not record this server's start time in ${dir}:`, err);
+        settle(record);
+        return;
       }
+      // Another server took this time first: step past it.
+      if (!taken) continue;
+      settle(record);
+      await pruneBootEntries(dir, record);
+      return;
     }
+    // Past a late claim's covered time, or every time tried was taken.
     settle(record);
   } catch (err) {
-    console.warn(`[boot] could not claim a start time from ${path}; starting from the clock:`, err);
+    console.warn(`[boot] could not claim a start time from ${dir}; starting from the clock:`, err);
     settle(floor);
-  } finally {
-    await release?.().catch(() => {});
   }
 }
 

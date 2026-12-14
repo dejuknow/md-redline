@@ -24,14 +24,22 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { spawn, type ChildProcess } from 'child_process';
 import { createServer as createNetServer, connect } from 'net';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from 'fs';
 import { rm } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { createMdrClient } from './mcp-stdio/client';
 import { sessionsFilePath } from './session-persistence';
 import { baselinesDirPath } from './baseline-persistence';
-import { bootClockPath } from './file-version';
+import { bootClockDir } from './file-version';
 import type { WaitResult } from './mcp-stdio/types';
 
 const REPO_ROOT = join(__dirname, '..');
@@ -588,8 +596,8 @@ describe('a restarted server sorts after the one before it, whatever the clock s
     // A server started a year ahead of the clock as it reads now: the
     // clock has been set back since.
     const ahead = Date.now() + 365 * 24 * 60 * 60 * 1000;
-    mkdirSync(join(homeDir, '.md-redline'), { recursive: true });
-    writeFileSync(bootClockPath(homeDir), `${ahead}\n`);
+    mkdirSync(bootClockDir(homeDir), { recursive: true });
+    writeFileSync(join(bootClockDir(homeDir), String(ahead)), '');
 
     // Persistence off, as in e2e: this guarantee does not depend on it.
     const serverA = launchServer({ port, homeDir, persistSessions: false });
@@ -603,6 +611,6 @@ describe('a restarted server sorts after the one before it, whatever the clock s
     const bootB = await bootOf(serverB, docPath);
     expect(Number(bootB.split('-')[0])).toBe(ahead + 2);
     expect(bootB > bootA).toBe(true);
-    expect(readFileSync(bootClockPath(homeDir), 'utf8').trim()).toBe(String(ahead + 2));
+    expect(readdirSync(bootClockDir(homeDir))).toEqual([String(ahead + 2)]);
   }, 20_000);
 });

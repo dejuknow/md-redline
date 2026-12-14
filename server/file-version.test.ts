@@ -1,27 +1,60 @@
-import { existsSync } from 'fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises';
+import { readdirSync } from 'fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { acquireFileLock } from '../bin/file-lock.js';
-import { bootClockPath, createVersionClock, startBootClaim } from './file-version';
+import { bootClockDir, createVersionClock, startBootClaim } from './file-version';
 
-/** Holds the record's write back while set, for a write slower than the deadline. */
-const slowWrite = vi.hoisted(() => ({ until: null as Promise<void> | null }));
-vi.mock('./fs-retry', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./fs-retry')>();
+/**
+ * Stalls the next readdir or open of the boot folder until released, and says
+ * when a call has reached it, so a deadline test never races real I/O.
+ */
+const stall = vi.hoisted(() => {
+  type Gate = { reached: Promise<void>; release: () => void; hold: Promise<void>; hit: () => void };
+  const gates: Partial<Record<'readdir' | 'open', Gate>> = {};
+  return {
+    gates,
+    arm(call: 'readdir' | 'open') {
+      let hit!: () => void;
+      let release!: () => void;
+      const gate: Gate = {
+        reached: new Promise<void>((resolve) => (hit = resolve)),
+        hold: new Promise<void>((resolve) => (release = resolve)),
+        hit: () => hit(),
+        release: () => release(),
+      };
+      gates[call] = gate;
+      return gate;
+    },
+    async pass(call: 'readdir' | 'open', path: unknown) {
+      const gate = gates[call];
+      if (!gate || !String(path).includes(`${'.md-redline'}`)) return;
+      delete gates[call];
+      gate.hit();
+      await gate.hold;
+    },
+  };
+});
+vi.mock('fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fs/promises')>();
   return {
     ...actual,
-    atomicWriteFile: async (...args: Parameters<typeof actual.atomicWriteFile>) => {
-      if (slowWrite.until) await slowWrite.until;
-      return actual.atomicWriteFile(...args);
+    readdir: async (...args: Parameters<typeof actual.readdir>) => {
+      await stall.pass('readdir', args[0]);
+      return actual.readdir(...args);
+    },
+    open: async (...args: Parameters<typeof actual.open>) => {
+      await stall.pass('open', args[0]);
+      return actual.open(...args);
     },
   };
 });
 
 const dirs: string[] = [];
 afterEach(async () => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
+  for (const gate of Object.values(stall.gates)) gate?.release();
   await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })));
 });
 
@@ -31,13 +64,21 @@ async function scratchHome(): Promise<string> {
   return dir;
 }
 
-async function recorded(home: string): Promise<string> {
-  return (await readFile(bootClockPath(home), 'utf8')).trim();
+/** The start times recorded under `home`, oldest first. */
+function entries(home: string): number[] {
+  return readdirSync(bootClockDir(home))
+    .map(Number)
+    .sort((a, b) => a - b);
+}
+
+async function seed(home: string, ...times: (number | string)[]): Promise<void> {
+  await mkdir(bootClockDir(home), { recursive: true });
+  for (const time of times) await writeFile(join(bootClockDir(home), String(time)), '');
 }
 
 const T = Date.UTC(2026, 11, 14, 12, 0, 0);
 
-/** A claim's time, once it has also written its record and let go of the lock. */
+/** A claim's time, once it has also recorded it and pruned older entries. */
 async function claim(home: string, floor: number): Promise<number> {
   const { time, recorded } = startBootClaim(home, floor);
   await recorded;
@@ -86,17 +127,18 @@ describe('startBootClaim', () => {
   it('starts from the clock on a first start, and records it', async () => {
     const home = await scratchHome();
     expect(await claim(home, T)).toBe(T);
-    expect(await recorded(home)).toBe(String(T));
+    expect(entries(home)).toEqual([T]);
   });
 
-  it('hands startup its time only once the record holds it', async () => {
+  it('hands startup its time only once its entry exists', async () => {
     const home = await scratchHome();
     await claim(home, T);
     const next = startBootClaim(home, T - 60_000);
     const time = await next.time;
     expect(time).toBe(T + 1);
-    expect(await recorded(home)).toBe(String(time));
+    expect(entries(home)).toContain(time);
     await next.recorded;
+    expect(entries(home)).toEqual([T + 1]);
   });
 
   it('sorts a restart with the clock set back after the server before it (#400)', async () => {
@@ -110,109 +152,124 @@ describe('startBootClaim', () => {
 
     expect(second.startedAt).toBe(T + 1);
     expect(second.boot > first.boot).toBe(true);
-    expect(await recorded(home)).toBe(String(T + 1));
   });
 
-  it('starts from the clock when it is past the record', async () => {
+  it('starts from the clock when it is past the latest entry', async () => {
     const home = await scratchHome();
     await claim(home, T);
     expect(await claim(home, T + 60_000)).toBe(T + 60_000);
+    expect(entries(home)).toEqual([T + 60_000]);
   });
 
-  it('gives servers starting at once distinct times and records the latest', async () => {
+  it('gives servers starting at once distinct times and keeps the latest', async () => {
     const home = await scratchHome();
     const warn = vi.spyOn(console, 'warn');
-    const times = await Promise.all(Array.from({ length: 3 }, () => claim(home, T)));
-    // A claim that could not take the lock in time would warn and fall back.
+    const times = await Promise.all(Array.from({ length: 4 }, () => claim(home, T)));
     expect(warn).not.toHaveBeenCalled();
-    expect(new Set(times).size).toBe(3);
-    expect(await recorded(home)).toBe(String(Math.max(...times)));
+    expect(new Set(times).size).toBe(4);
+    expect(entries(home).at(-1)).toBe(Math.max(...times));
   });
 
-  it('starts from the clock over a record that holds no time, and replaces it', async () => {
+  it('steps past a time another server takes between listing and creating', async () => {
     const home = await scratchHome();
-    vi.spyOn(console, 'warn').mockImplementation(() => {});
-    await mkdir(join(home, '.md-redline'), { recursive: true });
-    await writeFile(bootClockPath(home), 'not a time\n');
-    expect(await claim(home, T)).toBe(T);
-    expect(await recorded(home)).toBe(String(T));
+    await seed(home, T);
+    const gate = stall.arm('open');
+    const next = startBootClaim(home, T - 60_000);
+    await gate.reached;
+    // Another server takes T + 1 first.
+    await writeFile(join(bootClockDir(home), String(T + 1)), '');
+    gate.release();
+    expect(await next.time).toBe(T + 2);
+    await next.recorded;
+    expect(entries(home)).toEqual([T + 2]);
   });
 
-  it('replaces a record with no later stamp left to give', async () => {
+  it('a server that resumes late cannot take a later entry away', async () => {
     const home = await scratchHome();
-    vi.spyOn(console, 'warn').mockImplementation(() => {});
-    await mkdir(join(home, '.md-redline'), { recursive: true });
-    await writeFile(bootClockPath(home), `${10 ** 15 - 1}\n`);
-    expect(await claim(home, T)).toBe(T);
-    expect(await recorded(home)).toBe(String(T));
+    await seed(home, T);
+    const gate = stall.arm('open');
+    // This server listed T and stalls before creating T + 1...
+    const stalled = startBootClaim(home, T - 60_000, { deadlineMs: 60_000 });
+    await gate.reached;
+    // ...while another starts with the clock ahead, and serves.
+    expect(await claim(home, T + 3_600_000)).toBe(T + 3_600_000);
+    gate.release();
+    expect(await stalled.time).toBe(T + 1);
+    await stalled.recorded;
+    // The next start, with the clock set back again, still sorts last.
+    expect(await claim(home, T - 120_000)).toBe(T + 3_600_001);
   });
 
-  it('starts from the clock when the record does not answer in time, and records that time', async () => {
+  it('ignores names that are not start times, and one with no later stamp left', async () => {
+    const home = await scratchHome();
+    await seed(home, 'notes.txt', `${10 ** 15 - 1}`, T);
+    expect(await claim(home, T - 60_000)).toBe(T + 1);
+  });
+
+  it('starts from the clock when the folder does not answer in time, and records that time', async () => {
     const home = await scratchHome();
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    await mkdir(join(home, '.md-redline'), { recursive: true });
-    await writeFile(bootClockPath(home), `${T - 60_000}\n`);
-    // Another holder keeps the record busy past the deadline.
-    const release = await acquireFileLock(bootClockPath(home));
-    const startedAt = performance.now();
-    const late = startBootClaim(home, T, { deadlineMs: 50 });
+    await seed(home, T - 60_000);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const gate = stall.arm('readdir');
+    const late = startBootClaim(home, T, { deadlineMs: 5_000 });
+    await gate.reached;
+    vi.advanceTimersByTime(5_000);
     expect(await late.time).toBe(T);
-    expect(performance.now() - startedAt).toBeLessThan(1_000);
     expect(warn).toHaveBeenCalled();
-    await release();
-    // The late claim gets the lock now and records the time startup used.
+    gate.release();
+    // The late listing records the time startup used.
     await late.recorded;
-    expect(await recorded(home)).toBe(String(T));
+    expect(entries(home)).toEqual([T]);
   });
 
-  it('hands startup the claimed time when only the write outlasts the deadline', async () => {
-    const home = await scratchHome();
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    await mkdir(join(home, '.md-redline'), { recursive: true });
-    await writeFile(bootClockPath(home), `${T}\n`);
-    let finishWrite!: () => void;
-    slowWrite.until = new Promise((resolve) => (finishWrite = resolve));
-    try {
-      const next = startBootClaim(home, T - 60_000, { deadlineMs: 50 });
-      expect(await next.time).toBe(T + 1);
-      expect(warn).toHaveBeenCalled();
-      finishWrite();
-      await next.recorded;
-      expect(await recorded(home)).toBe(String(T + 1));
-    } finally {
-      slowWrite.until = null;
-    }
-  });
-
-  it('a late claim never writes over a later record', async () => {
+  it('a late listing never adds over a later entry', async () => {
     const home = await scratchHome();
     vi.spyOn(console, 'warn').mockImplementation(() => {});
-    await mkdir(join(home, '.md-redline'), { recursive: true });
-    await writeFile(bootClockPath(home), `${T + 60_000}\n`);
-    const release = await acquireFileLock(bootClockPath(home));
-    const late = startBootClaim(home, T, { deadlineMs: 50 });
+    await seed(home, T + 60_000);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const gate = stall.arm('readdir');
+    const late = startBootClaim(home, T, { deadlineMs: 5_000 });
+    await gate.reached;
+    vi.advanceTimersByTime(5_000);
     expect(await late.time).toBe(T);
-    await release();
+    gate.release();
     await late.recorded;
-    expect(await recorded(home)).toBe(String(T + 60_000));
+    expect(entries(home)).toEqual([T + 60_000]);
   });
 
-  it('never fails startup when the record cannot be read', async () => {
+  it('hands startup the claimed time when only creating its entry outlasts the deadline', async () => {
     const home = await scratchHome();
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    // A folder where the record should be: reading it fails with EISDIR.
-    await mkdir(bootClockPath(home), { recursive: true });
+    await seed(home, T);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const gate = stall.arm('open');
+    const next = startBootClaim(home, T - 60_000, { deadlineMs: 5_000 });
+    await gate.reached;
+    vi.advanceTimersByTime(5_000);
+    expect(await next.time).toBe(T + 1);
+    expect(warn).toHaveBeenCalled();
+    gate.release();
+    await next.recorded;
+    expect(entries(home)).toEqual([T + 1]);
+  });
+
+  it('never fails startup when the folder cannot be listed', async () => {
+    const home = await scratchHome();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    // A file where the folder should be.
+    await mkdir(join(home, '.md-redline'), { recursive: true });
+    await writeFile(bootClockDir(home), '');
     expect(await claim(home, T)).toBe(T);
     expect(warn).toHaveBeenCalled();
   });
 
-  it('never fails startup when the home cannot hold the record', async () => {
+  it('never fails startup when the home cannot hold the folder', async () => {
     const home = await scratchHome();
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     // A file where the .md-redline folder should be.
     await writeFile(join(home, '.md-redline'), '');
     expect(await claim(home, T)).toBe(T);
     expect(warn).toHaveBeenCalled();
-    expect(existsSync(`${bootClockPath(home)}.lock`)).toBe(false);
   });
 });
