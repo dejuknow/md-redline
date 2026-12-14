@@ -2272,8 +2272,8 @@ describe('/api/pick-file', () => {
     expect(response.status).toBe(200);
     expect(body.path).toBe(externalFile);
 
-    // The save is awaited before the response; read it back.
-    const parsed = await waitForPrefs(realHome, (p) => p.trustedRoots?.includes(externalDir));
+    // The save is awaited before the response, so it is on disk already.
+    const parsed = JSON.parse(await readFile(join(realHome, '.md-redline.json'), 'utf-8'));
     expect(parsed.trustedRoots).toContain(externalDir);
 
     await rm(realHome, { recursive: true, force: true });
@@ -2758,8 +2758,22 @@ describe('/api/pick-folder', () => {
         roots.push(d);
       }
       const outside = await tmpDir();
-      let ctx = await setup('darwin', outside + '\n', {}, { prefs: { trustedRoots: roots } });
+      // With 49 saved, the 50th pick still fits: the start folder takes no slot.
+      let ctx = await setup(
+        'darwin',
+        outside + '\n',
+        {},
+        {
+          prefs: { trustedRoots: roots.slice(0, 49) },
+        },
+      );
       let r = await requestJson(ctx.pickApp, '/api/pick-folder', PICK);
+      expect(r.response.status).toBe(200);
+      expect((await readPrefs(ctx.home)).trustedRoots).toEqual([...roots.slice(0, 49), outside]);
+      await rm(ctx.home, { recursive: true, force: true });
+
+      ctx = await setup('darwin', outside + '\n', {}, { prefs: { trustedRoots: roots } });
+      r = await requestJson(ctx.pickApp, '/api/pick-folder', PICK);
       expect(r.response.status).toBe(409);
       expect(r.body).toEqual({ error: 'Too many trusted folders' });
       expect((await readPrefs(ctx.home)).trustedRoots).toEqual(roots);
@@ -2810,17 +2824,15 @@ describe('/api/pick-folder', () => {
 
       // A file the session can already read (inside the start folder) opens,
       // unsaved.
-      ctx = await setup(
-        'darwin',
-        join(docsDir, 'readme.md') + '\n',
-        {},
-        {
-          prefs: { trustedRoots: roots },
-        },
-      );
+      ctx = await setup('darwin', docsFile + '\n', {}, { prefs: { trustedRoots: roots } });
       r = await requestJson(ctx.pickApp, '/api/pick-file', PICK);
       expect(r.response.status).toBe(200);
       expect((await readPrefs(ctx.home)).trustedRoots).toEqual(roots);
+      const opened = await requestJson(
+        ctx.pickApp,
+        `/api/file?path=${encodeURIComponent(docsFile)}`,
+      );
+      expect(opened.response.status).toBe(200);
       await rm(ctx.home, { recursive: true, force: true });
 
       // A file in a folder inside a saved folder takes no slot and opens.

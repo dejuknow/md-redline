@@ -346,6 +346,20 @@ describe('addTrustedRoot', () => {
     expect((await readPreferences(testDir)).trustedRoots).toHaveLength(2);
   });
 
+  it('still answers full or covered when the unchanged file cannot be rewritten', async () => {
+    // A refusal must stay a refusal: if the no-op rewrite fails (a full disk),
+    // the caller would otherwise read the error as an unsaved grant.
+    await writePreferences(testDir, { trustedRoots: ['/a', '/b'] });
+    fault.rename.code = 'ENOSPC';
+    fault.rename.failuresLeft = 10;
+    expect(await addTrustedRoot(testDir, '/c', undefined, 2)).toBe('full');
+    expect(await addTrustedRoot(testDir, '/a', undefined, 2)).toBe('covered');
+    // A save that would have added the path still reports the failure.
+    await expectRejectionCode(addTrustedRoot(testDir, '/c'), 'ENOSPC');
+    fault.rename.failuresLeft = 0;
+    expect((await readPreferences(testDir)).trustedRoots).toEqual(['/a', '/b']);
+  });
+
   it('serializes concurrent calls without race', async () => {
     await Promise.all([
       addTrustedRoot(testDir, '/p1'),

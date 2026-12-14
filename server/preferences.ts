@@ -402,19 +402,27 @@ export async function addTrustedRoot(
   covers?: (root: string) => boolean,
   limit?: number,
 ): Promise<'added' | 'covered' | 'full'> {
-  let result: 'added' | 'covered' | 'full' = 'covered';
-  await writePreferences(homeDir, (current) => {
-    const list = current.trustedRoots ?? [];
-    if (list.includes(path) || (covers && list.some(covers))) {
-      result = 'covered';
-      return {};
-    }
-    if (limit !== undefined && list.length >= limit) {
-      result = 'full';
-      return {};
-    }
-    result = 'added';
-    return { trustedRoots: [...list, path] };
-  });
-  return result;
+  let result: 'added' | 'covered' | 'full' | undefined;
+  try {
+    await writePreferences(homeDir, (current) => {
+      const list = current.trustedRoots ?? [];
+      if (list.includes(path) || (covers && list.some(covers))) {
+        result = 'covered';
+        return {};
+      }
+      if (limit !== undefined && list.length >= limit) {
+        result = 'full';
+        return {};
+      }
+      result = 'added';
+      return { trustedRoots: [...list, path] };
+    });
+  } catch (err) {
+    // 'covered' and 'full' wrote nothing new, so a failed rewrite of the
+    // unchanged file does not change the answer. Only a failed append, or a
+    // failure before the list was read, is the caller's to handle.
+    if (result === 'covered' || result === 'full') return result;
+    throw err;
+  }
+  return result ?? 'covered';
 }
