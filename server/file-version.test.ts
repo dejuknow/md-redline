@@ -4,7 +4,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { acquireFileLock } from '../bin/file-lock.js';
-import { bootClockPath, claimBootTime, createVersionClock } from './file-version';
+import { bootClockPath, createVersionClock, startBootClaim } from './file-version';
 
 const dirs: string[] = [];
 afterEach(async () => {
@@ -23,6 +23,13 @@ async function recorded(home: string): Promise<string> {
 }
 
 const T = Date.UTC(2026, 11, 14, 12, 0, 0);
+
+/** A claim's time, once it has also written its record and let go of the lock. */
+async function claim(home: string, floor: number): Promise<number> {
+  const { time, recorded } = startBootClaim(home, floor);
+  await recorded;
+  return time;
+}
 
 describe('createVersionClock', () => {
   it('orders processes by start time as text, whatever the random suffix', () => {
@@ -62,21 +69,21 @@ describe('createVersionClock', () => {
   });
 });
 
-describe('claimBootTime', () => {
+describe('startBootClaim', () => {
   it('starts from the clock on a first start, and records it', async () => {
     const home = await scratchHome();
-    expect(await claimBootTime(home, T)).toBe(T);
+    expect(await claim(home, T)).toBe(T);
     expect(await recorded(home)).toBe(String(T));
   });
 
   it('sorts a restart with the clock set back after the server before it (#400)', async () => {
     const home = await scratchHome();
     const first = createVersionClock(T);
-    first.startAt(await claimBootTime(home, first.startedAt));
+    first.startAt(await claim(home, first.startedAt));
 
     // The next server starts a minute earlier by the wall clock.
     const second = createVersionClock(T - 60_000);
-    second.startAt(await claimBootTime(home, second.startedAt));
+    second.startAt(await claim(home, second.startedAt));
 
     expect(second.startedAt).toBe(T + 1);
     expect(second.boot > first.boot).toBe(true);
@@ -85,14 +92,14 @@ describe('claimBootTime', () => {
 
   it('starts from the clock when it is past the record', async () => {
     const home = await scratchHome();
-    await claimBootTime(home, T);
-    expect(await claimBootTime(home, T + 60_000)).toBe(T + 60_000);
+    await claim(home, T);
+    expect(await claim(home, T + 60_000)).toBe(T + 60_000);
   });
 
   it('gives servers starting at once distinct times and records the latest', async () => {
     const home = await scratchHome();
     const warn = vi.spyOn(console, 'warn');
-    const times = await Promise.all(Array.from({ length: 3 }, () => claimBootTime(home, T)));
+    const times = await Promise.all(Array.from({ length: 3 }, () => claim(home, T)));
     // A claim that could not take the lock in time would warn and fall back.
     expect(warn).not.toHaveBeenCalled();
     expect(new Set(times).size).toBe(3);
@@ -104,7 +111,7 @@ describe('claimBootTime', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     await mkdir(join(home, '.md-redline'), { recursive: true });
     await writeFile(bootClockPath(home), 'not a time\n');
-    expect(await claimBootTime(home, T)).toBe(T);
+    expect(await claim(home, T)).toBe(T);
     expect(await recorded(home)).toBe(String(T));
   });
 
@@ -113,7 +120,7 @@ describe('claimBootTime', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     await mkdir(join(home, '.md-redline'), { recursive: true });
     await writeFile(bootClockPath(home), `${10 ** 15 - 1}\n`);
-    expect(await claimBootTime(home, T)).toBe(T);
+    expect(await claim(home, T)).toBe(T);
     expect(await recorded(home)).toBe(String(T));
   });
 
@@ -125,15 +132,14 @@ describe('claimBootTime', () => {
     // Another holder keeps the record busy past the deadline.
     const release = await acquireFileLock(bootClockPath(home));
     const startedAt = performance.now();
-    expect(await claimBootTime(home, T, { deadlineMs: 50 })).toBe(T);
+    const late = startBootClaim(home, T, { deadlineMs: 50 });
+    expect(await late.time).toBe(T);
     expect(performance.now() - startedAt).toBeLessThan(1_000);
     expect(warn).toHaveBeenCalled();
     await release();
     // The late claim gets the lock now and records the time startup used.
-    await vi.waitFor(async () => expect(await recorded(home)).toBe(String(T)), { timeout: 5_000 });
-    await vi.waitFor(() => expect(existsSync(`${bootClockPath(home)}.lock`)).toBe(false), {
-      timeout: 5_000,
-    });
+    await late.recorded;
+    expect(await recorded(home)).toBe(String(T));
   });
 
   it('a late claim never writes over a later record', async () => {
@@ -142,13 +148,10 @@ describe('claimBootTime', () => {
     await mkdir(join(home, '.md-redline'), { recursive: true });
     await writeFile(bootClockPath(home), `${T + 60_000}\n`);
     const release = await acquireFileLock(bootClockPath(home));
-    expect(await claimBootTime(home, T, { deadlineMs: 50 })).toBe(T);
+    const late = startBootClaim(home, T, { deadlineMs: 50 });
+    expect(await late.time).toBe(T);
     await release();
-    // The late claim has taken and dropped the lock once it is gone again.
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    await vi.waitFor(() => expect(existsSync(`${bootClockPath(home)}.lock`)).toBe(false), {
-      timeout: 5_000,
-    });
+    await late.recorded;
     expect(await recorded(home)).toBe(String(T + 60_000));
   });
 
@@ -157,7 +160,7 @@ describe('claimBootTime', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     // A folder where the record should be: reading it fails with EISDIR.
     await mkdir(bootClockPath(home), { recursive: true });
-    expect(await claimBootTime(home, T)).toBe(T);
+    expect(await claim(home, T)).toBe(T);
     expect(warn).toHaveBeenCalled();
   });
 
@@ -166,7 +169,7 @@ describe('claimBootTime', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     // A file where the .md-redline folder should be.
     await writeFile(join(home, '.md-redline'), '');
-    expect(await claimBootTime(home, T)).toBe(T);
+    expect(await claim(home, T)).toBe(T);
     expect(warn).toHaveBeenCalled();
     expect(existsSync(`${bootClockPath(home)}.lock`)).toBe(false);
   });

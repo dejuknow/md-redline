@@ -100,44 +100,62 @@ export const BOOT_CLAIM_DEADLINE_MS = 5_000;
  * write the shared record back to an earlier time.
  *
  * Never fails and never holds startup past `deadlineMs`: with the record
- * missing, unreadable or too slow to answer it starts from `floor`, and a
- * record it cannot write back only costs the next start this guarantee. A
- * claim still running at the deadline records `floor`, the time startup went
- * on with, and only over an earlier record.
+ * missing, unreadable or too slow to answer it starts from `floor`. `time`
+ * settles as soon as the record is read; writing it back and releasing the
+ * lock finish in `recorded`, and a record that cannot be written back only
+ * costs the next start this guarantee. A read that answers after the
+ * deadline records `floor`, the time startup went on with, and only over an
+ * earlier record.
  */
-export async function claimBootTime(
+export function startBootClaim(
   homeDir: string,
   floor: number,
   { deadlineMs = BOOT_CLAIM_DEADLINE_MS }: { deadlineMs?: number } = {},
-): Promise<number> {
+): { time: Promise<number>; recorded: Promise<void> } {
   const path = bootClockPath(homeDir);
-  let expired = false;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const deadline = new Promise<number>((resolve) => {
-    timer = setTimeout(() => {
-      expired = true;
-      console.warn(`[boot] ${path} did not answer in ${deadlineMs}ms; starting from the clock`);
-      resolve(floor);
-    }, deadlineMs);
-    timer.unref?.();
-  });
-  try {
-    return await Promise.race([claimLocked(path, floor, () => expired), deadline]);
-  } finally {
+  let settled = false;
+  let resolveTime!: (time: number) => void;
+  const time = new Promise<number>((resolve) => (resolveTime = resolve));
+  /** Hands startup its time; false when it already went on without one. */
+  const settle = (value: number): boolean => {
+    if (settled) return false;
+    settled = true;
     clearTimeout(timer);
-  }
+    resolveTime(value);
+    return true;
+  };
+  const timer = setTimeout(() => {
+    if (settle(floor)) {
+      console.warn(`[boot] ${path} did not answer in ${deadlineMs}ms; starting from the clock`);
+    }
+  }, deadlineMs);
+  timer.unref?.();
+  return { time, recorded: recordBootTime(path, floor, settle) };
 }
 
-async function claimLocked(path: string, floor: number, expired: () => boolean): Promise<number> {
+/** `startBootClaim`'s time alone, for startup. */
+export function claimBootTime(
+  homeDir: string,
+  floor: number,
+  options?: { deadlineMs?: number },
+): Promise<number> {
+  return startBootClaim(homeDir, floor, options).time;
+}
+
+async function recordBootTime(
+  path: string,
+  floor: number,
+  settle: (time: number) => boolean,
+): Promise<void> {
   let release: (() => Promise<void>) | null = null;
   try {
     await mkdir(dirname(path), { recursive: true, mode: 0o700 });
     release = await acquireFileLock(path);
     const last = await readLastBoot(path);
-    const time = last === null ? floor : Math.max(floor, last + 1);
+    const claimed = last === null ? floor : Math.max(floor, last + 1);
     // Past the deadline startup went on with `floor`: record that instead,
     // and never over a later record.
-    const record = expired() ? floor : time;
+    const record = settle(claimed) ? claimed : floor;
     if (last === null || record > last) {
       try {
         await atomicWriteFile(path, `${record}\n`);
@@ -145,19 +163,15 @@ async function claimLocked(path: string, floor: number, expired: () => boolean):
         console.warn(`[boot] could not record this server's start time in ${path}:`, err);
       }
     }
-    return time;
   } catch (err) {
-    if (!expired()) {
+    if (settle(floor)) {
       console.warn(
         `[boot] could not claim a start time from ${path}; starting from the clock:`,
         err,
       );
     }
-    return floor;
   } finally {
-    // Not awaited: the time is settled, and a slow release must not run it
-    // past the deadline. The lock module removes a held lock at exit.
-    void release?.().catch(() => {});
+    await release?.().catch(() => {});
   }
 }
 

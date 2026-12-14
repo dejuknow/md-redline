@@ -4696,8 +4696,10 @@ in Read mode too (a comment saved while an agent writes), not only to typing.
   the request gate opens), so a server restarted with the clock set back
   still sorts after its predecessor (#400). A record that is missing,
   unreadable or slower than `BOOT_CLAIM_DEADLINE_MS` (5 s) to answer starts
-  from the clock and never stops startup; a claim past that deadline records
-  the clock's time, and only over an earlier record. Mtimes decide
+  from the clock and never stops startup. Startup takes its time as soon as
+  the record is read; writing it back and releasing the lock finish
+  afterwards. A read that answers after the deadline records the clock's
+  time, and only over an earlier record. Mtimes decide
   nothing: an agent write that keeps the mtime, or lands in the same
   millisecond, is still a different version.
 - _One record per file, one writer._ The record holds the disk version the
@@ -4865,7 +4867,7 @@ restarted server could then take a late answer from its predecessor as
 newer. The same goes for the first start after upgrading from
 a version that kept no record, and for a start that finds the record's lock
 left by a server killed while holding it (it retries for about 3 s, then
-starts from the clock). A claim that stalls for longer than the lock's
+starts from the clock and records nothing for the next start). A claim that stalls for longer than the lock's
 stale age (30 s) inside its write can still put an earlier time over a later
 server's, as with any holder of that lock. A GET
 still reading a file through an open descriptor can stamp its text after a
