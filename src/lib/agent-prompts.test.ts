@@ -483,8 +483,40 @@ describe('buildAddressCommentsPrompt after the shared-section refactor', () => {
       enableResolve: false,
       askSessionId: 's1',
     });
-    expect(single).toBe(before.single.replace(OLD, REWORDED));
-    expect(multi).toBe(before.multi.replace(OLD, REWORDED));
+    // The marker escape rule (#334) was added to the shared format section after.
+    const withRule = (p: string) =>
+      p.replace(OLD, REWORDED).replace(FORMAT_END, `${FORMAT_END}\n\n${ESCAPE_RULE}`);
+    expect(single).toBe(withRule(before.single));
+    expect(multi).toBe(withRule(before.multi));
+  });
+});
+
+const FORMAT_END = 'used to disambiguate repeated text';
+const ESCAPE_RULE =
+  "Whenever you write or edit a marker's JSON, write `-->` as `--\\u003e`, `--!>` as `--!\\u003e` and every `|` as `\\u007c`. " +
+  'A bare `-->` or `--!>` ends the marker early and a bare `|` splits a table row; JSON reads the escapes back unchanged.';
+
+describe('the marker escape rule (#334, #346)', () => {
+  const handoff = buildAddressCommentsPrompt({
+    filePaths: ['/a/spec.md'],
+    commentCounts: new Map(),
+    enableResolve: true,
+  });
+  const resume = buildResumedDecisionsPrompt({ filePath: '/a/spec.md', decisions: [] });
+
+  it.each([
+    ['hand-off', handoff],
+    ['resume', resume],
+  ])('the %s prompt tells agents to escape --> and |', (_name, prompt) => {
+    expect(prompt).toContain('write `-->` as `--\\u003e`');
+    expect(prompt).toContain('`--!>` as `--!\\u003e`');
+    expect(prompt).toContain('every `|` as `\\u007c`');
+    expect(prompt).toContain(ESCAPE_RULE);
+  });
+
+  it('names escapes JSON.parse reads back as the characters they replace', () => {
+    expect(JSON.parse('"--\\u003e"')).toBe('-->');
+    expect(JSON.parse('"\\u007c"')).toBe('|');
   });
 });
 

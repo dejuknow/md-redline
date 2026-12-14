@@ -104,6 +104,14 @@ function reviewerRepliedLast(c: MdComment, reviewer: string | undefined): boolea
   return Boolean(reviewer) && last.author === reviewer && last.author !== c.author;
 }
 
+/**
+ * What a marker's JSON must never hold bare (see escapeMarkerJson in
+ * comment-parser). Agents write markers by hand, so the prompts must say it.
+ */
+const MARKER_ESCAPE_RULE =
+  "Whenever you write or edit a marker's JSON, write `-->` as `--\\u003e`, `--!>` as `--!\\u003e` and every `|` as `\\u007c`. " +
+  'A bare `-->` or `--!>` ends the marker early and a bare `|` splits a table row; JSON reads the escapes back unchanged.';
+
 // Shared by the Hand off prompt and the resumed-decisions prompt.
 const COMMENT_FORMAT_SECTION = `## Comment format
 
@@ -113,7 +121,9 @@ The JSON contains these fields:
 - \`anchor\`: the exact text the comment refers to, and the key md-redline uses to find it (see "Keeping anchors valid" below)
 - \`text\`: my feedback - this is what I need you to address
 - \`replies\`: threaded discussion - read for additional context
-- \`contextBefore\` / \`contextAfter\`: optional snippets of the text surrounding the anchor when I wrote the comment, used to disambiguate repeated text`;
+- \`contextBefore\` / \`contextAfter\`: optional snippets of the text surrounding the anchor when I wrote the comment, used to disambiguate repeated text
+
+${MARKER_ESCAPE_RULE}`;
 
 const KEEP_ANCHORS_SECTION = `## Keeping anchors valid
 

@@ -929,17 +929,25 @@ export function recoverAnchorAtOffset(
   return candidate.length >= MIN_RECOVERED_ANCHOR ? candidate : null;
 }
 
+/**
+ * Escapes what a marker's JSON must never hold bare. `-->` and `--!>` would
+ * close the HTML comment early (the HTML spec treats both as comment-close
+ * sequences). A `|` would split the table row a marker sits in, since GitHub
+ * and other GFM renderers split rows on pipes before they read HTML comments.
+ * Every Unicode escape here is one JSON.parse reads back as the original
+ * character, so the comment's content is unchanged. Every marker writer uses
+ * this, so they all agree.
+ */
+export function escapeMarkerJson(json: string): string {
+  return json.replace(/-->/g, '--\\u003e').replace(/--!>/g, '--!\\u003e').replace(/\|/g, '\\u007c');
+}
+
 export function serializeComment(comment: MdComment): string {
-  // Strip the parse-time fields — they're derived from the current document
+  // Strip the parse-time fields: they're derived from the current document
   // state on every parse, never persisted into the marker
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const { cleanOffset, recoveredAnchor, anchorStale, ...data } = comment;
-  // Escape --> and --!> in the JSON to prevent them from closing the HTML
-  // comment prematurely. The HTML spec treats both as comment-close sequences.
-  // \u003e is the Unicode escape for >, which JSON.parse decodes back to >
-  // automatically — no manual unescaping needed.
-  const json = JSON.stringify(data).replace(/-->/g, '--\\u003e').replace(/--!>/g, '--!\\u003e');
-  return `<!-- @comment${json} -->`;
+  return `<!-- @comment${escapeMarkerJson(JSON.stringify(data))} -->`;
 }
 
 /**

@@ -9,6 +9,7 @@ import {
 import { Decoration, type DecorationSet, EditorView } from '@codemirror/view';
 import {
   createCommentMarkerRegex,
+  escapeMarkerJson,
   findAnchorSpans,
   getCodeBlockRanges,
   getCommentMarkerRanges,
@@ -327,15 +328,10 @@ function markerData(text: string, m: Span): Record<string, unknown> | null {
   }
 }
 
-/** Same escaping serializeComment applies, so the marker can never close
- *  itself. A pipe is escaped too: the context read from a table row holds
- *  the row's pipes, and a bare one in a marker would split the cell. */
+/** The escaping serializeComment applies, so the marker can never close
+ *  itself or split the table row it sits in. */
 export function markerText(data: Record<string, unknown>): string {
-  const json = JSON.stringify(data)
-    .replace(/-->/g, '--\\u003e')
-    .replace(/--!>/g, '--!\\u003e')
-    .replace(/\|/g, '\\u007c');
-  return `${MARKER_HEAD}${json}${MARKER_TAIL}`;
+  return `${MARKER_HEAD}${escapeMarkerJson(JSON.stringify(data))}${MARKER_TAIL}`;
 }
 
 /**
@@ -495,6 +491,16 @@ function restorePoint(text: string, at: number): { at: number; lead: string; tai
   return { at, lead: '', tail: '' };
 }
 
+/** A marker this filter writes somewhere new, escaped as serializeComment
+ *  escapes. One written before markers escaped pipes may land in a table row
+ *  (a cell that replaced its words, a paste or a drag), where a bare pipe
+ *  would split the row. The escapes change only how the JSON is spelled, not
+ *  what JSON.parse reads. A marker left where it is keeps its bytes. */
+function movedMarker(marker: string): string {
+  const json = marker.slice(MARKER_HEAD.length, marker.length - MARKER_TAIL.length);
+  return `${MARKER_HEAD}${escapeMarkerJson(json)}${MARKER_TAIL}`;
+}
+
 const keepComments = EditorState.transactionFilter.of((tr) => {
   if (!tr.docChanged || tr.annotation(externalSync)) return tr;
   const old = tr.startState.field(layerField, false)?.markers ?? [];
@@ -523,7 +529,7 @@ const keepComments = EditorState.transactionFilter.of((tr) => {
   const current = new Map<string, string>();
   for (const m of old) {
     const id = markerId(oldText, m);
-    if (id !== null && !current.has(id)) current.set(id, oldText.slice(m.from, m.to));
+    if (id !== null && !current.has(id)) current.set(id, movedMarker(oldText.slice(m.from, m.to)));
   }
   const now = new Map<string, Span[]>();
   for (const m of markerRanges(newText)) {
@@ -540,7 +546,10 @@ const keepComments = EditorState.transactionFilter.of((tr) => {
     if (id === null || now.has(id)) continue;
     lost.push(id);
     const { at, lead, tail } = restorePoint(newText, tr.changes.mapPos(m.from, -1));
-    restore.set(at, (restore.get(at) ?? '') + lead + oldText.slice(m.from, m.to) + tail);
+    restore.set(
+      at,
+      (restore.get(at) ?? '') + lead + movedMarker(oldText.slice(m.from, m.to)) + tail,
+    );
   }
   for (const [at, insert] of restore) changes.push({ from: at, to: at, insert });
 
@@ -560,6 +569,17 @@ const keepComments = EditorState.transactionFilter.of((tr) => {
     if (before.length > 0 && cut.has(id) && fresh.length === 1) moved.add(id);
     const dropped = before.length === 0 ? [] : moved.has(id) ? before : fresh;
     for (const m of dropped) changes.push({ from: m.from, to: m.to, insert: '' });
+    // A drag inside the editor (`move.drop`) carries the marker as it is, in
+    // the same transaction; only its spelling may need the escapes.
+    if (tr.isUserEvent('move.drop')) {
+      for (const m of fresh) {
+        const own = newText.slice(m.from, m.to);
+        const escaped = movedMarker(own);
+        if (!dropped.includes(m) && escaped !== own)
+          changes.push({ from: m.from, to: m.to, insert: escaped });
+      }
+      continue;
+    }
     // A pasted copy that survives (a move, or a paste over the comment's own
     // words) carries the thread as it is now, not as it was copied: a reply
     // added since must not be rolled back.
