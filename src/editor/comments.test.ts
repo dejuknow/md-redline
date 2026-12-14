@@ -365,6 +365,35 @@ describe('an edit keeps its comments', () => {
       expect(text(got).text).toBe('use a | b');
     });
 
+    it('is escaped when its text is dragged into a table cell', () => {
+      const doc = `one ${LEGACY}two\n\n| x | y |\n| --- | --- |\n| 1 | 2 |`;
+      const at = doc.indexOf('two') + 3;
+      const clip = doc.slice(4, at);
+      const cell = doc.lastIndexOf('2 |');
+      const out = state(doc).update({
+        changes: [
+          { from: 4, to: at },
+          { from: cell, insert: clip },
+        ],
+        userEvent: 'move.drop',
+      }).state;
+      const got = out.doc.toString();
+      expect(got.split('\n').at(-1)).toBe(`| 1 | ${ESCAPED}two2 |`);
+      expect(text(got).text).toBe('use a | b');
+    });
+
+    it('escapes a bare --!> too when it puts the marker back', () => {
+      const old =
+        '<!-- @comment{"id":"c9","anchor":"a","text":"x --!> y","author":"A","timestamp":"2026-01-01T00:00:00.000Z"} -->';
+      const doc = `Pick ${old}a here.\n`;
+      const out = state(doc).update({
+        changes: { from: 0, to: doc.length - 1, insert: 'New' },
+      }).state;
+      const got = out.doc.toString();
+      expect(got).toBe(`${old.replace('--!>', '--!\\u003e')}New\n`);
+      expect(text(got).text).toBe('x --!> y');
+    });
+
     it('keeps its bytes when an edit elsewhere leaves it in place', () => {
       const doc = `Pick ${LEGACY}a | b here.\n\nOther.`;
       const at = doc.indexOf('Other');

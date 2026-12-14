@@ -491,14 +491,14 @@ function restorePoint(text: string, at: number): { at: number; lead: string; tai
   return { at, lead: '', tail: '' };
 }
 
-/** A marker this filter writes somewhere new, with any bare pipe escaped.
- *  One written before markers escaped pipes may land in a table row (a cell
- *  that replaced its words, a paste), where a bare pipe would split the row.
- *  Outside its strings marker JSON holds no pipe, so this changes only text,
- *  which JSON.parse reads back unchanged. A marker left where it is keeps its
- *  bytes. */
+/** A marker this filter writes somewhere new, escaped as serializeComment
+ *  escapes. One written before markers escaped pipes may land in a table row
+ *  (a cell that replaced its words, a paste or a drag), where a bare pipe
+ *  would split the row. The escapes change only how the JSON is spelled, not
+ *  what JSON.parse reads. A marker left where it is keeps its bytes. */
 function movedMarker(marker: string): string {
-  return marker.replace(/\|/g, '\\u007c');
+  const json = marker.slice(MARKER_HEAD.length, marker.length - MARKER_TAIL.length);
+  return `${MARKER_HEAD}${escapeMarkerJson(json)}${MARKER_TAIL}`;
 }
 
 const keepComments = EditorState.transactionFilter.of((tr) => {
@@ -571,9 +571,10 @@ const keepComments = EditorState.transactionFilter.of((tr) => {
     for (const m of dropped) changes.push({ from: m.from, to: m.to, insert: '' });
     // A pasted copy that survives (a move, or a paste over the comment's own
     // words) carries the thread as it is now, not as it was copied: a reply
-    // added since must not be rolled back.
+    // added since must not be rolled back. A drag inside the editor
+    // (`move.drop`) carries it as it is already, but is escaped the same way.
     const payload = current.get(id);
-    if (!pasted || payload === undefined) continue;
+    if (!(pasted || tr.isUserEvent('move.drop')) || payload === undefined) continue;
     for (const m of fresh) {
       if (!dropped.includes(m) && newText.slice(m.from, m.to) !== payload)
         changes.push({ from: m.from, to: m.to, insert: payload });
