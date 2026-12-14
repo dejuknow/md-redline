@@ -14,7 +14,7 @@ const RECENT: RecentFile[] = [
   { path: '/docs/alpha-review.md', name: 'alpha-review.md', openedAt: '2026-11-25T08:00:00Z' },
 ];
 
-function setup(respond?: () => Promise<Response>) {
+function setup(respond?: () => Promise<Response>, hostPlatform?: string | null) {
   const onOpenFile = vi.fn();
   const onOpenFolder = vi.fn();
   const onOpenFolderPath = vi.fn();
@@ -37,6 +37,7 @@ function setup(respond?: () => Promise<Response>) {
       onRemoveRecent={onRemoveRecent}
       onClearRecent={() => {}}
       onError={onError}
+      hostPlatform={hostPlatform}
     />,
   );
   const input = utils.getByPlaceholderText('File path or name...');
@@ -125,6 +126,29 @@ describe('FileOpener Enter', () => {
     await waitFor(() => expect(onOpenFolderPath).toHaveBeenCalledWith('/docs/notes.md'));
     expect(onOpenFile).not.toHaveBeenCalled();
     expect(onClose).toHaveBeenCalled();
+  });
+
+  it('passes the server host platform to the classifier', async () => {
+    const { type, press } = setup(undefined, 'linux');
+    type('/docs/report\\.md');
+    press('Enter');
+    await waitFor(() => expect(classify).toHaveBeenCalled());
+    expect(classify.mock.calls[0][0]).toBe('/docs/report\\.md');
+    expect(classify.mock.calls[0][2]).toBe('linux');
+  });
+
+  it('judges by the host separators when the server cannot be asked', async () => {
+    classify.mockRejectedValue(new Error('down'));
+    const posix = setup(undefined, 'darwin');
+    posix.type('/docs/report\\.md');
+    posix.press('Enter');
+    await waitFor(() => expect(posix.onOpenFile).toHaveBeenCalledWith('/docs/report\\.md'));
+    cleanup();
+    const windows = setup(undefined, 'win32');
+    windows.type('/docs/report\\.md');
+    windows.press('Enter');
+    await waitFor(() => expect(windows.onOpenFolderPath).toHaveBeenCalledWith('/docs/report\\.md'));
+    expect(windows.onOpenFile).not.toHaveBeenCalled();
   });
 
   it('does nothing when the classification lands after the opener closed', async () => {

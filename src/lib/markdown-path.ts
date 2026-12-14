@@ -22,6 +22,15 @@ export function isMarkdownPath(path: string): boolean {
 }
 
 /**
+ * Like `isMarkdownPath`, for a path on the server's host, given its
+ * `/api/platform` value. A POSIX host splits only on `/`, so `report\\.md` is
+ * one file name; Windows, or a host not known yet, splits on both separators.
+ */
+export function isMarkdownHostPath(path: string, hostPlatform: string | null | undefined): boolean {
+  return hostPlatform && hostPlatform !== 'win32' ? isMarkdownUrlPath(path) : isMarkdownPath(path);
+}
+
+/**
  * Like `isMarkdownPath`, for a DECODED URL path: only `/` separates segments,
  * so a backslash is part of the file name (on POSIX `report\\.md` is one name).
  * An empty last segment (trailing slash) is a folder, not markdown.

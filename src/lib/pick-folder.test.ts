@@ -88,6 +88,19 @@ describe('classifyTypedPath', () => {
     expect(await classifyTypedPath('/a/dir')).toBe('folder');
   });
 
+  it('splits a refused path the way the server host does', async () => {
+    // On a POSIX host `report\\.md` is one file name with the extension .md.
+    stub(403);
+    expect(await classifyTypedPath('/a/report\\.md', undefined, 'linux')).toBe('file');
+    stub(404);
+    expect(await classifyTypedPath('/a/report\\.md', undefined, 'darwin')).toBe('file');
+    // On Windows, or before the host is known, the backslash separates.
+    stub(403);
+    expect(await classifyTypedPath('/a/report\\.md', undefined, 'win32')).toBe('folder');
+    stub(403);
+    expect(await classifyTypedPath('/a/report\\.md')).toBe('folder');
+  });
+
   it('sends the raw string encoded and unchanged', async () => {
     const m = stub(200);
     await classifyTypedPath('C:\\');
