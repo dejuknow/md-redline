@@ -830,13 +830,53 @@ test('a draft parked on a table cell is drawn in the grid beside its card', asyn
     .toBeLessThan(24);
 });
 
+/**
+ * Selects `text` in the editor with a mouse drag, as a reader does. A range
+ * set on the editor's page by script (selectText) is not the editor's own:
+ * an update the editor runs before it has read that range writes its caret
+ * back over it, and the pill on the selection goes (#362). A drag goes
+ * through the editor's mouse handling, so the editor and the page agree.
+ */
+async function dragSelectInEditor(page: Page, text: string) {
+  const ends = await page.evaluate((target) => {
+    const root = document.querySelector('[data-live-editor] .cm-content')!;
+    const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+      const at = n.textContent?.indexOf(target) ?? -1;
+      if (at < 0) continue;
+      n.parentElement!.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+      const charRect = (i: number) => {
+        const range = document.createRange();
+        range.setStart(n, i);
+        range.setEnd(n, i + 1);
+        return range.getBoundingClientRect();
+      };
+      const first = charRect(at);
+      const last = charRect(at + target.length - 1);
+      return {
+        from: { x: first.left + 1, y: first.top + first.height / 2 },
+        to: { x: last.right - 1, y: last.top + last.height / 2 },
+      };
+    }
+    throw new Error(`"${target}" is not in the editor`);
+  }, text);
+  await page.mouse.move(ends.from.x, ends.from.y);
+  await page.mouse.down();
+  await page.mouse.move(ends.to.x, ends.to.y, { steps: 5 });
+  await page.mouse.up();
+}
+
 test('a comment added in edit mode lands on disk with an aligned card', async ({ page }) => {
   await openFixture(page);
   await pencil(page).click();
   // Entering Edit mode focuses the editor with the caret at the top; a
   // selection made before that lands would be replaced by it.
   await expect(editor(page)).toBeFocused();
-  await addComment(page, 'verification email', 'From the editor');
+  await dragSelectInEditor(page, 'verification email');
+  await page.locator('[data-comment-form]').getByRole('button', { name: 'Comment' }).click();
+  await page.getByPlaceholder('Add your comment...').fill('From the editor');
+  await page.locator('[data-comment-form]').getByRole('button', { name: 'Comment' }).click();
+  await expect(page.getByPlaceholder('Add your comment...')).not.toBeVisible();
   await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toContain('"text":"From the editor"');
   const mark = page.locator('[data-live-editor] mark[data-comment-ids]', {
     hasText: 'verification email',
