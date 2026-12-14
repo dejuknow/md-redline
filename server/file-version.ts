@@ -99,13 +99,14 @@ export const BOOT_CLAIM_DEADLINE_MS = 5_000;
  * cross-process lock, so two servers starting at once (on two ports) cannot
  * write the shared record back to an earlier time.
  *
- * `time` settles once the record holds it, so a server never hands out a
- * boot the next start cannot see, and `recorded` once the lock is released.
+ * `time` settles once the write back is done, so the next start sees the
+ * boot this server hands out, and `recorded` once the lock is released.
  * Never fails and never holds startup past `deadlineMs`: then `time` is the
  * claimed time if the record was read by then (its write still finishing),
  * else `floor`, which a read that answers later records, only over an
- * earlier record. A record missing or unreadable starts from `floor`; one
- * that cannot be written back costs the next start this guarantee.
+ * earlier record. A record missing or unreadable starts from `floor`. A write
+ * that fails still hands startup the claimed time, which sorts after the
+ * last server's; only the next start loses this guarantee.
  */
 export function startBootClaim(
   homeDir: string,

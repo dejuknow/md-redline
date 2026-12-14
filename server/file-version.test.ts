@@ -6,6 +6,19 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { acquireFileLock } from '../bin/file-lock.js';
 import { bootClockPath, createVersionClock, startBootClaim } from './file-version';
 
+/** Holds the record's write back while set, for a write slower than the deadline. */
+const slowWrite = vi.hoisted(() => ({ until: null as Promise<void> | null }));
+vi.mock('./fs-retry', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./fs-retry')>();
+  return {
+    ...actual,
+    atomicWriteFile: async (...args: Parameters<typeof actual.atomicWriteFile>) => {
+      if (slowWrite.until) await slowWrite.until;
+      return actual.atomicWriteFile(...args);
+    },
+  };
+});
+
 const dirs: string[] = [];
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -150,6 +163,25 @@ describe('startBootClaim', () => {
     // The late claim gets the lock now and records the time startup used.
     await late.recorded;
     expect(await recorded(home)).toBe(String(T));
+  });
+
+  it('hands startup the claimed time when only the write outlasts the deadline', async () => {
+    const home = await scratchHome();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await mkdir(join(home, '.md-redline'), { recursive: true });
+    await writeFile(bootClockPath(home), `${T}\n`);
+    let finishWrite!: () => void;
+    slowWrite.until = new Promise((resolve) => (finishWrite = resolve));
+    try {
+      const next = startBootClaim(home, T - 60_000, { deadlineMs: 50 });
+      expect(await next.time).toBe(T + 1);
+      expect(warn).toHaveBeenCalled();
+      finishWrite();
+      await next.recorded;
+      expect(await recorded(home)).toBe(String(T + 1));
+    } finally {
+      slowWrite.until = null;
+    }
   });
 
   it('a late claim never writes over a later record', async () => {
