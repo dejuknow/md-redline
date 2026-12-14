@@ -261,6 +261,18 @@ function stripPickerTerminator(stdout: string): string {
 const PS_UTF8_OUTPUT =
   'try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}; ';
 
+// A Windows picker is a child of the background server, and Windows only lets
+// the app the reader last used take the focus, so a plain ShowDialog() opens
+// behind the browser or desktop window. Both pickers open over an invisible
+// 1x1 owner window instead: the script joins the input queue of the window in
+// front (unless that window is hung), brings the owner forward, then shows the
+// dialog on it, so it comes up in front with focus. If Windows still refuses
+// (an elevated app in front), the owner turns topmost so the dialog is at least
+// visible; if building the owner fails at all, it is closed and the dialog
+// opens unowned as before.
+const WIN_PICKER_FOCUS_TYPE = `using System; using System.Runtime.InteropServices; public static class MdrPickerFocus { [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, IntPtr p); [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId(); [DllImport("user32.dll")] static extern bool AttachThreadInput(uint a, uint b, bool attach); [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr h); [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32.dll")] static extern bool IsHungAppWindow(IntPtr h); public static bool Bring(IntPtr h) { IntPtr fg = GetForegroundWindow(); uint front = GetWindowThreadProcessId(fg, IntPtr.Zero); uint me = GetCurrentThreadId(); if (front == 0 || front == me || IsHungAppWindow(fg)) return SetForegroundWindow(h); AttachThreadInput(me, front, true); try { BringWindowToTop(h); return SetForegroundWindow(h); } finally { AttachThreadInput(me, front, false); } } }`;
+const WIN_PICKER_OWNER = `Add-Type -AssemblyName System.Windows.Forms; $owner = $null; try { Add-Type -TypeDefinition '${WIN_PICKER_FOCUS_TYPE}'; $owner = New-Object System.Windows.Forms.Form -Property @{ ShowInTaskbar = $false; FormBorderStyle = 'None'; Opacity = 0; StartPosition = 'CenterScreen'; Width = 1; Height = 1 }; $owner.Show(); if (-not [MdrPickerFocus]::Bring($owner.Handle)) { $owner.TopMost = $true } } catch { if ($owner) { $owner.Close() }; $owner = $null }; `;
+
 // The macOS picker, as JavaScript for Automation. osascript is a background
 // process, so a plain `choose file` opens behind the app that asked for it and
 // the reader has to click it before it takes keys; it activates itself first
@@ -1607,7 +1619,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
               '-NoProfile',
               '-STA',
               '-Command',
-              `${PS_UTF8_OUTPUT}Add-Type -AssemblyName System.Windows.Forms; $dialog = New-Object System.Windows.Forms.OpenFileDialog; $dialog.Filter = "Markdown files (*.md;*.markdown)|*.md;*.markdown|All files (*.*)|*.*"; ${initialClause}if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $dialog.FileName }`,
+              `${PS_UTF8_OUTPUT}${WIN_PICKER_OWNER}$dialog = New-Object System.Windows.Forms.OpenFileDialog; $dialog.Filter = "Markdown files (*.md;*.markdown)|*.md;*.markdown|All files (*.*)|*.*"; ${initialClause}if ($dialog.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $dialog.FileName }`,
             ],
             { env: { ...process.env, MDR_PICK_DEFAULT_PATH: defaultPath } },
             (err, stdout) => {
@@ -1704,7 +1716,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
               '-NoProfile',
               '-STA',
               '-Command',
-              `${PS_UTF8_OUTPUT}Add-Type -AssemblyName System.Windows.Forms; $dialog = New-Object System.Windows.Forms.FolderBrowserDialog; $dialog.Description = "${title}"; ${initialClause}if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $dialog.SelectedPath }`,
+              `${PS_UTF8_OUTPUT}${WIN_PICKER_OWNER}$dialog = New-Object System.Windows.Forms.FolderBrowserDialog; $dialog.Description = "${title}"; ${initialClause}if ($dialog.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $dialog.SelectedPath }`,
             ],
             { env: { ...process.env, MDR_PICK_DEFAULT_PATH: defaultPath } },
             (err, stdout) => {
