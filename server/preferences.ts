@@ -390,17 +390,31 @@ export async function writePreferences(
 /**
  * Atomically append a path to the trustedRoots list, deduping against the
  * current contents and, when `covers` is given, skipping a path an existing
- * root already covers. Runs inside the existing writeLock so concurrent calls
- * (e.g. from rapid pick-file invocations) are serialized.
+ * root already covers. With `limit`, a path that would need a new entry in a
+ * list already holding `limit` entries is refused and nothing is written, so
+ * the saved list never outgrows what the server will restore. The check runs
+ * inside the write lock, so two concurrent calls cannot both take the last
+ * free slot. Answers 'added', 'covered' (already there or covered) or 'full'.
  */
 export async function addTrustedRoot(
   homeDir: string,
   path: string,
   covers?: (root: string) => boolean,
-): Promise<void> {
+  limit?: number,
+): Promise<'added' | 'covered' | 'full'> {
+  let result: 'added' | 'covered' | 'full' = 'covered';
   await writePreferences(homeDir, (current) => {
     const list = current.trustedRoots ?? [];
-    if (list.includes(path) || (covers && list.some(covers))) return {};
+    if (list.includes(path) || (covers && list.some(covers))) {
+      result = 'covered';
+      return {};
+    }
+    if (limit !== undefined && list.length >= limit) {
+      result = 'full';
+      return {};
+    }
+    result = 'added';
     return { trustedRoots: [...list, path] };
   });
+  return result;
 }

@@ -243,7 +243,11 @@ function sseFrame(event: string, data: string): Uint8Array {
 
 const sseEncoder = new TextEncoder();
 
-const MAX_ALLOWED_ROOTS = 50;
+// The most folders a picker may save to trustedRoots. It bounds the SAVED list,
+// not the in-memory one: startup restores every saved folder, so a grant that
+// fits here is never dropped at a restart. The start folder and a CLI target
+// are trusted for the session only and take no slot.
+const MAX_TRUSTED_ROOTS = 50;
 const ALLOW_FOLDER_TITLE = 'Allow md-redline to access this folder';
 const OPEN_FOLDER_TITLE = 'Choose a folder to show in md-redline';
 
@@ -533,7 +537,6 @@ export function createAppFull(options: CreateAppOptions = {}) {
       continue;
     }
     survivingRoots.push(canon);
-    if (allowedRoots.length >= MAX_ALLOWED_ROOTS) continue;
     if (allowedRoots.some((root) => isPathInsideRoot(canon, root, caseInsensitivePaths))) {
       continue;
     }
@@ -555,6 +558,33 @@ export function createAppFull(options: CreateAppOptions = {}) {
     void writePreferences(homeDir, { trustedRoots: survivingRoots }).catch((err) => {
       console.error('Failed to persist trustedRoots:', err);
     });
+  }
+
+  /**
+   * Saves `dir` as a trusted root, unless a saved root already covers it, and
+   * trusts it for this session. False when the saved list is full and `dir`
+   * would be new access: nothing is trusted, so the caller refuses the pick
+   * rather than grant access that a restart would take away. A folder this
+   * session can already read (inside the start folder or a CLI target) still
+   * goes through when the list is full, unsaved, since refusing it would take
+   * nothing away. If the save itself fails the folder is trusted for this
+   * session anyway, as before.
+   */
+  async function grantTrustedRoot(dir: string): Promise<boolean> {
+    const readable = allowedRoots.some((root) => isPathInsideRoot(dir, root, caseInsensitivePaths));
+    try {
+      const outcome = await addTrustedRoot(
+        homeDir,
+        dir,
+        (root) => isPathInsideRoot(dir, root, caseInsensitivePaths),
+        MAX_TRUSTED_ROOTS,
+      );
+      if (outcome === 'full') return readable;
+    } catch (err) {
+      console.error('Failed to persist new trustedRoot:', err);
+    }
+    if (!readable) allowedRoots.push(dir);
+    return true;
   }
 
   /**
@@ -1641,30 +1671,15 @@ export function createAppFull(options: CreateAppOptions = {}) {
       // Grant access to the file's directory so subsequent API calls work,
       // and persist the grant so it survives server restarts.
       const pickedDir = dirname(resolve(path));
-      let persistedDir: string | null = null;
+      let grantDir: string;
       try {
-        const realDir = canonicalize(pickedDir);
-        if (
-          allowedRoots.length < MAX_ALLOWED_ROOTS &&
-          !allowedRoots.some((root) => isPathInsideRoot(realDir, root, caseInsensitivePaths))
-        ) {
-          allowedRoots.push(realDir);
-        }
-        persistedDir = realDir;
+        grantDir = canonicalize(pickedDir);
       } catch {
-        // Can't canonicalize — add the raw resolved dir.
-        if (
-          allowedRoots.length < MAX_ALLOWED_ROOTS &&
-          !allowedRoots.some((root) => isPathInsideRoot(pickedDir, root, caseInsensitivePaths))
-        ) {
-          allowedRoots.push(pickedDir);
-        }
-        persistedDir = pickedDir;
+        // Can't canonicalize: grant the raw resolved dir.
+        grantDir = pickedDir;
       }
-      if (persistedDir) {
-        void addTrustedRoot(homeDir, persistedDir).catch((err) => {
-          console.error('Failed to persist new trustedRoot:', err);
-        });
+      if (!(await grantTrustedRoot(grantDir))) {
+        return c.json({ error: 'Too many trusted folders' }, 409);
       }
       return c.json({ path });
     } catch (err) {
@@ -1749,26 +1764,11 @@ export function createAppFull(options: CreateAppOptions = {}) {
         return c.json({ error: 'Picked path does not exist' }, 400);
       }
 
-      // Grant access. A folder outside every in-memory root needs a free slot.
-      const covered = allowedRoots.some((root) =>
-        isPathInsideRoot(realDir, root, caseInsensitivePaths),
-      );
-      if (!covered) {
-        if (allowedRoots.length >= MAX_ALLOWED_ROOTS) {
-          return c.json({ error: 'Too many trusted folders' }, 409);
-        }
-        allowedRoots.push(realDir);
+      // Grant and save it, unless a saved root covers it. A folder that needs
+      // a new saved slot when the list is full is refused.
+      if (!(await grantTrustedRoot(realDir))) {
+        return c.json({ error: 'Too many trusted folders' }, 409);
       }
-      // Persist unless a persisted root already covers it (the in-memory
-      // start folder does not count: it is gone after a restart elsewhere).
-      try {
-        await addTrustedRoot(homeDir, realDir, (root) =>
-          isPathInsideRoot(realDir, root, caseInsensitivePaths),
-        );
-      } catch (err) {
-        console.error('Failed to persist new trustedRoot:', err);
-      }
-
       return c.json({ path: realDir });
     } catch (err) {
       const e = err as { code?: unknown } | null;
