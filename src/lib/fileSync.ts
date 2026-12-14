@@ -10,7 +10,8 @@
  * Versions are named by content (`rev`, from the server) and ordered by the
  * server's stamps, never by mtime: `seq` within one server process, and
  * `boot` across processes (a later process's boot sorts after an earlier
- * one's as text, see the server's createVersionClock).
+ * one's as text, even when the clock went back between the two starts, see
+ * the server's createVersionClock and claimBootTime).
  */
 
 export interface DiskVersion {
@@ -552,10 +553,12 @@ export class FileSync {
       // came in first and left the base standing (the disk went back to it),
       // so the write goes again below and its answer will be newer still;
       // once per edit, since a file changing under every attempt would keep
-      // this going. From a process whose boot sorts before that one (a
-      // server restarted with its clock set back), every answer is dropped
-      // the same way, so sending again would only be refused again: it stops
-      // as a failed save.
+      // this going. From a process whose boot sorts before that one, every
+      // answer is dropped the same way, so sending again would only be
+      // refused again: it stops as a failed save. A restarted server sorts
+      // after its predecessor even with the clock set back (claimBootTime on
+      // the server), so this is a backstop for when its record of the last
+      // start could not be read.
       if (
         live &&
         r.base === sentOver &&

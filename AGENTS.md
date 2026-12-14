@@ -102,7 +102,7 @@ Admins are exempt, so the release script can push its version commit.
 - `src/editor/scroller.ts`: `scrollerFor`, how an editor finds the document scroller (`[data-doc-scroller]`) from its own host at mount
 - `src/components/RawSheet.tsx`: the App-owned scroller and sheet shared by RawView and SourceEditor, and `RawPlace`
 - `src/lib/fileSync.ts`: `FileSync`, the per-file sync store between a tab and its file on disk (see "Keeping a tab and its file in step")
-- `server/file-version.ts`: `revOf` (a file version's name, the sha256 of its bytes), the version clock (`seq`, `boot`) and `VersionConflict`
+- `server/file-version.ts`: `revOf` (a file version's name, the sha256 of its bytes), the version clock (`seq`, `boot`), `claimBootTime` (a boot that sorts after the last server's, #400) and `VersionConflict`
 - `server/file-watch.ts`: `followFile`, the watcher behind `/api/watch`. It follows the path, not the inode it attached to: every atomic save replaces the file (a new inode, which a macOS kqueue watcher cannot see past), so it reattaches when any event in a debounce window was a `rename` or when the path now names a different inode. `ensureCurrent()` runs that check on demand
 - `server/routes/file-actions.ts`: New file, Duplicate, Rename and Move to Trash (`/api/files/create|duplicate|rename|trash`): name rules, the no-overwrite rename, and moving comment drafts and baselines with the file
 - `server/trash.ts`: `trashFile`, the Move to Trash implementation per platform (macOS `/usr/bin/trash`, else a fixed `osascript` script; Linux `gio trash`; Windows refused), injectable like `/api/reveal`, plus the e2e folder stand-in
@@ -4689,7 +4689,13 @@ in Read mode too (a comment saved while an agent writes), not only to typing.
   lock, and `boot`, which names the server process and sorts by its start
   time (a restarted server's `seq` starts again, so a later `boot` is taken
   as newer, and once any file has seen it, every version from an older
-  process is dropped, for every file). Mtimes decide
+  process is dropped, for every file). The start time is never earlier than
+  one past the last start any server under the same home recorded
+  (`claimBootTime` in `server/file-version.ts`, kept in
+  `<home>/.md-redline/boot-clock` under the shared file lock, taken before
+  the request gate opens), so a server restarted with the clock set back
+  still sorts after its predecessor (#400). A record that is missing or
+  unreadable starts from the clock and never stops startup. Mtimes decide
   nothing: an agent write that keeps the mtime, or lands in the same
   millisecond, is still a different version.
 - _One record per file, one writer._ The record holds the disk version the
@@ -4727,10 +4733,10 @@ in Read mode too (a comment saved while an agent writes), not only to typing.
   disk while this was saving."), since the file is changing under every
   attempt. A failure left from an earlier attempt does not keep the one
   resend from going.
-  From a process whose boot sorts before that one (a server restarted with
-  its clock set back), every answer is dropped the same way, so it stops as
-  a failed save (`REFUSED_SAVE_FAILURE`) rather than sending the same write
-  again. Edits that end on text the
+  From a process whose boot sorts before that one (only possible now when
+  the server could not read its record of the last start), every answer is
+  dropped the same way, so it stops as a failed save (`REFUSED_SAVE_FAILURE`)
+  rather than sending the same write again. Edits that end on text the
   disk already holds (typing undone, typing that matches the held version or
   a save just landed) leave nothing to save. Then it decides: the text of its own write in flight moves `base` along;
   the version it is already built on changes nothing (and clears a hold
@@ -4847,9 +4853,11 @@ watch stream looks for it to come back about once a second
 (`REWATCH_POLL_MS`), so a file restored and deleted again within that second
 is not seen as deleted again, and a file a tool deletes and writes again (an
 unlink before the write, not an atomic rename) shows "Deleted on disk" for up
-to that second. A server whose clock was set back by more
-than the time it took to restart sorts below its predecessor, so an open page
-drops its versions until reloaded (a save shows as failed meanwhile). A GET
+to that second. A server that cannot read or write
+`<home>/.md-redline/boot-clock` starts from the clock, so if the clock was
+also set back by more than the time it took to restart, it sorts below its
+predecessor and an open page drops its versions until reloaded (a save shows
+as failed meanwhile). A GET
 still reading a file through an open descriptor can stamp its text after a
 watcher stamped the file gone. A file replaced by one over the size limit
 sends a `too_large` frame that the tab does not act on, so it keeps the old

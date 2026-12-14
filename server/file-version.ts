@@ -1,7 +1,14 @@
 import { createHash, randomBytes } from 'crypto';
+import { mkdir, readFile } from 'fs/promises';
+import { dirname, join } from 'path';
+import { acquireFileLock } from '../bin/file-lock.js';
+import { atomicWriteFile, errorCode, retryTransient } from './fs-retry';
 
 /** Wide enough for any millisecond timestamp, so boots sort as text. */
 const BOOT_TIME_DIGITS = 15;
+
+/** The latest start time that still fits in BOOT_TIME_DIGITS. */
+const BOOT_TIME_MAX = 10 ** BOOT_TIME_DIGITS - 1;
 
 /**
  * A version of a file's text, named by its exact bytes. The editor saves
@@ -21,11 +28,94 @@ export function revOf(content: Buffer | string): string {
  * started: it leads with the start time, zero-padded, so a later process's
  * boot sorts after an earlier one's as plain text. A tab orders stamps from
  * two processes by that, never by which answer happened to arrive first.
+ *
+ * The start time begins as `now`, and the server's boot sequence moves it on
+ * with `startAt(claimBootTime(...))` before it answers any request, so a
+ * process started after another sorts later even when the wall clock went
+ * back in between (#400).
  */
 export function createVersionClock(now: number = Date.now()) {
-  const boot = `${String(now).padStart(BOOT_TIME_DIGITS, '0')}-${randomBytes(6).toString('hex')}`;
+  const suffix = randomBytes(6).toString('hex');
+  const stamp = (time: number) => `${String(time).padStart(BOOT_TIME_DIGITS, '0')}-${suffix}`;
+  let startedAt = now;
+  let boot = stamp(now);
   let seq = 0;
-  return { boot, next: () => ++seq };
+  return {
+    get boot() {
+      return boot;
+    },
+    get startedAt() {
+      return startedAt;
+    },
+    next: () => ++seq,
+    /**
+     * Moves the start time later, never earlier, so a stamp already handed
+     * out still sorts before every stamp after it.
+     */
+    startAt(time: number): void {
+      if (!Number.isSafeInteger(time) || time <= startedAt || time > BOOT_TIME_MAX) return;
+      startedAt = time;
+      boot = stamp(time);
+    },
+  };
+}
+
+/** Where the last server start time is kept, shared by every port. */
+export function bootClockPath(homeDir: string): string {
+  return join(homeDir, '.md-redline', 'boot-clock');
+}
+
+/** The start time in the file, or null when there is no usable one. */
+async function readLastBoot(path: string): Promise<number | null> {
+  let raw: string;
+  try {
+    raw = await retryTransient(() => readFile(path, 'utf8'));
+  } catch (err) {
+    if (errorCode(err) === 'ENOENT') return null;
+    throw err;
+  }
+  const text = raw.trim();
+  if (!/^\d{1,15}$/.test(text)) {
+    console.warn(`[boot] ${path} does not hold a start time; starting from the clock`);
+    return null;
+  }
+  return Number(text);
+}
+
+/**
+ * This server process's start time: `floor` (the clock's own start time), or
+ * one past the last start time any server under this home recorded, whichever
+ * is later, recorded in turn for the next one. Taken under the file's
+ * cross-process lock, so two servers starting at once (on two ports) cannot
+ * write the shared record back to an earlier time.
+ *
+ * Never fails: with the record missing or unreadable it starts from `floor`,
+ * and a record it cannot write back only costs the next start this guarantee.
+ */
+export async function claimBootTime(homeDir: string, floor: number): Promise<number> {
+  const path = bootClockPath(homeDir);
+  let release: (() => Promise<void>) | null = null;
+  try {
+    await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+    release = await acquireFileLock(path);
+    const last = await readLastBoot(path);
+    const time = last === null ? floor : Math.max(floor, last + 1);
+    if (time > BOOT_TIME_MAX) {
+      console.warn(`[boot] ${path} holds a start time too far ahead; starting from the clock`);
+      return floor;
+    }
+    try {
+      await atomicWriteFile(path, `${time}\n`);
+    } catch (err) {
+      console.warn(`[boot] could not record this server's start time in ${path}:`, err);
+    }
+    return time;
+  } catch (err) {
+    console.warn(`[boot] could not read the last server start time from ${path}:`, err);
+    return floor;
+  } finally {
+    await release?.().catch(() => {});
+  }
 }
 
 /** Thrown from a save's pre-rename check when the file is not the expected version. */

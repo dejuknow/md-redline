@@ -756,6 +756,34 @@ describe('FileSync ordering against late answers', () => {
     expect(sync.observe(P, v('B', 'boot2'))).toBe('install');
   });
 
+  it('keeps working across a restart with the clock set back (#400)', async () => {
+    // Boots as the server's createVersionClock writes them: the start time,
+    // zero-padded to 15 digits, then a random suffix.
+    const bootAt = (ms: number, suffix: string) => `${String(ms).padStart(15, '0')}-${suffix}`;
+    const t = Date.UTC(2026, 11, 14, 12, 0, 0);
+    const { sync, calls, installs, failures } = setup();
+    sync.load(P, v('A', bootAt(t, 'aaaa')));
+
+    // The next server starts with the clock a minute behind. By the wall
+    // clock its boot would sort first and the page would drop it...
+    expect(sync.observe(P, v('A2', bootAt(t - 60_000, 'bbbb')))).toBe('ignore');
+    // ...so it starts one past the last recorded start instead.
+    const restarted = bootAt(t + 1, 'bbbb');
+    expect(sync.observe(P, v('A', restarted))).toBe('ignore'); // the catch-up read: same text
+
+    sync.edit(P, 'B', { user: true, delay: 0 });
+    await tick();
+    expect(calls[0]).toMatchObject({ content: 'B', expectedRev: 'rev:A' });
+    await calls[0].answer({ ok: true, rev: 'rev:B', seq: ++seq, boot: restarted });
+    expect(sync.saveState(P)).toBe('saved');
+    expect(failures).toEqual([]);
+
+    // An agent's write after the restart reaches the tab.
+    expect(sync.observe(P, v('C', restarted))).toBe('install');
+    expect(installs.at(-1)?.content).toBe('C');
+    expect(sync.textOf(P)).toBe('C');
+  });
+
   it('Reload keeps an edit whose write failed while it waited', async () => {
     const { sync, calls, installs } = setup();
     sync.load(P, v('A'));
@@ -971,8 +999,9 @@ describe('FileSync: refusals and process order (fourth review)', () => {
     sync.load(P, v('A'));
     sync.edit(P, 'B', { user: true, delay: 0 });
     await tick();
-    // From a process whose boot sorts before the page's (a server restarted
-    // with its clock set back): dropped, and sending again would be too.
+    // From a process whose boot sorts before the page's (a server that could
+    // not read its record of the last start, #400): dropped, and sending
+    // again would be too.
     await calls[0].answer({ ok: false, conflict: v('Z', '0-back') });
     await tick();
     expect(calls).toHaveLength(1);

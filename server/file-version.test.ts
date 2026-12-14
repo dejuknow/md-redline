@@ -1,0 +1,125 @@
+import { existsSync } from 'fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { bootClockPath, claimBootTime, createVersionClock } from './file-version';
+
+const dirs: string[] = [];
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })));
+});
+
+async function scratchHome(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), 'mdr-boot-clock-'));
+  dirs.push(dir);
+  return dir;
+}
+
+async function recorded(home: string): Promise<string> {
+  return (await readFile(bootClockPath(home), 'utf8')).trim();
+}
+
+const T = Date.UTC(2026, 11, 14, 12, 0, 0);
+
+describe('createVersionClock', () => {
+  it('orders processes by start time as text, whatever the random suffix', () => {
+    const earlier = createVersionClock(9_999);
+    const later = createVersionClock(10_000);
+    expect(later.boot > earlier.boot).toBe(true);
+    expect(earlier.startedAt).toBe(9_999);
+  });
+
+  it('counts versions within one process', () => {
+    const clock = createVersionClock(T);
+    expect(clock.next()).toBe(1);
+    expect(clock.next()).toBe(2);
+  });
+
+  it('moves its start time later, never earlier, and keeps counting', () => {
+    const clock = createVersionClock(T);
+    const first = clock.boot;
+    clock.next();
+    clock.startAt(T - 60_000);
+    expect(clock.boot).toBe(first);
+    clock.startAt(T + 5);
+    expect(clock.startedAt).toBe(T + 5);
+    expect(clock.boot > first).toBe(true);
+    // Same process, same suffix: only the time moved.
+    expect(clock.boot.split('-')[1]).toBe(first.split('-')[1]);
+    expect(clock.next()).toBe(2);
+  });
+
+  it('ignores a start time that is not a whole number or does not fit the stamp', () => {
+    const clock = createVersionClock(T);
+    const first = clock.boot;
+    clock.startAt(T + 0.5);
+    clock.startAt(Number.NaN);
+    clock.startAt(10 ** 15);
+    expect(clock.boot).toBe(first);
+  });
+});
+
+describe('claimBootTime', () => {
+  it('starts from the clock on a first start, and records it', async () => {
+    const home = await scratchHome();
+    expect(await claimBootTime(home, T)).toBe(T);
+    expect(await recorded(home)).toBe(String(T));
+  });
+
+  it('sorts a restart with the clock set back after the server before it (#400)', async () => {
+    const home = await scratchHome();
+    const first = createVersionClock(T);
+    first.startAt(await claimBootTime(home, first.startedAt));
+
+    // The next server starts a minute earlier by the wall clock.
+    const second = createVersionClock(T - 60_000);
+    second.startAt(await claimBootTime(home, second.startedAt));
+
+    expect(second.startedAt).toBe(T + 1);
+    expect(second.boot > first.boot).toBe(true);
+    expect(await recorded(home)).toBe(String(T + 1));
+  });
+
+  it('starts from the clock when it is past the record', async () => {
+    const home = await scratchHome();
+    await claimBootTime(home, T);
+    expect(await claimBootTime(home, T + 60_000)).toBe(T + 60_000);
+  });
+
+  it('gives servers starting at once distinct times and records the latest', async () => {
+    const home = await scratchHome();
+    const times = await Promise.all(Array.from({ length: 5 }, () => claimBootTime(home, T)));
+    expect(new Set(times).size).toBe(5);
+    expect(await recorded(home)).toBe(String(Math.max(...times)));
+  });
+
+  it('starts from the clock over a record that holds no time, and replaces it', async () => {
+    const home = await scratchHome();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await mkdir(join(home, '.md-redline'), { recursive: true });
+    await writeFile(bootClockPath(home), 'not a time\n');
+    expect(await claimBootTime(home, T)).toBe(T);
+    expect(await recorded(home)).toBe(String(T));
+  });
+
+  it('never fails startup when the record cannot be read', async () => {
+    const home = await scratchHome();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    // A folder where the record should be: reading it fails with EISDIR.
+    await mkdir(bootClockPath(home), { recursive: true });
+    expect(await claimBootTime(home, T)).toBe(T);
+    expect(warn).toHaveBeenCalled();
+  });
+
+  it('never fails startup when the home cannot hold the record', async () => {
+    const home = await scratchHome();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    // A file where the .md-redline folder should be.
+    await writeFile(join(home, '.md-redline'), '');
+    expect(await claimBootTime(home, T)).toBe(T);
+    expect(warn).toHaveBeenCalled();
+    expect(existsSync(`${bootClockPath(home)}.lock`)).toBe(false);
+  });
+});
