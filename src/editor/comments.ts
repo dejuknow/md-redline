@@ -491,6 +491,16 @@ function restorePoint(text: string, at: number): { at: number; lead: string; tai
   return { at, lead: '', tail: '' };
 }
 
+/** A marker this filter writes somewhere new, with any bare pipe escaped.
+ *  One written before markers escaped pipes may land in a table row (a cell
+ *  that replaced its words, a paste), where a bare pipe would split the row.
+ *  Outside its strings marker JSON holds no pipe, so this changes only text,
+ *  which JSON.parse reads back unchanged. A marker left where it is keeps its
+ *  bytes. */
+function movedMarker(marker: string): string {
+  return marker.replace(/\|/g, '\\u007c');
+}
+
 const keepComments = EditorState.transactionFilter.of((tr) => {
   if (!tr.docChanged || tr.annotation(externalSync)) return tr;
   const old = tr.startState.field(layerField, false)?.markers ?? [];
@@ -519,7 +529,7 @@ const keepComments = EditorState.transactionFilter.of((tr) => {
   const current = new Map<string, string>();
   for (const m of old) {
     const id = markerId(oldText, m);
-    if (id !== null && !current.has(id)) current.set(id, oldText.slice(m.from, m.to));
+    if (id !== null && !current.has(id)) current.set(id, movedMarker(oldText.slice(m.from, m.to)));
   }
   const now = new Map<string, Span[]>();
   for (const m of markerRanges(newText)) {
@@ -536,7 +546,10 @@ const keepComments = EditorState.transactionFilter.of((tr) => {
     if (id === null || now.has(id)) continue;
     lost.push(id);
     const { at, lead, tail } = restorePoint(newText, tr.changes.mapPos(m.from, -1));
-    restore.set(at, (restore.get(at) ?? '') + lead + oldText.slice(m.from, m.to) + tail);
+    restore.set(
+      at,
+      (restore.get(at) ?? '') + lead + movedMarker(oldText.slice(m.from, m.to)) + tail,
+    );
   }
   for (const [at, insert] of restore) changes.push({ from: at, to: at, insert });
 

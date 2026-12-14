@@ -334,6 +334,45 @@ describe('an edit keeps its comments', () => {
     expect(out.doc.toString()).toBe(`1. Step one more\n2. ${marker}Two big items here`);
   });
 
+  describe('a marker written before pipes were escaped (#346)', () => {
+    const LEGACY =
+      '<!-- @comment{"id":"c9","anchor":"a | b","text":"use a | b","author":"A","timestamp":"2026-01-01T00:00:00.000Z"} -->';
+    const ESCAPED = LEGACY.replace(/\|/g, '\\u007c');
+    const text = (doc: string) => {
+      const r = markerRanges(doc).find((x) => doc.slice(x.from, x.to).includes('"c9"'))!;
+      return JSON.parse(doc.slice(r.from + 13, r.to - 4)) as { anchor: string; text: string };
+    };
+
+    it('is escaped when an edit puts it back in a table row', () => {
+      const doc = `Pick ${LEGACY}a | b here.\n`;
+      const insert = '| x | y |\n| --- | --- |\n| 1 | 2 |';
+      const out = state(doc).update({ changes: { from: 0, to: doc.length - 1, insert } }).state;
+      const got = out.doc.toString();
+      expect(got).toBe(`| ${ESCAPED}x | y |\n| --- | --- |\n| 1 | 2 |\n`);
+      expect(got.split('\n')[0].match(/\|/g)).toHaveLength(3);
+      expect(text(got)).toMatchObject({ anchor: 'a | b', text: 'use a | b' });
+    });
+
+    it('is escaped when its cut text is pasted into a table cell', () => {
+      const doc = `one ${LEGACY}two\n\n| x | y |\n| --- | --- |\n| 1 | 2 |`;
+      const at = doc.indexOf('two') + 3;
+      const clip = doc.slice(4, at);
+      let s = state(doc).update({ changes: { from: 4, to: at }, userEvent: 'delete.cut' }).state;
+      const cell = s.doc.toString().lastIndexOf('2 |');
+      s = s.update({ changes: { from: cell, insert: clip }, userEvent: 'input.paste' }).state;
+      const got = s.doc.toString();
+      expect(got.split('\n').at(-1)).toBe(`| 1 | ${ESCAPED}two2 |`);
+      expect(text(got).text).toBe('use a | b');
+    });
+
+    it('keeps its bytes when an edit elsewhere leaves it in place', () => {
+      const doc = `Pick ${LEGACY}a | b here.\n\nOther.`;
+      const at = doc.indexOf('Other');
+      const out = state(doc).update({ changes: { from: at, to: at + 5, insert: 'New' } }).state;
+      expect(out.doc.toString()).toBe(`Pick ${LEGACY}a | b here.\n\nNew.`);
+    });
+  });
+
   it('puts a marker back after a heading, list or table syntax, never before it', () => {
     for (const [doc, insert, want] of [
       [`## Old ${MARKER}title\n`, '## New', `## ${MARKER}New\n`],
