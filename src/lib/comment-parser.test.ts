@@ -711,6 +711,87 @@ describe('serializeComment', () => {
     const result = serializeComment(comment);
     expect(result).not.toContain('cleanOffset');
   });
+
+  it('escapes every pipe, and the parser reads the text back unchanged', () => {
+    const comment: MdComment = {
+      id: 'ser-pipe',
+      anchor: 'b',
+      text: 'use a | b, or `a || b`',
+      author: 'User',
+      timestamp: '2024-01-01T00:00:00.000Z',
+      contextBefore: '| a | ',
+      replies: [{ id: 'r1', text: 'or \\| escaped', author: 'Agent', timestamp: 'x' }],
+    };
+    const result = serializeComment(comment);
+    expect(result).not.toContain('|');
+    expect(result).toContain('\\u007c');
+    const parsed = parseComments(result + 'b').comments[0];
+    expect(parsed.text).toBe('use a | b, or `a || b`');
+    expect(parsed.contextBefore).toBe('| a | ');
+    expect(parsed.replies![0].text).toBe('or \\| escaped');
+  });
+
+  it('escapes --> and --!> so the marker cannot close early', () => {
+    const comment: MdComment = {
+      id: 'ser-close',
+      anchor: 'test',
+      text: 'quote } --> and --!> here',
+      author: 'User',
+      timestamp: '2024-01-01T00:00:00.000Z',
+    };
+    const result = serializeComment(comment);
+    expect(result.indexOf('-->')).toBe(result.length - 3);
+    expect(result).not.toContain('--!>');
+    expect(parseComments(result + 'test').comments[0].text).toBe('quote } --> and --!> here');
+  });
+});
+
+describe('a marker in a table row (#346)', () => {
+  const gfm = unified().use(remarkParse).use(remarkGfm);
+  /** Cells per row as a GFM renderer like GitHub's sees them. */
+  function cellCounts(markdown: string): number[] {
+    const tree = gfm.parse(markdown) as {
+      children: { type: string; children: { children: unknown[] }[] }[];
+    };
+    const table = tree.children.find((n) => n.type === 'table');
+    if (!table) throw new Error('not a table');
+    return table.children.map((row) => row.children.length);
+  }
+
+  const doc = '| a | b |\n| --- | --- |\n| c | delta |\n';
+
+  it('leaves the row cell count unchanged when the comment holds a pipe', () => {
+    let raw = insertComment(doc, 'delta', 'use a | b here', 'User', '| c | ', ' |');
+    const id = parseComments(raw).comments[0].id;
+    raw = addReply(raw, id, 'or `x || y`', 'Agent');
+    expect(raw).toContain('<!-- @comment');
+    expect(cellCounts(raw)).toEqual(cellCounts(doc));
+    const parsed = parseComments(raw);
+    expect(parsed.cleanMarkdown).toBe(doc);
+    expect(parsed.comments[0].text).toBe('use a | b here');
+    expect(parsed.comments[0].replies![0].text).toBe('or `x || y`');
+  });
+
+  it('still parses an existing marker that holds a bare pipe', () => {
+    const marker =
+      '<!-- @comment{"id":"old","anchor":"delta","text":"use a | b","author":"User","timestamp":"2024-01-01T00:00:00.000Z"} -->';
+    const raw = `| a | b |\n| --- | --- |\n| c | ${marker}delta |\n`;
+    // The bare pipe is what splits the row outside md-redline.
+    expect(cellCounts(raw)).not.toEqual(cellCounts(doc));
+    const parsed = parseComments(raw);
+    expect(parsed.comments).toHaveLength(1);
+    expect(parsed.comments[0].text).toBe('use a | b');
+    expect(parsed.cleanMarkdown).toBe(doc);
+  });
+
+  it('writes the bare-pipe marker back escaped on the next change', () => {
+    const marker =
+      '<!-- @comment{"id":"old","anchor":"delta","text":"use a | b","author":"User","timestamp":"2024-01-01T00:00:00.000Z"} -->';
+    const raw = `| a | b |\n| --- | --- |\n| c | ${marker}delta |\n`;
+    const next = resolveComment(raw, 'old');
+    expect(cellCounts(next)).toEqual(cellCounts(doc));
+    expect(parseComments(next).comments[0].text).toBe('use a | b');
+  });
 });
 
 describe('edge cases', () => {

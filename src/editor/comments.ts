@@ -9,6 +9,7 @@ import {
 import { Decoration, type DecorationSet, EditorView } from '@codemirror/view';
 import {
   createCommentMarkerRegex,
+  escapeMarkerJson,
   findAnchorSpans,
   getCodeBlockRanges,
   getCommentMarkerRanges,
@@ -327,15 +328,10 @@ function markerData(text: string, m: Span): Record<string, unknown> | null {
   }
 }
 
-/** Same escaping serializeComment applies, so the marker can never close
- *  itself. A pipe is escaped too: the context read from a table row holds
- *  the row's pipes, and a bare one in a marker would split the cell. */
+/** The escaping serializeComment applies, so the marker can never close
+ *  itself or split the table row it sits in. */
 export function markerText(data: Record<string, unknown>): string {
-  const json = JSON.stringify(data)
-    .replace(/-->/g, '--\\u003e')
-    .replace(/--!>/g, '--!\\u003e')
-    .replace(/\|/g, '\\u007c');
-  return `${MARKER_HEAD}${json}${MARKER_TAIL}`;
+  return `${MARKER_HEAD}${escapeMarkerJson(JSON.stringify(data))}${MARKER_TAIL}`;
 }
 
 /**
