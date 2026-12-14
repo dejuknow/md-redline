@@ -76,6 +76,16 @@ describe('startBootClaim', () => {
     expect(await recorded(home)).toBe(String(T));
   });
 
+  it('hands startup its time only once the record holds it', async () => {
+    const home = await scratchHome();
+    await claim(home, T);
+    const next = startBootClaim(home, T - 60_000);
+    const time = await next.time;
+    expect(time).toBe(T + 1);
+    expect(await recorded(home)).toBe(String(time));
+    await next.recorded;
+  });
+
   it('sorts a restart with the clock set back after the server before it (#400)', async () => {
     const home = await scratchHome();
     const first = createVersionClock(T);

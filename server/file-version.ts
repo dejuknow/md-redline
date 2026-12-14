@@ -99,13 +99,13 @@ export const BOOT_CLAIM_DEADLINE_MS = 5_000;
  * cross-process lock, so two servers starting at once (on two ports) cannot
  * write the shared record back to an earlier time.
  *
- * Never fails and never holds startup past `deadlineMs`: with the record
- * missing, unreadable or too slow to answer it starts from `floor`. `time`
- * settles as soon as the record is read; writing it back and releasing the
- * lock finish in `recorded`, and a record that cannot be written back only
- * costs the next start this guarantee. A read that answers after the
- * deadline records `floor`, the time startup went on with, and only over an
- * earlier record.
+ * `time` settles once the record holds it, so a server never hands out a
+ * boot the next start cannot see, and `recorded` once the lock is released.
+ * Never fails and never holds startup past `deadlineMs`: then `time` is the
+ * claimed time if the record was read by then (its write still finishing),
+ * else `floor`, which a read that answers later records, only over an
+ * earlier record. A record missing or unreadable starts from `floor`; one
+ * that cannot be written back costs the next start this guarantee.
  */
 export function startBootClaim(
   homeDir: string,
@@ -113,24 +113,28 @@ export function startBootClaim(
   { deadlineMs = BOOT_CLAIM_DEADLINE_MS }: { deadlineMs?: number } = {},
 ): { time: Promise<number>; recorded: Promise<void> } {
   const path = bootClockPath(homeDir);
-  let settled = false;
+  let claimed: number | null = null;
+  let settledAt: number | null = null;
   let resolveTime!: (time: number) => void;
   const time = new Promise<number>((resolve) => (resolveTime = resolve));
-  /** Hands startup its time; false when it already went on without one. */
-  const settle = (value: number): boolean => {
-    if (settled) return false;
-    settled = true;
+  const settle = (value: number): void => {
+    if (settledAt !== null) return;
+    settledAt = value;
     clearTimeout(timer);
     resolveTime(value);
-    return true;
   };
   const timer = setTimeout(() => {
-    if (settle(floor)) {
-      console.warn(`[boot] ${path} did not answer in ${deadlineMs}ms; starting from the clock`);
-    }
+    console.warn(
+      claimed === null
+        ? `[boot] ${path} did not answer in ${deadlineMs}ms; starting from the clock`
+        : `[boot] recording this server's start time in ${path} is taking over ${deadlineMs}ms`,
+    );
+    settle(claimed ?? floor);
   }, deadlineMs);
   timer.unref?.();
-  return { time, recorded: recordBootTime(path, floor, settle) };
+  /** The time to record: the claim, or what startup already went on with. */
+  const read = (value: number): number => (claimed = settledAt ?? value);
+  return { time, recorded: recordBootTime(path, floor, read, settle) };
 }
 
 /** `startBootClaim`'s time alone, for startup. */
@@ -145,17 +149,15 @@ export function claimBootTime(
 async function recordBootTime(
   path: string,
   floor: number,
-  settle: (time: number) => boolean,
+  read: (claimed: number) => number,
+  settle: (time: number) => void,
 ): Promise<void> {
   let release: (() => Promise<void>) | null = null;
   try {
     await mkdir(dirname(path), { recursive: true, mode: 0o700 });
     release = await acquireFileLock(path);
     const last = await readLastBoot(path);
-    const claimed = last === null ? floor : Math.max(floor, last + 1);
-    // Past the deadline startup went on with `floor`: record that instead,
-    // and never over a later record.
-    const record = settle(claimed) ? claimed : floor;
+    const record = read(last === null ? floor : Math.max(floor, last + 1));
     if (last === null || record > last) {
       try {
         await atomicWriteFile(path, `${record}\n`);
@@ -163,13 +165,10 @@ async function recordBootTime(
         console.warn(`[boot] could not record this server's start time in ${path}:`, err);
       }
     }
+    settle(record);
   } catch (err) {
-    if (settle(floor)) {
-      console.warn(
-        `[boot] could not claim a start time from ${path}; starting from the clock:`,
-        err,
-      );
-    }
+    console.warn(`[boot] could not claim a start time from ${path}; starting from the clock:`, err);
+    settle(floor);
   } finally {
     await release?.().catch(() => {});
   }
