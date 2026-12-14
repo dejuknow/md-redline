@@ -109,8 +109,8 @@ function reviewerRepliedLast(c: MdComment, reviewer: string | undefined): boolea
  * comment-parser). Agents write markers by hand, so the prompts must say it.
  */
 const MARKER_ESCAPE_RULE =
-  "Whenever you write or edit a marker's JSON, write `-->` as `--\\u003e` and every `|` as `\\u007c`. " +
-  'A bare `-->` ends the marker early and a bare `|` splits a table row; JSON reads both escapes back unchanged.';
+  "Whenever you write or edit a marker's JSON, write `-->` as `--\\u003e`, `--!>` as `--!\\u003e` and every `|` as `\\u007c`. " +
+  'A bare `-->` or `--!>` ends the marker early and a bare `|` splits a table row; JSON reads the escapes back unchanged.';
 
 // Shared by the Hand off prompt and the resumed-decisions prompt.
 const COMMENT_FORMAT_SECTION = `## Comment format

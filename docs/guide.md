@@ -186,6 +186,8 @@ This makes feedback:
 - portable with the markdown file
 - invisible in normal renderers (GitHub, VS Code preview)
 
+If you edit a marker by hand, write `-->` as `--\u003e` and `|` as `\u007c` inside its JSON. A bare `-->` ends the marker early, and a bare `|` splits the row when the marker sits in a table. md-redline writes markers this way itself, and reads both escapes back as the original characters.
+
 Critique (beta) cards are the same markers with a `decision` object added: why the card matters, its stakes, its options, any suggestion, and the passages it cites. An answer you pick is saved on the marker as a reply, so it stays in the file as a draft until you send. Sending turns picked options and your own answers into resolved threads with a short record of what you decided; an Ask before deciding stays open for the agent's answer, and cards you skipped keep their full marker so you can pick them up later. Like any comment, a card disappears from the file when its marker is removed.
 
 ## Features
