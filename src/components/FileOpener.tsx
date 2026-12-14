@@ -3,7 +3,7 @@ import type { RecentFile } from '../hooks/useRecentFiles';
 import { getApiErrorMessage, readJsonResponse, type ApiErrorPayload } from '../lib/http';
 import { FolderIcon } from './icons';
 import { classifyTypedPath } from '../lib/pick-folder';
-import { isMarkdownPath } from '../lib/markdown-path';
+import { isMarkdownHostPath } from '../lib/markdown-path';
 
 interface Props {
   open: boolean;
@@ -19,6 +19,11 @@ interface Props {
   onClearRecent: () => void;
   /** Called after the opener closes when the system picker's pick is refused or fails. */
   onError?: (message: string) => void;
+  /**
+   * The server's platform from `/api/platform`, null until known. A typed path
+   * the server cannot classify is judged by this host's separators.
+   */
+  hostPlatform?: string | null;
 }
 
 type PickFileResponse = {
@@ -77,6 +82,7 @@ export function FileOpener({
   onRemoveRecent,
   onClearRecent,
   onError,
+  hostPlatform = null,
 }: Props) {
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -143,11 +149,11 @@ export function FileOpener({
       classifyRef.current = controller;
       let kind: 'folder' | 'file';
       try {
-        kind = await classifyTypedPath(path, controller.signal);
+        kind = await classifyTypedPath(path, controller.signal, hostPlatform);
       } catch {
         // The server could not be asked: judge by the extension, as the
         // classifier does for a refused folder.
-        kind = isMarkdownPath(path) ? 'file' : 'folder';
+        kind = isMarkdownHostPath(path, hostPlatform) ? 'file' : 'folder';
       }
       if (controller.signal.aborted || classifyRef.current !== controller) return;
       if (kind === 'folder') {
@@ -157,7 +163,7 @@ export function FileOpener({
         handleOpen(path);
       }
     },
-    [cancelClassify, handleOpen, onOpenFolderPath, onClose],
+    [cancelClassify, handleOpen, onOpenFolderPath, onClose, hostPlatform],
   );
 
   const handleSystemPicker = useCallback(async () => {

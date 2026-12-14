@@ -1,4 +1,4 @@
-import { isMarkdownPath } from './markdown-path';
+import { isMarkdownHostPath } from './markdown-path';
 
 export type FolderPickResult =
   | { kind: 'picked'; path: string }
@@ -47,15 +47,18 @@ export async function requestFolderPick(
  * Decides whether a path typed in the file opener is a folder or a file. The
  * server answers `/api/browse` for a folder (200) and refuses a file (400).
  * A refused or missing path (403, 404) or any other outcome falls back to the
- * extension, so a typed `.md` still opens as a file. The raw string goes to
- * the server untouched, so backslashes, drive roots and UNC paths keep their
- * meaning.
+ * extension, so a typed `.md` still opens as a file. The extension is read
+ * with the separators of `hostPlatform` (the server's `/api/platform`), so on a
+ * POSIX server `report\\.md` is a markdown file, not a folder. The raw string
+ * goes to the server untouched, so backslashes, drive roots and UNC paths keep
+ * their meaning.
  */
 export async function classifyTypedPath(
   path: string,
   signal?: AbortSignal,
+  hostPlatform?: string | null,
 ): Promise<'folder' | 'file'> {
-  const byExtension = isMarkdownPath(path) ? 'file' : 'folder';
+  const byExtension = isMarkdownHostPath(path, hostPlatform) ? 'file' : 'folder';
   const res = await fetch(`/api/browse?dir=${encodeURIComponent(path)}`, { signal });
   if (res.status === 200) return 'folder';
   if (res.status === 400) return 'file';

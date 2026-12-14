@@ -1320,8 +1320,9 @@ export default function App() {
   // Whether the host can move a file to the Trash (not on Windows yet). Off
   // until the server says so, so Move to Trash never shows where it would fail.
   const [canTrash, setCanTrash] = useState(false);
-  // The host's platform, for whether its file names ignore case; null until read.
-  const hostPlatformRef = useRef<string | null>(null);
+  // The host's platform, for whether its file names ignore case and how the
+  // file opener splits a typed path; null until read.
+  const [hostPlatform, setHostPlatform] = useState<string | null>(null);
   useEffect(() => {
     const controller = new AbortController();
     fetch('/api/platform', { signal: controller.signal })
@@ -1332,7 +1333,7 @@ export default function App() {
       .then((data) => {
         setCanTrash(data?.canTrash === true);
         const platform = data?.platform;
-        if (typeof platform === 'string') hostPlatformRef.current = platform;
+        if (typeof platform === 'string') setHostPlatform(platform);
         if (platform === 'darwin') setRevealLabel('Show in Finder');
         else if (platform === 'win32') setRevealLabel('Show in File Explorer');
         else setRevealLabel('Show in File Manager');
@@ -6235,7 +6236,7 @@ export default function App() {
           tabsRef.current.map((t) => t.filePath),
           path,
           newName,
-          namesIgnoreCase(hostPlatformRef.current),
+          namesIgnoreCase(hostPlatform),
         )
       ) {
         return { ok: false, error: `Close ${newName} first.` };
@@ -6337,6 +6338,7 @@ export default function App() {
       migrateFilePath,
       showToast,
       refreshExplorerListing,
+      hostPlatform,
     ],
   );
 
@@ -9035,6 +9037,7 @@ export default function App() {
             }}
             recentFiles={recentFiles}
             activeFilePath={activeFilePath}
+            hostPlatform={hostPlatform}
             onRemoveRecent={removeRecentFile}
             // Closes first: the Undo toast sits under modals, so the
             // opener's backdrop would cover it.
