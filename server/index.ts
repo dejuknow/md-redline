@@ -253,6 +253,14 @@ function stripPickerTerminator(stdout: string): string {
   return stdout.replace(/\r?\n$/, '');
 }
 
+// Windows PowerShell prints to a pipe in the console's legacy code page (437 on
+// a US install), which turns a picked "café" or "日本" folder into "caf�" and
+// "??" once Node reads it as UTF-8. Both Windows pickers start with this line
+// so the path comes back as UTF-8. The try keeps the old output if there is no
+// console to set.
+const PS_UTF8_OUTPUT =
+  'try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}; ';
+
 // The macOS picker, as JavaScript for Automation. osascript is a background
 // process, so a plain `choose file` opens behind the app that asked for it and
 // the reader has to click it before it takes keys; it activates itself first
@@ -1599,7 +1607,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
               '-NoProfile',
               '-STA',
               '-Command',
-              `Add-Type -AssemblyName System.Windows.Forms; $dialog = New-Object System.Windows.Forms.OpenFileDialog; $dialog.Filter = "Markdown files (*.md;*.markdown)|*.md;*.markdown|All files (*.*)|*.*"; ${initialClause}if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $dialog.FileName }`,
+              `${PS_UTF8_OUTPUT}Add-Type -AssemblyName System.Windows.Forms; $dialog = New-Object System.Windows.Forms.OpenFileDialog; $dialog.Filter = "Markdown files (*.md;*.markdown)|*.md;*.markdown|All files (*.*)|*.*"; ${initialClause}if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $dialog.FileName }`,
             ],
             { env: { ...process.env, MDR_PICK_DEFAULT_PATH: defaultPath } },
             (err, stdout) => {
@@ -1696,7 +1704,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
               '-NoProfile',
               '-STA',
               '-Command',
-              `Add-Type -AssemblyName System.Windows.Forms; $dialog = New-Object System.Windows.Forms.FolderBrowserDialog; $dialog.Description = "${title}"; ${initialClause}if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $dialog.SelectedPath }`,
+              `${PS_UTF8_OUTPUT}Add-Type -AssemblyName System.Windows.Forms; $dialog = New-Object System.Windows.Forms.FolderBrowserDialog; $dialog.Description = "${title}"; ${initialClause}if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $dialog.SelectedPath }`,
             ],
             { env: { ...process.env, MDR_PICK_DEFAULT_PATH: defaultPath } },
             (err, stdout) => {
