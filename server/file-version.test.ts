@@ -239,20 +239,44 @@ describe('startBootClaim', () => {
     expect(await claim(home, T - 60_000)).toBe(T + 2);
   });
 
+  it('steps past many taken times before the deadline, recording its own', async () => {
+    const home = await scratchHome();
+    const warn = vi.spyOn(console, 'warn');
+    await seed(home, ...Array.from({ length: 21 }, (_, i) => T + i));
+    stall.listings.push(...Array.from({ length: 20 }, () => [String(T)]));
+    expect(await claim(home, T - 60_000)).toBe(T + 21);
+    expect(entries(home).at(-1)).toBe(T + 21);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('a stalled start keeps its distance from many later starts', async () => {
+    const home = await scratchHome();
+    await seed(home, T);
+    const gate = stall.arm('open');
+    const stalled = startBootClaim(home, T - 60_000, { deadlineMs: 60_000 });
+    await gate.reached;
+    for (let i = 1; i <= 40; i++) expect(await claim(home, T - 60_000)).toBe(T + i);
+    gate.release();
+    expect(await stalled.time).toBe(T + 41);
+    await stalled.recorded;
+  });
+
   it('keeps only the latest entries', async () => {
     const home = await scratchHome();
-    await seed(home, ...Array.from({ length: 40 }, (_, i) => T + i));
-    expect(await claim(home, T)).toBe(T + 40);
+    await seed(home, ...Array.from({ length: 300 }, (_, i) => T + i));
+    expect(await claim(home, T)).toBe(T + 300);
     const kept = entries(home);
-    expect(kept).toHaveLength(32);
-    expect(kept[0]).toBe(T + 9);
-    expect(kept.at(-1)).toBe(T + 40);
+    expect(kept).toHaveLength(256);
+    expect(kept[0]).toBe(T + 45);
+    expect(kept.at(-1)).toBe(T + 300);
   });
 
   it('ignores names that are not start times, and one with no later stamp left', async () => {
     const home = await scratchHome();
     await seed(home, 'notes.txt', `${10 ** 15 - 1}`, T);
     expect(await claim(home, T - 60_000)).toBe(T + 1);
+    // Pruning drops the one past the last stamp, and leaves other names alone.
+    expect(readdirSync(bootClockDir(home)).sort()).toEqual([String(T), String(T + 1), 'notes.txt']);
   });
 
   it('starts from the clock when the folder does not answer in time, and records that time', async () => {

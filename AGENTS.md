@@ -4697,11 +4697,12 @@ in Read mode too (a comment saved while an agent writes), not only to typing.
   time in `<home>/.md-redline/boots/`, created exclusively (a time another
   server took is stepped past), so no lock is involved and nothing is
   rewritten: a server that stalls and resumes late can only add an earlier
-  entry. A time found taken is stepped past for good, so startup never
-  goes on with it. Pruning keeps the latest 32 entries, so a name a stalled
-  start chose is never freed for it to reuse. A folder that is missing, unreadable or slower than
-  `BOOT_CLAIM_DEADLINE_MS` (5 s) to answer starts from the clock and never
-  stops startup. The request gate waits for the folder to be listed and the
+  entry. A time found taken before the deadline is stepped past for good.
+  Pruning keeps the latest 256 entries, so a name a stalled start chose is
+  not freed for it to reuse unless 256 more servers start meanwhile. A folder
+  that is missing or slower than `BOOT_CLAIM_DEADLINE_MS` (5 s) to answer
+  starts from the clock, and one that fails partway starts from the latest
+  time it knew to be free; neither ever stops startup. The request gate waits for the folder to be listed and the
   entry created, up to that deadline (at the deadline, startup takes the
   claimed time if the folder was listed by then); a listing that answers
   after the deadline records the clock's time, unless a later entry is
@@ -4872,7 +4873,9 @@ reloaded (a save shows as failed meanwhile); a page that reached only the
 restarted server could then take a late answer from its predecessor as
 newer. The same goes for the first start after upgrading from a version that
 kept no record, and for a server that dies while an entry that outlasted the
-deadline is still being created. A GET
+deadline is still being created. A start whose entry outlasts the deadline
+and turns out taken by another server shares that server's time, so their
+order comes down to the random suffix. A GET
 still reading a file through an open descriptor can stamp its text after a
 watcher stamped the file gone. A file replaced by one over the size limit
 sends a `too_large` frame that the tab does not act on, so it keeps the old

@@ -72,8 +72,12 @@ export function bootClockDir(homeDir: string): string {
 
 const BOOT_ENTRY = /^\d{1,15}$/;
 
-/** How many taken times a claim steps past before it settles for the clock. */
-const BOOT_CLAIM_ATTEMPTS = 16;
+/**
+ * How many taken times a claim steps past before it gives up and goes on
+ * unrecorded. Only a safety net against a folder that answers every create as
+ * taken: the deadline already bounds how long startup waits.
+ */
+const BOOT_CLAIM_ATTEMPTS = 1_000;
 
 /** The latest start time recorded in `dir`, or null when there is none. */
 async function latestBoot(dir: string): Promise<number | null> {
@@ -101,18 +105,27 @@ async function takeBootEntry(dir: string, time: number): Promise<boolean> {
 /**
  * How many of the latest entries pruning keeps. A claim that listed the folder
  * and stalled may still create a name it chose then: keeping the recent ones
- * means such a name is still taken, rather than freed for it to reuse.
+ * means such a name is still taken, rather than freed for it to reuse, unless
+ * this many more servers start while it stalls.
  */
-const BOOT_ENTRIES_KEPT = 32;
+const BOOT_ENTRIES_KEPT = 256;
 
-/** Drops all but the latest BOOT_ENTRIES_KEPT entries. Best effort. */
+/**
+ * Drops all but the latest BOOT_ENTRIES_KEPT entries, and any at
+ * BOOT_TIME_MAX, which latestBoot never counts. Best effort.
+ */
 async function pruneBootEntries(dir: string): Promise<void> {
   try {
     const times = (await readdir(dir))
       .filter((name) => BOOT_ENTRY.test(name))
       .map(Number)
       .sort((a, b) => b - a);
-    for (const time of times.slice(BOOT_ENTRIES_KEPT)) {
+    const usable = times.filter((time) => time < BOOT_TIME_MAX);
+    const dropped = [
+      ...times.filter((time) => time >= BOOT_TIME_MAX),
+      ...usable.slice(BOOT_ENTRIES_KEPT),
+    ];
+    for (const time of dropped) {
       await unlink(join(dir, String(time))).catch(() => {});
     }
   } catch {
@@ -138,9 +151,10 @@ export const BOOT_CLAIM_DEADLINE_MS = 5_000;
  * Never fails and never holds startup past `deadlineMs`: then `time` is the
  * claimed time if the entries were listed by then (its entry still being
  * created), else `floor`, which a listing that answers later records. With
- * the folder missing or unreadable it starts from `floor`. An entry that
- * cannot be created still hands startup the claimed time, which sorts after
- * the last server's; only the next start loses this guarantee.
+ * the folder missing it starts from `floor`; unreadable, from the latest time
+ * it knew to be free (`floor` if it never listed it). An entry that cannot be
+ * created still hands startup the claimed time, which sorts after the last
+ * server's; only the next start loses this guarantee.
  */
 export function startBootClaim(
   homeDir: string,
