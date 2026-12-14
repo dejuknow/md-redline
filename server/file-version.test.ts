@@ -12,8 +12,11 @@ import { bootClockDir, createVersionClock, startBootClaim } from './file-version
 const stall = vi.hoisted(() => {
   type Gate = { reached: Promise<void>; release: () => void; hold: Promise<void>; hit: () => void };
   const gates: Partial<Record<'readdir' | 'open', Gate>> = {};
+  /** Answers for the next listings of the boot folder: a listing, or a failure. */
+  const listings: (string[] | 'fail')[] = [];
   return {
     gates,
+    listings,
     arm(call: 'readdir' | 'open') {
       let hit!: () => void;
       let release!: () => void;
@@ -41,6 +44,11 @@ vi.mock('fs/promises', async (importOriginal) => {
     ...actual,
     readdir: async (...args: Parameters<typeof actual.readdir>) => {
       await stall.pass('readdir', args[0]);
+      if (String(args[0]).includes('.md-redline') && stall.listings.length > 0) {
+        const answer = stall.listings.shift()!;
+        if (answer === 'fail') throw Object.assign(new Error('EIO: i/o error'), { code: 'EIO' });
+        return answer;
+      }
       return actual.readdir(...args);
     },
     open: async (...args: Parameters<typeof actual.open>) => {
@@ -55,6 +63,7 @@ afterEach(async () => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   for (const gate of Object.values(stall.gates)) gate?.release();
+  stall.listings.length = 0;
   await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })));
 });
 
@@ -138,7 +147,7 @@ describe('startBootClaim', () => {
     expect(time).toBe(T + 1);
     expect(entries(home)).toContain(time);
     await next.recorded;
-    expect(entries(home)).toEqual([T + 1]);
+    expect(entries(home)).toEqual([T, T + 1]);
   });
 
   it('sorts a restart with the clock set back after the server before it (#400)', async () => {
@@ -158,7 +167,7 @@ describe('startBootClaim', () => {
     const home = await scratchHome();
     await claim(home, T);
     expect(await claim(home, T + 60_000)).toBe(T + 60_000);
-    expect(entries(home)).toEqual([T + 60_000]);
+    expect(entries(home)).toEqual([T, T + 60_000]);
   });
 
   it('gives servers starting at once distinct times and keeps the latest', async () => {
@@ -181,7 +190,7 @@ describe('startBootClaim', () => {
     gate.release();
     expect(await next.time).toBe(T + 2);
     await next.recorded;
-    expect(entries(home)).toEqual([T + 2]);
+    expect(entries(home)).toEqual([T, T + 1, T + 2]);
   });
 
   it('a server that resumes late cannot take a later entry away', async () => {
@@ -198,6 +207,46 @@ describe('startBootClaim', () => {
     await stalled.recorded;
     // The next start, with the clock set back again, still sorts last.
     expect(await claim(home, T - 120_000)).toBe(T + 3_600_001);
+  });
+
+  it('a stalled start cannot reuse a time a later start has taken', async () => {
+    const home = await scratchHome();
+    await seed(home, T);
+    const gate = stall.arm('open');
+    // This start listed T and stalls before creating T + 1...
+    const stalled = startBootClaim(home, T - 60_000, { deadlineMs: 60_000 });
+    await gate.reached;
+    // ...while two more start and take T + 1 and T + 2.
+    expect(await claim(home, T - 60_000)).toBe(T + 1);
+    expect(await claim(home, T - 60_000)).toBe(T + 2);
+    gate.release();
+    expect(await stalled.time).toBe(T + 3);
+    await stalled.recorded;
+  });
+
+  it('steps past taken times even while the listing lags behind', async () => {
+    const home = await scratchHome();
+    await seed(home, T, T + 1, T + 2);
+    stall.listings.push([String(T)], [String(T)], [String(T)]);
+    expect(await claim(home, T - 60_000)).toBe(T + 3);
+  });
+
+  it('goes on past a taken time when listing again fails', async () => {
+    const home = await scratchHome();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await seed(home, T, T + 1);
+    stall.listings.push([String(T)], 'fail');
+    expect(await claim(home, T - 60_000)).toBe(T + 2);
+  });
+
+  it('keeps only the latest entries', async () => {
+    const home = await scratchHome();
+    await seed(home, ...Array.from({ length: 40 }, (_, i) => T + i));
+    expect(await claim(home, T)).toBe(T + 40);
+    const kept = entries(home);
+    expect(kept).toHaveLength(32);
+    expect(kept[0]).toBe(T + 9);
+    expect(kept.at(-1)).toBe(T + 40);
   });
 
   it('ignores names that are not start times, and one with no later stamp left', async () => {
@@ -220,7 +269,7 @@ describe('startBootClaim', () => {
     gate.release();
     // The late listing records the time startup used.
     await late.recorded;
-    expect(entries(home)).toEqual([T]);
+    expect(entries(home)).toEqual([T - 60_000, T]);
   });
 
   it('a late listing never adds over a later entry', async () => {
@@ -251,7 +300,7 @@ describe('startBootClaim', () => {
     expect(warn).toHaveBeenCalled();
     gate.release();
     await next.recorded;
-    expect(entries(home)).toEqual([T + 1]);
+    expect(entries(home)).toEqual([T, T + 1]);
   });
 
   it('never fails startup when the folder cannot be listed', async () => {

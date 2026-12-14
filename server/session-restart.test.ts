@@ -611,6 +611,7 @@ describe('a restarted server sorts after the one before it, whatever the clock s
     const bootB = await bootOf(serverB, docPath);
     expect(Number(bootB.split('-')[0])).toBe(ahead + 2);
     expect(bootB > bootA).toBe(true);
-    expect(readdirSync(bootClockDir(homeDir))).toEqual([String(ahead + 2)]);
+    const recorded = readdirSync(bootClockDir(homeDir)).map(Number);
+    expect(Math.max(...recorded)).toBe(ahead + 2);
   }, 20_000);
 });

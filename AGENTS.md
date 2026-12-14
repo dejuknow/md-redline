@@ -4697,8 +4697,9 @@ in Read mode too (a comment saved while an agent writes), not only to typing.
   time in `<home>/.md-redline/boots/`, created exclusively (a time another
   server took is stepped past), so no lock is involved and nothing is
   rewritten: a server that stalls and resumes late can only add an earlier
-  entry. A start drops entries before its own, so the latest always
-  survives. A folder that is missing, unreadable or slower than
+  entry. A time found taken is stepped past for good, so startup never
+  goes on with it. Pruning keeps the latest 32 entries, so a name a stalled
+  start chose is never freed for it to reuse. A folder that is missing, unreadable or slower than
   `BOOT_CLAIM_DEADLINE_MS` (5 s) to answer starts from the clock and never
   stops startup. The request gate waits for the folder to be listed and the
   entry created, up to that deadline (at the deadline, startup takes the

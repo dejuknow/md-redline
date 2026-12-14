@@ -99,16 +99,21 @@ async function takeBootEntry(dir: string, time: number): Promise<boolean> {
 }
 
 /**
- * Drops entries before `time`, which this server has just taken: the latest
- * entry always survives, since an entry is only dropped by a server that
- * holds a later one. Best effort.
+ * How many of the latest entries pruning keeps. A claim that listed the folder
+ * and stalled may still create a name it chose then: keeping the recent ones
+ * means such a name is still taken, rather than freed for it to reuse.
  */
-async function pruneBootEntries(dir: string, time: number): Promise<void> {
+const BOOT_ENTRIES_KEPT = 32;
+
+/** Drops all but the latest BOOT_ENTRIES_KEPT entries. Best effort. */
+async function pruneBootEntries(dir: string): Promise<void> {
   try {
-    for (const name of await readdir(dir)) {
-      if (BOOT_ENTRY.test(name) && Number(name) < time) {
-        await unlink(join(dir, name)).catch(() => {});
-      }
+    const times = (await readdir(dir))
+      .filter((name) => BOOT_ENTRY.test(name))
+      .map(Number)
+      .sort((a, b) => b - a);
+    for (const time of times.slice(BOOT_ENTRIES_KEPT)) {
+      await unlink(join(dir, String(time))).catch(() => {});
     }
   } catch {
     // A folder that cannot be listed now is listed again at the next start.
@@ -129,7 +134,7 @@ export const BOOT_CLAIM_DEADLINE_MS = 5_000;
  * starting at once (on two ports) get different times.
  *
  * `time` settles once this start's entry exists, so the next start sees the
- * boot this server hands out, and `recorded` once older entries are pruned.
+ * boot this server hands out, and `recorded` once old entries are pruned.
  * Never fails and never holds startup past `deadlineMs`: then `time` is the
  * claimed time if the entries were listed by then (its entry still being
  * created), else `floor`, which a listing that answers later records. With
@@ -143,28 +148,44 @@ export function startBootClaim(
   { deadlineMs = BOOT_CLAIM_DEADLINE_MS }: { deadlineMs?: number } = {},
 ): { time: Promise<number>; recorded: Promise<void> } {
   const dir = bootClockDir(homeDir);
-  let claimed: number | null = null;
+  // The time startup would go on with right now: `floor` until the folder is
+  // listed, then the earliest time not known to be taken.
+  let proposed = floor;
+  let listed = false;
   let settledAt: number | null = null;
   let resolveTime!: (time: number) => void;
   const time = new Promise<number>((resolve) => (resolveTime = resolve));
-  const settle = (value: number): void => {
-    if (settledAt !== null) return;
-    settledAt = value;
-    clearTimeout(timer);
-    resolveTime(value);
+  const claim: BootClaim = {
+    propose(value, fromListing) {
+      if (fromListing) listed = true;
+      proposed = value;
+      return settledAt ?? value;
+    },
+    settle(value) {
+      if (settledAt !== null) return;
+      settledAt = value;
+      clearTimeout(timer);
+      resolveTime(value);
+    },
+    settled: () => settledAt !== null,
   };
   const timer = setTimeout(() => {
     console.warn(
-      claimed === null
-        ? `[boot] ${dir} did not answer in ${deadlineMs}ms; starting from the clock`
-        : `[boot] recording this server's start time in ${dir} is taking over ${deadlineMs}ms`,
+      listed
+        ? `[boot] recording this server's start time in ${dir} is taking over ${deadlineMs}ms`
+        : `[boot] ${dir} did not answer in ${deadlineMs}ms; starting from the clock`,
     );
-    settle(claimed ?? floor);
+    claim.settle(proposed);
   }, deadlineMs);
   timer.unref?.();
-  /** The time to record: the claim, or what startup already went on with. */
-  const choose = (value: number): number => (claimed = settledAt ?? value);
-  return { time, recorded: recordBootTime(dir, floor, choose, settle) };
+  return { time, recorded: recordBootTime(dir, floor, claim) };
+}
+
+interface BootClaim {
+  /** Offers `value` to startup; returns the time to record (an earlier settled one wins). */
+  propose(value: number, fromListing?: boolean): number;
+  settle(value: number): void;
+  settled(): boolean;
 }
 
 /** `startBootClaim`'s time alone, for startup. */
@@ -176,39 +197,43 @@ export function claimBootTime(
   return startBootClaim(homeDir, floor, options).time;
 }
 
-async function recordBootTime(
-  dir: string,
-  floor: number,
-  choose: (claimed: number) => number,
-  settle: (time: number) => void,
-): Promise<void> {
+async function recordBootTime(dir: string, floor: number, claim: BootClaim): Promise<void> {
+  // The earliest time this start may still take: past the latest entry seen,
+  // and past every time found taken.
+  let next = floor;
   try {
     await mkdir(dir, { recursive: true, mode: 0o700 });
-    let record = floor;
     for (let attempt = 0; attempt < BOOT_CLAIM_ATTEMPTS; attempt++) {
       const last = await latestBoot(dir);
-      record = choose(last === null ? floor : Math.max(floor, last + 1));
-      // A late claim's `floor` that a later entry already covers.
-      if (last !== null && record <= last) break;
+      if (last !== null) next = Math.max(next, last + 1);
+      const record = claim.propose(next, true);
+      // A claim past its deadline records the time startup went on with,
+      // unless a later entry already covers it.
+      if (last !== null && record <= last) return;
       let taken: boolean;
       try {
         taken = await takeBootEntry(dir, record);
       } catch (err) {
         console.warn(`[boot] could not record this server's start time in ${dir}:`, err);
-        settle(record);
+        claim.settle(record);
         return;
       }
-      // Another server took this time first: step past it.
-      if (!taken) continue;
-      settle(record);
-      await pruneBootEntries(dir, record);
-      return;
+      if (taken) {
+        claim.settle(record);
+        await pruneBootEntries(dir);
+        return;
+      }
+      // Another server has this exact time: nothing more to do for a start
+      // already going on with it, else step past it.
+      if (claim.settled()) return;
+      next = record + 1;
+      claim.propose(next);
     }
-    // Past a late claim's covered time, or every time tried was taken.
-    settle(record);
+    console.warn(`[boot] every start time tried in ${dir} was taken; going on unrecorded`);
+    claim.settle(next);
   } catch (err) {
-    console.warn(`[boot] could not claim a start time from ${dir}; starting from the clock:`, err);
-    settle(floor);
+    console.warn(`[boot] could not claim a start time from ${dir}:`, err);
+    claim.settle(next);
   }
 }
 
