@@ -2352,6 +2352,82 @@ describe('/api/pick-file', () => {
   });
 });
 
+describe('Windows picker output encoding', () => {
+  // PowerShell prints to a pipe in the console's legacy code page unless told
+  // otherwise, which garbles any non-ASCII picked path.
+  it.each(['file', 'folder'] as const)(
+    'sets UTF-8 output before the %s picker prints anything',
+    async (kind) => {
+      const { calls, execFileImpl } = createExecFileStub('');
+      const windowsApp = createApp({
+        cwd: cwdRoot,
+        homeDir: fakeHome,
+        platformName: 'win32',
+        execFileImpl,
+      });
+      await requestJson(windowsApp, `/api/pick-${kind}`, PICK);
+      const script = calls[0].args.at(-1) ?? '';
+      expect(
+        script.startsWith('try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 }'),
+      ).toBe(true);
+      expect(script.indexOf('OutputEncoding')).toBeLessThan(script.indexOf('Write-Output'));
+    },
+  );
+
+  // The real PowerShell, with only the dialog swapped for a print of where it
+  // would start, so a non-ASCII path makes the whole round trip with no window.
+  it.runIf(process.platform === 'win32')(
+    'returns a non-ASCII path intact from the real PowerShell pickers',
+    async () => {
+      const { execFile } = await import('child_process');
+      const showDialog =
+        /if \(\$dialog\.ShowDialog\(\) -eq \[System\.Windows\.Forms\.DialogResult\]::OK\) \{ (Write-Output \$dialog\.\w+) \}/;
+      let swapped = 0;
+      const execFileImpl = ((file: string, args: string[], ...rest: unknown[]) => {
+        const script = args.at(-1) ?? '';
+        const next = script.replace(showDialog, '$1');
+        if (next !== script) swapped++;
+        return (execFile as (...a: unknown[]) => unknown)(
+          file,
+          [...args.slice(0, -1), next],
+          ...rest,
+        );
+      }) as unknown as typeof import('child_process').execFile;
+
+      const base = await realpath(await mkdtemp(join(tmpdir(), 'md-redline-pick-utf8-')));
+      const dir = join(base, 'café 日本 ü');
+      await mkdir(dir);
+      const md = join(dir, 'notes é.md');
+      await writeFile(md, '# hi\n');
+      // Each pick gets its own home, and the test waits for the trusted-folder
+      // write the pick starts in the background before removing that home.
+      const pickIn = async (kind: 'file' | 'folder', defaultPath: string) => {
+        const home = await realpath(await mkdtemp(join(tmpdir(), 'md-redline-pick-utf8-home-')));
+        const windowsApp = createApp({
+          cwd: home,
+          homeDir: home,
+          platformName: 'win32',
+          execFileImpl,
+        });
+        const { body } = await requestJson(
+          windowsApp,
+          `/api/pick-${kind}?defaultPath=${encodeURIComponent(defaultPath)}`,
+          PICK,
+        );
+        expect(body).toEqual({ path: defaultPath });
+        await waitForTrustedRoot(home, dir);
+        await rm(home, { recursive: true, force: true });
+      };
+
+      await pickIn('folder', dir);
+      await pickIn('file', md);
+      expect(swapped).toBe(2);
+      await rm(base, { recursive: true, force: true });
+    },
+    30_000,
+  );
+});
+
 describe('/api/pick-folder', () => {
   it('persists the picked folder to trustedRoots', async () => {
     const localHome = await mkdtemp(join(tmpdir(), 'md-redline-pickfolder-persist-'));
