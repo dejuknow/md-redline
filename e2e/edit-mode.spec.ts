@@ -3651,6 +3651,28 @@ test('images draw where the reading view draws them, and the text after each sta
   expect(await page.locator('[data-doc-page]').evaluate((el) => el.scrollHeight)).toBe(height);
 });
 
+test('a broken image laid out while it loads still draws its alt text when reading', async ({
+  page,
+}) => {
+  // Lays the page out every frame, so the broken image is measured while it
+  // is still loading. WebKit kept that empty box after the load failed, so
+  // the reading view drew nothing where edit mode drew the alt text (#389).
+  await page.addInitScript(() => {
+    const frame = () => {
+      document.querySelector('.prose img[alt="missing image"]')?.getBoundingClientRect();
+      requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+  });
+  await page.goto(`/?file=${IMAGES}`);
+  const broken = page.locator('.prose img[alt="missing image"]');
+  await expect(broken).toHaveJSProperty('complete', true);
+  await imagesSettled(page, '.prose');
+  await expect
+    .poll(() => broken.evaluate((img) => img.getBoundingClientRect().height))
+    .toBeGreaterThan(0);
+});
+
 test('an image that loads after edit mode opens is measured, so clicks below it land', async ({
   page,
 }) => {

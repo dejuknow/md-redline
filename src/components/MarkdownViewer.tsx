@@ -509,6 +509,29 @@ export const MarkdownViewer = memo(
       return () => container.removeEventListener('click', onClick);
     }, [onOpenMermaidFullscreen]);
 
+    // An image that fails to load draws its alt text in place of the picture.
+    // WebKit sometimes misses that: an image it laid out while still loading
+    // keeps the empty box it had then, so its alt text never shows and the
+    // text below sits higher than it does in edit mode. Taking the image out
+    // of the layout and putting it back makes WebKit draw it as a failed
+    // image. Elsewhere this changes nothing. `error` does not bubble, so the
+    // listener captures, and it is in place before the effect below puts the
+    // first images in the page.
+    useLayoutEffect(() => {
+      const container = containerRef.current;
+      if (!container) return;
+      const onImageError = (e: Event) => {
+        const img = e.target;
+        if (!(img instanceof HTMLImageElement)) return;
+        const display = img.style.display;
+        img.style.display = 'none';
+        void img.offsetHeight;
+        img.style.display = display;
+      };
+      container.addEventListener('error', onImageError, true);
+      return () => container.removeEventListener('error', onImageError, true);
+    }, []);
+
     // Set innerHTML and apply highlights after React commits.
     // We manage innerHTML ourselves (no dangerouslySetInnerHTML) so React's
     // reconciliation never interferes with our DOM modifications.
