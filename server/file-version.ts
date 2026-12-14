@@ -86,10 +86,11 @@ async function readLastBoot(path: string): Promise<number | null> {
 
 /**
  * How long startup waits for its start time before it starts from the clock.
- * Past the lock's own wait (LOCK_MAX_WAIT_MS), for a home on a network or
- * synced folder whose reads can stall rather than fail.
+ * Past the lock's own retries (60 attempts of 25 to 50 ms, about 3 s at
+ * worst), for a home on a network or synced folder whose reads can stall
+ * rather than fail.
  */
-export const BOOT_CLAIM_DEADLINE_MS = 3_000;
+export const BOOT_CLAIM_DEADLINE_MS = 5_000;
 
 /**
  * This server process's start time: `floor` (the clock's own start time), or
@@ -101,9 +102,8 @@ export const BOOT_CLAIM_DEADLINE_MS = 3_000;
  * Never fails and never holds startup past `deadlineMs`: with the record
  * missing, unreadable or too slow to answer it starts from `floor`, and a
  * record it cannot write back only costs the next start this guarantee. A
- * claim still running at the deadline writes nothing, so a holder that
- * stalled until its lock was taken over cannot put an earlier time back over
- * a later server's.
+ * claim still running at the deadline records `floor`, the time startup went
+ * on with, and only over an earlier record.
  */
 export async function claimBootTime(
   homeDir: string,
@@ -135,12 +135,15 @@ async function claimLocked(path: string, floor: number, expired: () => boolean):
     release = await acquireFileLock(path);
     const last = await readLastBoot(path);
     const time = last === null ? floor : Math.max(floor, last + 1);
-    // Startup has moved on from the clock without this answer.
-    if (expired()) return floor;
-    try {
-      await atomicWriteFile(path, `${time}\n`);
-    } catch (err) {
-      console.warn(`[boot] could not record this server's start time in ${path}:`, err);
+    // Past the deadline startup went on with `floor`: record that instead,
+    // and never over a later record.
+    const record = expired() ? floor : time;
+    if (last === null || record > last) {
+      try {
+        await atomicWriteFile(path, `${record}\n`);
+      } catch (err) {
+        console.warn(`[boot] could not record this server's start time in ${path}:`, err);
+      }
     }
     return time;
   } catch (err) {
@@ -152,7 +155,9 @@ async function claimLocked(path: string, floor: number, expired: () => boolean):
     }
     return floor;
   } finally {
-    await release?.().catch(() => {});
+    // Not awaited: the time is settled, and a slow release must not run it
+    // past the deadline. The lock module removes a held lock at exit.
+    void release?.().catch(() => {});
   }
 }
 

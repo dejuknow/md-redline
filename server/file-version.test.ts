@@ -117,11 +117,11 @@ describe('claimBootTime', () => {
     expect(await recorded(home)).toBe(String(T));
   });
 
-  it('starts from the clock when the record does not answer in time, and writes nothing late', async () => {
+  it('starts from the clock when the record does not answer in time, and records that time', async () => {
     const home = await scratchHome();
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     await mkdir(join(home, '.md-redline'), { recursive: true });
-    await writeFile(bootClockPath(home), `${T - 5}\n`);
+    await writeFile(bootClockPath(home), `${T - 60_000}\n`);
     // Another holder keeps the record busy past the deadline.
     const release = await acquireFileLock(bootClockPath(home));
     const startedAt = performance.now();
@@ -129,10 +129,27 @@ describe('claimBootTime', () => {
     expect(performance.now() - startedAt).toBeLessThan(1_000);
     expect(warn).toHaveBeenCalled();
     await release();
-    // The late claim gets the lock now, and must leave the record alone.
-    await new Promise((resolve) => setTimeout(resolve, 400));
-    expect(existsSync(`${bootClockPath(home)}.lock`)).toBe(false);
-    expect(await recorded(home)).toBe(String(T - 5));
+    // The late claim gets the lock now and records the time startup used.
+    await vi.waitFor(async () => expect(await recorded(home)).toBe(String(T)), { timeout: 5_000 });
+    await vi.waitFor(() => expect(existsSync(`${bootClockPath(home)}.lock`)).toBe(false), {
+      timeout: 5_000,
+    });
+  });
+
+  it('a late claim never writes over a later record', async () => {
+    const home = await scratchHome();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await mkdir(join(home, '.md-redline'), { recursive: true });
+    await writeFile(bootClockPath(home), `${T + 60_000}\n`);
+    const release = await acquireFileLock(bootClockPath(home));
+    expect(await claimBootTime(home, T, { deadlineMs: 50 })).toBe(T);
+    await release();
+    // The late claim has taken and dropped the lock once it is gone again.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await vi.waitFor(() => expect(existsSync(`${bootClockPath(home)}.lock`)).toBe(false), {
+      timeout: 5_000,
+    });
+    expect(await recorded(home)).toBe(String(T + 60_000));
   });
 
   it('never fails startup when the record cannot be read', async () => {
