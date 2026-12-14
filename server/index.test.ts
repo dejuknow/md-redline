@@ -2352,7 +2352,7 @@ describe('/api/pick-file', () => {
   });
 });
 
-describe('Windows picker output encoding', () => {
+describe('Windows picker script', () => {
   // PowerShell prints to a pipe in the console's legacy code page unless told
   // otherwise, which garbles any non-ASCII picked path.
   it.each(['file', 'folder'] as const)(
@@ -2374,18 +2374,42 @@ describe('Windows picker output encoding', () => {
     },
   );
 
+  // A picker launched by the background server opens behind the window in
+  // front unless it is shown over an owner the script brings forward.
+  it.each(['file', 'folder'] as const)(
+    'opens the %s picker over a focus owner window',
+    async (kind) => {
+      const { calls, execFileImpl } = createExecFileStub('');
+      const windowsApp = createApp({
+        cwd: cwdRoot,
+        homeDir: fakeHome,
+        platformName: 'win32',
+        execFileImpl,
+      });
+      await requestJson(windowsApp, `/api/pick-${kind}`, PICK);
+      const script = calls[0].args.at(-1) ?? '';
+      const ownerAt = script.indexOf('[MdrPickerFocus]::Bring($owner.Handle)');
+      expect(ownerAt).toBeGreaterThan(-1);
+      expect(ownerAt).toBeLessThan(script.indexOf('$dialog = New-Object'));
+      expect(script).toContain('$dialog.ShowDialog($owner)');
+      expect(script).not.toContain('$dialog.ShowDialog()');
+    },
+  );
+
   // The real PowerShell, with only the dialog swapped for a print of where it
   // would start, so a non-ASCII path makes the whole round trip with no window.
+  // The print happens only if the focus owner window was built, so a broken
+  // owner script (which falls back silently in real use) fails here.
   it.runIf(process.platform === 'win32')(
     'returns a non-ASCII path intact from the real PowerShell pickers',
     async () => {
       const { execFile } = await import('child_process');
       const showDialog =
-        /if \(\$dialog\.ShowDialog\(\) -eq \[System\.Windows\.Forms\.DialogResult\]::OK\) \{ (Write-Output \$dialog\.\w+) \}/;
+        /if \(\$dialog\.ShowDialog\(\$owner\) -eq \[System\.Windows\.Forms\.DialogResult\]::OK\) \{ (Write-Output \$dialog\.\w+) \}/;
       let swapped = 0;
       const execFileImpl = ((file: string, args: string[], ...rest: unknown[]) => {
         const script = args.at(-1) ?? '';
-        const next = script.replace(showDialog, '$1');
+        const next = script.replace(showDialog, 'if ($owner) { $1 }');
         if (next !== script) swapped++;
         return (execFile as (...a: unknown[]) => unknown)(
           file,
