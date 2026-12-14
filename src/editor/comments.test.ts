@@ -382,6 +382,38 @@ describe('an edit keeps its comments', () => {
       expect(text(got).text).toBe('use a | b');
     });
 
+    it('leaves an escaped marker as it is when it is dragged', () => {
+      const doc = `one ${ESCAPED}two\n\nthree`;
+      const at = doc.indexOf('two') + 3;
+      const clip = doc.slice(4, at);
+      const tr = state(doc).update({
+        changes: [
+          { from: 4, to: at },
+          { from: doc.length, insert: clip },
+        ],
+        userEvent: 'move.drop',
+      });
+      expect(tr.state.doc.toString()).toBe(`one \n\nthree${ESCAPED}two`);
+    });
+
+    it('escapes each dragged marker from its own bytes when two share an id', () => {
+      // Two markers with one id (an outside editor's doing), dragged together:
+      // neither takes the other's thread.
+      const other = LEGACY.replace('use a | b', 'other thread');
+      const doc = `zero ${other}one ${LEGACY}two\n\nthree`;
+      const at = doc.indexOf('two') + 3;
+      const clip = doc.slice(0, at);
+      const out = state(doc).update({
+        changes: [
+          { from: 0, to: at },
+          { from: doc.length, insert: clip },
+        ],
+        userEvent: 'move.drop',
+      }).state;
+      const esc = (m: string) => m.replace(/\|/g, '\\u007c');
+      expect(out.doc.toString()).toBe(`\n\nthreezero ${esc(other)}one ${ESCAPED}two`);
+    });
+
     it('escapes a bare --!> too when it puts the marker back', () => {
       const old =
         '<!-- @comment{"id":"c9","anchor":"a","text":"x --!> y","author":"A","timestamp":"2026-01-01T00:00:00.000Z"} -->';

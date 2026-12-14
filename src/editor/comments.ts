@@ -569,12 +569,22 @@ const keepComments = EditorState.transactionFilter.of((tr) => {
     if (before.length > 0 && cut.has(id) && fresh.length === 1) moved.add(id);
     const dropped = before.length === 0 ? [] : moved.has(id) ? before : fresh;
     for (const m of dropped) changes.push({ from: m.from, to: m.to, insert: '' });
+    // A drag inside the editor (`move.drop`) carries the marker as it is, in
+    // the same transaction; only its spelling may need the escapes.
+    if (tr.isUserEvent('move.drop')) {
+      for (const m of fresh) {
+        const own = newText.slice(m.from, m.to);
+        const escaped = movedMarker(own);
+        if (!dropped.includes(m) && escaped !== own)
+          changes.push({ from: m.from, to: m.to, insert: escaped });
+      }
+      continue;
+    }
     // A pasted copy that survives (a move, or a paste over the comment's own
     // words) carries the thread as it is now, not as it was copied: a reply
-    // added since must not be rolled back. A drag inside the editor
-    // (`move.drop`) carries it as it is already, but is escaped the same way.
+    // added since must not be rolled back.
     const payload = current.get(id);
-    if (!(pasted || tr.isUserEvent('move.drop')) || payload === undefined) continue;
+    if (!pasted || payload === undefined) continue;
     for (const m of fresh) {
       if (!dropped.includes(m) && newText.slice(m.from, m.to) !== payload)
         changes.push({ from: m.from, to: m.to, insert: payload });
