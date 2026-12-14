@@ -92,6 +92,17 @@ jobs:
         if: always()
         run: node scripts/flaky-e2e.mjs playwright-report/results.json
 
+      # Screenshots of failed tries and traces of retries. A test that passes
+      # leaves nothing here, so this only uploads after a failure or a flake.
+      - name: Keep screenshots and traces of failed tests
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: webkit-test-results
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
   # The e2e spec files a PR adds or changes, five times over with no retries,
   # on the Linux Chromium leg where flakes have shown up. Most flaky tests
   # arrive in the PR that writes them, and one retry in the full run lets
@@ -101,7 +112,9 @@ jobs:
   changed-specs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    # edit-mode.spec.ts alone, five times over, takes about 50 minutes: its
+    # tests are slower than most, so its 530 runs outlast the usual 20.
+    timeout-minutes: 60
 
     steps:
       - name: Check out repository

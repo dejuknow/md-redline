@@ -316,6 +316,50 @@ describe('addTrustedRoot', () => {
     expect(prefs.trustedRoots).toEqual(['/Users/test', '/Volumes/x']);
   });
 
+  it('reports what it did', async () => {
+    expect(await addTrustedRoot(testDir, '/a')).toBe('added');
+    expect(await addTrustedRoot(testDir, '/a')).toBe('covered');
+    const covers = (r: string) => '/a/b'.startsWith(r + '/');
+    expect(await addTrustedRoot(testDir, '/a/b', covers)).toBe('covered');
+  });
+
+  it('refuses a new path once the list holds the limit, and saves nothing', async () => {
+    await writePreferences(testDir, { trustedRoots: ['/a', '/b'] });
+    expect(await addTrustedRoot(testDir, '/c', undefined, 2)).toBe('full');
+    expect((await readPreferences(testDir)).trustedRoots).toEqual(['/a', '/b']);
+  });
+
+  it('still accepts a covered path when the list is full', async () => {
+    await writePreferences(testDir, { trustedRoots: ['/a', '/b'] });
+    const covers = (r: string) => '/a/x'.startsWith(r + '/');
+    expect(await addTrustedRoot(testDir, '/a/x', covers, 2)).toBe('covered');
+    expect(await addTrustedRoot(testDir, '/b', undefined, 2)).toBe('covered');
+  });
+
+  it('gives the last free slot to exactly one of two concurrent calls', async () => {
+    await writePreferences(testDir, { trustedRoots: ['/a'] });
+    const results = await Promise.all([
+      addTrustedRoot(testDir, '/p1', undefined, 2),
+      addTrustedRoot(testDir, '/p2', undefined, 2),
+    ]);
+    expect([...results].sort()).toEqual(['added', 'full']);
+    expect((await readPreferences(testDir)).trustedRoots).toHaveLength(2);
+  });
+
+  it('still answers full or covered when the unchanged file cannot be rewritten', async () => {
+    // A refusal must stay a refusal: if the no-op rewrite fails (a full disk),
+    // the caller would otherwise read the error as an unsaved grant.
+    await writePreferences(testDir, { trustedRoots: ['/a', '/b'] });
+    fault.rename.code = 'ENOSPC';
+    fault.rename.failuresLeft = 10;
+    expect(await addTrustedRoot(testDir, '/c', undefined, 2)).toBe('full');
+    expect(await addTrustedRoot(testDir, '/a', undefined, 2)).toBe('covered');
+    // A save that would have added the path still reports the failure.
+    await expectRejectionCode(addTrustedRoot(testDir, '/c'), 'ENOSPC');
+    fault.rename.failuresLeft = 0;
+    expect((await readPreferences(testDir)).trustedRoots).toEqual(['/a', '/b']);
+  });
+
   it('serializes concurrent calls without race', async () => {
     await Promise.all([
       addTrustedRoot(testDir, '/p1'),

@@ -319,7 +319,7 @@ async function requestJson(appInstance: AppInstance, path: string, init?: Reques
 // cross-site page cannot satisfy without a preflight.
 const PICK: RequestInit = { method: 'POST', headers: { 'content-type': 'application/json' } };
 
-// Preference writes (addTrustedRoot, writePreferences) are fire-and-forget:
+// Some preference writes (startup pruning, recent files) are fire-and-forget:
 // the request returns before the write lands on disk. Polling for the file to
 // exist and satisfy `predicate` replaces fixed sleeps that raced the write on
 // slow CI filesystems (Windows hit ENOENT at a 50ms wait). A concurrent read
@@ -348,9 +348,9 @@ async function waitForPrefs(
   return JSON.parse(await readFile(prefsPath, 'utf-8'));
 }
 
-// The pick-file handler persists the picked directory fire-and-forget, so a test
-// that never reads the result still has to wait for the write before removing
-// its temp home, or the write can land mid-removal (ENOTEMPTY on Windows).
+// Waits for a picked folder to show in the saved list. The pickers await the
+// save before answering, so this mostly confirms it; it also keeps a test from
+// removing its temp home while another write lands (ENOTEMPTY on Windows).
 async function waitForTrustedRoot(realHome: string, root: string): Promise<void> {
   const parsed = await waitForPrefs(realHome, (p) => p.trustedRoots?.includes(root));
   expect(parsed.trustedRoots).toContain(root);
@@ -2272,8 +2272,8 @@ describe('/api/pick-file', () => {
     expect(response.status).toBe(200);
     expect(body.path).toBe(externalFile);
 
-    // Allow fire-and-forget addTrustedRoot to flush.
-    const parsed = await waitForPrefs(realHome, (p) => p.trustedRoots?.includes(externalDir));
+    // The save is awaited before the response, so it is on disk already.
+    const parsed = JSON.parse(await readFile(join(realHome, '.md-redline.json'), 'utf-8'));
     expect(parsed.trustedRoots).toContain(externalDir);
 
     await rm(realHome, { recursive: true, force: true });
@@ -2748,26 +2748,107 @@ describe('/api/pick-folder', () => {
       expect(body).toEqual({ error: 'Could not open the folder picker' });
     });
 
-    it('refuses a pick past the root limit', async () => {
+    it('refuses a pick that would add a 51st saved folder, and saves nothing', async () => {
       const base = await tmpDir();
       const roots: string[] = [];
-      // The start folder takes one slot, so 49 persisted roots fill all 50.
-      for (let i = 0; i < 49; i++) {
+      // The limit counts saved folders only: the start folder takes no slot.
+      for (let i = 0; i < 50; i++) {
         const d = join(base, `r${i}`);
         await mkdir(d);
         roots.push(d);
       }
       const outside = await tmpDir();
-      let ctx = await setup('darwin', outside + '\n', {}, { prefs: { trustedRoots: roots } });
+      // With 49 saved, the 50th pick still fits: the start folder takes no slot.
+      let ctx = await setup(
+        'darwin',
+        outside + '\n',
+        {},
+        {
+          prefs: { trustedRoots: roots.slice(0, 49) },
+        },
+      );
       let r = await requestJson(ctx.pickApp, '/api/pick-folder', PICK);
+      expect(r.response.status).toBe(200);
+      expect((await readPrefs(ctx.home)).trustedRoots).toEqual([...roots.slice(0, 49), outside]);
+      await rm(ctx.home, { recursive: true, force: true });
+
+      ctx = await setup('darwin', outside + '\n', {}, { prefs: { trustedRoots: roots } });
+      r = await requestJson(ctx.pickApp, '/api/pick-folder', PICK);
+      expect(r.response.status).toBe(409);
+      expect(r.body).toEqual({ error: 'Too many trusted folders' });
+      expect((await readPrefs(ctx.home)).trustedRoots).toEqual(roots);
+      const browse = await ctx.pickApp.request(
+        `http://localhost/api/browse?dir=${encodeURIComponent(outside)}`,
+      );
+      expect(browse.status).toBe(403);
+      await rm(ctx.home, { recursive: true, force: true });
+
+      // A folder inside the start folder is already browsable: the pick grants
+      // no new access, so it goes through, unsaved, instead of a refusal.
+      ctx = await setup('darwin', docsDir + '\n', {}, { prefs: { trustedRoots: roots } });
+      r = await requestJson(ctx.pickApp, '/api/pick-folder', PICK);
+      expect(r.response.status).toBe(200);
+      expect((await readPrefs(ctx.home)).trustedRoots).toEqual(roots);
+      await rm(ctx.home, { recursive: true, force: true });
+
+      // A saved folder, or one inside it, needs no new slot.
+      for (const picked of [roots[0], join(roots[1], 'sub')]) {
+        await mkdir(picked, { recursive: true });
+        ctx = await setup('darwin', picked + '\n', {}, { prefs: { trustedRoots: roots } });
+        r = await requestJson(ctx.pickApp, '/api/pick-folder', PICK);
+        expect(r.response.status).toBe(200);
+        expect((await readPrefs(ctx.home)).trustedRoots).toEqual(roots);
+        await rm(ctx.home, { recursive: true, force: true });
+      }
+      await rm(base, { recursive: true, force: true });
+      await rm(outside, { recursive: true, force: true });
+    });
+
+    it('refuses a picked file whose folder would be a 51st saved folder', async () => {
+      const base = await tmpDir();
+      const roots: string[] = [];
+      for (let i = 0; i < 50; i++) {
+        const d = join(base, `r${i}`);
+        await mkdir(d);
+        roots.push(d);
+      }
+      const outside = await tmpDir();
+      const outsideFile = join(outside, 'spec.md');
+      await writeFile(outsideFile, '# Spec\n');
+      let ctx = await setup('darwin', outsideFile + '\n', {}, { prefs: { trustedRoots: roots } });
+      let r = await requestJson(ctx.pickApp, '/api/pick-file', PICK);
       expect(r.response.status).toBe(409);
       expect(r.body).toEqual({ error: 'Too many trusted folders' });
       expect((await readPrefs(ctx.home)).trustedRoots).toEqual(roots);
       await rm(ctx.home, { recursive: true, force: true });
 
-      ctx = await setup('darwin', roots[0] + '\n', {}, { prefs: { trustedRoots: roots } });
-      r = await requestJson(ctx.pickApp, '/api/pick-folder', PICK);
+      // A file the session can already read (inside the start folder) opens,
+      // unsaved.
+      ctx = await setup('darwin', docsFile + '\n', {}, { prefs: { trustedRoots: roots } });
+      r = await requestJson(ctx.pickApp, '/api/pick-file', PICK);
       expect(r.response.status).toBe(200);
+      expect((await readPrefs(ctx.home)).trustedRoots).toEqual(roots);
+      const opened = await requestJson(
+        ctx.pickApp,
+        `/api/file?path=${encodeURIComponent(docsFile)}`,
+      );
+      expect(opened.response.status).toBe(200);
+      await rm(ctx.home, { recursive: true, force: true });
+
+      // A file in a folder inside a saved folder takes no slot and opens.
+      const nested = join(roots[2], 'deep');
+      await mkdir(nested);
+      const nestedFile = join(nested, 'notes.md');
+      await writeFile(nestedFile, '# Notes\n');
+      ctx = await setup('darwin', nestedFile + '\n', {}, { prefs: { trustedRoots: roots } });
+      r = await requestJson(ctx.pickApp, '/api/pick-file', PICK);
+      expect(r.response.status).toBe(200);
+      expect((await readPrefs(ctx.home)).trustedRoots).toEqual(roots);
+      const read = await requestJson(
+        ctx.pickApp,
+        `/api/file?path=${encodeURIComponent(nestedFile)}`,
+      );
+      expect(read.response.status).toBe(200);
       await rm(ctx.home, { recursive: true, force: true });
       await rm(base, { recursive: true, force: true });
       await rm(outside, { recursive: true, force: true });
@@ -3643,6 +3724,33 @@ describe('/api/grant-access', () => {
 });
 
 describe('persisted trustedRoots hydration', () => {
+  it('trusts every saved folder after a restart, even past the limit', async () => {
+    // An upgrade can carry more than the limit: older versions saved folders
+    // without counting them. Every one must still be trusted.
+    const localHome = await realpath(await mkdtemp(join(tmpdir(), 'md-redline-trusted-many-')));
+    const base = await realpath(await mkdtemp(join(tmpdir(), 'md-redline-trusted-roots-')));
+    const roots: string[] = [];
+    for (let i = 0; i < 51; i++) {
+      const d = join(base, `r${i}`);
+      await mkdir(d);
+      roots.push(d);
+    }
+    const lastFile = join(roots[50], 'last.md');
+    await writeFile(lastFile, '# Last\n');
+    await writeFile(join(localHome, '.md-redline.json'), JSON.stringify({ trustedRoots: roots }));
+
+    const manyApp = createApp({ cwd: cwdRoot, homeDir: localHome, platformName: 'linux' });
+    const { response, body } = await requestJson(
+      manyApp,
+      `/api/file?path=${encodeURIComponent(lastFile)}`,
+    );
+    expect(response.status).toBe(200);
+    expect(body.path).toBe(lastFile);
+
+    await rm(localHome, { recursive: true, force: true });
+    await rm(base, { recursive: true, force: true });
+  });
+
   it('makes files in a persisted trusted root accessible without initialArg', async () => {
     // Seed prefs with externalDir as a trusted root, then construct an app
     // with cwd that does NOT include externalDir.
