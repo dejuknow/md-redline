@@ -4694,8 +4694,10 @@ in Read mode too (a comment saved while an agent writes), not only to typing.
   (`claimBootTime` in `server/file-version.ts`, kept in
   `<home>/.md-redline/boot-clock` under the shared file lock, taken before
   the request gate opens), so a server restarted with the clock set back
-  still sorts after its predecessor (#400). A record that is missing or
-  unreadable starts from the clock and never stops startup. Mtimes decide
+  still sorts after its predecessor (#400). A record that is missing,
+  unreadable or slower than `BOOT_CLAIM_DEADLINE_MS` (3 s) to answer starts
+  from the clock and never stops startup; a claim past that deadline writes
+  nothing. Mtimes decide
   nothing: an agent write that keeps the mtime, or lands in the same
   millisecond, is still a different version.
 - _One record per file, one writer._ The record holds the disk version the
@@ -4853,14 +4855,19 @@ watch stream looks for it to come back about once a second
 (`REWATCH_POLL_MS`), so a file restored and deleted again within that second
 is not seen as deleted again, and a file a tool deletes and writes again (an
 unlink before the write, not an atomic rename) shows "Deleted on disk" for up
-to that second. A server that cannot read or write
-`<home>/.md-redline/boot-clock` starts from the clock, so if the clock was
-also set back by more than the time it took to restart, it sorts below its
-predecessor and an open page drops its versions until reloaded (a save shows
-as failed meanwhile). The same goes for the first start after upgrading from
+to that second. A server that cannot read
+`<home>/.md-redline/boot-clock` in time starts from the clock, and one that
+cannot write it leaves its successor an older record, so if the clock was
+also set back by more than the time it took to restart, the restarted server
+sorts below its predecessor and an open page drops its versions until
+reloaded (a save shows as failed meanwhile); a page that reached only the
+restarted server could then take a late answer from its predecessor as
+newer. The same goes for the first start after upgrading from
 a version that kept no record, and for a start that finds the record's lock
 left by a server killed while holding it (it waits up to `LOCK_MAX_WAIT_MS`,
-then starts from the clock). A GET
+then starts from the clock). A claim that stalls for longer than the lock's
+stale age (30 s) inside its write can still put an earlier time over a later
+server's, as with any holder of that lock. A GET
 still reading a file through an open descriptor can stamp its text after a
 watcher stamped the file gone. A file replaced by one over the size limit
 sends a `too_large` frame that the tab does not act on, so it keeps the old

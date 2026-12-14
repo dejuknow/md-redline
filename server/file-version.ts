@@ -85,23 +85,58 @@ async function readLastBoot(path: string): Promise<number | null> {
 }
 
 /**
+ * How long startup waits for its start time before it starts from the clock.
+ * Past the lock's own wait (LOCK_MAX_WAIT_MS), for a home on a network or
+ * synced folder whose reads can stall rather than fail.
+ */
+export const BOOT_CLAIM_DEADLINE_MS = 3_000;
+
+/**
  * This server process's start time: `floor` (the clock's own start time), or
  * one past the last start time any server under this home recorded, whichever
  * is later, recorded in turn for the next one. Taken under the file's
  * cross-process lock, so two servers starting at once (on two ports) cannot
  * write the shared record back to an earlier time.
  *
- * Never fails: with the record missing or unreadable it starts from `floor`,
- * and a record it cannot write back only costs the next start this guarantee.
+ * Never fails and never holds startup past `deadlineMs`: with the record
+ * missing, unreadable or too slow to answer it starts from `floor`, and a
+ * record it cannot write back only costs the next start this guarantee. A
+ * claim still running at the deadline writes nothing, so a holder that
+ * stalled until its lock was taken over cannot put an earlier time back over
+ * a later server's.
  */
-export async function claimBootTime(homeDir: string, floor: number): Promise<number> {
+export async function claimBootTime(
+  homeDir: string,
+  floor: number,
+  { deadlineMs = BOOT_CLAIM_DEADLINE_MS }: { deadlineMs?: number } = {},
+): Promise<number> {
   const path = bootClockPath(homeDir);
+  let expired = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<number>((resolve) => {
+    timer = setTimeout(() => {
+      expired = true;
+      console.warn(`[boot] ${path} did not answer in ${deadlineMs}ms; starting from the clock`);
+      resolve(floor);
+    }, deadlineMs);
+    timer.unref?.();
+  });
+  try {
+    return await Promise.race([claimLocked(path, floor, () => expired), deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function claimLocked(path: string, floor: number, expired: () => boolean): Promise<number> {
   let release: (() => Promise<void>) | null = null;
   try {
     await mkdir(dirname(path), { recursive: true, mode: 0o700 });
     release = await acquireFileLock(path);
     const last = await readLastBoot(path);
     const time = last === null ? floor : Math.max(floor, last + 1);
+    // Startup has moved on from the clock without this answer.
+    if (expired()) return floor;
     try {
       await atomicWriteFile(path, `${time}\n`);
     } catch (err) {
@@ -109,7 +144,12 @@ export async function claimBootTime(homeDir: string, floor: number): Promise<num
     }
     return time;
   } catch (err) {
-    console.warn(`[boot] could not claim a start time from ${path}; starting from the clock:`, err);
+    if (!expired()) {
+      console.warn(
+        `[boot] could not claim a start time from ${path}; starting from the clock:`,
+        err,
+      );
+    }
     return floor;
   } finally {
     await release?.().catch(() => {});

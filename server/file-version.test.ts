@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { acquireFileLock } from '../bin/file-lock.js';
 import { bootClockPath, claimBootTime, createVersionClock } from './file-version';
 
 const dirs: string[] = [];
@@ -114,6 +115,24 @@ describe('claimBootTime', () => {
     await writeFile(bootClockPath(home), `${10 ** 15 - 1}\n`);
     expect(await claimBootTime(home, T)).toBe(T);
     expect(await recorded(home)).toBe(String(T));
+  });
+
+  it('starts from the clock when the record does not answer in time, and writes nothing late', async () => {
+    const home = await scratchHome();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await mkdir(join(home, '.md-redline'), { recursive: true });
+    await writeFile(bootClockPath(home), `${T - 5}\n`);
+    // Another holder keeps the record busy past the deadline.
+    const release = await acquireFileLock(bootClockPath(home));
+    const startedAt = performance.now();
+    expect(await claimBootTime(home, T, { deadlineMs: 50 })).toBe(T);
+    expect(performance.now() - startedAt).toBeLessThan(1_000);
+    expect(warn).toHaveBeenCalled();
+    await release();
+    // The late claim gets the lock now, and must leave the record alone.
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(existsSync(`${bootClockPath(home)}.lock`)).toBe(false);
+    expect(await recorded(home)).toBe(String(T - 5));
   });
 
   it('never fails startup when the record cannot be read', async () => {
