@@ -68,16 +68,16 @@ test('a column aligned in the delimiter row reads aligned, header and cells, in 
     await page.getByPlaceholder('Type a command...').fill(`Theme: ${theme.label}`);
     await page.keyboard.press('Enter');
     await expect(page.getByPlaceholder('Type a command...')).not.toBeVisible();
-    await expect(page.locator(`[data-theme="${theme.key}"]`)).toBeVisible();
+    await expect(page.locator(`html[data-theme="${theme.key}"]`)).toBeVisible();
 
     const table = page.locator('[data-prose-column] table').first();
     for (const col of COLUMNS) {
       expect(
-        await textAlign(table.locator('th', { hasText: col.name })),
+        await textAlign(table.locator('th', { hasText: new RegExp(`^${col.name}$`) })),
         `${theme.key} ${col.name} th`,
       ).toBe(col.reading);
       expect(
-        await textAlign(table.locator('td', { hasText: col.cell })),
+        await textAlign(table.locator('td', { hasText: new RegExp(`^${col.cell}$`) })),
         `${theme.key} ${col.name} td`,
       ).toBe(col.reading);
     }
@@ -88,8 +88,10 @@ test('the editor grid aligns a centered column the same way', async ({ page }) =
   await openFixture(page);
   await page.getByTestId('live-edit-toggle').click();
   const grid = page.locator('[data-live-editor] .cm-md-block-table').first();
-  await expect(grid.locator('td', { hasText: 'three' })).toBeVisible();
-  expect(await textAlign(grid.locator('td', { hasText: 'three' }))).toBe('center');
-  expect(await textAlign(grid.locator('td', { hasText: 'four' }))).toBe('right');
-  expect(await textAlign(grid.locator('td', { hasText: 'one' }))).not.toMatch(/center|right/);
+  await expect(grid.locator('td', { hasText: /^three$/ })).toBeVisible();
+  const cell = (text: string) => grid.locator('td', { hasText: new RegExp(`^${text}$`) });
+  expect(await textAlign(cell('one'))).toBe('start');
+  expect(await textAlign(cell('two'))).toBe('left');
+  expect(await textAlign(cell('three'))).toBe('center');
+  expect(await textAlign(cell('four'))).toBe('right');
 });
