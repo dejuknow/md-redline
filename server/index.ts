@@ -244,6 +244,50 @@ function sseFrame(event: string, data: string): Uint8Array {
 const sseEncoder = new TextEncoder();
 
 const MAX_ALLOWED_ROOTS = 50;
+const ALLOW_FOLDER_TITLE = 'Allow md-redline to access this folder';
+const OPEN_FOLDER_TITLE = 'Choose a folder to show in md-redline';
+
+// A picker prints the path plus one record terminator. Strip only that, never
+// the spaces that can be part of a real folder or file name.
+function stripPickerTerminator(stdout: string): string {
+  return stdout.replace(/\r?\n$/, '');
+}
+
+// The macOS picker, as JavaScript for Automation. osascript is a background
+// process, so a plain `choose file` opens behind the app that asked for it and
+// the reader has to click it before it takes keys; it activates itself first
+// so the dialog comes up in front with focus. `activateIgnoringOtherApps` is
+// deprecated since macOS 14 but still the call that works from a background
+// process (cooperative `activate` leaves the dialog behind). The kind, prompt
+// and start folder arrive as argv, never as script source, so no path can
+// change what runs. A cancel exits non-zero with -128 (see isMacPickerCancel).
+const MAC_PICKER_SCRIPT = `ObjC.import('AppKit');
+function run(argv) {
+  const [kind, prompt, defaultPath] = argv;
+  const ns = $.NSApplication.sharedApplication;
+  ns.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
+  ns.activateIgnoringOtherApps(true);
+  const app = Application.currentApplication();
+  app.includeStandardAdditions = true;
+  const opts = { withPrompt: prompt };
+  if (defaultPath) opts.defaultLocation = Path(defaultPath);
+  if (kind === 'folder') return app.chooseFolder(opts).toString();
+  opts.ofType = ['md', 'markdown', 'public.plain-text'];
+  return app.chooseFile(opts).toString();
+}`;
+
+function macPickerArgs(kind: 'file' | 'folder', prompt: string, defaultPath: string): string[] {
+  return ['-l', 'JavaScript', '-e', MAC_PICKER_SCRIPT, kind, prompt, defaultPath];
+}
+
+/** Whether a failed macOS picker run was the reader pressing Cancel (-128),
+ *  as opposed to the script failing, which must show as an error. */
+function isMacPickerCancel(err: unknown): boolean {
+  const stderr = (err as { pickerStderr?: unknown } | null)?.pickerStderr;
+  return (
+    typeof stderr === 'string' && (stderr.includes('-128') || stderr.includes('User canceled'))
+  );
+}
 // Hard cap on file sizes the server is willing to load fully into memory.
 // Markdown files in real review workflows are far below this; the cap
 // exists to keep a runaway file (gigabyte log accidentally renamed to .md,
@@ -1525,22 +1569,12 @@ export function createAppFull(options: CreateAppOptions = {}) {
     try {
       const path = await new Promise<string>((promiseResolve, reject) => {
         if (platformName === 'darwin') {
-          // AppleScript string literal: backslash-escape \ and " in the path.
-          const escaped = defaultPath
-            ? defaultPath.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
-            : '';
-          const defaultClause = escaped ? ` default location POSIX file "${escaped}"` : '';
           execFileImpl(
             'osascript',
-            [
-              '-e',
-              `set f to POSIX path of (choose file of type {"md", "markdown", "public.plain-text"} with prompt "Choose a markdown file"${defaultClause})`,
-              '-e',
-              'return f',
-            ],
-            (err, stdout) => {
-              if (err) return reject(err);
-              promiseResolve(stdout.trim());
+            macPickerArgs('file', 'Choose a markdown file', defaultPath),
+            (err, stdout, stderr) => {
+              if (err) return reject(Object.assign(err, { pickerStderr: String(stderr ?? '') }));
+              promiseResolve(stripPickerTerminator(stdout));
             },
           );
         } else if (platformName === 'linux') {
@@ -1553,14 +1587,12 @@ export function createAppFull(options: CreateAppOptions = {}) {
           if (defaultPath) args.push(`--filename=${defaultPath}`);
           execFileImpl('zenity', args, (err, stdout) => {
             if (err) return reject(err);
-            promiseResolve(stdout.trim());
+            promiseResolve(stripPickerTerminator(stdout));
           });
         } else if (platformName === 'win32') {
-          // PowerShell single-quoted strings escape ' by doubling.
-          const escaped = defaultPath ? defaultPath.replace(/'/g, "''") : '';
-          const initialClause = escaped
-            ? `$dialog.FileName = '${escaped}'; $dialog.InitialDirectory = (Split-Path -Parent '${escaped}'); `
-            : '';
+          // The script is a fixed string: the default path travels in the
+          // child's environment so no quote character can break out of it.
+          const initialClause = `$p = $env:MDR_PICK_DEFAULT_PATH; if ($p) { $dialog.FileName = $p; $dialog.InitialDirectory = (Split-Path -Parent $p) }; `;
           execFileImpl(
             'powershell',
             [
@@ -1569,9 +1601,10 @@ export function createAppFull(options: CreateAppOptions = {}) {
               '-Command',
               `Add-Type -AssemblyName System.Windows.Forms; $dialog = New-Object System.Windows.Forms.OpenFileDialog; $dialog.Filter = "Markdown files (*.md;*.markdown)|*.md;*.markdown|All files (*.*)|*.*"; ${initialClause}if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $dialog.FileName }`,
             ],
+            { env: { ...process.env, MDR_PICK_DEFAULT_PATH: defaultPath } },
             (err, stdout) => {
               if (err) return reject(err);
-              promiseResolve(stdout.trim());
+              promiseResolve(stripPickerTerminator(stdout));
             },
           );
         } else {
@@ -1616,13 +1649,15 @@ export function createAppFull(options: CreateAppOptions = {}) {
       return c.json({ path });
     } catch (err) {
       // A picker that never started (missing zenity or PowerShell, no
-      // permission, unsupported platform) is a failure the user must see. A
-      // picker that ran and exited non-zero is the user pressing Cancel.
+      // permission, unsupported platform) is a failure the user must see, and
+      // so is a macOS script that failed for any reason but Cancel. Otherwise
+      // a picker that ran and exited non-zero is the user pressing Cancel.
       const code = (err as { code?: unknown } | null)?.code;
       if (
         code === 'ENOENT' ||
         code === 'EACCES' ||
-        (err instanceof Error && err.message === 'Unsupported platform')
+        (err instanceof Error && err.message === 'Unsupported platform') ||
+        (platformName === 'darwin' && !isMacPickerCancel(err))
       ) {
         return c.json({ error: 'Could not open the system file picker' }, 500);
       }
@@ -1632,60 +1667,49 @@ export function createAppFull(options: CreateAppOptions = {}) {
 
   app.post('/api/pick-folder', async (c) => {
     const defaultPath = nearestExistingDir(c.req.query('defaultPath') ?? '');
+    const title = c.req.query('purpose') === 'open' ? OPEN_FOLDER_TITLE : ALLOW_FOLDER_TITLE;
     try {
       const path = await new Promise<string>((promiseResolve, reject) => {
         if (platformName === 'darwin') {
-          // AppleScript string literal: backslash-escape \ and " in the path.
-          const escaped = defaultPath
-            ? defaultPath.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
-            : '';
-          const defaultClause = escaped ? ` default location POSIX file "${escaped}"` : '';
           execFileImpl(
             'osascript',
-            [
-              '-e',
-              `set f to POSIX path of (choose folder with prompt "Allow md-redline to access this folder"${defaultClause})`,
-              '-e',
-              'return f',
-            ],
-            (err, stdout) => {
-              if (err) return reject(err);
-              promiseResolve(stdout.trim());
+            macPickerArgs('folder', title, defaultPath),
+            (err, stdout, stderr) => {
+              if (err) return reject(Object.assign(err, { pickerStderr: String(stderr ?? '') }));
+              promiseResolve(stripPickerTerminator(stdout));
             },
           );
         } else if (platformName === 'linux') {
           // zenity --directory + --filename takes separate argv, no shell interpolation needed.
-          const args = [
-            '--file-selection',
-            '--directory',
-            '--title=Allow md-redline to access this folder',
-          ];
+          const args = ['--file-selection', '--directory', `--title=${title}`];
           if (defaultPath) args.push(`--filename=${defaultPath}/`);
           execFileImpl('zenity', args, (err, stdout) => {
             if (err) return reject(err);
-            promiseResolve(stdout.trim());
+            promiseResolve(stripPickerTerminator(stdout));
           });
         } else if (platformName === 'win32') {
-          // PowerShell single-quoted strings escape ' by doubling.
-          const escaped = defaultPath ? defaultPath.replace(/'/g, "''") : '';
-          const initialClause = escaped ? `$dialog.SelectedPath = '${escaped}'; ` : '';
+          // Fixed script; the default folder travels in the environment.
+          const initialClause = `$p = $env:MDR_PICK_DEFAULT_PATH; if ($p) { $dialog.SelectedPath = $p }; `;
           execFileImpl(
             'powershell',
             [
               '-NoProfile',
               '-STA',
               '-Command',
-              `Add-Type -AssemblyName System.Windows.Forms; $dialog = New-Object System.Windows.Forms.FolderBrowserDialog; $dialog.Description = "Allow md-redline to access this folder"; ${initialClause}if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $dialog.SelectedPath }`,
+              `Add-Type -AssemblyName System.Windows.Forms; $dialog = New-Object System.Windows.Forms.FolderBrowserDialog; $dialog.Description = "${title}"; ${initialClause}if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $dialog.SelectedPath }`,
             ],
+            { env: { ...process.env, MDR_PICK_DEFAULT_PATH: defaultPath } },
             (err, stdout) => {
               if (err) return reject(err);
-              promiseResolve(stdout.trim());
+              promiseResolve(stripPickerTerminator(stdout));
             },
           );
         } else {
           reject(new Error('Unsupported platform'));
         }
       });
+      // A closed Windows dialog exits 0 with nothing printed.
+      if (!path && platformName === 'win32') return c.json({ cancelled: true });
       if (!path) return c.json({ error: 'No folder selected' }, 400);
 
       // Resolve and validate that it's actually a directory.
@@ -1705,20 +1729,35 @@ export function createAppFull(options: CreateAppOptions = {}) {
         return c.json({ error: 'Picked path does not exist' }, 400);
       }
 
-      // Grant access and persist.
-      if (
-        allowedRoots.length < MAX_ALLOWED_ROOTS &&
-        !allowedRoots.some((root) => isPathInsideRoot(realDir, root, caseInsensitivePaths))
-      ) {
+      // Grant access. A folder outside every in-memory root needs a free slot.
+      const covered = allowedRoots.some((root) =>
+        isPathInsideRoot(realDir, root, caseInsensitivePaths),
+      );
+      if (!covered) {
+        if (allowedRoots.length >= MAX_ALLOWED_ROOTS) {
+          return c.json({ error: 'Too many trusted folders' }, 409);
+        }
         allowedRoots.push(realDir);
       }
-      void addTrustedRoot(homeDir, realDir).catch((err) => {
+      // Persist unless a persisted root already covers it (the in-memory
+      // start folder does not count: it is gone after a restart elsewhere).
+      try {
+        await addTrustedRoot(homeDir, realDir, (root) =>
+          isPathInsideRoot(realDir, root, caseInsensitivePaths),
+        );
+      } catch (err) {
         console.error('Failed to persist new trustedRoot:', err);
-      });
+      }
 
       return c.json({ path: realDir });
-    } catch {
-      return c.json({ cancelled: true });
+    } catch (err) {
+      const e = err as { code?: unknown } | null;
+      if (platformName === 'darwin') {
+        if (isMacPickerCancel(err)) return c.json({ cancelled: true });
+      } else if (platformName === 'linux' && e?.code === 1) {
+        return c.json({ cancelled: true });
+      }
+      return c.json({ error: 'Could not open the folder picker' }, 500);
     }
   });
 

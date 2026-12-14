@@ -1,6 +1,10 @@
 import { useEffect, useRef } from 'react';
 import { tabIndexForNumber } from '../lib/tab-number';
 
+/** What a drag over the desktop window would open: markdown files as tabs, a
+ *  folder in the explorer, or nothing. */
+export type DropHighlight = 'files' | 'folder' | null;
+
 declare global {
   interface Window {
     /** Set while the app is mounted; the desktop shell's Next Tab / Previous
@@ -34,6 +38,14 @@ declare global {
     /** Set while the app is mounted; the desktop shell's File > Show in
      *  Finder for the active tab. Returns false with no tab open. */
     __mdrRevealActiveFile?: () => boolean;
+    /** Set while the app is mounted; the desktop shell's File > Open Folder.
+     *  Opens the folder picker and shows the chosen folder in the explorer. */
+    __mdrOpenFolder?: () => boolean;
+    /** Set while the app is mounted; the shell calls it as a drag crosses the
+     *  window with what the drop would open: 'files' (markdown files, as
+     *  tabs), 'folder' (a folder, in the explorer) or null (nothing, or the
+     *  drag ended). Returns false, changing nothing, for any other argument. */
+    __mdrDropHighlight?: (kind: DropHighlight) => boolean;
   }
 }
 
@@ -65,6 +77,11 @@ export interface DesktopShellActions {
   showShortcuts: () => void;
   /** Shows the active tab's file in the file manager; false with no tab. */
   revealActiveFile: () => boolean;
+  /** Opens the folder picker (File > Open Folder). */
+  openFolder: () => void;
+  /** Lights the part of the page a drag over the window would open into
+   *  (the document area for files, the explorer for a folder), or clears it. */
+  setDropHighlight: (kind: DropHighlight) => void;
 }
 
 const HOOK_NAMES = [
@@ -79,6 +96,8 @@ const HOOK_NAMES = [
   '__mdrOpenSettings',
   '__mdrShowShortcuts',
   '__mdrRevealActiveFile',
+  '__mdrOpenFolder',
+  '__mdrDropHighlight',
 ] as const;
 
 /**
@@ -166,6 +185,12 @@ export function useDesktopShellHooks(actions: DesktopShellActions): void {
       asCoreKey(() => a().openSettings(section === 'about' ? 'about' : undefined))();
     window.__mdrShowShortcuts = asCoreKey(() => a().showShortcuts());
     window.__mdrRevealActiveFile = () => a().revealActiveFile();
+    window.__mdrOpenFolder = asCoreKey(() => a().openFolder());
+    window.__mdrDropHighlight = (kind) => {
+      if (kind !== 'files' && kind !== 'folder' && kind !== null) return false;
+      a().setDropHighlight(kind);
+      return true;
+    };
 
     return () => {
       for (const name of HOOK_NAMES) delete window[name];

@@ -24,6 +24,8 @@ function makeActions(overrides: Partial<DesktopShellActions> = {}): DesktopShell
     openSettings: vi.fn(),
     showShortcuts: vi.fn(),
     revealActiveFile: vi.fn(() => true),
+    openFolder: vi.fn(),
+    setDropHighlight: vi.fn(),
     ...overrides,
   };
 }
@@ -39,12 +41,16 @@ describe('useDesktopShellHooks', () => {
     expect(typeof window.__mdrSelectTab).toBe('function');
     expect(typeof window.__mdrToggleExplorer).toBe('function');
     expect(typeof window.__mdrRevealActiveFile).toBe('function');
+    expect(typeof window.__mdrOpenFolder).toBe('function');
+    expect(typeof window.__mdrDropHighlight).toBe('function');
     unmount();
     expect(window.__mdrSwitchTab).toBeUndefined();
     expect(window.__mdrSelectTab).toBeUndefined();
     expect(window.__mdrToggleExplorer).toBeUndefined();
     expect(window.__mdrOpenSettings).toBeUndefined();
     expect(window.__mdrRevealActiveFile).toBeUndefined();
+    expect(window.__mdrOpenFolder).toBeUndefined();
+    expect(window.__mdrDropHighlight).toBeUndefined();
   });
 
   it('switches to the next and previous tab after closing overlays', () => {
@@ -219,6 +225,32 @@ describe('useDesktopShellHooks', () => {
     renderHook(() => useDesktopShellHooks(actions));
     expect(window.__mdrRevealActiveFile!()).toBe(false);
     expect(actions.revealActiveFile).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens the folder picker, except while the Mermaid fullscreen view owns the keyboard', () => {
+    let fullscreen = false;
+    const actions = makeActions({ mermaidFullscreenOpen: () => fullscreen });
+    renderHook(() => useDesktopShellHooks(actions));
+    expect(window.__mdrOpenFolder!()).toBe(true);
+    expect(actions.openFolder).toHaveBeenCalledTimes(1);
+    fullscreen = true;
+    expect(window.__mdrOpenFolder!()).toBe(false);
+    expect(actions.openFolder).toHaveBeenCalledTimes(1);
+  });
+
+  it('sets the drop highlight from files, folder or null and ignores anything else', () => {
+    const actions = makeActions();
+    renderHook(() => useDesktopShellHooks(actions));
+    expect(window.__mdrDropHighlight!('files')).toBe(true);
+    expect(window.__mdrDropHighlight!('folder')).toBe(true);
+    expect(window.__mdrDropHighlight!(null)).toBe(true);
+    expect(actions.setDropHighlight).toHaveBeenNthCalledWith(1, 'files');
+    expect(actions.setDropHighlight).toHaveBeenNthCalledWith(2, 'folder');
+    expect(actions.setDropHighlight).toHaveBeenNthCalledWith(3, null);
+    expect(window.__mdrDropHighlight!(true as never)).toBe(false);
+    expect(window.__mdrDropHighlight!('x' as never)).toBe(false);
+    expect(window.__mdrDropHighlight!(undefined as never)).toBe(false);
+    expect(actions.setDropHighlight).toHaveBeenCalledTimes(3);
   });
 
   it('reads the latest actions after a re-render', () => {

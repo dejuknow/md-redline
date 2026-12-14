@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { writeFileSync } from 'fs';
+import { mkdirSync, rmSync, writeFileSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import {
@@ -22,6 +22,8 @@ const FIXTURE_3 = resolve(__dirname, 'fixtures/toc-doc.md');
 // Read only.
 const MERMAID_FIXTURE = resolve(__dirname, 'fixtures/mermaid-doc.md');
 
+const FOLDER = resolve(__dirname, 'fixtures/menu-hooks-folder-tmp');
+
 const HEADING_1 = 'Test Document';
 const HEADING_2 = 'Second Test Document';
 const HEADING_3 = 'Project Specification';
@@ -37,7 +39,10 @@ test.beforeEach(async ({ page }) => {
   await resetTestAppState(page);
 });
 
-test.afterAll(restoreFixtures);
+test.afterAll(() => {
+  restoreFixtures();
+  rmSync(FOLDER, { recursive: true, force: true });
+});
 
 async function asDesktopApp(page: Page) {
   await page.addInitScript(() => {
@@ -267,5 +272,108 @@ test.describe('Opening and navigating', () => {
     await expect(getCard(page, 'Second nav comment')).toHaveClass(/ring-1/);
     expect(await page.evaluate(() => window.__mdrJumpToComment?.(-1))).toBe(true);
     await expect(getCard(page, 'First nav comment')).toHaveClass(/ring-1/);
+  });
+});
+
+test.describe('Open Folder and the folder drag', () => {
+  const panel = (page: Page) => page.locator('[data-sidebar-panel]');
+  const rail = (page: Page) => page.locator('[data-sidebar-rail]');
+  const docPanel = (page: Page) => page.locator('[data-doc-panel]');
+
+  test('__mdrOpenFolder opens the picker and lists the chosen folder', async ({ page }) => {
+    mkdirSync(FOLDER, { recursive: true });
+    writeFileSync(resolve(FOLDER, 'picked-one.md'), '# Picked One\n');
+    await page.route('**/api/pick-folder**', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ path: FOLDER }),
+      }),
+    );
+    await openOne(page);
+    expect(await page.evaluate(() => window.__mdrOpenFolder?.())).toBe(true);
+    await expect(panel(page).getByText('picked-one.md')).toBeVisible({ timeout: 10_000 });
+  });
+
+  test('__mdrDropHighlight folder marks the open explorer panel and clears it', async ({
+    page,
+  }) => {
+    await openOne(page);
+    await expect(panel(page)).toBeVisible();
+    expect(await page.evaluate(() => window.__mdrDropHighlight?.('folder'))).toBe(true);
+    await expect(panel(page)).toHaveAttribute('data-drop-highlight', '');
+    await expect(docPanel(page)).not.toHaveAttribute('data-drop-highlight', '');
+    expect(await page.evaluate(() => window.__mdrDropHighlight?.(null))).toBe(true);
+    await expect(panel(page)).not.toHaveAttribute('data-drop-highlight', '');
+  });
+
+  test('__mdrDropHighlight folder marks the collapsed rail', async ({ page }) => {
+    await openOne(page);
+    expect(await page.evaluate(() => window.__mdrToggleExplorer?.())).toBe(true);
+    await expect(rail(page)).toBeVisible();
+    await page.evaluate(() => window.__mdrDropHighlight?.('folder'));
+    await expect(rail(page)).toHaveAttribute('data-drop-highlight', '');
+    await page.evaluate(() => window.__mdrDropHighlight?.(null));
+    await expect(rail(page)).not.toHaveAttribute('data-drop-highlight', '');
+  });
+
+  test('__mdrDropHighlight files marks the document area, not the explorer', async ({ page }) => {
+    await openOne(page);
+    await expect(panel(page)).toBeVisible();
+    expect(await page.evaluate(() => window.__mdrDropHighlight?.('files'))).toBe(true);
+    await expect(docPanel(page)).toHaveAttribute('data-drop-highlight', '');
+    await expect(panel(page)).not.toHaveAttribute('data-drop-highlight', '');
+    // A later enter with a folder moves the light to the explorer.
+    await page.evaluate(() => window.__mdrDropHighlight?.('folder'));
+    await expect(panel(page)).toHaveAttribute('data-drop-highlight', '');
+    await expect(docPanel(page)).not.toHaveAttribute('data-drop-highlight', '');
+    await page.evaluate(() => window.__mdrDropHighlight?.(null));
+    await expect(panel(page)).not.toHaveAttribute('data-drop-highlight', '');
+  });
+
+  test('__mdrDropHighlight files lights the empty document area too', async ({ page }) => {
+    await page.goto('/');
+    await expect(page.getByTestId('no-file-open-button')).toBeVisible({ timeout: 10_000 });
+    await page.evaluate(() => window.__mdrDropHighlight?.('files'));
+    await expect(docPanel(page)).toHaveAttribute('data-drop-highlight', '');
+    await page.evaluate(() => window.__mdrDropHighlight?.(null));
+    await expect(docPanel(page)).not.toHaveAttribute('data-drop-highlight', '');
+  });
+
+  test('a click, a key press or a blur clears a stuck highlight', async ({ page }) => {
+    await openOne(page);
+    const lit = () => expect(panel(page)).toHaveAttribute('data-drop-highlight', '');
+    const unlit = () => expect(panel(page)).not.toHaveAttribute('data-drop-highlight', '');
+
+    await page.evaluate(() => window.__mdrDropHighlight?.('folder'));
+    await lit();
+    await page.mouse.move(600, 400);
+    await page.mouse.down();
+    await page.mouse.up();
+    await unlit();
+
+    await page.evaluate(() => window.__mdrDropHighlight?.('folder'));
+    await lit();
+    await page.keyboard.press('Shift');
+    await unlit();
+
+    await page.evaluate(() => window.__mdrDropHighlight?.('folder'));
+    await lit();
+    await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+    await unlit();
+  });
+
+  test('a field losing focus leaves the highlight on', async ({ page }) => {
+    await openOne(page);
+    await page.evaluate(() => {
+      const input = document.createElement('input');
+      input.id = 'focus-probe';
+      document.body.append(input);
+      input.focus();
+    });
+    await page.evaluate(() => window.__mdrDropHighlight?.('folder'));
+    await expect(panel(page)).toHaveAttribute('data-drop-highlight', '');
+    await page.evaluate(() => (document.getElementById('focus-probe') as HTMLInputElement).blur());
+    await expect(panel(page)).toHaveAttribute('data-drop-highlight', '');
   });
 });

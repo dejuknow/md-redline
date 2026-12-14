@@ -401,6 +401,14 @@ export function FileExplorer({
         onFail();
         return;
       }
+      // A folder the app pointed the panel at (a reveal, an opened folder) that
+      // cannot be listed must not leave the previous folder's listing on screen
+      // under the error, or the Allow card (which needs no listing) never shows.
+      // A refresh of the folder already on screen, and in-panel navigation
+      // (no reveal nonce), keep the old listing as before.
+      if (forRevealNonce !== undefined && dir) {
+        setData((prev) => (prev && prev.dir !== dir ? null : prev));
+      }
       const msg = err instanceof Error ? err.message : 'Failed to browse';
       setError(msg);
       if (err instanceof Error && err.message.startsWith('Access denied')) {
@@ -704,8 +712,20 @@ export function FileExplorer({
             // A refused start folder is left to the grant effect above, which
             // lists the folder actually allowed.
             const startFolder = startFolderRefusedRef.current;
-            if ((await onTrustFolder!(accessDeniedDir!)) && !startFolder) {
-              browse(accessDeniedDir!);
+            const refused = accessDeniedDir!;
+            const placedThen = placedRef.current;
+            const granted = await onTrustFolder!(refused);
+            // The dialog stays open while the app can move the panel on (a
+            // typed folder, a reveal, a drop). The grant counts either way, but
+            // only a panel still refused for the same folder under the same
+            // placement is listed again.
+            const placedNow = placedRef.current;
+            const stillHere =
+              placedNow.placement === placedThen.placement &&
+              placedNow.revealNonce === placedThen.revealNonce &&
+              deniedDirRef.current === refused;
+            if (granted && !startFolder && stillHere) {
+              browse(refused);
             }
           }}
         />

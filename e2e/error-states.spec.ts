@@ -226,7 +226,26 @@ test.describe('Error states', () => {
   });
 });
 
-test.describe('System file picker refusal', () => {
+test.describe('Allow card refusal', () => {
+  test('a full trusted list shows the server message when Allow is clicked', async ({ page }) => {
+    const testFile = '/tmp/md-redline-allow-409/doc.md';
+    await page.route('**/api/pick-folder**', (route) =>
+      route.fulfill({
+        status: 409,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'Too many trusted folders' }),
+      }),
+    );
+    await page.goto(`/?file=${encodeURIComponent(testFile)}`);
+    const trustButton = page.getByTestId('access-request').getByTestId('access-request-allow');
+    await expect(trustButton).toBeVisible({ timeout: 10_000 });
+    await trustButton.click();
+    await expect(page.getByText('Too many trusted folders')).toBeVisible();
+    await expect(trustButton).toBeVisible();
+  });
+});
+
+test.describe('Open file picker refusal', () => {
   test('a refused pick closes the opener and shows the server message', async ({ page }) => {
     const message = 'Only markdown files (.md, .markdown) are supported';
     await page.route('**/api/pick-file', (route) =>

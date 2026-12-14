@@ -300,6 +300,22 @@ describe('addTrustedRoot', () => {
     expect(prefs.trustedRoots).toEqual(['/Users/test/vault']);
   });
 
+  it('skips a path an existing root covers', async () => {
+    await writePreferences(testDir, { trustedRoots: ['/Users/test'] });
+    const covers = (r: string) => '/Users/test/vault'.startsWith(r + '/');
+    await addTrustedRoot(testDir, '/Users/test/vault', covers);
+    const prefs = await readPreferences(testDir);
+    expect(prefs.trustedRoots).toEqual(['/Users/test']);
+  });
+
+  it('adds when no root covers', async () => {
+    await writePreferences(testDir, { trustedRoots: ['/Users/test'] });
+    const covers = (r: string) => '/Volumes/x'.startsWith(r + '/');
+    await addTrustedRoot(testDir, '/Volumes/x', covers);
+    const prefs = await readPreferences(testDir);
+    expect(prefs.trustedRoots).toEqual(['/Users/test', '/Volumes/x']);
+  });
+
   it('serializes concurrent calls without race', async () => {
     await Promise.all([
       addTrustedRoot(testDir, '/p1'),

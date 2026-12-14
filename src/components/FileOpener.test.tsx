@@ -3,6 +3,10 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, cleanup, fireEvent, waitFor } from '@testing-library/react';
 import { FileOpener } from './FileOpener';
 import type { RecentFile } from '../hooks/useRecentFiles';
+import { classifyTypedPath } from '../lib/pick-folder';
+
+vi.mock('../lib/pick-folder', () => ({ classifyTypedPath: vi.fn() }));
+const classify = vi.mocked(classifyTypedPath);
 
 const RECENT: RecentFile[] = [
   { path: '/docs/alpha-plan.md', name: 'alpha-plan.md', openedAt: '2026-11-25T10:00:00Z' },
@@ -12,6 +16,8 @@ const RECENT: RecentFile[] = [
 
 function setup(respond?: () => Promise<Response>) {
   const onOpenFile = vi.fn();
+  const onOpenFolder = vi.fn();
+  const onOpenFolderPath = vi.fn();
   const onClose = vi.fn();
   const onError = vi.fn();
   const onRemoveRecent = vi.fn();
@@ -24,6 +30,8 @@ function setup(respond?: () => Promise<Response>) {
       open
       onClose={onClose}
       onOpenFile={onOpenFile}
+      onOpenFolder={onOpenFolder}
+      onOpenFolderPath={onOpenFolderPath}
       recentFiles={RECENT}
       activeFilePath={null}
       onRemoveRecent={onRemoveRecent}
@@ -40,6 +48,8 @@ function setup(respond?: () => Promise<Response>) {
     fetchMock.mock.calls.filter(([url]) => String(url).includes('/api/pick-file')).length;
   return {
     onOpenFile,
+    onOpenFolder,
+    onOpenFolderPath,
     onClose,
     onError,
     onRemoveRecent,
@@ -53,6 +63,8 @@ function setup(respond?: () => Promise<Response>) {
 }
 
 beforeEach(() => {
+  classify.mockReset();
+  classify.mockResolvedValue('file');
   vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => setTimeout(cb, 0));
   Element.prototype.scrollIntoView = vi.fn();
 });
@@ -81,7 +93,7 @@ describe('FileOpener Enter', () => {
 
   it('keeps the system picker selected with an empty query', () => {
     const { onOpenFile, press, selectedText, pickerCalls } = setup();
-    expect(selectedText()).toContain('System file picker');
+    expect(selectedText()).toContain('Open file…');
     press('Enter');
     expect(onOpenFile).not.toHaveBeenCalled();
     expect(pickerCalls()).toBe(1);
@@ -90,19 +102,119 @@ describe('FileOpener Enter', () => {
   it('keeps the system picker selected when nothing matches', () => {
     const { onOpenFile, type, press, selectedText, pickerCalls } = setup();
     type('zzz-nothing');
-    expect(selectedText()).toContain('System file picker');
+    expect(selectedText()).toContain('Open file…');
     press('Enter');
     expect(onOpenFile).not.toHaveBeenCalled();
     expect(pickerCalls()).toBe(1);
   });
 
-  it('opens a typed path directly even when it matches a recent file', () => {
+  it('opens a typed path directly even when it matches a recent file', async () => {
     const { onOpenFile, type, press, selectedText, pickerCalls } = setup();
     type('/docs/alpha');
-    expect(selectedText()).toContain('System file picker');
+    expect(selectedText()).toContain('Open file…');
     press('Enter');
-    expect(onOpenFile).toHaveBeenCalledWith('/docs/alpha');
+    await waitFor(() => expect(onOpenFile).toHaveBeenCalledWith('/docs/alpha'));
     expect(pickerCalls()).toBe(0);
+  });
+
+  it('opens a typed folder path as a folder', async () => {
+    classify.mockResolvedValue('folder');
+    const { onOpenFile, onOpenFolderPath, onClose, type, press } = setup();
+    type('/docs/notes.md');
+    press('Enter');
+    await waitFor(() => expect(onOpenFolderPath).toHaveBeenCalledWith('/docs/notes.md'));
+    expect(onOpenFile).not.toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it('does nothing when the classification lands after the opener closed', async () => {
+    let resolve!: (v: 'folder' | 'file') => void;
+    classify.mockReturnValue(new Promise((r) => (resolve = r)));
+    const { onOpenFile, onOpenFolderPath, type, press, utils } = setup();
+    type('/docs/x');
+    press('Enter');
+    utils.rerender(
+      <FileOpener
+        open={false}
+        onClose={() => {}}
+        onOpenFile={onOpenFile}
+        onOpenFolder={() => {}}
+        onOpenFolderPath={onOpenFolderPath}
+        recentFiles={RECENT}
+        activeFilePath={null}
+        onRemoveRecent={() => {}}
+        onClearRecent={() => {}}
+      />,
+    );
+    expect(classify.mock.calls[0][1]?.aborted).toBe(true);
+    resolve('folder');
+    await new Promise((r) => setTimeout(r, 20));
+    expect(onOpenFile).not.toHaveBeenCalled();
+    expect(onOpenFolderPath).not.toHaveBeenCalled();
+  });
+
+  it('lets a newer Enter supersede an older classification', async () => {
+    const resolvers: Array<(v: 'folder' | 'file') => void> = [];
+    classify.mockImplementation(() => new Promise((r) => resolvers.push(r)));
+    const { onOpenFile, onOpenFolderPath, type, press } = setup();
+    type('/docs/a');
+    press('Enter');
+    type('/docs/b');
+    press('Enter');
+    expect(classify.mock.calls[0][1]?.aborted).toBe(true);
+    resolvers[0]('folder');
+    resolvers[1]('file');
+    await waitFor(() => expect(onOpenFile).toHaveBeenCalledWith('/docs/b'));
+    expect(onOpenFolderPath).not.toHaveBeenCalled();
+  });
+
+  describe('a pending typed-path classification', () => {
+    function pending() {
+      let resolve!: (v: 'folder' | 'file') => void;
+      classify.mockReturnValue(new Promise((r) => (resolve = r)));
+      return (v: 'folder' | 'file') => resolve(v);
+    }
+
+    it('is dropped when the query changes', async () => {
+      const settle = pending();
+      const { onOpenFile, onOpenFolderPath, onClose, type, press } = setup();
+      type('/docs/alpha');
+      press('Enter');
+      type('/docs/alpha-p');
+      expect(classify.mock.calls[0][1]?.aborted).toBe(true);
+      settle('folder');
+      await new Promise((r) => setTimeout(r, 20));
+      expect(onOpenFile).not.toHaveBeenCalled();
+      expect(onOpenFolderPath).not.toHaveBeenCalled();
+      expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it('is dropped when the system picker row takes over', async () => {
+      const settle = pending();
+      const { onOpenFile, onOpenFolderPath, type, press, utils, pickerCalls } = setup();
+      type('/docs/alpha');
+      press('Enter');
+      fireEvent.click(utils.getByText('Open file…'));
+      settle('folder');
+      await waitFor(() => expect(pickerCalls()).toBe(1));
+      await new Promise((r) => setTimeout(r, 20));
+      expect(onOpenFile).not.toHaveBeenCalledWith('/docs/alpha');
+      expect(onOpenFolderPath).not.toHaveBeenCalled();
+    });
+
+    it('is dropped when a recent file is clicked', async () => {
+      const settle = pending();
+      const { onOpenFile, onOpenFolderPath, type, press, utils } = setup();
+      type('/docs/alpha');
+      press('Enter');
+      fireEvent.click(utils.getByText('alpha-plan.md'));
+      expect(onOpenFile).toHaveBeenCalledTimes(1);
+      expect(onOpenFile).toHaveBeenCalledWith('/docs/alpha-plan.md');
+      settle('file');
+      await new Promise((r) => setTimeout(r, 20));
+      expect(onOpenFile).toHaveBeenCalledTimes(1);
+      expect(onOpenFolderPath).not.toHaveBeenCalled();
+    });
   });
 
   it('lets arrow keys move off the best match, and typing again re-selects it', () => {
@@ -112,11 +224,53 @@ describe('FileOpener Enter', () => {
     expect(selectedText()).toContain('alpha-review.md');
     press('ArrowUp');
     press('ArrowUp');
-    expect(selectedText()).toContain('System file picker');
+    expect(selectedText()).toContain('Open folder');
+    press('ArrowUp');
+    expect(selectedText()).toContain('Open file…');
     type('alpha-');
     expect(selectedText()).toContain('alpha-plan.md');
     press('Enter');
     expect(onOpenFile).toHaveBeenCalledWith('/docs/alpha-plan.md');
+  });
+});
+
+describe('FileOpener Open folder row', () => {
+  it('renders second, under the system picker, and opens and closes on click', () => {
+    const { utils, onOpenFolder, onClose } = setup();
+    const rows = [...utils.container.querySelectorAll('button')].map((b) => b.textContent);
+    expect(rows[0]).toContain('Open file…');
+    expect(rows[1]).toBe('Open folder\u2026');
+    fireEvent.click(utils.getByText('Open folder\u2026'));
+    expect(onOpenFolder).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it('is reached by arrows between the system row and the first recent file', () => {
+    const { press, selectedText } = setup();
+    press('ArrowDown');
+    expect(selectedText()).toContain('Open folder');
+    press('ArrowDown');
+    expect(selectedText()).toContain('alpha-plan.md');
+    press('ArrowUp');
+    expect(selectedText()).toContain('Open folder');
+  });
+
+  it('opens the folder picker on Enter when its row is selected', () => {
+    const { press, onOpenFolder } = setup();
+    press('ArrowDown');
+    press('Enter');
+    expect(onOpenFolder).toHaveBeenCalledTimes(1);
+  });
+
+  it('still opens the matching recent file for a name query', () => {
+    const { onOpenFile, type, press } = setup();
+    type('review');
+    press('Enter');
+    expect(onOpenFile).toHaveBeenCalledWith('/docs/alpha-review.md');
+    onOpenFile.mockClear();
+    type('beta');
+    press('Enter');
+    expect(onOpenFile).toHaveBeenCalledWith('/docs/beta-notes.md');
   });
 });
 
@@ -177,6 +331,7 @@ describe('FileOpener remove', () => {
     const { onRemoveRecent, utils, press, selectedText } = setup();
     press('ArrowDown');
     press('ArrowDown');
+    press('ArrowDown');
     expect(selectedText()).toContain('beta-notes.md');
     fireEvent.click(utils.getByRole('button', { name: 'Remove alpha-plan.md from Recent' }));
     expect(onRemoveRecent).toHaveBeenCalledWith('/docs/alpha-plan.md');
@@ -185,6 +340,8 @@ describe('FileOpener remove', () => {
         open
         onClose={() => {}}
         onOpenFile={() => {}}
+        onOpenFolder={() => {}}
+        onOpenFolderPath={() => {}}
         recentFiles={RECENT.filter((f) => f.path !== '/docs/alpha-plan.md')}
         activeFilePath={null}
         onRemoveRecent={onRemoveRecent}

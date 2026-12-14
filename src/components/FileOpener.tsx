@@ -2,11 +2,17 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import type { RecentFile } from '../hooks/useRecentFiles';
 import { getApiErrorMessage, readJsonResponse, type ApiErrorPayload } from '../lib/http';
 import { FolderIcon } from './icons';
+import { classifyTypedPath } from '../lib/pick-folder';
+import { isMarkdownPath } from '../lib/markdown-path';
 
 interface Props {
   open: boolean;
   onClose: () => void;
   onOpenFile: (path: string) => void;
+  /** The Open folder row: the app asks for a folder and shows it in the explorer. */
+  onOpenFolder: () => void;
+  /** A typed path that turned out to be a folder. */
+  onOpenFolderPath: (path: string) => void;
   recentFiles: RecentFile[];
   activeFilePath: string | null;
   onRemoveRecent: (path: string) => void;
@@ -42,8 +48,11 @@ function filterRecent(recentFiles: RecentFile[], query: string): RecentFile[] {
   );
 }
 
-// Items: "System file picker..." at 0, then the filtered recent files.
+// Items: "Open file…" at 0, "Open folder…" at 1, then the filtered
+// recent files. Every recent index goes through RECENT_OFFSET.
 const SYSTEM_INDEX = 0;
+const FOLDER_INDEX = 1;
+const RECENT_OFFSET = 2;
 
 /**
  * Where selection lands after the query changes. A name query that matches
@@ -54,13 +63,15 @@ const SYSTEM_INDEX = 0;
 function initialIndexFor(recentFiles: RecentFile[], query: string): number {
   const trimmed = query.trim();
   if (!trimmed || looksLikeDirectPath(trimmed)) return SYSTEM_INDEX;
-  return filterRecent(recentFiles, query).length > 0 ? SYSTEM_INDEX + 1 : SYSTEM_INDEX;
+  return filterRecent(recentFiles, query).length > 0 ? RECENT_OFFSET : SYSTEM_INDEX;
 }
 
 export function FileOpener({
   open,
   onClose,
   onOpenFile,
+  onOpenFolder,
+  onOpenFolderPath,
   recentFiles,
   activeFilePath,
   onRemoveRecent,
@@ -74,7 +85,7 @@ export function FileOpener({
   const listRef = useRef<HTMLDivElement>(null);
 
   const filtered = filterRecent(recentFiles, query);
-  const itemCount = filtered.length + 1;
+  const itemCount = filtered.length + RECENT_OFFSET;
 
   useEffect(() => {
     if (open) {
@@ -83,6 +94,20 @@ export function FileOpener({
       requestAnimationFrame(() => inputRef.current?.focus());
     }
   }, [open]);
+
+  // The classification of a typed path in flight. Closing the opener or a
+  // newer Enter aborts it, so a late answer never opens anything.
+  const classifyRef = useRef<AbortController | null>(null);
+  useEffect(() => {
+    if (!open) classifyRef.current?.abort();
+  }, [open]);
+  useEffect(() => () => classifyRef.current?.abort(), []);
+  // A typed path is still being classified when the user edits the query or
+  // takes another action: the late answer must not open the old path.
+  const cancelClassify = useCallback(() => {
+    classifyRef.current?.abort();
+    classifyRef.current = null;
+  }, []);
 
   useEffect(() => {
     if (selectedIndex >= itemCount) {
@@ -98,13 +123,45 @@ export function FileOpener({
 
   const handleOpen = useCallback(
     (path: string) => {
+      cancelClassify();
       onOpenFile(path);
       onClose();
     },
-    [onOpenFile, onClose],
+    [cancelClassify, onOpenFile, onClose],
+  );
+
+  const handleOpenFolder = useCallback(() => {
+    cancelClassify();
+    onOpenFolder();
+    onClose();
+  }, [cancelClassify, onOpenFolder, onClose]);
+
+  const handleTypedPath = useCallback(
+    async (path: string) => {
+      cancelClassify();
+      const controller = new AbortController();
+      classifyRef.current = controller;
+      let kind: 'folder' | 'file';
+      try {
+        kind = await classifyTypedPath(path, controller.signal);
+      } catch {
+        // The server could not be asked: judge by the extension, as the
+        // classifier does for a refused folder.
+        kind = isMarkdownPath(path) ? 'file' : 'folder';
+      }
+      if (controller.signal.aborted || classifyRef.current !== controller) return;
+      if (kind === 'folder') {
+        onOpenFolderPath(path);
+        onClose();
+      } else {
+        handleOpen(path);
+      }
+    },
+    [cancelClassify, handleOpen, onOpenFolderPath, onClose],
   );
 
   const handleSystemPicker = useCallback(async () => {
+    cancelClassify();
     const fallback = 'Failed to open system file picker';
     // Close first: this overlay sits above the toast layer and would cover the error.
     const fail = (message: string) => {
@@ -129,17 +186,19 @@ export function FileOpener({
     } catch {
       fail(fallback);
     }
-  }, [handleOpen, onClose, onError]);
+  }, [cancelClassify, handleOpen, onClose, onError]);
 
   const handleSelect = useCallback(
     (index: number) => {
       if (index === SYSTEM_INDEX) {
         handleSystemPicker();
-      } else if (index > SYSTEM_INDEX && index <= filtered.length) {
-        handleOpen(filtered[index - 1].path);
+      } else if (index === FOLDER_INDEX) {
+        handleOpenFolder();
+      } else if (index >= RECENT_OFFSET && index - RECENT_OFFSET < filtered.length) {
+        handleOpen(filtered[index - RECENT_OFFSET].path);
       }
     },
-    [filtered, handleOpen, handleSystemPicker],
+    [filtered, handleOpen, handleOpenFolder, handleSystemPicker],
   );
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -154,8 +213,8 @@ export function FileOpener({
     } else if (e.key === 'Enter') {
       e.preventDefault();
       if (query.trim() && looksLikeDirectPath(query.trim())) {
-        // Looks like a path — open it directly
-        handleOpen(query.trim());
+        // Looks like a path: open it directly, as a folder or a file
+        void handleTypedPath(query.trim());
       } else {
         handleSelect(selectedIndex);
       }
@@ -199,6 +258,7 @@ export function FileOpener({
             onChange={(e) => {
               // Every edit re-selects the best match, even after the arrow
               // keys or the mouse moved selection somewhere else.
+              cancelClassify();
               setQuery(e.target.value);
               setSelectedIndex(initialIndexFor(recentFiles, e.target.value));
             }}
@@ -228,11 +288,40 @@ export function FileOpener({
                   : 'text-content hover:bg-tint'
               }`}
             >
-              <FolderIcon
+              <svg
                 className={`w-4 h-4 shrink-0 ${selectedIndex === SYSTEM_INDEX ? 'text-primary-text' : 'text-content-muted'}`}
+                fill="none"
+                viewBox="0 0 24 24"
+                stroke="currentColor"
+                strokeWidth={2}
+                aria-hidden="true"
+              >
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  d="M6.75 3.75h6.75l4.5 4.5v12H6.75zM13.5 3.75v4.5h4.5"
+                />
+              </svg>
+              Open file…
+            </button>
+            <button
+              data-selected={selectedIndex === FOLDER_INDEX}
+              onClick={handleOpenFolder}
+              onMouseMove={() => {
+                if (isKeyboardNav) setIsKeyboardNav(false);
+                else setSelectedIndex(FOLDER_INDEX);
+              }}
+              className={`w-full text-left px-4 py-2.5 flex items-center gap-3 text-sm transition-colors ${
+                selectedIndex === FOLDER_INDEX
+                  ? 'bg-primary-bg text-primary-text'
+                  : 'text-content hover:bg-tint'
+              }`}
+            >
+              <FolderIcon
+                className={`w-4 h-4 shrink-0 ${selectedIndex === FOLDER_INDEX ? 'text-primary-text' : 'text-content-muted'}`}
                 strokeWidth={2}
               />
-              System file picker...
+              Open folder…
             </button>
           </div>
 
@@ -258,7 +347,7 @@ export function FileOpener({
                 )}
               </div>
               {filtered.map((file, i) => {
-                const itemIndex = i + 1;
+                const itemIndex = i + RECENT_OFFSET;
                 const isSelected = itemIndex === selectedIndex;
                 const isActive = file.path === activeFilePath;
                 return (

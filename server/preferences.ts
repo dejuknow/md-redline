@@ -389,13 +389,18 @@ export async function writePreferences(
 
 /**
  * Atomically append a path to the trustedRoots list, deduping against the
- * current contents. Runs inside the existing writeLock so concurrent calls
+ * current contents and, when `covers` is given, skipping a path an existing
+ * root already covers. Runs inside the existing writeLock so concurrent calls
  * (e.g. from rapid pick-file invocations) are serialized.
  */
-export async function addTrustedRoot(homeDir: string, path: string): Promise<void> {
+export async function addTrustedRoot(
+  homeDir: string,
+  path: string,
+  covers?: (root: string) => boolean,
+): Promise<void> {
   await writePreferences(homeDir, (current) => {
     const list = current.trustedRoots ?? [];
-    if (list.includes(path)) return {};
+    if (list.includes(path) || (covers && list.some(covers))) return {};
     return { trustedRoots: [...list, path] };
   });
 }

@@ -156,7 +156,7 @@ Admins are exempt, so the release script can push its version commit.
 - `src/components/AccessRequest.tsx`: the folder-permission ask shown when a path is outside the allowed roots
 - `src/components/LoadError.tsx`: the card that takes the page when a file failed its first load for any reason but permission (missing, too large, a server error), with Try again, Show folder and Close tab
 - `src/components/NoFileOpen.tsx`: what the page shows with no file open (the app logo, an Open file button with its shortcut, Command palette and Keyboard shortcuts buttons with theirs, the five most recent files as borderless two-line rows: name, folder underneath, and when it was opened on the right (`timeAgo` for the last week, then a short date), which gives way to a remove × on hover or focus; a Clear link on the Recent label row); with no file open the strip also drops its document controls (`DocStrip`'s `hasDocument`)
-- `src/components/FileOpener.tsx`: the `Cmd+O` opener: a System file picker row, then recent files filtered by name or path (most recent first). A typed path (`/`, `~/`, `./`, `../`, a drive letter or a UNC prefix) opens directly on Enter. Otherwise every edit to the query re-selects: the first matching recent file when there is one, so Enter opens it, or the System file picker row when the query is empty or matches nothing. Arrow keys and the mouse move selection until the next edit. Each recent row has a remove ×, shown on the selected or hovered row, that keeps focus in the input; the Recent label row has Clear (hidden while a query filters the list) and the opener closes when it is used
+- `src/components/FileOpener.tsx`: the `Cmd+O` opener: an `Open file…` row (the system file picker), an `Open folder…` row (asks `POST /api/pick-folder?purpose=open` through `requestFolderPick` in `src/lib/pick-folder.ts` and shows the pick in the explorer; a failure toasts `Could not open folder` (only a 409, the trusted list being full, shows the server's message), a cancel is silent), then recent files filtered by name or path (most recent first); `RECENT_OFFSET` (2) is the one place that accounts for the two rows above the recents. A typed path (`/`, `~/`, `./`, `../`, a drive letter or a UNC prefix) opens directly on Enter after `classifyTypedPath` asks `GET /api/browse?dir=` with the raw string: 200 is a folder (shown in the explorer), 400 is a file (opened as a tab), 403/404/other falls back to the extension (`.md`/`.markdown` is a file), so a folder named `notes.md` opens as a folder; a classification still pending when the opener closes, the query is edited, a newer Enter fires or another action (Open file, Open folder, a recent file) takes over is aborted and does nothing. Otherwise every edit to the query re-selects: the first matching recent file when there is one, so Enter opens it, or the Open file row when the query is empty or matches nothing. Arrow keys and the mouse move selection until the next edit. Each recent row has a remove ×, shown on the selected or hovered row, that keeps focus in the input; the Recent label row has Clear (hidden while a query filters the list) and the opener closes when it is used
 - `src/hooks/useComments.ts`: comment actions, handoff prompt generation, workflow logic
 - `src/hooks/useDraftSession.ts`: any number of unsent comment drafts per file: set aside on a new selection, Escape or a tab or view switch, resumed, posted, discarded and retargeted (see Unsent comment drafts); `src/hooks/useDraftStore.ts` keeps them on disk through `/api/comment-drafts`, `src/components/DraftCard.tsx` is the draft card, and `src/hooks/useCommentDrafts.ts` records which document the committed selection was made on
 - `src/hooks/useCardDrafts.ts`: unsent reply and edit drafts on comment cards, and each file's open card editor, kept per file across tab and view switches; `src/contexts/CardDraftsContext.tsx` hands them to the cards and their surfaces, and `src/components/CardDraftNotice.tsx` offers a draft whose card cannot take it back
@@ -324,8 +324,8 @@ insertion knows about and detection does not, is what silently loses comments.
 - `GET /api/asset?path=` — serve image assets (PNG, JPG, SVG, etc.)
 - `GET /api/watch?path=` — SSE stream of external file changes. A `change` frame is `{ content, path, mtime, rev, seq, boot }`, read and stamped under the file's write lock. A frame repeating the last one is skipped only while no GET, PUT or refused PUT has handed a tab a version since, its text or that it is gone (that tab may hold other text by now); a save's own echo is sent and the tab ignores it by its rev. A deleted file gets an `error` frame `{ path, reason: 'file_gone' }`, stamped with `seq` and `boot` when a stat confirms the file is missing (another watcher failure sends it unstamped). A file that cannot be watched when the stream opens (missing, or its folder missing under an allowed root, a `PathMissingError`) gets the same frame. The stream stays open after either: it looks for the file every second (`REWATCH_POLL_MS`) and, once it is back and still passes the same path check a read does (it may now lead outside the allowed roots, or to another file, through a symlink; until it passes, the looking goes on), watches it again and sends `connected`, which has the tab read it. A cancelled response body ends the looking as an aborted request does. One stream can watch several files (`?path=a&path=b`): losing one of them leaves the stream open for the rest. Each page opens one stream for all its tabs, active and background (`useFileWatcher`, #363), and none while the browser tab is hidden (unless agent notifications keep the desktop window's open): the server speaks HTTP/1.1, where a browser allows six connections per origin across all its tabs, and an open stream holds one for good
 - `GET /api/diagnostics/watch` — the file watchers' state, for diagnosing a tab that missed an external change: per watched file the subscriber count and the watched vs on-disk inode, plus the last 500 watcher events (subscribe, fs event, reattach, stale repair, broadcast with client count, skip reason). Paths and counts only, never content; in memory, since the CLI and the desktop app discard the server's output
-- `POST /api/pick-file` — native file picker (macOS/Linux/Windows). A cancel (including an empty pick on Windows) is `{ cancelled: true }`; a picker that cannot start (command missing or not executable, unsupported platform) is a 500 `Could not open the system file picker`; a refused pick is a 400 with the reason, which the file opener shows as an error toast after closing
-- `POST /api/pick-folder` — native folder picker
+- `POST /api/pick-file` — native file picker (macOS/Linux/Windows). On macOS it runs the same self-activating `MAC_PICKER_SCRIPT` as `/api/pick-folder` (see there). A cancel (including an empty pick on Windows, and only a `-128` / `User canceled` exit on macOS) is `{ cancelled: true }`; a picker that cannot start (command missing or not executable, unsupported platform) or a macOS script that fails any other way is a 500 `Could not open the system file picker`; a refused pick is a 400 with the reason, which the file opener shows as an error toast after closing
+- `POST /api/pick-folder` — native folder picker. `?purpose=open` titles the dialog `Choose a folder to show in md-redline`; any other value keeps `Allow md-redline to access this folder`. `?defaultPath=` sets the start folder. Outcomes: `200 { path }` (picked, browsable this session; persisted as a trusted root unless a persisted root already covers it, the in-memory start folder does not count), `200 { cancelled: true }` (macOS osascript `-128` / `User canceled`, zenity exit 1, Windows exit 0 with empty output), `500 { error: 'Could not open the folder picker' }` (spawn error, any other exit code, unsupported platform), `409 { error: 'Too many trusted folders' }` (outside every in-memory root with `allowedRoots` full; nothing persisted), `400` for a missing or non-directory pick. The persist is awaited before the response. On macOS both pickers (this and `/api/pick-file`) run one fixed JavaScript for Automation script (`MAC_PICKER_SCRIPT`, `osascript -l JavaScript`) that takes the kind, prompt and start folder as argv and activates itself first, so the dialog opens in front with keyboard focus instead of behind the app that asked. On Windows the PowerShell script is a fixed string and the start folder travels in the child's `MDR_PICK_DEFAULT_PATH` environment variable (typographic quotes would otherwise break out of a quoted literal). Only one trailing newline of a picker's output is stripped, so spaces in a folder name survive
 
 These two are POST despite reading like reads. They spawn a native OS dialog and
 persist a new trusted root once the user picks, so they must sit behind the
@@ -5351,6 +5351,20 @@ start autoscrolling. The panel sizes
 itself `flex-1 min-h-0` so a long listing scrolls inside the panel instead of
 pushing the settings button out of the sidebar's bottom corner.
 
+**Ways in.** Besides the sidebar rail and revealing a file's folder, the panel
+can be pointed at any folder with `Open folder…` in the command palette (File
+section, right after Open file) or the Cmd+O opener's second row, or by typing a
+folder path in the opener. All three go through `openFolder` / `revealDirInExplorer`
+in `App.tsx`. `openFolder` shares `trustFolderInFlightRef` and `trustFolderPending`
+with `handleTrustFolder` (one native dialog at a time, an Allow button reads as
+busy), starts the picker at the explorer's folder (else the active file's
+folder), retries access-denied tabs on a pick, and never touches `sawGrant` or
+`grantedDir`. When the app points the panel at a folder that cannot be listed
+(refused or missing) and it is not the folder on screen, `browse` clears the old
+listing so the Allow card or the error shows instead of the previous folder; a
+failed refresh of the folder already on screen, and in-panel navigation, keep
+the listing.
+
 **Folder path.** `ExplorerPath` heads the listing with the path to the folder
 on screen, built from the browse response's `ancestors`, so only folders the
 server allows appear (the home folder reads `~`). Each folder above the current
@@ -6050,6 +6064,15 @@ Keep them when restyling or refactoring:
 - The menu and tab-key hooks, all set by `useDesktopShellHooks`
   (`src/hooks/useDesktopShellHooks.ts`) while App is mounted, each returning
   whether it acted:
+  - `__mdrOpenFolder()` (File > Open Folder…): opens the folder picker and
+    shows the chosen folder in the explorer, as the palette's Open folder…
+    does. False while the Mermaid fullscreen view owns the keyboard.
+  - `__mdrDropHighlight(kind)`: called by the shell as a drag crosses the
+    window with what the drop would open: `'files'` (markdown files, as
+    tabs), `'folder'` (a folder, in the explorer) or `null` (nothing, or the
+    drag ended; see the drop paragraph under the shell). Lights the document
+    area or the explorer, or clears both; any other argument returns false
+    and changes nothing.
   - `__mdrSwitchTab(1 | -1)` (Next / Previous Tab, `Ctrl+Tab` /
     `Ctrl+Shift+Tab`) and `__mdrSelectTab(n)` (`Cmd+1` to `Cmd+8` pick that
     tab, `Cmd+9` the last; `Ctrl+` on Windows and Linux; past the last tab
@@ -6346,7 +6369,7 @@ share a 140ms fade/scale enter motion via the `.overlay-backdrop-enter` and
 tabs (prev/next, new tab, close tab while one is open, reopen closed tab while one is left; their
 desktop keys show only inside the desktop app), view toggles (comments rail, file explorer, outline, raw/rendered, diff,
 edit document / stop editing),
-file ops (reload, open, mark reviewed, clear recent files while there are some, and Show in Finder for the active tab, labeled per platform as
+file ops (reload, open, open folder, mark reviewed, clear recent files while there are some, and Show in Finder for the active tab, labeled per platform as
 in the tab menu), settings, keyboard help, About md-redline (Settings on its About tab), undo (Undo delete /
 Undo diff reset, while the open file has one), all themes,
 comment bulk ops (resolve all, clear resolved, delete all, hand off to agent),
@@ -6677,9 +6700,21 @@ nothing builds or tests it there yet.
   the window first has to load the app, it loads the app root and the files
   follow through the hook, since a URL carries only one. The hook function
   carries `acceptsFiles: true`; a page older than the shell, without it, is
-  sent the files one `{file}` at a time. A path outside the server's trusted
-  folders is not granted (`/api/grant-access` only grants inside them, for
-  Finder opens too) and lands on the access-request state.
+  sent the files one `{file}` at a time. While a drag is over the window, every
+  `Enter` evals `__mdrDropHighlight(drag_highlight(paths))`, which follows
+  `drop_target`: `"files"` when the drop would open markdown files (alone or
+  with a folder), `"folder"` when it would show a folder, `null` when it
+  would do nothing; `Leave` and `Drop` eval `__mdrDropHighlight(null)`. The
+  page puts `data-drop-highlight` on `[data-doc-panel]` for files, and for a
+  folder on `[data-sidebar-panel]` (the open Explorer or Outline view) or,
+  collapsed, `[data-sidebar-rail]`: an inset outline and light tint over the
+  whole surface. In focus mode the explorer is not mounted, so a folder drag
+  lights nothing (the drop still works). If the page never hears
+  the drag end, the next `pointerdown`, `keydown` or window `blur` clears it.
+  Drags work on every platform; only the menu item is macOS. A path outside
+  the server's trusted folders is not granted (`/api/grant-access` only
+  grants inside them, for Finder opens too) and lands on the access-request
+  state.
 - The CLI side is described under "Desktop app hand-off" above. The MCP review
   callback sends `mdr://open?review=<id>`; the hook's `{review}` variant opens
   the session's files, and no filesystem grant is involved (the MCP handler
@@ -6702,7 +6737,8 @@ nothing builds or tests it there yet.
   own check only wants one corner on a monitor.
 - Menus (macOS, `build_app_menu`): app menu (About with copyright and a
   GitHub credit, Settings... `Cmd-,`), File (New Tab `Cmd-T`, Close Tab
-  `Cmd-W`, Reopen Closed Tab `Shift-Cmd-T`, Show in Finder, Close Window
+  `Cmd-W`, Reopen Closed Tab `Shift-Cmd-T`, Open Folder… (no accelerator;
+  evals `window.__mdrOpenFolder()` and shows the window), Show in Finder, Close Window
   `Shift-Cmd-W`), Edit, View (Toggle Explorer `Cmd-B`, Toggle Outline
   `Shift-Cmd-O`, Toggle Comments `Cmd-\`, Toggle Focus Mode `Cmd-.`, Actual
   Size `Cmd-0`, Zoom In `Cmd-=`, Zoom Out `Cmd--`, full screen), Go (Back
@@ -6711,8 +6747,8 @@ nothing builds or tests it there yet.
   Report an Issue, Release Notes; the links go through the same `open` as
   external links, the navigation rule unchanged). Items call the hooks in
   Desktop shell hooks (`menu_action` maps ids to them); with the window
-  closed (hidden), all but Settings and Keyboard Shortcuts, which bring it
-  back, do nothing. How keys reach them,
+  closed (hidden), all but Settings, Keyboard Shortcuts and Open Folder,
+  which bring it back, do nothing. How keys reach them,
   measured in WKWebView: a menu key fires only when the page left the keydown
   unhandled; a page `preventDefault` suppresses it. Core's own keys (`Cmd-B`,
   `Shift-Cmd-O`, `Cmd-\`, `Cmd-.`, `Cmd-,`) are handled by the page

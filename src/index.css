@@ -2479,3 +2479,27 @@ body {
     opacity: 1;
   }
 }
+
+/* A drag over the desktop window lights where the drop would land: the
+   explorer (its open panel, or the collapsed rail) for a folder, the document
+   area for markdown files. An inset outline and a light tint, drawn over the
+   content (above the sticky review banner) so nothing inside hides it. Only
+   the explorer is isolated: isolating the document area would trap its open
+   menus under later siblings. Square, never a left rail. */
+[data-sidebar-panel][data-drop-highlight] {
+  position: relative;
+}
+[data-sidebar-panel][data-drop-highlight],
+[data-sidebar-rail][data-drop-highlight] {
+  isolation: isolate;
+}
+[data-drop-highlight]::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 10px;
+  pointer-events: none;
+  box-shadow: inset 0 0 0 2px var(--color-primary);
+  background: color-mix(in srgb, var(--color-primary) 10%, transparent);
+  z-index: 45;
+}

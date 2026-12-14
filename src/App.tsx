@@ -185,6 +185,7 @@ import {
 import { getVisibleTextContent, rangeFromVisibleOffsets } from './lib/visible-text';
 import { resolveSelection } from './lib/selection-resolver';
 import { getParentDir, getPathBasename } from './lib/path-utils';
+import { requestFolderPick } from './lib/pick-folder';
 import { writeTextWhenReady } from './lib/clipboard';
 import { buildResumedDecisionsPrompt, buildTriagePrompt } from './lib/agent-prompts';
 
@@ -244,7 +245,7 @@ import { getEnabledHiddenCommentPrefixes } from './lib/settings';
 import { desktopNotificationsSupported, isDesktopApp } from './lib/desktop';
 import { deleteAllMessage } from './lib/delete-all-copy';
 import { useAgentNotifications } from './hooks/useAgentNotifications';
-import { useDesktopShellHooks } from './hooks/useDesktopShellHooks';
+import { useDesktopShellHooks, type DropHighlight } from './hooks/useDesktopShellHooks';
 import { DISMISS_POPUPS_EVENT } from './hooks/useDismiss';
 import {
   shellOverlayAction,
@@ -703,6 +704,11 @@ export default function App() {
   // refused by the same folder, and only one of them can own the picker call.
   const [grantNonce, setGrantNonce] = useState(0);
   const [grantedDir, setGrantedDir] = useState<string | null>(null);
+  // Bumped on every successful folder pick, from the Allow card or from Open
+  // folder. Either can unblock a refused tab, and the file watcher must
+  // subscribe to it again. Kept apart from grantNonce, which only drives the
+  // Allow card's own feedback.
+  const [folderPickNonce, setFolderPickNonce] = useState(0);
   // True once a grant has completed while the permission card is still up,
   // which means the picked folder did not cover the file.
   const [sawGrant, setSawGrant] = useState(false);
@@ -724,25 +730,20 @@ export default function App() {
       setTrustFolderPending(true);
       try {
         const hint = defaultPathOverride ?? (activeFilePath ? getParentDir(activeFilePath) : '');
-        const url = hint
-          ? `/api/pick-folder?defaultPath=${encodeURIComponent(hint)}`
-          : '/api/pick-folder';
-        // POST, not GET: this spawns a native dialog and persists a trusted
-        // root on selection, so it must sit behind the application/json guard
-        // that a cross-site page cannot satisfy without a preflight.
-        const res = await fetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-        });
-        const data = (await res.json()) as { path?: string; cancelled?: boolean };
-        if (!res.ok || data.cancelled || !data.path) {
+        const pick = await requestFolderPick('allow', hint);
+        if (pick.kind !== 'picked') {
           // Cancelled, failed, or returned no path. Leave the existing error
           // in place; the user can click the button again or close the tab.
+          // A refusal that carries a reason (the trusted list is full) says so.
+          if (pick.kind === 'failed' && pick.message) {
+            showToastRef.current?.(pick.message, 'error');
+          }
           return false;
         }
         await retryAllAccessDenied();
-        setGrantedDir(data.path);
+        setGrantedDir(pick.path);
         setGrantNonce((n) => n + 1);
+        setFolderPickNonce((n) => n + 1);
         setSawGrant(true);
         return true;
       } catch {
@@ -843,6 +844,7 @@ export default function App() {
   } = usePaneLayout();
 
   const [focusMode, setFocusMode] = useState(false);
+  const [dropHighlight, setDropHighlight] = useState<DropHighlight>(null);
   // True from the render where the collapsed rail opens into the panel until
   // its width animation is over. Leaving focus mode restores an open panel at
   // full width with no animation, so that does not count. A desktop shell
@@ -1116,6 +1118,56 @@ export default function App() {
 
   // Toast notification state
   const { toast, showToast, dismissToast } = useToast();
+
+  /**
+   * Asks for a folder and shows it in the explorer. Shares the in-flight guard
+   * with handleTrustFolder so only one native dialog is ever open. Does not
+   * touch the grant state: this is a navigation, not an answer to a refusal.
+   */
+  const openFolder = useCallback(async (): Promise<void> => {
+    if (trustFolderInFlightRef.current) return;
+    trustFolderInFlightRef.current = true;
+    setTrustFolderPending(true);
+    try {
+      // The folder on screen (in-panel navigation, a typed path), else the one
+      // the app last placed, else the active file's.
+      const left = explorerMemoryRef.current;
+      const leftIsCurrent =
+        left !== null &&
+        left.placement === explorerPlace.n &&
+        left.revealNonce === explorerRevealNonce;
+      const start =
+        (leftIsCurrent ? left.dir : '') ||
+        explorerDir ||
+        (activeFilePath ? getParentDir(activeFilePath) : '');
+      const pick = await requestFolderPick('open', start);
+      if (pick.kind === 'cancelled') return;
+      if (pick.kind === 'failed') {
+        showToast(pick.message ?? 'Could not open folder', 'error');
+        return;
+      }
+      revealDirInExplorer(pick.path);
+      // A newly trusted folder may unblock tabs that were refused. A retry that
+      // fails leaves those tabs on their card; the folder is already shown.
+      try {
+        await retryAllAccessDenied();
+      } catch {
+        // Nothing to add: each tab reports its own load error.
+      }
+      setFolderPickNonce((n) => n + 1);
+    } finally {
+      trustFolderInFlightRef.current = false;
+      setTrustFolderPending(false);
+    }
+  }, [
+    explorerDir,
+    explorerPlace.n,
+    explorerRevealNonce,
+    activeFilePath,
+    retryAllAccessDenied,
+    revealDirInExplorer,
+    showToast,
+  ]);
   // Clear from the empty page, the opener or the palette. Its Undo lives only
   // on the toast: the shared undo slot is per file, and taking it here would
   // drop a pending comment delete's undo. The opener closes first, since
@@ -5299,7 +5351,7 @@ export default function App() {
     keepWhileHidden: agentNotificationsOn,
     // The server leaves a file it refused out of the stream, and a grant
     // reloads that file under the same path, which leaves the set unchanged.
-    resubscribe: grantNonce,
+    resubscribe: folderPickNonce,
   });
 
   /**
@@ -5825,7 +5877,32 @@ export default function App() {
       revealInFinder(activeFilePath);
       return true;
     },
+    openFolder: () => {
+      void openFolder();
+    },
+    setDropHighlight,
   });
+
+  // A drag over the window lights where the drop would land: the explorer for
+  // a folder, the document area for markdown files (the desktop shell reports
+  // it through __mdrDropHighlight). If the page never hears the drag end, the
+  // next click, key or blur clears it.
+  useEffect(() => {
+    if (!dropHighlight) return;
+    const clear = () => setDropHighlight(null);
+    // Capture, so a handler that stops propagation cannot keep a stale
+    // highlight. Not for blur: in the capture phase every element's blur
+    // passes through window, and only the window's own blur means the drag
+    // went away.
+    window.addEventListener('pointerdown', clear, { capture: true });
+    window.addEventListener('keydown', clear, { capture: true });
+    window.addEventListener('blur', clear);
+    return () => {
+      window.removeEventListener('pointerdown', clear, { capture: true });
+      window.removeEventListener('keydown', clear, { capture: true });
+      window.removeEventListener('blur', clear);
+    };
+  }, [dropHighlight]);
 
   const handleExplorerOpenFile = useCallback(
     (path: string) => {
@@ -7249,6 +7326,7 @@ export default function App() {
         section: 'File',
         onExecute: openFilePicker,
       },
+      { id: 'open-folder', label: 'Open folder…', section: 'File', onExecute: openFolder },
     ];
     if (activeFilePath) {
       cmds.push({
@@ -7328,6 +7406,7 @@ export default function App() {
     clearRecentWithUndo,
     fileActionsOn,
     explorerDir,
+    openFolder,
     homeDir,
     requestNewFile,
     requestRename,
@@ -7795,6 +7874,7 @@ export default function App() {
                   className="h-full flex flex-col"
                   style={{ width: explorerWidth }}
                   data-sidebar-panel
+                  data-drop-highlight={dropHighlight === 'folder' ? '' : undefined}
                 >
                   {/* Top row: the Explorer and Outline switch, and close. Its
                     34px matches the tab strip's top row (the tabs, or the
@@ -7958,6 +8038,7 @@ export default function App() {
               {!explorerVisible && (
                 <div
                   data-sidebar-rail
+                  data-drop-highlight={dropHighlight === 'folder' ? '' : undefined}
                   className="absolute inset-y-0 left-0 w-10 flex flex-col items-center pb-1 gap-1.5"
                   // The collapsed form of the open panel, item for item: its
                   // first icon sits on the 34px row the panel's Explorer and
@@ -8050,6 +8131,7 @@ export default function App() {
               <div
                 className="flex-1 min-h-0 min-w-0 relative panel-center flex flex-col"
                 data-doc-panel
+                data-drop-highlight={dropHighlight === 'files' ? '' : undefined}
                 data-prose-font={settings.proseFont}
                 data-prose-size={settings.proseSize}
               >
@@ -8945,6 +9027,11 @@ export default function App() {
             onOpenFile={(path) => {
               handleOpenFile(path);
               setActiveModal(null);
+            }}
+            onOpenFolder={openFolder}
+            onOpenFolderPath={(path) => {
+              setActiveModal(null);
+              revealDirInExplorer(path);
             }}
             recentFiles={recentFiles}
             activeFilePath={activeFilePath}
