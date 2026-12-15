@@ -395,7 +395,7 @@ export function FocusDeck({
       <div
         ref={scrollRef}
         data-focus-deck-scroll
-        className={`flex-1 min-h-0 overflow-y-auto ${fullDocument ? 'px-4 py-5' : 'px-8 py-8'}`}
+        className={`flex-1 min-h-0 overflow-y-auto [scrollbar-gutter:stable] ${fullDocument ? 'px-4 py-5' : 'px-8 py-8'}`}
       >
         {fullDocument && current && !summary ? (
           <CompactCard

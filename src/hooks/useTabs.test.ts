@@ -1429,6 +1429,235 @@ describe('useTabs: saves and the file on disk', () => {
       await result.current.whenSaved();
     });
   });
+
+  it('Retry after a failed reload never replaces unsaved edits: a newer disk version is held', async () => {
+    const { disk, failPuts } = stubDisk('');
+    const onSaveError = vi.fn();
+    const { result } = await openBoth(onSaveError);
+    failPuts(true);
+    act(() => {
+      result.current.updateTab(A, { rawMarkdown: '# A\nmine\n', dirty: true });
+      result.current.saveFileAt(A, '# A\nmine\n');
+    });
+    await waitFor(() => expect(onSaveError).toHaveBeenCalled());
+    disk.set(A, { content: '# A by the agent\n', mtime: 1100 });
+    act(() =>
+      result.current.updateTab(A, { error: 'Failed to reload file', errorKind: 'generic' }),
+    );
+
+    await act(() => result.current.retryReload());
+
+    const tab = result.current.getTabSnapshot(A)!;
+    expect(tab.rawMarkdown).toBe('# A\nmine\n');
+    expect(tab.error).toBeNull();
+    expect(tab.errorKind).toBeNull();
+    expect(result.current.fileSync.heldOf(A)).toMatchObject({ content: '# A by the agent\n' });
+  });
+
+  it('Retry that fails again leaves the error and the text alone', async () => {
+    const { disk } = stubDisk('');
+    const { result } = await openBoth();
+    act(() =>
+      result.current.updateTab(A, { error: 'Failed to reload file', errorKind: 'generic' }),
+    );
+    disk.delete(A);
+
+    await act(() => result.current.retryReload());
+
+    const tab = result.current.getTabSnapshot(A)!;
+    expect(tab.error).toBe('Failed to reload file');
+    expect(tab.rawMarkdown).toBe('# A\n');
+  });
+
+  it('Retry with nothing unsaved takes in a newer version', async () => {
+    const { disk } = stubDisk('');
+    const { result } = await openBoth();
+    act(() =>
+      result.current.updateTab(A, { error: 'Failed to reload file', errorKind: 'generic' }),
+    );
+    disk.set(A, { content: '# A by the agent\n', mtime: 1100 });
+
+    await act(() => result.current.retryReload());
+
+    const tab = result.current.getTabSnapshot(A)!;
+    expect(tab.rawMarkdown).toBe('# A by the agent\n');
+    expect(tab.error).toBeNull();
+    expect(tab.errorKind).toBeNull();
+  });
+
+  it('a read started after a failed reload clears it; an older read or a watcher frame does not', async () => {
+    const { disk } = stubDisk('');
+    const { result } = await openBoth();
+    const failedAt = performance.now();
+    act(() =>
+      result.current.updateTab(A, {
+        error: 'Failed to reload file',
+        errorKind: 'generic',
+        errorAt: failedAt,
+      }),
+    );
+    const file = disk.get(A)!;
+    const version = { ...file, ...stamp(file.content) };
+    // A watcher frame (no start) and a read begun before the failure.
+    act(() => {
+      result.current.observeDisk(A, version);
+      result.current.observeDisk(A, version, failedAt - 1);
+    });
+    expect(result.current.getTabSnapshot(A)!.error).toBe('Failed to reload file');
+    // The server answers again: a background read begun after it.
+    act(() => {
+      result.current.observeDisk(A, version, failedAt + 1);
+    });
+    const tab = result.current.getTabSnapshot(A)!;
+    expect(tab.error).toBeNull();
+    expect(tab.errorKind).toBeNull();
+    expect(tab.rawMarkdown).toBe('# A\n');
+  });
+
+  it('an older read bringing changed text takes it in but leaves a newer failure up', async () => {
+    const { disk } = stubDisk('');
+    const { result } = await openBoth();
+    const failedAt = performance.now();
+    act(() =>
+      result.current.updateTab(A, {
+        error: 'Failed to reload file',
+        errorKind: 'generic',
+        errorAt: failedAt,
+      }),
+    );
+    disk.set(A, { content: '# A by the agent\n', mtime: 1100 });
+    const file = disk.get(A)!;
+    act(() => {
+      result.current.observeDisk(A, { ...file, ...stamp(file.content) }, failedAt - 1);
+    });
+    const tab = result.current.getTabSnapshot(A)!;
+    expect(tab.rawMarkdown).toBe('# A by the agent\n');
+    expect(tab.error).toBe('Failed to reload file');
+  });
+
+  it('Retry keeps the text of a loaded tab FileSync does not track', async () => {
+    const { disk } = stubDisk('');
+    const { result } = await openBoth();
+    act(() => {
+      result.current.fileSync.close(A, { discard: true });
+      result.current.updateTab(A, {
+        rawMarkdown: '# A\nmine\n',
+        error: 'Failed to reload file',
+        errorKind: 'generic',
+        errorAt: performance.now(),
+      });
+    });
+    disk.set(A, { content: '# A by the agent\n', mtime: 1100 });
+
+    await act(() => result.current.retryReload());
+
+    const tab = result.current.getTabSnapshot(A)!;
+    expect(tab.rawMarkdown).toBe('# A\nmine\n');
+    expect(tab.error).toBeNull();
+  });
+
+  it('taking the file on disk clears a reload failure raised before its read', async () => {
+    const { disk } = stubDisk('');
+    const { result } = await openBoth();
+    act(() =>
+      result.current.updateTab(A, {
+        error: 'Failed to reload file',
+        errorKind: 'generic',
+        errorAt: performance.now(),
+      }),
+    );
+    disk.set(A, { content: '# A by the agent\n', mtime: 1100 });
+
+    await act(() => result.current.takeDisk(A));
+
+    const tab = result.current.getTabSnapshot(A)!;
+    expect(tab.rawMarkdown).toBe('# A by the agent\n');
+    expect(tab.error).toBeNull();
+    expect(tab.errorKind).toBeNull();
+    expect(tab.errorAt).toBeUndefined();
+  });
+
+  it('a save landing leaves a failed reload up: it says nothing about reads', async () => {
+    stubDisk('');
+    const { result } = await openBoth();
+    act(() =>
+      result.current.updateTab(A, {
+        error: 'Failed to reload file',
+        errorKind: 'generic',
+        errorAt: performance.now(),
+      }),
+    );
+    await act(async () => {
+      result.current.saveFileAt(A, '# A\nmine\n');
+      await result.current.flushSaves(A);
+    });
+
+    const tab = result.current.getTabSnapshot(A)!;
+    expect(tab.lastSaved).not.toBeNull();
+    expect(tab.error).toBe('Failed to reload file');
+    expect(tab.errorKind).toBe('generic');
+  });
+
+  it('an older Reload failing after a newer one got the file leaves no error', async () => {
+    stubDisk('');
+    const { result } = await openBoth();
+    const stubbed = globalThis.fetch;
+    let failFirst: () => void = () => {};
+    const firstHeld = new Promise<void>((resolve) => {
+      failFirst = resolve;
+    });
+    let held = false;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (!init?.method && !held && String(url).includes('/api/file')) {
+          held = true;
+          await firstHeld;
+          throw new TypeError('network down');
+        }
+        return stubbed(url, init);
+      }),
+    );
+    let first: Promise<void> = Promise.resolve();
+    act(() => {
+      first = result.current.reloadFile();
+    });
+    await act(() => result.current.reloadFile());
+    await act(async () => {
+      failFirst();
+      await first;
+    });
+
+    const tab = result.current.getTabSnapshot(A)!;
+    expect(tab.error).toBeNull();
+    expect(tab.errorKind).toBeNull();
+  });
+
+  it('a Retry answering after a newer failure leaves that failure up', async () => {
+    const { holdGet, releaseGet } = stubDisk('');
+    const { result } = await openBoth();
+    act(() =>
+      result.current.updateTab(A, { error: 'Failed to reload file', errorKind: 'generic' }),
+    );
+    holdGet(A);
+    let retry: Promise<void> = Promise.resolve();
+    act(() => {
+      retry = result.current.retryReload();
+    });
+    // A newer reload fails while the Retry's read is out.
+    act(() =>
+      result.current.updateTab(A, {
+        error: 'Failed to reload file',
+        errorKind: 'generic',
+        errorAt: performance.now(),
+      }),
+    );
+    await act(async () => {
+      releaseGet();
+      await retry;
+    });
+    expect(result.current.getTabSnapshot(A)!.error).toBe('Failed to reload file');
+  });
 });
 
 describe('useTabs: reopen closed tab', () => {

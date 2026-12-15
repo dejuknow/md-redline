@@ -21,6 +21,7 @@ import {
 } from '../lib/comment-parser';
 import { uniqueSlugs } from '../lib/heading-slugs';
 import { smoothScrollTo } from '../lib/smooth-scroll';
+import { pageCoverFor } from '../lib/pageCover';
 import { type DiffLine } from '../lib/diff';
 import type { RawPlace } from './RawSheet';
 
@@ -609,7 +610,11 @@ export const RawView = forwardRef<RawViewHandle, Props>(function RawView(
         const rowRect = targetRow.getBoundingClientRect();
         const parentRect = scrollRef.current.getBoundingClientRect();
         scrollRef.current.scrollTo({
-          top: scrollRef.current.scrollTop + rowRect.top - parentRect.top - 40,
+          top:
+            scrollRef.current.scrollTop +
+            rowRect.top -
+            parentRect.top -
+            Math.max(40, pageCoverFor(scrollRef.current)),
           behavior: 'smooth',
         });
       });
@@ -633,7 +638,11 @@ export const RawView = forwardRef<RawViewHandle, Props>(function RawView(
       const rowRect = targetRow.getBoundingClientRect();
       const parentRect = scrollParent.getBoundingClientRect();
       scrollParent.scrollTo({
-        top: scrollParent.scrollTop + rowRect.top - parentRect.top - 40,
+        top:
+          scrollParent.scrollTop +
+          rowRect.top -
+          parentRect.top -
+          Math.max(40, pageCoverFor(scrollParent)),
         behavior: 'smooth',
       });
     },
@@ -785,7 +794,11 @@ export const RawView = forwardRef<RawViewHandle, Props>(function RawView(
       if (scrollParent) {
         const lineRect = headingLine.getBoundingClientRect();
         const parentRect = scrollParent.getBoundingClientRect();
-        smoothScrollTo(scrollParent, scrollParent.scrollTop + lineRect.top - parentRect.top);
+        // Below the page notice, while one covers the page's top.
+        smoothScrollTo(
+          scrollParent,
+          scrollParent.scrollTop + lineRect.top - parentRect.top - pageCoverFor(scrollParent),
+        );
         return;
       }
 

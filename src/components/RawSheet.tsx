@@ -32,7 +32,11 @@ interface RawSheetProps {
 export function RawSheet({ scrollRef, overlay, children }: RawSheetProps) {
   return (
     <div className="raw-view relative flex flex-col flex-1 min-h-0">
-      <div ref={scrollRef} data-doc-scroller className="flex-1 overflow-y-auto px-3 pt-3">
+      <div
+        ref={scrollRef}
+        data-doc-scroller
+        className="flex-1 overflow-y-auto [scrollbar-gutter:stable] px-3 pt-3"
+      >
         <div className="doc-sheet bg-surface min-h-full px-8 pt-4 pb-[50vh] lg:px-12 xl:px-16">
           {children}
         </div>

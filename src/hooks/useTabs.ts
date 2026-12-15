@@ -14,6 +14,12 @@ export interface TabState {
   isLoading: boolean;
   error: string | null;
   errorKind: 'access-denied' | 'generic' | null;
+  /**
+   * When a load error on a tab that kept its document was raised
+   * (`performance.now()`). Only a read that started after it may clear it, so
+   * an older read answering late does not hide a newer failure.
+   */
+  errorAt?: number;
   lastSaved: Date | null;
   /** Server-reported mtime (ms since epoch) for conflict detection */
   mtime?: number;
@@ -78,6 +84,9 @@ function batchClosedTabs(order: string[], removed: (path: string) => boolean): C
 }
 
 let lastInstanceId = 0;
+
+/** How long a failed reload's Retry waits on its read before giving up. */
+export const RETRY_READ_TIMEOUT_MS = 15_000;
 
 /** A fresh TabState.instanceId. */
 function nextInstanceId(): number {
@@ -398,6 +407,13 @@ export function useTabs(options?: {
   closedTabsRef.current = closedTabs;
   const loadRequestIdsRef = useRef(new Map<string, number>());
   const nextLoadRequestIdRef = useRef(1);
+  // Bumped per tab instance by each explicit Reload, so a Retry still out
+  // for that tab knows to stand down (and one for another tab does not).
+  const reloadGenRef = useRef(new Map<number, number>());
+  // Per tab instance, when the latest read that got the file began. A read
+  // that fails says the server cannot read the file only if no read begun
+  // after it has got it since (two Reloads, the older answering last).
+  const goodReadRef = useRef(new Map<number, number>());
   const abortControllersRef = useRef(new Map<string, AbortController>());
   // Re-renders readers of the save state (Saving…/Saved, the conflict
   // notice) when the sync store reports a visible change.
@@ -1080,13 +1096,18 @@ export function useTabs(options?: {
   // not load, which turns editing off): App shows both from the store.
   syncHooksRef.current = {
     // Without an onDiskInstall the text goes into the tab as is.
-    installed: (path, version) =>
+    installed: (path, version) => {
+      const key = findTabKey(tabDataRef.current, path);
+      // A load error with a time is cleared only by a read begun after it
+      // (observeDisk): this version may come from an older read.
+      const timed = key ? tabDataRef.current.get(key)?.errorAt !== undefined : false;
       updateTab(path, {
         rawMarkdown: version.content,
         ...(version.mtime != null ? { mtime: version.mtime } : {}),
         dirty: false,
-        error: null,
-      }),
+        ...(timed ? {} : { error: null }),
+      });
+    },
     changed: (path) => {
       const key = findTabKey(tabDataRef.current, path);
       const tab = key ? tabDataRef.current.get(key) : undefined;
@@ -1097,7 +1118,14 @@ export function useTabs(options?: {
     saved: (path) => {
       const key = findTabKey(tabDataRef.current, path);
       if (!key) return;
-      updateTab(path, { lastSaved: new Date(), error: null, dirty: sync.isDirty(path) });
+      // A write landing says nothing about reads: a failed reload stays up
+      // until a read gets the file (observeDisk).
+      const timed = tabDataRef.current.get(key)?.errorAt !== undefined;
+      updateTab(path, {
+        lastSaved: new Date(),
+        ...(timed ? {} : { error: null }),
+        dirty: sync.isDirty(path),
+      });
     },
     failed: (path, message) => {
       if (!findTabKey(tabDataRef.current, path)) return;
@@ -1195,9 +1223,32 @@ export function useTabs(options?: {
 
   /** Hands a sighting of the file on disk to the store; see FileSync.observe. */
   const observeDisk = useCallback(
-    (path: string, version: Observation) =>
-      sync.observe(findTabKey(tabDataRef.current, path) ?? path, version),
-    [sync],
+    (path: string, version: Observation, readStartedAt?: number) => {
+      const key = findTabKey(tabDataRef.current, path) ?? path;
+      const result = sync.observe(key, version);
+      // A read that started after a load error, and got the file, means the
+      // server reads it again: the error on a tab still showing its document
+      // is stale, and its notice has no dismiss. Only such a read: an older
+      // one answering late says nothing about a newer failure, and a watcher
+      // frame carries no start.
+      const tab = tabDataRef.current.get(key);
+      if (readStartedAt !== undefined && tab && !('gone' in version)) {
+        const good = goodReadRef.current.get(tab.instanceId) ?? -Infinity;
+        goodReadRef.current.set(tab.instanceId, Math.max(good, readStartedAt));
+      }
+      if (
+        readStartedAt !== undefined &&
+        // errorKind, not error: taking in a new version clears only the text.
+        tab?.errorKind === 'generic' &&
+        tab.lastSaved &&
+        !('gone' in version) &&
+        readStartedAt > (tab.errorAt ?? -Infinity)
+      ) {
+        updateTab(key, { error: null, errorKind: null, errorAt: undefined });
+      }
+      return result;
+    },
+    [sync, updateTab],
   );
 
   /**
@@ -1238,6 +1289,7 @@ export function useTabs(options?: {
           isLoading: false,
           error: err instanceof Error ? err.message : 'Failed to load file',
           errorKind,
+          errorAt: performance.now(),
         });
         finishLoadRequest(path, requestId);
       } finally {
@@ -1267,9 +1319,42 @@ export function useTabs(options?: {
   const takeDisk = useCallback(
     async (path: string, shownKey?: string) => {
       const key = findTabKey(tabDataRef.current, path) ?? path;
-      const result = await sync.takeDisk(key, () => readVersion(key).catch(() => null), shownKey);
-      if (result === 'read-failed') {
-        updateTab(key, { error: 'Failed to reload file', errorKind: 'generic' });
+      const instanceId = tabDataRef.current.get(key)?.instanceId;
+      let readAt: number | undefined;
+      let startedAt = performance.now();
+      const result = await sync.takeDisk(
+        key,
+        () => {
+          readAt = startedAt = performance.now();
+          return readVersion(key)
+            .catch(() => null)
+            .then((v) => {
+              if (!v) readAt = undefined;
+              return v;
+            });
+        },
+        shownKey,
+      );
+      // The read got the file: an earlier failed reload on this tab is over
+      // (the install keeps it, not knowing when its read began).
+      const tab = tabDataRef.current.get(key);
+      const sameTab = tab !== undefined && tab.instanceId === instanceId;
+      if (readAt !== undefined && result !== 'stale-choice' && sameTab) {
+        const good = goodReadRef.current.get(tab.instanceId) ?? -Infinity;
+        goodReadRef.current.set(tab.instanceId, Math.max(good, readAt));
+        if (tab.errorKind === 'generic' && readAt > (tab.errorAt ?? -Infinity)) {
+          updateTab(key, { error: null, errorKind: null, errorAt: undefined });
+        }
+      }
+      // A read begun after this one has got the file since: this failure is
+      // old news.
+      const outrun = sameTab && (goodReadRef.current.get(tab.instanceId) ?? -Infinity) > startedAt;
+      if (result === 'read-failed' && !outrun) {
+        updateTab(key, {
+          error: 'Failed to reload file',
+          errorKind: 'generic',
+          errorAt: performance.now(),
+        });
       }
       return result;
     },
@@ -1286,13 +1371,62 @@ export function useTabs(options?: {
       await refetchTab(path, { keepError: true });
       return;
     }
-    updateTab(path, { isLoading: true, error: null });
+    // An explicit Reload decides: a Retry still out must not answer over it.
+    const reloadInstance = tabDataRef.current.get(path)?.instanceId;
+    if (reloadInstance !== undefined) {
+      reloadGenRef.current.set(reloadInstance, (reloadGenRef.current.get(reloadInstance) ?? 0) + 1);
+    }
+    updateTab(path, { isLoading: true, error: null, errorKind: null, errorAt: undefined });
     const result = await takeDisk(path);
     // The tab closed meanwhile (and may be open again, loading on its own):
     // this reload has nothing left to act on.
     if (result === 'stale-choice') return;
     updateTab(path, { isLoading: false });
   }, [activeFilePath, sync, takeDisk, updateTab, refetchTab]);
+
+  /**
+   * Retry from a failed reload's page notice. Unlike `reloadFile` it never
+   * replaces the tab's text: the read goes to the store like a watcher
+   * sighting, so a file that changed is taken in when nothing is unsaved and
+   * held beside the edits (the conflict choices) when something is. The error
+   * stays up until the read answers, so the notice does not blink out and back
+   * on a retry that fails again.
+   */
+  const retryReload = useCallback(async () => {
+    if (!activeFilePath) return;
+    const path = activeFilePath;
+    // A tab that never loaded has no text to keep: a first load again. One
+    // that loaded keeps its text even when FileSync does not track it (rare):
+    // the read below only tells whether the server reads it again.
+    if (!tabDataRef.current.get(path)?.lastSaved) {
+      // Bounded like the read below, so Retrying... always ends.
+      await Promise.race([
+        refetchTab(path, { keepError: true }),
+        new Promise<void>((resolve) => setTimeout(resolve, RETRY_READ_TIMEOUT_MS)),
+      ]);
+      return;
+    }
+    const key = findTabKey(tabDataRef.current, path) ?? path;
+    const instanceId = tabDataRef.current.get(key)?.instanceId;
+    const genOf = () =>
+      instanceId === undefined ? 0 : (reloadGenRef.current.get(instanceId) ?? 0);
+    const gen = genOf();
+    const startedAt = performance.now();
+    // A read that hangs would leave Retry spinning: give up like a failure.
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), RETRY_READ_TIMEOUT_MS);
+    const version = await readVersion(key, controller.signal)
+      .catch(() => null)
+      .finally(() => clearTimeout(timer));
+    // A failed read leaves the error up. A tab closed meanwhile, or closed
+    // and opened again (a new instance, with its own load), is not this one;
+    // a Reload run meanwhile has the say. A newer error stays: observeDisk
+    // clears only one raised before this read started.
+    if (!version) return;
+    if (tabDataRef.current.get(key)?.instanceId !== instanceId) return;
+    if (genOf() !== gen) return;
+    observeDisk(key, version, startedAt);
+  }, [activeFilePath, refetchTab, readVersion, observeDisk]);
 
   const retryAllAccessDenied = useCallback(async () => {
     // Clear the error so each tab re-enters the loading state. Not through
@@ -1343,6 +1477,7 @@ export function useTabs(options?: {
     flushSaves,
     getTabSnapshot,
     reloadFile,
+    retryReload,
     takeDisk,
     readVersion,
     observeDisk,

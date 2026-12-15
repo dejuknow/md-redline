@@ -2503,3 +2503,19 @@ body {
   background: color-mix(in srgb, var(--color-primary) 10%, transparent);
   z-index: 45;
 }
+
+/* The page notice's room (PageNotice's usePageRoom): above everything the
+   scroller holds, so a `min-height: 100%` sheet keeps its height and the
+   room is real scroll range. */
+[data-page-room]::before {
+  content: '';
+  display: block;
+  height: var(--page-room, 0px);
+}
+/* Scroll range for content shorter than the scroller, so the room can be
+   scrolled past and nothing moves when it comes. */
+[data-page-room]::after {
+  content: '';
+  display: block;
+  height: var(--page-room-tail, 0px);
+}

@@ -70,6 +70,9 @@ export default defineConfig({
         // File actions: the explorer's name field and the keyboard-opened
         // menu, in the engine the desktop app draws with.
         'file-actions.spec.ts',
+        // The page notice: room made and taken in the scroller without
+        // moving the page, measured in the engine the desktop app draws with.
+        'page-notice.spec.ts',
       ],
     },
   ],

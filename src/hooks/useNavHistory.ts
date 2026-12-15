@@ -22,6 +22,7 @@ import { restoreAppUrl } from '../lib/app-url';
 import { captureViewportAnchor, viewportAnchorScrollTop } from '../lib/viewport-anchor';
 import { SMOOTH_SCROLL_EVENT, type SmoothScrollDetail } from '../lib/smooth-scroll';
 import { isTextEntry } from './useDesktopShellHooks';
+import { documentTop, scrollTopFor } from '../lib/pageCover';
 import type { ReadingView } from './useScrollMemory';
 
 /** How long a Back or Forward into another file waits for it to show, as a
@@ -268,7 +269,8 @@ export function useNavHistory(options: NavHistoryOptions): NavHistoryApi {
     return {
       path: activeFilePath,
       view,
-      top: el.scrollTop,
+      // In the document's own offsets: the page notice's room is left out.
+      top: documentTop(el),
       anchor: blocks ? captureViewportAnchor(el, blocks) : undefined,
     };
   }, []);
@@ -285,7 +287,7 @@ export function useNavHistory(options: NavHistoryOptions): NavHistoryApi {
     const anchored =
       target.anchor && blocks ? viewportAnchorScrollTop(el, blocks, target.anchor) : undefined;
     const max = Math.max(0, el.scrollHeight - el.clientHeight);
-    return Math.min(Math.max(0, anchored ?? target.top), max);
+    return Math.min(Math.max(0, anchored ?? scrollTopFor(el, target.top)), max);
   }, []);
 
   const land = useCallback(
@@ -297,7 +299,11 @@ export function useNavHistory(options: NavHistoryOptions): NavHistoryApi {
       el.scrollTo({ top, behavior });
       gliding.current =
         behavior === 'smooth'
-          ? { target: { ...target, top }, scroller: el, until: Date.now() + GLIDE_MS }
+          ? {
+              target: { ...target, top: documentTop(el, top) },
+              scroller: el,
+              until: Date.now() + GLIDE_MS,
+            }
           : null;
     },
     [landingTop],
@@ -316,7 +322,8 @@ export function useNavHistory(options: NavHistoryOptions): NavHistoryApi {
       if (!(e.target instanceof HTMLElement)) return;
       const { top } = (e as CustomEvent<SmoothScrollDetail>).detail;
       gliding.current = {
-        target: { path: activeFilePath, view, top },
+        // Saved places leave the page notice's room out (see here()).
+        target: { path: activeFilePath, view, top: documentTop(e.target, top) },
         scroller: e.target,
         until: Date.now() + GLIDE_MS,
       };
@@ -362,8 +369,12 @@ export function useNavHistory(options: NavHistoryOptions): NavHistoryApi {
   // A place a quarter of a screen away or less is where the reader already
   // is, as far as a move can show.
   const goesNowhere = useCallback((): NavGoesNowhere => {
-    const near = Math.max(2, (opts.current.containerRef.current?.clientHeight ?? 0) / 4);
-    return goesNowhereWithin(near, landingTop);
+    const el = opts.current.containerRef.current;
+    const near = Math.max(2, (el?.clientHeight ?? 0) / 4);
+    // Compared as saved places are: without the page notice's room.
+    return goesNowhereWithin(near, (target) =>
+      el ? documentTop(el, landingTop(target)) : target.top,
+    );
   }, [landingTop]);
 
   const record = useCallback(
