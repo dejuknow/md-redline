@@ -105,6 +105,59 @@ test.describe('Page notice', () => {
     expect(readingAt).toBe(before);
   });
 
+  test('a reload refused with 403 asks for the folder, and Allow reloads the tab', async ({
+    page,
+  }) => {
+    writeFileSync(FIXTURE, TEST_DOC_BASELINE);
+    await resetTestAppState(page);
+    await page.goto(`/?file=${encodeURIComponent(FIXTURE)}`);
+    const title = page.locator('h1').first();
+    await expect(title).toBeVisible({ timeout: 10_000 });
+
+    // The folder stops being readable: the server answers 403.
+    let refuse = true;
+    let readsAfterAllow = 0;
+    await page.route(
+      (url) => url.pathname === '/api/file',
+      (route) => {
+        if (route.request().method() !== 'GET') return route.fallback();
+        if (refuse) {
+          return route.fulfill({
+            status: 403,
+            contentType: 'application/json',
+            body: JSON.stringify({ error: 'Access denied: path outside allowed directories' }),
+          });
+        }
+        readsAfterAllow++;
+        return route.fallback();
+      },
+    );
+    // Mocked so no native dialog opens; the grant is the route letting reads through.
+    await page.route('**/api/pick-folder**', async (route) => {
+      refuse = false;
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ path: dirname(FIXTURE) }),
+      });
+    });
+    await page.keyboard.press(withMod('k'));
+    await page.getByPlaceholder('Type a command...').fill('Reload file');
+    await page.keyboard.press('Enter');
+
+    const notice = page.locator('[data-page-notices]');
+    await expect(notice).toContainText('Lost access to this file’s folder');
+    await expect(notice.getByRole('button', { name: 'Retry' })).toHaveCount(0);
+    // The document stays on screen, not behind the full-page card.
+    await expect(title).toBeVisible();
+    await expect(page.getByTestId('access-request')).toHaveCount(0);
+
+    await notice.getByTestId('toolbar-allow-access').click();
+    await expect(notice).toHaveCount(0);
+    expect(readsAfterAllow).toBeGreaterThanOrEqual(1);
+    await expect(title).toHaveText('Test Document');
+  });
+
   test('a change on disk seen by the watcher clears a failed reload once the server reads again', async ({
     page,
   }) => {

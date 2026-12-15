@@ -1541,7 +1541,22 @@ it can span several files.
 - a held version from disk (`edit-conflict`), with **Keep my edits**, **Use the
   file on disk**, **Discard and close** or **Restore file** per kind, see below;
 - the lost-access notice with its Allow button (`toolbar-allow-access`), shown
-  exactly when `errorKind === 'access-denied' && !accessRequestShown`.
+  exactly when `errorKind === 'access-denied' && !accessRequestShown`. A
+  Reload file (or Use the file on disk) on a loaded tab whose read the server
+  refuses with 403 "Access denied" sets it, with the server's message, in
+  place of "Failed to reload file": reading again cannot help. A Retry refused
+  the same way turns the failed reload into it, under the same rules as a
+  Retry that gets the file (a newer failure, or a read begun since that got
+  the file, wins). It clears the way a failed reload does (`isReloadError`):
+  a read begun after it that gets the file means the folder is readable
+  again, whatever gave it back, and a watcher frame on such a tab starts one.
+  Only 403 with "Access denied" counts as a refusal of the folder.
+  useTabs' `readDisk` carries the refusal out of the read;
+  `readVersion` (the watcher's and background reads) still answers just
+  null. A 404 stays a failed reload: a deleted file reaches the tab as the
+  watcher's "gone" sighting. Allow retries every such tab
+  (`retryAllAccessDenied`); on a loaded tab the answer is a sighting of the
+  file for its record (`applyLoadedTabState` keeps the tab).
 
 "Loading..." stays a 32px line at the top of the page card (`PageLoadingLine`,
 `[data-page-loading]`), only for a file's first load (`firstLoadInProgress`;

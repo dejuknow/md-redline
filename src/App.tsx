@@ -7,7 +7,7 @@ import {
   useLayoutEffect,
   type RefObject,
 } from 'react';
-import { DestinationTabDirtyError, useTabs, versionOf } from './hooks/useTabs';
+import { DestinationTabDirtyError, isReloadError, useTabs, versionOf } from './hooks/useTabs';
 import {
   heldKey,
   isGone,
@@ -5267,7 +5267,8 @@ export default function App() {
       observeDisk(event.path, version);
       const tab = getTabSnapshot(event.path);
       if (
-        tab?.errorKind === 'generic' &&
+        tab &&
+        isReloadError(tab) &&
         tab.errorAt !== undefined &&
         !verifyingRef.current.has(event.path)
       ) {
@@ -7680,7 +7681,8 @@ export default function App() {
   // document to replace. `reloadFile` keeps the loaded content on failure, so
   // a directory that rotates away under an open file 403s a tab the user is
   // still reading; taking that over would hide their work behind a card with
-  // no dismiss. Those tabs keep their content and report through the toolbar.
+  // no dismiss. Those tabs keep their content, and the reload's 403 shows the
+  // page notice instead ("Lost access to this file's folder", with Allow).
   const showAccessRequest = errorKind === 'access-denied' && !rawMarkdown;
 
   // Every other load failure on a tab that never loaded takes the page too (a

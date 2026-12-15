@@ -671,6 +671,8 @@ describe('useTabs: saves and the file on disk', () => {
     });
     const gets: string[] = [];
     let failPuts = false;
+    // Paths whose folder the server no longer reads: it answers 403.
+    const refused = new Set<string>();
     // Other spellings of a path, which the server answers under the real one.
     const aliases = new Map<string, string>();
     const json = (status: number, body: unknown) =>
@@ -714,6 +716,9 @@ describe('useTabs: saves and the file on disk', () => {
         // Read at once, answered (found or not) only after the gate.
         const answer = found ? { path, ...found, ...stamp(found.content) } : null;
         if (asked === slowGetPath) await getGate;
+        if (refused.has(path)) {
+          return json(403, { error: `Access denied: ${path} is outside the allowed folders` });
+        }
         if (!answer) return json(404, { error: 'File not found', code: 'NOT_FOUND' });
         return json(200, answer);
       }),
@@ -723,6 +728,7 @@ describe('useTabs: saves and the file on disk', () => {
       puts,
       gets,
       aliases,
+      refused,
       release: () => release(),
       holdGet: (path: string) => {
         slowGetPath = path;
@@ -1657,6 +1663,103 @@ describe('useTabs: saves and the file on disk', () => {
       await retry;
     });
     expect(result.current.getTabSnapshot(A)!.error).toBe('Failed to reload file');
+  });
+
+  it('a Reload refused with 403 asks for the folder, keeps the text, and Allow reloads the tab', async () => {
+    const { disk, refused } = stubDisk('');
+    const { result } = await openBoth();
+    refused.add(A);
+
+    await act(() => result.current.reloadFile());
+
+    let tab = result.current.getTabSnapshot(A)!;
+    expect(tab.errorKind).toBe('access-denied');
+    expect(tab.error).toMatch(/^Access denied/);
+    expect(tab.rawMarkdown).toBe('# A\n');
+    expect(tab.isLoading).toBe(false);
+
+    // The folder is allowed again and the file changed meanwhile: Allow
+    // retries the tab and takes in the file.
+    refused.delete(A);
+    disk.set(A, { content: '# A by the agent\n', mtime: 1100 });
+    await act(() => result.current.retryAllAccessDenied());
+
+    tab = result.current.getTabSnapshot(A)!;
+    expect(tab.error).toBeNull();
+    expect(tab.errorKind).toBeNull();
+    expect(tab.isLoading).toBe(false);
+    expect(tab.rawMarkdown).toBe('# A by the agent\n');
+  });
+
+  it('a Retry refused with 403 turns the failed reload into the ask for the folder', async () => {
+    const { refused } = stubDisk('');
+    const { result } = await openBoth();
+    act(() =>
+      result.current.updateTab(A, {
+        error: 'Failed to reload file',
+        errorKind: 'generic',
+        errorAt: performance.now(),
+      }),
+    );
+    refused.add(A);
+
+    await act(() => result.current.retryReload());
+
+    const tab = result.current.getTabSnapshot(A)!;
+    expect(tab.errorKind).toBe('access-denied');
+    expect(tab.error).toMatch(/^Access denied/);
+    expect(tab.rawMarkdown).toBe('# A\n');
+  });
+
+  it('a read that gets the file after a refused reload clears the ask for the folder', async () => {
+    const { disk, refused } = stubDisk('');
+    const { result } = await openBoth();
+    refused.add(A);
+    await act(() => result.current.reloadFile());
+    expect(result.current.getTabSnapshot(A)!.errorKind).toBe('access-denied');
+
+    // Access came back by another route, and an agent wrote the file: App's
+    // own read (after a watcher frame, or on coming back to the window) gets it.
+    refused.delete(A);
+    disk.set(A, { content: '# A by the agent\n', mtime: 1100 });
+    const startedAt = performance.now();
+    const version = await result.current.readVersion(A);
+    act(() => {
+      result.current.observeDisk(A, version!, startedAt);
+    });
+
+    const tab = result.current.getTabSnapshot(A)!;
+    expect(tab.rawMarkdown).toBe('# A by the agent\n');
+    expect(tab.error).toBeNull();
+    expect(tab.errorKind).toBeNull();
+  });
+
+  it('taking the file on disk clears a refused reload raised before its read', async () => {
+    const { refused } = stubDisk('');
+    const { result } = await openBoth();
+    refused.add(A);
+    await act(() => result.current.reloadFile());
+    expect(result.current.getTabSnapshot(A)!.errorKind).toBe('access-denied');
+
+    refused.delete(A);
+    await act(() => result.current.takeDisk(A));
+
+    const tab = result.current.getTabSnapshot(A)!;
+    expect(tab.error).toBeNull();
+    expect(tab.errorKind).toBeNull();
+  });
+
+  it('a Reload of a file gone from disk (404) still reports a failed reload', async () => {
+    const { disk } = stubDisk('');
+    const { result } = await openBoth();
+    disk.delete(A);
+
+    await act(() => result.current.reloadFile());
+
+    const tab = result.current.getTabSnapshot(A)!;
+    expect(tab.errorKind).toBe('generic');
+    expect(tab.error).toBe('Failed to reload file');
+    expect(tab.rawMarkdown).toBe('# A\n');
   });
 });
 
